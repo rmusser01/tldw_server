@@ -934,25 +934,31 @@ class PersonalizationDB:
 
     # Topics
     def upsert_topic(self, user_id: str, label: str, score: float, last_seen: str | None = None) -> None:
+        with self.transaction(immediate=True) as conn:
+            self.write_topic_scores(conn, user_id=user_id, scores={label: score}, last_seen=last_seen)
+
+    @staticmethod
+    def write_topic_scores(
+        conn: sqlite3.Connection,
+        *,
+        user_id: str,
+        scores: dict[str, float],
+        last_seen: str | None = None,
+    ) -> None:
+        """Write topic scores on the owning profile's transaction."""
         import uuid
 
         last = last_seen or _utcnow_iso()
-        with self._lock:
-            conn = self._connect()
-            try:
-                # Try update first
-                cur = conn.execute(
-                    "UPDATE topic_profiles SET score = ?, last_seen = ? WHERE user_id = ? AND label = ?",
-                    (float(score), last, str(user_id), label),
+        for label, score in scores.items():
+            updated = conn.execute(
+                "UPDATE topic_profiles SET score = ?, last_seen = ? WHERE user_id = ? AND label = ?",
+                (float(score), last, str(user_id), label),
+            )
+            if not updated.rowcount:
+                conn.execute(
+                    "INSERT INTO topic_profiles (id, user_id, label, score, last_seen) VALUES (?, ?, ?, ?, ?)",
+                    (uuid.uuid4().hex, str(user_id), label, float(score), last),
                 )
-                if cur.rowcount == 0:
-                    conn.execute(
-                        "INSERT INTO topic_profiles (id, user_id, label, score, last_seen) VALUES (?, ?, ?, ?, ?)",
-                        (uuid.uuid4().hex, str(user_id), label, float(score), last),
-                    )
-                conn.commit()
-            finally:
-                conn.close()
 
     def topic_counts(self, user_id: str) -> int:
         with self._lock:
@@ -1264,57 +1270,90 @@ class PersonalizationDB:
         score: float = 0.0,
         status: str = "active",
     ) -> str:
+        self.get_or_create_profile(user_id)
+        with self.transaction(immediate=True) as conn:
+            return self._write_companion_knowledge_card(
+                conn,
+                user_id=user_id,
+                card_type=card_type,
+                title=title,
+                summary=summary,
+                evidence=evidence,
+                score=score,
+                status=status,
+            )
+
+    @staticmethod
+    def _write_companion_knowledge_card(
+        conn: sqlite3.Connection,
+        *,
+        user_id: str,
+        card_type: str,
+        title: str,
+        summary: str,
+        evidence: list[dict[str, Any]] | None = None,
+        score: float = 0.0,
+        status: str = "active",
+    ) -> str:
+        """Insert or update a card without changing an existing identity."""
         import uuid
 
-        self.get_or_create_profile(user_id)
-        updated_at = _utcnow_iso()
-        evidence_json = json.dumps(evidence or [])
-
-        with self._lock:
-            conn = self._connect()
-            try:
-                existing = conn.execute(
+        identity = (str(user_id), str(card_type), str(title))
+        content = (str(summary), json.dumps(evidence or []), float(score), str(status))
+        existing = conn.execute(
+            """
+            SELECT id, summary, evidence_json, score, status FROM companion_knowledge_cards
+            WHERE user_id = ? AND card_type = ? AND title = ?
+            """,
+            identity,
+        ).fetchone()
+        if existing:
+            card_id = str(existing["id"])
+            if tuple(existing)[1:] != content:
+                conn.execute(
                     """
-                    SELECT id FROM companion_knowledge_cards
-                    WHERE user_id = ? AND card_type = ? AND title = ?
+                    UPDATE companion_knowledge_cards
+                    SET summary = ?, evidence_json = ?, score = ?, status = ?, updated_at = ?
+                    WHERE id = ?
                     """,
-                    (str(user_id), str(card_type), str(title)),
-                ).fetchone()
-                if existing:
-                    card_id = str(existing["id"])
-                    conn.execute(
-                        """
-                        UPDATE companion_knowledge_cards
-                        SET summary = ?, evidence_json = ?, score = ?, status = ?, updated_at = ?
-                        WHERE id = ?
-                        """,
-                        (str(summary), evidence_json, float(score), str(status), updated_at, card_id),
-                    )
-                else:
-                    card_id = uuid.uuid4().hex
-                    conn.execute(
-                        """
-                        INSERT INTO companion_knowledge_cards (
-                            id, user_id, card_type, title, summary, evidence_json, score, status, updated_at
-                        )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            card_id,
-                            str(user_id),
-                            str(card_type),
-                            str(title),
-                            str(summary),
-                            evidence_json,
-                            float(score),
-                            str(status),
-                            updated_at,
-                        ),
-                    )
-                conn.commit()
-                return card_id
-            finally:
-                conn.close()
+                    (*content, _utcnow_iso(), card_id),
+                )
+            return card_id
+
+        card_id = uuid.uuid4().hex
+        conn.execute(
+            """
+            INSERT INTO companion_knowledge_cards
+                (id, user_id, card_type, title, summary, evidence_json, score, status, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (card_id, *identity, *content, _utcnow_iso()),
+        )
+        return card_id
+
+    @staticmethod
+    def profile_is_enabled(conn: sqlite3.Connection, user_id: str) -> bool:
+        """Read existing consent inside the transaction that publishes derived data."""
+        row = conn.execute("SELECT enabled FROM profiles WHERE user_id = ?", (str(user_id),)).fetchone()
+        return bool(row and row["enabled"])
+
+    def reconcile_companion_knowledge_cards(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        user_id: str,
+        cards: list[dict[str, Any]],
+    ) -> int:
+        """Publish one owner's staged cards on the refresh transaction and count obsolete rows."""
+        kept_ids = [self._write_companion_knowledge_card(conn, user_id=user_id, **card) for card in cards]
+        deleted = conn.execute(
+            """
+            DELETE FROM companion_knowledge_cards
+            WHERE user_id = ? AND id NOT IN (SELECT value FROM json_each(?))
+            """,
+            (str(user_id), json.dumps(kept_ids)),
+        )
+        return deleted.rowcount
 
     def list_companion_knowledge_cards(self, user_id: str, status: str | None = "active") -> list[dict[str, Any]]:
         if status is None:

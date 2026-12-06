@@ -79,11 +79,6 @@
     "params": 5,
     "reason": null
   },
-  "tldw_Server_API.app.api.v1.endpoints.chatbooks:import_chatbook": {
-    "lines": 303,
-    "params": 16,
-    "reason": null
-  },
   "tldw_Server_API.app.api.v1.endpoints.chunking:process_text_for_chunking_json": {
     "lines": 544,
     "params": 4,
@@ -314,10 +309,10 @@
     "params": 6,
     "reason": null
   },
-  "tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB:ACPSessionsDB._ensure_schema": {
-    "lines": 347,
+  "tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB:ACPSessionsDB._upgrade_schema": {
+    "lines": 336,
     "params": 1,
-    "reason": null
+    "reason": "moved from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB:ACPSessionsDB._ensure_schema (TASK-15721.1268)"
   },
   "tldw_Server_API.app.core.DB_Management.Collections_DB:CollectionsDatabase.ensure_schema": {
     "lines": 1531,
@@ -631,13 +626,8 @@
   },
   "tldw_Server_API.app.core.Jobs.pg_migrations:ensure_jobs_rls_policies_pg": {
     "lines": 421,
-    "params": 1,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.Jobs.pg_migrations:ensure_jobs_tables_pg": {
-    "lines": 316,
-    "params": 1,
-    "reason": null
+    "params": 2,
+    "reason": "TASK-15880 threads the caller-owned bootstrap connection through ensure_jobs_rls_policies_pg so full startup and standalone calls share one advisory-lock session"
   },
   "tldw_Server_API.app.core.LLM_Calls.providers.cohere_adapter:_cohere_request": {
     "lines": 376,
@@ -854,10 +844,10 @@
     "params": 4,
     "reason": "TASK-13950.27 PR J: names its llm_surface (+1 line)"
   },
-  "tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs:aggregate_results": {
+  "tldw_Server_API.app.core.Web_Scraping.search.workflow:aggregate_results": {
     "lines": 317,
     "params": 4,
-    "reason": "TASK-13950.27 PR J: names its llm_surface (+1 line)"
+    "reason": "moved from tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs:aggregate_results (TASK-15984 Phase 6 Task 9)"
   },
   "tldw_Server_API.app.core.Workflows.adapters.audio.multi_voice_tts:run_multi_voice_tts_adapter": {
     "lines": 372,

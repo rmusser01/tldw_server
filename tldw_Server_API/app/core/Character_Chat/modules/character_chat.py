@@ -988,6 +988,7 @@ def start_new_chat_session(
             char_name,
         )
 
+        initial_ui_history = []
         if message_to_store_in_db:
             logger.debug(
                 "Added character's first message to new conversation {}.",
@@ -996,10 +997,7 @@ def start_new_chat_session(
             # Ensure returned initial_ui_history aligns with the stored message
             try:
                 processed = replace_placeholders(message_to_store_in_db, char_name, user_name)
-                if initial_ui_history:
-                    initial_ui_history[0] = (None, processed)
-                else:
-                    initial_ui_history = [(None, processed)]
+                initial_ui_history = [(None, processed)]
             except _CHAR_CHAT_NONCRITICAL_EXCEPTIONS as e:
                 logger.warning(f"Failed to update initial_ui_history for conversation {conversation_id_val}: {e}")
         else:
@@ -1009,8 +1007,6 @@ def start_new_chat_session(
                 character_id,
                 conversation_id_val,
             )
-            if not (initial_ui_history and initial_ui_history[0] and initial_ui_history[0][1]):
-                initial_ui_history = []
 
         return conversation_id_val, char_data, initial_ui_history, img
 
@@ -1020,10 +1016,10 @@ def start_new_chat_session(
             char_name,
             exc,
         )
-        return conversation_id_val, char_data, initial_ui_history, img
+        return conversation_id_val, char_data, [], img
     except _CHAR_CHAT_NONCRITICAL_EXCEPTIONS as exc:
         logger.error("Unexpected error in start_new_chat_session: {}", exc, exc_info=True)
-        return conversation_id_val, char_data, initial_ui_history, img
+        return conversation_id_val, char_data, [], img
 
 
 def _public_conversation_metadata(

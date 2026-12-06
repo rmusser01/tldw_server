@@ -1,5 +1,7 @@
+import json
+
 import pytest
-from httpx import AsyncClient, ASGITransport
+from httpx import ASGITransport, AsyncClient
 
 
 class _FakeResp:
@@ -184,7 +186,7 @@ async def test_ingest_by_doi_uses_media_repository_for_media_db_sessions(
         assert saved["author"] == "OA Author"
         assert saved["content"] == "doi text"
         assert saved["analysis_content"] == "doi summary"
-        assert saved["safe_metadata"] == {
+        assert json.loads(saved["safe_metadata"]) == {
             "provider": "unpaywall",
             "doi": "10.1000/xyz",
             "pdf_url": "https://example.com/oa.pdf",

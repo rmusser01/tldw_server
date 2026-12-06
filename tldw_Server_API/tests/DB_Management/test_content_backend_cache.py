@@ -95,6 +95,8 @@ class _FakeBackend:
         return self.pool
 
     def execute(self, query: str, params=None, connection=None):
+        if "FROM pg_trigger" in query:
+            return QueryResult(rows=[{"ready": True}], rowcount=1)
         if query == _COLLECTIONS_AUTHORITY_SQL:
             self.authority_probes.append(query)
             return QueryResult(rows=[{"can_migrate": True}], rowcount=1)
@@ -443,6 +445,8 @@ def test_collections_database_pins_backend_for_multi_query_read_operations(
 
     def make_execute(backend: _FakeBackend):
         def execute(query: str, params=None, connection=None) -> QueryResult:
+            if "FROM pg_trigger" in query:
+                return QueryResult(rows=[{"ready": True}], rowcount=1)
             if query == _COLLECTIONS_AUTHORITY_SQL:
                 backend.authority_probes.append(query)
                 return QueryResult(rows=[{"can_migrate": True}], rowcount=1)

@@ -25,8 +25,8 @@ import {
   type DirectRuntimeStorage
 } from "@/services/tldw/direct-browser-config"
 import {
-  hasInvalidatedRefreshSession,
   hasNewerCurrentAccessToken,
+  hasInvalidatedRefreshSession,
   invalidateRefreshSessionIfCurrent,
   storeRefreshRotationIfCurrent,
   waitForNewerCurrentAccessToken
@@ -736,6 +736,8 @@ export const createDirectRuntime = (
 ) => {
   let originalConfig: TldwConfig | undefined = initialConfig ? { ...initialConfig } : undefined
   let hasInitialConfig = typeof initialConfig !== "undefined"
+  // The config the request was last handed: the one it began with, then the rotated one after a refresh.
+  let lastConfig: TldwConfig | undefined = originalConfig
   const account = new AbortController()
   const releaseAccount = watchChatAccountChanges(invalidated => {
     if (invalidated) account.abort(createServicePromptScopeChangedError())
@@ -759,6 +761,7 @@ export const createDirectRuntime = (
           : await resolveDirectConfig(storage)
       hasInitialConfig = false
       originalConfig ??= current ?? undefined
+      lastConfig = current ?? lastConfig
       return current
     },
     refreshAuth: async (signal?: AbortSignal) => {
@@ -778,9 +781,14 @@ export const createDirectRuntime = (
     },
     // Signs this browser out: the marker drops the tokens at config resolution
     // and its config-updated event sends the shell to /login.
+    // It ends the session whose tokens the refused attempt was sent with: after a refresh
+    // those are the rotated ones, not the ones this request began with. The marker is
+    // written only while exactly those tokens are still the stored ones, so another
+    // user's sign-in, another server's, or a newer sign-in of this account is left alone.
     onAccountLocked: async () => {
-      if (!originalConfig || await hasInvalidatedRefreshSession(storage, originalConfig)) return
-      if (await invalidateRefreshSessionIfCurrent(storage, originalConfig, assertCurrent)) noteAccountLocked()
+      const used = lastConfig
+      if (!used || await hasInvalidatedRefreshSession(storage, used)) return
+      if (await invalidateRefreshSessionIfCurrent(storage, used, assertCurrent)) noteAccountLocked()
     }
   }
 }

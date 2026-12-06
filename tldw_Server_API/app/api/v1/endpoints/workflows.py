@@ -109,6 +109,7 @@ from tldw_Server_API.app.core.Utils.base64url import decode_opaque_cursor_segmen
 from tldw_Server_API.app.core.Workflows import RunMode, WorkflowEngine, WorkflowScheduler
 from tldw_Server_API.app.core.Workflows.adapters._common import artifacts_base_dir, is_subpath
 from tldw_Server_API.app.core.Workflows.adapters._registry import get_parallelizable
+from tldw_Server_API.app.core.Workflows.adapters.evaluation._config import QuizEvaluateConfig
 from tldw_Server_API.app.core.Workflows.adapters.research._config import (
     DEEP_RESEARCH_CANONICAL_BUNDLE_FIELDS,
     DeepResearchConfig,
@@ -3522,6 +3523,7 @@ async def list_step_types():
     steps = reg.list()
     # Minimal schemas (can be expanded incrementally)
     schemas = {
+        "quiz_evaluate": QuizEvaluateConfig.model_json_schema(),
         "prompt": {
             "type": "object",
             "properties": {

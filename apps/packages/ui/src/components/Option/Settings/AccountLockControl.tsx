@@ -34,7 +34,7 @@ export const AccountLockControl = (): JSX.Element | null => {
   const navigate = useNavigate()
   const { config } = useCanonicalConnectionConfig()
   const [view, setView] = useState<View>({ kind: "loading" })
-  const [lockError, setLockError] = useState<"interactive" | "generic" | null>(null)
+  const [lockError, setLockError] = useState<"interactive" | "signed-out" | "generic" | null>(null)
   const pendingRef = useRef(false)
 
   useEffect(() => {
@@ -81,6 +81,10 @@ export const AccountLockControl = (): JSX.Element | null => {
       return false
     }
     const status = (error as { status?: number } | null)?.status
+    if (status === 401 || status === 403) {
+      setLockError("signed-out")
+      return false
+    }
     if (!status || status >= 500) {
       // No answer, or a server failure: the lock may have been set anyway.
       try {
@@ -143,12 +147,14 @@ export const AccountLockControl = (): JSX.Element | null => {
               "While the account is locked, scheduled tasks are skipped and queued jobs wait. Running workflows are cancelled. A job that is already running finishes."
             )}
           </li>
-          <li>
-            {t("settings:activeSessions.lockConfirm4", {
-              addresses,
-              defaultValue: `An unlock link goes to ${addresses}. If two addresses are listed, the second is the address the account had before its email changed; the link sent there also makes it the account's email again and removes the password.`
-            })}
-          </li>
+          {sentTo.length > 0 && (
+            <li>
+              {t("settings:activeSessions.lockConfirm4", {
+                addresses,
+                defaultValue: `An unlock link goes to ${addresses}. If two addresses are listed, the second is the address the account had before its email changed; the link sent there also makes it the account's email again and removes the password.`
+              })}
+            </li>
+          )}
           <li>
             {t(
               "settings:activeSessions.lockConfirm5",
@@ -237,7 +243,12 @@ export const AccountLockControl = (): JSX.Element | null => {
         <Alert variant={lockError === "interactive" ? "warning" : "error"} className="text-left">
           {lockError === "interactive"
             ? interactive
-            : t("settings:activeSessions.lockFailed", "Could not lock the account. Try again.")}
+            : lockError === "signed-out"
+              ? t(
+                  "settings:activeSessions.lockSignInAgain",
+                  "Could not lock the account. Sign in again, then try once more."
+                )
+              : t("settings:activeSessions.lockFailed", "Could not lock the account. Try again.")}
         </Alert>
       )}
     </div>

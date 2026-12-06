@@ -16,7 +16,11 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.endpoints.media import document_references as refs_mod
 from tldw_Server_API.app.api.v1.schemas.document_references import ReferenceEntry
+from tldw_Server_API.app.api.v1.utils import cache
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
+from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+from tldw_Server_API.app.core.Infrastructure.redis_factory import InMemorySyncRedis
 from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 
 
@@ -156,6 +160,82 @@ def _assert_sanitized_debug_messages(
     rendered_calls = repr(logger_mock.debug.call_args_list)
     for marker in forbidden_markers:
         assert marker not in rendered_calls
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def reference_store(request, tmp_path, mock_user, monkeypatch):
+    backend = request.getfixturevalue("pg_restricted_backend") if request.param == "postgres" else None
+    response_cache = InMemorySyncRedis(decode_responses=False)
+    monkeypatch.setattr(cache, "get_cache_client", lambda: response_cache)
+    with scoped_context(user_id=mock_user.id, is_admin=False):
+        db = MediaDatabase(db_path=str(tmp_path / "references.db"), client_id=str(mock_user.id), backend=backend)
+        app.dependency_overrides[get_request_user] = lambda: mock_user
+        app.dependency_overrides[get_media_db_for_user] = lambda: db
+        try:
+            yield db
+        finally:
+            db.close_connection()
+            response_cache.close()
+
+
+_TWO_REFERENCES = "Intro\nReferences\n[1] Smith, J. (2020). First paper.\n[2] Doe, A. (2021). Second paper."
+
+
+@pytest.mark.parametrize(
+    ("content", "offset", "search", "parse_cap", "total_detected", "total", "count"),
+    [
+        pytest.param("", 4, None, None, 0, 0, 0, id="empty-document"),
+        pytest.param("An introduction without citations.", 2, None, None, 0, 0, 0, id="no-heading"),
+        pytest.param("Intro\nReferences\n42\nTable 1", 3, None, None, 0, 0, 0, id="only-page-noise"),
+        pytest.param(_TWO_REFERENCES, 0, None, None, 2, 2, 1, id="populated"),
+        pytest.param(_TWO_REFERENCES, 7, None, 1, 2, 1, 0, id="past-capped-last"),
+        pytest.param(_TWO_REFERENCES, 0, "not listed", None, 2, 0, 0, id="filtered-empty"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_cold_and_cached_reference_pages(reference_store, content, offset, search, parse_cap, total_detected, total, count):
+    media_id, _, _ = reference_store.add_media_with_keywords(
+        title="Reference page", media_type="document", content=content, owner_user_id=1
+    )
+    limit = 1 if total_detected else 7
+    params = {"offset": offset, "limit": limit, "enrich": "false" if count else "true"}
+    if parse_cap is not None:
+        params["parse_cap"] = parse_cap
+    if search:
+        params["search"] = search
+    path = f"/api/v1/media/{media_id}/references"
+    with (
+        patch.object(reference_store, "get_media_by_id", wraps=reference_store.get_media_by_id) as read,
+        patch.object(refs_mod, "_enrich_with_semantic_scholar", new_callable=AsyncMock) as scholar,
+        patch.object(refs_mod, "_enrich_with_crossref", new_callable=AsyncMock) as crossref,
+        patch.object(refs_mod, "_enrich_with_arxiv", new_callable=AsyncMock) as arxiv,
+    ):
+        transport = ASGITransport(app=app, raise_app_exceptions=False)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            cold = await client.get(path, params=params)
+            assert cold.status_code == 200, cold.text  # nosec B101
+            cached = await client.get(path, params=params)
+        assert cached.status_code == 200 and cached.json() == cold.json()  # nosec B101
+        read.assert_called_once_with(media_id, include_deleted=False, include_trash=False)
+        for provider in (scholar, crossref, arxiv):
+            provider.assert_not_awaited()
+    data = cold.json()
+    more = offset + count < total
+    assert data["pagination"] == {  # nosec B101
+        "mode": "offset",
+        "limit": limit,
+        "offset": offset,
+        "total": total,
+        "has_more": more,
+        "next_offset": offset + limit if more else None,
+    }
+    assert (data["offset"], data["limit"], data["has_more"], data["next_offset"]) == (  # nosec B101
+        offset, limit, more, data["pagination"]["next_offset"]
+    )
+    assert data["has_references"] == bool(total)  # nosec B101
+    assert data["truncated"] == (parse_cap is not None and parse_cap < total_detected)  # nosec B101
+    assert data["total_detected"] == total_detected and data["total_available"] == total  # nosec B101
+    assert data["returned_count"] == len(data["references"]) == count  # nosec B101
 
 
 @pytest.mark.asyncio

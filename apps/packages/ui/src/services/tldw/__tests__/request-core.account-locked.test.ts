@@ -45,4 +45,22 @@ describe("tldwRequest account_locked", () => {
     )
     expect(onAccountLocked).not.toHaveBeenCalled()
   })
+
+  // guard: hosted mode signs out through its own session cookie flow, not through the runtime
+  it("does not tell the runtime in hosted mode", async () => {
+    vi.stubEnv("NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE", "hosted")
+    try {
+      const onAccountLocked = vi.fn(async () => {})
+      const fetchFn = vi.fn(async () => jsonResponse(lockedBody, 423))
+      const res = await tldwRequest(
+        { path: "/api/v1/notes/", method: "GET" },
+        { getConfig: async () => signedIn, fetchFn, onAccountLocked }
+      )
+      expect(res).toMatchObject({ ok: false, status: 423 })
+      expect(fetchFn).toHaveBeenCalledTimes(1)
+      expect(onAccountLocked).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
 })

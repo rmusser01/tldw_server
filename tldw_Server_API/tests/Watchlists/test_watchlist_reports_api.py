@@ -193,6 +193,89 @@ def _seed_report_case(client: TestClient) -> dict:
     }
 
 
+@pytest.mark.parametrize("failure", ["sidecar-write", "metadata-registration"])
+def test_same_second_report_sidecars_keep_their_own_evidence(client_with_user, monkeypatch, failure):
+    from datetime import datetime
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from tldw_Server_API.app.api.v1.endpoints import watchlists
+    from tldw_Server_API.app.services import outputs_service
+
+    client = client_with_user
+    seeded = _seed_report_case(client)
+    clock = Mock(wraps=datetime)
+    clock.utcnow.return_value = datetime(2026, 5, 4, 12, 34, 56)
+    monkeypatch.setattr(watchlists, "datetime", clock)
+    output_ids = []
+    paths = []
+    evidence = []
+    media_metadata = []
+
+    def ingest(**kwargs):
+        media_metadata.append(json.loads(kwargs["safe_metadata"]))
+        return len(media_metadata), "media-item", "ok"
+
+    monkeypatch.setattr(
+        outputs_service, "get_media_repository", lambda db: SimpleNamespace(add_media_with_keywords=ingest)
+    )
+    for item_id in seeded["included_item_ids"]:
+        response = client.post(
+            "/api/v1/watchlists/outputs",
+            json={
+                "run_id": seeded["run_id"],
+                "item_ids": [item_id],
+                "title": "Field evidence",
+                "format": "md",
+                "report_preset": "general_research",
+                "retention_seconds": 0,
+                "ingest_to_media_db": True,
+            },
+        )
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data["storage_path"] == media_metadata[-1]["storage_path"]
+        output_ids.append(data["id"])
+        paths.append(data["metadata"]["report_snapshot_path"])
+        report = client.get(f"/api/v1/watchlists/outputs/{data['id']}/evidence")
+        assert report.status_code == 200
+        evidence.append(report.json())
+    assert paths[0] != paths[1]
+    downloads = [client.get(f"/api/v1/watchlists/outputs/{oid}/download").content for oid in output_ids]
+    assert downloads[0] != downloads[1]
+    assert [batch["snapshot"]["included_items"][0]["id"] for batch in evidence] == seeded["included_item_ids"]
+    directory = _resolve_output_path_for_user(888, paths[0]).parent
+    before = {file.name: file.read_bytes() for file in directory.iterdir()}
+
+    async def interrupt_snapshot(user_id, filename, snapshot):
+        _resolve_output_path_for_user(user_id, filename).write_bytes(b"partial evidence")
+        raise OSError("interrupted report snapshot")
+
+    def reject_metadata(*args, **kwargs):
+        from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+
+        raise DatabaseError("simulated database failure")
+
+    if failure == "sidecar-write":
+        monkeypatch.setattr(watchlists, "_write_report_snapshot_for_user", interrupt_snapshot)
+    else:
+        monkeypatch.setattr(CollectionsDatabase, "update_output_artifact_metadata", reject_metadata)
+    failed = client.post(
+        "/api/v1/watchlists/outputs",
+        json={
+            "run_id": seeded["run_id"],
+            "item_ids": seeded["included_item_ids"],
+            "title": "Field evidence",
+            "format": "md",
+        },
+    )
+    assert failed.status_code == 500
+    assert CollectionsDatabase.for_user(888).list_output_artifacts()[1] == len(output_ids)
+    assert {file.name: file.read_bytes() for file in directory.iterdir()} == before
+    for output_id, snapshot in zip(output_ids, evidence, strict=True):
+        assert client.get(f"/api/v1/watchlists/outputs/{output_id}/evidence").json() == snapshot
+
+
 def test_create_output_persists_immutable_report_evidence_and_readiness_endpoints(client_with_user):
     client = client_with_user
     seeded = _seed_report_case(client)

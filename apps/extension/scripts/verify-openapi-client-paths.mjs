@@ -26,14 +26,15 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import url from 'node:url'
 
-const require = createRequire(import.meta.url)
-
 const __dirname = path.dirname(url.fileURLToPath(import.meta.url))
 const root = path.resolve(__dirname, '..')
 const workspaceRoot = path.resolve(root, '..', '..')
 const sharedSrc = path.resolve(root, '../packages/ui/src')
 
 const guardFile = path.join(sharedSrc, 'services/tldw/openapi-guard.ts')
+// Resolve `typescript` and `@tldw/api-types` from the shared UI package, which declares both; this
+// script's own package does not, so `bun run verify:openapi` there failed on a clean install.
+const require = createRequire(guardFile)
 const fallbackFile = path.join(sharedSrc, 'services/tldw/fallback-schemas.ts')
 const specFile = path.join(root, 'openapi.json')
 const GENERATED_OPENAPI_KEY = 'verify-openapi-local-key-1234567890'

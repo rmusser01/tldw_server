@@ -201,6 +201,38 @@ def client_with_agentic_overrides(monkeypatch, auth_headers):
         fastapi_app.dependency_overrides.clear()
 
 
+@pytest.mark.parametrize(("header", "display_header"), [("Name", "Name"), (r"Name \| kind", "Name | kind")])
+def test_mounted_search_preserves_escaped_table_cells(client_with_agentic_overrides, monkeypatch, header, display_header):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.api.v1.endpoints import rag_unified
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
+    from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
+
+    raw = f"| {header} | Quantity |\r\n| --- | --- |\r\n| Mint \\| tea | 17 |"
+    article = Document(id="table", content=raw, metadata={}, source=DataSource.MEDIA_DB, score=0.95)
+    def scripted_retriever(*args, **kwargs):
+        return SimpleNamespace(retrieve=AsyncMock(return_value=[article]))
+
+    monkeypatch.setattr(rag_unified, "MultiDatabaseRetriever", scripted_retriever)
+    monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", scripted_retriever)
+    response = client_with_agentic_overrides.post("/api/v1/rag/search", json={
+        "query": "mint tea", "search_mode": "fts", "enable_generation": False, "enable_cache": False,
+        "enable_reranking": False, "enable_table_processing": True, "table_method": "hybrid",
+    })
+    assert response.status_code == 200, response.text
+    (document,) = response.json()["documents"]
+    (info,) = document["metadata"]["table_metadata"]
+    assert info["table_info"]["headers"] == [display_header, "Quantity"]
+    assert info["table_info"]["num_columns"] == 2
+    source_end = info["start_pos"] + info["original_length"]
+    assert document["content"][info["start_pos"]:source_end] == raw
+    generated = document["content"][source_end:info["end_pos"]]
+    assert f"{display_header}: Mint | tea; Quantity: 17" in generated
+    assert f"{display_header} is Mint | tea, Quantity is 17" in generated
+
+
 def _recording_pipeline(monkeypatch) -> list[dict]:
     """Replace the unified pipeline with a recorder that returns an empty result."""
     import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
@@ -745,7 +777,7 @@ def test_rag_agentic_search_verification_flags(client_with_agentic_overrides, mo
             pass
 
         async def generate(self, *, query: str, context: str, prompt_template=None, max_tokens=None, temperature=None):  # noqa: ARG002
-            return {"answer": "We ran 42 experiments. The findings were consistent."}
+            return {"answer": "We ran 42 experiments and observed consistent results."}
 
     import tldw_Server_API.app.core.RAG.rag_service.generation as gen_mod
     monkeypatch.setattr(gen_mod, "AnswerGenerator", FakeAnswerGenerator, raising=False)
@@ -762,9 +794,7 @@ def test_rag_agentic_search_verification_flags(client_with_agentic_overrides, mo
     }
 
     resp = client.post("/api/v1/rag/search", json=payload)
-    if resp.status_code != 200:
-        import pytest as _pytest
-        _pytest.skip(f"agentic verification flags skipped due to server error: {resp.status_code}")
+    assert resp.status_code == 200, resp.text
     out = resp.json()
     md = out.get("metadata", {})
     # Hard citations should be attached

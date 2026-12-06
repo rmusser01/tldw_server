@@ -224,6 +224,24 @@ def test_web_clipper_save_retry_reuses_note_and_attachment(client_with_web_clipp
     assert len(status_response.json()["attachments"]) == 1
 
 
+def test_web_clipper_rejects_occupied_canonical_id_without_claiming_note(client_with_web_clipper_db):
+    client = client_with_web_clipper_db
+    db = client.app.state.web_clipper_db
+    clip_id = "canonical-collision"
+    note_id = stable_note_id("web-clipper", f"1\0{clip_id}")
+    db.add_note(note_id=note_id, title="Independent note", content="Keep this body")
+    before = db.get_note_by_id(note_id)
+    assert before is not None
+
+    response = client.post("/api/v1/web-clipper/save", json=_save_payload(clip_id=clip_id, destination_mode="note"))
+
+    assert response.status_code == 409, response.text
+    assert db.get_note_by_id(note_id) == before
+    assert db.count_notes(include_deleted=True) == 1
+    assert db.get_note_clipper_document_by_clip_id(clip_id) is None
+    assert db.get_note_clipper_document_by_note_id(note_id) is None
+
+
 def test_web_clipper_enrichment_conflict_flow(client_with_web_clipper_db: TestClient):
     client = client_with_web_clipper_db
     db = client.app.state.web_clipper_db
