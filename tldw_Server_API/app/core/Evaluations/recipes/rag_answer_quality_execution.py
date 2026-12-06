@@ -1,4 +1,8 @@
-"""Fixed-context execution helpers for the RAG answer-quality recipe."""
+"""Execute fixed- and live-context RAG answer-quality comparisons.
+
+A live worker attempt retrieves once per owner-scoped dataset row. Each model
+generates and scores independently against the evidence saved for that row.
+"""
 
 from __future__ import annotations
 
@@ -11,6 +15,8 @@ import statistics
 import time
 import unicodedata
 from collections.abc import Mapping
+from contextlib import nullcontext
+from copy import deepcopy
 from typing import Any
 
 import regex
@@ -198,22 +204,27 @@ def _execute_rag_answer_quality_recipe_run(
             {key: value for key, value in live_retrieval_request.items() if key != "query"}
         )
 
-    for candidate in candidates:
-        candidate_results.append(
-            _execute_candidate(
-                candidate=candidate,
-                dataset=dataset,
-                run_config=run_config,
-                evaluation_mode=evaluation_mode,
-                supervision_mode=supervision_mode,
-                grounding_threshold=grounding_threshold,
-                weights=normalized_weights,
-                user_id=user_id,
-                retrieval_baseline_ref=run_config.get("retrieval_baseline_ref"),
-                live_retrieval_request=live_retrieval_request,
-                run_retrieval_preset_hash=retrieval_preset_hash,
+    with asyncio.Runner() if evaluation_mode == "live_end_to_end" else nullcontext() as retrieval_runner:
+        for candidate in candidates:
+            # The first candidate's retained report already owns the ordered evidence.
+            # Reuse it by sample position without building a second dataset-sized cache.
+            frozen_samples = candidate_results[0]["sample_results"] if retrieval_runner and candidate_results else None
+            candidate_results.append(
+                _execute_candidate(
+                    candidate=candidate,
+                    dataset=dataset,
+                    run_config=run_config,
+                    retrieval_runner=retrieval_runner,
+                    frozen_samples=frozen_samples,
+                    supervision_mode=supervision_mode,
+                    grounding_threshold=grounding_threshold,
+                    weights=normalized_weights,
+                    user_id=user_id,
+                    retrieval_baseline_ref=run_config.get("retrieval_baseline_ref"),
+                    live_retrieval_request=live_retrieval_request,
+                    run_retrieval_preset_hash=retrieval_preset_hash,
+                )
             )
-        )
 
     recipe_report_inputs = {
         "dataset_mode": record.metadata.get("dataset_mode"),
@@ -242,7 +253,8 @@ def _execute_candidate(
     candidate: dict[str, Any],
     dataset: list[dict[str, Any]],
     run_config: dict[str, Any],
-    evaluation_mode: str,
+    retrieval_runner: asyncio.Runner | None,
+    frozen_samples: list[dict[str, Any]] | None,
     supervision_mode: str,
     grounding_threshold: float,
     weights: dict[str, float],
@@ -260,13 +272,14 @@ def _execute_candidate(
         query = _extract_query(sample)
         if not query:
             raise ValueError(f"Dataset sample {index} is missing a query.")
-        retrieval_preset_hash = None
-        if evaluation_mode == "live_end_to_end":
-            contexts, retrieval_preset_hash = _resolve_live_contexts(
+        if frozen_samples is not None:
+            contexts = deepcopy(frozen_samples[index]["retrieved_contexts"])
+        elif retrieval_runner is not None:
+            contexts = _resolve_live_contexts(
+                runner=retrieval_runner,
                 query=query,
                 user_id=user_id,
                 retrieval_request=live_retrieval_request,
-                retrieval_preset_hash=run_retrieval_preset_hash,
             )
         else:
             contexts = _resolve_fixed_contexts(sample=sample, run_config=run_config)
@@ -278,12 +291,13 @@ def _execute_candidate(
         expected_behavior = _extract_expected_behavior(sample)
         sample_id = _extract_sample_id(sample, index)
 
+        generation_contexts = deepcopy(contexts)
         started = time.perf_counter()
         answer = _generate_answer_for_candidate(
             provider=provider,
             model=model,
             query=query,
-            contexts=contexts,
+            contexts=generation_contexts,
             run_config=run_config,
             candidate=candidate,
         )
@@ -292,7 +306,7 @@ def _execute_candidate(
 
         score_bundle = _score_sample(
             query=query,
-            contexts=contexts,
+            contexts=deepcopy(contexts),
             answer=answer,
             reference_answer=reference_answer,
             expected_behavior=expected_behavior,
@@ -311,7 +325,7 @@ def _execute_candidate(
                 or run_config.get("context_snapshot_ref"),
                 "retrieved_contexts": contexts,
                 "retrieval_baseline_ref": retrieval_baseline_ref,
-                "retrieval_preset_hash": retrieval_preset_hash,
+                "retrieval_preset_hash": run_retrieval_preset_hash,
                 "reference_answer": reference_answer,
                 "answer": answer,
                 "latency_ms": latency_ms,
@@ -402,16 +416,16 @@ def _generate_answer_for_candidate(
 
 def _resolve_live_contexts(
     *,
+    runner: asyncio.Runner,
     query: str,
     user_id: str | None,
     retrieval_request: dict[str, Any] | None,
-    retrieval_preset_hash: str | None,
-) -> tuple[list[dict[str, Any]], str]:
+) -> list[dict[str, Any]]:
     if not retrieval_request:
         raise ValueError("rag_answer_quality live_end_to_end runs require a resolved retrieval request.")
-    request_payload = dict(retrieval_request)
+    request_payload = deepcopy(retrieval_request)
     request_payload["query"] = query
-    response = asyncio.run(
+    response = runner.run(
         run_live_retrieval_request(
             request_payload=request_payload,
             user_id=user_id,
@@ -420,7 +434,7 @@ def _resolve_live_contexts(
     contexts = _extract_live_contexts(response)
     if not contexts:
         raise ValueError("rag_answer_quality live_end_to_end retrieval returned no contexts.")
-    return contexts, str(retrieval_preset_hash or "")
+    return contexts
 
 
 async def run_live_retrieval_request(
