@@ -1643,14 +1643,15 @@ def _fallback_title_from_filename(file_name: str | None) -> str | None:
     return stem[:255] if stem else None
 
 
-def _extract_json_note_rows(payload: Any) -> list[dict[str, Any]]:
+def _extract_json_note_rows(payload: Any) -> list[Any]:
+    """Keep every source row so the importer can report failures by position."""
     if isinstance(payload, list):
-        return [item for item in payload if isinstance(item, dict)]
+        return payload
     if isinstance(payload, dict):
         for key in ("notes", "data", "items", "results"):
             candidate = payload.get(key)
             if isinstance(candidate, list):
-                return [item for item in candidate if isinstance(item, dict)]
+                return candidate
         if any(key in payload for key in ("title", "content", "id", "metadata", "keywords")):
             return [payload]
     raise InputError(  # noqa: TRY003
@@ -3762,6 +3763,7 @@ async def export_notes_post_csv(
     "/import",
     response_model=NotesImportResponse,
     summary="Import notes from JSON or Markdown",
+    description="JSON row counts include invalid entries. Per-file validation errors use one-based row positions, and valid siblings can still be imported.",
     tags=["notes"],
 )
 async def import_notes(
@@ -3823,6 +3825,8 @@ async def import_notes(
                     file_result.detected_notes = len(raw_rows)
                     for row_index, row in enumerate(raw_rows, start=1):
                         try:
+                            if not isinstance(row, dict):
+                                raise InputError("A note row must be a JSON object.")  # noqa: TRY003
                             parsed_notes.append(_normalize_import_note_row(row, fallback_title=fallback_title))
                         except _NOTES_NONCRITICAL_EXCEPTIONS as row_err:
                             file_result.failed_count += 1
