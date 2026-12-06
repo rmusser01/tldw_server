@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { Modal, Form, InputNumber, Select, notification, Spin } from "antd"
+import { Modal, Form, Input, InputNumber, Select, notification, Spin } from "antd"
 import { Sparkles } from "lucide-react"
 import React from "react"
 import { useTranslation } from "react-i18next"
@@ -24,6 +24,7 @@ type TestCaseGenerateModalProps = {
 
 type FormValues = {
   prompt_id?: number
+  base_on_description?: string
   count: number
   provider?: string
   model_name?: string
@@ -74,10 +75,24 @@ export const TestCaseGenerateModal: React.FC<TestCaseGenerateModalProps> = ({
   })
 
   const handleSubmit = (values: FormValues) => {
+    const selectedPrompt = prompts.find((p) => p.id === values.prompt_id)
+    const description =
+      values.base_on_description?.trim() ||
+      (selectedPrompt
+        ? [
+            selectedPrompt.name,
+            selectedPrompt.system_prompt,
+            selectedPrompt.user_prompt
+          ]
+            .filter(Boolean)
+            .join("\n")
+            .slice(0, 2000)
+        : undefined)
     const payload: GenerateTestCasesPayload = {
       project_id: projectId,
       prompt_id: values.prompt_id,
-      count: values.count,
+      num_cases: values.count,
+      base_on_description: description,
       provider: values.provider || modelTarget.provider,
       model: values.model_name || modelTarget.model
     }
@@ -149,6 +164,24 @@ export const TestCaseGenerateModal: React.FC<TestCaseGenerateModalProps> = ({
                   label: p.name,
                   value: p.id
                 }))}
+              />
+            </Form.Item>
+
+            <Form.Item
+              name="base_on_description"
+              label={t("managePrompts.studio.testCases.form.description", {
+                defaultValue: "Scenario / Task Description (optional when prompt selected)"
+              })}
+            >
+              <Input.TextArea
+                rows={2}
+                placeholder={t(
+                  "managePrompts.studio.testCases.form.descriptionPlaceholder",
+                  {
+                    defaultValue:
+                      "Describe the kinds of inputs and edge cases to generate..."
+                  }
+                )}
               />
             </Form.Item>
 

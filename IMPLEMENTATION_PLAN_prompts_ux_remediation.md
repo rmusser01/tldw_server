@@ -1,7 +1,7 @@
 # `/prompts` & Cross-App Prompt Ecosystem UX Remediation Plan (`TASK-16057` / `ADR-147`)
 
-**Task:** `TASK-16057`  
-**Governing ADR:** `Docs/ADR/147-prompts-workspace-ia-canonical-library-sync-and-ecosystem-boundaries.md`  
+**Task:** `TASK-16057`
+**Governing ADR:** `Docs/ADR/147-prompts-workspace-ia-canonical-library-sync-and-ecosystem-boundaries.md`
 **Audit Baseline:** Consultant UX Audit Report (`prompts_ux_audit_2026_12.md`) + Owner Product Decisions 1–5
 
 ---

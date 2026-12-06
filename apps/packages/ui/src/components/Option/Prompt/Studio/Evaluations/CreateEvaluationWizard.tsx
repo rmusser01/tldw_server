@@ -78,10 +78,16 @@ export const CreateEvaluationWizard: React.FC<CreateEvaluationWizardProps> = ({
       .then((defaults) => {
         if (cancelled || !defaults) return
         const patch: Partial<FormValues> = {}
-        if (typeof defaults.evalTemperature === "number") {
+        if (
+          typeof defaults.evalTemperature === "number" &&
+          !form.isFieldTouched("temperature")
+        ) {
           patch.temperature = defaults.evalTemperature
         }
-        if (typeof defaults.evalMaxTokens === "number") {
+        if (
+          typeof defaults.evalMaxTokens === "number" &&
+          !form.isFieldTouched("max_tokens")
+        ) {
           patch.max_tokens = defaults.evalMaxTokens
         }
         if (Object.keys(patch).length > 0) {

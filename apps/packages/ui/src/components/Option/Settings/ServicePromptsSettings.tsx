@@ -561,7 +561,6 @@ export const ServicePromptsSettings = () => {
   const isSaving = activeKind === "save"
   const isResetting = activeKind === "reset"
   const [catalogSearch, setCatalogSearch] = React.useState("")
-  const [onlyCustomized, setOnlyCustomized] = React.useState(false)
 
   const replaceHistoryForwardEntryToken = React.useCallback(
     (token: string | null) => {
@@ -1896,17 +1895,8 @@ export const ServicePromptsSettings = () => {
             >
               {(() => {
                 const allDefs = catalogQuery.data ?? []
-                const customizedCount = allDefs.filter(
-                  (d) => (d as any)?.is_customized || (d as any)?.has_override
-                ).length
                 const normalizedSearch = catalogSearch.trim().toLowerCase()
                 const filteredDefs = allDefs.filter((definition) => {
-                  if (
-                    onlyCustomized &&
-                    !((definition as any)?.is_customized || (definition as any)?.has_override)
-                  ) {
-                    return false
-                  }
                   if (!normalizedSearch) return true
                   const label = definitionLabel(definition).toLowerCase()
                   const desc = getDefinitionText(definition, "description", t).toLowerCase()
@@ -1943,22 +1933,6 @@ export const ServicePromptsSettings = () => {
                         <span>
                           {filteredDefs.length} / {allDefs.length}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => setOnlyCustomized((prev) => !prev)}
-                          aria-pressed={onlyCustomized}
-                          data-testid="service-prompt-customized-filter"
-                          className={`rounded-full border px-2 py-0.5 text-xs transition-colors ${
-                            onlyCustomized
-                              ? "border-primary/40 bg-primary/10 font-medium text-primary-text"
-                              : "border-border bg-surface text-text-muted hover:text-text"
-                          }`}
-                        >
-                          {t("servicePrompts.customizedFilter", {
-                            defaultValue: "Customized ({{count}})",
-                            count: customizedCount
-                          })}
-                        </button>
                       </div>
                     </div>
 

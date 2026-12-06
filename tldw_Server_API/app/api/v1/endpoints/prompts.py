@@ -1840,7 +1840,7 @@ async def get_collection(
 async def delete_collection(
     collection_id: int,
     db: PromptsDatabase = Depends(get_prompts_db_for_user),
-):
+) -> dict[str, Any]:
     try:
         deleted = db.delete_prompt_collection(collection_id)
         if not deleted:

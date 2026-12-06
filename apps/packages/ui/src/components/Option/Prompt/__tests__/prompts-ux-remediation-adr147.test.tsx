@@ -1,5 +1,5 @@
 import React from "react"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, renderHook, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { SyncStatusBadge } from "../SyncStatusBadge"
 import { buildSyncBatchPlan } from "../sync-batch-utils"
@@ -164,14 +164,9 @@ describe("ADR-147 Prompts UX remediation contracts", () => {
       message: {} as any,
       notification: {} as any
     })
-    let resolvedModal: any = null
-    const Probe = () => {
-      resolvedModal = useAntdModal()
-      return null
-    }
-    render(<Probe />)
-    expect(typeof resolvedModal?.confirm).toBe("function")
-    expect(resolvedModal).toBe(Modal)
+    const { result } = renderHook(() => useAntdModal())
+    expect(typeof result.current?.confirm).toBe("function")
+    expect(result.current).toBe(Modal)
     spy.mockRestore()
   })
 })

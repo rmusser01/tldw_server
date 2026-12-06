@@ -13,6 +13,7 @@ import { PromptEditorAssistTab } from "./PromptEditorAssistTab"
 import {
   PromptFewShotEditor,
   normalizeFewShotPairs,
+  pairsToStudioFewShotExamples,
   type FewShotPair
 } from "./PromptFewShotEditor"
 import { StructuredPromptEditor } from "./Structured/StructuredPromptEditor"
@@ -99,7 +100,44 @@ const normalizePromptDraftSnapshot = (
         ? values.structuredPromptDefinition
         : null,
     keywords,
+    fewShotPairs: normalizeFewShotPairs(
+      values?.fewShotPairs ?? values?.fewShotExamples ?? values?.few_shot_examples
+    ),
     changeDescription: normalizeString(values?.changeDescription)
+  }
+}
+
+const applyRoleTextToStructuredDefinition = (
+  definition: StructuredPromptDefinition,
+  role: "system" | "user",
+  nextText: string
+): StructuredPromptDefinition => {
+  const trimmed = nextText.trim()
+  const roleGroup = role === "system" ? ["system", "developer"] : ["user"]
+  const existingBlocks = Array.isArray(definition.blocks) ? definition.blocks : []
+  const keptBlocks = existingBlocks.filter((block) => !roleGroup.includes(block.role))
+  const matchingBlocks = existingBlocks.filter((block) => roleGroup.includes(block.role))
+  const nextOrder = matchingBlocks[0]?.order ?? (role === "system" ? 10 : 20)
+  const updatedBlocks = trimmed
+    ? [
+        ...keptBlocks,
+        {
+          id: matchingBlocks[0]?.id ?? (role === "system" ? "legacy_system" : "legacy_user"),
+          name:
+            matchingBlocks[0]?.name ??
+            (role === "system" ? "System Instructions" : "User Prompt"),
+          role,
+          kind: matchingBlocks[0]?.kind ?? (role === "system" ? "instructions" : "task"),
+          content: trimmed,
+          enabled: true,
+          order: nextOrder,
+          is_template: trimmed.includes("{{")
+        }
+      ].sort((a, b) => a.order - b.order)
+    : keptBlocks
+  return {
+    ...definition,
+    blocks: updatedBlocks.length > 0 ? updatedBlocks : existingBlocks
   }
 }
 
@@ -262,6 +300,13 @@ export const PromptFullPageEditor: React.FC<PromptFullPageEditorProps> = ({
           recovered.structuredPromptDefinition ||
             createDefaultStructuredPromptDefinition()
         )
+        setFewShotPairs(
+          normalizeFewShotPairs(
+            recovered.fewShotPairs ??
+              recovered.fewShotExamples ??
+              recovered.few_shot_examples
+          )
+        )
         setStructuredPreviewResult(null)
         setDirty(true)
         return
@@ -285,8 +330,8 @@ export const PromptFullPageEditor: React.FC<PromptFullPageEditorProps> = ({
 
   useEffect(() => {
     if (!open || !dirty) return
-    saveDraft(form.getFieldsValue(true))
-  }, [open, dirty, promptFormat, structuredPromptDefinition, form, saveDraft])
+    saveDraft({ ...form.getFieldsValue(true), fewShotPairs })
+  }, [open, dirty, promptFormat, structuredPromptDefinition, fewShotPairs, form, saveDraft])
 
   useEffect(() => {
     if (!open || !dirty) return
@@ -298,7 +343,10 @@ export const PromptFullPageEditor: React.FC<PromptFullPageEditorProps> = ({
   }, [open, dirty])
 
   const handleRequestClose = useCallback(() => {
-    const currentSnapshot = normalizePromptDraftSnapshot(form.getFieldsValue(true))
+    const currentSnapshot = normalizePromptDraftSnapshot({
+      ...form.getFieldsValue(true),
+      fewShotPairs
+    })
     const hasDirtyValues =
       dirty ||
       stableSerializePromptSnapshot(currentSnapshot) !==
@@ -311,7 +359,7 @@ export const PromptFullPageEditor: React.FC<PromptFullPageEditorProps> = ({
 
     clearDraft()
     onClose()
-  }, [clearDraft, dirty, form, initialSnapshot, onClose])
+  }, [clearDraft, dirty, fewShotPairs, form, initialSnapshot, onClose])
 
   const handleConfirmDiscard = useCallback(() => {
     setUnsavedModalOpen(false)
@@ -357,9 +405,7 @@ export const PromptFullPageEditor: React.FC<PromptFullPageEditorProps> = ({
         promptSchemaVersion: promptFormat === "structured" ? 1 : null,
         structuredPromptDefinition:
           promptFormat === "structured" ? structuredPromptDefinition : null,
-        fewShotExamples: fewShotPairs.filter(
-          (p) => p.input.trim().length > 0 || p.output.trim().length > 0
-        ),
+        fewShotExamples: pairsToStudioFewShotExamples(fewShotPairs),
         keywords,
         name: (values.name || "").trim(),
         author: (values.author || "").trim(),
@@ -701,7 +747,7 @@ export const PromptFullPageEditor: React.FC<PromptFullPageEditorProps> = ({
             onFinish={handleFinish}
             onValuesChange={(_changed, values) => {
               setDirty(true)
-              saveDraft(values)
+              saveDraft({ ...values, fewShotPairs })
             }}
             className="mx-auto max-w-2xl space-y-6"
           >
@@ -985,13 +1031,43 @@ export const PromptFullPageEditor: React.FC<PromptFullPageEditorProps> = ({
                 contextKey={`${draftScopeKey}:${initialValues?.id || "new"}`}
                 onApplySystemPrompt={(next) => {
                   form.setFieldValue("system_prompt", next)
+                  if (promptFormat === "structured") {
+                    const updatedDef = applyRoleTextToStructuredDefinition(
+                      structuredPromptDefinition,
+                      "system",
+                      next
+                    )
+                    setStructuredPromptDefinition(updatedDef)
+                    setStructuredPreviewResult(null)
+                    saveDraft({
+                      ...form.getFieldsValue(true),
+                      structuredPromptDefinition: updatedDef,
+                      fewShotPairs
+                    })
+                  } else {
+                    saveDraft({ ...form.getFieldsValue(true), fewShotPairs })
+                  }
                   setDirty(true)
-                  saveDraft(form.getFieldsValue(true))
                 }}
                 onApplyUserPrompt={(next) => {
                   form.setFieldValue("user_prompt", next)
+                  if (promptFormat === "structured") {
+                    const updatedDef = applyRoleTextToStructuredDefinition(
+                      structuredPromptDefinition,
+                      "user",
+                      next
+                    )
+                    setStructuredPromptDefinition(updatedDef)
+                    setStructuredPreviewResult(null)
+                    saveDraft({
+                      ...form.getFieldsValue(true),
+                      structuredPromptDefinition: updatedDef,
+                      fewShotPairs
+                    })
+                  } else {
+                    saveDraft({ ...form.getFieldsValue(true), fewShotPairs })
+                  }
                   setDirty(true)
-                  saveDraft(form.getFieldsValue(true))
                 }}
               />
             )}

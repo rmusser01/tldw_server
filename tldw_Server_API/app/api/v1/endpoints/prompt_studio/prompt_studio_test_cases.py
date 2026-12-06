@@ -1262,16 +1262,27 @@ async def generate_test_cases(
             )
 
         # Generate based on strategy
+        description = (generate_request.base_on_description or "").strip() or None
+        if not description and generate_request.prompt_id is not None:
+            ref_prompt = db.get_prompt(generate_request.prompt_id)
+            if ref_prompt and ref_prompt.get("project_id") == generate_request.project_id:
+                parts = [
+                    str(ref_prompt.get("name") or "").strip(),
+                    str(ref_prompt.get("system_prompt") or "").strip(),
+                    str(ref_prompt.get("user_prompt") or "").strip(),
+                ]
+                description = "\n".join(p for p in parts if p)[:2000] or None
+
         if generate_request.generation_strategy == "diverse" and generate_request.signature_id:
             generated = generator.generate_diverse_cases(
                 project_id=generate_request.project_id,
                 signature_id=generate_request.signature_id,
                 num_cases=generate_request.num_cases
             )
-        elif generate_request.base_on_description:
+        elif description:
             generated = generator.generate_from_description(
                 project_id=generate_request.project_id,
-                description=generate_request.base_on_description,
+                description=description,
                 num_cases=generate_request.num_cases,
                 signature_id=generate_request.signature_id,
                 prompt_id=generate_request.prompt_id
@@ -1279,7 +1290,7 @@ async def generate_test_cases(
         else:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Must provide either signature_id for diverse generation or base_on_description"
+                detail="Must provide signature_id, prompt_id, or base_on_description"
             )
 
         logger.info(f"User {user_context['user_id']} generated {len(generated)} test cases")

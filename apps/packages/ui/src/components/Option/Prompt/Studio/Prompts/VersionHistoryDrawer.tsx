@@ -261,6 +261,15 @@ export const VersionHistoryDrawer: React.FC<VersionHistoryDrawerProps> = ({
   ) => {
     const sections: Array<{ label: string; content: string }> = []
 
+    if (prompt?.name?.trim()) {
+      sections.push({
+        label: t("managePrompts.form.name.label", {
+          defaultValue: "Name"
+        }),
+        content: prompt.name.trim()
+      })
+    }
+
     if (prompt?.system_prompt?.trim()) {
       sections.push({
         label: t("managePrompts.form.systemPrompt.shortLabel", {
@@ -285,6 +294,24 @@ export const VersionHistoryDrawer: React.FC<VersionHistoryDrawerProps> = ({
           defaultValue: "Structured definition"
         }),
         content: JSON.stringify(prompt.prompt_definition, null, 2)
+      })
+    }
+
+    if (Array.isArray(prompt?.few_shot_examples) && prompt.few_shot_examples.length > 0) {
+      sections.push({
+        label: t("managePrompts.studio.prompts.fewShotExamples", {
+          defaultValue: "Few-shot examples"
+        }),
+        content: JSON.stringify(prompt.few_shot_examples, null, 2)
+      })
+    }
+
+    if (Array.isArray(prompt?.modules_config) && prompt.modules_config.length > 0) {
+      sections.push({
+        label: t("managePrompts.studio.prompts.modulesConfig", {
+          defaultValue: "Modules config"
+        }),
+        content: JSON.stringify(prompt.modules_config, null, 2)
       })
     }
 
@@ -491,6 +518,20 @@ export const VersionHistoryDrawer: React.FC<VersionHistoryDrawerProps> = ({
               {selectedVersionPrompt && currentPrompt && (
                 compareMode === "diff" ? (
                   <div className="space-y-3" data-testid="version-history-inline-diff">
+                    {selectedVersionPrompt.name !== currentPrompt.name && (
+                      <div className="space-y-1">
+                        <p className="text-xs font-medium uppercase tracking-wide text-text-muted">
+                          {t("managePrompts.form.name.label", {
+                            defaultValue: "Name"
+                          })}{" "}
+                          (v{selectedVersionMeta.version_number} → v{currentVersion ?? "-"})
+                        </p>
+                        <PromptDiff
+                          original={selectedVersionPrompt.name ?? ""}
+                          candidate={currentPrompt.name ?? ""}
+                        />
+                      </div>
+                    )}
                     {(selectedVersionPrompt.system_prompt || currentPrompt.system_prompt) && (
                       <div className="space-y-1">
                         <p className="text-xs font-medium uppercase tracking-wide text-text-muted">
@@ -535,6 +576,54 @@ export const VersionHistoryDrawer: React.FC<VersionHistoryDrawerProps> = ({
                           candidate={
                             currentPrompt.prompt_definition
                               ? JSON.stringify(currentPrompt.prompt_definition, null, 2)
+                              : ""
+                          }
+                        />
+                      </div>
+                    )}
+                    {((Array.isArray(selectedVersionPrompt.few_shot_examples) &&
+                      selectedVersionPrompt.few_shot_examples.length > 0) ||
+                      (Array.isArray(currentPrompt.few_shot_examples) &&
+                        currentPrompt.few_shot_examples.length > 0)) && (
+                      <div className="space-y-1">
+                        <p className="text-xs font-medium uppercase tracking-wide text-text-muted">
+                          {t("managePrompts.studio.prompts.fewShotExamples", {
+                            defaultValue: "Few-shot examples"
+                          })}
+                        </p>
+                        <PromptDiff
+                          original={
+                            selectedVersionPrompt.few_shot_examples
+                              ? JSON.stringify(selectedVersionPrompt.few_shot_examples, null, 2)
+                              : ""
+                          }
+                          candidate={
+                            currentPrompt.few_shot_examples
+                              ? JSON.stringify(currentPrompt.few_shot_examples, null, 2)
+                              : ""
+                          }
+                        />
+                      </div>
+                    )}
+                    {((Array.isArray(selectedVersionPrompt.modules_config) &&
+                      selectedVersionPrompt.modules_config.length > 0) ||
+                      (Array.isArray(currentPrompt.modules_config) &&
+                        currentPrompt.modules_config.length > 0)) && (
+                      <div className="space-y-1">
+                        <p className="text-xs font-medium uppercase tracking-wide text-text-muted">
+                          {t("managePrompts.studio.prompts.modulesConfig", {
+                            defaultValue: "Modules config"
+                          })}
+                        </p>
+                        <PromptDiff
+                          original={
+                            selectedVersionPrompt.modules_config
+                              ? JSON.stringify(selectedVersionPrompt.modules_config, null, 2)
+                              : ""
+                          }
+                          candidate={
+                            currentPrompt.modules_config
+                              ? JSON.stringify(currentPrompt.modules_config, null, 2)
                               : ""
                           }
                         />

@@ -849,7 +849,10 @@ export async function importTestCases(payload: TestCaseImportPayload) {
 export type GenerateTestCasesPayload = {
   project_id: number
   prompt_id?: number
+  num_cases?: number
   count?: number
+  generation_strategy?: string
+  base_on_description?: string
   seed_examples?: Array<{
     inputs: Record<string, any>
     expected_outputs?: Record<string, any>
@@ -860,10 +863,14 @@ export type GenerateTestCasesPayload = {
 }
 
 export async function generateTestCases(payload: GenerateTestCasesPayload) {
+  const { count, ...rest } = payload
   return await apiSend<StandardResponse<TestCase[]>>({
     path: "/api/v1/prompt-studio/test-cases/generate",
     method: "POST",
-    body: payload
+    body: {
+      ...rest,
+      num_cases: payload.num_cases ?? count ?? 5
+    }
   })
 }
 

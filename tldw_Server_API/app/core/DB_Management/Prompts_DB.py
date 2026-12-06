@@ -2328,6 +2328,18 @@ class PromptsDatabase:
             raise DatabaseError(f"Failed to update prompt collection: {e}") from e  # noqa: TRY003
 
     def delete_prompt_collection(self, collection_id: int) -> bool:
+        """Delete a prompt collection and its membership rows in PromptCollectionItems.
+
+        Args:
+            collection_id: Positive integer ID of the collection to delete.
+
+        Returns:
+            True if the collection existed and was deleted, False if not found.
+
+        Raises:
+            InputError: If ``collection_id`` is not a positive integer.
+            DatabaseError: If a database error occurs during deletion.
+        """
         if not isinstance(collection_id, int) or collection_id <= 0:
             raise InputError("Collection ID must be a positive integer.")  # noqa: TRY003
 

@@ -2519,10 +2519,13 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
                           cancelText: t("common:cancel", { defaultValue: "Cancel" })
                         })
                         if (!ok) return
-                        for (const id of ids) {
-                          editor.permanentDeletePromptMutation(id)
-                        }
-                        bulk.setTrashSelectedRowKeys([])
+                        const results = await Promise.allSettled(
+                          ids.map((id) => editor.permanentDeletePromptAsync(id))
+                        )
+                        const failedIds = ids.filter(
+                          (_, idx) => results[idx].status === "rejected"
+                        )
+                        bulk.setTrashSelectedRowKeys(failedIds)
                       }}
                       className="inline-flex min-h-8 items-center gap-1 rounded border border-danger/30 px-3 py-1.5 text-sm text-danger hover:bg-danger/10"
                     >

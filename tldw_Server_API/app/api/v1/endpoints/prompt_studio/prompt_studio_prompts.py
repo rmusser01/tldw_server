@@ -1369,7 +1369,7 @@ async def delete_prompt(
     except HTTPException:
         raise
     except (DatabaseError, InputError) as e:
-        logger.error("Prompt studio storage error deleting prompt {}", prompt_id)
+        logger.exception("Prompt studio storage error deleting prompt {}", prompt_id)
         raise map_db_error_to_http(
             e,
             default_detail="Failed to delete prompt",

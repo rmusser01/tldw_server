@@ -1711,14 +1711,17 @@ export async function syncPromptToLibraryDb(
   serverLibraryUuid?: string
   error?: string
 }> {
+  let local: LocalPrompt | undefined
+  let isStudioLinked = false
   try {
     const ownerId = await resolvePromptOwnerId(expectedOwnerId)
     const dbInstance = new PageAssistDatabase()
-    const local = await dbInstance.getPromptById(localId, ownerId)
+    local = await dbInstance.getPromptById(localId, ownerId)
     if (!local) {
       return { success: false, error: "Prompt not found" }
     }
     assertPromptOwnedBy(local, ownerId)
+    isStudioLinked = local.serverId != null || local.studioProjectId != null
 
     const systemPrompt =
       local.system_prompt || (local.is_system ? local.content : "") || ""
@@ -1753,8 +1756,13 @@ export async function syncPromptToLibraryDb(
     await db.prompts.update(localId, {
       serverLibraryId: record.id,
       serverLibraryUuid: record.uuid || local.serverLibraryUuid,
-      syncStatus: "synced",
-      lastSyncedAt: Date.now()
+      // Preserve Prompt Studio syncStatus/lastSyncedAt for Studio-linked prompts so pending Studio edits aren't hidden.
+      ...(isStudioLinked
+        ? {}
+        : {
+            syncStatus: "synced" as const,
+            lastSyncedAt: Date.now()
+          })
     })
 
     return {
@@ -1763,6 +1771,13 @@ export async function syncPromptToLibraryDb(
       serverLibraryUuid: record.uuid
     }
   } catch (error: any) {
+    if (local && !isStudioLinked) {
+      try {
+        await db.prompts.update(localId, { syncStatus: "error" })
+      } catch {
+        // Ignore secondary Dexie update failure while returning original error.
+      }
+    }
     return {
       success: false,
       error: error?.message || "Failed to sync prompt to library"

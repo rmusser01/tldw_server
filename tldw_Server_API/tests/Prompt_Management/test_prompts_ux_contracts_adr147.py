@@ -149,3 +149,65 @@ def test_prompt_studio_delete_prompt_soft_deletes_prompt_with_access_check(
 
     delete_missing = client.delete(f"/api/v1/prompt-studio/prompts/delete/{prompt_id}")
     assert delete_missing.status_code == 404
+
+
+def test_prompt_studio_delete_prompt_permanent_detaches_child_versions_and_optimizations(
+    studio_db: PromptStudioDatabase,
+) -> None:
+    project = studio_db.create_project(name="Permanent Delete FK Project", user_id="1")
+    v1 = studio_db.create_prompt(
+        project_id=project["id"],
+        name="Versioned Prompt",
+        system_prompt="System v1",
+        user_prompt="User v1",
+    )
+    v2 = studio_db.create_prompt(
+        project_id=project["id"],
+        name="Versioned Prompt Child",
+        system_prompt="System v2",
+        user_prompt="User v2",
+        parent_version_id=v1["id"],
+    )
+    opt = studio_db.create_optimization(
+        project_id=project["id"],
+        initial_prompt_id=v2["id"],
+        optimizer_type="iterative",
+        name="Opt referencing v1",
+    )
+    studio_db.update_optimization(opt["id"], {"optimized_prompt_id": v1["id"]})
+
+    client = _make_studio_client(studio_db)
+    resp = client.delete(f"/api/v1/prompt-studio/prompts/delete/{v1['id']}?permanent=true")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"]["permanent"] is True
+    assert studio_db.get_prompt(v1["id"], include_deleted=True) is None
+
+    remaining_v2 = studio_db.get_prompt(v2["id"])
+    assert remaining_v2 is not None
+    assert remaining_v2["parent_version_id"] is None
+
+
+def test_prompt_studio_generate_test_cases_derives_description_from_prompt_id(
+    studio_db: PromptStudioDatabase,
+) -> None:
+    project = studio_db.create_project(name="Generate Cases Project", user_id="1")
+    prompt = studio_db.create_prompt(
+        project_id=project["id"],
+        name="Meeting Summarizer",
+        system_prompt="Summarize action items concisely.",
+        user_prompt="Transcript: {{transcript}}",
+    )
+    client = _make_studio_client(studio_db)
+
+    resp = client.post(
+        "/api/v1/prompt-studio/test-cases/generate",
+        json={
+            "project_id": project["id"],
+            "prompt_id": prompt["id"],
+            "num_cases": 3,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    payload = resp.json()
+    assert payload["success"] is True
+    assert len(payload["data"]) == 3

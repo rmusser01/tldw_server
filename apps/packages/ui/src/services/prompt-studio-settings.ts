@@ -36,10 +36,25 @@ const DEFAULTS: Required<PromptStudioDefaults> = {
 const PROMPT_STUDIO_DEFAULTS_SETTING = defineSetting(
   STORAGE_KEY,
   DEFAULTS,
-  (value) => ({
-    ...DEFAULTS,
-    ...(value && typeof value === "object" ? value : {})
-  })
+  (value) => {
+    const raw =
+      value && typeof value === "object"
+        ? (value as Partial<PromptStudioDefaults>)
+        : null
+    const hasLegacyCustomExecute = Boolean(
+      raw &&
+        (Object.prototype.hasOwnProperty.call(raw, "executeProvider") ||
+          Object.prototype.hasOwnProperty.call(raw, "executeModel"))
+    )
+    return {
+      ...DEFAULTS,
+      ...(raw ?? {}),
+      hasCustomExecuteDefaults:
+        typeof raw?.hasCustomExecuteDefaults === "boolean"
+          ? raw.hasCustomExecuteDefaults
+          : hasLegacyCustomExecute
+    }
+  }
 )
 
 /** Project IDs belong to the server/account; general editor preferences stay local. */

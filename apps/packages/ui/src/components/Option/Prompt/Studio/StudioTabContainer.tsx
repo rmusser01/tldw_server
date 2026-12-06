@@ -215,6 +215,28 @@ const StudioTabContent = ({ ownerId }: { ownerId: string }) => {
     evalMaxTokens: settingsDefaultsResponse?.evalMaxTokens ?? 512
   }
 
+  const [executeProviderDraft, setExecuteProviderDraft] = useState(
+    settingsDefaults.executeProvider ?? "openai"
+  )
+  const [executeModelDraft, setExecuteModelDraft] = useState(
+    settingsDefaults.executeModel ?? "gpt-3.5-turbo"
+  )
+  const [evalModelNameDraft, setEvalModelNameDraft] = useState(
+    settingsDefaults.evalModelName ?? "gpt-3.5-turbo"
+  )
+
+  useEffect(() => {
+    if (!settingsDefaultsResponse) return
+    setExecuteProviderDraft(settingsDefaultsResponse.executeProvider ?? "openai")
+    setExecuteModelDraft(settingsDefaultsResponse.executeModel ?? "gpt-3.5-turbo")
+    setEvalModelNameDraft(settingsDefaultsResponse.evalModelName ?? "gpt-3.5-turbo")
+  }, [
+    settingsDefaultsResponse?.executeProvider,
+    settingsDefaultsResponse?.executeModel,
+    settingsDefaultsResponse?.evalModelName,
+    settingsDefaultsResponse
+  ])
+
   const { data: projectStatsResponse } = useQuery({
     queryKey: ["prompt-studio", "project-stats", selectedProjectId],
     queryFn: () => getProjectStats(selectedProjectId!),
@@ -748,18 +770,10 @@ const StudioTabContent = ({ ownerId }: { ownerId: string }) => {
         open={settingsDrawerOpen}
         onClose={() => {
           setSettingsDrawerOpen(false)
-          if (typeof window !== "undefined") {
-            try {
-              const params = new URLSearchParams(window.location.search)
-              if (params.get("settings") === "1") {
-                params.delete("settings")
-                const qs = params.toString()
-                const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`
-                window.history.replaceState(null, "", nextUrl)
-              }
-            } catch {
-              // ignore history errors
-            }
+          if (searchParams.get("settings") === "1") {
+            const nextParams = new URLSearchParams(searchParams)
+            nextParams.delete("settings")
+            setSearchParams(nextParams, { replace: true })
           }
         }}
         title={t("managePrompts.studio.settings.drawerTitle", {
@@ -815,24 +829,30 @@ const StudioTabContent = ({ ownerId }: { ownerId: string }) => {
                 <span className="text-xs text-text-muted">Provider</span>
                 <Input
                   size="small"
-                  defaultValue={settingsDefaults.executeProvider}
-                  onBlur={(e) =>
-                    updateSettingsMutation.mutate({
-                      executeProvider: e.target.value.trim() || "openai"
-                    })
-                  }
+                  value={executeProviderDraft}
+                  onChange={(e) => setExecuteProviderDraft(e.target.value)}
+                  onBlur={() => {
+                    const nextVal = executeProviderDraft.trim() || "openai"
+                    setExecuteProviderDraft(nextVal)
+                    if (nextVal !== settingsDefaults.executeProvider) {
+                      updateSettingsMutation.mutate({ executeProvider: nextVal })
+                    }
+                  }}
                 />
               </label>
               <label className="space-y-1">
                 <span className="text-xs text-text-muted">Model</span>
                 <Input
                   size="small"
-                  defaultValue={settingsDefaults.executeModel}
-                  onBlur={(e) =>
-                    updateSettingsMutation.mutate({
-                      executeModel: e.target.value.trim() || "gpt-3.5-turbo"
-                    })
-                  }
+                  value={executeModelDraft}
+                  onChange={(e) => setExecuteModelDraft(e.target.value)}
+                  onBlur={() => {
+                    const nextVal = executeModelDraft.trim() || "gpt-3.5-turbo"
+                    setExecuteModelDraft(nextVal)
+                    if (nextVal !== settingsDefaults.executeModel) {
+                      updateSettingsMutation.mutate({ executeModel: nextVal })
+                    }
+                  }}
                 />
               </label>
               <label className="space-y-1">
@@ -876,12 +896,15 @@ const StudioTabContent = ({ ownerId }: { ownerId: string }) => {
                 <span className="text-xs text-text-muted">Eval Model</span>
                 <Input
                   size="small"
-                  defaultValue={settingsDefaults.evalModelName}
-                  onBlur={(e) =>
-                    updateSettingsMutation.mutate({
-                      evalModelName: e.target.value.trim() || "gpt-3.5-turbo"
-                    })
-                  }
+                  value={evalModelNameDraft}
+                  onChange={(e) => setEvalModelNameDraft(e.target.value)}
+                  onBlur={() => {
+                    const nextVal = evalModelNameDraft.trim() || "gpt-3.5-turbo"
+                    setEvalModelNameDraft(nextVal)
+                    if (nextVal !== settingsDefaults.evalModelName) {
+                      updateSettingsMutation.mutate({ evalModelName: nextVal })
+                    }
+                  }}
                 />
               </label>
               <label className="space-y-1">

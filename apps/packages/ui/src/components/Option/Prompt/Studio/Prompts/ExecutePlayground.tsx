@@ -163,6 +163,12 @@ export const ExecutePlayground: React.FC<ExecutePlaygroundProps> = ({
   })
   const { reset: resetExecution } = executeMutation
 
+  const [savedDefaults, setSavedDefaults] = useState<{
+    executeProvider?: string
+    executeModel?: string
+    hasCustomExecuteDefaults?: boolean
+  } | null>(null)
+
   // Retire results belonging to a previous prompt, opening or mounted caller.
   useEffect(() => {
     let cancelled = false
@@ -171,6 +177,7 @@ export const ExecutePlayground: React.FC<ExecutePlaygroundProps> = ({
     setOutput(null)
     setExecutionStats(null)
     setExecutionError(null)
+    setSavedDefaults(null)
     if (open) {
       form.setFieldsValue({
         inputs: "{}",
@@ -178,40 +185,50 @@ export const ExecutePlayground: React.FC<ExecutePlaygroundProps> = ({
         model: undefined
       })
       if (typeof getPromptStudioDefaults === "function") {
-      void getPromptStudioDefaults()
-        .then((defaults) => {
-          if (cancelled || !defaults?.hasCustomExecuteDefaults) return
-          const nextValues: Partial<FormValues> = {}
-          if (
-            defaults.executeProvider &&
-            isValidExecuteProvider(providersCatalog, defaults.executeProvider)
-          ) {
-            nextValues.provider = defaults.executeProvider
-            if (
-              defaults.executeModel &&
-              isValidExecuteModel(
-                providersCatalog,
-                defaults.executeProvider,
-                defaults.executeModel
-              )
-            ) {
-              nextValues.model = defaults.executeModel
+        void getPromptStudioDefaults()
+          .then((defaults) => {
+            if (!cancelled && defaults) {
+              setSavedDefaults(defaults)
             }
-          }
-          if (Object.keys(nextValues).length > 0) {
-            form.setFieldsValue(nextValues)
-          }
-        })
-        .catch(() => {
-          // Ignore settings lookup errors when running in isolated contexts
-        })
+          })
+          .catch(() => {
+            // Ignore settings lookup errors when running in isolated contexts
+          })
       }
     }
     return () => {
       cancelled = true
       executionGeneration.current += 1
     }
-  }, [open, promptId, form, resetExecution, providersCatalog])
+  }, [open, promptId, form, resetExecution])
+
+  // Apply custom saved execute defaults once the providers catalog is ready, without resetting user edits or results.
+  useEffect(() => {
+    if (!open || !savedDefaults?.hasCustomExecuteDefaults) return
+    if (form.isFieldTouched("provider") || form.getFieldValue("provider")) return
+    const nextValues: Partial<FormValues> = {}
+    if (
+      savedDefaults.executeProvider &&
+      isValidExecuteProvider(providersCatalog, savedDefaults.executeProvider)
+    ) {
+      nextValues.provider = savedDefaults.executeProvider
+      if (
+        !form.isFieldTouched("model") &&
+        !form.getFieldValue("model") &&
+        savedDefaults.executeModel &&
+        isValidExecuteModel(
+          providersCatalog,
+          savedDefaults.executeProvider,
+          savedDefaults.executeModel
+        )
+      ) {
+        nextValues.model = savedDefaults.executeModel
+      }
+    }
+    if (Object.keys(nextValues).length > 0) {
+      form.setFieldsValue(nextValues)
+    }
+  }, [open, promptId, savedDefaults, providersCatalog, form])
 
   const handleClose = () => {
     executionGeneration.current += 1

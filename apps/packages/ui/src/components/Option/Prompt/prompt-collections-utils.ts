@@ -78,4 +78,3 @@ export const mergePromptIdsForCollection = (
     skipped
   }
 }
-
