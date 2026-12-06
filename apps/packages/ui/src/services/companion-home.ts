@@ -129,13 +129,17 @@ const normalizeInboxEntityType = (
 
 const routeForEntityType = (
   surface: CompanionHomeSurface,
-  entityType: CompanionHomeEntityType
+  entityType: CompanionHomeEntityType,
+  entityId?: string | null
 ): string | undefined => {
   if (surface === "sidepanel" && (entityType === "reading_item" || entityType === "note")) {
     return undefined
   }
   if (entityType === "reading_item") return "/collections"
-  if (entityType === "note") return "/notes"
+  if (entityType === "note") {
+    const normalized = typeof entityId === "string" ? entityId.trim() : ""
+    return normalized ? `/notes?note=${encodeURIComponent(normalized)}` : "/notes"
+  }
   return "/companion"
 }
 
@@ -196,7 +200,7 @@ const buildNoteItem = (
   title: note.title,
   summary: note.summary,
   updatedAt: note.updatedAt,
-  href: routeForEntityType(surface, "note")
+  href: routeForEntityType(surface, "note", note.id)
 })
 
 const normalizeActivityEntityType = (

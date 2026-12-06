@@ -7,8 +7,10 @@ type NotesGraphFiltersProps = {
   tagOptions: string[]
   tag: string | null
   linkedOnly: boolean
+  orphansOnly?: boolean
   onTagChange: (tag: string | null) => void
   onLinkedOnlyChange: (linkedOnly: boolean) => void
+  onOrphansOnlyChange?: (orphansOnly: boolean) => void
 }
 
 /**
@@ -20,8 +22,10 @@ const NotesGraphFilters: React.FC<NotesGraphFiltersProps> = ({
   tagOptions,
   tag,
   linkedOnly,
+  orphansOnly = false,
   onTagChange,
-  onLinkedOnlyChange
+  onLinkedOnlyChange,
+  onOrphansOnlyChange
 }) => {
   const { t } = useTranslation(["option"])
   const tagLabel = t("option:notesSearch.graphFilterTag", { defaultValue: "Tag" })
@@ -77,12 +81,33 @@ const NotesGraphFilters: React.FC<NotesGraphFiltersProps> = ({
         <input
           type="checkbox"
           checked={linkedOnly}
-          onChange={() => onLinkedOnlyChange(!linkedOnly)}
+          onChange={() => {
+            const next = !linkedOnly
+            onLinkedOnlyChange(next)
+            if (next && orphansOnly) onOrphansOnlyChange?.(false)
+          }}
         />
         {t("option:notesSearch.graphFilterLinkedOnly", {
           defaultValue: "Linked notes only"
         })}
       </label>
+      {onOrphansOnlyChange && (
+        <label className="flex h-9 items-center gap-2 whitespace-nowrap text-sm text-text">
+          <input
+            type="checkbox"
+            checked={orphansOnly}
+            onChange={() => {
+              const next = !orphansOnly
+              onOrphansOnlyChange(next)
+              if (next && linkedOnly) onLinkedOnlyChange(false)
+            }}
+            data-testid="notes-graph-filter-orphans"
+          />
+          {t("option:notesSearch.graphFilterOrphansOnly", {
+            defaultValue: "Unlinked notes only"
+          })}
+        </label>
+      )}
     </fieldset>
   )
 }

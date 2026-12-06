@@ -138,6 +138,7 @@ Small bug fixes, local implementation details, product copy, temporary experimen
 | [ADR-116](116-watchlists-feed-auto-pause.md) | Proposed | A Watchlists feed that cannot be reached 10 times in a row is paused with a `paused` status; only such checks count, and resuming starts it clean. |
 | [ADR-120](120-backend-aware-evaluations-persistence.md) | Accepted | Keep Evaluations persistence backend-aware with SQLite TEXT, PostgreSQL JSONB, and DB-owned JSON conversion for primary CRUD. |
 | [ADR-127](127-audit-migration-delivery-receipts.md) | Proposed | Keep a fingerprint per delivered audit event ID so migration can reconcile backdated and reused source rows after destination retention. |
+| [ADR-142](142-notes-workspace-ia-calm-writing-and-lifecycle-boundaries.md) | Accepted | Establish `/notes` 4-concept organization model (Collections with Manual + Smart Rules), calm zero-click editor with Right Inspector rail, Dark-Paper Studio with Light Print Preview toggle, `/notes?view=tasks` scope, Rich bridge parity, and Sync-aware Permanent Delete / Empty Trash. |
 
 The original backfill inventory is [the 2026-06-03 decision inventory](inventory/2026-06-03-decision-inventory.md). See the [2026-09-25 reconciliation](inventory/2026-09-25-decision-inventory-reconciliation.md) for current dispositions of its unresolved rows.
 

@@ -6,8 +6,15 @@ import {
   ChevronRight,
 } from 'lucide-react'
 import { bgRequest } from '@/services/background-proxy'
+import {
+  deleteManualNoteLink,
+  emptyNotesTrash as emptyNotesTrashApi,
+  purgeDeletedNote as purgeDeletedNoteApi,
+  searchNotesByTitle
+} from '@/services/notes-workspace'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useServerOnline } from '@/hooks/useServerOnline'
+import { useDebounce } from '@/hooks/useDebounce'
 import { useConfirmDanger, type ConfirmDangerOptions } from '@/components/Common/confirm-danger'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
@@ -33,7 +40,9 @@ import { watchServerChatLoadAuthority } from "@/services/server-chat-load-author
 import { fetchAllServerChatMessages, mapServerChatMessagesToPlaygroundMessages, resolveServerChatAssistantIdentity } from "@/hooks/chat/useServerChatLoader"
 import { serverChatActivePath } from "@/utils/newest-leaf-path"
 import NotesEditorPane from "@/components/Notes/NotesEditorPane"
-import NotesGraphWorkspace from "@/components/Notes/NotesGraphWorkspace"
+import NotesGraphWorkspace, { type NotesGraphPersistedState } from "@/components/Notes/NotesGraphWorkspace"
+import NotesTasksWorkspace from "@/components/Notes/NotesTasksWorkspace"
+import NotesAttachmentsPanel from "@/components/Notes/NotesAttachmentsPanel"
 import NotesStudioCreateModal from "@/components/Notes/NotesStudioCreateModal"
 import { promptBulkAddTags } from "@/components/Notes/NotesBulkAddTagsPrompt"
 import NotesSidebar from "@/components/Notes/NotesSidebar"
@@ -58,7 +67,8 @@ import { parseWikilinkHref } from "@/components/Notes/wikilinks"
 import { clearSetting, getSetting } from "@/services/settings/registry"
 import { useFlashcardsGenerateTransfer, useStudyPackTransfer } from "@/hooks/useFlashcardsGenerateTransfer"
 import { buildSourcesNewPath } from "@/routes/route-paths"
-import { deriveNoteStudio, getNoteStudioState, regenerateNoteStudio } from "@/services/notes-studio"
+import { deriveNoteStudio, getNoteStudioState, regenerateNoteStudio, updateNoteStudioDiagrams } from "@/services/notes-studio"
+import { reconcileNoteTasks } from "@/services/notes-tasks"
 import { useMobile } from "@/hooks/useMediaQuery"
 import {
   LAST_NOTE_ID_SETTING,
@@ -73,6 +83,7 @@ import type {
 } from './notes-manager-types'
 import type {
   NoteStudioState,
+  NotesStudioDiagramType,
   NotesStudioHandwritingMode,
   NotesStudioPaperSize,
   NotesStudioTemplateType,
@@ -216,9 +227,21 @@ type NotesManagerPageProps = {
   newNoteRequestKey?: string | null
   /** The new-note request was handled; `started` is false when no draft was started. */
   onNewNoteRequestHandled?: (started: boolean) => void
+  /** Deep-linked view mode from the route, e.g. /notes?view=tasks (ADR-142). */
+  initialViewMode?: 'tasks' | null
+  /** Keep the route's ?view= parameter synchronized with the Tasks scope. */
+  onViewModeChange?: (viewMode: string) => void
 }
 
-const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null, LeaveGuard, onNoteSelectionChange, newNoteRequestKey = null, onNewNoteRequestHandled }) => {
+const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
+  sourceNoteId = null,
+  LeaveGuard,
+  onNoteSelectionChange,
+  newNoteRequestKey = null,
+  onNewNoteRequestHandled,
+  initialViewMode = null,
+  onViewModeChange,
+}) => {
   const transferFlashcards = useFlashcardsGenerateTransfer()
   const transferStudyPack = useStudyPackTransfer()
   const { t } = useTranslation(['option', 'common'])
@@ -459,12 +482,19 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
   const [notesStudioCreateLoading, setNotesStudioCreateLoading] = React.useState(false)
   const [notesStudioMarkdownOnlyNoticeOpen, setNotesStudioMarkdownOnlyNoticeOpen] = React.useState(false)
   const [notesStudioExcerptText, setNotesStudioExcerptText] = React.useState('')
+  const [notesStudioSelectedExcerpt, setNotesStudioSelectedExcerpt] = React.useState('')
+  const [notesStudioSourceScope, setNotesStudioSourceScope] = React.useState<'selection' | 'full'>('selection')
   const [notesStudioTemplateType, setNotesStudioTemplateType] =
     React.useState<NotesStudioTemplateType>('lined')
   const [notesStudioHandwritingMode, setNotesStudioHandwritingMode] =
     React.useState<NotesStudioHandwritingMode>('accented')
   const [selectedStudioState, setSelectedStudioState] = React.useState<NoteStudioState | null>(null)
   const [notesStudioRegenerating, setNotesStudioRegenerating] = React.useState(false)
+  const [notesStudioDiagramGenerating, setNotesStudioDiagramGenerating] = React.useState(false)
+  const [tasksReconciling, setTasksReconciling] = React.useState(false)
+  const [manualLinkSearchQuery, setManualLinkSearchQuery] = React.useState('')
+  const debouncedManualLinkSearchQuery = useDebounce(manualLinkSearchQuery.trim(), 200)
+  const graphPersistedStateRef = React.useRef<NotesGraphPersistedState | null>(null)
   const defaultStudioPaperSize = React.useMemo(
     () => getDefaultStudioPaperSizeFromLocale(typeof navigator !== 'undefined' ? navigator.language : ''),
     []
@@ -829,6 +859,28 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     }
   }, [noteNeighborsData, ed.selectedId, t, unavailableStateLabel])
 
+  const { data: serverManualLinkCandidates } = useQuery({
+    queryKey: ['notes-manual-link-search', notesGraphAuthorityScope, debouncedManualLinkSearchQuery],
+    enabled: Boolean(
+      isOnline &&
+      notesGraphAuthorityScope &&
+      debouncedManualLinkSearchQuery.length > 0 &&
+      ed.selectedId != null
+    ),
+    retry: false,
+    refetchOnWindowFocus: false,
+    staleTime: 30_000,
+    queryFn: async () => {
+      const rows = await searchNotesByTitle(debouncedManualLinkSearchQuery, 20)
+      return rows
+        .map((row) => ({
+          id: normalizeGraphNoteId(row.id),
+          title: row.title
+        }))
+        .filter((row): row is { id: string; title: string } => Boolean(row.id))
+    }
+  })
+
   const manualLinkOptions = React.useMemo(() => {
     const selectedNormalized = normalizeGraphNoteId(ed.selectedId)
     const seen = new Set<string>()
@@ -842,6 +894,11 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         value: normalized,
         label: noteTitle || `Note ${normalized}`
       })
+    }
+    if (Array.isArray(serverManualLinkCandidates)) {
+      for (const item of serverManualLinkCandidates) {
+        append(item.id, item.title || `Note ${item.id}`)
+      }
     }
     if (Array.isArray(list.data)) {
       for (const item of list.data) {
@@ -857,7 +914,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       append(item.id, item.title)
     }
     return options.sort((a, b) => a.label.localeCompare(b.label))
-  }, [list.data, noteRelations.backlinks, noteRelations.related, ed.selectedId])
+  }, [list.data, noteRelations.backlinks, noteRelations.related, ed.selectedId, serverManualLinkCandidates])
 
   // ---- Wikilinks hook ----
   const wikilinkCreateNoteLabel = React.useCallback(
@@ -976,6 +1033,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       const ok = await ed.confirmDiscardIfDirty()
       if (!ok || preparingDraftRef.current !== transition || !transition.isOwnerCurrent()) return false
       if (list.listMode !== 'active') list.setListMode('active')
+      if (list.listViewMode === 'graph' || list.listViewMode === 'tasks') list.setListViewMode('list')
       if (isMobileViewport) setMobileSidebarOpen(false)
       startDraftSession()
       const template = NOTE_TEMPLATES.find((entry) => entry.id === templateId)
@@ -1004,7 +1062,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     ed.titleInputRef,
     isMobileViewport,
     list.listMode,
+    list.listViewMode,
     list.setListMode,
+    list.setListViewMode,
     message,
     startDraftSession
   ])
@@ -1021,6 +1081,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       const saved = await ed.saveNote()
       if (!saved || preparingDraftRef.current !== transition || !transition.isOwnerCurrent()) return
       if (list.listMode !== 'active') list.setListMode('active')
+      if (list.listViewMode === 'graph') list.setListViewMode('list')
       if (isMobileViewport) setMobileSidebarOpen(false)
       startDraftSession()
       window.setTimeout(() => {
@@ -1183,10 +1244,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       if (!ok) return
       ed.setManualLinkDeletingEdgeId(edgeId)
       try {
-        await bgRequest<any>({
-          path: `/api/v1/notes/links/${encodeURIComponent(edgeId)}` as any,
-          method: 'DELETE' as any
-        })
+        await deleteManualNoteLink(edgeId)
         message.success('Manual link removed')
         ed.setGraphMutationTick((current) => current + 1)
       } catch (error: any) {
@@ -1484,6 +1542,101 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     } finally { operation.release() }
   }
 
+  const purgeDeletedNote = async (id: string | number, version?: number) => {
+    if (bulkRun.isRunning) { notifyBulkRunBusy(); return }
+    const target = String(id)
+    let expectedVersion: number | null =
+      typeof version === 'number' && Number.isFinite(version) ? version : null
+    if (expectedVersion == null && Array.isArray(list.data)) {
+      const match = list.data.find((note) => String(note.id) === target)
+      if (typeof match?.version === 'number') expectedVersion = match.version
+    }
+    if (expectedVersion == null) {
+      message.error('Missing version; reload trash and try again')
+      return
+    }
+    const ok = await confirmDanger({
+      title: t('option:notesSearch.purgeNoteConfirmTitle', {
+        defaultValue: 'Delete note permanently?'
+      }),
+      content: t('option:notesSearch.purgeNoteConfirmBody', {
+        defaultValue:
+          'This removes the note from this device and cannot be undone. If Sync is enabled, cloud backup history remains governed by your sync retention policy.'
+      }),
+      okText: t('option:notesSearch.deletePermanentlyAction', {
+        defaultValue: 'Delete permanently'
+      }),
+      cancelText: t('common:cancel', { defaultValue: 'Cancel' }),
+    })
+    if (!ok) return
+    const operation = beginNoteMutation()
+    try {
+      const ownedRequest = await operation.requestOptions()
+      const res = await purgeDeletedNoteApi(target, expectedVersion, ownedRequest)
+      operation.requireCurrent()
+      dismissNotesUndo(target)
+      await operation.refetch()
+      operation.requireCurrent()
+      message.success(
+        res?.message ||
+          (res?.sync_retention_active
+            ? t('option:notesSearch.purgeNoteSyncRetained', {
+                defaultValue: 'Removed from device; cloud backup retained per sync policy.'
+              })
+            : t('option:notesSearch.purgeNoteSuccess', {
+                defaultValue: 'Note permanently deleted.'
+              }))
+      )
+    } catch (error: any) {
+      if (!operation.isCurrent()) return
+      if (ed.isVersionConflictError(error)) {
+        message.error('Permanent delete conflict. Refresh trash and retry.')
+      } else {
+        message.error(String(error?.message || 'Could not permanently delete note'))
+      }
+    } finally { operation.release() }
+  }
+
+  const emptyTrash = async () => {
+    if (bulkRun.isRunning) { notifyBulkRunBusy(); return }
+    const ok = await confirmDanger({
+      title: t('option:notesSearch.emptyTrashConfirmTitle', {
+        defaultValue: 'Empty Trash permanently?'
+      }),
+      content: t('option:notesSearch.emptyTrashConfirmBody', {
+        defaultValue:
+          'All notes in Trash will be permanently removed from this device. If Sync is enabled, cloud backup history remains governed by your sync retention policy.'
+      }),
+      okText: t('option:notesSearch.emptyTrashAction', {
+        defaultValue: 'Empty Trash'
+      }),
+      cancelText: t('common:cancel', { defaultValue: 'Cancel' }),
+    })
+    if (!ok) return
+    const operation = beginNoteMutation()
+    try {
+      const ownedRequest = await operation.requestOptions()
+      const res = await emptyNotesTrashApi(ownedRequest)
+      operation.requireCurrent()
+      list.clearBulkSelection()
+      await operation.refetch()
+      operation.requireCurrent()
+      message.success(
+        res?.message ||
+          (res?.sync_retention_active
+            ? t('option:notesSearch.emptyTrashSyncRetained', {
+                defaultValue: 'Removed from device; cloud backup retained per sync policy.'
+              })
+            : t('option:notesSearch.emptyTrashSuccess', {
+                defaultValue: 'Trash emptied.'
+              }))
+      )
+    } catch (error: any) {
+      if (!operation.isCurrent()) return
+      message.error(String(error?.message || 'Could not empty Trash'))
+    } finally { operation.release() }
+  }
+
   /** A single delete or restore waits for a running bulk action (NL-05). */
   const notifyBulkRunBusy = () => {
     message.info(t('option:notesSearch.bulkRunBusy', { defaultValue: 'Wait for the bulk action to finish.' }))
@@ -1540,6 +1693,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         ? await lookupDeletedNoteVersions(unknownIds, operation, ownedRequest)
         : new Map<string, number>()
       for (const note of targets) {
+        if (run.isCancelled()) break
         const noteId = String(note.id)
         try {
           operation.requireCurrent()
@@ -1621,6 +1775,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       run.start(targets.length)
 
       for (const note of targets) {
+        if (run.isCancelled()) break
         const noteId = String(note.id)
         try {
           operation.requireCurrent()
@@ -1824,6 +1979,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       const ownedRequest = await operation.requestOptions()
       run.start(targets.length)
       for (const note of targets) {
+        if (run.isCancelled()) break
         const noteId = String(note.id)
         const label = toBulkNoteLabel(note)
         try {
@@ -2300,6 +2456,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       const ok = await ed.confirmDiscardIfDirty()
       if (!ok) return
       if (list.listMode !== 'active') list.setListMode('active')
+      if (list.listViewMode === 'graph') list.setListViewMode('list')
       if (isMobileViewport) setMobileSidebarOpen(false)
       startDraftSession()
       ed.setTitle(linkTitle)
@@ -2341,6 +2498,8 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
   const closeNotesStudioCreateModal = React.useCallback(() => {
     setNotesStudioCreateOpen(false)
     setNotesStudioExcerptText('')
+    setNotesStudioSelectedExcerpt('')
+    setNotesStudioSourceScope('selection')
     setNotesStudioTemplateType('lined')
     setNotesStudioHandwritingMode('accented')
   }, [])
@@ -2353,32 +2512,44 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       }))
       return
     }
-    if (ed.editorInputMode !== 'markdown') {
-      setNotesStudioMarkdownOnlyNoticeOpen(true)
-      return
+    let selectedExcerpt = ''
+    if (ed.editorInputMode === 'markdown') {
+      const textarea = ed.contentTextareaRef.current
+      if (textarea) {
+        const start = textarea.selectionStart ?? 0
+        const end = textarea.selectionEnd ?? start
+        selectedExcerpt = ed.content.slice(start, end)
+      }
+    } else if (typeof window !== 'undefined') {
+      const domSelection = window.getSelection?.()?.toString() || ''
+      if (domSelection.trim().length > 0) {
+        selectedExcerpt = domSelection
+      }
     }
-    const textarea = ed.contentTextareaRef.current
-    if (!textarea) {
-      message.warning(t('option:notesSearch.notesStudioSelectionRequired', {
-        defaultValue: 'Select Markdown text before opening Notes Studio.'
-      }))
-      return
-    }
-    const start = textarea.selectionStart ?? 0
-    const end = textarea.selectionEnd ?? start
-    const excerptText = ed.content.slice(start, end)
-    if (excerptText.trim().length === 0) {
-      message.warning(t('option:notesSearch.notesStudioSelectionRequired', {
-        defaultValue: 'Select Markdown text before opening Notes Studio.'
+    const fullContent = ed.content
+    const hasSelection = selectedExcerpt.trim().length > 0
+    if (!hasSelection && fullContent.trim().length === 0) {
+      message.warning(t('option:notesSearch.notesStudioContentRequired', {
+        defaultValue: 'Add note content before opening Notes Studio.'
       }))
       return
     }
     setNotesStudioMarkdownOnlyNoticeOpen(false)
-    setNotesStudioExcerptText(excerptText)
+    setNotesStudioSelectedExcerpt(hasSelection ? selectedExcerpt : '')
+    setNotesStudioSourceScope(hasSelection ? 'selection' : 'full')
+    setNotesStudioExcerptText(hasSelection ? selectedExcerpt : fullContent)
     setNotesStudioTemplateType('lined')
     setNotesStudioHandwritingMode('accented')
     setNotesStudioCreateOpen(true)
   }, [ed, editorDisabled, message, t])
+
+  const handleNotesStudioScopeChange = React.useCallback(
+    (scope: 'selection' | 'full') => {
+      setNotesStudioSourceScope(scope)
+      setNotesStudioExcerptText(scope === 'selection' && notesStudioSelectedExcerpt.trim() ? notesStudioSelectedExcerpt : ed.content)
+    },
+    [ed.content, notesStudioSelectedExcerpt]
+  )
 
   const switchNotesStudioToMarkdown = React.useCallback(() => {
     setNotesStudioMarkdownOnlyNoticeOpen(false)
@@ -2448,6 +2619,84 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
       setNotesStudioRegenerating(false)
     }
   }, [ed, message, t])
+
+  const handleGenerateStudioDiagram = React.useCallback(
+    async (diagramType: NotesStudioDiagramType, sourceSectionIds: string[]) => {
+      if (ed.selectedId == null) return
+      setNotesStudioDiagramGenerating(true)
+      try {
+        await updateNoteStudioDiagrams(String(ed.selectedId), {
+          diagram_type: diagramType,
+          source_section_ids: sourceSectionIds
+        })
+        const refreshed = await getNoteStudioState(String(ed.selectedId))
+        setSelectedStudioState(refreshed)
+        message.success(
+          t('option:notesSearch.notesStudioDiagramUpdated', {
+            defaultValue: 'Updated Studio diagram.'
+          })
+        )
+      } catch (error: any) {
+        message.error(
+          error?.message ||
+            t('option:notesSearch.notesStudioDiagramUpdateError', {
+              defaultValue: 'Could not update Studio diagram.'
+            })
+        )
+      } finally {
+        setNotesStudioDiagramGenerating(false)
+      }
+    },
+    [ed.selectedId, message, t]
+  )
+
+  const handleReconcileTasks = React.useCallback(async () => {
+    if (ed.selectedId == null || tasksReconciling) return
+    setTasksReconciling(true)
+    try {
+      await reconcileNoteTasks(ed.selectedId)
+      await ed.loadDetail(ed.selectedId)
+      message.success(
+        t('option:notesSearch.taskReconciledSuccess', {
+          defaultValue: 'Note tasks reconciled.'
+        })
+      )
+    } catch (error: any) {
+      message.error(
+        error?.message ||
+          t('option:notesSearch.taskReconcileError', {
+            defaultValue: 'Could not reconcile note tasks.'
+          })
+      )
+    } finally {
+      setTasksReconciling(false)
+    }
+  }, [ed, message, t, tasksReconciling])
+
+  const dismissAllTaskActivity = React.useCallback(
+    async (eventIds: string[]) => {
+      for (const eventId of eventIds) {
+        await ed.dismissTaskActivity(eventId)
+      }
+    },
+    [ed]
+  )
+
+  const handleChatAboutNote = React.useCallback(() => {
+    const titlePart = ed.title.trim() ? `"${ed.title.trim()}"` : 'this note'
+    const params = new URLSearchParams()
+    if (ed.selectedId != null) params.set('noteId', String(ed.selectedId))
+    params.set('prompt', `Let's discuss ${titlePart}:\n\n${ed.content.slice(0, 1500)}`)
+    navigate(`/chat?${params.toString()}`)
+  }, [ed.content, ed.selectedId, ed.title, navigate])
+
+  const handleGenerateQuizFromNote = React.useCallback(() => {
+    const params = new URLSearchParams()
+    if (ed.selectedId != null) params.set('sourceId', String(ed.selectedId))
+    params.set('sourceType', 'note')
+    if (ed.title.trim()) params.set('sourceTitle', ed.title.trim())
+    navigate(`/quiz?${params.toString()}`)
+  }, [ed.selectedId, ed.title, navigate])
 
   // Flashcards
   const handleGenerateFlashcardsFromNote = React.useCallback(async () => {
@@ -2740,6 +2989,25 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
     setSidebarCollapsed(desktopSidebarCollapsedRef.current)
   }, [isMobileViewport])
 
+  // Keep /notes?view=tasks synchronized with the Tasks scope (ADR-142).
+  const prevInitialViewModeRef = React.useRef<string | null | undefined>(initialViewMode)
+  React.useEffect(() => {
+    const prev = prevInitialViewModeRef.current
+    prevInitialViewModeRef.current = initialViewMode
+    if (initialViewMode === 'tasks' && list.listViewMode !== 'tasks') {
+      if (list.listMode !== 'active') {
+        void ed.switchListMode('active')
+      }
+      list.setListViewMode('tasks')
+    } else if (prev === 'tasks' && initialViewMode == null && list.listViewMode === 'tasks') {
+      list.setListViewMode('list')
+    }
+  }, [initialViewMode]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  React.useEffect(() => {
+    onViewModeChange?.(list.listMode === 'active' ? list.listViewMode : 'list')
+  }, [list.listMode, list.listViewMode, onViewModeChange])
+
   // Global keyboard shortcuts
   React.useEffect(() => {
     const handler = (event: KeyboardEvent) => {
@@ -2769,8 +3037,11 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         return
       }
 
-      // Ctrl/Cmd+K — focus search
-      if ((event.ctrlKey || event.metaKey) && event.key === 'k' && !event.shiftKey && !event.altKey) {
+      // Ctrl/Cmd+K or Ctrl/Cmd+Shift+F — focus search
+      if (
+        ((event.ctrlKey || event.metaKey) && event.key === 'k' && !event.shiftKey && !event.altKey) ||
+        ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && (event.key === 'f' || event.key === 'F'))
+      ) {
         if (isEditableTarget(event.target)) return
         event.preventDefault()
         focusSearchInput()
@@ -2955,22 +3226,29 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         handleClearFilters={list.handleClearFilters}
         handleKeywordFilterSearch={kw.handleKeywordFilterSearch}
         handleKeywordFilterChange={kw.handleKeywordFilterChange}
-        handleToggleBulkSelection={list.handleToggleBulkSelection}
+        handleToggleBulkSelection={(id, checked, shiftKey) => {
+          list.handleToggleBulkSelection(id, checked, shiftKey, orderedVisibleNoteIds)
+        }}
         clearSearchQueryTimeout={list.clearSearchQueryTimeout}
         setQuery={list.setQuery}
         openKeywordPicker={kw.openKeywordPicker}
         createNotebookFromCurrentKeywords={list.createNotebookFromCurrentKeywords}
         removeSelectedNotebook={list.removeSelectedNotebook}
+        migrateSelectedNotebookToMoodboard={list.migrateSelectedNotebookToMoodboard}
         createMoodboard={list.createMoodboard}
         renameMoodboard={list.renameMoodboard}
         deleteMoodboard={list.deleteMoodboard}
         addNoteToMoodboard={list.addNoteToMoodboard}
+        removeNoteFromMoodboard={list.removeNoteFromMoodboard}
+        updateMoodboardRules={list.updateMoodboardRules}
         clearBulkSelection={list.clearBulkSelection}
         exportSelectedBulk={exp.exportSelectedBulk}
         addTagsToSelectedBulk={addTagsToSelectedBulk}
         deleteSelectedBulk={deleteSelectedBulk}
         toggleNotePinned={ed.toggleNotePinned}
         restoreNote={restoreNote}
+        purgeNote={purgeDeletedNote}
+        emptyTrash={emptyTrash}
         restoreSelectedBulk={restoreSelectedBulk}
         trashQuery={list.trashQuery}
         setTrashQuery={list.setTrashQuery}
@@ -2979,6 +3257,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         bulkRun={{
           progress: bulkRun.progress,
           failures: bulkRun.failures,
+          onCancel: bulkRun.cancel,
           onRetryFailures: retryBulkFailures,
           onDismissFailures: bulkRun.dismissFailures
         }}
@@ -3030,6 +3309,25 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
           notePreview={ed.selectedId == null ? null : { noteId: String(ed.selectedId), title: ed.title, content: ed.content, loading: ed.loadingDetail }}
           onOpenInEditor={() => { list.setListViewMode('list'); listKeyboard.focusEditorSoon() }}
           tagOptions={kw.availableKeywords}
+          persistedState={graphPersistedStateRef.current}
+          onPersistState={(nextState) => {
+            graphPersistedStateRef.current = nextState
+          }}
+        />
+      ) : list.listMode === 'active' && list.listViewMode === 'tasks' ? (
+        <NotesTasksWorkspace
+          isOnline={isOnline}
+          notes={visibleNotes}
+          selectedNoteId={ed.selectedId}
+          onSelectNote={(noteId) => {
+            list.setListViewMode('list')
+            return ed.handleSelectNote(noteId)
+          }}
+          onRefreshNotes={() => list.refetch()}
+          onBackToNotes={() => {
+            list.setListViewMode('list')
+            listKeyboard.focusEditorSoon()
+          }}
         />
       ) : list.listMode === 'trash' && showEditorEmptyState ? (
         <NotesTrashGuidance isMobileViewport={isMobileViewport} onShowTrashList={() => setMobileSidebarOpen(true)} onBackToNotes={() => { void ed.switchListMode('active') }} />
@@ -3052,6 +3350,16 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         isDirty={ed.isDirty}
         isOnline={isOnline}
         notesServerUnavailable={list.isError && isNotesServerUnavailableError(list.error)}
+        onRetryServerUnavailable={() => {
+          void list.refetch()
+        }}
+        onReloadNote={() => {
+          if (ed.selectedId != null) void ed.loadDetail(ed.selectedId)
+        }}
+        onReconcileTasks={() => {
+          void handleReconcileTasks()
+        }}
+        tasksReconciling={tasksReconciling}
         loadingDetail={ed.loadingDetail}
         saving={ed.saving}
         backlinkConversationId={ed.backlinkConversationId}
@@ -3102,6 +3410,10 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
           void handleRegenerateStudioView()
         }}
         studioRegenerating={notesStudioRegenerating}
+        onGenerateStudioDiagram={(diagramType, sourceSectionIds) => {
+          void handleGenerateStudioDiagram(diagramType, sourceSectionIds)
+        }}
+        studioDiagramGenerating={notesStudioDiagramGenerating}
         setTitleSuggestStrategy={ed.setTitleSuggestStrategy}
         manualLinkTargetId={ed.manualLinkTargetId}
         setManualLinkTargetId={ed.setManualLinkTargetId}
@@ -3120,13 +3432,35 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         wysiwygRevision={ed.wysiwygRevision}
         activeWikilinkQuery={wl.activeWikilinkQuery}
         wikilinkSuggestions={wl.wikilinkSuggestions}
+        wikilinkCandidates={wl.wikilinkCandidates}
         wikilinkSuggestionDisplayCounts={wl.wikilinkSuggestionDisplayCounts}
         wikilinkSelectionIndex={wl.wikilinkSelectionIndex}
+        onCreateNoteFromWikilink={(noteTitle) => {
+          void handleCreateNoteFromWikilink(noteTitle)
+        }}
+        onSearchManualLinks={setManualLinkSearchQuery}
+        canSearchMoreNotes={list.total > 1}
+        onChatAboutNote={handleChatAboutNote}
+        onGenerateQuiz={handleGenerateQuizFromNote}
+        onOpenTasksWorkspace={() => {
+          list.setListViewMode('tasks')
+          list.setPage(1)
+        }}
+        attachmentsSlot={
+          ed.selectedId != null ? (
+            <NotesAttachmentsPanel
+              noteId={ed.selectedId}
+              isOnline={isOnline}
+              disabled={editorDisabled}
+              onUploadAttachment={openAttachmentPicker}
+            />
+          ) : null
+        }
         metricSummaryText={ed.metricSummaryText}
         provenanceSummaryText={ed.provenanceSummaryText}
         sourceHistory={ed.originalMetadata}
         onRestoreSourceHistory={ed.originalMetadata?.knowledge_provenance_state === 'deleted'
-          ? () => { void ed.saveNote({ restoreProvenance: true }) } : undefined}
+          ? () => { void ed.saveNote({ restoreProvenance: true, showSuccessMessage: true }) } : undefined}
         queuedOfflineDraftCount={ed.queuedOfflineDraftCount}
         titleInputRef={ed.titleInputRef}
         contentTextareaRef={ed.contentTextareaRef}
@@ -3139,6 +3473,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         toggleTaskCheckboxLocal={ed.toggleTaskCheckboxLocal}
         toggleTaskCheckboxStatus={ed.toggleTaskCheckboxStatus}
         dismissTaskActivity={ed.dismissTaskActivity}
+        dismissAllTaskActivity={dismissAllTaskActivity}
         inspectTaskActivity={ed.inspectTaskActivity}
         setEditorMode={ed.setEditorMode}
         setEditorKeywords={kw.setEditorKeywords}
@@ -3198,10 +3533,14 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
         excerptText={notesStudioExcerptText}
         templateType={notesStudioTemplateType}
         handwritingMode={notesStudioHandwritingMode}
+        sourceScope={notesStudioSourceScope}
+        hasSelection={notesStudioSelectedExcerpt.trim().length > 0}
         loading={notesStudioCreateLoading}
         onClose={closeNotesStudioCreateModal}
         onTemplateChange={setNotesStudioTemplateType}
         onHandwritingChange={setNotesStudioHandwritingMode}
+        onSourceScopeChange={handleNotesStudioScopeChange}
+        onExcerptChange={setNotesStudioExcerptText}
         onSubmit={() => {
           void handleCreateNotesStudio()
         }}

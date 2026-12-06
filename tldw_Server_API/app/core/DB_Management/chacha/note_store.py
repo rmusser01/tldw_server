@@ -2871,6 +2871,159 @@ class NoteStore:
         except sqlite3.Error as e:
             raise CharactersRAGDBError(f"Failed to delete note: {e}") from e  # noqa: TRY003
 
+    def _table_exists(self, conn: Any, table_name: str) -> bool:
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            row = conn.execute(
+                "SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = ?",
+                (table_name,),
+            ).fetchone()
+            return row is not None
+        row = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table_name,),
+        ).fetchone()
+        return row is not None
+
+    def _column_exists(self, conn: Any, table_name: str, column_name: str) -> bool:
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            row = conn.execute(
+                "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?",
+                (table_name, column_name),
+            ).fetchone()
+            return row is not None
+        if table_name == "task_events":
+            rows = conn.execute("PRAGMA table_info(task_events)").fetchall()
+            return any(str(r["name"] if isinstance(r, dict) or hasattr(r, "keys") else r[1]) == column_name for r in rows)
+        return False
+
+    def _purge_note_restricted_dependents(self, note_id: str, *, conn: Any) -> None:
+        """Delete ON DELETE RESTRICT / NO ACTION child records before hard-deleting a trashed note."""
+        if self._table_exists(conn, "task_events"):
+            if self._column_exists(conn, "task_events", "corrects_activity_id"):
+                conn.execute(
+                    "UPDATE task_events SET corrects_activity_id = NULL WHERE note_id = ?",
+                    (note_id,),
+                )
+            conn.execute("DELETE FROM task_events WHERE note_id = ?", (note_id,))
+        if self._table_exists(conn, "note_attachments"):
+            conn.execute("DELETE FROM note_attachments WHERE note_id = ?", (note_id,))
+        if self._table_exists(conn, "note_graph_suggestions"):
+            conn.execute(
+                "DELETE FROM note_graph_suggestions WHERE source_note_id = ? OR target_note_id = ?",
+                (note_id, note_id),
+            )
+        if self._table_exists(conn, "note_graph_suggestion_runs"):
+            conn.execute(
+                "DELETE FROM note_graph_suggestion_runs WHERE source_note_id = ?",
+                (note_id,),
+            )
+        if self._table_exists(conn, "note_studio_documents"):
+            conn.execute("DELETE FROM note_studio_documents WHERE note_id = ?", (note_id,))
+
+    def purge_deleted_note(
+        self,
+        note_id: str,
+        expected_version: int,
+        semantic_dataset_id: str | None = None,
+    ) -> bool:
+        """Permanently purge a single soft-deleted note with optimistic concurrency."""
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        try:
+            with self._ctx.transaction() as conn:
+                lock_clause = " FOR UPDATE" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
+                row = conn.execute(
+                    f"SELECT id, version, deleted, title, content FROM notes WHERE id = ?{owner_clause}{lock_clause}",  # nosec B608 - fixed owner/lock SQL fragments; values stay bound.
+                    (note_id,) + owner_params,
+                ).fetchone()
+                if not row:
+                    return False
+                self._ctx.require_owner_row(conn, "notes", note_id, self._ctx.client_id, include_deleted=True)
+                cur_ver = int(row["version"])
+                if not bool(row["deleted"]):
+                    raise ConflictError(  # noqa: TRY003, TRY301
+                        "Move the note to Trash before permanently deleting it.",
+                        entity="notes",
+                        entity_id=note_id,
+                    )
+                if cur_ver != int(expected_version):
+                    raise ConflictError(  # noqa: TRY003, TRY301
+                        f"Permanent delete for Note ID {note_id} failed: version mismatch (db has {cur_ver}, client expected {expected_version}).",
+                        entity="notes",
+                        entity_id=note_id,
+                    )
+                projection_store = self._ctx.db.note_graph_projection_store
+                deleted_title = projection_store.get_note_title(note_id, conn=conn)
+                self._mark_note_semantic_tombstone(
+                    conn,
+                    dataset_id=semantic_dataset_id,
+                    note_id=note_id,
+                    title=str(row["title"]),
+                    content=str(row["content"]),
+                    content_version=cur_ver + 1,
+                    hard_delete=True,
+                )
+                self._delete_note_clipper_sidecars(note_id, conn=conn)
+                self._purge_note_restricted_dependents(note_id, conn=conn)
+                conn.execute(
+                    f"DELETE FROM notes WHERE id = ?{owner_clause}",  # nosec B608 - fixed owner SQL fragments; values stay bound.
+                    (note_id,) + owner_params,
+                )
+                projection_store.refresh_title_referrers((deleted_title,), conn=conn)
+                return True
+        except ConflictError:
+            raise
+        except BackendDatabaseError as e:
+            raise CharactersRAGDBError(f"Failed to purge deleted note: {e}") from e  # noqa: TRY003
+        except sqlite3.Error as e:
+            raise CharactersRAGDBError(f"Failed to purge deleted note: {e}") from e  # noqa: TRY003
+
+    def empty_notes_trash(
+        self,
+        semantic_dataset_id: str | None = None,
+    ) -> int:
+        """Permanently purge all soft-deleted notes owned by the current client."""
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        deleted_val = True if self._ctx.backend_type == BackendType.POSTGRESQL else 1
+        try:
+            with self._ctx.transaction() as conn:
+                lock_clause = " FOR UPDATE" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
+                rows = conn.execute(
+                    f"SELECT id, version, title, content FROM notes WHERE deleted = ?{owner_clause}{lock_clause}",  # nosec B608 - fixed owner/lock SQL fragments; values stay bound.
+                    (deleted_val,) + owner_params,
+                ).fetchall()
+                if not rows:
+                    return 0
+                projection_store = self._ctx.db.note_graph_projection_store
+                deleted_titles: list[str] = []
+                for row in rows:
+                    nid = str(row["id"])
+                    cur_ver = int(row["version"])
+                    deleted_title = projection_store.get_note_title(nid, conn=conn)
+                    if deleted_title:
+                        deleted_titles.append(deleted_title)
+                    self._mark_note_semantic_tombstone(
+                        conn,
+                        dataset_id=semantic_dataset_id,
+                        note_id=nid,
+                        title=str(row["title"]),
+                        content=str(row["content"]),
+                        content_version=cur_ver + 1,
+                        hard_delete=True,
+                    )
+                    self._delete_note_clipper_sidecars(nid, conn=conn)
+                    self._purge_note_restricted_dependents(nid, conn=conn)
+                    conn.execute(
+                        f"DELETE FROM notes WHERE id = ?{owner_clause}",  # nosec B608 - fixed owner SQL fragments; values stay bound.
+                        (nid,) + owner_params,
+                    )
+                if deleted_titles:
+                    projection_store.refresh_title_referrers(tuple(deleted_titles), conn=conn)
+                return len(rows)
+        except BackendDatabaseError as e:
+            raise CharactersRAGDBError(f"Failed to empty notes trash: {e}") from e  # noqa: TRY003
+        except sqlite3.Error as e:
+            raise CharactersRAGDBError(f"Failed to empty notes trash: {e}") from e  # noqa: TRY003
+
     def restore_note(
         self,
         note_id: str,

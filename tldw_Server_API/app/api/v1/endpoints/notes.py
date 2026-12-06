@@ -34,6 +34,7 @@ from fastapi import (
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from loguru import logger
+from pydantic import BaseModel
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RateLimiter,
@@ -2805,6 +2806,61 @@ async def list_deleted_notes(
         )
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "deleted notes list")
+
+
+class NotePurgeResponse(BaseModel):
+    purged: bool
+    note_id: str
+    sync_retention_active: bool = False
+    message: str
+
+
+class NotesTrashEmptyResponse(BaseModel):
+    purged_count: int
+    sync_retention_active: bool = False
+    message: str
+
+
+@router.post(
+    "/trash/empty",
+    response_model=NotesTrashEmptyResponse,
+    summary="Permanently delete all soft-deleted notes in Trash",
+    tags=["notes"],
+)
+async def empty_notes_trash(
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
+    current_user: User = Depends(get_request_user),
+    _: None = Depends(rbac_rate_limit("notes.delete")),
+) -> NotesTrashEmptyResponse:
+    """Permanently remove all soft-deleted notes from this device's Trash.
+
+    When Sync v2 is active, local records are purged while cloud sync history
+    remains governed by the server's Sync v2 retention window (ADR-142).
+    """
+    try:
+        allowed, meta = await _check_note_rate_limit(rate_limiter, current_user, "notes.delete")
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Rate limit exceeded for notes.delete",
+                headers={"Retry-After": str(meta.get("retry_after", 60))},
+            )
+        sync_retention_active = _active_notes_sync_service(current_user) is not None
+        purged_count = db.empty_notes_trash()
+        if purged_count == 0:
+            msg = "Trash is already empty."
+        elif sync_retention_active:
+            msg = f"Removed {purged_count} note(s) from device; cloud backup retained per sync policy."
+        else:
+            msg = f"Permanently deleted {purged_count} note(s) from Trash."
+        return NotesTrashEmptyResponse(
+            purged_count=purged_count,
+            sync_retention_active=sync_retention_active,
+            message=msg,
+        )
+    except _NOTES_NONCRITICAL_EXCEPTIONS as e:
+        handle_db_errors(e, "notes trash")
 
 
 async def _check_note_rate_limit(
@@ -7613,6 +7669,57 @@ async def delete_note(
         logger.info(
             f"Note '{note_id}' soft-deleted successfully (or was already deleted) for user (DB client_id: {db.client_id}).")
         return Response(status_code=status.HTTP_204_NO_CONTENT)
+    except _NOTES_NONCRITICAL_EXCEPTIONS as e:
+        handle_db_errors(e, "note")
+
+
+@router.delete(
+    "/{note_id}/purge",
+    response_model=NotePurgeResponse,
+    summary="Permanently delete a soft-deleted note from Trash",
+    tags=["notes"],
+    responses={
+        status.HTTP_404_NOT_FOUND: {"model": DetailResponse},
+        status.HTTP_409_CONFLICT: {"model": DetailResponse},
+    },
+)
+async def purge_note(
+    note_id: str,
+    expected_version: int = Header(..., description="The expected version of the trashed note for optimistic locking"),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    rate_limiter: RateLimiter = Depends(get_rate_limiter_dep),
+    current_user: User = Depends(get_request_user),
+    _: None = Depends(rbac_rate_limit("notes.delete")),
+) -> NotePurgeResponse:
+    """Permanently purge a single soft-deleted note with optimistic concurrency.
+
+    Requires the note to already be in Trash (`deleted = 1`). When Sync v2 is
+    active, local storage is purged while cloud history remains governed by the
+    Sync v2 retention policy (ADR-142).
+    """
+    try:
+        allowed, meta = await _check_note_rate_limit(rate_limiter, current_user, "notes.delete")
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Rate limit exceeded for notes.delete",
+                headers={"Retry-After": str(meta.get("retry_after", 60))},
+            )
+        sync_retention_active = _active_notes_sync_service(current_user) is not None
+        purged = db.purge_deleted_note(note_id=note_id, expected_version=expected_version)
+        if not purged:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Note not found")
+        msg = (
+            "Removed from device; cloud backup retained per sync policy."
+            if sync_retention_active
+            else "Note permanently deleted."
+        )
+        return NotePurgeResponse(
+            purged=True,
+            note_id=note_id,
+            sync_retention_active=sync_retention_active,
+            message=msg,
+        )
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "note")
 

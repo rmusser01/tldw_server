@@ -435,6 +435,7 @@ body {
 .ant-popover-container,
 .ant-popover-inner,
 .ant-dropdown-menu,
+.ant-message-notice-content,
 .ant-notification-notice,
 .ant-notification-notice-wrapper,
 .ant-modal-container,
@@ -456,6 +457,9 @@ body {
 .ant-card-head,
 .ant-modal-title,
 .ant-modal-body,
+.ant-modal-confirm-title,
+.ant-modal-confirm-content,
+.ant-message-notice-content,
 .ant-notification-notice-title,
 .ant-notification-notice-message,
 .ant-notification-notice-description,
@@ -527,9 +531,23 @@ body {
   color: rgb(var(--color-text)) !important;
 }
 
+.ant-dropdown-menu-item-group-title {
+  color: rgb(var(--color-text-muted)) !important;
+  background-color: transparent !important;
+}
+
 .ant-dropdown-menu-item-disabled,
+.ant-dropdown-menu-submenu-disabled,
+.ant-dropdown-menu-submenu-disabled > .ant-dropdown-menu-submenu-title,
+.ant-dropdown-menu-submenu-title-disabled {
+  background-color: transparent !important;
+}
+
+.ant-dropdown-menu-item-disabled,
+.ant-dropdown-menu-submenu-disabled > .ant-dropdown-menu-submenu-title,
 .ant-dropdown-menu-submenu-title-disabled,
 .ant-dropdown-menu-item-disabled .ant-dropdown-menu-title-content,
+.ant-dropdown-menu-submenu-disabled .ant-dropdown-menu-title-content,
 .ant-dropdown-menu-submenu-title-disabled .ant-dropdown-menu-title-content,
 .ant-form-item-extra,
 .ant-form-item-explain,
@@ -743,7 +761,7 @@ body {
 .ant-picker-input > input::placeholder,
 .ant-select-selection-placeholder,
 .ant-select-placeholder {
-  color: var(--ant-color-text-placeholder, rgb(var(--color-text-muted))) !important;
+  color: rgb(var(--color-text-muted)) !important;
 }
 
 .ant-input-password-icon,
