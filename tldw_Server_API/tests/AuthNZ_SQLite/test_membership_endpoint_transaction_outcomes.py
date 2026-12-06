@@ -191,7 +191,9 @@ class _ContentionPool:
         return getattr(self.delegate, name)
 
     @asynccontextmanager
-    async def transaction(self, *, acquire_timeout_seconds: float | None = None) -> AsyncIterator[Any]:
+    async def transaction(
+        self, *, acquire_timeout_seconds: float | None = None, read_only: bool = False
+    ) -> AsyncIterator[Any]:
         if acquire_timeout_seconds is None:
             async with self.delegate.transaction() as conn:
                 yield conn
@@ -201,7 +203,9 @@ class _ContentionPool:
         if fail and self.timing == "enter":
             raise self.failure
         try:
-            async with self.delegate.transaction(acquire_timeout_seconds=acquire_timeout_seconds) as conn:
+            async with self.delegate.transaction(
+                acquire_timeout_seconds=acquire_timeout_seconds, read_only=read_only
+            ) as conn:
                 yield conn
                 if fail:
                     raise RollbackSignal()

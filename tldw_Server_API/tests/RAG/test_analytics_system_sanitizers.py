@@ -214,7 +214,7 @@ async def test_analytics_store_fail_open_logs_are_sanitized(
         assert marker not in rendered_logs
 
 
-def test_user_feedback_store_schema_initialization_log_is_sanitized() -> None:
+def test_user_feedback_store_construction_needs_no_schema_access_or_logging() -> None:
     exc = _secret_exception()
     db = _FailingFeedbackDb(exc)
     records, sink_id = _capture_log_records()
@@ -224,7 +224,7 @@ def test_user_feedback_store_schema_initialization_log_is_sanitized() -> None:
     finally:
         analytics_system.logger.remove(sink_id)
 
-    _assert_sanitized_records(records, "Failed to initialize feedback schema")
+    assert records == []
 
 
 @pytest.mark.asyncio

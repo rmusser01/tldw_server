@@ -6,6 +6,7 @@ import inspect
 import json
 import time
 from collections.abc import AsyncIterator, Iterable
+from io import StringIO
 from typing import Any
 
 import pytest
@@ -189,6 +190,19 @@ async def test_a_stream_closed_early_records_an_estimate(rows) -> None:
     (row,) = await _settled(rows)
     assert row["estimated"] is True and row["estimate_source"] == "stream_estimate"
     assert row["completion_tokens"] == 1 and row["prompt_tokens"] >= 1
+
+
+async def test_closing_before_first_item_releases_eager_source_without_recording(rows) -> None:
+    source = StringIO("unconsumed")
+
+    class EagerProvider(_FakeProvider):
+        def stream(self, request, *, timeout=None):
+            return source
+
+    with llm_call_context(user_id=7):
+        stream = EagerProvider().stream(REQUEST)
+    stream.close()
+    assert source.closed and not await _settled(rows)  # nosec B101
 
 
 async def test_an_abandoned_stream_still_records_and_never_raises(rows) -> None:

@@ -231,6 +231,10 @@ class TransactionError(DatabaseError):
         super().__init__(message)
 
 
+class TransactionCleanupAfterCommitError(TransactionError):
+    """The database confirmed the commit, then connection cleanup failed."""
+
+
 #######################################################################################################################
 #
 # Organization/Team Exceptions

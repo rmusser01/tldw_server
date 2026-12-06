@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Persona.visual_artwork import ARTWORK_MANIFEST_KEY, encode_native_artwork
 from tldw_Server_API.app.core.Persona.visual_service import VISUAL_STORAGE_PREFIX
+from tldw_Server_API.app.core.Utils.path_utils import staged_output_path
 
 from .archive import (
     DEFAULT_MAX_ARCHIVE_SIZE_BYTES,
@@ -82,7 +83,7 @@ class PersonaVisualPackExporter:
         warnings: list[str] = []
         archive_path = self._archive_path(pack)
         payload_fingerprint = ""
-        try:
+        with staged_output_path(archive_path):
             with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
                 exported_assets, asset_checksums, asset_fingerprints = self._export_assets(
                     assets,
@@ -124,24 +125,20 @@ class PersonaVisualPackExporter:
                 }
                 _write_payloads_to_archive(archive, archive_payloads)
             validate_archive_members(archive_path)
-        except Exception:
-            archive_path.unlink(missing_ok=True)
-            raise
-
-        archive_hash = sha256_file(archive_path)
-        file_size_bytes = archive_path.stat().st_size
-        self._progress(
-            progress,
-            "completed",
-            {"archive_sha256": archive_hash, "file_size_bytes": file_size_bytes},
-        )
-        return PersonaVisualPackExportResult(
-            archive_path=archive_path,
-            archive_sha256=archive_hash,
-            canonical_payload_fingerprint=payload_fingerprint,
-            file_size_bytes=file_size_bytes,
-            warnings=warnings,
-        )
+            archive_hash = sha256_file(archive_path)
+            file_size_bytes = archive_path.stat().st_size
+            self._progress(
+                progress,
+                "completed",
+                {"archive_sha256": archive_hash, "file_size_bytes": file_size_bytes},
+            )
+            return PersonaVisualPackExportResult(
+                archive_path=archive_path,
+                archive_sha256=archive_hash,
+                canonical_payload_fingerprint=payload_fingerprint,
+                file_size_bytes=file_size_bytes,
+                warnings=warnings,
+            )
 
     def _export_assets(
         self,

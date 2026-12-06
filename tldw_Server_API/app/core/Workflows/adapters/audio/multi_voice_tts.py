@@ -6,7 +6,9 @@ EBU R128 normalization for podcast/briefing-style audio output.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import json
 import shutil
 import subprocess
 import tempfile
@@ -17,6 +19,18 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.exceptions import AdapterError
+from tldw_Server_API.app.core.TTS.tts_exceptions import (
+    TTSConfigurationError,
+    TTSError,
+    TTSGenerationError,
+    TTSProviderUnavailableError,
+    is_retryable_error,
+)
+from tldw_Server_API.app.core.TTS.tts_request_resolution import (
+    infer_tts_provider_from_model,
+    normalize_tts_provider,
+    resolve_tts_request_defaults,
+)
 from tldw_Server_API.app.core.TTS.utils import clean_text_for_tts
 from tldw_Server_API.app.core.Workflows.adapters._common import (
     AsyncFileWriter,
@@ -77,12 +91,18 @@ async def _synthesize_section(
     speed: float,
     output_path: Path,
     provider: str | None = None,
-) -> int:
-    """Synthesize a single text section, returning size in bytes."""
+) -> dict[str, str | None]:
+    """Write a complete section and return the route reported by its provider."""
+    from tldw_Server_API.app.core.TTS.adapter_registry import TTSAdapterRegistry
     from tldw_Server_API.app.core.TTS.speech_schemas import OpenAISpeechRequest
     from tldw_Server_API.app.core.TTS.tts_service_v2 import get_tts_service_v2
 
+    # A named gateway must use the explicit backend route. An unknown legacy
+    # provider hint otherwise falls through to the model's inferred provider.
+    backend = provider if provider and TTSAdapterRegistry.resolve_provider(provider) is None else None
     req = OpenAISpeechRequest(
+        backend=backend,
+        allow_fallback=False,
         model=model,
         input=text,
         voice=voice,
@@ -93,16 +113,68 @@ async def _synthesize_section(
 
     size_bytes = 0
     service = await get_tts_service_v2()
-    async with AsyncFileWriter(output_path) as writer:
-        async for chunk in service.generate_speech(req, provider=provider):
-            if isinstance(chunk, (bytes, bytearray)):
-                await writer.write(chunk)
-                size_bytes += len(chunk)
-            else:
-                data = bytes(chunk)
-                await writer.write(data)
-                size_bytes += len(data)
-    return size_bytes
+    stream = service.generate_speech(req, provider=provider, fallback=False)
+    async with contextlib.aclosing(stream), AsyncFileWriter(output_path) as writer:
+        async for chunk in stream:
+            data = bytes(chunk)
+            if getattr(service, "_stream_errors_as_audio", False) and data.startswith(b"ERROR: "):
+                # The service can explicitly emit a failure as a text chunk in
+                # compatibility mode. It no longer carries a retry classification.
+                raise TTSError("tts_stream_error")
+            await writer.write(data)
+            size_bytes += len(data)
+    if not size_bytes:
+        raise TTSProviderUnavailableError("tts_empty_output")
+    if output_path.stat().st_size != size_bytes:
+        raise OSError("incomplete_section_file")
+    actual = getattr(req, "_tts_metadata", {}) or {}
+    return {
+        "provider": actual.get("provider") or provider or infer_tts_provider_from_model(model),
+        "model": actual.get("model") or model,
+        "voice": actual.get("voice") or voice,
+    }
+
+
+def _fallback_route(config: dict[str, Any]) -> tuple[str, str, str] | None:
+    """Resolve the configured alternate without silently selecting a different backend."""
+    provider = normalize_tts_provider(config.get("fallback_provider"))
+    if not provider:
+        return None
+
+    from tldw_Server_API.app.core.TTS.adapter_registry import TTSAdapterRegistry
+    from tldw_Server_API.app.core.TTS.tts_config import get_tts_config_manager
+
+    canonical = TTSAdapterRegistry.resolve_provider(provider)
+    manager = get_tts_config_manager()
+    model = config.get("fallback_model")
+    voice = config.get("fallback_voice")
+    if canonical:
+        provider = canonical.value
+        configured = manager.get_provider_config(provider)
+        model = model or getattr(configured, "model", None)
+    else:
+        gateway = manager.get_gateway_spec(provider)
+        if gateway:
+            model = model or gateway.default_model
+            voice = voice or gateway.default_voice_for_model(model)
+    defaults = resolve_tts_request_defaults(
+        provider=provider, model=model, voice=voice or ("nova" if provider == "openai" else None)
+    )
+    # Providers outside the shared defaults table can use their own model
+    # alias or an explicit fallback_model. Do not borrow another backend's model.
+    if not model and infer_tts_provider_from_model(defaults.model) != provider:
+        return provider, provider, defaults.voice
+    return provider, defaults.model, defaults.voice
+
+
+def _cancelled(context: dict[str, Any]) -> bool:
+    """Read the engine's cancellation flag between attempts and before publication."""
+    probe = context.get("is_cancelled")
+    return bool(callable(probe) and probe())
+
+
+def _has_audio(path: Path) -> bool:
+    return path.is_file() and path.stat().st_size > 0
 
 
 def _system_tts_fallback_enabled(value: Any) -> bool:
@@ -205,41 +277,101 @@ async def _recover_system_tts_orphan(output_path: Path, fmt: str) -> int:
     return 0
 
 
+async def _system_speech_written(text: str, fmt: str, speed: float, path: Path) -> bool:
+    """Recover a completed host recording if its final format conversion was interrupted."""
+    size = await _synthesize_section_with_system_tts(text, fmt, speed, path)
+    if size <= 0:
+        size = await _recover_system_tts_orphan(path, fmt)
+    return size > 0 and _has_audio(path)
+
+
+# Each input to the concat filter owns a decoder and file descriptor.
+_MAX_CONCAT_INPUTS = 32
+
+
+async def _audio_dimensions(path: Path) -> tuple[int, int]:
+    """Read the input rate and channel count without decoding the recording."""
+    try:
+        import soundfile
+
+        info = await asyncio.to_thread(soundfile.info, path)
+        return info.samplerate, info.channels
+    except (ImportError, OSError, RuntimeError):
+        # Some FFmpeg encodings, such as AAC, are unavailable in libsndfile.
+        ffprobe = shutil.which("ffprobe")
+        if not ffprobe:
+            raise ValueError("audio_stream_info_unavailable") from None
+        probe = await run_checked_async(
+            [
+                ffprobe,
+                "-v",
+                "error",
+                "-select_streams",
+                "a:0",
+                "-show_entries",
+                "stream=sample_rate,channels",
+                "-of",
+                "json",
+                str(path),
+            ],
+            timeout=30,
+            check=False,
+        )
+        streams = json.loads(probe.stdout).get("streams") if probe.returncode == 0 else None
+        if not streams:
+            raise ValueError("audio_stream_info_unavailable") from None
+        return int(streams[0]["sample_rate"]), int(streams[0]["channels"])
+
+
 async def _concat_files(file_paths: list[Path], output_path: Path, fmt: str = "mp3") -> bool:
-    """Concatenate audio files using ffmpeg concat demuxer."""
+    """Decode each input with its own stream parameters before concatenating."""
     ffmpeg_path = shutil.which("ffmpeg")
-    if not ffmpeg_path:
+    if not ffmpeg_path or not file_paths:
         return False
 
-    codec_args = _codec_args_for_format(fmt)
-
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
-        concat_file = f.name
-        for p in file_paths:
-            f.write(f"file '{p}'\n")
-
-    cmd = [
-        ffmpeg_path,
-        "-y",
-        "-nostdin",
-        "-f",
-        "concat",
-        "-safe",
-        "0",
-        "-i",
-        concat_file,
-        *codec_args,
-        str(output_path),
-    ]
+    async def concatenate(paths: list[Path], output: Path, codec_args: list[str]) -> bool:
+        args = [ffmpeg_path, "-y", "-nostdin"]
+        for path in paths:
+            args.extend(("-i", str(path)))
+        inputs = [f"[{index}:a:0]{audio_format},asetpts=PTS-STARTPTS[a{index}]" for index in range(len(paths))]
+        streams = "".join(f"[a{index}]" for index in range(len(paths)))
+        graph = ";".join([*inputs, f"{streams}concat=n={len(paths)}:v=0:a=1[audio]"])
+        args.extend(("-filter_complex", graph, "-map", "[audio]", *codec_args, str(output)))
+        proc = await run_checked_async(args, timeout=600, check=False)
+        return proc.returncode == 0 and _has_audio(output)
 
     try:
-        proc = await run_checked_async(cmd, timeout=600, check=False)
-        return proc.returncode == 0
+        dimensions = [await _audio_dimensions(path) for path in dict.fromkeys(file_paths)]
+        audio_format = f"aformat=sample_rates={max(rate for rate, _ in dimensions)}"
+        channels = {count for _, count in dimensions}
+        if len(channels) > 1:
+            # Otherwise a mono first input can downmix a later stereo speaker.
+            audio_format += f":channel_layouts={max(channels)}c"
+        codec = _codec_args_for_format(fmt)
+        if len(file_paths) <= _MAX_CONCAT_INPUTS:
+            return await concatenate(file_paths, output_path, codec)
+
+        # Keep large briefings bounded. Float PCM intermediates avoid repeated
+        # lossy encoding and preserve channel layout across successive batches.
+        with tempfile.TemporaryDirectory(dir=output_path.parent) as working_dir:
+            paths = file_paths
+            generation = 0
+            while len(paths) > _MAX_CONCAT_INPUTS:
+                merged = []
+                for start in range(0, len(paths), _MAX_CONCAT_INPUTS):
+                    batch = paths[start : start + _MAX_CONCAT_INPUTS]
+                    if len(batch) == 1:
+                        merged.append(batch[0])
+                        continue
+                    intermediate = Path(working_dir) / f"{generation}_{start}.wav"
+                    if not await concatenate(batch, intermediate, ["-c:a", "pcm_f32le"]):
+                        return False
+                    merged.append(intermediate)
+                paths = merged
+                generation += 1
+            return await concatenate(paths, output_path, codec)
     except _MULTI_TTS_NONCRITICAL_EXCEPTIONS:
         return False
-    finally:
-        with contextlib.suppress(OSError):
-            Path(concat_file).unlink()
 
 
 async def _normalize_audio(input_path: Path, output_path: Path, target_lufs: float = -16.0) -> bool:
@@ -276,12 +408,6 @@ def _codec_args_for_format(fmt: str) -> list[str]:
     return codec_map.get(fmt, ["-c:a", "libmp3lame", "-q:a", "2"])
 
 
-def _speaker_artifact_filename(speaker_id: str, ext: str) -> str:
-    """Return a filesystem-safe filename for a generated speaker artifact."""
-    safe_id = "".join(char.lower() if char.isalnum() else "_" for char in speaker_id).strip("_")
-    return f"speaker_{safe_id or 'unknown'}.{ext}"
-
-
 def _group_speaker_segments(speaker_segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Group synthesized section segments by speaker while preserving first-seen order."""
     groups_by_id: dict[str, dict[str, Any]] = {}
@@ -299,6 +425,7 @@ def _group_speaker_segments(speaker_segments: list[dict[str, Any]]) -> list[dict
                 "label": segment.get("label") or speaker_id.replace("_", " ").title(),
                 "voice": segment.get("voice"),
                 "model": segment.get("model"),
+                "provider": segment.get("provider"),
                 "fallback": False,
                 "fallback_reason": None,
                 "segments": [],
@@ -320,6 +447,7 @@ def _speaker_section_metadata(segment: dict[str, Any]) -> dict[str, Any]:
         "section_index": segment["section_index"],
         "voice": segment["voice"],
         "model": segment["model"],
+        "provider": segment["provider"],
         "fallback": bool(segment["fallback"]),
     }
     if segment.get("fallback_reason"):
@@ -445,7 +573,9 @@ async def run_multi_voice_tts_adapter(config: dict[str, Any], context: dict[str,
       - provider: str | None = None - Legacy alias for default_provider
       - default_model: str = "kokoro"
       - default_voice: str = "af_heart"
-      - fallback_provider: str | None = None - Provider used for per-section fallback synthesis
+      - fallback_provider: str | None = None - Only alternate provider for eligible section failures
+      - fallback_model: str | None = None - Uses the selected provider's model default when omitted
+      - fallback_voice: str | None = None - Voice for the alternate provider
       - response_format: str = "mp3"
       - speed: float = 1.0
       - pause_duration_seconds: float = 1.0
@@ -454,7 +584,7 @@ async def run_multi_voice_tts_adapter(config: dict[str, Any], context: dict[str,
     Output:
       - audio_uri, format, sections_generated, size_bytes, normalized
     """
-    if callable(context.get("is_cancelled")) and context["is_cancelled"]():
+    if _cancelled(context):
         return {"__status__": "cancelled"}
 
     sections = config.get("sections") or []
@@ -484,8 +614,7 @@ async def run_multi_voice_tts_adapter(config: dict[str, Any], context: dict[str,
     pause_duration = float(config.get("pause_duration_seconds", 1.0))
     do_normalize = bool(config.get("normalize", True))
     target_lufs = float(config.get("target_lufs", -16.0))
-    fallback_provider = str(config.get("fallback_provider") or "").strip() or None
-    fallback_voice = str(config.get("fallback_voice") or "nova")
+    fallback_route = _fallback_route(config)
     background_audio_uri = config.get("background_audio_uri")
     allow_system_tts_fallback = _system_tts_fallback_enabled(config.get("allow_system_tts_fallback"))
     if isinstance(background_audio_uri, str):
@@ -519,19 +648,11 @@ async def run_multi_voice_tts_adapter(config: dict[str, Any], context: dict[str,
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # Generate per-section audio files
-    segment_files: list[Path] = []
     speaker_segments: list[dict[str, Any]] = []
-    sections_generated = 0
+    retry_system_texts: list[str] = []
     system_tts_fallback_used = False
 
     for idx, section in enumerate(sections):
-        # Check cancellation between sections
-        try:
-            if callable(context.get("is_cancelled")) and context["is_cancelled"]():
-                return {"__status__": "cancelled"}
-        except _MULTI_TTS_NONCRITICAL_EXCEPTIONS:
-            pass
-
         text = section.get("text", "").strip()
         if not text:
             continue
@@ -546,120 +667,96 @@ async def run_multi_voice_tts_adapter(config: dict[str, Any], context: dict[str,
         if not clean_text:
             continue
 
-        try:
-            section_size = await _synthesize_section(
-                clean_text,
-                default_model,
-                kokoro_voice,
-                fmt,
-                speed,
-                section_path,
-                provider=default_provider,
-            )
-            if section_size <= 0 or not section_path.exists() or section_path.stat().st_size <= 0:
-                raise RuntimeError("primary_tts_empty_output")
-            segment_files.append(section_path)
+        routes = [(default_provider, default_model, kokoro_voice)]
+        if fallback_route:
+            routes.append(fallback_route)
+        speech = None
+        try_system = allow_system_tts_fallback
+        for attempt, (provider, model, voice) in enumerate(routes):
+            if _cancelled(context):
+                return {"__status__": "cancelled"}
+            try:
+                speech = await _synthesize_section(
+                    clean_text, model, voice, fmt, speed, section_path, provider=provider
+                )
+            except Exception as exc:  # noqa: BLE001 - optional host engines also handle legacy SDK initialization errors.
+                if attempt:
+                    logger.warning("Section {} fallback TTS also failed", idx)
+                else:
+                    logger.warning("Section {} TTS failed with {}/{}", idx, model, voice)
+                if is_retryable_error(exc):
+                    continue
+                # Explicit host fallback has historically covered legacy provider
+                # initialization failures as well. Invalid input never goes to it.
+                if isinstance(exc, TTSError):
+                    try_system = try_system and isinstance(exc, (TTSConfigurationError, TTSGenerationError))
+                elif isinstance(exc, (ValueError, TypeError, OSError)):
+                    try_system = False
+                break
+            else:
+                speech["fallback"] = bool(attempt)
+                if attempt:
+                    speech["fallback_reason"] = "primary_tts_failed"
+                break
+
+        if speech is None and try_system:
+            if _cancelled(context):
+                return {"__status__": "cancelled"}
+            if await _system_speech_written(clean_text, fmt, speed, section_path):
+                speech = {
+                    "provider": "system",
+                    "voice": "system",
+                    "model": "system_tts",
+                    "fallback": True,
+                    "fallback_reason": "system_tts_fallback",
+                }
+                system_tts_fallback_used = True
+            else:
+                retry_system_texts.append(clean_text)
+        if speech is not None:
             speaker_segments.append(
                 {
+                    **speech,
                     "path": section_path,
                     "section_index": idx,
                     "speaker_id": str(voice_marker),
                     "label": str(voice_marker).replace("_", " ").title(),
-                    "voice": str(kokoro_voice),
-                    "model": default_model,
-                    "fallback": False,
                 }
             )
-            sections_generated += 1
-        except Exception:
-            logger.warning(f"Section {idx} TTS failed with {default_model}/{kokoro_voice}")
-            # Fallback attempt
-            if fallback_provider:
-                try:
-                    section_size = await _synthesize_section(
-                        clean_text,
-                        "tts-1",
-                        fallback_voice,
-                        fmt,
-                        speed,
-                        section_path,
-                        provider=fallback_provider,
-                    )
-                    if section_size <= 0 or not section_path.exists() or section_path.stat().st_size <= 0:
-                        raise RuntimeError("fallback_tts_empty_output")
-                    segment_files.append(section_path)
-                    speaker_segments.append(
-                        {
-                            "path": section_path,
-                            "section_index": idx,
-                            "speaker_id": str(voice_marker),
-                            "label": str(voice_marker).replace("_", " ").title(),
-                            "voice": fallback_voice,
-                            "model": "tts-1",
-                            "fallback": True,
-                            "fallback_reason": "primary_tts_failed",
-                        }
-                    )
-                    sections_generated += 1
-                except Exception:
-                    logger.warning(f"Section {idx} fallback TTS also failed")
 
-            if allow_system_tts_fallback and (not section_path.exists() or section_path.stat().st_size <= 0):
-                system_size = await _synthesize_section_with_system_tts(clean_text, fmt, speed, section_path)
-                if system_size <= 0:
-                    system_size = await _recover_system_tts_orphan(section_path, fmt)
-                if system_size > 0:
-                    segment_files.append(section_path)
-                    speaker_segments.append(
-                        {
-                            "path": section_path,
-                            "section_index": idx,
-                            "speaker_id": str(voice_marker),
-                            "label": str(voice_marker).replace("_", " ").title(),
-                            "voice": "system",
-                            "model": "system_tts",
-                            "fallback": True,
-                            "fallback_reason": "system_tts_fallback",
-                        }
-                    )
-                    sections_generated += 1
-                    system_tts_fallback_used = True
-
-        # Add silence gap between sections (not after last)
-        if pause_duration > 0 and idx < len(sections) - 1:
-            silence_path = out_dir / f"silence_{idx:03d}.{ext}"
-            if await _generate_silence(pause_duration, silence_path, fmt):
-                segment_files.append(silence_path)
-
-    # Concatenate
     concat_path = out_dir / f"briefing_raw.{ext}"
-    if sections_generated == 0 and allow_system_tts_fallback:
-        segment_files.clear()
-        speaker_segments.clear()
-        combined_text = clean_text_for_tts(" ".join(str(section.get("text", "")).strip() for section in sections))
-        system_size = await _synthesize_section_with_system_tts(combined_text, fmt, speed, concat_path)
-        if system_size <= 0:
-            system_size = await _recover_system_tts_orphan(concat_path, fmt)
-        if system_size > 0:
-            segment_files.append(concat_path)
+    if _cancelled(context):
+        return {"__status__": "cancelled"}
+    if not speaker_segments and retry_system_texts:
+        if await _system_speech_written(" ".join(retry_system_texts), fmt, speed, concat_path):
             speaker_segments.append(
                 {
                     "path": concat_path,
                     "section_index": 0,
                     "speaker_id": "system",
                     "label": "System",
+                    "provider": "system",
                     "voice": "system",
                     "model": "system_tts",
                     "fallback": True,
                     "fallback_reason": "system_tts_final_fallback",
                 }
             )
-            sections_generated = 1
             system_tts_fallback_used = True
 
-    if sections_generated == 0 or not segment_files:
+    sections_generated = len(speaker_segments)
+    if not sections_generated:
         shutil.rmtree(out_dir, ignore_errors=True)
         raise AdapterError("no_sections_generated")
+
+    segment_files = [segment["path"] for segment in speaker_segments]
+    if sections_generated > 1 and pause_duration > 0:
+        silence_path = out_dir / f"silence.{ext}"
+        if await _generate_silence(pause_duration, silence_path, fmt):
+            with_pauses = [segment_files[0]]
+            for path in segment_files[1:]:
+                with_pauses.extend((silence_path, path))
+            segment_files = with_pauses
 
     if len(segment_files) == 1:
         # Single file, just rename
@@ -671,7 +768,7 @@ async def run_multi_voice_tts_adapter(config: dict[str, Any], context: dict[str,
                 segment["path"] = concat_path
     else:
         concat_ok = await _concat_files(segment_files, concat_path, fmt)
-        if not concat_ok:
+        if not concat_ok or not _has_audio(concat_path):
             shutil.rmtree(out_dir, ignore_errors=True)
             raise AdapterError("concat_failed")
 
@@ -680,7 +777,7 @@ async def run_multi_voice_tts_adapter(config: dict[str, Any], context: dict[str,
     normalized = False
     if do_normalize:
         norm_path = out_dir / f"briefing.{ext}"
-        if await _normalize_audio(concat_path, norm_path, target_lufs):
+        if await _normalize_audio(concat_path, norm_path, target_lufs) and _has_audio(norm_path):
             final_path = norm_path
             normalized = True
         else:
@@ -700,13 +797,15 @@ async def run_multi_voice_tts_adapter(config: dict[str, Any], context: dict[str,
             context=context,
             config=config,
         )
-        if mixed_ok:
+        if mixed_ok and _has_audio(mixed_path):
             final_path = mixed_path
             background_mixed = True
         else:
             logger.warning("multi_voice_tts: background mix requested but failed; returning narration-only audio")
 
-    size_bytes = final_path.stat().st_size if final_path.exists() else 0
+    if _cancelled(context):
+        return {"__status__": "cancelled"}
+    size_bytes = final_path.stat().st_size
 
     # Register artifacts
     audio_artifact_id = None
@@ -715,7 +814,7 @@ async def run_multi_voice_tts_adapter(config: dict[str, Any], context: dict[str,
             import mimetypes
 
             watchlist_metadata = watchlist_artifact_metadata(context)
-            for speaker_group in _group_speaker_segments(speaker_segments):
+            for ordinal, speaker_group in enumerate(_group_speaker_segments(speaker_segments)):
                 valid_segments = [
                     segment
                     for segment in speaker_group["segments"]
@@ -727,13 +826,13 @@ async def run_multi_voice_tts_adapter(config: dict[str, Any], context: dict[str,
                 if len(valid_segments) == 1:
                     speaker_path = valid_segments[0]["path"]
                 else:
-                    speaker_path = out_dir / _speaker_artifact_filename(str(speaker_group["speaker_id"]), ext)
+                    speaker_path = out_dir / f"speaker_{ordinal:03d}.{ext}"
                     speaker_concat_ok = await _concat_files(
                         [segment["path"] for segment in valid_segments],
                         speaker_path,
                         fmt,
                     )
-                    if not speaker_concat_ok or not speaker_path.exists():
+                    if not speaker_concat_ok or not _has_audio(speaker_path):
                         logger.warning(
                             f"multi_voice_tts: failed to aggregate speaker artifact for {speaker_group['speaker_id']}"
                         )
@@ -753,6 +852,7 @@ async def run_multi_voice_tts_adapter(config: dict[str, Any], context: dict[str,
                         "label": speaker_group["label"],
                         "voice": speaker_group["voice"],
                         "model": speaker_group["model"],
+                        "provider": speaker_group["provider"],
                         "sections_count": len(speaker_sections),
                         "sections": speaker_sections,
                         "format": ext,
