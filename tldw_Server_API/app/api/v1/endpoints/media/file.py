@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Response, status
 from fastapi.responses import StreamingResponse
@@ -12,39 +11,11 @@ from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
+from tldw_Server_API.app.api.v1.utils.download_headers import content_disposition
 from tldw_Server_API.app.core.Storage.storage_interface import StorageError
 import tldw_Server_API.app.core.Storage as _Storage
 
 router = APIRouter(tags=["Media Files"])
-
-
-def _build_content_disposition(disposition_type: str, filename: str) -> str:
-    """
-    Build RFC 5987 compliant Content-Disposition header.
-
-    Handles both ASCII-safe fallback and UTF-8 encoded filename for
-    proper handling of international characters and special characters.
-
-    Args:
-        disposition_type: Either "inline" or "attachment"
-        filename: The original filename (may contain unicode/special chars)
-
-    Returns:
-        Properly formatted Content-Disposition header value
-    """
-    # ASCII-safe filename (fallback for older browsers)
-    ascii_filename = filename.encode('ascii', 'ignore').decode('ascii')
-    # Escape quotes in the ASCII filename
-    ascii_filename = ascii_filename.replace('"', '\\"')
-    # Remove any remaining problematic characters
-    ascii_filename = ''.join(c for c in ascii_filename if c.isprintable() and c not in '\r\n')
-    if not ascii_filename:
-        ascii_filename = "file"
-
-    # UTF-8 encoded filename for modern browsers (RFC 5987)
-    utf8_filename = quote(filename, safe='')
-
-    return f'{disposition_type}; filename="{ascii_filename}"; filename*=UTF-8\'\'{utf8_filename}'
 
 
 def _parse_range_header(range_header: str, file_size: int) -> tuple[int, int] | None:
@@ -238,7 +209,7 @@ async def get_media_file(
 
         # Determine Content-Disposition: inline for PDFs (viewable), attachment for others
         disposition_type = "inline" if mime_type == "application/pdf" else "attachment"
-        disposition = _build_content_disposition(disposition_type, original_filename)
+        disposition = content_disposition(disposition_type, original_filename)
 
         # Build base headers
         headers = {
@@ -434,7 +405,7 @@ async def head_media_file(
     headers = {
         "Content-Type": mime_type,
         "Content-Length": str(file_size),
-        "Content-Disposition": _build_content_disposition("inline", original_filename),
+        "Content-Disposition": content_disposition("inline", original_filename),
         "Accept-Ranges": "bytes",
         "Cache-Control": "private, max-age=3600",
     }

@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse, Response
 from loguru import logger
 from starlette import status
 
+from tldw_Server_API.app.api.v1.utils.download_headers import content_disposition
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 
@@ -3181,12 +3182,15 @@ async def export_character(
             image_bytes = character.get("image") if isinstance(character.get("image"), bytes) else None
             png_bytes = _encode_png_with_chara_metadata(image_bytes, card_json_str)
 
-            safe_name = (character.get("name") or "character").replace(" ", "_")[:50]
+            basename = pathlib.PureWindowsPath(character.get("name") or "character").name
+            safe_name = basename.replace(" ", "_")[:50] or "character"
             return Response(
                 content=png_bytes,
                 media_type="image/png",
                 headers={
-                    "Content-Disposition": f'attachment; filename="{safe_name}.png"',
+                    "Content-Disposition": content_disposition(
+                        "attachment", f"{safe_name}.png", unicode_fallback="character.png"
+                    ),
                 },
             )
 
