@@ -46,6 +46,7 @@ _SYNC_STATE_FIELDS = (
     "sync_mode",
     "cursor",
     "cursor_kind",
+    "bootstrap_cursor",
     "last_bootstrap_at",
     "last_sync_started_at",
     "last_sync_succeeded_at",
@@ -942,6 +943,7 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
         bool(data.get("needs_full_rescan")),
         data.get("active_job_id"),
         data.get("active_job_started_at"),
+        data.get("bootstrap_cursor"),
     ]
     if is_pg:
         row = await db.fetchrow(
@@ -963,10 +965,11 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
                 webhook_metadata,
                 needs_full_rescan,
                 active_job_id,
-                active_job_started_at
+                active_job_started_at,
+                bootstrap_cursor
             ) VALUES (
                 $1, $2, $3, $4, $5, $6, $7, $8,
-                $9, $10, $11, $12, $13, $14, $15, $16, $17
+                $9, $10, $11, $12, $13, $14, $15, $16, $17, $18
             )
             ON CONFLICT (source_id) DO UPDATE SET
                 sync_mode = EXCLUDED.sync_mode,
@@ -981,15 +984,18 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
                 webhook_status = EXCLUDED.webhook_status,
                 webhook_subscription_id = EXCLUDED.webhook_subscription_id,
                 webhook_expires_at = EXCLUDED.webhook_expires_at,
-                webhook_metadata = CASE WHEN $18 THEN EXCLUDED.webhook_metadata
+                webhook_metadata = CASE WHEN $19 THEN EXCLUDED.webhook_metadata
                                         ELSE external_source_sync_state.webhook_metadata END,
                 needs_full_rescan = EXCLUDED.needs_full_rescan,
                 active_job_id = EXCLUDED.active_job_id,
-                active_job_started_at = EXCLUDED.active_job_started_at
+                active_job_started_at = EXCLUDED.active_job_started_at,
+                bootstrap_cursor = CASE WHEN $20 THEN EXCLUDED.bootstrap_cursor
+                                        ELSE external_source_sync_state.bootstrap_cursor END
             RETURNING *
             """,
             *values,
             "webhook_metadata" in updates,
+            "bootstrap_cursor" in updates,
         )
         return _normalize_sync_state_row(row) or {}
 
@@ -1012,8 +1018,9 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
             webhook_metadata,
             needs_full_rescan,
             active_job_id,
-            active_job_started_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            active_job_started_at,
+            bootstrap_cursor
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(source_id) DO UPDATE SET
             sync_mode = excluded.sync_mode,
             cursor = excluded.cursor,
@@ -1031,9 +1038,11 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
                                     ELSE external_source_sync_state.webhook_metadata END,
             needs_full_rescan = excluded.needs_full_rescan,
             active_job_id = excluded.active_job_id,
-            active_job_started_at = excluded.active_job_started_at
+            active_job_started_at = excluded.active_job_started_at,
+            bootstrap_cursor = CASE WHEN ? THEN excluded.bootstrap_cursor
+                                    ELSE external_source_sync_state.bootstrap_cursor END
         """,
-        (*values, "webhook_metadata" in updates),
+        (*values, "webhook_metadata" in updates, "bootstrap_cursor" in updates),
     )
     await getattr(db, "commit", lambda: None)()
     return await get_source_sync_state(db, source_id=source_id) or {}

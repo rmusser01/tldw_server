@@ -799,7 +799,7 @@ async def test_worker_drive_incremental_policy_block_marks_existing_binding_degr
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_worker_drive_bootstrap_reconcile_failure_is_nonfatal(monkeypatch):
+async def test_worker_drive_bootstrap_reconcile_failure_keeps_catalog_pending(monkeypatch):
     import tldw_Server_API.app.services.connectors_worker as worker
 
     class FakeJM:
@@ -948,22 +948,20 @@ async def test_worker_drive_bootstrap_reconcile_failure_is_nonfatal(monkeypatch)
 
     jm = FakeJM()
 
-    await worker._process_import_job(
-        jm,
-        jid=91011,
-        lease_id="lease-1",
-        worker_id="worker-1",
-        source_id=99,
-        user_id=42,
-    )
+    with pytest.raises(worker._FileBootstrapIncomplete):
+        await worker._process_import_job(
+            jm,
+            jid=91011,
+            lease_id="lease-1",
+            worker_id="worker-1",
+            source_id=99,
+            user_id=42,
+        )
 
-    assert jm.completed is not None
-    assert jm.completed["result"]["processed"] == 0
-    assert jm.completed["result"]["failed"] == 1
-    assert jm.completed["result"]["degraded"] == 0
+    assert jm.completed is None
     assert len(reconcile_calls) == 1
     assert reconcile_calls[0]["change"].event_type == "created"
     assert reconcile_calls[0]["job_id"] == "91011"
     assert sync_state_updates[0]["last_sync_started_at"] is not None
-    assert sync_state_updates[-1]["cursor"] == "cursor-bootstrap"
-    assert sync_state_updates[-1]["last_sync_succeeded_at"] is not None
+    assert sync_state_updates[-1]["bootstrap_cursor"] == "cursor-bootstrap"
+    assert "last_bootstrap_at" not in sync_state_updates[-1]

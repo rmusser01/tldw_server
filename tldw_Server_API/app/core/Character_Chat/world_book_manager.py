@@ -2507,6 +2507,10 @@ class WorldBookService:
 
     # --- Import/Export ---
 
+    def export_entries(self, world_book_id: int) -> list[dict[str, Any]]:
+        """Return portable entry records, including disabled entries, for an owned book."""
+        return [entry._d for entry in self.get_entries(world_book_id, enabled_only=False)]
+
     def export_world_book(self, world_book_id: int) -> dict[str, Any]:
         """
         Export a world book to a dictionary format.
@@ -2521,7 +2525,6 @@ class WorldBookService:
         if not book:
             raise InputError(f"World book {world_book_id} not found")
 
-        entries = self.get_entries(world_book_id, enabled_only=False)
         top = {
             "name": book.get('name'),
             "description": book.get('description'),
@@ -2529,7 +2532,7 @@ class WorldBookService:
             "token_budget": book.get('token_budget'),
             "recursive_scanning": _coerce_metadata_bool(book.get('recursive_scanning', 0)),
             "enabled": _coerce_metadata_bool(book.get('enabled', 1), default=True),
-            "entries": [ev._d for ev in entries],
+            "entries": self.export_entries(world_book_id),
         }
         # Legacy nested shape
         top["world_book"] = {

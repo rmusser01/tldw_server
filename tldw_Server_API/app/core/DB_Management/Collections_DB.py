@@ -5882,6 +5882,7 @@ class CollectionsDatabase:
         *,
         metadata_json: str | None = None,
         chatbook_path: str | None = None,
+        connection: Any = None,
     ) -> CollectionsDatabase.OutputArtifactRow:
         fields: list[str] = []
         params: list[Any] = []
@@ -5892,21 +5893,25 @@ class CollectionsDatabase:
             fields.append("chatbook_path = ?")
             params.append(chatbook_path)
         if not fields:
-            return self.get_output_artifact(output_id)
+            return self.get_output_artifact(output_id, connection=connection)
         params.extend([output_id, self.user_id])
         q = f"UPDATE outputs SET {', '.join(fields)} WHERE id = ? AND user_id = ? AND deleted = 0"  # nosec B608
-        res = self.backend.execute(q, tuple(params))
+        res = self.backend.execute(q, tuple(params), connection=connection)
         if res.rowcount <= 0:
             raise KeyError("output_not_found")
-        return self.get_output_artifact(output_id)
+        return self.get_output_artifact(output_id, connection=connection)
 
-    def get_output_artifact(self, output_id: int, include_deleted: bool = False) -> CollectionsDatabase.OutputArtifactRow:
+    def get_output_artifact(
+        self, output_id: int, include_deleted: bool = False, *, connection: Any = None, for_update: bool = False
+    ) -> CollectionsDatabase.OutputArtifactRow:
         cond = "id = ? AND user_id = ?" + ("" if include_deleted else " AND deleted = 0")
         q = (
             "SELECT id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key "  # nosec B608
             f"FROM outputs WHERE {cond}"
         )
-        row = self.backend.execute(q, (output_id, self.user_id)).first
+        if for_update and self.backend.backend_type == BackendType.POSTGRESQL:
+            q += " FOR UPDATE"
+        row = self.backend.execute(q, (output_id, self.user_id), connection=connection).first
         if not row:
             raise KeyError("output_not_found")
         return CollectionsDatabase.OutputArtifactRow(**row)
@@ -5974,6 +5979,7 @@ class CollectionsDatabase:
         metadata_presentation_id: str | None = None,
         include_deleted: bool = False,
         only_deleted: bool = False,
+        connection: Any = None,
     ) -> tuple[list[CollectionsDatabase.OutputArtifactRow], int]:
         where = ["user_id = ?"]
         params: list[Any] = [self.user_id]
@@ -6023,12 +6029,12 @@ class CollectionsDatabase:
         where_sql = " AND ".join(where)
 
         cq = f"SELECT COUNT(*) AS cnt FROM outputs WHERE {where_sql}"  # nosec B608
-        total = int(self.backend.execute(cq, tuple(params)).scalar or 0)
+        total = int(self.backend.execute(cq, tuple(params), connection=connection).scalar or 0)
         sq = (
             "SELECT id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key "  # nosec B608
             f"FROM outputs WHERE {where_sql} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
         )
-        rows = self.backend.execute(sq, tuple(params + [limit, offset])).rows
+        rows = self.backend.execute(sq, tuple(params + [limit, offset]), connection=connection).rows
         return [CollectionsDatabase.OutputArtifactRow(**row) for row in rows], total
 
     def list_output_artifacts_by_types(
