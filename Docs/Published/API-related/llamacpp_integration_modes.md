@@ -71,6 +71,13 @@ The legacy one-server API remains a compatibility wrapper around the reserved `d
 
 Those endpoints target only the default profile. Multi-profile operators should use `/api/v1/llamacpp/profiles` for desired service definitions and `/api/v1/llamacpp/instances` for observed runtime state across all profiles.
 
+Each asset inventory, legacy model inventory, or folder preview examines at most
+`max(1000, 20 × limit)` directory entries across its configured roots, plus one
+entry to detect truncation. A response sets `scan_limited` when another distinct
+output would exceed the item cap or the directory budget prevents a complete scan.
+Matches in the examined prefix remain eligible. Explicitly registered legacy
+models remain visible even when they fill or exceed the scan cap.
+
 Profiles can reference assets discovered by the asset inventory or direct model paths that pass the configured allowlist. Local registration and folder import are the preferred ways to make files visible before profile creation. Remote download and future catalog workflows belong to the acquisition path; they do not automatically create profiles, start runtimes, or rewire Chat.
 
 Vision profiles require an explicit mmproj pairing. Use `mmproj_model_id` for an inventory projector asset, or a backend-validated `server_args.mmproj` path. If both are supplied, they must resolve to the same projector file. The backend rejects missing or conflicting projector definitions while keeping resource-fit warnings advisory.
