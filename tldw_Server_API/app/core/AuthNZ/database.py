@@ -1219,9 +1219,16 @@ class DatabasePool:
                     raise DatabaseError("Packaged SQLite users schema is unavailable")
                 else:
                     logger.debug("SQLite schema already exists")
+                from tldw_Server_API.app.core.DB_Management.Ingestion_Sources_DB import (
+                    migrate_sqlite_ingestion_sources,
+                )
                 from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import (
                     native_quota_schema_statements,
                 )
+
+                # Serialize legacy column discovery and ALTER across concurrently starting pools.
+                await conn.execute("BEGIN IMMEDIATE")
+                await migrate_sqlite_ingestion_sources(conn)
                 for statement in native_quota_schema_statements(postgres=False):
                     await conn.execute(statement)
                 await conn.commit()
