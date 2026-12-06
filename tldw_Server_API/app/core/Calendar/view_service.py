@@ -236,10 +236,10 @@ class CalendarViewService:
                 except CalendarValidationError:
                     if warnings is not None:
                         warnings.append(f"Item {item.id} recurrence could not be expanded within Calendar limits")
-                    if _item_overlaps_window(item, window_start, window_end):
+                    if _item_overlaps_window(item, window_start, window_end, warnings=warnings):
                         view_items.append(_view_item_from_row(item, local_tags=local_tags))
                 continue
-            if _item_overlaps_window(item, window_start, window_end):
+            if _item_overlaps_window(item, window_start, window_end, warnings=warnings):
                 view_items.append(_view_item_from_row(item, local_tags=local_tags))
         links = self.calendar_service.db.list_links_for_items(row.id for row in readable_rows)
         return [replace(item, links=links.get(item.calendar_item_id, [])) for item in view_items]
@@ -462,17 +462,23 @@ def _merge_tags(base: list[str], overlay: list[str]) -> list[str]:
     return merged
 
 
-def _item_overlaps_window(item: CalendarItemRow, window_start: datetime, window_end: datetime) -> bool:
+def _item_overlaps_window(
+    item: CalendarItemRow,
+    window_start: datetime,
+    window_end: datetime,
+    *,
+    warnings: list[str] | None = None,
+) -> bool:
     start_value = item.start_at or item.due_at
     if start_value is None:
         return False
     if item.all_day:
-        zone = _zoneinfo(item.timezone or "UTC")
+        zone = _item_zoneinfo(item, warnings=warnings)
         start_at = _coerce_datetime(start_value).replace(tzinfo=zone)
         end_at = _coerce_datetime(item.end_at).replace(tzinfo=zone) if item.end_at else start_at + timedelta(days=1)
         return end_at > window_start and start_at < window_end
-    start_at = _item_datetime(start_value, item)
-    end_at = _item_datetime(item.end_at, item) if item.end_at else start_at
+    start_at = _item_datetime(start_value, item, warnings=warnings)
+    end_at = _item_datetime(item.end_at, item, warnings=warnings) if item.end_at else start_at
     return (end_at > window_start if end_at > start_at else start_at >= window_start) and start_at < window_end
 
 
@@ -485,10 +491,28 @@ def _view_time(value: str | None, item: CalendarItemRow) -> str | None:
     return _item_datetime(value, item).isoformat()
 
 
-def _item_datetime(value: str, item: CalendarItemRow) -> datetime:
+def _item_datetime(
+    value: str,
+    item: CalendarItemRow,
+    *,
+    warnings: list[str] | None = None,
+) -> datetime:
     """Resolve an IANA zone only for naive timestamps; custom provider offsets stand alone."""
     parsed = date_parser.isoparse(value)
-    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=_zoneinfo(item.timezone or "UTC"))
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=_item_zoneinfo(item, warnings=warnings))
+
+
+def _item_zoneinfo(item: CalendarItemRow, *, warnings: list[str] | None = None) -> ZoneInfo:
+    """Resolve an item's IANA timezone, falling back to UTC with a warning if invalid."""
+    tz_name = item.timezone or "UTC"
+    try:
+        return _zoneinfo(tz_name)
+    except CalendarValidationError:
+        if warnings is not None:
+            message = f"Item {item.id} has unsupported timezone '{tz_name}'; falling back to UTC"
+            if message not in warnings:
+                warnings.append(message)
+        return ZoneInfo("UTC")
 
 
 def _coerce_datetime(value: TemporalValue | None, zone: ZoneInfo | timezone = timezone.utc) -> datetime:

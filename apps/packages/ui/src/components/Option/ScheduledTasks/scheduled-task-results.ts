@@ -1,5 +1,6 @@
 import type { CompanionHomeItem } from "@/services/companion-home"
 import type { NotificationItem } from "@/services/notifications"
+import type { ServerPathMethods } from "@/services/tldw/capability-probe"
 import type {
   ScheduledTask,
   ScheduledTaskResultResponse,
@@ -75,6 +76,7 @@ export interface ScheduledTaskResultItem {
   reviewState?: ScheduledTaskReviewState | null
   reviewAvailable: boolean
   retryAvailable: boolean
+  resultsVisible?: boolean
   answer?: string | null
   answerMode?: string | null
   confidenceLabel?: string | null
@@ -640,6 +642,7 @@ export const mapScheduledTaskApiResults = (
       reviewState: apiResult.review_state,
       reviewAvailable: canMutate && signalKind === "result",
       retryAvailable: false,
+      resultsVisible: apiResult.visibility_destination?.results !== false,
       answer: answerToDisplayText(apiResult.answer),
       answerMode: apiResult.answer_mode,
       confidenceLabel,
@@ -717,17 +720,8 @@ const createResultItem = (
   }
 }
 
-const pathHasMethod = (
-  methods: unknown,
-  methodName: "get" | "post" | "patch" | "delete"
-): boolean => {
-  return isRecord(methods) && Object.keys(methods).some(
-    (method) => method.toLowerCase() === methodName
-  )
-}
-
 export const resolveScheduledTaskResultsCapabilityMode = (
-  paths: Record<string, unknown> | null | undefined
+  paths: ServerPathMethods | null | undefined
 ): ScheduledTaskResultsCapabilityMode => {
   if (!paths) {
     return "projected_signals"
@@ -738,7 +732,7 @@ export const resolveScheduledTaskResultsCapabilityMode = (
     const normalizedPath = path.toLowerCase()
     return (
       normalizedPath.endsWith("/scheduled-tasks/results") &&
-      pathHasMethod(methods, "get")
+      methods.includes("get")
     )
   })
 
@@ -751,7 +745,7 @@ export const resolveScheduledTaskResultsCapabilityMode = (
     return (
       (normalizedPath.includes("/scheduled-tasks/results/") &&
         (normalizedPath.endsWith("/review") || normalizedPath.endsWith("/retry"))) &&
-      pathHasMethod(methods, "post")
+      methods.includes("post")
     )
   })
 
@@ -981,7 +975,9 @@ export const buildScheduledTaskAutomationHomeItemsFromNotifications = (
   )
 
   return mergeScheduledTaskNotificationTargets(
-    notifications.map(normalizeScheduledTaskNotificationTarget)
+    notifications
+      .filter((notification) => notification.kind !== "automation_run_succeeded")
+      .map(normalizeScheduledTaskNotificationTarget)
   )
     .filter((target) => target.signalKind === "result" || target.signalKind === "failure")
     .map((target) => {

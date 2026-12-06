@@ -15,11 +15,12 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
 from tldw_Server_API.app.core.Evaluations.benchmark_utils import NextTokenCapture
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
     ensure_app_config,
-    get_adapter_or_raise,
     normalize_provider,
     resolve_provider_api_key_from_config,
     resolve_provider_model,
 )
+from tldw_Server_API.app.core.LLM_Calls.gateway import perform_chat_api_call_async
+from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
 
 logger = logger
 
@@ -32,7 +33,8 @@ _PROVIDER_ALIASES = {
 class WordBenchRunner:
     """Runner for WordBench next token prediction analysis."""
 
-    def __init__(self, api_name: str = "openai", api_key: Optional[str] = None, model: Optional[str] = None):
+    def __init__(self, api_name: str = "openai", api_key: Optional[str] = None, model: Optional[str] = None,
+                 *, top_k: int = 10, max_tokens: int = 1, temperature: float = 1.0):
         """Initialize WordBench runner.
 
         Args:
@@ -43,7 +45,9 @@ class WordBenchRunner:
         self.api_name = api_name
         self.api_key = api_key
         self.model = model
-        self.capture = NextTokenCapture(top_k=10)
+        self.capture = NextTokenCapture(top_k=top_k)
+        self.max_tokens = max_tokens
+        self.temperature = temperature
 
     async def analyze_prompt(self, prompt: str) -> dict[str, Any]:
         """Analyze a single prompt for next token predictions.
@@ -56,7 +60,7 @@ class WordBenchRunner:
         """
         try:
             # Format request for logprob capture
-            request = self.capture.format_request(prompt)
+            request = self.capture.format_request(prompt, max_tokens=self.max_tokens, temperature=self.temperature)
 
             # Call the appropriate API
             provider = self._resolve_provider_name()
@@ -90,7 +94,6 @@ class WordBenchRunner:
 
     async def _call_provider(self, provider: str, request: dict[str, Any]) -> dict[str, Any]:
         """Call an adapter-backed provider with logprob capture enabled."""
-        adapter = get_adapter_or_raise(provider)
         app_config = ensure_app_config()
         model = self.model or resolve_provider_model(provider, app_config)
         if not model and provider == "openai":
@@ -107,23 +110,23 @@ class WordBenchRunner:
         elif isinstance(logprobs_val, bool):
             logprobs_flag = logprobs_val
 
-        payload = {
-            "messages": [{"role": "user", "content": request["prompt"]}],
-            "model": model,
-            "api_key": self.api_key or resolve_provider_api_key_from_config(provider, app_config),
-            "temperature": request.get("temperature"),
-            "max_tokens": request.get("max_tokens"),
-            "logprobs": logprobs_flag,
-            "top_logprobs": top_logprobs,
-            "stop": request.get("stop"),
-            "stream": False,
-            "app_config": app_config,
-        }
-
-        try:
-            return await adapter.achat(payload)
-        except NotImplementedError:
-            return await asyncio.to_thread(adapter.chat, payload)
+        # The evaluated model's generation (surface "evaluations"); the request dict only feeds the keys read below.
+        response = await perform_chat_api_call_async(
+            api_provider=provider,
+            messages=[{"role": "user", "content": request["prompt"]}],
+            model=model,
+            api_key=self.api_key or resolve_provider_api_key_from_config(provider, app_config),
+            temperature=request.get("temperature"),
+            max_tokens=request.get("max_tokens"),
+            logprobs=logprobs_flag,
+            top_logprobs=top_logprobs,
+            stop=request.get("stop"),
+            stream=False,
+            app_config=app_config,
+            llm_surface="evaluations",
+        )
+        raise_if_content_filtered(response)  # a refused answer is a sample error, not a distribution to analyze
+        return response
 
     async def run_benchmark(self, prompts: list[str],
                            output_file: Optional[str] = None) -> list[dict[str, Any]]:

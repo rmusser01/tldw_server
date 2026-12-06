@@ -27,12 +27,17 @@ import {
 } from "../hooks/useDatasets"
 import { useEvaluationsStore } from "@/store/evaluations"
 import { CopyButton, DatasetUpload, JsonEditor } from "../components"
+import { EvaluationCatalogPagination } from "../components/EvaluationCatalogPagination"
 import { EvaluationRecoveryCallout } from "../components/EvaluationRecoveryCallout"
 import type { DatasetResponse, DatasetSample } from "@/services/evaluations"
 
 const { Text } = Typography
 
+const DATASETS_PAGE_SIZE = 50
+
 export const DatasetsTab: React.FC = () => {
+  const [catalogPage, setCatalogPage] = React.useState(1)
+  const offset = (catalogPage - 1) * DATASETS_PAGE_SIZE
   const { t } = useTranslation(["evaluations", "common"])
   const [form] = Form.useForm()
   const [loadingDatasetId, setLoadingDatasetId] = React.useState<string | null>(null)
@@ -66,15 +71,19 @@ export const DatasetsTab: React.FC = () => {
     data: datasetListResp,
     isLoading: datasetsLoading,
     isError: datasetsError,
-    error: datasetsErrorValue
-  } =
-    useDatasetsList()
+    error: datasetsErrorValue,
+    refetch: reloadDatasets
+  } = useDatasetsList({ limit: DATASETS_PAGE_SIZE, offset })
   const createDatasetMutation = useCreateDataset()
   const deleteDatasetMutation = useDeleteDataset()
   const loadDatasetMutation = useLoadDatasetSamples()
   const closeViewer = useCloseDatasetViewer()
 
-  const datasets: DatasetResponse[] = datasetListResp?.data?.data || []
+  const list = datasetListResp?.data
+  const datasets: DatasetResponse[] = list?.data || []
+  const hasNextPage =
+    datasetListResp?.ok !== false &&
+    (list?.has_more ?? offset + DATASETS_PAGE_SIZE < (list?.total ?? 0))
   const samplesJsonValue = Form.useWatch("samplesJson", form) || ""
   const metadataJsonValue = Form.useWatch("metadataJson", form) || ""
   const pagedSamples = datasetSamples
@@ -197,13 +206,20 @@ export const DatasetsTab: React.FC = () => {
             endpoint="/api/v1/evaluations/datasets"
             error={datasetsErrorValue}
             response={datasetListResp}
+            primaryAction={{
+              label: t("common:retry", { defaultValue: "Retry" }),
+              onClick: () => void reloadDatasets()
+            }}
           />
         ) : datasets.length === 0 ? (
           <Empty
-            description={t("evaluations:datasetsEmpty", {
-              defaultValue:
-                "No datasets yet. Create one to attach to evaluations."
-            })}
+            description={
+              catalogPage > 1
+                ? t("evaluations:emptyDatasetPage", { defaultValue: "No datasets on this page." })
+                : t("evaluations:datasetsEmpty", {
+                    defaultValue: "No datasets yet. Create one to attach to evaluations."
+                  })
+            }
           />
         ) : (
           <div className="flex flex-col gap-2">
@@ -254,6 +270,13 @@ export const DatasetsTab: React.FC = () => {
             ))}
           </div>
         )}
+        <EvaluationCatalogPagination
+          label={t("evaluations:datasetPages", { defaultValue: "Dataset pages" })}
+          page={catalogPage}
+          hasNext={hasNextPage}
+          onPrevious={() => setCatalogPage(catalogPage - 1)}
+          onNext={() => setCatalogPage(catalogPage + 1)}
+        />
       </Card>
 
       {/* Create Dataset Modal */}

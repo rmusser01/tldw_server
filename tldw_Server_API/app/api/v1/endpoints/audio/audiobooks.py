@@ -13,7 +13,7 @@ import os
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path as PathlibPath
-from typing import Any
+from typing import Annotated, Any
 from uuid import uuid4
 
 from cachetools import LRUCache
@@ -680,16 +680,14 @@ async def parse_audiobook_source(
         raise HTTPException(status_code=400, detail="no_source_text")
 
     normalized_text = _normalize_subtitles(text, input_type)
-    tag_result = parse_tagged_text(normalized_text)
+    tag_result = parse_tagged_text(normalized_text, max_chars=request.max_chars)
     normalized_text = tag_result.clean_text
-    if request.max_chars and len(normalized_text) > request.max_chars:
-        normalized_text = normalized_text[: request.max_chars]
 
     chapters: list[ChapterPreview] = []
     if tag_result.chapter_markers:
         chapters = build_chapters_from_markers(
             normalized_text,
-            tag_result.chapter_markers,
+            tag_result.source_chapter_markers or tag_result.chapter_markers,
             warnings=tag_result.warnings,
         )
     elif request.detect_chapters:
@@ -836,6 +834,9 @@ async def get_audiobook_job_artifacts(
     job_id: int = Path(..., ge=1, description="Audiobook job id"),
     _current_user: User = Depends(get_request_user),
     collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
+    *,
+    limit: Annotated[int, Query(ge=1, le=2000)] = 200,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> AudiobookArtifactsResponse:
     job_manager = _get_job_manager()
     job = job_manager.get_job(job_id)
@@ -849,8 +850,6 @@ async def get_audiobook_job_artifacts(
     if not owner_user_id or str(owner_user_id) != str(current_user_id):
         raise HTTPException(status_code=404, detail="job_not_found")
 
-    limit = 200
-    offset = 0
     rows, total = collections_db.list_output_artifacts(job_id=int(job_id), limit=limit, offset=offset)
     artifacts: list[ArtifactInfo] = []
     type_map = {

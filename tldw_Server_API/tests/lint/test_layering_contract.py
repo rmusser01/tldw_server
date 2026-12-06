@@ -42,10 +42,10 @@ never imports, so they are not scanned; a module named ``tests.py`` is.
 
 Known limits:
   * ``importlib.import_module``/``__import__`` calls are not counted. At the time of writing
-    3 of them, named by a module-level string constant, reach pairs that static imports
-    already baseline: core.Evaluations -> api.v1.endpoints.embeddings_v5_production_enhanced
-    (Evaluations/recipes/embeddings_recipe_hints.py) and core.MCP_unified -> services, twice
-    (MCP_unified/adapters/tldw_policy.py). Turning a pair's last static import into an
+    2 of them, named by a module-level string constant, reach pairs that static imports
+    already baseline: core.MCP_unified -> services, twice (MCP_unified/adapters/tldw_policy.py).
+    (core.Evaluations -> api.v1.endpoints.embeddings_v5_production_enhanced was the third until
+    TASK-13950.28 PR D moved its target into core.) Turning a pair's last static import into an
     importlib call is not a cut, so reviewers must not accept a deleted line on that basis.
   * Only direct edges are ruled, so a same-layer rule can be laundered through an unruled
     package of the same layer: core.LLM_Calls -> core.X -> core.Chat passes the sibling

@@ -17,14 +17,6 @@ from typing import Any, Optional, Union
 
 from loguru import logger
 
-from tldw_Server_API.app.core.LLM_Calls import bounded_daemon as bounded_daemon_module
-from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import (
-    DaemonCapacityError,
-    await_bounded_daemon_with_timeout,
-    daemon_capacity_from_env,
-    start_bounded_stream_cleanup_daemon,
-    start_bounded_stream_daemon,
-)
 from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatAPIError,
     SanitizedProviderStreamError,
@@ -34,13 +26,23 @@ from tldw_Server_API.app.core.Chat.generation_metadata import (
     GENERATION_STATUS_INTERRUPTED,
     GENERATION_STATUS_LENGTH,
     GENERATION_STATUS_STOPPED,
+    MOONSHOT_REASONING_EVENT,
     sanitize_usage,
 )
 from tldw_Server_API.app.core.config import load_comprehensive_config
+from tldw_Server_API.app.core.LLM_Calls import bounded_daemon as bounded_daemon_module
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import (
+    DaemonCapacityError,
+    await_bounded_daemon_with_timeout,
+    daemon_capacity_from_env,
+    start_bounded_stream_cleanup_daemon,
+    start_bounded_stream_daemon,
+)
 from tldw_Server_API.app.core.LLM_Calls.provider_results import (  # noqa: F401 - re-exported
-    PROVIDER_STREAM_ERROR_MESSAGES,
     _ALWAYS_SSE_CONTROL_PREFIXES,
     _FRAMED_ONLY_SSE_CONTROL_PREFIXES,
+    MAX_MOONSHOT_REASONING_LENGTH,
+    PROVIDER_STREAM_ERROR_MESSAGES,
     _extract_text_from_upstream_sse,
     _normalize_unframed_provider_stream_error,
     normalize_provider_stream_error,
@@ -933,6 +935,10 @@ async def _close_unstarted_sync_stream_bounded(stream: Any) -> None:
             return
 
 
+# The provider gateway uses the same reserved cleanup path when its sync bridge has not started.
+close_unstarted_sync_stream_bounded = _close_unstarted_sync_stream_bounded
+
+
 # Settlement writes that may outlive the stream which started them. The set holds
 # strong references so the event loop cannot garbage-collect a pending write.
 _DETACHED_SETTLEMENTS: set[asyncio.Future[Any]] = set()
@@ -1036,7 +1042,7 @@ class StreamingResponseHandler:
         idle_timeout: int = STREAMING_IDLE_TIMEOUT,
         heartbeat_interval: int = HEARTBEAT_INTERVAL,
         max_response_size: int = MAX_RESPONSE_SIZE_BYTES,
-        text_transform: Optional[callable] = None,
+        text_transform: Callable[[str], str] | None = None,
     ):
         """
         Initialize the streaming response handler.
@@ -1056,6 +1062,8 @@ class StreamingResponseHandler:
         self.last_activity = time.time()
         self.is_cancelled = False
         self.full_response: list[str] = []
+        self.provider_reasoning: list[str] | None = None
+        self.provider_reasoning_length = 0
         self.reasoning_open = False
         self.retain_reasoning = False
         self.response_size = 0
@@ -1231,6 +1239,8 @@ class StreamingResponseHandler:
             kwargs["generation"] = self.generation_snapshot()
         if _accepts_keyword(save_callback, "stream_usage"):
             kwargs["stream_usage"] = self.stream_usage
+        if self.provider_reasoning and _accepts_keyword(save_callback, "provider_reasoning"):
+            kwargs["provider_reasoning"] = "".join(self.provider_reasoning)
         return kwargs
 
     def _partial_settlement_eligible(self) -> bool:
@@ -1381,7 +1391,10 @@ class StreamingResponseHandler:
                 self.tool_call_accumulator[call_index] = {
                     "id": None,
                     "type": None,
-                    "function": {"name": None, "arguments": ""},
+                    # Arguments accumulate as list parts + running length counter
+                    # (avoids quadratic string concatenation per delta); readers
+                    # join the parts into the final `arguments` string.
+                    "function": {"name": None, "arguments_parts": [], "arguments_len": 0},
                 }
                 self.tool_call_order.append(call_index)
             accumulator = self.tool_call_accumulator[call_index]
@@ -1399,7 +1412,8 @@ class StreamingResponseHandler:
                 accumulator["function"]["name"] = function_delta["name"]
             if function_delta.get("arguments"):
                 new_args = function_delta["arguments"]
-                current_len = len(accumulator["function"]["arguments"])
+                fn_block = accumulator["function"]
+                current_len = fn_block["arguments_len"]
                 # Enforce bounds on accumulated argument length to prevent OOM
                 if current_len + len(new_args) > MAX_TOOL_ARGUMENT_LENGTH:
                     logger.warning(
@@ -1408,22 +1422,25 @@ class StreamingResponseHandler:
                     # Truncate to fit within bounds
                     remaining = MAX_TOOL_ARGUMENT_LENGTH - current_len
                     if remaining > 0:
-                        accumulator["function"]["arguments"] += new_args[:remaining]
+                        fn_block["arguments_parts"].append(new_args[:remaining])
+                        fn_block["arguments_len"] = current_len + remaining
                     # Skip further argument accumulation for this tool call
                 else:
-                    accumulator["function"]["arguments"] += new_args
+                    fn_block["arguments_parts"].append(new_args)
+                    fn_block["arguments_len"] = current_len + len(new_args)
 
     def _accumulate_function_call(self, function_delta: dict[str, Any]) -> None:
         """Merge incremental function call deltas into a final structure."""
         if not isinstance(function_delta, dict):
             return
         if self.function_call_accumulator is None:
-            self.function_call_accumulator = {"name": None, "arguments": ""}
+            # Same list-buffer + running-counter scheme as tool call arguments.
+            self.function_call_accumulator = {"name": None, "arguments_parts": [], "arguments_len": 0}
         if function_delta.get("name"):
             self.function_call_accumulator["name"] = function_delta["name"]
         if function_delta.get("arguments"):
             new_args = function_delta["arguments"]
-            current_len = len(self.function_call_accumulator["arguments"])
+            current_len = self.function_call_accumulator["arguments_len"]
             # Enforce bounds on accumulated argument length to prevent OOM
             if current_len + len(new_args) > MAX_TOOL_ARGUMENT_LENGTH:
                 logger.warning(
@@ -1431,9 +1448,11 @@ class StreamingResponseHandler:
                 )
                 remaining = MAX_TOOL_ARGUMENT_LENGTH - current_len
                 if remaining > 0:
-                    self.function_call_accumulator["arguments"] += new_args[:remaining]
+                    self.function_call_accumulator["arguments_parts"].append(new_args[:remaining])
+                    self.function_call_accumulator["arguments_len"] = current_len + remaining
             else:
-                self.function_call_accumulator["arguments"] += new_args
+                self.function_call_accumulator["arguments_parts"].append(new_args)
+                self.function_call_accumulator["arguments_len"] = current_len + len(new_args)
 
     def get_accumulated_tool_calls(self) -> Optional[list[dict[str, Any]]]:
         """Return the finalized list of tool calls, if any were streamed."""
@@ -1451,7 +1470,7 @@ class StreamingResponseHandler:
                 "type": data.get("type"),
                 "function": {
                     "name": function_block.get("name"),
-                    "arguments": function_block.get("arguments", ""),
+                    "arguments": "".join(function_block.get("arguments_parts", [])),
                 },
             }
             if "extra_content" in data:
@@ -1464,7 +1483,7 @@ class StreamingResponseHandler:
         if not self.function_call_accumulator:
             return None
         name = self.function_call_accumulator.get("name")
-        arguments = self.function_call_accumulator.get("arguments", "")
+        arguments = "".join(self.function_call_accumulator.get("arguments_parts", []))
         if not name and not arguments:
             return None
         return {"name": name, "arguments": arguments}
@@ -1615,6 +1634,58 @@ class StreamingResponseHandler:
                         type(callback_error).__name__,
                     )
 
+            def process_plain_text(text_piece: str) -> tuple[list[str], bool]:
+                nonlocal first_output_pending
+                outputs: list[str] = []
+                if text_piece:
+                    self.semantic_output_seen = True
+                    first_output_pending = True
+                    self.stream_usage.chars += len(text_piece)  # counted for the usage row, like a content delta
+                try:
+                    if self.text_transform:
+                        text_piece = self.text_transform(text_piece)
+                except StopStreamWithError as stopper:
+                    err_payload = {
+                        "error": {
+                            "message": str(stopper) or "Stream blocked by policy",
+                            "type": stopper.error_type,
+                        }
+                    }
+                    self._attach_stream_metadata(err_payload)
+                    outputs.append(
+                        _trusted_local_stream_frame(
+                            sse_data(err_payload)
+                        )
+                    )
+                    self.error_occurred = True
+                    return outputs, True
+                except StopIteration:
+                    return outputs, True
+                except _STREAMING_NONCRITICAL_EXCEPTIONS as transform_err:
+                    logger.error(
+                        "text_transform failed for {} error_type={}",
+                        self.conversation_id,
+                        type(transform_err).__name__,
+                    )
+                    err_payload = {
+                        "error": {
+                            "message": "Stream transform failed",
+                            "type": "stream_transform_error",
+                        }
+                    }
+                    self._attach_stream_metadata(err_payload)
+                    outputs.append(sse_data(err_payload))
+                    self.error_occurred = True
+                    return outputs, True
+                if not self._append_response_content(text_piece):
+                    return [response_size_error()], True
+                if text_piece:
+                    content_payload = {"choices": [{"delta": {"content": text_piece}}]}
+                    self._attach_stream_metadata(content_payload)
+                    outputs.append(sse_data(content_payload))
+                    self.update_activity()
+                return outputs, False
+
             def process_line(raw_line: str, *, sse_framed: bool) -> tuple[list[str], bool]:
                 nonlocal first_output_pending
                 outputs: list[str] = []
@@ -1636,11 +1707,8 @@ class StreamingResponseHandler:
                     try:
                         data = json.loads(payload_str)
                     except _STREAMING_NONCRITICAL_EXCEPTIONS:
-                        if payload_str:
-                            self.semantic_output_seen = True
-                            first_output_pending = True
-                        outputs.append(f"data: {payload_str}\n\n")
-                        self.update_activity()
+                        return process_plain_text(payload_str)
+                    if isinstance(data, dict) and data.get("event") == MOONSHOT_REASONING_EVENT:
                         return outputs, False
                     error_code = structural_error_code(data)
                     if error_code is not None:
@@ -1709,6 +1777,17 @@ class StreamingResponseHandler:
                                 reasoning = delta.get("reasoning_content")
                                 if reasoning is None:
                                     reasoning = extra_reasoning
+                                if (
+                                    self.provider_reasoning is not None
+                                    and choice.get("index", 0) == 0
+                                    and isinstance(reasoning, str)
+                                    and reasoning
+                                ):
+                                    self.provider_reasoning_length += len(reasoning)
+                                    if self.provider_reasoning_length <= MAX_MOONSHOT_REASONING_LENGTH:
+                                        self.provider_reasoning.append(reasoning)
+                                    else:
+                                        self.provider_reasoning = None
                                 if (
                                     self.retain_reasoning
                                     and choice.get("index", 0) == 0
@@ -1790,58 +1869,7 @@ class StreamingResponseHandler:
                     if normalized_error is not None:
                         outputs.append(canonical_provider_error(normalized_error.code))
                         return outputs, True
-                # Non-SSE chunk: preserve spaces (avoid stripping)
-                text_piece = stripped_leading
-                with contextlib.suppress(_STREAMING_NONCRITICAL_EXCEPTIONS):
-                    text_piece = str(text_piece)
-                if text_piece:
-                    self.semantic_output_seen = True
-                    first_output_pending = True
-                    self.stream_usage.chars += len(text_piece)  # counted for the usage row, like a content delta
-                try:
-                    if self.text_transform:
-                        text_piece = self.text_transform(text_piece)
-                except StopStreamWithError as stopper:
-                    err_payload = {
-                        "error": {
-                            "message": str(stopper) or "Stream blocked by policy",
-                            "type": stopper.error_type,
-                        }
-                    }
-                    self._attach_stream_metadata(err_payload)
-                    outputs.append(
-                        _trusted_local_stream_frame(
-                            sse_data(err_payload)
-                        )
-                    )
-                    self.error_occurred = True
-                    return outputs, True
-                except StopIteration:
-                    return outputs, True
-                except _STREAMING_NONCRITICAL_EXCEPTIONS as transform_err:
-                    logger.error(
-                        "text_transform failed for {} error_type={}",
-                        self.conversation_id,
-                        type(transform_err).__name__,
-                    )
-                    err_payload = {
-                        "error": {
-                            "message": "Stream transform failed",
-                            "type": "stream_transform_error",
-                        }
-                    }
-                    self._attach_stream_metadata(err_payload)
-                    outputs.append(sse_data(err_payload))
-                    self.error_occurred = True
-                    return outputs, True
-                if not self._append_response_content(text_piece):
-                    return [response_size_error()], True
-                if text_piece:
-                    content_payload = {"choices": [{"delta": {"content": text_piece}}]}
-                    self._attach_stream_metadata(content_payload)
-                    outputs.append(sse_data(content_payload))
-                    self.update_activity()
-                return outputs, False
+                return process_plain_text(stripped_leading)
 
             # Process the stream
             # Hard timeouts require every synchronous provider iterator to stay
@@ -2273,7 +2301,7 @@ async def create_streaming_response_with_timeout(
     on_first_output: Optional[Callable[[], Any]] = None,
     idle_timeout: int = STREAMING_IDLE_TIMEOUT,
     heartbeat_interval: int = HEARTBEAT_INTERVAL,
-    text_transform: Optional[callable] = None,
+    text_transform: Callable[[str], str] | None = None,
     system_message_id: Optional[str] = None,
     continuation_metadata: Optional[dict[str, Any]] = None,
     history_persistence_ack: bool = False,
@@ -2281,6 +2309,7 @@ async def create_streaming_response_with_timeout(
     partial_save_callback: Optional[Callable[..., Any]] = None,
     forward_usage_chunk: bool = True,
     retain_reasoning: bool = False,
+    capture_provider_reasoning: bool = False,
 ) -> AsyncIterator[str]:
     """
     Create a streaming response with timeout and error handling.
@@ -2320,6 +2349,8 @@ async def create_streaming_response_with_timeout(
     handler.user_message_id = user_message_id
     handler.forward_usage_chunk = forward_usage_chunk
     handler.retain_reasoning = retain_reasoning
+    if capture_provider_reasoning:
+        handler.provider_reasoning = []
     if isinstance(continuation_metadata, dict) and continuation_metadata:
         handler.continuation_metadata = dict(continuation_metadata)
 

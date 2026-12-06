@@ -13,6 +13,11 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
+from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
+    configure_sqlite_connection,
+    execute_sqlite_schema,
+)
 from tldw_Server_API.app.core.exception_types import (
     CalendarItemNotFound,
     CalendarNotFound,
@@ -31,6 +36,220 @@ from tldw_Server_API.app.core.Utils.calendar_constants import (
 )
 
 _UNSET = object()
+
+_CALENDAR_REQUIRED_TABLES = (
+    "calendars",
+    "calendar_memberships",
+    "external_calendar_accounts",
+    "external_calendar_bindings",
+    "calendar_items",
+    "calendar_recurrences",
+    "calendar_annotations",
+    "calendar_links",
+    "calendar_sync_events",
+    "calendar_sync_admissions",
+    "calendar_external_account_secrets",
+)
+
+_CALENDAR_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS calendars (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id TEXT NOT NULL,
+    owner_user_id INTEGER NOT NULL,
+    org_id INTEGER,
+    name TEXT NOT NULL,
+    description TEXT,
+    color TEXT,
+    timezone TEXT NOT NULL DEFAULT 'UTC',
+    visibility TEXT NOT NULL DEFAULT 'private',
+    default_reminder_policy_json TEXT,
+    rbac_policy_ref TEXT,
+    archived_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_calendars_scope
+    ON calendars(tenant_id, owner_user_id, org_id, archived_at);
+
+CREATE TABLE IF NOT EXISTS calendar_memberships (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    calendar_id INTEGER NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
+    principal_type TEXT NOT NULL,
+    principal_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(calendar_id, principal_type, principal_id)
+);
+CREATE INDEX IF NOT EXISTS idx_calendar_memberships_principal
+    ON calendar_memberships(calendar_id, principal_type, principal_id);
+
+CREATE TABLE IF NOT EXISTS external_calendar_accounts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
+    provider TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    secret_ref TEXT,
+    account_metadata_json TEXT,
+    status TEXT NOT NULL DEFAULT 'active',
+    revoked_at TEXT,
+    deleted_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_external_calendar_accounts_user
+    ON external_calendar_accounts(tenant_id, user_id, provider, deleted_at);
+
+CREATE TABLE IF NOT EXISTS external_calendar_bindings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES external_calendar_accounts(id),
+    calendar_id INTEGER NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
+    remote_calendar_id TEXT NOT NULL,
+    remote_display_name TEXT,
+    sync_enabled INTEGER NOT NULL DEFAULT 1,
+    sync_interval_minutes INTEGER,
+    lookback_days INTEGER NOT NULL,
+    lookahead_days INTEGER NOT NULL,
+    provider_capabilities_json TEXT,
+    sync_cursor TEXT,
+    last_sync_at TEXT,
+    next_scan_at TEXT,
+    last_error TEXT,
+    disabled_at TEXT,
+    deleted_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(account_id, remote_calendar_id)
+);
+CREATE INDEX IF NOT EXISTS idx_external_calendar_bindings_account_sync
+    ON external_calendar_bindings(account_id, sync_enabled);
+
+CREATE TABLE IF NOT EXISTS calendar_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    calendar_id INTEGER NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    source_owner TEXT NOT NULL,
+    provider_owned INTEGER NOT NULL DEFAULT 0,
+    title TEXT NOT NULL,
+    description TEXT,
+    location TEXT,
+    start_at TEXT,
+    end_at TEXT,
+    due_at TEXT,
+    timezone TEXT,
+    all_day INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'confirmed',
+    local_tags_json TEXT,
+    metadata_json TEXT,
+    external_binding_id INTEGER REFERENCES external_calendar_bindings(id),
+    source_uid TEXT,
+    source_etag TEXT,
+    source_ctag TEXT,
+    source_payload_json TEXT,
+    source_updated_at TEXT,
+    copied_from_item_id INTEGER REFERENCES calendar_items(id) ON DELETE SET NULL,
+    linked_projection_type TEXT,
+    linked_projection_id TEXT,
+    deleted_at TEXT,
+    remote_deleted_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_calendar_items_window
+    ON calendar_items(calendar_id, start_at, end_at, due_at, deleted_at, remote_deleted_at);
+CREATE INDEX IF NOT EXISTS idx_calendar_items_external_source
+    ON calendar_items(external_binding_id, source_uid);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_calendar_items_external_source
+    ON calendar_items(external_binding_id, source_uid);
+
+CREATE TABLE IF NOT EXISTS calendar_recurrences (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    calendar_item_id INTEGER NOT NULL REFERENCES calendar_items(id) ON DELETE CASCADE,
+    rrule TEXT,
+    rdate_json TEXT,
+    exdate_json TEXT,
+    timezone TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_calendar_recurrences_item
+    ON calendar_recurrences(calendar_item_id);
+
+CREATE TABLE IF NOT EXISTS calendar_annotations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    calendar_item_id INTEGER NOT NULL REFERENCES calendar_items(id) ON DELETE CASCADE,
+    author_user_id INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    tags_json TEXT,
+    deleted_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_calendar_annotations_item
+    ON calendar_annotations(calendar_item_id, deleted_at);
+
+CREATE TABLE IF NOT EXISTS calendar_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    calendar_item_id INTEGER NOT NULL REFERENCES calendar_items(id) ON DELETE CASCADE,
+    target_type TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    label TEXT,
+    url TEXT,
+    metadata_json TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_calendar_links_target
+    ON calendar_links(calendar_item_id, target_type, target_id);
+
+CREATE TABLE IF NOT EXISTS calendar_sync_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    binding_id INTEGER REFERENCES external_calendar_bindings(id),
+    account_id INTEGER REFERENCES external_calendar_accounts(id),
+    event_type TEXT NOT NULL,
+    status TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT,
+    items_seen INTEGER NOT NULL DEFAULT 0,
+    items_upserted INTEGER NOT NULL DEFAULT 0,
+    items_tombstoned INTEGER NOT NULL DEFAULT 0,
+    error_message TEXT,
+    metadata_json TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_calendar_sync_events_binding_created
+    ON calendar_sync_events(binding_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_calendar_sync_events_account_created
+    ON calendar_sync_events(account_id, created_at);
+
+CREATE TABLE IF NOT EXISTS calendar_sync_admissions (
+    binding_id INTEGER PRIMARY KEY REFERENCES external_calendar_bindings(id) ON DELETE CASCADE,
+    admission_id TEXT NOT NULL UNIQUE,
+    tenant_id TEXT NOT NULL,
+    owner_user_id INTEGER NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    job_id INTEGER,
+    job_uuid TEXT,
+    audit_id INTEGER REFERENCES calendar_sync_events(id),
+    recovery_attempted_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_calendar_sync_admissions_pending
+    ON calendar_sync_admissions(recovery_attempted_at, binding_id) WHERE job_id IS NULL;
+
+CREATE TABLE IF NOT EXISTS calendar_external_account_secrets (
+    secret_ref TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
+    provider TEXT NOT NULL,
+    encrypted_payload TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    deleted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_calendar_account_secrets_user
+    ON calendar_external_account_secrets(tenant_id, user_id, provider, deleted_at);
+"""
 
 
 def _utcnow_iso() -> str:
@@ -510,16 +729,16 @@ class CalendarDatabase:
 
     @contextlib.contextmanager
     def connection(self) -> Generator[sqlite3.Connection, None, None]:
-        """Yield the active transaction or a temporary row-mapped connection with foreign keys enabled."""
+        """Yield the active transaction or a configured SQLite connection."""
         active = self._transaction_connection.get()
         if active is not None:
             yield active
             return
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.db_path))
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
         try:
+            conn.row_factory = sqlite3.Row
+            configure_sqlite_connection(conn)
             yield conn
         finally:
             conn.close()
@@ -555,210 +774,36 @@ class CalendarDatabase:
             finally:
                 self._transaction_connection.reset(token)
 
+    def _resolved_db_path(self) -> str | None:
+        """Return a normalized filesystem path for schema-once memoization."""
+        raw = str(self.db_path)
+        if not raw or raw == ":memory:" or raw.startswith("file:"):
+            return raw or None
+        return str(self.db_path.resolve())
+
+    def _schema_present(self) -> bool:
+        """Verify that all Calendar schema tables exist before accepting a memo hit."""
+        placeholders = ", ".join("?" for _ in _CALENDAR_REQUIRED_TABLES)
+        with self.connection() as conn:
+            rows = conn.execute(
+                f"SELECT name FROM sqlite_master WHERE type='table' AND name IN ({placeholders})",  # nosec B608
+                _CALENDAR_REQUIRED_TABLES,
+            ).fetchall()
+        return {row[0] for row in rows}.issuperset(_CALENDAR_REQUIRED_TABLES)
+
+    def _apply_schema(self) -> None:
+        """Execute idempotent Calendar DDL without starting an unused explicit transaction."""
+        with self.connection() as conn:
+            execute_sqlite_schema(conn, _CALENDAR_SCHEMA_SQL)
+
     def ensure_schema(self) -> None:
-        """Create missing Calendar tables and indexes without replacing existing data."""
-        with self.transaction() as conn:
-            conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS calendars (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    tenant_id TEXT NOT NULL,
-                    owner_user_id INTEGER NOT NULL,
-                    org_id INTEGER,
-                    name TEXT NOT NULL,
-                    description TEXT,
-                    color TEXT,
-                    timezone TEXT NOT NULL DEFAULT 'UTC',
-                    visibility TEXT NOT NULL DEFAULT 'private',
-                    default_reminder_policy_json TEXT,
-                    rbac_policy_ref TEXT,
-                    archived_at TEXT,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_calendars_scope
-                    ON calendars(tenant_id, owner_user_id, org_id, archived_at);
-
-                CREATE TABLE IF NOT EXISTS calendar_memberships (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    calendar_id INTEGER NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
-                    principal_type TEXT NOT NULL,
-                    principal_id TEXT NOT NULL,
-                    role TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    UNIQUE(calendar_id, principal_type, principal_id)
-                );
-                CREATE INDEX IF NOT EXISTS idx_calendar_memberships_principal
-                    ON calendar_memberships(calendar_id, principal_type, principal_id);
-
-                CREATE TABLE IF NOT EXISTS external_calendar_accounts (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    tenant_id TEXT NOT NULL,
-                    user_id INTEGER NOT NULL,
-                    provider TEXT NOT NULL,
-                    display_name TEXT NOT NULL,
-                    secret_ref TEXT,
-                    account_metadata_json TEXT,
-                    status TEXT NOT NULL DEFAULT 'active',
-                    revoked_at TEXT,
-                    deleted_at TEXT,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_external_calendar_accounts_user
-                    ON external_calendar_accounts(tenant_id, user_id, provider, deleted_at);
-
-                CREATE TABLE IF NOT EXISTS external_calendar_bindings (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    account_id INTEGER NOT NULL REFERENCES external_calendar_accounts(id),
-                    calendar_id INTEGER NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
-                    remote_calendar_id TEXT NOT NULL,
-                    remote_display_name TEXT,
-                    sync_enabled INTEGER NOT NULL DEFAULT 1,
-                    sync_interval_minutes INTEGER,
-                    lookback_days INTEGER NOT NULL,
-                    lookahead_days INTEGER NOT NULL,
-                    provider_capabilities_json TEXT,
-                    sync_cursor TEXT,
-                    last_sync_at TEXT,
-                    next_scan_at TEXT,
-                    last_error TEXT,
-                    disabled_at TEXT,
-                    deleted_at TEXT,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    UNIQUE(account_id, remote_calendar_id)
-                );
-                CREATE INDEX IF NOT EXISTS idx_external_calendar_bindings_account_sync
-                    ON external_calendar_bindings(account_id, sync_enabled);
-
-                CREATE TABLE IF NOT EXISTS calendar_items (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    calendar_id INTEGER NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
-                    kind TEXT NOT NULL,
-                    source_owner TEXT NOT NULL,
-                    provider_owned INTEGER NOT NULL DEFAULT 0,
-                    title TEXT NOT NULL,
-                    description TEXT,
-                    location TEXT,
-                    start_at TEXT,
-                    end_at TEXT,
-                    due_at TEXT,
-                    timezone TEXT,
-                    all_day INTEGER NOT NULL DEFAULT 0,
-                    status TEXT NOT NULL DEFAULT 'confirmed',
-                    local_tags_json TEXT,
-                    metadata_json TEXT,
-                    external_binding_id INTEGER REFERENCES external_calendar_bindings(id),
-                    source_uid TEXT,
-                    source_etag TEXT,
-                    source_ctag TEXT,
-                    source_payload_json TEXT,
-                    source_updated_at TEXT,
-                    copied_from_item_id INTEGER REFERENCES calendar_items(id) ON DELETE SET NULL,
-                    linked_projection_type TEXT,
-                    linked_projection_id TEXT,
-                    deleted_at TEXT,
-                    remote_deleted_at TEXT,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_calendar_items_window
-                    ON calendar_items(calendar_id, start_at, end_at, due_at, deleted_at, remote_deleted_at);
-                CREATE INDEX IF NOT EXISTS idx_calendar_items_external_source
-                    ON calendar_items(external_binding_id, source_uid);
-                CREATE UNIQUE INDEX IF NOT EXISTS ux_calendar_items_external_source
-                    ON calendar_items(external_binding_id, source_uid);
-
-                CREATE TABLE IF NOT EXISTS calendar_recurrences (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    calendar_item_id INTEGER NOT NULL REFERENCES calendar_items(id) ON DELETE CASCADE,
-                    rrule TEXT,
-                    rdate_json TEXT,
-                    exdate_json TEXT,
-                    timezone TEXT,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_calendar_recurrences_item
-                    ON calendar_recurrences(calendar_item_id);
-
-                CREATE TABLE IF NOT EXISTS calendar_annotations (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    calendar_item_id INTEGER NOT NULL REFERENCES calendar_items(id) ON DELETE CASCADE,
-                    author_user_id INTEGER NOT NULL,
-                    body TEXT NOT NULL,
-                    tags_json TEXT,
-                    deleted_at TEXT,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_calendar_annotations_item
-                    ON calendar_annotations(calendar_item_id, deleted_at);
-
-                CREATE TABLE IF NOT EXISTS calendar_links (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    calendar_item_id INTEGER NOT NULL REFERENCES calendar_items(id) ON DELETE CASCADE,
-                    target_type TEXT NOT NULL,
-                    target_id TEXT NOT NULL,
-                    label TEXT,
-                    url TEXT,
-                    metadata_json TEXT,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_calendar_links_target
-                    ON calendar_links(calendar_item_id, target_type, target_id);
-
-                CREATE TABLE IF NOT EXISTS calendar_sync_events (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    binding_id INTEGER REFERENCES external_calendar_bindings(id),
-                    account_id INTEGER REFERENCES external_calendar_accounts(id),
-                    event_type TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    started_at TEXT,
-                    finished_at TEXT,
-                    items_seen INTEGER NOT NULL DEFAULT 0,
-                    items_upserted INTEGER NOT NULL DEFAULT 0,
-                    items_tombstoned INTEGER NOT NULL DEFAULT 0,
-                    error_message TEXT,
-                    metadata_json TEXT,
-                    created_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_calendar_sync_events_binding_created
-                    ON calendar_sync_events(binding_id, created_at);
-                CREATE INDEX IF NOT EXISTS idx_calendar_sync_events_account_created
-                    ON calendar_sync_events(account_id, created_at);
-
-                CREATE TABLE IF NOT EXISTS calendar_sync_admissions (
-                    binding_id INTEGER PRIMARY KEY REFERENCES external_calendar_bindings(id) ON DELETE CASCADE,
-                    admission_id TEXT NOT NULL UNIQUE,
-                    tenant_id TEXT NOT NULL,
-                    owner_user_id INTEGER NOT NULL,
-                    idempotency_key TEXT NOT NULL,
-                    payload_json TEXT NOT NULL,
-                    job_id INTEGER,
-                    job_uuid TEXT,
-                    audit_id INTEGER REFERENCES calendar_sync_events(id),
-                    recovery_attempted_at TEXT NOT NULL DEFAULT ''
-                );
-                CREATE INDEX IF NOT EXISTS idx_calendar_sync_admissions_pending
-                    ON calendar_sync_admissions(recovery_attempted_at, binding_id) WHERE job_id IS NULL;
-
-                CREATE TABLE IF NOT EXISTS calendar_external_account_secrets (
-                    secret_ref TEXT PRIMARY KEY,
-                    tenant_id TEXT NOT NULL,
-                    user_id INTEGER NOT NULL,
-                    provider TEXT NOT NULL,
-                    encrypted_payload TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    deleted_at TEXT
-                );
-                CREATE INDEX IF NOT EXISTS idx_calendar_account_secrets_user
-                    ON calendar_external_account_secrets(tenant_id, user_id, provider, deleted_at);
-                """
-            )
+        """Create missing Calendar tables and indexes once per database file."""
+        ensure_once(
+            "calendar",
+            self._resolved_db_path(),
+            self._apply_schema,
+            verify=self._schema_present,
+        )
 
     def create_calendar(
         self,

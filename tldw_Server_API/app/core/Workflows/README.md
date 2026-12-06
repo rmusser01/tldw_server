@@ -38,6 +38,14 @@ Related Endpoints (file:line)
 Related Schemas
 - tldw_Server_API/app/api/v1/schemas/workflows.py:1 (definitions, runs, events)
 
+## Grading quiz answers
+
+`quiz_evaluate` takes `questions` and an ordered `user_answers` list. A positional answer applies to the question at the same index, including when questions have string IDs. Use `{"question_id": "q2", "user_answer": "blue"}` to answer an explicit ID. An explicit ID takes precedence over a positional answer for that question. Saved workflows can still use `answers`. When both fields are present, `user_answers` wins even if it is empty. Questions can come from the preceding step, and lists can come from workflow inputs such as `{{ inputs.choices }}`.
+
+The default `weighted` scoring awards each question's `points` (one by default) for a correct answer. `binary` gives each question one point. In `partial` mode a multi-select answer earns its fraction of correct selections among all distinct submitted and expected selections. A matching answer earns its fraction of correct pairs among all submitted and expected keys. Extra selections or keys reduce the fraction. Submit a JSON array for an array key and a JSON object for an object key. A text representation of either earns zero. Multi-select and matching questions previously saved with plain-text keys and answers still support case-insensitive comparison. Missing keys and unanswered questions earn zero. The default passing score is 70 percent.
+
+Set `provide_feedback` to `true` for a short explanation in each result. Omitting it preserves the existing result fields. Quiz grading runs locally.
+
 ## Architecture Notes
 
 ### Core Flow

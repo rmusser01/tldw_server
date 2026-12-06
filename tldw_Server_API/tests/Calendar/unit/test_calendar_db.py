@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from contextlib import AbstractContextManager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import sqlite3
 
 import pytest
 from pytest import MonkeyPatch
@@ -737,3 +739,65 @@ def test_remote_tombstone_cleanup_preserves_copied_tldw_item(calendar_db: Calend
     assert deleted_count == 1
     assert copied_after_cleanup.source_owner == "tldw"
     assert copied_after_cleanup.copied_from_item_id is None
+
+
+def test_connection_configures_wal_and_busy_timeout(tmp_path: Path) -> None:
+    """File-backed Calendar connections enable WAL, busy_timeout, and foreign keys."""
+    db = CalendarDatabase(db_path=tmp_path / "wal_calendar.db")
+    with db.connection() as conn:
+        journal_mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+        busy_timeout = int(conn.execute("PRAGMA busy_timeout").fetchone()[0])
+        foreign_keys = int(conn.execute("PRAGMA foreign_keys").fetchone()[0])
+    assert journal_mode == "wal"
+    assert busy_timeout > 0
+    assert foreign_keys == 1
+
+
+def test_ensure_schema_is_memoized_per_resolved_path_and_skips_begin_before_ddl(
+    tmp_path: Path, monkeypatch: MonkeyPatch,
+) -> None:
+    """Repeated repository opens skip DDL via schema_once and never start BEGIN before DDL."""
+    from tldw_Server_API.app.core.DB_Management import schema_once
+
+    schema_once.reset("calendar")
+    db_path = tmp_path / "memo_calendar.db"
+    apply_calls: list[Path] = []
+    transaction_calls_during_schema = 0
+    original_apply = CalendarDatabase._apply_schema
+    original_transaction = CalendarDatabase.transaction
+    in_apply = False
+
+    def traced_apply(self: CalendarDatabase) -> None:
+        nonlocal in_apply
+        apply_calls.append(self.db_path)
+        in_apply = True
+        try:
+            original_apply(self)
+        finally:
+            in_apply = False
+
+    def traced_transaction(self: CalendarDatabase) -> AbstractContextManager[sqlite3.Connection]:
+        nonlocal transaction_calls_during_schema
+        if in_apply:
+            transaction_calls_during_schema += 1
+        return original_transaction(self)
+
+    monkeypatch.setattr(CalendarDatabase, "_apply_schema", traced_apply)
+    monkeypatch.setattr(CalendarDatabase, "transaction", traced_transaction)
+
+    # First open creates the file (unmemoized), second memoizes it, subsequent opens skip DDL.
+    CalendarDatabase(db_path=db_path)
+    CalendarDatabase(db_path=db_path)
+    assert len(apply_calls) == 2
+
+    CalendarDatabase(db_path=db_path)
+    CalendarDatabase(db_path=tmp_path / "." / "memo_calendar.db")
+    assert len(apply_calls) == 2
+    assert transaction_calls_during_schema == 0
+
+    # If a table is dropped, verify() detects it and rebuilds the schema.
+    with CalendarDatabase(db_path=db_path).connection() as conn:
+        conn.execute("DROP TABLE calendar_links")
+        conn.commit()
+    CalendarDatabase(db_path=db_path)
+    assert len(apply_calls) == 3

@@ -5,6 +5,7 @@ import type {
 } from "./types"
 import { normalizeUrlForDedupe } from "@/entries/shared/ingest-payloads"
 import {
+  createQuickIngestId,
   getQuickIngestFileSizeError
 } from "./constants"
 
@@ -35,7 +36,7 @@ export const detectTypeFromUrl = (url: string): DetectedMediaType => {
     // Check common file extensions in URL path
     const ext = pathname.split(".").pop() || ""
     if (["mp3", "wav", "ogg", "flac", "m4a"].includes(ext)) return "audio"
-    if (["mp4", "mkv", "avi", "mov", "webm"].includes(ext)) return "video"
+    if (["mp4", "mkv", "ogm", "avi", "mov", "webm"].includes(ext)) return "video"
     if (ext === "pdf") return "pdf"
     if (["epub", "mobi"].includes(ext)) return "ebook"
     if (["docx", "txt", "rtf", "md", "markdown", "xml", "json"].includes(ext))
@@ -88,7 +89,7 @@ export const createUrlQueueItems = (input: string): WizardQueueItem[] =>
   parseQueueUrls(input).map((url) => {
     const detectedType = detectTypeFromUrl(url)
     const item: WizardQueueItem = {
-      id: crypto.randomUUID(),
+      id: createQuickIngestId(),
       kind: "url",
       url,
       detectedType,
@@ -100,49 +101,84 @@ export const createUrlQueueItems = (input: string): WizardQueueItem[] =>
     return item
   })
 
-export type QueueExclusionReason = "invalid" | "unselected" | "duplicate"
-export const getQueueItemExclusionReason = (
+// Older sessions do not distinguish a generated filename from a real upload of that name.
+// Offer both recovery methods for those stubs until the user identifies the source.
+export const canPasteQueueItem = (item: WizardQueueItem): boolean =>
+  item.fileOrigin === "paste" ||
+  (!item.fileOrigin && !item.file && /^pasted-text(?:-\d+)?\.txt$/.test(item.fileName || ""))
+
+export function restoreQueueFile(
   item: WizardQueueItem,
-  items: WizardQueueItem[]
-): QueueExclusionReason | null => {
-  if (!item.validation.valid || (item.file && getQuickIngestFileSizeError(item.file))) return "invalid"
-  if (item.conferenceOverride?.selected === false) return "unselected"
-  if (item.processAgain) return null
-  if (
-    (item.playlist?.duplicateStatus === "duplicate_existing" ||
-      item.playlist?.duplicateStatus === "duplicate_in_batch") &&
-    (!item.conferenceOverride?.duplicatePolicy ||
-      item.conferenceOverride.duplicatePolicy === "skip")
-  )
-    return "duplicate"
-  // ponytail: O(n²) scan for small import queues; use a keyed projection if queue sizes grow.
-  const previous = items.slice(0, items.indexOf(item))
-  if (
-    previous.some(
-      (other) =>
-        other.validation.valid &&
-        other.conferenceOverride?.selected !== false &&
-        !(
-          (other.playlist?.duplicateStatus === "duplicate_existing" ||
-            other.playlist?.duplicateStatus === "duplicate_in_batch") &&
-          !other.processAgain &&
-          (!other.conferenceOverride?.duplicatePolicy ||
-            other.conferenceOverride.duplicatePolicy === "skip")
-        ) &&
-        (item.url && other.url
-          ? normalizeUrlForDedupe(item.url) === normalizeUrlForDedupe(other.url)
-          : !item.url &&
-            !other.url &&
-            item.fileName &&
-            item.fileName === other.fileName &&
-            item.fileSize === other.fileSize)
-    )
-  )
-    return "duplicate"
-  return null
+  file: File,
+  origin: "paste" | "upload",
+  mismatchMessage: string,
+  detected?: Pick<WizardQueueItem, "detectedType" | "icon">,
+): WizardQueueItem {
+  if (origin === "upload" && !item.file && (file.name !== item.fileName || file.size !== item.fileSize)) {
+    return { ...item, validation: { valid: false, errors: [mismatchMessage] } }
+  }
+  const updated = {
+    ...item, ...detected, file, fileName: file.name, fileSize: file.size, mimeType: file.type,
+    fileOrigin: origin,
+  }
+  return { ...updated, validation: validateQueueItem(updated) }
 }
 
-export const getEligibleQueueItems = (
-  items: WizardQueueItem[]
-): WizardQueueItem[] =>
-  items.filter((item) => !getQueueItemExclusionReason(item, items))
+export type QueueExclusionReason = "invalid" | "unselected" | "duplicate"
+export type QueueEligibility = {
+  reasons: Map<WizardQueueItem, QueueExclusionReason | null>
+  eligible: WizardQueueItem[]
+  eligibleById: Map<string, WizardQueueItem>
+}
+
+export function classifyQueueItems(items: WizardQueueItem[]): QueueEligibility {
+  const reasons = new Map<WizardQueueItem, QueueExclusionReason | null>()
+  const eligible: WizardQueueItem[] = []
+  const eligibleById = new Map<string, WizardQueueItem>()
+  const seen = new Set<string>()
+
+  for (const item of items) {
+    if (!reasons.has(item)) {
+      const unselected = item.conferenceOverride?.selected === false
+      const playlistStatus = item.playlist?.duplicateStatus
+      const policy = item.conferenceOverride?.duplicatePolicy
+      const skipPlaylistDuplicate =
+        !item.processAgain &&
+        (playlistStatus === "duplicate_existing" || playlistStatus === "duplicate_in_batch") &&
+        (!policy || policy === "skip")
+
+      let duplicate = skipPlaylistDuplicate
+      if (item.validation.valid && !unselected && !skipPlaylistDuplicate) {
+        let key: string | null = null
+        if (item.url) key = `url:${normalizeUrlForDedupe(item.url)}`
+        else if (item.fileName) key = `file:${item.fileSize}:${item.fileName}`
+        if (key !== null) {
+          duplicate = !item.processAgain && seen.has(key)
+          seen.add(key)
+        }
+      }
+
+      const invalid = !item.validation.valid || (item.file && getQuickIngestFileSizeError(item.file))
+      let reason: QueueExclusionReason | null = null
+      if (invalid) reason = "invalid"
+      else if (unselected) reason = "unselected"
+      else if (duplicate) reason = "duplicate"
+      reasons.set(item, reason)
+    }
+
+    if (!reasons.get(item)) {
+      eligible.push(item)
+      if (!eligibleById.has(item.id)) eligibleById.set(item.id, item)
+    }
+  }
+  return { reasons, eligible, eligibleById }
+}
+
+// Bulk callers share the classification for their entire queue.
+export function getQueueItemExclusionReason(item: WizardQueueItem, items: WizardQueueItem[]) {
+  const preceding = items.slice(0, items.indexOf(item))
+  return classifyQueueItems([...preceding, item]).reasons.get(item) ?? null
+}
+
+export const getEligibleQueueItems = (items: WizardQueueItem[]): WizardQueueItem[] =>
+  classifyQueueItems(items).eligible

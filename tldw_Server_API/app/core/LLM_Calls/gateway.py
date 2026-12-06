@@ -9,7 +9,7 @@ import inspect
 import json as _json
 import os
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from functools import lru_cache, partial
 from pathlib import Path
@@ -52,9 +52,13 @@ from tldw_Server_API.app.core.LLM_Calls.provider_model_inventory import (
     resolve_provider_models_base_url,
 )
 from tldw_Server_API.app.core.LLM_Calls.provider_readiness import normalize_catalog_provider_for_chat
-from tldw_Server_API.app.core.LLM_Calls.provider_results import sanitized_provider_stream_exception
+from tldw_Server_API.app.core.LLM_Calls.provider_results import (
+    MOONSHOT_REASONING_KEY,
+    bounded_moonshot_reasoning,
+    sanitized_provider_stream_exception,
+)
 from tldw_Server_API.app.core.LLM_Calls.routing.models import RoutingDecision
-from tldw_Server_API.app.core.LLM_Calls.streaming import wrap_sync_stream
+from tldw_Server_API.app.core.LLM_Calls.streaming import close_before_first_read, wrap_sync_stream
 from tldw_Server_API.app.core.LLM_Calls.usage_accounting import refuse_admin_disabled
 from tldw_Server_API.app.core.testing import is_truthy as _shared_is_truthy
 from tldw_Server_API.app.core.Usage.llm_call_context import (
@@ -739,6 +743,26 @@ def _resolve_base_url_override(provider: str, chat_args: dict[str, Any]) -> str 
         raise ChatBadRequestError(provider=provider_key or None, message=str(exc)) from exc
 
 
+def official_moonshot_chat_base_url(provider: str, chat_args: dict[str, Any]) -> str | None:
+    """Return the official endpoint for the same credential scope used for dispatch."""
+    if provider != "moonshot":
+        return None
+    from tldw_Server_API.app.core.LLM_Calls.adapter_utils import bind_provider_call_credentials
+    from tldw_Server_API.app.core.LLM_Calls.providers.moonshot_adapter import (
+        _moonshot_api_config,
+        _moonshot_base_url,
+        is_official_moonshot_endpoint,
+    )
+
+    try:
+        bound_args, credentials = bind_provider_call_credentials(provider, chat_args, consume=False)
+        config = _moonshot_api_config(bound_args.get("app_config"), credentials is not None)
+        base = _moonshot_base_url(config, _resolve_base_url_override(provider, bound_args))
+        return base if is_official_moonshot_endpoint(base) else None
+    except (ChatBadRequestError, ChatConfigurationError, OSError, RuntimeError, ValueError):
+        return None
+
+
 def _resolve_chat_provider_name(provider: str | None) -> str:
     """Return the canonical chat provider key used for adapter dispatch."""
     provider_key = (provider or "").strip().lower()
@@ -892,6 +916,20 @@ def _build_adapter_request_from_chat_args(chat_args: dict[str, Any]) -> tuple[st
     if base_url_override:
         request["base_url"] = base_url_override
 
+    if any(isinstance(message, dict) and MOONSHOT_REASONING_KEY in message for message in messages_payload):
+        replay_base_url = official_moonshot_chat_base_url(provider, chat_args)
+        messages_payload = list(messages_payload)
+        for index, message in enumerate(messages_payload):
+            if not isinstance(message, dict) or MOONSHOT_REASONING_KEY not in message:
+                continue
+            message = dict(message)
+            reasoning = bounded_moonshot_reasoning(message.pop(MOONSHOT_REASONING_KEY))
+            if replay_base_url and message.get("role") == "assistant" and reasoning is not None:
+                request["base_url"] = replay_base_url
+                message.setdefault("reasoning_content", reasoning)
+            messages_payload[index] = message
+        request["messages"] = messages_payload
+
     stream_value = chat_args.get("stream")
     if stream_value is None:
         stream_value = chat_args.get("streaming")
@@ -1003,6 +1041,28 @@ async def _map_async_stream_egress_errors(
             yield item
     except EgressPolicyError as exc:
         raise _map_provider_egress_error(provider, exc) from exc
+
+
+async def _bridge_eager_sync_stream(provider: str, source: Iterable[Any]) -> AsyncIterator[Any]:
+    """Give the async caller ownership of an already-open synchronous provider stream."""
+    from tldw_Server_API.app.core.Chat.streaming_utils import close_unstarted_sync_stream_bounded
+
+    async def owned() -> AsyncIterator[Any]:
+        try:
+            yield None
+        except BaseException:
+            await close_unstarted_sync_stream_bounded(source)
+            raise
+        bridge = wrap_sync_stream(source)
+        try:
+            async for item in _map_async_stream_egress_errors(provider, bridge):
+                yield item
+        finally:
+            await bridge.aclose()
+
+    stream = owned()
+    await stream.__anext__()  # Arm aclose() without starting a worker or pulling a provider frame.
+    return stream
 
 
 def _privacy_safe_provider_errors_enabled(request: dict[str, Any]) -> bool:
@@ -1188,14 +1248,11 @@ def _call_policy_after_model_discovery(
     return remaining_policy
 
 
-CHAT_COMPLETIONS_SURFACE = "chat.completions"
-
-
 @dataclass
 class GatewayCall:
     """One provider call as the policy hooks see it."""
 
-    surface: str | None  # the caller's llm_surface kwarg; "chat.completions" for /chat/completions, else None until .27
+    surface: str | None  # the caller's llm_surface kwarg; None when the call named none (moderated as "unclassified")
     provider: str
     # the adapter request (messages, system_message, model, stream, ...); a pre-call hook may replace values
     request: dict[str, Any]
@@ -1295,6 +1352,19 @@ async def _async_hook_value(value: Any) -> Any:
     return await value if inspect.isawaitable(value) else value
 
 
+def run_policy_pre_hooks(call: GatewayCall) -> None:
+    """Run the registered pre-call hooks on ``call`` (sync), for a caller outside the gateway entries."""
+    for pre_call in _pre_call_hooks(tuple(_POLICY_HOOKS)):
+        _sync_hook_value(pre_call, pre_call(call))
+
+
+def run_policy_post_hooks(call: GatewayCall, result: Any) -> Any:
+    """Run the registered post-call hooks on ``result`` (sync) and return the last value."""
+    for post_call in _post_call_hooks(tuple(_POLICY_HOOKS)):
+        result = _sync_hook_value(post_call, post_call(call, result))
+    return result
+
+
 def perform_chat_api_call(**kwargs: Any) -> Any:
     """Adapter-backed replacement for chat_orchestrator.chat_api_call, run through the policy hooks."""
     hooks = tuple(_POLICY_HOOKS)  # one snapshot: a hook registered mid-call gets neither stage
@@ -1335,10 +1405,8 @@ def _call_adapter(
             if has_model_listing(provider):
                 _call_policy_after_model_discovery(provider, request, call_started)
             if request.get("stream"):
-                return _map_sync_stream_egress_errors(
-                    provider,
-                    adapter.stream(request, **timeout_kwargs),
-                )
+                stream = adapter.stream(request, **timeout_kwargs)
+                return close_before_first_read(_map_sync_stream_egress_errors(provider, stream), stream)
             return adapter.chat(request, **timeout_kwargs)
     except EgressPolicyError as exc:
         raise _map_provider_egress_error(provider, exc) from exc
@@ -1400,10 +1468,7 @@ async def _call_adapter_async(
                     return _map_async_stream_egress_errors(provider, stream_iter)
                 except NotImplementedError:
                     stream_iter = adapter.stream(request, **timeout_kwargs)
-                    return _map_async_stream_egress_errors(
-                        provider,
-                        wrap_sync_stream(stream_iter),
-                    )
+                    return await _bridge_eager_sync_stream(provider, stream_iter)
 
             strict_native = strict_policy is not None and getattr(adapter, "strict_async_chat_is_native", None) is True
             if getattr(adapter, "async_chat_is_native", None) is True or strict_native:

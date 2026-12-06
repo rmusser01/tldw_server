@@ -649,9 +649,9 @@ async def test_worker_failure_bookkeeping_runs_off_event_loop(
     assert all(thread_id != loop_thread for _, thread_id in state_calls + audit_calls)
     binding = calendar_db.get_external_binding(fixture.binding_id)
     audit = calendar_db.list_sync_events(binding_id=fixture.binding_id)
-    assert binding.last_error == str(failure)
+    assert binding.last_error == "Calendar sync failed (RuntimeError)"
     assert audit[0].status == "failed"
-    assert audit[0].error_message == str(failure)
+    assert audit[0].error_message == "Calendar sync failed (RuntimeError)"
 
 
 @pytest.mark.asyncio
@@ -724,9 +724,9 @@ async def test_worker_native_cancellation_drains_import_and_records_outcome(
     assert len(audits) == 1
     if fail_import:
         assert rows == []
-        assert binding.last_error == str(failure)
+        assert binding.last_error == "Calendar sync failed (RuntimeError)"
         assert audits[0].status == "failed"
-        assert audits[0].error_message == str(failure)
+        assert audits[0].error_message == "Calendar sync failed (RuntimeError)"
         assert cancelled.value.__cause__ is failure
     else:
         assert {row.source_uid for row in rows} == {"first", "second"}
@@ -789,11 +789,11 @@ async def test_worker_native_cancellation_drains_failure_bookkeeping(
             await asyncio.wait_for(audit_finished.wait(), timeout=5)
 
     assert exited_while_blocked == [False, False, False], "Handler exited before failure bookkeeping finished"
-    assert calendar_db.get_external_binding(fixture.binding_id).last_error == str(failure)
+    assert calendar_db.get_external_binding(fixture.binding_id).last_error == "Calendar sync failed (RuntimeError)"
     audits = calendar_db.list_sync_events(binding_id=fixture.binding_id)
     assert len(audits) == 1
     assert audits[0].status == "failed"
-    assert audits[0].error_message == str(failure)
+    assert audits[0].error_message == "Calendar sync failed (RuntimeError)"
 
 
 @pytest.mark.asyncio
@@ -2069,6 +2069,179 @@ async def test_worker_records_failure_and_updates_binding_error(
 
     binding = calendar_db.get_external_binding(fixture.binding_id)
     events = calendar_db.list_sync_events(binding_id=fixture.binding_id)
-    assert binding.last_error == "provider down"
+    assert binding.last_error == "Calendar sync failed (RuntimeError)"
     assert events[0].status == "failed"
-    assert events[0].error_message == "provider down"
+    assert events[0].error_message == "Calendar sync failed (RuntimeError)"
+
+
+@pytest.mark.asyncio
+async def test_worker_sanitizes_unexpected_failures_and_preserves_calendar_errors(
+    calendar_db: CalendarDatabase,
+    jobs_manager: JobManager,
+) -> None:
+    """Domain CalendarError text is stored verbatim; unexpected errors are sanitized and logged safely."""
+    from loguru import logger
+
+    from tldw_Server_API.app.core.Calendar.calendar_sync_worker import handle_calendar_sync_job
+
+    fixture = _create_sync_fixture(calendar_db)
+    service = CalendarService(db=calendar_db, job_manager=jobs_manager)
+    queued = service.queue_binding_sync(
+        actor_user_id=1,
+        binding_id=fixture.binding_id,
+        reason="manual",
+        window_start="2026-06-01T00:00:00+00:00",
+        window_end="2026-06-08T00:00:00+00:00",
+    )
+    job = jobs_manager.get_job(queued.job_id)
+
+    # Non-CalendarError must not leak raw exception details into DB or logs.
+    logged: list[str] = []
+    sink_id = logger.add(lambda message: logged.append(str(message)), level="ERROR")
+    try:
+        with pytest.raises(RuntimeError, match="secret=hunter2"):
+            await handle_calendar_sync_job(
+                job,
+                db=calendar_db,
+                provider=_FakeProvider(exc=RuntimeError("db host=10.0.0.1 secret=hunter2")),
+            )
+    finally:
+        logger.remove(sink_id)
+
+    binding = calendar_db.get_external_binding(fixture.binding_id)
+    events = calendar_db.list_sync_events(binding_id=fixture.binding_id)
+    assert binding.last_error == "Calendar sync failed (RuntimeError)"
+    assert events[0].error_message == "Calendar sync failed (RuntimeError)"
+    assert "hunter2" not in (binding.last_error or "")
+    assert any("Calendar operation failed: calendar_sync (RuntimeError)" in entry for entry in logged)
+    assert all("hunter2" not in entry for entry in logged)
+
+    # CalendarError domain exceptions keep their safe message.
+    domain_exc = CalendarValidationError("CalDAV provider returned HTTP 503")
+    with pytest.raises(CalendarValidationError, match="HTTP 503"):
+        await handle_calendar_sync_job(
+            job,
+            db=calendar_db,
+            provider=_FakeProvider(exc=domain_exc),
+        )
+    binding_after = calendar_db.get_external_binding(fixture.binding_id)
+    events_after = calendar_db.list_sync_events(binding_id=fixture.binding_id)
+    assert binding_after.last_error == "CalDAV provider returned HTTP 503"
+    assert events_after[0].error_message == "CalDAV provider returned HTTP 503"
+
+
+@pytest.mark.parametrize(
+    "deactivation",
+    [
+        "binding_disabled",
+        "binding_sync_off",
+        "binding_deleted",
+        "account_revoked",
+        "account_deleted",
+        "account_error_status",
+    ],
+)
+def test_recover_sync_admission_releases_orphaned_pending_row_when_inactive(
+    calendar_db: CalendarDatabase,
+    jobs_manager: JobManager,
+    deactivation: str,
+) -> None:
+    """Dead pending admissions on disabled/deleted bindings or inactive accounts are released cleanly."""
+    from tldw_Server_API.app.core.Calendar.calendar_sync_worker import (
+        build_calendar_sync_payload,
+        recover_calendar_sync_admission,
+    )
+
+    fixture = _create_sync_fixture(calendar_db)
+    admission = calendar_db.reserve_sync_admission(
+        binding_id=fixture.binding_id,
+        admission_id="orphan-admission-1",
+        tenant_id="default",
+        owner_user_id=1,
+        idempotency_key="calendar:sync:admission:orphan-admission-1",
+        payload=build_calendar_sync_payload(
+            binding_id=fixture.binding_id,
+            window_start="2026-06-01T00:00:00+00:00",
+            window_end="2026-06-08T00:00:00+00:00",
+            reason="scheduled",
+        ),
+    )
+
+    if deactivation == "binding_disabled":
+        calendar_db.disable_external_binding(fixture.binding_id)
+    elif deactivation == "binding_sync_off":
+        calendar_db.update_external_binding(fixture.binding_id, sync_enabled=False)
+    elif deactivation == "binding_deleted":
+        calendar_db.delete_external_binding(fixture.binding_id)
+    elif deactivation == "account_revoked":
+        calendar_db.revoke_external_account(fixture.account_id)
+    elif deactivation == "account_deleted":
+        calendar_db.delete_external_account(fixture.account_id)
+    elif deactivation == "account_error_status":
+        with calendar_db.transaction() as conn:
+            conn.execute(
+                "UPDATE external_calendar_accounts SET status = ? WHERE id = ?",
+                ("error", fixture.account_id),
+            )
+
+    result = recover_calendar_sync_admission(db=calendar_db, job_manager=jobs_manager, admission=admission)
+
+    assert result is None
+    assert calendar_db.get_sync_admission(fixture.binding_id) is None
+    assert calendar_db.take_pending_sync_admissions() == []
+    assert jobs_manager.count_jobs(domain="calendar") == 0
+
+
+@pytest.mark.parametrize("job_terminal", [False, True], ids=["active-job", "terminal-job"])
+def test_recover_sync_admission_on_deleted_binding_correlates_dispatched_job(
+    calendar_db: CalendarDatabase,
+    jobs_manager: JobManager,
+    job_terminal: bool,
+) -> None:
+    """An already-dispatched Job on a deleted binding is correlated; admission is released only when terminal."""
+    from tldw_Server_API.app.core.Calendar.calendar_sync_worker import (
+        _admission_command,
+        build_calendar_sync_payload,
+        recover_calendar_sync_admission,
+    )
+
+    fixture = _create_sync_fixture(calendar_db)
+    admission = calendar_db.reserve_sync_admission(
+        binding_id=fixture.binding_id,
+        admission_id="dispatched-then-deleted",
+        tenant_id="default",
+        owner_user_id=1,
+        idempotency_key="calendar:sync:admission:dispatched-then-deleted",
+        payload=build_calendar_sync_payload(
+            binding_id=fixture.binding_id,
+            window_start="2026-06-01T00:00:00+00:00",
+            window_end="2026-06-08T00:00:00+00:00",
+            reason="manual",
+        ),
+    )
+    # Simulate crash after Jobs dispatch but before attach_sync_admission_job ran.
+    with JobManager.scoped_rls_context(is_admin=False, domain_allowlist="calendar", owner_user_id="1"):
+        dispatched = jobs_manager.admit_idempotent_operation(_admission_command(admission))
+    job_id = int(dispatched.job["id"])
+    if job_terminal:
+        acquired = jobs_manager.acquire_next_job(
+            domain="calendar", queue="default", worker_id="test-worker", lease_seconds=60,
+        )
+        assert acquired is not None and int(acquired["id"]) == job_id
+        assert jobs_manager.fail_job(job_id, error="cancelled after delete", retryable=False, enforce=False) is True
+
+    calendar_db.delete_external_binding(fixture.binding_id)
+
+    result = recover_calendar_sync_admission(db=calendar_db, job_manager=jobs_manager, admission=admission)
+
+    assert jobs_manager.count_jobs(domain="calendar") == 1
+    assert calendar_db.take_pending_sync_admissions() == []
+    if job_terminal:
+        assert result is None
+        assert calendar_db.get_sync_admission(fixture.binding_id) is None
+    else:
+        assert result is not None
+        assert result.job_id == job_id
+        assert result.status == "already_active"
+        stored = calendar_db.get_sync_admission(fixture.binding_id)
+        assert stored is not None and stored.job_id == job_id

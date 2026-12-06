@@ -771,3 +771,27 @@ def test_provider_metadata_scrubs_auth_values() -> None:
     )
 
     assert metadata == {"headers": {"Depth": "1"}, "nested": {"safe": True}}
+
+
+@pytest.mark.parametrize("tzid", ["Unknown/NonIANA", "Eastern Standard Time", "America/Los_Angeles"])
+def test_parse_vevents_clears_timezone_for_all_day_events(tzid: str) -> None:
+    """All-day DATE events never persist a TZID (including non-IANA provider TZIDs)."""
+    ics = (
+        "BEGIN:VCALENDAR\n"
+        "VERSION:2.0\n"
+        "BEGIN:VEVENT\n"
+        "UID:all-day-tz\n"
+        "SUMMARY:Company Holiday\n"
+        f"DTSTART;VALUE=DATE;TZID={tzid}:20260605\n"
+        "DTEND;VALUE=DATE:20260606\n"
+        "END:VEVENT\n"
+        "END:VCALENDAR\n"
+    )
+
+    events = CalDavProvider().parse_vevents(ics)
+
+    assert len(events) == 1
+    assert events[0].all_day is True
+    assert events[0].timezone is None
+    assert events[0].start_at == "2026-06-05"
+    assert events[0].end_at == "2026-06-06"

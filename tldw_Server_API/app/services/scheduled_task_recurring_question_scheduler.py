@@ -198,10 +198,9 @@ class _RecurringQuestionScheduler:
         user_ids: set[int] = set()
         try:
             base = DatabasePaths.get_user_db_base_dir()
-            for entry in base.iterdir():
-                if entry.is_dir():
-                    with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
-                        user_ids.add(int(entry.name))
+            from tldw_Server_API.app.services._scheduler_common import enumerate_user_ids_cached
+
+            user_ids.update(enumerate_user_ids_cached(base))
         except _NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("Recurring Question scheduler failed to enumerate user dirs: {}", exc)
         with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):

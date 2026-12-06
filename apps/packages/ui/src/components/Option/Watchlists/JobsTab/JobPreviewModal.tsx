@@ -2,6 +2,7 @@ import React, { useLayoutEffect, useRef } from "react"
 import { Modal, Spin, Table, Tag } from "antd"
 import type { ColumnsType } from "antd/es/table"
 import { useTranslation } from "react-i18next"
+import { Alert } from "@/components/ui/primitives/Alert"
 import { useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { previewWatchlistJob } from "@/services/watchlists"
 import type { PreviewItem, WatchlistJob } from "@/types/watchlists"
@@ -26,7 +27,7 @@ export const JobPreviewModal: React.FC<JobPreviewModalProps> = ({
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
   const jobId = job?.id
-  const { data: preview, isFetching: loading } = useWatchlistsQuery(
+  const { data: preview, isFetching: loading, isError, refetch } = useWatchlistsQuery(
     "job-preview",
     { jobId, ...PREVIEW_PARAMS },
     ({ signal }) => jobId == null ? Promise.resolve(null) : previewWatchlistJob(jobId, PREVIEW_PARAMS, signal),
@@ -164,6 +165,12 @@ export const JobPreviewModal: React.FC<JobPreviewModalProps> = ({
         <div className="flex items-center justify-center py-12">
           <Spin size="large" />
         </div>
+      ) : isError ? (
+        <Alert
+          variant="error"
+          title={t("watchlists:jobs.preview.loadError", "Could not load the monitor preview.")}
+          action={{ label: t("common:retry", "Retry"), onClick: () => void refetch() }}
+        />
       ) : preview ? (
         <div className="space-y-4">
           <div className="text-sm text-text-muted">

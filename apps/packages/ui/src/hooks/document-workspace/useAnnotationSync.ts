@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback } from "react"
+import { useEffect, useLayoutEffect, useRef, useCallback } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { tldwClient } from "@/services/tldw"
 import type { QuickIngestOperation } from "@/services/tldw/quick-ingest-authority"
@@ -281,15 +281,19 @@ export function useAnnotationSyncOnClose(
       if (prepared.current?.operation === operation) prepared.current = null
     }
   }, [mediaId, operation, queryClient])
-  useEffect(() => {
-    const beforeUnload = (event: BeforeUnloadEvent) => {
+  useLayoutEffect(() => {
+    const dispatched = new Map<string, string>()
+    const checkpoint = (sendKeepalive: boolean, event?: BeforeUnloadEvent) => {
       const pending = useDocumentWorkspaceStore.getState().pendingAnnotations
       if (!pending.length) return
-      event.preventDefault()
-      event.returnValue = ""
       const context = prepared.current
       const owner = current.current.operation
-      if (!context || context.operation !== owner || !owner?.isCurrent()) return
+      if (!owner?.isCurrent()) return
+      if (event) {
+        event.preventDefault()
+        event.returnValue = ""
+      }
+      const headers = context?.operation === owner ? context.headers : null
       const scopeKey = buildMediaNavigationScopeKey({
         ...owner.requestScope.config, userId: owner.requestScope.userId
       })
@@ -297,22 +301,30 @@ export function useAnnotationSyncOnClose(
       for (const documentId of new Set(pending.map(annotation => annotation.documentId))) {
         if (!owner.isCurrent()) break
         try {
+          const key = pendingStorageKey(scopeKey, documentId)
           const toSend = persistPendingAnnotations(
-            pendingStorageKey(scopeKey, documentId),
+            key,
             pending.filter(annotation => annotation.documentId === documentId),
             documentId
           )
           const body = JSON.stringify(toSyncPayload(toSend))
-          if (!context.headers || new Blob([body]).size > MAX_UNLOAD_PAYLOAD_BYTES) {
+          if (!sendKeepalive || !headers || new Blob([body]).size > MAX_UNLOAD_PAYLOAD_BYTES) {
             deferred = true
             continue
           }
+          if (dispatched.get(key) === body) continue
           const url = resolveBrowserRequestTransport({
             config: owner.requestScope.config, path: syncPath(documentId)
           }).url
+          dispatched.set(key, body)
           void fetch(url, {
-            method: "POST", keepalive: true, headers: context.headers, body
-          }).catch(() => console.warn("Annotation keepalive failed; pending writes retained"))
+            method: "POST", keepalive: true, headers, body
+          }).then(response => {
+            if (!response.ok && dispatched.get(key) === body) dispatched.delete(key)
+          }).catch(() => {
+            if (dispatched.get(key) === body) dispatched.delete(key)
+            console.warn("Annotation keepalive failed; pending writes retained")
+          })
         } catch {
           deferred = true
           console.warn("Annotation unload save failed; pending writes retained")
@@ -320,10 +332,14 @@ export function useAnnotationSyncOnClose(
       }
       if (deferred) void Promise.resolve(current.current.forceSync()).catch(() => {})
     }
+    const beforeUnload = (event: BeforeUnloadEvent) => checkpoint(true, event)
+    const pageHide = () => checkpoint(true)
     window.addEventListener("beforeunload", beforeUnload)
+    window.addEventListener("pagehide", pageHide)
     return () => {
       window.removeEventListener("beforeunload", beforeUnload)
-      void Promise.resolve().then(() => current.current.forceSync()).catch(() => {})
+      window.removeEventListener("pagehide", pageHide)
+      checkpoint(false)
     }
   }, [])
 }

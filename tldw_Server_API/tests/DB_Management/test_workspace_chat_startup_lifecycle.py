@@ -354,7 +354,11 @@ def test_workspace_residual_guard_includes_receipt_chat_with_changed_writer(
 
 
 def _resurrect(db: CharactersRAGDB, cid: str, writer: str, version: int, *, workspace: str = "ws") -> None:
-    """Invoke the public DB writers with an unchanged accepted assistant binding."""
+    """Invoke the public DB writers with an unchanged accepted assistant binding.
+
+    Sync writes as the store's owner, as the chat materializer does (``_projection_client_id``):
+    on PostgreSQL ``client_id`` is the owner, so another value would hand the chat to someone else.
+    """
     if writer == "restore":
         assert db.restore_conversation(cid, version)
     else:

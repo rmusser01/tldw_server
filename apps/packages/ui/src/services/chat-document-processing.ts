@@ -223,14 +223,8 @@ const asUploadFile = async (file: UploadedFile) => {
 export const dataUrlToUploadFile = async (
   file: UploadedFile,
 ): Promise<File> => {
-  const content = String(file.content || "")
-  const type = file.type || "application/octet-stream"
-  const blob = content.startsWith("data:")
-    ? await (await fetch(content)).blob()
-    : new Blob([content], { type })
-  return new File([blob], file.filename || "upload", {
-    type: type || blob.type || "application/octet-stream",
-  })
+  const { name, type, data } = await asUploadFile(file)
+  return new File([data], name, { type })
 }
 
 const applyDocumentProcessingMode = (

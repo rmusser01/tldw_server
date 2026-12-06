@@ -54,7 +54,7 @@ from tldw_Server_API.app.core.DB_Management.DB_Manager import (
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import DatabaseError
-from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError, raise_detached_error
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError, raise_detached_error
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
@@ -647,6 +647,8 @@ def _bounded_optimization_error(exc: BaseException) -> PromptStudioJobError:
         return exc
     if isinstance(exc, LLMQuotaExceededError):
         return PromptStudioJobError("LLM quota exceeded", retryable=False, failure_code=exc.failure_code)
+    if isinstance(exc, LLMPolicyRefusal):  # moderation is deterministic: failed, never retried
+        return PromptStudioJobError("LLM policy refused", retryable=False, failure_code=exc.failure_code)
     if isinstance(exc, ByokResolutionError):
         code = str(getattr(exc, "policy_code", None) or exc.code)
         return PromptStudioJobError(
@@ -2084,6 +2086,10 @@ async def run_prompt_studio_jobs_worker(stop_event: asyncio.Event | None = None)
 
 
 async def main() -> None:
+    from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
+
+    register_moderation_gateway_hooks()
+
     await refresh_llm_provider_overrides(force=True)
     try:
         start_llm_provider_override_refresh_service()

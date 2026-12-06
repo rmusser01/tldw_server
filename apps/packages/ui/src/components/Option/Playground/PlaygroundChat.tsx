@@ -6,6 +6,7 @@ import { getAssistantSelectionMode, isProtectedTrackedPersonaUnavailable } from 
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
 import React from "react"
 import { VirtualChatTimeline, type ChatTimelineNavigation } from "./VirtualChatTimeline"
+import { buildChatTimelineBlocks, resolveTimelineMessageType } from "./chat-timeline-blocks"
 import { useCharacterChatSteeringScope } from "./hooks/useCharacterChatSteeringScope"
 import { useQuery } from "@tanstack/react-query"
 import { Link } from "react-router-dom"
@@ -68,28 +69,6 @@ import { isSavedRoleplayConversation } from "@/hooks/chat/roleplay-resume-source
 import { useTldwAudioStatus } from "@/hooks/useTldwAudioStatus"
 import { DEFAULT_TLDW_TTS_MODEL, DEFAULT_TTS_PROVIDER } from "@/services/tts"
 
-type TimelineBlock =
-  | { kind: "single"; index: number }
-  | {
-      kind: "compare"
-      userIndex: number
-      assistantIndices: number[]
-      clusterId: string
-    }
-
-type TimelineMessageShape = {
-  messageType?: string
-  message_type?: string
-  clusterId?: string
-}
-
-const resolveTimelineMessageType = (
-  message: TimelineMessageShape
-): string | undefined => message.messageType ?? message.message_type
-
-const shouldHideTimelineMessage = (message: TimelineMessageShape): boolean =>
-  resolveTimelineMessageType(message) === IMAGE_GENERATION_USER_MESSAGE_TYPE
-
 const LazyPlaygroundCompareCluster = React.lazy(() =>
   import("./PlaygroundCompareCluster").then((module) => ({
     default: module.PlaygroundCompareCluster
@@ -115,48 +94,6 @@ type PlaygroundChatProps = {
   returnedResearchRunId?: string | null
   onDismissReturnedResearchRun?: () => void
   onDynamicUIAction?: (payload: unknown) => void
-}
-
-const buildBlocks = (messages: TimelineMessageShape[]): TimelineBlock[] => {
-  const blocks: TimelineBlock[] = []
-  const used = new Set<number>()
-
-  messages.forEach((msg, idx) => {
-    if (used.has(idx)) return
-    if (shouldHideTimelineMessage(msg)) {
-      used.add(idx)
-      return
-    }
-    const messageType = resolveTimelineMessageType(msg)
-
-    if (messageType === "compare:user" && msg.clusterId) {
-      const assistants: number[] = []
-      messages.forEach((m, j) => {
-        if (j === idx || used.has(j)) return
-        if (shouldHideTimelineMessage(m)) {
-          used.add(j)
-          return
-        }
-        if (m.clusterId === msg.clusterId) {
-          if (resolveTimelineMessageType(m) === "compare:reply") {
-            assistants.push(j)
-          }
-          used.add(j)
-        }
-      })
-      used.add(idx)
-      blocks.push({
-        kind: "compare",
-        userIndex: idx,
-        assistantIndices: assistants,
-        clusterId: msg.clusterId
-      })
-    } else {
-      blocks.push({ kind: "single", index: idx })
-    }
-  })
-
-  return blocks
 }
 
 const EMPTY_IMAGES: string[] = []
@@ -391,7 +328,10 @@ export const PlaygroundChat = ({
     previousMessageCount.current = messages.length
   }, [messages.length, serverChatId, stableHistoryId])
 
-  const blocks = React.useMemo(() => buildBlocks(messages), [messages])
+  const blocks = React.useMemo(
+    () => buildChatTimelineBlocks(messages, "chat"),
+    [messages]
+  )
   const messageBlocks = React.useMemo(() => {
     const indices = new Map<number, number>()
     blocks.forEach((block, index) => {

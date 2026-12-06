@@ -8,7 +8,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal, AuthContext
 from starlette.requests import Request
 from tldw_Server_API.tests.Embeddings.fakes import FakeAsyncRedisSummary
-from tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced import _build_orchestrator_snapshot
+from tldw_Server_API.app.api.v1.utils.embeddings_requests import _build_orchestrator_snapshot
 
 
 @pytest.mark.unit

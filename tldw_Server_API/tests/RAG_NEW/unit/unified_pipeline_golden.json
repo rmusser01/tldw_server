@@ -1376,7 +1376,7 @@
         "query": "What is the observatory telescope in Q1 2024?",
         "expanded_queries": [
           "observatory telescope history",
-          "What is the observatory telescope in Q1 [time]24?"
+          "What is the observatory telescope in Q1 [time]?"
         ],
         "metadata": {
           "original_query": "What is the observatry telescope in Q1 2024?",
@@ -1694,7 +1694,7 @@
         "method": "retrieve",
         "args": [],
         "kwargs": {
-          "query": "What is the observatory telescope in Q1 [time]24?",
+          "query": "What is the observatory telescope in Q1 [time]?",
           "sources": [
             "media_db"
           ],
@@ -1707,7 +1707,7 @@
             "notes": "user_0_notes_embeddings"
           },
           "retrieval_plan": {
-            "query": "What is the observatory telescope in Q1 [time]24?",
+            "query": "What is the observatory telescope in Q1 [time]?",
             "sources": [
               "media_db"
             ],
@@ -3799,7 +3799,8 @@
           "app_config": null,
           "credentials_resolved": false,
           "provider_credentials": null,
-          "raise_on_error": false
+          "raise_on_error": false,
+          "llm_surface": "rag.auxiliary"
         }
       },
       {
@@ -7332,7 +7333,8 @@
           "app_config": null,
           "credentials_resolved": false,
           "provider_credentials": null,
-          "raise_on_error": false
+          "raise_on_error": false,
+          "llm_surface": "rag.auxiliary"
         }
       },
       {

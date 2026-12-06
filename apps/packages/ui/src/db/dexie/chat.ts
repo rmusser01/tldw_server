@@ -264,16 +264,15 @@ export class PageAssistDatabase {
    * previous reduce() over the PK-ordered `history_id` scan.
    */
   private async newestMessageByHistoryId(historyId: string): Promise<Message | undefined> {
-    const newest = await db.messages
+    const newestKey = await db.messages
       .where('[history_id+createdAt]')
       .between([historyId, -Infinity], [historyId, Infinity])
-      .last();
-    if (!newest) return undefined;
-    const firstOfTie = await db.messages
+      .lastKey();
+    if (!newestKey) return undefined;
+    return db.messages
       .where('[history_id+createdAt]')
-      .equals([historyId, newest.createdAt])
+      .equals(newestKey)
       .first();
-    return firstOfTie ?? newest;
   }
 
   private async historyMetadataEntry(historyId: string): Promise<{
@@ -299,7 +298,7 @@ export class PageAssistDatabase {
     messageCount: number;
     lastMessage?: { content: string; role: string; createdAt: number };
   }> {
-    return this.historyMetadataEntry(historyId);
+    return db.transaction('r', db.messages, () => this.historyMetadataEntry(historyId));
   }
 
   async getHistoriesWithMetadata(historyIds: string[], scope?: OnDeviceHistoryScope, options?: OnDeviceHistoryReadOptions): Promise<Map<string, {
@@ -478,6 +477,31 @@ export class PageAssistDatabase {
         await db.sessionFiles.clear();
       });
     });
+  }
+
+  async deleteMatchingChatHistories(matches: (history: HistoryInfo) => boolean): Promise<string[]> {
+    return withLegacyChatErasure((legacy, waitForErase) =>
+      db.transaction('rw', [db.chatHistories, db.messages, db.compareStates, db.sessionFiles, db.searchTokens], async () => {
+        const histories = (await this.getChatHistories()).filter(matches);
+        if (!histories.length) return [];
+        histories.forEach(assertNoPendingLocalSettingsWrite);
+        const ids = histories.map(history => history.id);
+        const selected = new Set(ids);
+        await db.chatHistories.bulkDelete(ids);
+        await db.messages.where('history_id').anyOf(ids).delete();
+        await db.searchTokens.filter(row => selected.has(row.history_id)).delete();
+        await db.compareStates.bulkDelete(ids);
+        await db.sessionFiles.bulkDelete(ids);
+        // Chrome storage commits separately. Finish the local writes before touching
+        // any retained source, and keep the Dexie transaction open until erasure settles.
+        if (legacy) {
+          for (const history of histories) {
+            if (history.tldw_history_legacy_source) await waitForErase(eraseLegacyChatSource(legacy, history));
+          }
+        }
+        return ids;
+      })
+    );
   }
 
   async clearDB() {

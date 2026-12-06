@@ -1999,7 +1999,7 @@ async def test_v1_outcome_follows_real_sdk_retry_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Real SDK disposition leaves retryable work active and final failures retryable by the user."""
-    # Use the deterministic fallback without downloading tokenizer data on a cold cache.
+    # Use the offline estimator so recipe construction never downloads a tokenizer.
     monkeypatch.setattr(prompts, "_get_prompt_token_encoder", lambda: None)
     pack = pack_with_slots
     slot_id = pack.slots[0].id

@@ -955,3 +955,62 @@ async def test_agenda_returns_read_only_scheduled_task_linked_projections(calend
     assert projection.link.target_type == "scheduled_task"
     assert projection.link.target_id == "reminder:task-1"
     assert "Outside scan" not in {item.title for item in result.items}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("view_kind", ["agenda", "week"])
+@pytest.mark.parametrize(
+    ("all_day", "start_at", "end_at"),
+    [
+        (True, "2026-06-05", "2026-06-06"),
+        (False, "2026-06-05T09:00:00", "2026-06-05T10:00:00"),
+    ],
+    ids=["all-day", "naive-timed"],
+)
+async def test_views_fallback_to_utc_with_warning_for_invalid_item_timezone(
+    calendar_db: CalendarDatabase,
+    view_kind: str,
+    all_day: bool,
+    start_at: str,
+    end_at: str,
+) -> None:
+    """A persisted non-IANA item timezone degrades to UTC with a warning instead of failing the view."""
+    view_service = _view_service_module()
+    service = CalendarService(db=calendar_db)
+    calendar = service.create_calendar(actor_user_id=1, name="Imported", timezone="UTC")
+    service.create_item(
+        actor_user_id=1,
+        calendar_id=calendar.id,
+        kind="event",
+        title="Valid Event",
+        start_at="2026-06-05T14:00:00Z",
+        end_at="2026-06-05T15:00:00Z",
+    )
+    bad_item = calendar_db.create_item(
+        calendar_id=calendar.id,
+        kind="event",
+        title="Legacy TZ Event",
+        start_at=start_at,
+        end_at=end_at,
+        timezone="Eastern Standard Time",
+        all_day=all_day,
+    )
+    view = view_service.CalendarViewService(
+        calendar_service=service,
+        scheduled_tasks_service=_ScheduledTasksStub([]),
+    )
+    filters = view_service.CalendarViewFilters(calendar_ids=[calendar.id], include_scheduled_tasks=False)
+
+    result = (
+        await view.agenda(actor_user_id=1, start_at="2026-06-01", end_at="2026-06-08", filters=filters)
+        if view_kind == "agenda"
+        else await view.week(actor_user_id=1, week_start="2026-06-01", timezone="UTC", filters=filters)
+    )
+
+    assert {item.title for item in result.items} == {"Valid Event", "Legacy TZ Event"}
+    assert result.partial is True
+    assert any(
+        f"Item {bad_item.id}" in warning and "Eastern Standard Time" in warning
+        for warning in result.warnings
+    )
+    assert len(result.warnings) == 1

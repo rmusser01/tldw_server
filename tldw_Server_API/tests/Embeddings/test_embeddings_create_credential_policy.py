@@ -828,7 +828,7 @@ async def test_authoritative_remote_async_boundary_rejects_saturated_pool_before
     try:
         await _wait_for_thread_event(holder_entered)
         with pytest.raises(DaemonCapacityError) as exc_info:
-            await ec.create_embeddings_batch_async(
+            await ec.run_embeddings_batch(
                 ["secret-bearing-input"],
                 config,
                 model_id_override=model_id,
@@ -878,7 +878,7 @@ async def test_authoritative_remote_async_boundary_releases_only_after_worker_ex
     monkeypatch.setattr(ec, "SYNC_ADAPTER_CALL_POOL", pool, raising=False)
     monkeypatch.setattr(ec, "create_embeddings_batch", provider_call)
     task = asyncio.create_task(
-        ec.create_embeddings_batch_async(
+        ec.run_embeddings_batch(
             ["cancelled"],
             config,
             model_id_override=model_id,
@@ -941,7 +941,7 @@ async def test_local_inprocess_async_work_ignores_saturated_provider_pool(
     try:
         await _wait_for_thread_event(holder_entered)
         result = await asyncio.wait_for(
-            ec.create_embeddings_batch_async(
+            ec.run_embeddings_batch(
                 ["local"],
                 config,
                 model_id_override=model_id,

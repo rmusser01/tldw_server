@@ -27,6 +27,13 @@ const setQueryResult = (queryKey: unknown, result: QueryResult) => {
   mockState.queryResults.set(serializeQueryKey(queryKey), result)
 }
 
+const shellQueryClient = {
+  getQueryData: (queryKey: unknown) => mockState.queryResults.get(serializeQueryKey(queryKey))?.data,
+  invalidateQueries: vi.fn(),
+  setQueryData: vi.fn(),
+}
+const idleMutation = { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }
+
 vi.mock("@tanstack/react-query", () => ({
   useQuery: ({
     queryKey,
@@ -52,15 +59,8 @@ vi.mock("@tanstack/react-query", () => ({
       error: result.error ?? null,
     }
   },
-  useMutation: () => ({
-    mutate: vi.fn(),
-    mutateAsync: vi.fn(),
-    isPending: false,
-  }),
-  useQueryClient: () => ({
-    invalidateQueries: vi.fn(),
-    setQueryData: vi.fn(),
-  }),
+  useMutation: () => idleMutation,
+  useQueryClient: () => shellQueryClient,
 }))
 
 vi.mock("react-i18next", () => ({

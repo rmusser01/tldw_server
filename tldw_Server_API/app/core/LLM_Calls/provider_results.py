@@ -10,6 +10,7 @@ from tldw_Server_API.app.core.exceptions import (
     ChatAuthenticationError,
     ChatConfigurationError,
     ChatModelNotAvailableError,
+    LLMPolicyRefusal,
     SanitizedProviderStreamError,
 )
 from tldw_Server_API.app.core.LLM_Calls.sse import SSE_CONTROL_FIELD_PREFIXES, is_done_line
@@ -27,6 +28,17 @@ _PROVIDER_RESULT_NONCRITICAL_EXCEPTIONS = (
     asyncio.TimeoutError,
     json.JSONDecodeError,
 )
+
+# Server-owned continuation text, separate from the public generation metadata allow-list.
+MOONSHOT_REASONING_KEY = "moonshot_reasoning_content"
+MAX_MOONSHOT_REASONING_LENGTH = 100_000
+
+
+def bounded_moonshot_reasoning(value: Any) -> str | None:
+    if isinstance(value, str) and 0 < len(value) <= MAX_MOONSHOT_REASONING_LENGTH:
+        return value
+    return None
+
 
 # Comments and event: lines are always SSE control. id:/retry: are control only
 # inside SSE-framed chunks; an unframed provider chunk starting with them is
@@ -90,6 +102,69 @@ class NormalizedProviderStreamError:
     status_code: int
     replay_certified: bool = False
     credential_refresh_retry_certified: bool = False
+
+
+# Mirrors ``Moderation.gateway_hooks.OUTPUT_REFUSAL`` (core/LLM_Calls must not import Moderation; a test pins equality).
+OUTPUT_REFUSAL_TEXT = "Output violates moderation policy"
+PROVIDER_FILTER_REFUSAL_TEXT = "The provider's content filter refused the answer"
+
+
+def is_content_filtered(response: Any) -> bool:
+    """Whether a non-stream reply was replaced by a refusal: ``finish_reason`` ``content_filter`` or ``stop_reason`` ``refusal``."""
+    if not isinstance(response, dict):
+        return False
+    choices = response.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        if choices[0].get("finish_reason") == "content_filter":
+            return True
+    return response.get("stop_reason") == "refusal"  # Anthropic-shaped block (gateway_hooks)
+
+
+def content_filter_refusal(response: Any = None, *, ours: bool | None = None) -> LLMPolicyRefusal:
+    """The refusal to raise, worded by origin.
+
+    Our output hook's block always carries content exactly ``OUTPUT_REFUSAL_TEXT`` (Anthropic format: the text block);
+    any other ``content_filter`` is the provider's own filter. Streams pass ``ours`` (the refusal delta was seen).
+    """
+    if ours is None:
+        ours = False
+        if isinstance(response, dict):
+            choices = response.get("choices")
+            if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                message = choices[0].get("message")
+                ours = isinstance(message, dict) and message.get("content") == OUTPUT_REFUSAL_TEXT
+            blocks = response.get("content")
+            if isinstance(blocks, list):
+                ours = ours or any(isinstance(b, dict) and b.get("text") == OUTPUT_REFUSAL_TEXT for b in blocks)
+    return LLMPolicyRefusal(OUTPUT_REFUSAL_TEXT if ours else PROVIDER_FILTER_REFUSAL_TEXT)
+
+
+def raise_if_content_filtered(response: Any) -> None:
+    """Raise ``LLMPolicyRefusal`` when the answer was replaced (moderation or the provider's own filter).
+
+    For a caller that parses structured output from the reply: a refused answer is never parsed, scored,
+    repaired or retried (TASK-13950.27).
+    """
+    if is_content_filtered(response):
+        raise content_filter_refusal(response)
+
+
+def sse_line_is_content_filtered(line: str) -> bool:
+    """Whether a provider SSE item carries the ``content_filter`` finish that moderation puts on a blocked stream."""
+    for part in str(line).splitlines():
+        part = part.strip()
+        if not part.startswith("data:") or "content_filter" not in part and "refusal" not in part:
+            continue
+        try:
+            frame = json.loads(part[5:].strip())
+        except ValueError:
+            continue
+        choices = frame.get("choices") if isinstance(frame, dict) else None
+        if isinstance(choices, list) and any(
+            isinstance(c, dict) and c.get("finish_reason") == "content_filter" for c in choices
+        ):
+            return True
+    return False
 
 
 def _provider_stream_code(value: Any) -> Optional[str]:

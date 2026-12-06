@@ -8,6 +8,7 @@ This module provides a single, cohesive API for all evaluation functionality.
 import asyncio
 import json
 import os
+import sqlite3
 import time
 from collections.abc import Awaitable
 from types import SimpleNamespace
@@ -56,6 +57,7 @@ from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_provider_number,
     custom_openai_section_name,
 )
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
 # Import additional services
@@ -670,6 +672,7 @@ async def stream_embeddings_abtest_events(
 @router.delete("/embeddings/abtest/{test_id}")
 async def delete_embeddings_abtest(
     test_id: str,
+    response: Response,
     user_ctx: str = Depends(verify_api_key),
     _: None = Depends(check_evaluation_rate_limit),
     current_user: User = Depends(get_eval_request_user),
@@ -678,38 +681,32 @@ async def delete_embeddings_abtest(
     """Cancel/cleanup an embeddings A/B test."""
     identity = get_evaluation_identity(current_user)
     svc = _unified_evaluation_service.get_unified_evaluation_service_for_user(identity.user_scope)
-    if not svc.db.get_abtest(test_id, created_by=identity.created_by):
-        raise HTTPException(status_code=404, detail="A/B test not found")
-    # Idempotency: if prior mapping exists, return canonical response without side effects
-    try:
-        if idempotency_key:
-            prior = svc.db.lookup_idempotency("emb_abtest_delete", idempotency_key, identity.created_by)
-            if prior:
-                logger.info(f"A/B test delete idempotent hit: {test_id}")
-                return Response(content=json.dumps({"status": "deleted", "test_id": test_id}), media_type='application/json', headers={"X-Idempotent-Replay": "true", "Idempotency-Key": idempotency_key})
-    except _EVALS_NONCRITICAL_EXCEPTIONS:
-        pass
+    from tldw_Server_API.app.core.Evaluations.embeddings_abtest_service import cleanup_abtest_resources
 
     try:
-        from tldw_Server_API.app.core.Evaluations.embeddings_abtest_service import cleanup_abtest_resources
-        cleanup_abtest_resources(
+        result = await asyncio.to_thread(
+            cleanup_abtest_resources,
             svc.db,
             identity.user_scope,
             test_id,
             delete_db=True,
             delete_idempotency=True,
             created_by=identity.created_by,
+            delete_key=idempotency_key,
         )
-        logger.info(f"A/B test deleted: {test_id} by {identity.created_by}")
-    except _EVALS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning(f"A/B test cleanup failed for {test_id}: {exc}")
+    except (DatabaseError, sqlite3.Error, *_EVALS_NONCRITICAL_EXCEPTIONS) as exc:
+        logger.warning("A/B test cleanup failed for {}: {}", test_id, type(exc).__name__)
         raise HTTPException(status_code=500, detail="Failed to delete A/B test") from exc
-    _audit_adapter.log_evaluation_deleted(user_id=identity.user_scope, eval_id=test_id)
-    try:
-        if idempotency_key:
-            svc.db.record_idempotency("emb_abtest_delete", idempotency_key, test_id, identity.created_by)
-    except _EVALS_NONCRITICAL_EXCEPTIONS:
-        pass
+
+    if result.get("receipt") == "conflict":
+        raise HTTPException(status_code=409, detail="Idempotency key already used for another A/B test")
+    if result.get("receipt") == "replay":
+        response.headers["X-Idempotent-Replay"] = "true"
+        response.headers["Idempotency-Key"] = idempotency_key
+    elif result["abtests_deleted"]:
+        _audit_adapter.log_evaluation_deleted(user_id=identity.user_scope, eval_id=test_id)
+    else:
+        raise HTTPException(status_code=404, detail="A/B test not found")
     return {"status": "deleted", "test_id": test_id}
 
 
@@ -1062,7 +1059,10 @@ async def evaluate_geval(
         try:
             usage = result.get("usage") if isinstance(result, dict) else None
             if usage and isinstance(usage, dict):
-                await limiter.record_actual_usage(str(current_user.id), "evals:geval", int(usage.get("total_tokens", 0)), reserved_tokens=tokens_est)
+                await limiter.record_actual_usage(
+                    str(current_user.id), "evals:geval", int(usage.get("total_tokens", 0)),
+                    reserved_tokens=tokens_est, reservation_id=meta.get("reservation_id"),
+                )
         except asyncio.CancelledError:
             raise
         except _EVALS_NONCRITICAL_EXCEPTIONS:
@@ -1283,7 +1283,10 @@ async def evaluate_rag(
         try:
             usage = result.get("usage") if isinstance(result, dict) else None
             if usage and isinstance(usage, dict):
-                await limiter.record_actual_usage(str(current_user.id), "evals:rag", int(usage.get("total_tokens", 0)), reserved_tokens=tokens_est)
+                await limiter.record_actual_usage(
+                    str(current_user.id), "evals:rag", int(usage.get("total_tokens", 0)),
+                    reserved_tokens=tokens_est, reservation_id=meta.get("reservation_id"),
+                )
         except asyncio.CancelledError:
             raise
         except _EVALS_NONCRITICAL_EXCEPTIONS:
@@ -1481,7 +1484,10 @@ async def evaluate_response_quality(
         try:
             usage = result.get("usage") if isinstance(result, dict) else None
             if usage and isinstance(usage, dict):
-                await limiter.record_actual_usage(str(current_user.id), "evals:response_quality", int(usage.get("total_tokens", 0)), reserved_tokens=tokens_est)
+                await limiter.record_actual_usage(
+                    str(current_user.id), "evals:response_quality", int(usage.get("total_tokens", 0)),
+                    reserved_tokens=tokens_est, reservation_id=meta.get("reservation_id"),
+                )
         except asyncio.CancelledError:
             raise
         except _EVALS_NONCRITICAL_EXCEPTIONS:
@@ -2281,7 +2287,10 @@ async def evaluate_ocr_endpoint(
         try:
             usage = result.get("usage") if isinstance(result, dict) else None
             if usage and isinstance(usage, dict):
-                await limiter.record_actual_usage(str(current_user.id), "evals:ocr", int(usage.get("total_tokens", 0)), reserved_tokens=tokens_est)
+                await limiter.record_actual_usage(
+                    str(current_user.id), "evals:ocr", int(usage.get("total_tokens", 0)),
+                    reserved_tokens=tokens_est, reservation_id=meta.get("reservation_id"),
+                )
         except _EVALS_NONCRITICAL_EXCEPTIONS:
             pass
         # Apply headers
@@ -2408,7 +2417,10 @@ async def evaluate_ocr_pdf_endpoint(
         try:
             usage = result.get("usage") if isinstance(result, dict) else None
             if usage and isinstance(usage, dict):
-                await limiter.record_actual_usage(str(current_user.id), "evals:ocr_pdf", int(usage.get("total_tokens", 0)), reserved_tokens=tokens_est)
+                await limiter.record_actual_usage(
+                    str(current_user.id), "evals:ocr_pdf", int(usage.get("total_tokens", 0)),
+                    reserved_tokens=tokens_est, reservation_id=meta.get("reservation_id"),
+                )
         except _EVALS_NONCRITICAL_EXCEPTIONS:
             pass
         try:

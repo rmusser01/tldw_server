@@ -1,6 +1,6 @@
-import React from "react"
+import React, { useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { Popover, Segmented, Select, Slider, Tooltip } from "antd"
+import { Popover, Segmented, Select, Slider } from "antd"
 import { Settings, Sun, Moon, BookOpen, List, FileText, Columns2, Minus, Plus } from "lucide-react"
 import {
   useEpubSettings,
@@ -29,6 +29,14 @@ export const EpubSettingsPanel: React.FC<EpubSettingsPanelProps> = ({
   onScrollModeChange
 }) => {
   const { t } = useTranslation(["option", "common"])
+  const label = t("option:documentWorkspace.readerSettings", "Reader Settings")
+  const [open, setOpen] = useState(false)
+  const [panel, setPanel] = useState<HTMLDivElement | null>(null)
+  const panelId = useId()
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (open) panel?.focus()
+  }, [open, panel])
   const {
     theme, scrollMode, spreadMode,
     fontSize, fontFamily, lineHeight,
@@ -62,7 +70,21 @@ export const EpubSettingsPanel: React.FC<EpubSettingsPanelProps> = ({
   }
 
   const content = (
-    <div className="w-72 space-y-4">
+    <div
+      id={panelId}
+      role="dialog"
+      aria-label={label}
+      ref={setPanel}
+      tabIndex={-1}
+      className="w-72 space-y-4"
+      onKeyDown={event => {
+        if (event.key !== "Escape" || event.defaultPrevented) return
+        event.preventDefault()
+        event.stopPropagation()
+        setOpen(false)
+        triggerRef.current?.focus()
+      }}
+    >
       {/* Theme Selection */}
       <div>
         <div className="mb-2 text-xs font-medium text-text-secondary">
@@ -249,18 +271,24 @@ export const EpubSettingsPanel: React.FC<EpubSettingsPanelProps> = ({
   return (
     <Popover
       content={content}
-      title={t("option:documentWorkspace.readerSettings", "Reader Settings")}
+      title={label}
       trigger="click"
       placement="bottomRight"
+      open={open}
+      onOpenChange={setOpen}
     >
-      <Tooltip title={t("option:documentWorkspace.readerSettings", "Reader Settings")}>
-        <button
-          className="rounded p-1.5 hover:bg-hover"
-          aria-label={t("option:documentWorkspace.readerSettings", "Reader Settings")}
-        >
-          <Settings className="h-4 w-4" />
-        </button>
-      </Tooltip>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="rounded p-1.5 hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+        title={label}
+        aria-label={label}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={open ? panelId : undefined}
+      >
+        <Settings className="h-4 w-4" />
+      </button>
     </Popover>
   )
 }

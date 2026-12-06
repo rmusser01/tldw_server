@@ -67,6 +67,21 @@ class CreateEmbeddingResponse(BaseModel):
     model: str = Field(description="The model ID used to generate the embeddings.")
     usage: EmbeddingUsage = Field(description="The usage information for the request.")
 
+
+class EmbeddingsBatchRequest(BaseModel):
+    texts: list[str] = Field(..., min_length=1, description="Texts to embed")
+    model: str | None = Field(None, description="Embedding model identifier")
+    provider: str | None = Field(None, description="Embedding provider override")
+    dimensions: int | None = Field(None, description="Requested output dimensions if supported")
+    batch_size: int | None = Field(None, description="Hint for provider batch sizing")
+
+
+class EmbeddingsBatchResponse(BaseModel):
+    embeddings: list[list[float]]
+    model: str
+    provider: str
+    count: int
+
 #
 # End of Pydantic Models
 #######################################################################################################################

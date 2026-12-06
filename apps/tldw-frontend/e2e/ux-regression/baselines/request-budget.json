@@ -1,5 +1,5 @@
 {
-  "$comment": "Request-budget ratchet baseline for request-budget.spec.ts. Counts are API requests started in the first windowMs after loading a primed /notes or /chat under next dev (React StrictMode runs effects twice). duplicate-get counts repeats of the same path and query within duplicateWindowMs; polling counts hits after idleFromMs for endpoints with at least pollingMinHits. Tolerances cover measured noise only (10 samples per page, 2026-10-03); the totals were lowered from a 2026-10-22 run after XP-16. See e2e/ux-regression/README.md.",
+  "$comment": "Request-budget ratchet baseline for request-budget.spec.ts. Counts are API requests started in the first windowMs after loading a primed /notes or /chat under next dev (React StrictMode runs effects twice). duplicate-get counts repeats of the same path and query within duplicateWindowMs; polling counts hits after idleFromMs for endpoints with at least pollingMinHits. Tolerances cover measured noise only (10 samples per page, 2026-10-03); the totals were lowered from a 2026-10-22 run after XP-16 and from 5 loads per page on 2026-11-30 after XP-16's shared auth/me and profile reads. See e2e/ux-regression/README.md.",
   "settings": { "windowMs": 15000, "duplicateWindowMs": 2000, "idleFromMs": 5000, "pollingMinHits": 2 },
   "entries": [
     {
@@ -9,7 +9,7 @@
       "count": 19,
       "reviewIds": ["XP-16"],
       "issue": 3121,
-      "note": "21 on 2026-10-22 after XP-16 stopped the 5 s buddy polling (it backs off after the mount read); 19 on 2026-11-12 after W4 TASK-13524's auth-snapshot + notification poll gating (CI run 43081892449, ratchet-directed)."
+      "note": "21 on 2026-10-22 after XP-16 stopped the 5 s buddy polling (it backs off after the mount read); 19 on 2026-11-12 after W4 TASK-13524's auth-snapshot + notification poll gating (CI run 43081892449, ratchet-directed); 20 on 2026-11-25: the new sign-in banner reads GET /notifications?kind=new_sign_in once per page load, kept separate from the inbox read so other notifications cannot bury the alert (#3635, CI run 45755309665); 19 on 2026-11-30 after XP-16 let the Notes graph check and title-settings admin gate share one verified principal, one GET /auth/me fewer (5 of 5 loads; dev 20 in 5 of 5)."
     },
     {
       "page": "notes",
@@ -39,15 +39,6 @@
       "note": "IndependentBuddyHost mount fetch, issued twice concurrently (StrictMode)."
     },
     {
-      "page": "notes",
-      "kind": "duplicate-get",
-      "key": "GET /api/v1/auth/me",
-      "count": 1,
-      "reviewIds": ["XP-16"],
-      "issue": 3121,
-      "note": "Two sequential requests ~0.1 s apart from separate consumers, not coalesced (10 of 10 samples)."
-    },
-    {
       "page": "chat",
       "kind": "total",
       "key": "api-requests",
@@ -55,7 +46,7 @@
       "tolerance": 1,
       "reviewIds": ["XP-16"],
       "issue": 3121,
-      "note": "22 on 2026-10-22 after XP-16 stopped the buddy polling and FirstRunGate stopped re-reading profiles on /chat; 20 on 2026-11-12 after W4 TASK-13524's model-catalog staleTime/gcTime caching (CI run 43132582711, ratchet-directed)."
+      "note": "22 on 2026-10-22 after XP-16 stopped the buddy polling and FirstRunGate stopped re-reading profiles on /chat; 20 on 2026-11-12 after W4 TASK-13524's model-catalog staleTime/gcTime caching (CI run 43132582711, ratchet-directed); 21 on 2026-11-25 for the new sign-in banner's one GET /notifications?kind=new_sign_in per page load (#3635); 20 on 2026-11-30 after XP-16 shared one owner-scoped users/me/profile?sections=preferences read between the composer and the default Character (5 of 5 loads; dev 21 in 5 of 5)."
     },
     {
       "page": "chat",
@@ -65,15 +56,6 @@
       "reviewIds": ["XP-16"],
       "issue": 3121,
       "note": "One concurrent pair at load (StrictMode double). FirstRunGate no longer reads profiles on /chat (XP-16)."
-    },
-    {
-      "page": "chat",
-      "kind": "duplicate-get",
-      "key": "GET /api/v1/users/me/profile",
-      "count": 1,
-      "reviewIds": ["XP-16"],
-      "issue": 3121,
-      "note": "users/me/profile?sections=preferences issued twice concurrently at load."
     },
     {
       "page": "chat",
@@ -92,16 +74,6 @@
       "reviewIds": ["XP-16"],
       "issue": 3121,
       "note": "IndependentBuddyHost mount fetch, issued twice concurrently (StrictMode)."
-    },
-    {
-      "page": "chat",
-      "kind": "duplicate-get",
-      "key": "GET /api/v1/config/providers",
-      "count": 1,
-      "tolerance": 1,
-      "reviewIds": ["XP-16"],
-      "issue": 3121,
-      "note": "Race: Playground and PlaygroundChat both fetch provider status. In-flight coalescing merges them only while the first request is pending, so a second request appears in ~1 of 4 loads. Tolerance 1 lets it be absent, so this entry cannot report its own fix: delete it when you dedupe the two consumers."
     }
   ]
 }

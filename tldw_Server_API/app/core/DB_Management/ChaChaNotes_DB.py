@@ -47,7 +47,7 @@ import sys  # noqa: E402
 import tempfile  # noqa: E402
 import threading  # noqa: E402
 import uuid  # noqa: E402
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from configparser import ConfigParser  # noqa: E402
 from datetime import datetime, timedelta, timezone  # noqa: E402
 from functools import cached_property, wraps  # noqa: E402
@@ -1284,8 +1284,8 @@ class CharactersRAGDB:
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
 
-    _CURRENT_SCHEMA_VERSION = 85  # Bounded durable Persona transcripts
-    _POSTGRES_SCHEMA_VERSION = 91
+    _CURRENT_SCHEMA_VERSION = 86  # Document Workspace conversation links
+    _POSTGRES_SCHEMA_VERSION = 92
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)
     from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401
@@ -2196,6 +2196,7 @@ class CharactersRAGDB:
         handle draws from it, and content-backend shutdown owns it. Other threads'
         checkouts are left to those threads, which close them on their own exit.
         """
+        self._last_healthy_at = None
         if self.backend_type == BackendType.POSTGRESQL:
             if self._uses_shared_content_backend:
                 self.close_connection()
@@ -2577,6 +2578,20 @@ class CharactersRAGDB:
             return TransactionContextManager(self)
         return BackendManagedTransaction(self, preserve_existing=preserve_existing)
 
+    @contextlib.contextmanager
+    def savepoint_transaction(self) -> Iterator[Any]:
+        """Keep one compound operation atomic, including within a caller-owned transaction."""
+        with self.transaction() as conn:
+            conn.execute("SAVEPOINT chacha_compound_write")
+            try:
+                yield conn
+            except BaseException:
+                conn.execute("ROLLBACK TO SAVEPOINT chacha_compound_write")
+                conn.execute("RELEASE SAVEPOINT chacha_compound_write")
+                raise
+            else:
+                conn.execute("RELEASE SAVEPOINT chacha_compound_write")
+
     # --- Schema Initialization and Migration ---
     @classmethod
     def _prepare_sqlite_schema_drift_fixture(
@@ -2915,6 +2930,24 @@ class CharactersRAGDB:
             ["capture_metadata_json", "analysis_json", "content_budget_json"],
         ) if row else None
 
+    def lock_note_clipper_state(self, clip_id: str, *, conn: Any) -> tuple[dict, dict] | None:
+        """Lock the live owner note before its sidecar, as note delete/restore also do."""
+        postgres = self.backend_type == BackendType.POSTGRESQL
+        owner = "client_id = ? AND " if postgres else ""
+        params = (self.client_id,) if postgres else ()
+        lock = " FOR UPDATE" if postgres else ""
+        query = (
+            f"SELECT * FROM notes WHERE {owner}deleted = ? AND id = "  # nosec B608 - fixed owner predicate and lock
+            f"(SELECT note_id FROM note_clipper_documents WHERE {owner}clip_id = ? AND deleted = ?){lock}"
+        )
+        note = conn.execute(query, (*params, False, *params, clip_id, False)).fetchone()
+        if note is None:
+            return None
+        document = self._fetch_note_clipper_document_row(column="clip_id", value=clip_id, conn=conn)
+        if document is None or document["note_id"] != note["id"]:
+            return None
+        return dict(note), document
+
     def get_note_clipper_document_by_clip_id(self, clip_id: str) -> dict[str, Any] | None:
         """Return the active clipper document for a clip id."""
         return self._fetch_note_clipper_document_row(column="clip_id", value=clip_id)
@@ -3172,6 +3205,11 @@ class CharactersRAGDB:
                     verify_persona_transcript_sqlite,
                 )
                 verify_persona_transcript_sqlite(conn)
+            if target_version >= 86:
+                from .chacha.migrations.flashcard_sessions import ensure_sqlite_review_session_scope
+
+                with TransactionContextManager(self):
+                    ensure_sqlite_review_session_scope(conn)
             return
         with TransactionContextManager(self):
             current_db_version = sqlite_schema._get_db_version(self.ctx, conn)
@@ -3212,6 +3250,10 @@ class CharactersRAGDB:
                 )
             if current_db_version != target_version:
                 raise SchemaError("SQLite schema changed during initialization.")  # noqa: TRY003
+            if target_version >= 86:
+                from .chacha.migrations.flashcard_sessions import ensure_sqlite_review_session_scope
+
+                ensure_sqlite_review_session_scope(conn)
         logger.info("Database schema '{}' migrated to version {}.", self._SCHEMA_NAME, target_version)
 
     def _initialize_schema_postgres(self):
@@ -3290,8 +3332,17 @@ class CharactersRAGDB:
     # ----------------------
     # Message metadata (tool calls)
     # ----------------------
-    def ensure_message_metadata_table(self, *, connection: Any | None = None) -> None:
-        """Ensure the message_metadata table exists for the active backend."""
+    def ensure_message_metadata_table(self, *, connection: Any | None = None, force: bool = False) -> None:
+        """Ensure the message_metadata table exists for the active backend.
+
+        Skipped once the instance has verified the table, unless ``force`` is set:
+        the store re-verifies that way after healing a table dropped mid-run.
+        """
+        # Once-per-instance guard: this DDL used to run (and commit) on every
+        # metadata read/write call, costing a statement per message on the
+        # chat-history hot path.
+        if not force and getattr(self, "_message_metadata_table_ready", False):
+            return
         if self.backend_type == BackendType.SQLITE:
             self.execute_query(
                 """
@@ -3305,6 +3356,7 @@ class CharactersRAGDB:
                 script=False,
                 commit=True,
             )
+            self._message_metadata_table_ready = True
             return
 
         if self.backend_type == BackendType.POSTGRESQL:
@@ -3319,6 +3371,7 @@ class CharactersRAGDB:
                 """,
                 connection=connection,
             )
+            self._message_metadata_table_ready = True
             return
 
         raise NotImplementedError(
@@ -3346,12 +3399,22 @@ class CharactersRAGDB:
             messages = self.get_messages_for_conversation(conversation_id, limit=1000)
             citations_by_id: dict[str, dict[str, Any]] = {}
 
+            # One batched metadata query instead of a round-trip per message.
+            message_ids = [msg.get('id') for msg in messages if msg.get('id')]
+            metadata_map = self.get_message_metadata_map(message_ids) if message_ids else {}
+
             for msg in messages:
                 msg_id = msg.get('id')
                 if not msg_id:
                     continue
 
-                rag_context = self.get_message_rag_context(msg_id)
+                metadata = metadata_map.get(msg_id)
+                if not metadata:
+                    continue
+                extra = metadata.get('extra')
+                if not isinstance(extra, dict):
+                    continue
+                rag_context = extra.get('rag_context')
                 if not rag_context:
                     continue
 
@@ -5992,9 +6055,21 @@ class CharactersRAGDB:
         params.append(owner_user_id)
 
         if query_text:
-            like_value = f"%{query_text.lower()}%"
-            where_clauses.append(f"(LOWER({note_alias}.title) LIKE ? OR LOWER({note_alias}.content) LIKE ?)")
-            params.extend([like_value, like_value])
+            # FTS match instead of a LOWER(...) LIKE scan over every note row.
+            # Backend split mirrors count_notes_matching: PostgreSQL has no
+            # notes_fts table/rowid — it matches the notes_fts_tsv column.
+            if self.backend_type == BackendType.POSTGRESQL:
+                tsquery = FTSQueryTranslator.normalize_query(query_text, 'postgresql')
+                if not tsquery:
+                    where_clauses.append("1 = 0")
+                else:
+                    where_clauses.append(f"{note_alias}.notes_fts_tsv @@ to_tsquery('english', ?)")
+                    params.append(tsquery)
+            else:
+                safe_literal = query_text.replace('"', '""')
+                joins.append(f"JOIN notes_fts ON notes_fts.rowid = {note_alias}.rowid")
+                where_clauses.append("notes_fts MATCH ?")
+                params.append(f'"{safe_literal}"')
 
         if sources:
             joins.append(f"JOIN conversations c ON c.id = {note_alias}.conversation_id")
@@ -7014,7 +7089,7 @@ class CharactersRAGDB:
         payload.pop("explanation", None)
         return payload
 
-    def _recount_quiz_questions(self, conn: Any, quiz_id: int) -> int:
+    def _recount_quiz_questions(self, conn: Any, quiz_id: int, *, version_increment: int = 1) -> int:
         deleted_clause = "deleted = FALSE" if self.backend_type == BackendType.POSTGRESQL else "deleted = 0"
         if self.backend_type == BackendType.POSTGRESQL:
             row = conn.execute(
@@ -7026,8 +7101,8 @@ class CharactersRAGDB:
             total = int(row["count"]) if row else 0
             conn.execute(
                 "UPDATE quizzes SET total_questions = ?, total_stations = 0, last_modified = ?, "
-                "version = version + 1 WHERE id = ? AND client_id = ?",
-                (total, self._get_current_utc_timestamp_iso(), quiz_id, self.client_id),
+                "version = version + ? WHERE id = ? AND client_id = ?",
+                (total, self._get_current_utc_timestamp_iso(), version_increment, quiz_id, self.client_id),
             )
             return total
         row = conn.execute(
@@ -7038,8 +7113,8 @@ class CharactersRAGDB:
         now = self._get_current_utc_timestamp_iso()
         conn.execute(
             "UPDATE quizzes SET total_questions = ?, total_stations = 0, last_modified = ?, "
-            "version = version + 1, client_id = ? WHERE id = ?",
-            (total, now, self.client_id, quiz_id),
+            "version = version + ?, client_id = ? WHERE id = ?",
+            (total, now, version_increment, self.client_id, quiz_id),
         )
         return total
 
@@ -8458,6 +8533,27 @@ class CharactersRAGDB:
         except sqlite3.Error as e:
             raise CharactersRAGDBError(f"Failed to delete quiz: {e}") from e  # noqa: TRY003
 
+    def create_quiz_with_questions(
+        self,
+        quiz_data: dict[str, Any],
+        questions: Sequence[dict[str, Any]],
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Publish a generated quiz, its ordered questions and final count in one transaction."""
+        try:
+            with self.transaction() as conn:
+                quiz_id = self.create_quiz(**quiz_data)
+                for index, question in enumerate(questions):
+                    self._insert_question_row(conn, quiz_id=quiz_id, order_index=index, **question)
+                if questions:
+                    self._recount_quiz_questions(conn, quiz_id, version_increment=len(questions))
+                quiz = self.get_quiz(quiz_id)
+                if quiz is None:
+                    raise CharactersRAGDBError("Failed to load generated quiz")
+                items = self.list_questions(quiz_id, include_answers=True, limit=None)["items"]
+                return quiz, items
+        except (sqlite3.Error, BackendDatabaseError) as exc:
+            raise CharactersRAGDBError(f"Failed to create generated quiz: {exc}") from exc
+
     def create_question(
         self,
         quiz_id: int,
@@ -8477,6 +8573,46 @@ class CharactersRAGDB:
         group_prompt: str | None = None,
     ) -> int:
         """Create a question for a quiz and increment total_questions."""
+        try:
+            with self.transaction() as conn:
+                quiz_row = self._get_quiz_row_for_mutation(conn, quiz_id)
+                if not quiz_row or str(quiz_row["activity_type"]) != "questions":
+                    raise self._quiz_not_found(quiz_id)
+                question_id = self._insert_question_row(
+                    conn, quiz_id=quiz_id, question_type=question_type, question_text=question_text,
+                    correct_answer=correct_answer, options=options, explanation=explanation,
+                    hint=hint, hint_penalty_points=hint_penalty_points, source_citations=source_citations,
+                    points=points, order_index=order_index, tags=tags, client_id=client_id,
+                    group_id=group_id, group_prompt=group_prompt,
+                )
+                self._recount_quiz_questions(conn, quiz_id)
+                return question_id
+        except sqlite3.Error as e:
+            raise CharactersRAGDBError(f"Failed to create question: {e}") from e  # noqa: TRY003
+        except BackendDatabaseError as exc:
+            raise CharactersRAGDBError(f"Failed to create question: {exc}") from exc  # noqa: TRY003
+
+    def _insert_question_row(
+        self,
+        conn: Any,
+        *,
+        quiz_id: int,
+        question_type: str,
+        question_text: str,
+        correct_answer: int | str | list[int] | dict[str, str],
+        options: list[str] | None = None,
+        explanation: str | None = None,
+        hint: str | None = None,
+        hint_penalty_points: int = 0,
+        source_citations: list[dict[str, Any]] | None = None,
+        points: int = 1,
+        order_index: int = 0,
+        tags: list[str] | None = None,
+        client_id: str = "unknown",
+        group_id: str | None = None,
+        group_prompt: str | None = None,
+    ) -> int:
+        """Insert a question on the caller’s transaction."""
         now = self._get_current_utc_timestamp_iso()
         norm_correct = self._normalize_quiz_correct_answer(question_type, correct_answer)
         options_json = self._ensure_json_string(options)
@@ -8484,56 +8620,45 @@ class CharactersRAGDB:
         source_citations_json = self._ensure_json_string(source_citations)
         normalized_hint = (hint or "").strip() or None
         normalized_hint_penalty = max(0, int(hint_penalty_points or 0))
-        try:
-            with self.transaction() as conn:
-                quiz_row = self._get_quiz_row_for_mutation(conn, quiz_id)
-                if not quiz_row or str(quiz_row["activity_type"]) != "questions":
-                    raise self._quiz_not_found(quiz_id)
-                insert_sql = (
-                    "INSERT INTO quiz_questions(quiz_id, question_type, question_text, group_id, group_prompt, options, correct_answer, "
-                    "explanation, hint, hint_penalty_points, source_citations_json, points, order_index, tags_json, deleted, client_id, "
-                    "version, created_at, last_modified) "
-                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-                )
-                params = (
-                    quiz_id,
-                    question_type,
-                    question_text,
-                    group_id,
-                    group_prompt,
-                    options_json,
-                    norm_correct,
-                    explanation,
-                    normalized_hint,
-                    normalized_hint_penalty,
-                    source_citations_json,
-                    points,
-                    order_index,
-                    tags_json,
-                    False,
-                    self.client_id
-                    if self.backend_type == BackendType.POSTGRESQL
-                    else client_id or self.client_id,
-                    1,
-                    now,
-                    now,
-                )
-                if self.backend_type == BackendType.POSTGRESQL:
-                    cursor = conn.execute(insert_sql + " RETURNING id", params)
-                    row = cursor.fetchone()
-                    question_id = int(row["id"]) if row else None
-                else:
-                    cursor = conn.execute(insert_sql, params)
-                    question_id = cursor.lastrowid
-                if question_id is None:
-                    raise CharactersRAGDBError("Failed to determine question ID after insert")  # noqa: TRY003
-                question_id = int(question_id)
-                self._recount_quiz_questions(conn, quiz_id)
-                return question_id
-        except sqlite3.Error as e:
-            raise CharactersRAGDBError(f"Failed to create question: {e}") from e  # noqa: TRY003
-        except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to create question: {exc}") from exc  # noqa: TRY003
+        insert_sql = (
+            "INSERT INTO quiz_questions(quiz_id, question_type, question_text, group_id, group_prompt, options, correct_answer, "
+            "explanation, hint, hint_penalty_points, source_citations_json, points, order_index, tags_json, deleted, client_id, "
+            "version, created_at, last_modified) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        )
+        params = (
+            quiz_id,
+            question_type,
+            question_text,
+            group_id,
+            group_prompt,
+            options_json,
+            norm_correct,
+            explanation,
+            normalized_hint,
+            normalized_hint_penalty,
+            source_citations_json,
+            points,
+            order_index,
+            tags_json,
+            False,
+            self.client_id
+            if self.backend_type == BackendType.POSTGRESQL
+            else client_id or self.client_id,
+            1,
+            now,
+            now,
+        )
+        if self.backend_type == BackendType.POSTGRESQL:
+            cursor = conn.execute(insert_sql + " RETURNING id", params)
+            row = cursor.fetchone()
+            question_id = int(row["id"]) if row else None
+        else:
+            cursor = conn.execute(insert_sql, params)
+            question_id = cursor.lastrowid
+        if question_id is None:
+            raise CharactersRAGDBError("Failed to determine question ID after insert")  # noqa: TRY003
+        return int(question_id)
 
     def get_question(
         self,
@@ -9036,7 +9161,7 @@ class CharactersRAGDB:
             )
             params = (attempt_id,)
         try:
-            cursor = self.execute_query(query, params)
+            cursor = self.execute_query(query, params, read_only=True)
             row = cursor.fetchone()
             if not row:
                 return None
@@ -9723,14 +9848,24 @@ class CharactersRAGDB:
         *,
         limit: int = 100,
         offset: int = 0,
+        latest: bool = False,
     ) -> list[dict[str, Any]]:
-        """List study-assistant messages for a thread in ascending order."""
+        """Return a chronological page, optionally counting limit and offset from the newest message.
+
+        Zero returns no rows. A negative limit returns all remaining messages.
+        """
+        limit = int(limit)
+        if limit == 0:
+            return []
         query = (
             "SELECT id, thread_id, role, action_type, input_modality, content, structured_payload_json, "
             "context_snapshot_json, provider, model, created_at, client_id "
-            "FROM study_assistant_messages WHERE thread_id = ? ORDER BY id ASC LIMIT ? OFFSET ?"
+            "FROM study_assistant_messages WHERE thread_id = ?"
         )
-        cursor = self.execute_query(query, (thread_id, int(limit), int(offset)), read_only=True)
+        query += " ORDER BY id DESC LIMIT ? OFFSET ?" if latest else " ORDER BY id ASC LIMIT ? OFFSET ?"
+        # SQLite uses a negative LIMIT for an unbounded page; PostgreSQL uses NULL.
+        sql_limit = None if limit < 0 and self.backend_type == BackendType.POSTGRESQL else limit
+        cursor = self.execute_query(query, (thread_id, sql_limit, int(offset)), read_only=True)
         items: list[dict[str, Any]] = []
         for row in cursor.fetchall():
             item = self._deserialize_row_fields(row, ["structured_payload_json", "context_snapshot_json"])
@@ -9739,7 +9874,72 @@ class CharactersRAGDB:
             item["structured_payload"] = item.pop("structured_payload_json", {}) or {}
             item["context_snapshot"] = item.pop("context_snapshot_json", {}) or {}
             items.append(item)
+        if latest:
+            items.reverse()
         return items
+
+    def append_study_assistant_turn(
+        self,
+        *,
+        thread_id: int,
+        action: str,
+        input_modality: str,
+        user_content: str,
+        context_snapshot: dict[str, Any],
+        provider: str | None,
+        model: str | None,
+        expected_thread_version: int | None,
+        reply: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Publish a generated pair and its thread version together after inference."""
+        structured_payload = reply.get("structured_payload") or {}
+        try:
+            with self.transaction(preserve_existing=True) as conn:
+                # A caller can catch a failed turn and continue its own transaction.
+                conn.execute("SAVEPOINT study_assistant_turn")
+                try:
+                    user_message = self.append_study_assistant_message(
+                        thread_id=thread_id,
+                        role="user",
+                        action_type=action,
+                        input_modality=input_modality,
+                        content=user_content,
+                        structured_payload={"action": action},
+                        context_snapshot=context_snapshot,
+                        provider=provider,
+                        model=model,
+                        expected_thread_version=expected_thread_version,
+                    )
+                    assistant_message = self.append_study_assistant_message(
+                        thread_id=thread_id,
+                        role="assistant",
+                        action_type=action,
+                        input_modality="text",
+                        content=str(reply.get("assistant_text") or "").strip(),
+                        structured_payload=structured_payload,
+                        context_snapshot=context_snapshot,
+                        provider=str(reply.get("provider") or provider or "default"),
+                        model=reply.get("model") or model,
+                    )
+                    thread = self.get_study_assistant_thread(thread_id)
+                    if thread is None:
+                        raise ConflictError(
+                            "Study assistant thread not found", entity="study_assistant_threads", identifier=thread_id
+                        )
+                except BaseException:
+                    conn.execute("ROLLBACK TO SAVEPOINT study_assistant_turn")
+                    raise
+                finally:
+                    conn.execute("RELEASE SAVEPOINT study_assistant_turn")
+        except (sqlite3.Error, BackendDatabaseError) as exc:
+            raise CharactersRAGDBError("Failed to save study assistant turn") from exc
+        return {
+            "thread": thread,
+            "user_message": user_message,
+            "assistant_message": assistant_message,
+            "structured_payload": structured_payload,
+            "context_snapshot": context_snapshot,
+        }
 
     def append_study_assistant_message(
         self,
@@ -9774,7 +9974,6 @@ class CharactersRAGDB:
         if not normalized_content:
             raise InputError("content is required for study assistant messages.")  # noqa: TRY003
 
-        now = self._get_current_utc_timestamp_iso()
         structured_payload_json = self._ensure_json_string(structured_payload or {})
         context_snapshot_json = self._ensure_json_string(context_snapshot or {})
         insert_sql = (
@@ -9783,26 +9982,15 @@ class CharactersRAGDB:
             "provider, model, created_at, client_id"
             ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         )
-        insert_params = (
-            int(thread_id),
-            normalized_role,
-            normalized_action,
-            normalized_modality,
-            normalized_content,
-            structured_payload_json,
-            context_snapshot_json,
-            provider,
-            model,
-            now,
-            self.client_id,
-        )
 
         try:
             with self.transaction() as conn:
-                thread_row = conn.execute(
-                    "SELECT id, version FROM study_assistant_threads WHERE id = ? AND deleted = 0",
-                    (int(thread_id),),
-                ).fetchone()
+                # SQLite already holds BEGIN IMMEDIATE. PostgreSQL writers lock the thread
+                # before assigning message IDs so one turn keeps its chronological position.
+                thread_query = "SELECT version FROM study_assistant_threads WHERE id = ? AND deleted = 0"
+                if self.backend_type == BackendType.POSTGRESQL:
+                    thread_query += " FOR UPDATE"
+                thread_row = conn.execute(thread_query, (int(thread_id),)).fetchone()
                 if not thread_row:
                     raise ConflictError(  # noqa: TRY003
                         "Study assistant thread not found",
@@ -9810,6 +9998,27 @@ class CharactersRAGDB:
                         identifier=thread_id,
                     )
 
+                if expected_thread_version is not None and int(thread_row["version"]) != int(expected_thread_version):
+                    raise ConflictError(
+                        "Version mismatch updating study assistant thread",
+                        entity="study_assistant_threads",
+                        identifier=thread_id,
+                    )
+
+                now = self._get_current_utc_timestamp_iso()
+                insert_params = (
+                    int(thread_id),
+                    normalized_role,
+                    normalized_action,
+                    normalized_modality,
+                    normalized_content,
+                    structured_payload_json,
+                    context_snapshot_json,
+                    provider,
+                    model,
+                    now,
+                    self.client_id,
+                )
                 if self.backend_type == BackendType.POSTGRESQL:
                     cursor = conn.execute(insert_sql + " RETURNING id", insert_params)
                     row = cursor.fetchone()
@@ -9822,26 +10031,13 @@ class CharactersRAGDB:
                     raise CharactersRAGDBError("Failed to determine study assistant message ID after insert")  # noqa: TRY003
                 message_id = int(message_id)
 
-                thread_update_params: tuple[Any, ...]
-                thread_update_sql = (
+                updated = conn.execute(
                     "UPDATE study_assistant_threads "
                     "SET last_message_at = ?, message_count = message_count + 1, last_modified = ?, "
-                    "version = version + 1, client_id = ? "
-                    "WHERE id = ? AND deleted = 0"
+                    "version = version + 1, client_id = ? WHERE id = ? AND deleted = 0 AND version = ?",
+                    (now, now, self.client_id, int(thread_id), thread_row["version"]),
                 )
-                thread_update_params = (now, now, self.client_id, int(thread_id))
-                if expected_thread_version is not None:
-                    thread_update_sql += " AND version = ?"
-                    thread_update_params = (
-                        now,
-                        now,
-                        self.client_id,
-                        int(thread_id),
-                        int(expected_thread_version),
-                    )
-
-                thread_update_cursor = conn.execute(thread_update_sql, thread_update_params)
-                if getattr(thread_update_cursor, "rowcount", 0) == 0:
+                if updated.rowcount == 0:
                     raise ConflictError(
                         "Version mismatch updating study assistant thread",
                         entity="study_assistant_threads",
@@ -10208,6 +10404,33 @@ class CharactersRAGDB:
             item["payload"] = item.pop("payload_json", None)
             return item  # noqa: TRY300
         except CharactersRAGDBError:  # noqa: TRY203
+            raise
+
+    def get_writing_sessions_by_ids(self, session_ids: list[str]) -> list[dict[str, Any]]:
+        """Fetch many writing sessions in batched queries (absent ids omitted).
+
+        Mirrors ``get_writing_session`` row handling (payload_json deserialized).
+        """
+        unique_ids = list(dict.fromkeys(session_ids))
+        if not unique_ids:
+            return []
+        try:
+            items: list[dict[str, Any]] = []
+            for chunk_start in range(0, len(unique_ids), 500):
+                chunk = unique_ids[chunk_start:chunk_start + 500]
+                placeholders = ",".join("?" * len(chunk))
+                query = (
+                    "SELECT * FROM writing_sessions WHERE id IN (" + placeholders + ") AND deleted = 0"  # nosec B608 - placeholders only; values bound
+                )
+                cursor = self.execute_query(query, tuple(chunk))
+                for row in cursor.fetchall():
+                    item = self._deserialize_row_fields(row, ["payload_json"])
+                    if item:
+                        item["payload"] = item.pop("payload_json", None)
+                        items.append(item)
+            return items
+        except CharactersRAGDBError as exc:
+            logger.error(f"Database error batch-fetching writing sessions: {exc}")
             raise
 
     def list_writing_sessions(self, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
@@ -11104,8 +11327,10 @@ class CharactersRAGDB:
         self,
         character_id: int,
         limit: int = 50,
+        *,
+        versions: tuple[int, ...] | None = None,
     ) -> list[dict[str, Any]]:
-        """Return character sync snapshots ordered by newest-first change_id."""
+        """List up to limit changes newest first. A version filter keeps only its latest change per version."""
         if not isinstance(character_id, int) or character_id <= 0:
             raise InputError("character_id must be a positive integer.")  # noqa: TRY003
         if not isinstance(limit, int) or limit <= 0:
@@ -11122,15 +11347,27 @@ class CharactersRAGDB:
                 exc,
             )
 
+        entity_filter = f"entity = ? AND {entity_col} = ?"
+        params: list[Any] = ["character_cards", str(character_id)]
+        if versions is not None:
+            if not versions:
+                return []
+            if any(not isinstance(version, int) or version < 1 for version in versions):
+                raise InputError("versions must contain positive integers.")  # noqa: TRY003
+            placeholders = ", ".join("?" for _ in versions)
+            # The latest change wins when a retained version has several log rows.
+            entity_filter = (
+                f"change_id IN (SELECT MAX(change_id) FROM sync_log WHERE {entity_filter} "  # nosec B608
+                f"AND version IN ({placeholders}) GROUP BY version)"
+            )
+            params.extend(versions)
         query = (
-            f"SELECT change_id, operation, timestamp, client_id, version, payload "  # nosec B608
-            f"FROM sync_log "
-            f"WHERE entity = ? AND {entity_col} = ? "
-            f"ORDER BY change_id DESC LIMIT ?"
+            "SELECT change_id, operation, timestamp, client_id, version, payload "  # nosec B608
+            f"FROM sync_log WHERE {entity_filter} ORDER BY change_id DESC LIMIT ?"
         )
 
         try:
-            cursor = self.execute_query(query, ("character_cards", str(character_id), limit))
+            cursor = self.execute_query(query, (*params, limit))
             entries: list[dict[str, Any]] = []
             for row in cursor.fetchall():
                 entry = dict(row)
@@ -11641,8 +11878,9 @@ class CharactersRAGDB:
         name: str,
         section_order: list[str],
         section_templates: dict[str, str],
+        create_only: bool = False,
     ) -> bool:
-        """Create or update a custom Character Chat prompt preset."""
+        """Write a custom preset, rejecting existing IDs (including tombstones) for create-only calls."""
         preset_id_value = self._normalize_prompt_preset_id(preset_id)
         name_value = self._normalize_prompt_preset_name(name)
         section_order_json = self._serialize_prompt_preset_order(section_order)
@@ -11652,38 +11890,7 @@ class CharactersRAGDB:
 
         try:
             with self.transaction() as conn:
-                existing = conn.execute(
-                    "SELECT version FROM prompt_presets WHERE preset_id = ?",
-                    (preset_id_value,),
-                ).fetchone()
-                if existing is not None:
-                    version = int(dict(existing).get("version") or 1)
-                    conn.execute(
-                        """
-                        UPDATE prompt_presets
-                           SET name = ?,
-                               section_order_json = ?,
-                               section_templates_json = ?,
-                               deleted = ?,
-                               last_modified = ?,
-                               client_id = ?,
-                               version = ?
-                         WHERE preset_id = ?
-                        """,
-                        (
-                            name_value,
-                            section_order_json,
-                            section_templates_json,
-                            active_value,
-                            now,
-                            self.client_id,
-                            version + 1,
-                            preset_id_value,
-                        ),
-                    )
-                    return True
-
-                conn.execute(
+                inserted = conn.execute(
                     """
                     INSERT INTO prompt_presets (
                         preset_id,
@@ -11696,6 +11903,7 @@ class CharactersRAGDB:
                         client_id,
                         version
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(preset_id) DO NOTHING
                     """,
                     (
                         preset_id_value,
@@ -11707,6 +11915,25 @@ class CharactersRAGDB:
                         active_value,
                         self.client_id,
                         1,
+                    ),
+                )
+                if inserted.rowcount == 1:
+                    return True
+                if create_only:
+                    raise ConflictError(
+                        "Preset ID is already in use", entity="prompt_presets", entity_id=preset_id_value
+                    )
+
+                conn.execute(
+                    """
+                    UPDATE prompt_presets
+                       SET name = ?, section_order_json = ?, section_templates_json = ?,
+                           deleted = ?, last_modified = ?, client_id = ?, version = version + 1
+                     WHERE preset_id = ?
+                    """,
+                    (
+                        name_value, section_order_json, section_templates_json,
+                        active_value, now, self.client_id, preset_id_value,
                     ),
                 )
                 return True
@@ -11844,6 +12071,7 @@ for _conversation_store_method in (
     "_ensure_conversation_settings_table",
     "upsert_conversation_settings",
     "get_conversation_settings",
+    "get_conversation_settings_for_ids",
     "_normalize_conversation_state",
     "_normalize_conversation_character_scope",
     "_conversation_character_scope_clause",
@@ -11861,6 +12089,7 @@ for _conversation_store_method in (
     "get_conversations_for_character",
     "count_conversations_for_user",
     "count_conversations_for_user_by_character",
+    "count_conversations_grouped",
     "get_conversations_for_user",
     "get_conversations_for_user_and_character",
     "get_conversation_cluster",
@@ -11945,6 +12174,7 @@ for _message_store_method in (
     "get_message_conversation_id",
     "get_message_by_id",
     "get_messages_for_conversation",
+    "get_recent_memory_messages",
     "count_root_messages_for_conversation",
     "get_root_messages_for_conversation",
     "get_messages_for_conversation_by_parent_ids",
@@ -11976,9 +12206,11 @@ for _message_store_method in (
 for _note_store_method in (
     "add_note",
     "get_note_by_id",
+    "get_notes_by_ids",
     "create_note_studio_document",
     "ensure_note_studio_document",
     "upsert_note_studio_document",
+    "lock_note_studio_document",
     "update_note_studio_diagram_manifest",
     "list_notes",
     "list_deleted_notes",
@@ -12084,6 +12316,8 @@ for _keyword_store_method in (
     "get_keywords_for_conversations",
     "count_conversation_keyword_links",
     "list_conversation_keyword_links",
+    "list_conversation_keyword_links_for_ids",
+    "count_conversation_keyword_links_for_ids",
     "get_conversations_for_keyword",
     "link_collection_to_keyword",
     "unlink_collection_from_keyword",
@@ -12187,6 +12421,7 @@ for _persona_state_store_method in (
     "list_focused_persona_sessions",
     "update_persona_session",
     "add_persona_memory_entry",
+    "add_persona_memory_entries",
     "list_persona_memory_entries",
     "get_persona_memory_entry_by_id",
     "count_persona_memory_entries",

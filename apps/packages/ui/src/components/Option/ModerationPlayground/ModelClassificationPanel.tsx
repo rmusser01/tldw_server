@@ -1,7 +1,8 @@
 import React from "react";
-import { Alert, Button, Input, Select } from "antd";
+import { Button, Input, Select } from "antd";
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
+import { Alert } from "@/components/ui/primitives/Alert";
 import { useChatModelCatalog } from "@/hooks/useChatModelCatalog";
 import {
   getCanonicalModelKey,
@@ -164,33 +165,38 @@ export default function ModelClassificationPanel({
         </p>
       </div>
       {retired && (
-        <Alert
-          type="warning"
-          message={tr(
-            "retired",
-            "The account changed. Reopen this panel after account verification.",
-          )}
-        />
+        <Alert variant="warning">
+          <span className="text-text">
+            {tr(
+              "retired",
+              "The account changed. Reopen this panel after account verification.",
+            )}
+          </span>
+        </Alert>
       )}
       {!catalog.isFetching && (catalog.isError || models.length === 0) && (
         <Alert
-          type={catalog.isError ? "error" : "info"}
-          message={
-            catalog.isError
-              ? tr(
-                  "catalogFailed",
-                  "Could not load configured models. Check the connection, then reload models.",
-                )
-              : tr(
-                  "noModel",
-                  "No configured llama.cpp model is available. Check provider settings, then reload models.",
-                )
+          variant={catalog.isError ? "error" : "info"}
+          role="status"
+          aria-live="off"
+          title={
+            <span role="alert" className="text-text">
+              {catalog.isError
+                ? tr(
+                    "catalogFailed",
+                    "Could not load configured models. Check the connection, then reload models.",
+                  )
+                : tr(
+                    "noModel",
+                    "No configured llama.cpp model is available. Check provider settings, then reload models.",
+                  )}
+            </span>
           }
-          action={
-            <Button onClick={() => void catalog.refetch()}>
-              {tr("reload", "Reload models")}
-            </Button>
-          }
+          action={{
+            label: tr("reload", "Reload models"),
+            onClick: () => void catalog.refetch(),
+            variant: "outline",
+          }}
         />
       )}
       <form onSubmit={run} className="space-y-4">
@@ -250,7 +256,11 @@ export default function ModelClassificationPanel({
             onChange={(event) => change({ text: event.target.value })}
           />
         </div>
-        {error && <Alert type="error" showIcon message={error} />}
+        {error && (
+          <Alert variant="error">
+            <span className="break-words text-text">{error}</span>
+          </Alert>
+        )}
         <div className="flex flex-wrap gap-3">
           <Button
             type="primary"

@@ -15,11 +15,16 @@ from anyio import CancelScope, to_thread
 from loguru import logger
 
 from tldw_Server_API.app.core.Calendar.errors import (
+    CalendarError,
     CalendarPermissionDenied,
     CalendarSyncError,
     CalendarValidationError,
 )
-from tldw_Server_API.app.core.Calendar.provider_operations import call_provider, resolve_caldav_credentials
+from tldw_Server_API.app.core.Calendar.provider_operations import (
+    call_provider,
+    log_calendar_failure,
+    resolve_caldav_credentials,
+)
 from tldw_Server_API.app.core.Calendar.providers.caldav import CalDavProvider, sanitize_provider_metadata
 from tldw_Server_API.app.core.config_sections.calendar import load_calendar_sync_worker_config
 from tldw_Server_API.app.core.DB_Management.Calendar_DB import (
@@ -139,15 +144,41 @@ def recover_calendar_sync_admission(
     current = db.get_sync_admission(admission.binding_id)
     if current is None or current.admission_id != admission.admission_id:
         return None
-    binding = db.get_external_binding(admission.binding_id)
-    account = db.get_external_account(binding.account_id)
-    _assert_account_scope(account, actor_user_id=admission.owner_user_id, tenant_id=admission.tenant_id)
-    if not binding.sync_enabled or binding.disabled_at:
-        raise CalendarValidationError("External calendar binding is not enabled for sync")
+    binding = db.get_external_binding(admission.binding_id, include_deleted=True)
+    account = db.get_external_account(binding.account_id, include_deleted=True)
+    if account.user_id != int(admission.owner_user_id) or account.tenant_id != admission.tenant_id:
+        raise CalendarPermissionDenied("External calendar account is outside the current user scope")
+    inactive = (
+        not binding.sync_enabled
+        or bool(binding.disabled_at)
+        or bool(binding.deleted_at)
+        or account.status != "active"
+        or bool(account.revoked_at)
+        or bool(account.deleted_at)
+    )
     with JobManager.scoped_rls_context(
         is_admin=False, domain_allowlist=CALENDAR_SYNC_DOMAIN, owner_user_id=str(admission.owner_user_id),
     ):
-        return _dispatch_sync_admission(db, job_manager, admission, _job_for_admission(job_manager, admission))
+        job = _job_for_admission(job_manager, current)
+        if inactive:
+            if job is None:
+                if current.job_id is not None:
+                    raise CalendarSyncError("Calendar sync Job identity is unavailable; admission retained")
+                db.release_sync_admission(current.admission_id)
+                return None
+            _assert_admission_job(job, current)
+            db.attach_sync_admission_job(current.admission_id, int(job["id"]), str(job["uuid"]))
+            if job["status"] in _TERMINAL_JOB_STATUSES:
+                db.release_sync_admission(current.admission_id)
+                return None
+            return CalendarSyncJobResponse(
+                binding_id=current.binding_id,
+                job_id=int(job["id"]),
+                queued=False,
+                status="already_active",
+                idempotency_key=current.idempotency_key,
+            )
+        return _dispatch_sync_admission(db, job_manager, current, job)
 
 
 def _admission_command(admission: CalendarSyncAdmissionRow) -> IdempotentOperationCommand:
@@ -328,10 +359,15 @@ async def handle_calendar_sync_job(
         return result
 
     def _record_failure(exc: Exception) -> None:
-        """Persist the original failure diagnostics without changing bookkeeping exception behavior."""
+        """Persist safe failure diagnostics without leaking internal exception text."""
         finished_at = _utcnow_iso()
+        if isinstance(exc, CalendarError):
+            error_message = str(exc)
+        else:
+            log_calendar_failure("calendar_sync", exc, binding_id=binding.id, job_id=job.get("id"))
+            error_message = f"Calendar sync failed ({type(exc).__name__})"
         calendar_db.update_binding_sync_state(
-            binding.id, last_error=str(exc), next_scan_at=_next_scan_at(binding, finished_at),
+            binding.id, last_error=error_message, next_scan_at=_next_scan_at(binding, finished_at),
         )
         calendar_db.record_sync_event(
             binding_id=binding.id,
@@ -339,7 +375,7 @@ async def handle_calendar_sync_job(
             status="failed",
             started_at=started_at,
             finished_at=finished_at,
-            error_message=str(exc),
+            error_message=error_message,
             metadata_json={"reason": reason, "job_id": job.get("id")},
         )
 

@@ -11,10 +11,12 @@ from urllib.parse import quote
 from uuid import uuid4
 
 import pytest
+
+from tldw_Server_API.tests.helpers.gateway_routing import route_gateway_adapters
 from loguru import logger
 
 from tldw_Server_API.app.core.Data_Tables import jobs_worker, publication
-from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, InputError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Jobs.manager import JobManager
@@ -50,12 +52,12 @@ def publication_store(request, tmp_path):
             db.close_connection()
 
 
-def _replace(db, table_id, value):
-    column_id = str(uuid4())
+def _replace(db, table_id, value, *, column_id=None, row_id=None):
+    column_id = column_id or str(uuid4())
     return db.persist_data_table_generation(
         table_id,
         columns=[{"column_id": column_id, "name": "Fact", "type": "text", "position": 0}],
-        rows=[{"row_id": str(uuid4()), "row_index": 0, "row_json": {column_id: value}}],
+        rows=[{"row_id": row_id or str(uuid4()), "row_index": 0, "row_json": {column_id: value}}],
         owner_user_id="401",
     )
 
@@ -68,7 +70,8 @@ def test_existing_index_upgrade_retains_history_and_live_uniqueness(publication_
     db, backend, path = publication_store
     with scoped_context(user_id=401, is_admin=False):
         table = db.create_data_table(name="Rowan history", prompt="Extract facts", status="ready")
-        _replace(db, table["id"], "Selene")
+        column_id, row_id = str(uuid4()), str(uuid4())
+        _replace(db, table["id"], "Selene", column_id=column_id, row_id=row_id)
         # Recreate the old released index contract, then use normal schema reopen.
         for table_name, position, old_index, new_index in (
             (
@@ -88,16 +91,29 @@ def test_existing_index_upgrade_retains_history_and_live_uniqueness(publication_
                 f"CREATE UNIQUE INDEX {old_index} ON {table_name}(table_id, {position}, deleted)", commit=True
             )  # nosec B608 # fixed schema identifiers above.
             db.execute_query(f"DROP INDEX {new_index}", commit=True)
+        for table_name, identity, old_index, live_index in (
+            ("data_table_columns", "column_id", "ux_data_table_columns_table_column", "ux_data_table_columns_table_column_live"),
+            ("data_table_rows", "row_id", "ux_data_table_rows_table_row", "ux_data_table_rows_table_row_live"),
+        ):
+            db.execute_query(
+                f"CREATE UNIQUE INDEX IF NOT EXISTS {old_index} ON {table_name}(table_id, {identity})", commit=True
+            )  # nosec B608 -- fixed legacy schema identifiers.
+            db.execute_query(f"DROP INDEX IF EXISTS {live_index}", commit=True)
         db.execute_query("ALTER TABLE data_tables DROP COLUMN generation_job_json", commit=True)
         db.close_connection()
         reopened = MediaDatabase(db_path=path, client_id="401", backend=backend)
         try:
             assert reopened.get_data_table(table["id"])["generation_job_json"] is None  # nosec B101 # genuine older schema gets nullable reservation.
-            for value in ("1988", "Friday", "Friday at 18:00"):
-                _replace(reopened, table["id"], value)
+            for value in ("1988", "Friday"):
+                _replace(reopened, table["id"], value, column_id=column_id, row_id=row_id)
+            _replace(reopened, table["id"], "Friday at 18:00")
             columns = reopened.list_data_table_columns(table["id"], include_deleted=True)
             rows = reopened.list_data_table_rows(table["id"], include_deleted=True)
             assert len(columns) == len(rows) == 4  # nosec B101 # every generation retained.
+            assert [bool(row["deleted"]) for row in rows] == [True, True, True, False]
+            assert [json.loads(row["row_json"])[col["column_id"]] for row, col in zip(rows, columns, strict=True)] == [
+                "Selene", "1988", "Friday", "Friday at 18:00"
+            ]
             assert json.loads(rows[0]["row_json"]) == {columns[0]["column_id"]: "Selene"}  # nosec B101 # original history retained.
             for insert in (
                 lambda: reopened.insert_data_table_columns(
@@ -115,6 +131,65 @@ def test_existing_index_upgrade_retains_history_and_live_uniqueness(publication_
             assert len(active_columns) == len(active_rows) == 1  # nosec B101 # active uniqueness intact.
         finally:
             reopened.close_connection()
+
+
+def test_generation_and_edit_reuse_active_identities_and_bind_owner_flags(publication_store):
+    db, backend, _path = publication_store
+    with scoped_context(user_id=401, is_admin=False):
+        table = db.create_data_table(name="Repeated facts", prompt="Extract facts", status="ready")
+        table_id = table["id"]
+        columns = [{"column_id": "fact", "name": "Fact", "type": "text", "position": 0}]
+
+        def rows(value):
+            return [{"row_id": "fact-row", "row_index": 0, "row_json": {"fact": value}}]
+
+        db.insert_data_table_columns(table_id, columns)
+        db.insert_data_table_rows(table_id, rows("initial"))
+        db.insert_data_table_sources(table_id, [{"source_type": "chat", "source_id": "first"}])
+        db.persist_data_table_generation(table_id, owner_user_id="401", columns=columns, rows=rows("generated"),
+                                         sources=[{"source_type": "chat", "source_id": "new"}])
+        db.replace_data_table_contents(table_id, owner_user_id="401", columns=columns, rows=rows("edited"))
+        _replace(db, table_id, "fresh")
+        all_rows = db.list_data_table_rows(table_id, include_deleted=True)
+        all_columns = db.list_data_table_columns(table_id, include_deleted=True)
+        all_sources = db.list_data_table_sources(table_id, include_deleted=True)
+        assert [r["row_id"] for r in all_rows[:3]] == ["fact-row"] * 3
+        assert [c["column_id"] for c in all_columns[:3]] == ["fact"] * 3
+        assert [json.loads(r["row_json"])[c["column_id"]] for r, c in zip(all_rows, all_columns, strict=True)] == [
+            "initial", "generated", "edited", "fresh"
+        ]
+        for versions in (all_rows, all_columns, all_sources):
+            assert [bool(v["deleted"]) for v in versions] == [True] * (len(versions) - 1) + [False]
+        for record in [table, *all_rows, *all_columns, *all_sources]:
+            assert record["client_id"] == "401"
+            if backend is not None:
+                assert isinstance(record["deleted"], bool)
+        before = db.get_data_table(table_id)
+        for writer in (db.replace_data_table_contents, db.persist_data_table_generation):
+            with pytest.raises(RuntimeError, match="parent rollback"):
+                with db.transaction():
+                    writer(table_id, owner_user_id="401", columns=columns, rows=rows("uncommitted"))
+                    raise RuntimeError("parent rollback")
+            assert all_rows == db.list_data_table_rows(table_id, include_deleted=True)
+            for duplicate in ("column", "row"):
+                invalid_columns = [{"column_id": "new", "name": "New", "type": "text", "position": 0}]
+                invalid_rows = [{"row_id": "new", "row_index": 0, "row_json": {"new": "value"}}]
+                if duplicate == "column":
+                    invalid_columns.append({**invalid_columns[0], "position": 1})
+                else:
+                    invalid_rows.append({**invalid_rows[0], "row_index": 1})
+                with pytest.raises((DatabaseError, sqlite3.Error)):
+                    writer(table_id, owner_user_id="401", columns=invalid_columns, rows=invalid_rows)
+                assert before == db.get_data_table(table_id)
+                assert all_columns == db.list_data_table_columns(table_id, include_deleted=True)
+                assert all_rows == db.list_data_table_rows(table_id, include_deleted=True)
+        with scoped_context(user_id=402, is_admin=False):
+            assert db.get_data_table(table_id) is None
+            assert db.list_data_table_rows(table_id, include_deleted=True) == []
+            for writer in (db.replace_data_table_contents, db.persist_data_table_generation):
+                with pytest.raises(InputError, match="data_table_(owner_mismatch|not_found)"):
+                    writer(table_id, owner_user_id="402", columns=columns, rows=rows("foreign"))
+        assert all_rows == db.list_data_table_rows(table_id, include_deleted=True)
 
 
 def _complete_generation(
@@ -191,7 +266,7 @@ def _complete_generation(
             }
 
     monkeypatch.setattr(jobs_worker, "_get_media_db", lambda owner: db if owner == "401" else None)
-    monkeypatch.setattr(jobs_worker, "_get_adapter", lambda _provider: Adapter())
+    route_gateway_adapters(monkeypatch, lambda _provider: Adapter())
     monkeypatch.setattr(jobs_worker, "_resolve_model", lambda *_args: "test-model")
     monkeypatch.setattr(jobs_worker, "provider_requires_api_key", lambda _provider: False)
     monkeypatch.setattr(jobs_worker, "resolve_provider_api_key", lambda *_args, **_kwargs: ("", {}))
@@ -233,6 +308,11 @@ def test_concurrent_publication_is_idempotent_and_later_edits_survive(publicatio
         assert [future.result(timeout=15) for future in futures] == ["ready", "ready"]  # nosec B101 # concurrent replay.
     with scoped_context(user_id=401, is_admin=False):
         assert len(db.list_data_table_rows(table["id"], include_deleted=True)) == 2  # nosec B101 # exactly one publication.
+        published_columns, published_rows = _contents(db, table["id"])
+        _replace(
+            db, table["id"], "Edit preserving published IDs",
+            column_id=published_columns[0]["column_id"], row_id=published_rows[0]["row_id"],
+        )
         _replace(db, table["id"], "Later user edit")
         edited = _contents(db, table["id"])
         assert jobs_worker.publish_completed_generation(jm, job["id"], expected_uuid=job["uuid"], db=db) == "ready"  # nosec B101 # durable replay.

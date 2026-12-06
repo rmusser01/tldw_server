@@ -209,7 +209,13 @@ class CalDavProvider:
             )
             start_property = component.get("DTSTART") or component.get("RECURRENCE-ID")
             tzid = start_property.params.get("TZID") if start_property else None
-            if isinstance(start_value, datetime) and tzid in resolved_timezones:
+            start_is_date_param = (
+                start_property is not None and str(start_property.params.get("VALUE", "")).upper() == "DATE"
+            )
+            all_day = (isinstance(start_value, date) and not isinstance(start_value, datetime)) or start_is_date_param
+            if all_day and isinstance(start_value, datetime):
+                start_value = start_value.date()
+            elif isinstance(start_value, datetime) and tzid in resolved_timezones:
                 start_value = start_value.replace(tzinfo=resolved_timezones[tzid])
             recurrence_id = self._component_datetime_iso(component, "RECURRENCE-ID", resolved_timezones)
             rule = component.get("RRULE")
@@ -233,8 +239,8 @@ class CalDavProvider:
                     location=str(component.get("LOCATION") or "") or None,
                     description=str(component.get("DESCRIPTION") or "") or None,
                     source_updated_at=self._component_datetime_iso(component, "LAST-MODIFIED"),
-                    all_day=isinstance(start_value, date) and not isinstance(start_value, datetime),
-                    timezone=str(tzid) if tzid else None,
+                    all_day=all_day,
+                    timezone=None if all_day else (str(tzid) if tzid else None),
                     status=str(component.get("STATUS") or "confirmed").lower(),
                     rrule=rule_text,
                     rdate=rdates,
@@ -248,7 +254,7 @@ class CalDavProvider:
                             "exdate": exdates,
                             "recurrence_id": recurrence_id,
                             "duration": duration_texts[event_index],
-                            "vtimezone": timezone_texts.get(str(tzid)),
+                            "vtimezone": None if all_day else timezone_texts.get(str(tzid)),
                         }
                     ),
                 )
@@ -449,14 +455,23 @@ class CalDavProvider:
     def _component_datetime_iso(
         component: Any, name: str, resolved_timezones: dict[str, tzinfo] | None = None,
     ) -> str | None:
-        if component.get(name) is None:
+        prop = component.get(name)
+        if prop is None:
             return None
         raw_value = component.decoded(name)
         tzid = None
+        value_param = ""
         try:
-            tzid = component.get(name).params.get("TZID")
+            tzid = prop.params.get("TZID")
+            value_param = str(prop.params.get("VALUE", "")).upper()
         except AttributeError:
             tzid = None
+            value_param = ""
+        if value_param == "DATE":
+            if isinstance(raw_value, datetime):
+                return raw_value.date().isoformat()
+            if isinstance(raw_value, date):
+                return raw_value.isoformat()
         if isinstance(raw_value, datetime):
             value = raw_value
         elif isinstance(raw_value, date):

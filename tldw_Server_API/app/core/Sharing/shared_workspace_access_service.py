@@ -30,7 +30,7 @@ class SharedWorkspaceAccessContext:
     workspace_id: str
     owner_user_id: int
     recipient_user_id: int
-    share_scope_type: Literal["team", "org"]
+    share_scope_type: Literal["team", "org", "token"]
     share_scope_id: int
     access_level: str
     allow_clone: bool
@@ -159,7 +159,7 @@ class SharedWorkspaceAccessService:
             resolved_share_id = int(share["id"])
         except (KeyError, TypeError, ValueError) as exc:
             raise SharedWorkspaceUnavailable() from exc
-        if scope_type not in {"team", "org"} or not workspace_id:
+        if scope_type not in {"team", "org", "token"} or not workspace_id:
             raise SharedWorkspaceUnavailable()
 
         try:
