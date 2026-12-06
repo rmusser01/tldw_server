@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import json
 import re
+from functools import partial
 from typing import Any, Callable
 
 from loguru import logger
 
 from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
 from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call
+from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
+from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import ProviderOverridePolicyError
 from tldw_Server_API.app.core.Slides.visual_style_generation import (
     apply_visual_block_fallback,
     build_visual_style_generation_prompt,
 )
-from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Utils.tokenizer import count_tokens
 
@@ -61,14 +65,62 @@ _SYSTEM_PROMPT = (
     "  ]\n"
     "}\n\n"
     "Guidelines:\n"
-    "- 5-12 slides typical length\n"
-    "- Title slide first, conclusion/summary last\n"
+    "- Use only facts explicitly supported by the source material.\n"
+    "- Do not invent recommendations, next steps, objectives, methods, trial status, comparisons, "
+    "or conclusions unless the source explicitly states them.\n"
+    "- Speaker notes must stay source-grounded and must not add presenter chatter or unsupported claims.\n"
+    "- Short sources may produce 2-5 slides; do not stretch the deck by adding unsourced content.\n"
+    "- Omit conclusion or summary slides for short sources unless the source states conclusions.\n"
+    "- 5-12 slides typical length for longer source material\n"
+    "- Title slide first; use a final source-facts slide only when enough supported facts remain\n"
     "- Use markdown formatting (bullets, bold, code)\n"
     "- 3-6 bullet points per content slide\n"
     "- Add speaker_notes for details that do not fit slides\n"
 )
 
 _SUMMARY_SYSTEM_PROMPT = "Summarize the following content for slide generation."
+DEFAULT_MAX_SOURCE_TOKENS = 50_000
+DEFAULT_MAX_SOURCE_CHARS = 200_000
+MAX_SOURCE_CHUNKS = 20
+MAX_CHUNK_SIZE_TOKENS = 4_000
+_SLIDE_PLACEHOLDER_TEXTS = {
+    "invalid",
+    "slide goes here",
+    "slides go here",
+    "content goes here",
+    "todo",
+    "tbd",
+}
+
+
+def _is_placeholder_slide_text(value: Any) -> bool:
+    if not isinstance(value, str):
+        return True
+    normalized = re.sub(r"\s+", " ", value.strip().lower())
+    return not normalized or normalized in _SLIDE_PLACEHOLDER_TEXTS
+
+
+def _has_usable_slide_content(slide: dict[str, Any]) -> bool:
+    layout = str(slide.get("layout") or "").strip().lower()
+    title_ok = not _is_placeholder_slide_text(slide.get("title"))
+    content_ok = not _is_placeholder_slide_text(slide.get("content"))
+    notes_ok = not _is_placeholder_slide_text(slide.get("speaker_notes"))
+    if layout == "title":
+        return title_ok or content_ok or notes_ok
+    return content_ok or notes_ok
+
+
+def _positive_int_setting(name: str, default: int) -> int:
+    raw_value = settings.get(name, default)
+    try:
+        value = int(raw_value)
+    except (TypeError, ValueError):
+        logger.warning("slides generation: invalid integer setting {}; using default {}", name, default)
+        return default
+    if value <= 0:
+        logger.warning("slides generation: non-positive integer setting {}; using default {}", name, default)
+        return default
+    return value
 
 
 def _normalize_provider(provider: str | None) -> str:
@@ -140,7 +192,7 @@ class SlidesGenerator:
         *,
         llm_call: Callable[..., Any] | None = None,
     ) -> None:
-        self._llm_call = llm_call or perform_chat_api_call
+        self._llm_call = llm_call or partial(perform_chat_api_call, llm_surface="slides.generation")
 
     def generate_from_text(
         self,
@@ -169,18 +221,28 @@ class SlidesGenerator:
         source_text = source_text.strip()
         actual_tokens = count_tokens(source_text)
         actual_chars = len(source_text)
+        effective_max_source_tokens = (
+            max_source_tokens
+            if max_source_tokens is not None
+            else _positive_int_setting("SLIDES_MAX_SOURCE_TOKENS", DEFAULT_MAX_SOURCE_TOKENS)
+        )
+        effective_max_source_chars = (
+            max_source_chars
+            if max_source_chars is not None
+            else _positive_int_setting("SLIDES_MAX_SOURCE_CHARS", DEFAULT_MAX_SOURCE_CHARS)
+        )
 
         limit_exceeded = False
-        if max_source_tokens is not None and actual_tokens > max_source_tokens:
+        if actual_tokens > effective_max_source_tokens:
             limit_exceeded = True
-        if max_source_chars is not None and actual_chars > max_source_chars:
+        if actual_chars > effective_max_source_chars:
             limit_exceeded = True
 
         if limit_exceeded and not enable_chunking:
             raise SlidesSourceTooLargeError(
                 "input_too_large",
-                max_source_tokens=max_source_tokens,
-                max_source_chars=max_source_chars,
+                max_source_tokens=effective_max_source_tokens,
+                max_source_chars=effective_max_source_chars,
                 actual_tokens=actual_tokens,
                 actual_chars=actual_chars,
             )
@@ -201,6 +263,8 @@ class SlidesGenerator:
                 temperature=temperature,
                 chunk_size_tokens=chunk_size_tokens,
                 summary_tokens=summary_tokens,
+                actual_tokens=actual_tokens,
+                actual_chars=actual_chars,
             )
 
         user_prompt = "Source material:\n" + prepared_text
@@ -279,14 +343,31 @@ class SlidesGenerator:
         temperature: float | None,
         chunk_size_tokens: int | None,
         summary_tokens: int | None,
+        actual_tokens: int | None = None,
+        actual_chars: int | None = None,
     ) -> str:
         """Reduce oversized source text into a prompt-sized summary before slide generation."""
-        chunk_size = chunk_size_tokens or 1000
+        if chunk_size_tokens is None:
+            chunk_size = 1000
+        else:
+            try:
+                chunk_size = int(chunk_size_tokens)
+            except (TypeError, ValueError) as exc:
+                raise SlidesGenerationInputError("chunk_size_invalid") from exc
+        if chunk_size < 1:
+            raise SlidesGenerationInputError("chunk_size_invalid")
+        if chunk_size > MAX_CHUNK_SIZE_TOKENS:
+            raise SlidesGenerationInputError("chunk_size_too_large")
         mode = str(settings.get("TOKEN_ESTIMATOR_MODE") or "whitespace").lower()
         if mode == "char_approx":
             try:
                 chars_per_token = max(1, int(settings.get("TOKEN_CHAR_APPROX_DIVISOR", 4)))
-            except Exception:
+            except (TypeError, ValueError):
+                logger.warning(
+                    "slides generation: invalid integer setting {}; using default {}",
+                    "TOKEN_CHAR_APPROX_DIVISOR",
+                    4,
+                )
                 chars_per_token = 4
             size_chars = chunk_size * chars_per_token
             chunks = _chunk_by_chars(source_text, size_chars)
@@ -295,6 +376,13 @@ class SlidesGenerator:
 
         if not chunks:
             return ""
+        max_chunks = _positive_int_setting("SLIDES_MAX_SOURCE_CHUNKS", MAX_SOURCE_CHUNKS)
+        if len(chunks) > max_chunks:
+            raise SlidesSourceTooLargeError(
+                "input_too_large",
+                actual_tokens=actual_tokens,
+                actual_chars=actual_chars,
+            )
 
         summary_target = summary_tokens or 200
         summaries: list[str] = []
@@ -328,14 +416,30 @@ class SlidesGenerator:
             {"role": "user", "content": user_prompt},
         ]
         try:
+            from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
+                ensure_app_config,
+                resolve_provider_model,
+            )
+            from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+                capture_provider_override_call_snapshot,
+            )
+
+            policy = capture_provider_override_call_snapshot(provider)
+            effective_model = model if model is not None else resolve_provider_model(policy.provider, ensure_app_config())
+            policy.enforce(effective_model, require_model=True)
             response = self._llm_call(
                 api_provider=provider,
-                model=model,
+                model=effective_model,
                 api_key=api_key,
                 messages=messages,
                 temperature=temperature,
                 max_tokens=max_tokens,
             )
+            raise_if_content_filtered(response)  # a refused answer is never parsed as slides
+        except ProviderOverridePolicyError as exc:
+            raise SlidesGenerationInputError(exc.policy_code) from None
+        except LLMPolicyRefusal:
+            raise  # the endpoint answers 400, a job fails without a retry
         except Exception as exc:
             logger.error("slides generation LLM call failed: {}", exc)
             raise SlidesGenerationError("llm_call_failed") from exc
@@ -370,6 +474,8 @@ class SlidesGenerator:
             slide.setdefault("speaker_notes", None)
             slide.setdefault("metadata", {})
             slide = apply_visual_block_fallback(slide)
+            if not _has_usable_slide_content(slide):
+                raise SlidesGenerationOutputError("slide_content_missing")
             normalized_slides.append(slide)
         title = payload.get("title")
         if not isinstance(title, str) or not title.strip():

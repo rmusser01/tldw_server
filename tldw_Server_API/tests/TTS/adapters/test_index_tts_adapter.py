@@ -1,16 +1,20 @@
+import asyncio
 import base64
 import io
+import tempfile
+import threading
 import wave
 from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
 
 import numpy as np
 import pytest
-from unittest.mock import MagicMock
 
 from tldw_Server_API.app.core.TTS.adapters import index_tts_adapter as index_tts_mod
 from tldw_Server_API.app.core.TTS.adapters.base import AudioFormat, ProviderStatus, TTSRequest
 from tldw_Server_API.app.core.TTS.adapters.index_tts_adapter import IndexTTS2Adapter
 from tldw_Server_API.app.core.TTS.tts_exceptions import (
+    TTSFormatConversionError,
     TTSGenerationError,
     TTSUnsupportedFormatError,
     TTSValidationError,
@@ -68,6 +72,149 @@ def adapter(tmp_path) -> IndexTTS2Adapter:
     return adapter
 
 
+
+def _reference_request(**options):
+    return TTSRequest(
+        text="Read a sentence", voice="demo", format=AudioFormat.WAV,
+        voice_reference=_make_wav_bytes(), **options,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["success", "inference", "binding", "emotion", "first_stream", "unstarted"])
+async def test_reference_lifetime_on_early_exits(adapter, tmp_path, monkeypatch, failure):
+    scratch = tmp_path / "references"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    borrowed = tmp_path / "borrowed.wav"
+    initial = _make_wav_bytes()
+    borrowed.write_bytes(initial)
+    extras = {"emo_audio_path": str(borrowed)}
+    if failure == "binding":
+        extras["emo_alpha"] = "invalid"
+    elif failure == "emotion":
+        extras = {"emo_audio_reference": object()}
+    request = _reference_request(extra_params=extras, stream=failure in {"first_stream", "unstarted"})
+
+    def infer(speaker, text, output, **kwargs):
+        assert Path(speaker).read_bytes() == initial
+        assert Path(kwargs["emo_audio_prompt"]).read_bytes() == initial
+        if failure in {"inference", "first_stream"}:
+            raise ValueError("unavailable")
+        return (22050, np.zeros(64, dtype=np.int16))
+
+    adapter._engine.infer = infer
+    if failure in {"success", "unstarted"}:
+        result = await adapter.generate(request)
+        if request.stream:
+            await result.audio_stream.aclose()
+    else:
+        with pytest.raises((TTSGenerationError, TTSValidationError)):
+            result = await adapter.generate(request)
+            if request.stream:
+                await result.audio_stream.__anext__()
+    assert borrowed.exists() and borrowed.read_bytes() == initial
+    assert list(scratch.iterdir()) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_cancel_keeps_references_until_engine_call_returns(adapter, tmp_path, monkeypatch, stream):
+    scratch = tmp_path / "references"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+    paths = []
+    read_after_cancel = []
+    borrowed = tmp_path / "borrowed.wav"
+    borrowed.write_bytes(_make_wav_bytes())
+
+    def read_references():
+        entered.set()
+        try:
+            assert release.wait(5)
+            read_after_cancel.extend(path.is_file() for path in paths)
+            return np.zeros(128, dtype=np.int16)
+        finally:
+            finished.set()
+
+    def infer(speaker, text, output, **kwargs):
+        paths.extend([Path(speaker), Path(kwargs["emo_audio_prompt"])])
+        if stream:
+            return (read_references() for _ in range(1))
+        return 22050, read_references()
+
+    adapter._engine.infer = infer
+    request = _reference_request(stream=stream, extra_params={"emo_audio_path": str(borrowed)})
+    if stream:
+        response = await adapter.generate(request)
+        pending = asyncio.create_task(response.audio_stream.__anext__())
+    else:
+        pending = asyncio.create_task(adapter.generate(request))
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(pending, 2)
+        assert all(path.is_file() for path in paths)
+    finally:
+        release.set()
+        assert await asyncio.to_thread(finished.wait, 5)
+    async with asyncio.timeout(3):
+        while list(scratch.iterdir()):
+            await asyncio.sleep(0.01)
+    assert read_after_cancel == [True, True]
+    assert borrowed.read_bytes() == _make_wav_bytes()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path_result", [False, True])
+@pytest.mark.parametrize("target", [AudioFormat.WAV, AudioFormat.MP3])
+async def test_requested_container_matches_engine_output(adapter, tmp_path, path_result, target):
+    wav = tmp_path / "engine.wav"
+    wav.write_bytes(_make_wav_bytes(sample_rate=22050))
+    adapter._engine.infer.return_value = str(wav) if path_result else (22050, np.zeros(4096, dtype=np.int16))
+    request = _reference_request(stream=False)
+    request.format = target
+    response = await adapter.generate(request)
+    assert response.format == target
+    if target == AudioFormat.WAV:
+        with wave.open(io.BytesIO(response.audio_data), "rb") as parsed:
+            assert parsed.getnframes() > 0
+    else:
+        result = tmp_path / "result.mp3"
+        result.write_bytes(response.audio_data)
+        assert (await index_tts_mod.AudioConverter.get_audio_info(result))["codec"] == "mp3"
+
+
+@pytest.mark.asyncio
+async def test_unrecognized_engine_payload_is_rejected(adapter):
+    adapter._engine.infer.return_value = b"unrecognized engine response"
+    with pytest.raises(TTSGenerationError):
+        await adapter.generate(_reference_request(stream=False))
+
+
+@pytest.mark.asyncio
+async def test_output_relative_to_engine_working_files_is_consumed_before_cleanup(adapter):
+    def infer(speaker, *args, **kwargs):
+        result = Path(speaker).with_name("returned.wav")
+        result.write_bytes(_make_wav_bytes())
+        return str(result)
+
+    adapter._engine.infer = infer
+    response = await adapter.generate(_reference_request(stream=False))
+    assert response.audio_data == _make_wav_bytes()
+
+
+@pytest.mark.asyncio
+async def test_failed_mp3_encoding_reports_typed_error(adapter, monkeypatch):
+    adapter._engine.infer.return_value = (22050, np.zeros(64, dtype=np.int16))
+    request = _reference_request(stream=False)
+    request.format = AudioFormat.MP3
+    monkeypatch.setattr(index_tts_mod.AudioConverter, "convert_format", AsyncMock(return_value=False))
+    with pytest.raises(TTSFormatConversionError):
+        await adapter.generate(request)
+
 @pytest.mark.asyncio
 async def test_generate_requires_voice_reference(adapter):
     request = TTSRequest(
@@ -82,7 +229,7 @@ async def test_generate_requires_voice_reference(adapter):
 
 
 @pytest.mark.asyncio
-async def test_generate_basic_wav(adapter, monkeypatch):
+async def test_generate_basic_wav(adapter):
     voice_bytes = _make_wav_bytes()
     emo_bytes = _make_wav_bytes(sample_rate=8000)
 
@@ -96,29 +243,10 @@ async def test_generate_basic_wav(adapter, monkeypatch):
 
     adapter._engine.infer = fake_infer
 
-    async def fake_convert_to_wav(input_path, output_path, sample_rate=24000, channels=1, bit_depth=16):
-        data = Path(input_path).read_bytes()
-        Path(output_path).write_bytes(data)
-        return True
-
-    async def fake_convert_format(input_path, output_path, target_format, **kwargs):
-        target_file = Path(output_path).with_suffix(f".{target_format}")
-        target_file.write_bytes(Path(input_path).read_bytes())
-        return True
-
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.TTS.audio_converter.AudioConverter.convert_to_wav",
-        fake_convert_to_wav,
-    )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.TTS.audio_converter.AudioConverter.convert_format",
-        fake_convert_format,
-    )
-
     request = TTSRequest(
         text="Test line",
         voice="demo",
-        format=AudioFormat.MP3,
+        format=AudioFormat.WAV,
         speed=1.0,
         stream=False,
         voice_reference=voice_bytes,
@@ -131,7 +259,7 @@ async def test_generate_basic_wav(adapter, monkeypatch):
     response = await adapter.generate(request)
 
     assert response.audio_data and len(response.audio_data) > 0
-    assert response.format == AudioFormat.MP3
+    assert response.format == AudioFormat.WAV
     assert response.duration_seconds is not None
     assert response.duration_seconds > 0
     assert response.sample_rate == adapter.output_sample_rate
@@ -433,4 +561,4 @@ def test_registry_includes_index_tts_provider():
 
 
     registry = TTSAdapterRegistry(config={"index_tts_enabled": False})
-    assert TTSProvider.INDEX_TTS in registry._adapter_specs
+    assert TTSProvider.INDEX_TTS.value in registry._adapter_specs

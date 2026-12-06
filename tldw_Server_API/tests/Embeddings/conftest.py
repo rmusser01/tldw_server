@@ -1,14 +1,31 @@
-import os
-import pytest
 import asyncio
 import inspect
+import os
+import re
+from collections.abc import Iterable
 from typing import Final
 
-from tldw_Server_API.app.main import app
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user, User
-from tldw_Server_API.app.api.v1.API_Deps import auth_deps
+import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
+
+from tldw_Server_API.app.api.v1.API_Deps import auth_deps
+from tldw_Server_API.app.core.AuthNZ.llm_provider_overrides import (
+    set_llm_provider_overrides_cache_for_tests,
+)
+from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.main import app
+
+
+@pytest.fixture(autouse=True)
+def healthy_provider_override_snapshot():
+    """Keep non-lifespan embedding tests on a deterministic healthy snapshot."""
+    set_llm_provider_overrides_cache_for_tests({})
+    try:
+        yield
+    finally:
+        set_llm_provider_overrides_cache_for_tests({})
 
 
 @pytest.fixture
@@ -23,7 +40,36 @@ def admin_user():
         from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
         return User(id=42, username="admin", email="a@x", is_active=True, is_admin=True)
 
-    app.dependency_overrides[get_request_user] = _admin
+    def _iter_dependency_calls(dependant) -> Iterable[object]:
+        for child in getattr(dependant, "dependencies", []) or []:
+            call = getattr(child, "call", None)
+            if call is not None:
+                yield call
+            yield from _iter_dependency_calls(child)
+
+    from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
+
+    def _route_auth_dependency_keys(name: str) -> set[object]:
+        keys: set[object] = set()
+        for route in iter_served_routes(getattr(app, "routes", [])):
+            path = route.path
+            if not (path.startswith("/api/v1/embeddings") or path.startswith("/api/v1/vector_stores")):
+                continue
+            dependant = getattr(route, "dependant", None)
+            if dependant is None:
+                continue
+            for call in _iter_dependency_calls(dependant):
+                if getattr(call, "__name__", None) == name:
+                    keys.add(call)
+        return keys
+
+    request_user_keys = {
+        get_request_user,
+        auth_deps.get_request_user,
+        *_route_auth_dependency_keys("get_request_user"),
+    }
+    for key in request_user_keys:
+        app.dependency_overrides[key] = _admin
 
     async def _principal_override(request: Request):
         """Override get_auth_principal with an admin AuthPrincipal for tests."""
@@ -54,12 +100,19 @@ def admin_user():
         )
         return principal
 
-    app.dependency_overrides[auth_deps.get_auth_principal] = _principal_override
+    principal_keys = {
+        auth_deps.get_auth_principal,
+        *_route_auth_dependency_keys("get_auth_principal"),
+    }
+    for key in principal_keys:
+        app.dependency_overrides[key] = _principal_override
     try:
         yield
     finally:
-        app.dependency_overrides.pop(get_request_user, None)
-        app.dependency_overrides.pop(auth_deps.get_auth_principal, None)
+        for key in request_user_keys:
+            app.dependency_overrides.pop(key, None)
+        for key in principal_keys:
+            app.dependency_overrides.pop(key, None)
 
 
 class _RedisHarness:
@@ -87,6 +140,34 @@ class _RedisHarness:
         return getattr(self.client, item)
 
 
+def _xdist_worker_db_index() -> int:
+    """Map the current pytest-xdist worker to a dedicated, non-zero Redis DB index.
+
+    Redis exposes 16 logical DBs (0-15) by default, and DB 0 is the default
+    DB the app (and any test that isn't xdist-worker-aware) uses -- so it
+    must never be handed out here, or a worker would share it with that
+    default traffic. Without a dedicated index per worker, every xdist
+    worker's `redis_client` fixture would flushdb the same shared DB, wiping
+    out streams/keys another worker's test is mid-assertion on (TASK-13400).
+
+    Workers map to DB 1..15 (`1 + worker_number`). A 16th+ worker (gw15+)
+    would need DB >= 16, which doesn't exist, so tests needing this index
+    are skipped there with a clear reason rather than silently sharing a DB
+    with another worker. Outside xdist (plain `pytest`), still avoid DB 0.
+    """
+    worker_id = os.getenv("PYTEST_XDIST_WORKER", "")
+    match = re.search(r"(\d+)", worker_id)
+    if not match:
+        return 1
+    db_index = 1 + int(match.group(1))
+    if db_index > 15:
+        pytest.skip(
+            "redis_client needs a dedicated Redis DB per xdist worker (max 15 "
+            f"workers, DB 1-15); worker {worker_id!r} would need DB {db_index}"
+        )
+    return db_index
+
+
 @pytest.fixture
 def redis_client():
     """Provide a real Redis client when available; skip otherwise."""
@@ -100,7 +181,7 @@ def redis_client():
         os.getenv("TEST_REDIS_URL")
         or os.getenv("EMBEDDINGS_REDIS_URL")
         or os.getenv("REDIS_URL")
-        or "redis://localhost:6379/0"
+        or f"redis://localhost:6379/{_xdist_worker_db_index()}"
     )
 
     sync_client = redis.Redis.from_url(url, decode_responses=True)
@@ -169,6 +250,7 @@ def test_client(disable_heavy_startup):
 
     Scope: function - keeps isolation across property-based runs.
     """
+    _overrides_before = dict(app.dependency_overrides)
     try:
         csrf = "test-csrf"
         with TestClient(app) as client:
@@ -176,12 +258,17 @@ def test_client(disable_heavy_startup):
             client.cookies.set("csrf_token", csrf)
             client.headers["X-CSRF-Token"] = csrf
             # Accept Authorization in single-user mode
-            client.headers["Authorization"] = "Bearer test-api-key"
+            client.headers["Authorization"] = f"Bearer {get_settings().SINGLE_USER_API_KEY}"
             yield client
     finally:
-        # Ensure dependency overrides do not leak across tests
+        # Restore, do not clear. These overrides live on the shared global app,
+        # so clear() removed entries this fixture never installed -- including
+        # the auth overrides another fixture had put there for the running test.
+        # Whichever test asked for ambient authentication next then got a 401,
+        # which is why the victim moved around between runs.
         try:
             app.dependency_overrides.clear()
+            app.dependency_overrides.update(_overrides_before)
         except Exception:
             _ = None
 
@@ -189,8 +276,10 @@ def test_client(disable_heavy_startup):
 @pytest.fixture
 def auth_headers():
     csrf = "test-csrf"
+    api_key = get_settings().SINGLE_USER_API_KEY
     return {
-        "Authorization": "Bearer test-api-key",
+        "Authorization": f"Bearer {api_key}",
+        "X-API-KEY": api_key,
         "X-CSRF-Token": csrf,
         "Content-Type": "application/json",
     }
@@ -284,3 +373,17 @@ def pgvector_dsn():  # pragma: no cover - test helper for environments without P
 @pytest.fixture
 def pgvector_temp_table(pgvector_dsn):  # pragma: no cover - test helper for environments without PG
     pytest.skip("pgvector temporary table not available in this test run")
+
+
+@pytest.fixture
+def authnz_users_db(tmp_path, monkeypatch):
+    """Point AuthNZ at a users.db path under ``tmp_path`` (the file is not created) and return that path."""
+    from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+
+    path = tmp_path / "users.db"
+    monkeypatch.setenv("AUTH_MODE", "single_user")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{path}")
+    reset_settings()
+    yield path
+    monkeypatch.undo()
+    reset_settings()

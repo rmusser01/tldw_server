@@ -130,6 +130,7 @@ export interface Figure {
 
 export interface DocumentMetadata {
   id: number
+  uuid?: string
   title: string
   authors?: string[]
   creator?: string
@@ -154,6 +155,7 @@ export interface EpubLocation {
 
 // Store state interface
 export interface DocumentWorkspaceState {
+  workspaceAuthority: string | null
   // Active document
   activeDocumentId: number | null
   activeDocumentType: DocumentType | null
@@ -169,6 +171,7 @@ export interface DocumentWorkspaceState {
   rightPanelCollapsed: boolean
   activeSidebarTab: SidebarTab
   activeRightTab: RightPanelTab
+  pendingSelectionPrompt: { documentId: number; prompt: string } | null
 
   // Viewer (PDF uses page numbers, EPUB uses CFI + percentage)
   currentPage: number
@@ -224,6 +227,7 @@ export interface DocumentWorkspaceActions {
   setRightPanelCollapsed: (collapsed: boolean) => void
   setActiveSidebarTab: (tab: SidebarTab) => void
   setActiveRightTab: (tab: RightPanelTab) => void
+  queueSelectionPrompt: (documentId: number, workspaceAuthority: string | null, prompt: string) => boolean
 
   // Viewer
   setCurrentPage: (page: number) => void
@@ -258,7 +262,8 @@ export interface DocumentWorkspaceActions {
   addAnnotation: (annotation: Omit<Annotation, "id" | "createdAt" | "updatedAt">) => void
   updateAnnotation: (id: string, updates: Partial<Annotation>) => void
   removeAnnotation: (id: string) => void
-  setAnnotations: (annotations: Annotation[]) => void
+  setAnnotations: (annotations: Annotation[], mediaId?: number) => void
+  acknowledgeAnnotations: (submitted: Annotation[], saved: Annotation[], idMapping?: Record<string, string>) => void
   setAnnotationSyncStatus: (status: AnnotationSyncStatus) => void
   setAnnotationsHealth: (status: WorkspaceHealthStatus) => void
   setProgressHealth: (status: WorkspaceHealthStatus) => void
@@ -276,6 +281,7 @@ export const MAX_ZOOM_LEVEL = 400
 export const ZOOM_STEP = 25
 
 export const DEFAULT_DOCUMENT_WORKSPACE_STATE: DocumentWorkspaceState = {
+  workspaceAuthority: null,
   activeDocumentId: null,
   activeDocumentType: null,
   openDocuments: [],
@@ -284,6 +290,7 @@ export const DEFAULT_DOCUMENT_WORKSPACE_STATE: DocumentWorkspaceState = {
   rightPanelCollapsed: false,
   activeSidebarTab: "insights",
   activeRightTab: "chat",
+  pendingSelectionPrompt: null,
   currentPage: 1,
   totalPages: 0,
   zoomLevel: DEFAULT_ZOOM_LEVEL,

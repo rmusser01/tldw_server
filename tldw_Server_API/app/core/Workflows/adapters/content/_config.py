@@ -44,15 +44,21 @@ class ImageGenConfig(BaseAdapterConfig):
     """Config for image generation adapter."""
 
     prompt: str = Field(..., description="Image generation prompt (templated)")
-    provider: Literal["openai", "stability", "midjourney", "local"] = Field(
-        "openai", description="Image generation provider"
-    )
-    model: str | None = Field(None, description="Model to use (e.g., dall-e-3)")
-    size: str = Field("1024x1024", description="Image size (e.g., '1024x1024')")
-    quality: Literal["standard", "hd"] = Field("standard", description="Image quality")
-    style: str | None = Field(None, description="Style preset")
+    backend: str = Field("stable_diffusion_cpp", description="Image generation backend")
     negative_prompt: str | None = Field(None, description="Negative prompt")
-    num_images: int = Field(1, ge=1, le=4, description="Number of images to generate")
+    width: int = Field(512, ge=1, description="Image width in pixels")
+    height: int = Field(512, ge=1, description="Image height in pixels")
+    steps: int = Field(20, ge=1, description="Sampling steps")
+    cfg_scale: float = Field(7.0, gt=0, description="Classifier-free guidance scale")
+    seed: int | None = Field(None, description="Optional deterministic seed")
+    sampler: str | None = Field(None, description="Optional sampler name")
+    model: str | None = Field(None, description="Optional backend model override")
+    format: Literal["png", "jpg", "jpeg", "webp"] = Field("png", description="Output image format")
+    extra_params: dict[str, Any] | None = Field(None, description="Backend-specific allowlisted parameters")
+    prompt_refinement: bool | Literal["off", "auto", "basic"] | None = Field(
+        None,
+        description="Prompt refinement mode",
+    )
 
 
 class ImageDescribeConfig(BaseAdapterConfig):
@@ -80,6 +86,8 @@ class FlashcardGenerateConfig(BaseAdapterConfig):
 
     text: str = Field(..., description="Source text for flashcard generation (templated)")
     num_cards: int = Field(10, ge=1, le=50, description="Number of flashcards to generate")
+    card_type: Literal["basic", "basic_reverse", "cloze"] | None = Field(None, description="Legacy flashcard type")
+    card_plan: list[dict[str, Any]] | None = Field(None, description="Planned generation rows")
     difficulty: Literal["easy", "medium", "hard", "mixed"] = Field("mixed", description="Flashcard difficulty")
     format: Literal["qa", "cloze", "definition"] = Field("qa", description="Flashcard format")
     provider: str | None = Field(None, description="LLM provider")
@@ -188,6 +196,35 @@ class AudioBriefingComposeConfig(BaseAdapterConfig):
         None, description="Structured 1-4 speaker cast for script markers and voices"
     )
     multi_voice: bool = Field(True, description="Enable multi-voice markers in script")
+    program_format: Literal[
+        "concise_briefing",
+        "solo_update",
+        "host_discussion",
+        "sportscast",
+        "culture_roundtable",
+        "custom",
+    ] = Field("concise_briefing", description="Spoken-program editorial preset")
+    outcome_noun: Literal["briefing", "episode"] | None = Field(
+        None,
+        description="User-facing artifact noun; inferred from the format when omitted",
+    )
+    show_name: str | None = Field(None, description="Stable spoken-program name")
+    premise: str | None = Field(None, description="Stable source-grounded program premise")
+    audience: str | None = Field(None, description="Intended audience")
+    tone: str | None = Field(None, description="Requested delivery tone")
+    episode_title: str | None = Field(None, description="Episode title for this occurrence")
+    custom_instructions: str | None = Field(
+        None,
+        description="Optional editorial direction subordinate to grounding and safety rules",
+    )
+    analysis_allowed: bool = Field(False, description="Allow clearly labeled analysis")
+    candidate_count: int | None = Field(None, ge=0, description="Qualifying item count before the safety cap")
+    included_count: int | None = Field(None, ge=0, description="Items included in this program")
+    omitted_count: int | None = Field(None, ge=0, description="Items omitted by the safety cap")
+    is_no_material_update: bool = Field(
+        False,
+        description="Compose the deterministic no-material status script without LLM calls",
+    )
     persona_summarize: bool = Field(
         False,
         description="Pre-summarize each item in persona voice before final script composition",

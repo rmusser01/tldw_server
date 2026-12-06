@@ -39,7 +39,7 @@ Base prefix: `/api/v1/workflows`
   - `GET /runs/{run_id}/steps` → Step history for the run, including latest failure and attempt counts per step.
   - `GET /runs/{run_id}/steps/{step_id}/attempts` → Attempt-level retry timeline for a logical step execution.
   - `GET /runs/{run_id}/events?since=&types=&limit=&cursor=` → Ordered event stream (HTTP polling). Supports server-side filtering by `types` (comma-separated). Returns `Next-Cursor` header when a full page is returned. When `cursor` is present, `since` is ignored.
-  - `WS /ws?run_id=...&token=...` → Live event stream (JWT required; run owner only)
+  - `WS /ws?run_id=...` → Live event stream (run owner only). Authenticate with `Authorization: Bearer <AuthNZ access token>`, `X-API-KEY`, the `bearer, <token>` subprotocol, or the single-user session cookie; the `token` query parameter is no longer read.
   - `POST /runs/{run_id}/pause|resume|cancel|retry` → Control actions
 - Human in the loop
   - `POST /runs/{run_id}/steps/{step_id}/approve|reject` → Approve/reject with optional edits
@@ -103,7 +103,7 @@ Registered under `StepTypeRegistry`:
 
 - `prompt`: Render a prompt template using sandboxed template engine; returns `{ text }`. Supports `simulate_delay_ms` for testing timeouts/retries and optional artifact persistence.
 - `rag_search`: Execute RAG search via unified pipeline; returns `{ documents, metadata, timings, citations? }`. Passes through core pipeline options such as reranking, security filters, and generation.
-- `media_ingest`: Ingest local files (`file://...`) or optional network sources via yt-dlp/ffmpeg (egress allowlisted). Supports text extraction, chunking strategies, optional indexing into the Media DB, and artifact persistence of downloaded files.
+- `media_ingest`: Ingest local files (`file://...`) or optional network sources via yt-dlp/ffmpeg (egress allowlisted). Supports text extraction, chunking strategies, optional indexing into the Media DB, and artifact persistence of downloaded files. A network download finishes before the step returns: the step waits for yt-dlp to exit, up to the step's `timeout_seconds` (default 300), which all of the step's sources share. A download that outlasts it is stopped (SIGTERM, then SIGKILL after 5 s), and the step fails, as does the run unless `on_failure` routes around it, with `step_timeout`. For long media, raise the step's own `timeout_seconds` (the step-level key, beside `type`, not under `config`; the WebUI editor has no control for it, so set it in the definition's JSON). yt-dlp exiting with an error, or writing no file, is recorded as `download_failed` with its `returncode`.
 - `mcp_tool`: Execute MCP tools through the unified server registry. Test-friendly fallback for `tool_name=echo`.
 - `webhook`: Send events to a URL (HMAC signing and SSRF/egress controls) or dispatch to registered webhooks.
 - `wait_for_human`: Pause run with status `waiting_human` until `approve`/`reject`.
@@ -111,7 +111,8 @@ Registered under `StepTypeRegistry`:
 - `delay`: Pause the workflow for a fixed time (milliseconds). Useful for demos, backoffs or pacing.
 - `log`: Log a templated message at the chosen level (`debug|info|warning|error`). Helps with debugging and audit trails.
 - `branch`: Evaluate a boolean condition and optionally jump to a target step id (`true_next` / `false_next`).
-- `map`: Fan-out over a list and apply a nested step with optional concurrency; returns a list of `results`.
+- `map`: Fan-out over a list and apply a nested step with optional concurrency; returns a list of `results`. If an item's step raises, the other items are cancelled and the map step fails with that error.
+- `parallel`: Run a list of sub-steps (`steps: [{type, config}]`) together, up to `max_concurrency` at a time (default 5); returns `{ results, count, errors }`, with `results` in step order. A sub-step that raises an adapter-level error (`AdapterError`, `ValueError`, `RuntimeError`, `OSError`, `TimeoutError` and similar) gets `{"error": "parallel_step_error"}` in its slot and does not fail the step; with `fail_fast` the error is also listed in `errors`. Any other sub-step error fails the step when `fail_fast` is set, and is recorded the same way when it is not. An LLM quota refusal always fails the step. When the step fails, its other sub-steps, running or queued, are cancelled first.
 
 See `adapters.py` for configuration keys and behavior of each step.
 
@@ -176,12 +177,12 @@ The following additional step types are available and surfaced via `/step-types`
   - Partial indexes on statuses: `status='running'`, `status='queued'`, `status='succeeded'`, and `status='failed'` for faster active/queue/history queries (PostgreSQL and modern SQLite).
   - JSON payloads: PostgreSQL stores `workflow_events.payload_json` as `JSONB` with a GIN index; SQLite stores JSON as `TEXT`.
 - Pooling & contention:
-  - PostgreSQL uses `psycopg_pool` when available (min/max size, timeouts, max lifetime/idle) with `dict_row` rows; falls back to a minimal pool if not installed.
+  - PostgreSQL uses `psycopg_pool` (a core dependency; min/max size, timeouts, max lifetime/idle) with `dict_row` rows and a reset on check-in that clears tenant session state.
   - SQLite applies `PRAGMA busy_timeout=5000`, `wal_autocheckpoint=1000`; hot write paths include exponential backoff on `database is locked`.
 
 ## Security Model
 
-- AuthNZ: All HTTP endpoints use standard API auth; WS requires a JWT and enforces run-owner equality (subject must match `run.user_id`).
+- AuthNZ: All HTTP endpoints use standard API auth. WS resolves its caller with `core/AuthNZ/websocket_principal.resolve_ws_principal` (the HTTP resolver, revocation included) and enforces run-owner equality (the caller must match `run.user_id`).
 - Tenant Isolation: Read operations enforce tenant boundaries, and HTTP reads now enforce run-owner or admin (consistent with WS).
 - Rate Limits: Ad-hoc runs and run-saved endpoints are rate-limited via RG policies.
   - When `TEST_MODE=true` is set, endpoint rate limits and restrictive RG policies are disabled. Stress tests (`TLDW_WORKFLOW_STRESS=1`) re-enable rate limits to validate throttling behavior.
@@ -236,7 +237,7 @@ In single-user mode, the fixed user is exposed with admin-like claims for compat
 - Egress policy (centralized):
   - Profile: `WORKFLOWS_EGRESS_PROFILE=strict|permissive|custom` (default `strict` in `prod`, `permissive` otherwise based on `ENVIRONMENT`/`APP_ENV`).
   - Allowed schemes: `http, https` (fixed).
-  - Allowed ports: `WORKFLOWS_EGRESS_ALLOWED_PORTS` (comma-separated; default `80,443`).
+  - Allowed ports: `WORKFLOWS_EGRESS_ALLOWED_PORTS` (comma-separated; default `80,443,8080`).
   - Allowlist (host/domain): `WORKFLOWS_EGRESS_ALLOWLIST` (comma-separated; supports subdomains via `example.com`).
   - Block private/reserved IPs: `WORKFLOWS_EGRESS_BLOCK_PRIVATE=true|false` (default true). DNS is resolved and all target IPs must be public.
   - Webhook-specific allow/deny (global and per-tenant) remain available as documented above; they use the centralized evaluator.
@@ -247,7 +248,7 @@ In single-user mode, the fixed user is exposed with admin-like claims for compat
 
 - PII/Secrets:
   - Log redaction for `log` step: `WORKFLOWS_REDACT_LOGS=true|false` (default true) applies PII redaction to messages before emitting to logs.
-  - Field-level encryption for artifact metadata: enable with `WORKFLOWS_ARTIFACT_ENCRYPTION=true` and provide `WORKFLOWS_ARTIFACT_ENC_KEY` (base64 16/24/32 bytes for AES-GCM). Encrypted metadata is transparently decrypted on read when the key is present; otherwise a placeholder is returned.
+  - Field-level encryption for artifact metadata: enable with `WORKFLOWS_ARTIFACT_ENCRYPTION=true` and provide `WORKFLOWS_ARTIFACT_ENC_KEY` (strict base64-encoded 32-byte AES-256 key). Encrypted metadata is transparently decrypted on read when the key is present; otherwise a placeholder is returned.
   - Scoped secrets injection: run requests accept `secrets` (map of strings). These are injected into the execution context as `context.secrets` and never persisted. Secrets are cleared from memory when the run reaches a terminal state.
 
 ### Webhooks: Delivery History, Replay, and Replay Protection
@@ -404,7 +405,7 @@ Ordering is stable with a tie-breaker (`run_id` for runs; `event_id` for events)
 
 - Egress policy
   - Profile: `WORKFLOWS_EGRESS_PROFILE=strict|permissive|custom` (defaults to `strict` in prod, `permissive` elsewhere).
-  - Allowed ports: `WORKFLOWS_EGRESS_ALLOWED_PORTS` (default `80,443`).
+  - Allowed ports: `WORKFLOWS_EGRESS_ALLOWED_PORTS` (default `80,443,8080`).
   - Host allowlist: `WORKFLOWS_EGRESS_ALLOWLIST` (comma-separated, supports subdomains).
   - Private IP blocking: `WORKFLOWS_EGRESS_BLOCK_PRIVATE=true|false` (default true).
   - Webhook allow/deny: `WORKFLOWS_WEBHOOK_ALLOWLIST(_<TENANT>)`, `WORKFLOWS_WEBHOOK_DENYLIST(_<TENANT>)`.

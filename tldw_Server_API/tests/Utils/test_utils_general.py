@@ -1,5 +1,3 @@
-import builtins
-import tempfile
 import zipfile
 from pathlib import Path
 
@@ -88,26 +86,50 @@ def test_extract_text_from_segments_rounds_timestamps_to_hundredths():
     assert result == "0.84s - 1.1s | What?"
 
 
-def test_save_temp_file_normalizes_and_preserves_content(monkeypatch):
-    class DummyUpload:
-        def __init__(self, name, data):
-            self.name = name
-            self._data = data
+def test_extract_text_from_segments_trace_logs_shape_not_raw_text(monkeypatch):
+    trace_messages = []
 
-        def read(self):
-            return self._data
+    class Recorder:
+        def trace(self, message):
+            trace_messages.append(str(message))
 
-    upload = DummyUpload("../evil.txt", b"payload")
-    saved_path = Utils.save_temp_file(upload)
+        def error(self, *_args, **_kwargs):
+            pass
 
-    temp_dir = Path(tempfile.gettempdir()).resolve()
-    resolved_saved = Path(saved_path).resolve()
+    monkeypatch.setattr(Utils, "logger", Recorder())
 
-    assert resolved_saved.parent == temp_dir
-    assert resolved_saved.exists()
-    assert b"payload" == resolved_saved.read_bytes()
+    result = Utils.extract_text_from_segments(
+        [{"Time_Start": 0, "Time_End": 1, "Text": "private transcript"}],
+        include_timestamps=False,
+    )
 
-    resolved_saved.unlink()
+    assert result == "private transcript"
+    assert trace_messages
+    assert all("private transcript" not in message for message in trace_messages)
+
+
+def test_extract_text_from_segments_error_logs_shape_not_raw_text(monkeypatch):
+    error_messages = []
+
+    class Recorder:
+        def trace(self, *_args, **_kwargs):
+            pass
+
+        def error(self, message):
+            error_messages.append(str(message))
+
+    recorder = Recorder()
+    monkeypatch.setattr(Utils, "logger", recorder)
+    monkeypatch.setattr(Utils, "logging", recorder)
+
+    result = Utils.extract_text_from_segments(
+        [{"Caption": "private transcript"}],
+        include_timestamps=False,
+    )
+
+    assert result == "Error: Unable to extract transcription"
+    assert error_messages
+    assert all("private transcript" not in message for message in error_messages)
 
 
 def test_safe_read_file_handles_empty_decodes(monkeypatch):
@@ -125,13 +147,53 @@ def test_safe_read_file_handles_empty_decodes(monkeypatch):
         def read(self):
             return FakeBytes(b"data")
 
-    monkeypatch.setattr(builtins, "open", lambda *_args, **_kwargs: DummyFile())
+    # Patch the `open` name inside the `Utils` module's own globals rather than
+    # `builtins.open`: Utils.py resolves the bare `open(...)` call via normal
+    # Python name lookup (module globals, falling back to builtins), so a
+    # module-scoped override intercepts only Utils.py's own calls. Patching
+    # `builtins.open` instead would patch it for every module in the process
+    # that doesn't define its own `open` -- including configparser's `.read()`,
+    # which another (now-global, autouse) fixture's teardown can trigger via
+    # config.py's lazy settings loader while this test is still active,
+    # raising unrelated `TypeError: 'DummyFile' object is not iterable`
+    # failures elsewhere (TASK-13400).
+    monkeypatch.setattr(Utils, "open", lambda *_args, **_kwargs: DummyFile(), raising=False)
     monkeypatch.setattr(Utils.chardet, "detect", lambda _raw: {"encoding": "ascii"})
 
     result = Utils.safe_read_file("dummy-path")
 
     assert isinstance(result, str)
     assert "Unable to decode" in result
+
+
+def test_safe_read_file_strips_utf8_bom(tmp_path):
+    bom_file = tmp_path / "bom.txt"
+    bom_file.write_bytes(b"\xef\xbb\xbfHello BOM world!\n")
+
+    result = Utils.safe_read_file(str(bom_file))
+
+    assert result == "Hello BOM world!\n"
+    assert not result.startswith("\ufeff")
+
+
+def test_safe_read_file_prioritizes_detected_encoding_over_utf16(monkeypatch, tmp_path):
+    # Even-length cp1252/iso-8859-1 bytes would otherwise decode as mojibake
+    # under utf-16 if the detected encoding were not moved ahead of utf-16.
+    text = "Caf\xe9 r\xe9sum\xe9 \u2014 na\xefve\n" * 4
+    raw = text.encode("cp1252")
+    if len(raw) % 2 != 0:
+        raw += b"!"
+        text += "!"
+    sample_file = tmp_path / "latin.txt"
+    sample_file.write_bytes(raw)
+
+    # Return an encoding already present in the fallback list (different case)
+    # to confirm it is moved to index 0 and deduplicated case-insensitively.
+    monkeypatch.setattr(Utils.chardet, "detect", lambda _raw: {"encoding": "CP1252"})
+
+    result = Utils.safe_read_file(str(sample_file))
+
+    assert result == text
 
 
 def test_download_file_checksum_mismatch_cleans_up(monkeypatch, tmp_path):
@@ -205,7 +267,7 @@ def test_check_ffmpeg_handles_unknown_os(monkeypatch):
     assert result is False
 
 
-def test_cuda_check_uses_direct_subprocess_invocation(monkeypatch):
+def test_cuda_check_uses_resolved_direct_subprocess_invocation(monkeypatch):
     System_Checks_Lib.processing_choice = "cpu"
     recorded = {}
 
@@ -214,14 +276,37 @@ def test_cuda_check_uses_direct_subprocess_invocation(monkeypatch):
         recorded["kwargs"] = kwargs
         return "GPU info line\nCUDA Version: 12.4\n"
 
+    monkeypatch.setattr(
+        System_Checks_Lib.shutil,
+        "which",
+        lambda name: "/usr/bin/nvidia-smi" if name == "nvidia-smi" else None,
+    )
     monkeypatch.setattr(System_Checks_Lib.subprocess, "check_output", _fake_check_output)
 
     result = System_Checks_Lib.cuda_check()
 
     assert result is True
     assert System_Checks_Lib.processing_choice == "cuda"
-    assert recorded["cmd"] == ["nvidia-smi"]
+    assert recorded["cmd"] == ["/usr/bin/nvidia-smi"]
     assert "shell" not in recorded["kwargs"]
+
+
+def test_download_ffmpeg_does_not_download_unverified_binary(monkeypatch):
+    calls = []
+
+    def fake_download(**_kwargs):
+        calls.append("download")
+        raise AssertionError("download should not be called")
+
+    monkeypatch.setattr(System_Checks_Lib, "input", lambda *_args, **_kwargs: "y", raising=False)
+    monkeypatch.setattr(System_Checks_Lib, "download", fake_download, raising=False)
+
+    assert System_Checks_Lib.download_ffmpeg() is False
+    assert calls == []
+
+
+def test_utils_no_user_database_path_placeholder():
+    assert not hasattr(Utils, "get_user_database_path")
 
 
 def _raise_eof(*_args, **_kwargs):

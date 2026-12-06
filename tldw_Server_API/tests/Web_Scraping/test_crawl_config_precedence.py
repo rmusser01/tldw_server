@@ -1,9 +1,20 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from fastapi import HTTPException
 
+import tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping as enhanced_core_mod
 import tldw_Server_API.app.services.enhanced_web_scraping_service as enhanced_svc_mod
+import tldw_Server_API.app.services.web_scraping_service as legacy_svc_mod
+from tldw_Server_API.app.api.v1.schemas.media_request_models import ScrapeMethod
+from tldw_Server_API.app.core.Web_Scraping.contracts.execution import CrawlOutcome, CrawlReport
+from tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping import (
+    EnhancedWebScraper,
+    ScrapingJob,
+    ScrapingJobQueue,
+)
 from tldw_Server_API.app.services.enhanced_web_scraping_service import WebScrapingService
 
 
@@ -179,9 +190,7 @@ async def test_explicit_max_pages_100_is_treated_as_request_override(monkeypatch
 
 
 @pytest.mark.unit
-def test_process_web_scraping_endpoint_omitted_max_pages_forwards_none(
-    client_user_only, monkeypatch
-):
+def test_process_web_scraping_endpoint_omitted_max_pages_forwards_none(client_user_only, monkeypatch):
     import tldw_Server_API.app.api.v1.endpoints.media as media_mod
 
     captured = {}
@@ -206,3 +215,282 @@ def test_process_web_scraping_endpoint_omitted_max_pages_forwards_none(
     response = client_user_only.post("/api/v1/media/process-web-scraping", json=payload)
     assert response.status_code == 200
     assert captured.get("max_pages") is None
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scrape_method", "analysis_intent", "expected_call"),
+    [
+        ("Individual URLs", False, "multiple"),
+        ("Sitemap", True, "sitemap"),
+    ],
+)
+async def test_enhanced_service_propagates_analysis_intent_to_scraper(
+    monkeypatch,
+    scrape_method,
+    analysis_intent,
+    expected_call,
+):
+    captured: dict[str, dict[str, object]] = {}
+
+    class FakeScraper:
+        def _set_progress(self, *_args, **_kwargs):
+            pass
+
+        async def _batch_report(self, _urls, **kwargs):
+            captured["multiple"] = kwargs
+            return CrawlReport((), CrawlOutcome("completed", "frontier_exhausted", False))
+
+        async def _crawl_report(self, _url, **kwargs):
+            captured["sitemap"] = kwargs["options"]
+            return CrawlReport((), CrawlOutcome("completed", "frontier_exhausted", False))
+
+    svc = WebScrapingService()
+    svc._initialized = True
+    svc.scraper = FakeScraper()
+
+    async def fake_store_ephemeral(result, _task_id, _user_id):
+        return result
+
+    monkeypatch.setattr(enhanced_svc_mod, "load_and_log_configs", lambda: _cfg())
+    monkeypatch.setattr(svc, "_store_ephemeral", fake_store_ephemeral)
+
+    await svc.process_web_scraping_task(
+        scrape_method=scrape_method,
+        url_input="https://example.com/sitemap.xml" if scrape_method == "Sitemap" else "https://example.com/article",
+        max_pages=5,
+        summarize_checkbox=analysis_intent,
+        mode="ephemeral",
+    )
+
+    assert captured[expected_call]["allow_llm_extraction"] is analysis_intent
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_scraping_job_queue_propagates_analysis_intent_to_article_scrape():
+    captured: dict[str, object] = {}
+
+    class FakeScraper:
+        async def scrape_article(self, _url, _method, **kwargs):
+            captured.update(kwargs)
+            return {"extraction_successful": True}
+
+    queue = ScrapingJobQueue(parent_scraper=FakeScraper())
+    job = ScrapingJob(
+        job_id="job-analysis-disabled",
+        url="https://example.com/article",
+        method="trafilatura",
+        metadata={"allow_llm_extraction": False},
+    )
+
+    await queue._execute_job(job)
+
+    assert captured["allow_llm_extraction"] is False
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_sitemap_crawl_retains_analysis_intent_for_page_execution(monkeypatch):
+    from tldw_Server_API.tests.Web_Scraping.phase5_fakes import make_harness
+
+    fixture = make_harness(profile="enhanced_sitemap", outcomes=[{"url": "https://example.com/a"}])
+    await fixture.run(allow_llm_extraction=False)
+    assert [call["kwargs"]["allow_llm_extraction"] for call in fixture.calls] == [False]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("analysis_intent", [False, True])
+def test_url_level_scraper_explicitly_forwards_analysis_intent(monkeypatch, analysis_intent):
+    from tldw_Server_API.tests.Web_Scraping.phase5_fakes import make_harness
+
+    fixture = make_harness(profile="legacy_url_level", outcomes=[{"url": "https://example.com/article"}])
+    fixture.run_sync(level=1, allow_llm_extraction=analysis_intent)
+    assert [call["kwargs"]["allow_llm_extraction"] for call in fixture.calls] == [analysis_intent]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("analysis_intent", [False, True])
+def test_sitemap_scraper_explicitly_forwards_analysis_intent(monkeypatch, analysis_intent):
+    from tldw_Server_API.tests.Web_Scraping.phase5_fakes import make_harness
+
+    fixture = make_harness(profile="legacy_sitemap", outcomes=[{"url": "https://example.com/article"}])
+    fixture.run_sync(allow_llm_extraction=analysis_intent)
+    assert [call["kwargs"]["allow_llm_extraction"] for call in fixture.calls] == [analysis_intent]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["trafilatura", "playwright", "beautifulsoup"])
+async def test_async_scrapers_offload_extraction_pipeline(monkeypatch, method):
+    scraper = EnhancedWebScraper(config={})
+    offload_calls: list[dict[str, object]] = []
+
+    async def fake_to_thread(func, *args, **kwargs):
+        offload_calls.append({"func": func, "args": args, "kwargs": kwargs})
+        return func(*args, **kwargs)
+
+    async def fake_fetch_html(*_args, **_kwargs):
+        return "<html><body>article</body></html>", "httpx", 0.01
+
+    def fake_extract(html, url, **kwargs):
+        return {
+            "url": url,
+            "title": "Article",
+            "content": html,
+            "extraction_successful": True,
+            "allow_llm_extraction": kwargs["allow_llm_extraction"],
+        }
+
+    class FakePage:
+        async def goto(self, *_args, **_kwargs):
+            # 9d13180d3a: only a terminal 2xx navigation response is extracted.
+            return SimpleNamespace(status=200)
+
+        async def wait_for_load_state(self, *_args, **_kwargs):
+            return None
+
+        async def content(self):
+            return "<html><body>article</body></html>"
+
+        async def close(self):
+            return None
+
+    class FakeContext:
+        async def set_extra_http_headers(self, _headers):
+            return None
+
+        async def add_cookies(self, _cookies):
+            return None
+
+        async def new_page(self):
+            return FakePage()
+
+        async def close(self):
+            return None
+
+    class FakeBrowser:
+        async def new_context(self, **_kwargs):
+            return FakeContext()
+
+    monkeypatch.setattr(enhanced_core_mod.asyncio, "to_thread", fake_to_thread)
+    monkeypatch.setattr(scraper, "_fetch_html", fake_fetch_html)
+    monkeypatch.setattr(scraper, "_extract_from_html_with_pipeline", fake_extract)
+    monkeypatch.setattr(scraper, "_apply_dedup", lambda _url, data: data)
+    scraper._browser = FakeBrowser()
+
+    scrape_method = getattr(scraper, f"_scrape_with_{method}")
+    result = await scrape_method(
+        "https://example.com/article",
+        allow_llm_extraction=False,
+    )
+
+    assert result["allow_llm_extraction"] is False
+    assert len(offload_calls) == 1
+    assert offload_calls[0]["func"] is fake_extract
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scrape_method", "analysis_intent"),
+    [
+        (ScrapeMethod.INDIVIDUAL, False),
+        (ScrapeMethod.INDIVIDUAL, True),
+        (ScrapeMethod.SITEMAP, False),
+        (ScrapeMethod.SITEMAP, True),
+    ],
+)
+async def test_friendly_ingest_propagates_analysis_intent_to_direct_scrapers(
+    monkeypatch,
+    scrape_method,
+    analysis_intent,
+):
+    captured: dict[str, object] = {}
+
+    async def fake_scrape_article(_url, *, custom_cookies=None, allow_llm_extraction=None):
+        captured["allow_llm_extraction"] = allow_llm_extraction
+        return {
+            "url": "https://example.com/article",
+            "content": "article",
+            "extraction_successful": True,
+        }
+
+    async def fake_crawl_report(_request, **kwargs):
+        captured["allow_llm_extraction"] = kwargs["options"]["allow_llm_extraction"]
+        return CrawlReport(
+            ({"url": "https://example.com/article", "content": "article", "extraction_successful": True},),
+            CrawlOutcome("completed", "frontier_exhausted", False),
+        )
+
+    monkeypatch.setattr(legacy_svc_mod, "scrape_article", fake_scrape_article)
+    monkeypatch.setattr(legacy_svc_mod, "execute_crawl", fake_crawl_report)
+
+    request = SimpleNamespace(
+        scrape_method=scrape_method,
+        urls=["https://example.com/sitemap.xml"],
+        titles=[],
+        authors=[],
+        keywords=[],
+        perform_analysis=analysis_intent,
+        api_name=None,
+        use_cookies=False,
+    )
+    usage_log = SimpleNamespace(log_event=lambda *_args, **_kwargs: None)
+
+    await legacy_svc_mod.ingest_web_content_orchestrate(
+        request,
+        SimpleNamespace(client_id="test-user"),
+        usage_log,
+    )
+
+    assert captured["allow_llm_extraction"] is analysis_intent
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_phase5_service_option_presence_runs_real_recursive_adapter(monkeypatch, explicit):
+    from tldw_Server_API.tests.Web_Scraping.phase5_fakes import make_harness
+
+    harness = make_harness(profile="enhanced_recursive", outcomes=[{"url": "https://example.com/blog/start"}])
+    svc = WebScrapingService()
+    svc._initialized = True
+
+    async def keep_ephemeral(result, _task_id, _user_id):
+        return result
+
+    monkeypatch.setattr(enhanced_svc_mod, "load_and_log_configs", lambda: _cfg(max_pages=42, strategy="default"))
+    monkeypatch.setattr(svc, "_store_ephemeral", keep_ephemeral)
+    options = (
+        {"max_pages": 100, "include_external": False, "score_threshold": 0.0, "crawl_strategy": "best_first"}
+        if explicit
+        else {}
+    )
+    with harness.boundaries():
+        svc.scraper = harness.scraper
+        await svc.scraper.job_queue.start()
+        try:
+            result = await svc.process_web_scraping_task(
+                scrape_method="Recursive Scraping",
+                url_input=harness.seed,
+                mode="ephemeral",
+                summarize_checkbox=False,
+                **options,
+            )
+        finally:
+            await svc.scraper.job_queue.stop()
+
+    cfg = result["crawl_config"]
+    source = "request" if explicit else "config_default"
+    assert cfg["max_pages_source"] == source
+    assert cfg["strategy_source"] == source
+    assert cfg["include_external_source"] == source
+    assert cfg["score_threshold_source"] == source
+    assert cfg["requested_max_pages"] == (100 if explicit else None)
+    assert cfg["effective_max_pages"] == (100 if explicit else 42)
+    assert cfg["include_external"] is (not explicit)
+    assert cfg["score_threshold"] == (0.0 if explicit else 0.33)
+    assert result["articles"][0]["metadata"]["crawl_strategy"] == ("best_first" if explicit else "default")
+    assert harness.calls[0]["kwargs"]["allow_llm_extraction"] is False

@@ -102,6 +102,7 @@ Base: `/api/v1/notifications`
 
 - `GET /api/v1/notifications?limit=100&offset=0&include_archived=false`
 - Permission: `notifications.read`
+- Archived notification items include `snooze_until` when the notification has an active snooze reminder backing it.
 
 ### Unread Count
 
@@ -130,6 +131,7 @@ Request:
 
 - `POST /api/v1/notifications/{notification_id}/snooze`
 - Permission: `notifications.control`
+- Creates a one-time reminder and dismisses the notification in the same transaction. Snoozing it again replaces the previous active reminder and returns a new task ID.
 
 Request:
 
@@ -145,6 +147,22 @@ Response:
 {
   "task_id": "task_abc123",
   "run_at": "2026-03-01T10:30:00+00:00"
+}
+```
+
+### Cancel Snooze
+
+- `DELETE /api/v1/notifications/{notification_id}/snooze`
+- Permission: `notifications.control`
+- Cancellation removes the active reminder owned by this notification. A queued job checks whether its task still exists before publishing. A delivery that has already committed stays in the inbox.
+- For older data without a stored task link, listing and cancellation use the same assignment. Explicit links take precedence. Dismissed notifications then claim matching reminders once in dismissal order, with the notification ID breaking ties. An unlinked historical timer with no identifiable source remains available through `GET /api/v1/tasks` and can be removed by ID with `DELETE /api/v1/tasks/{task_id}`.
+
+Response:
+
+```json
+{
+  "cancelled": true,
+  "deleted_tasks": 1
 }
 ```
 

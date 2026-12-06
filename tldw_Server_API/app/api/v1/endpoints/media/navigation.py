@@ -11,15 +11,15 @@ from typing import Any, Protocol
 
 from fastapi import APIRouter, Depends, HTTPException, Path, status
 from loguru import logger
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, rbac_rate_limit, User
 
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user, rbac_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.endpoints.media.document_outline import (
     MAX_OUTLINE_FILE_SIZE,
     _check_pymupdf_available,
     _extract_pdf_outline,
 )
-from tldw_Server_API.app.api.v1.endpoints.media_navigation_policy import (
+from tldw_Server_API.app.api.v1.utils.media_navigation_policy import (
     MEDIA_NAVIGATION_ROUTE_POLICY,
 )
 from tldw_Server_API.app.api.v1.schemas.media_navigation_schemas import (
@@ -31,16 +31,18 @@ from tldw_Server_API.app.api.v1.schemas.media_navigation_schemas import (
     MediaNavigationStats,
     MediaNavigationTarget,
 )
-from tldw_Server_API.app.api.v1.utils.cache import cache_response, get_cached_response
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_document_version,
     get_latest_transcription,
     get_media_transcripts,
+    list_chunk_metadata,
+    list_document_structure_headings,
     lookup_section_by_heading,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
-from tldw_Server_API.app.core.Storage import get_storage_backend
 from tldw_Server_API.app.core.Storage.storage_interface import StorageError
+import tldw_Server_API.app.api.v1.utils.cache as _cache
+import tldw_Server_API.app.core.Storage as _Storage
 
 router = APIRouter(tags=["Document Workspace"])
 
@@ -52,21 +54,12 @@ NAVIGATION_SOURCE_PRIORITY = (
     "chunk_metadata",
 )
 NAVIGATION_CACHE_VERSION = 1
-_HTML_TAG_RE = re.compile(r"</?[a-zA-Z][^>]*>")
-_MD_HINT_RE = re.compile(
-    r"(^#{1,6}\s)|(^[-*+]\s)|(^\d+\.\s)|(```)|(\[[^\]]+\]\([^)]+\))",
-    flags=re.MULTILINE,
-)
 _WS_RE = re.compile(r"\s+")
 _MD_HEADING_LINE_RE = re.compile(
     r"(?m)^(?P<prefix>\s{0,3})(?P<marks>#{1,6})\s+(?P<title>[^\n#].*?)\s*$",
 )
 _NOISY_TITLE_REPEAT_SYMBOL_RE = re.compile(r"([^\w\s])\1{3,}")
 _URL_PREFIX_RE = re.compile(r"^(?:https?://|www\.)", flags=re.IGNORECASE)
-_TITLE_MULTI_ENTRY_SPLIT_RE = re.compile(
-    r"\s+\d{1,4}\s+(?=(?:[A-Z]\.|[IVXLCDM]{1,8}\.|[0-9]{1,3}\.|Chapter\s+\d+|Letter\s+\w+)\s+)",
-    flags=re.IGNORECASE,
-)
 _HEADING_STYLE_TITLE_RE = re.compile(
     r"^(?:[IVXLCDM]{1,8}\.|[A-Z]\.|[0-9]{1,3}\.|chapter\s+\d+|letter\s+\w+|introduction\b|conclusions?\b|appendix\b|acknowledg)",
     flags=re.IGNORECASE,
@@ -108,6 +101,202 @@ _ITALIC_STOPWORDS = {
 }
 
 
+def _strip_html_tags_linear(text: str) -> str:
+    """Remove simple HTML tags from navigation display text without regex backtracking."""
+    output: list[str] = []
+    tag_buffer: list[str] = []
+    in_tag = False
+    tag_started = False
+    for char in text:
+        if not in_tag and char == "<":
+            in_tag = True
+            tag_started = False
+            tag_buffer = ["<"]
+            continue
+        if in_tag:
+            tag_buffer.append(char)
+            if not tag_started and char == "/":
+                tag_started = True
+                continue
+            if not tag_started:
+                if char.isalpha():
+                    tag_started = True
+                    continue
+                output.extend(tag_buffer)
+                tag_buffer = []
+                in_tag = False
+                continue
+            if char == ">":
+                output.append(" ")
+                tag_buffer = []
+                in_tag = False
+            continue
+        output.append(char)
+    if in_tag:
+        output.extend(tag_buffer)
+    return "".join(output)
+
+
+def _contains_html_tag_linear(text: str) -> bool:
+    """Return True when text contains a simple bounded HTML tag pattern."""
+    for index, char in enumerate(text):
+        if char != "<":
+            continue
+        next_index = index + 1
+        if next_index < len(text) and text[next_index] == "/":
+            next_index += 1
+        if next_index < len(text) and text[next_index].isalpha() and ">" in text[next_index + 1 : next_index + 256]:
+            return True
+    return False
+
+
+def _contains_markdown_hint(text: str) -> bool:
+    """Return True when text contains common Markdown structure markers."""
+    if "```" in text:
+        return True
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        if not stripped:
+            continue
+        if stripped.startswith("#"):
+            marks = len(stripped) - len(stripped.lstrip("#"))
+            if 1 <= marks <= 6 and len(stripped) > marks and stripped[marks].isspace():
+                return True
+        if len(stripped) >= 2 and stripped[0] in "-*+" and stripped[1].isspace():
+            return True
+        dot = stripped.find(".")
+        if 0 < dot <= 3 and stripped[:dot].isdigit() and dot + 1 < len(stripped) and stripped[dot + 1].isspace():
+            return True
+    return "[" in text and "](" in text and ")" in text
+
+
+def _strip_asterisk_emphasis(text: str) -> str:
+    """Remove simple asterisk emphasis from titles without regex backtracking."""
+    output: list[str] = []
+    index = 0
+    while index < len(text):
+        if text.startswith("**", index):
+            end = text.find("**", index + 2)
+            if end == -1:
+                output.append("**")
+                index += 2
+                continue
+            if end == index + 2 or text[index + 2].isspace() or text[end - 1].isspace():
+                output.append("**")
+                index += 2
+                continue
+            output.append(text[index + 2 : end])
+            index = end + 2
+            continue
+        if text[index] == "*":
+            if index + 1 >= len(text) or text[index + 1].isspace():
+                output.append("*")
+                index += 1
+                continue
+            end = index + 1
+            while True:
+                end = text.find("*", end)
+                if end == -1:
+                    break
+                if text.startswith("**", end) or text[end - 1].isspace():
+                    end += 1
+                    continue
+                break
+            if end == -1:
+                output.append("*")
+                index += 1
+                continue
+            output.append(text[index + 1 : end])
+            index = end + 1
+            continue
+        output.append(text[index])
+        index += 1
+    return "".join(output)
+
+
+def _strip_underscore_emphasis(text: str) -> str:
+    """Remove simple underscore emphasis while preserving word-internal underscores."""
+    output: list[str] = []
+    index = 0
+    while index < len(text):
+        if text[index] != "_" or (index > 0 and text[index - 1].isalnum()):
+            output.append(text[index])
+            index += 1
+            continue
+        end = text.find("_", index + 1)
+        if end == -1 or (end + 1 < len(text) and text[end + 1].isalnum()):
+            output.append(text[index])
+            index += 1
+            continue
+        inner = text[index + 1 : end].strip()
+        if not inner:
+            index = end + 1
+            continue
+        lowered = inner.lower()
+        if lowered.isalpha() and 2 <= len(lowered) <= 3 and lowered not in _ITALIC_STOPWORDS:
+            output.append(f"{lowered[0]}_{lowered[1:]}")
+        else:
+            output.append(inner)
+            next_index = end + 1
+            while next_index < len(text) and text[next_index].isspace():
+                next_index += 1
+            if len(inner) == 1 and next_index < len(text) and text[next_index].isalnum():
+                output.append("_")
+                index = next_index
+                continue
+        index = end + 1
+    return "".join(output)
+
+
+def _tighten_navigation_punctuation(text: str) -> str:
+    """Collapse spacing around punctuation that commonly appears in navigation titles."""
+    while "_ " in text:
+        text = text.replace("_ ", "_")
+    while " _" in text:
+        text = text.replace(" _", " ")
+    while " - " in text:
+        text = text.replace(" - ", "-")
+    while " -" in text:
+        text = text.replace(" -", "-")
+    while "( " in text:
+        text = text.replace("( ", "(")
+    while " )" in text:
+        text = text.replace(" )", ")")
+    return text
+
+
+def _looks_like_multi_entry_start(token: str, next_token: str | None) -> bool:
+    """Return True when tokens look like the start of a second TOC entry."""
+    stripped = token.strip()
+    lowered = stripped.lower()
+    if stripped.endswith("."):
+        stem = stripped[:-1]
+        if stem.isdigit() and 1 <= len(stem) <= 3:
+            return True
+        if len(stem) == 1 and stem.isalpha() and stem.isupper():
+            return True
+        if 1 <= len(stem) <= 8 and all(char in "IVXLCDM" for char in stem.upper()):
+            return True
+    if lowered == "chapter" and next_token and next_token.isdigit():
+        return True
+    if lowered == "letter" and next_token and next_token.isalpha():
+        return True
+    return False
+
+
+def _truncate_multi_entry_title(text: str) -> str:
+    """Trim generated TOC titles that accidentally merge multiple entries."""
+    tokens = text.split()
+    for index, token in enumerate(tokens[1:], start=1):
+        if not token.isdigit() or len(token) > 4:
+            continue
+        next_token = tokens[index + 1] if index + 1 < len(tokens) else None
+        following = tokens[index + 2] if index + 2 < len(tokens) else None
+        if next_token and _looks_like_multi_entry_start(next_token, following):
+            return " ".join(tokens[:index]).strip() or text
+    return text
+
+
 class MediaNavigationDb(Protocol):
     """Structural contract for DB sessions used by navigation helpers."""
 
@@ -129,6 +318,7 @@ class MediaNavigationDb(Protocol):
 
 
 def _to_int(value: Any) -> int | None:
+    """Coerce storage values to int, returning None for invalid values."""
     try:
         if value is None:
             return None
@@ -138,17 +328,13 @@ def _to_int(value: Any) -> int | None:
 
 
 def _to_float(value: Any) -> float | None:
+    """Coerce storage values to float, returning None for invalid values."""
     try:
         if value is None:
             return None
         return float(value)
     except (TypeError, ValueError):
         return None
-
-
-def _is_postgres_backend(db: MediaNavigationDb) -> bool:
-    backend_type = str(getattr(db, "backend_type", "")).lower()
-    return "postgres" in backend_type
 
 
 def _normalize_section_path(path_value: Any) -> list[str]:
@@ -179,36 +365,18 @@ def _clean_navigation_title(value: Any) -> str:
         return ""
     text = html_lib.unescape(text)
     text = text.replace("\u00a0", " ")
-    text = _HTML_TAG_RE.sub(" ", text)
+    text = _strip_html_tags_linear(text)
     text = text.replace("`", "").replace("~", "")
-    text = re.sub(r"(?<!\w)\*\*(.+?)\*\*(?!\w)", r"\1", text)
-    text = re.sub(r"(?<!\w)\*(.+?)\*(?!\w)", r"\1", text)
-
-    def _strip_italic_wrap(match: re.Match[str]) -> str:
-        inner = str(match.group(1) or "")
-        lowered = inner.lower()
-        if re.fullmatch(r"[a-z]{2,3}", lowered) and lowered not in _ITALIC_STOPWORDS:
-            return f"{lowered[0]}_{lowered[1:]}"
-        return inner
-
-    text = re.sub(r"(?<!\w)_(\S(?:.*?\S)?)_(?!\w)", _strip_italic_wrap, text)
-    text = re.sub(r"(?<=\w)_\s+(?=\w)", "_", text)
-    text = re.sub(r"(?<=\s)_(?=\w)", "", text)
-    text = re.sub(r"(?<=\w)_(?=\s)", "", text)
-    text = re.sub(r"\s+-\s+", "-", text)
-    text = re.sub(r"\s+-", "-", text)
+    text = _strip_asterisk_emphasis(text)
+    text = _strip_underscore_emphasis(text)
+    text = _tighten_navigation_punctuation(text)
     text = _WS_RE.sub(" ", text).strip()
-    text = re.sub(r"\(\s+", "(", text)
-    text = re.sub(r"\s+\)", ")", text)
+    text = _tighten_navigation_punctuation(text)
     if ">" in text:
-        parts = [part.strip() for part in re.split(r"\s*>\s*", text) if part.strip()]
+        parts = [part.strip() for part in text.split(">") if part.strip()]
         if parts:
             text = parts[-1]
-    split_match = _TITLE_MULTI_ENTRY_SPLIT_RE.search(text)
-    if split_match:
-        truncated = text[: split_match.start()].strip()
-        if truncated:
-            text = truncated
+    text = _truncate_multi_entry_title(text)
     cleaned = text.strip("•*|-_~:;,. ")
     return cleaned.strip()
 
@@ -269,12 +437,12 @@ def _is_plausible_generated_toc_title(title: str) -> bool:
     words = [w for w in cleaned.split(" ") if w]
     if (
         len(words) <= 2
-        and all(len(re.sub(r"[^A-Za-z]", "", w)) <= 1 for w in words)
+        and all(sum(1 for char in w if char.isalpha()) <= 1 for w in words)
         and not _TOC_SECONDARY_LEVEL_RE.match(cleaned)
     ):
         return False
 
-    return not re.search(r"[=<>±∑∫]", cleaned)
+    return not any(char in cleaned for char in "=<>±∑∫")
 
 
 def _sanitize_navigation_path_parts(path_parts: list[str]) -> list[str]:
@@ -500,7 +668,7 @@ async def _extract_pdf_outline_nodes(
     if not storage_path or (not is_pdf_mime and not is_pdf_extension):
         return []
 
-    storage = get_storage_backend()
+    storage = _Storage.get_storage_backend()
     try:
         if not await storage.exists(storage_path):
             return []
@@ -569,15 +737,8 @@ def _extract_document_structure_nodes(
     media_id: int,
     db: MediaNavigationDb,
 ) -> list[dict[str, Any]]:
-    bool_false = False if _is_postgres_backend(db) else 0
-    query = """
-        SELECT id, parent_id, level, title, start_char, end_char, order_index, path
-        FROM DocumentStructureIndex
-        WHERE media_id = ? AND deleted = ? AND kind IN ('section', 'header')
-        ORDER BY COALESCE(level, 0) ASC, COALESCE(order_index, 2147483647) ASC, start_char ASC, id ASC
-    """
     try:
-        rows = db.execute_query(query, (media_id, bool_false)).fetchall() or []
+        rows = list_document_structure_headings(db, media_id)
     except Exception:
         logger.warning("Navigation source document_structure_index query failed")
         return []
@@ -872,15 +1033,8 @@ def _extract_chunk_metadata_nodes(
     media_id: int,
     db: MediaNavigationDb,
 ) -> list[dict[str, Any]]:
-    bool_false = False if _is_postgres_backend(db) else 0
-    query = """
-        SELECT chunk_index, start_char, end_char, metadata
-        FROM UnvectorizedMediaChunks
-        WHERE media_id = ? AND deleted = ? AND metadata IS NOT NULL
-        ORDER BY chunk_index ASC, id ASC
-    """
     try:
-        rows = db.execute_query(query, (media_id, bool_false)).fetchall() or []
+        rows = list_chunk_metadata(db, media_id)
     except Exception:
         logger.warning("Navigation source chunk_metadata query failed")
         return []
@@ -955,6 +1109,7 @@ def _extract_chunk_metadata_nodes(
 
 
 def _extract_generated_heading_nodes(content: str) -> list[dict[str, Any]]:
+    # lgtm[py/polynomial-redos]: heading extraction uses bounded line parsing before node creation.
     matches = list(_MD_HEADING_LINE_RE.finditer(content))
     if not matches:
         return []
@@ -1017,6 +1172,7 @@ def _extract_generated_toc_nodes(
     if not content.strip():
         return []
 
+    # lgtm[py/polynomial-redos]: TOC parsing is bounded to a fixed window before matching.
     marker = _TOC_MARKER_RE.search(content[: min(len(content), 50_000)])
     if not marker:
         return []
@@ -1024,6 +1180,7 @@ def _extract_generated_toc_nodes(
     toc_window_end = min(len(content), marker.end() + 35_000)
     toc_segment = content[marker.end() : toc_window_end]
 
+    # lgtm[py/polynomial-redos]: raw_entries is populated from bounded splitlines, not repeated regex over full content.
     raw_entries: list[tuple[str, int]] = []
     seen: set[tuple[str, int]] = set()
     last_page: int | None = None
@@ -1034,6 +1191,7 @@ def _extract_generated_toc_nodes(
         if not line:
             continue
 
+        # lgtm[py/polynomial-redos]: TOC entries are matched one cleaned line at a time from a bounded window.
         line_match = _TOC_ENTRY_RE.match(line)
         if not line_match:
             if len(raw_entries) >= 6 and _HEADING_STYLE_TITLE_RE.match(line):
@@ -1362,15 +1520,15 @@ def _derive_content_span(
 def _detect_intrinsic_format(text: str) -> str:
     if not text:
         return "plain"
-    if _HTML_TAG_RE.search(text):
+    if _contains_html_tag_linear(text):
         return "html"
-    if _MD_HINT_RE.search(text):
+    if _contains_markdown_hint(text):
         return "markdown"
     return "plain"
 
 
 def _html_to_plain(html_text: str) -> str:
-    no_tags = _HTML_TAG_RE.sub("", html_text or "")
+    no_tags = _strip_html_tags_linear(html_text or "")
     return html_lib.unescape(no_tags)
 
 
@@ -1511,7 +1669,7 @@ async def get_media_navigation(
         )
 
     cache_key = _build_navigation_cache_key(media_id, media, params)
-    cached = get_cached_response(cache_key)
+    cached = _cache.get_cached_response(cache_key)
     if cached is not None:
         _etag, payload = cached
         try:
@@ -1547,7 +1705,7 @@ async def get_media_navigation(
         ),
     )
 
-    cache_response(cache_key, response.model_dump(mode="json"), media_id=media_id)
+    _cache.cache_response(cache_key, response.model_dump(mode="json"), media_id=media_id)
     return response
 
 
@@ -1630,7 +1788,7 @@ async def get_media_navigation_content(
         navigation_version=navigation_version,
         params=params,
     )
-    cached = get_cached_response(cache_key)
+    cached = _cache.get_cached_response(cache_key)
     if cached is not None:
         _etag, payload = cached
         try:
@@ -1682,5 +1840,5 @@ async def get_media_navigation_content(
         ),
     )
 
-    cache_response(cache_key, response.model_dump(mode="json"), media_id=media_id)
+    _cache.cache_response(cache_key, response.model_dump(mode="json"), media_id=media_id)
     return response

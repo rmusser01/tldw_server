@@ -1,3 +1,4 @@
+import { loadServicePromptSnapshot } from "@/services/service-prompts"
 import React from "react"
 import { useTranslation } from "react-i18next"
 import {
@@ -15,6 +16,7 @@ import {
   RefreshCw,
   Info,
   Eye,
+  ClipboardCheck,
   ChevronUp,
   ChevronDown
 } from "lucide-react"
@@ -26,18 +28,28 @@ import {
   Tooltip,
   message,
   Popconfirm,
-  Modal
+  Modal,
+  Dropdown
 } from "antd"
 import { READY_STATE_LABEL, getDesignSystemState } from "@/design-system"
+import { isAbsoluteHttpUrl } from "@/utils/absolute-url-guard"
+import { safeExternalUrl } from "@/utils/safe-external-url"
+import { smoothScrollBehavior } from "@/utils/reduced-motion"
+import {
+  isWorkspaceSourcePartiallyQueryable,
+  isWorkspaceSourceSelectable
+} from "@/store/workspace-source-status"
 import { useWorkspaceStore } from "@/store/workspace"
 import type {
   WorkspaceSource,
   WorkspaceSourceReadiness,
+  WorkspaceSourceReviewState,
   WorkspaceSourceStatusDetails,
   WorkspaceSourceType
 } from "@/types/workspace"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { WorkspaceSourcePreviewResponse } from "@/services/tldw/domains/workspace-api"
+import { mapServerSourceReviewFields } from "@/store/workspace-api"
 import {
   WORKSPACE_SOURCE_DRAG_TYPE,
   serializeWorkspaceSourceDragPayload
@@ -47,6 +59,7 @@ import {
   scheduleWorkspaceUndoAction,
   undoWorkspaceAction
 } from "../undo-manager"
+import { renderWorkspaceMessageActionContent } from "../workspace-message-content"
 import {
   collectDescendantSourceIds,
   createWorkspaceOrganizationIndex,
@@ -55,6 +68,7 @@ import {
   getSourceSelectionOrigin
 } from "@/store/workspace-organization"
 import { AddSourceModal } from "./AddSourceModal"
+import type { ResearchWorkspaceCapabilitiesResponse } from "../research-workspace-capabilities"
 import {
   SourceFolderMembershipMenu,
   type SourceFolderMembershipOption
@@ -65,6 +79,11 @@ import {
   type SourceFolderTreeNode
 } from "./SourceFolderTree"
 import { SourceAdvancedControls } from "./SourceAdvancedControls"
+import {
+  SourceViewControls,
+  type SourceViewOverlayRequest
+} from "./SourceViewControls"
+import type { SourceSavedViewsController } from "./use-source-saved-views"
 import {
   buildSourceFilterSummary,
   DEFAULT_SOURCE_LIST_VIEW_STATE,
@@ -91,6 +110,24 @@ const SOURCE_PREVIEW_MAX_CHARS = 3000
 const SOURCE_PREVIEW_CHUNK_LIMIT = 3
 const SOURCE_ANNOTATIONS_STORAGE_KEY =
   "tldw:research-workspace:source-annotations:v1"
+
+const SOURCE_REVIEW_BADGES: Record<
+  WorkspaceSourceReviewState,
+  { label: string; className: string }
+> = {
+  unset: {
+    label: "Unreviewed",
+    className: "border-border bg-surface2 text-text-muted"
+  },
+  needs_review: {
+    label: "Needs review",
+    className: "border-warning/30 bg-warning/10 text-warning"
+  },
+  reviewed: {
+    label: "Reviewed",
+    className: "border-success/30 bg-success/10 text-success"
+  }
+}
 
 type SourcePreviewLoadState = {
   sourceId: string | null
@@ -355,6 +392,7 @@ const describePreviewUnavailable = (
 }
 
 interface SourcesPaneProps {
+  onCaptureArticle?: (source: WorkspaceSource) => void
   /** Callback to hide/collapse the pane */
   onHide?: () => void
   /** Open the shared transfer modal for the current effective selection. */
@@ -369,21 +407,34 @@ interface SourcesPaneProps {
   onPatchSourceListViewState?: (patch: Partial<SourceListViewState>) => void
   /** Reset advanced controls without clearing search/folder state. */
   onResetAdvancedSourceFilters?: () => void
+  /** Page-owned saved-view controller shared by every responsive pane instance. */
+  sourceSavedViewsController?: SourceSavedViewsController
+  /** Replace the complete source-list view state. */
+  onApplySourceListViewState?: (state: SourceListViewState) => void
+  /** Route a portal request to the single page-level overlay host. */
+  onOpenSourceViewOverlay?: (request: SourceViewOverlayRequest) => void
   /** Non-blocking server-side context/status warning for this workspace. */
   statusProjectionError?: string | null
+  /** Workspace capability state used to gate discovery actions. */
+  researchWorkspaceCapabilities?: ResearchWorkspaceCapabilitiesResponse
 }
 
 /**
  * SourcesPane - Left pane for managing research sources
  */
 export const SourcesPane: React.FC<SourcesPaneProps> = ({
+  onCaptureArticle,
   onHide,
   onOpenTransferSources,
   statusGuardrailsEnabled = true,
   sourceListViewState = DEFAULT_SOURCE_LIST_VIEW_STATE,
   onPatchSourceListViewState,
   onResetAdvancedSourceFilters,
-  statusProjectionError = null
+  sourceSavedViewsController,
+  onApplySourceListViewState,
+  onOpenSourceViewOverlay,
+  statusProjectionError = null,
+  researchWorkspaceCapabilities
 }) => {
   const { t } = useTranslation(["playground", "common"])
   const readyStateLabel = getDesignSystemState("ready")?.label ?? READY_STATE_LABEL
@@ -434,7 +485,12 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
   const removeSources = useWorkspaceStore((s) => s.removeSources)
   const restoreSource = useWorkspaceStore((s) => s.restoreSource)
   const reorderSource = useWorkspaceStore((s) => s.reorderSource)
+  const mergeSourceReviewUpdates = useWorkspaceStore(
+    (s) => s.mergeSourceReviewUpdates
+  )
   const createSourceFolder = useWorkspaceStore((s) => s.createSourceFolder) || null
+  const renameSourceFolder =
+    useWorkspaceStore((s) => s.renameSourceFolder) || (() => undefined)
   const assignSourceToFolders =
     useWorkspaceStore((s) => s.assignSourceToFolders) || (() => undefined)
   const getEffectiveSelectedSources =
@@ -449,6 +505,8 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
     React.useState(420)
   const [confirmingRemovalSourceId, setConfirmingRemovalSourceId] =
     React.useState<string | null>(null)
+  const [editingFolderId, setEditingFolderId] = React.useState<string | null>(null)
+  const [editingFolderName, setEditingFolderName] = React.useState("")
   const [draggedSourceId, setDraggedSourceId] = React.useState<string | null>(null)
   const [previewSourceId, setPreviewSourceId] = React.useState<string | null>(null)
   const [statusDetailsSourceId, setStatusDetailsSourceId] = React.useState<
@@ -473,6 +531,9 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
   >(null)
   const [quickUrlValue, setQuickUrlValue] = React.useState("")
   const [quickUrlLoading, setQuickUrlLoading] = React.useState(false)
+  const [reviewUpdateLoading, setReviewUpdateLoading] = React.useState(false)
+  const reviewApiAvailable =
+    typeof tldwClient.updateWorkspaceSourceReviewState === "function"
 
   const handleQuickUrlPaste = React.useCallback(
     async (url: string) => {
@@ -844,7 +905,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
             size="small"
             onClick={() => undoWorkspaceAction(undoHandle.id)}
           >
-            {t("common:undo", "Undo")}
+            {t("common:undo.action", "Undo")}
           </Button>
         </div>
       )
@@ -882,6 +943,63 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
     ineligibleSelectedCount,
     onOpenTransferSources
   ])
+
+  const handleReviewStateUpdate = React.useCallback(
+    async (
+      sourceIds: string[],
+      reviewState: Exclude<WorkspaceSourceReviewState, "unset">
+    ) => {
+      if (sourceIds.length === 0 || !workspaceId) return
+      if (!reviewApiAvailable) {
+        messageApi.error(
+          t(
+            "playground:sources.reviewApiUnavailable",
+            "Source review actions are unavailable on this server."
+          )
+        )
+        return
+      }
+
+      setReviewUpdateLoading(true)
+      try {
+        const updatedSources =
+          await tldwClient.updateWorkspaceSourceReviewState(
+            workspaceId,
+            sourceIds,
+            reviewState
+          )
+        mergeSourceReviewUpdates(
+          updatedSources.map((source) => ({
+            id: source.id,
+            ...mapServerSourceReviewFields(source)
+          }))
+        )
+        messageApi.success(
+          reviewState === "reviewed"
+            ? t("playground:sources.markedReviewed", "Marked reviewed")
+            : t("playground:sources.markedNeedsReview", "Marked needs review")
+        )
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : "Unknown error"
+        messageApi.error(
+          t(
+            "playground:sources.reviewUpdateFailed",
+            "Could not update review state: {{detail}}",
+            { detail }
+          )
+        )
+      } finally {
+        setReviewUpdateLoading(false)
+      }
+    },
+    [
+      mergeSourceReviewUpdates,
+      messageApi,
+      reviewApiAvailable,
+      t,
+      workspaceId
+    ]
+  )
   const previewSource = previewSourceId
     ? sources.find((source) => source.id === previewSourceId) || null
     : null
@@ -914,7 +1032,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
   )
 
   React.useEffect(() => {
-    if (!previewSourceId) {
+    if (!previewSourceId || !previewSource) {
       setSourcePreviewState((previous) => {
         if (
           previous.sourceId === null &&
@@ -935,6 +1053,9 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
     }
 
     let cancelled = false
+    const controller = new AbortController()
+    let scope: Awaited<ReturnType<typeof loadServicePromptSnapshot>> | undefined
+    const activeSource = previewSource
     const activeSourceId = previewSourceId
     setSourcePreviewState({
       sourceId: activeSourceId,
@@ -957,15 +1078,42 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
       }
 
       try {
+        if (activeSource?.statusDetails?.statusReason === "capture_unavailable")
+          throw new Error("Exact capture version unavailable");
+        if (activeSource?.webCapture)
+          scope = await loadServicePromptSnapshot([], {
+            signal: controller.signal
+          })
+        if (
+          cancelled ||
+          scope?.scopeSignal.aborted ||
+          scope?.scopeInvalidatedSignal.aborted
+        )
+          return
         const data = await tldwClient.getWorkspaceSourcePreview(
           workspaceId,
           activeSourceId,
           {
             max_chars: SOURCE_PREVIEW_MAX_CHARS,
-            chunk_limit: SOURCE_PREVIEW_CHUNK_LIMIT
-          }
+            chunk_limit: SOURCE_PREVIEW_CHUNK_LIMIT,
+            ...(activeSource?.webCapture
+              ? { version_number: activeSource.webCapture.versionNumber }
+              : {})
+          },
+          scope
+            ? { requestScope: scope.requestScope, signal: scope.scopeSignal }
+            : undefined
         )
-        if (!cancelled) {
+        if (
+          activeSource?.webCapture &&
+          data.document_version_number !== activeSource.webCapture.versionNumber
+        )
+          throw new Error("Exact capture version unavailable")
+        if (
+          !cancelled &&
+          !scope?.scopeSignal.aborted &&
+          !scope?.scopeInvalidatedSignal.aborted
+        ) {
           setSourcePreviewState({
             sourceId: activeSourceId,
             loading: false,
@@ -991,8 +1139,15 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
     void loadPreview()
     return () => {
       cancelled = true
+      controller.abort()
+      scope?.release()
     }
-  }, [previewReloadNonce, previewSourceId, workspaceId])
+  }, [
+    previewReloadNonce,
+    previewSourceId,
+    workspaceId,
+    previewSource
+  ])
 
   const handleSelectAllToggle = React.useCallback((event: {
     target: { checked: boolean }
@@ -1032,8 +1187,34 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
       return
     }
 
-    createSourceFolder("New folder", activeFolderId)
-  }, [activeFolderId, createSourceFolder])
+    const folder = createSourceFolder("New folder", activeFolderId)
+    if (folder?.id) {
+      setActiveFolder(folder.id)
+      setEditingFolderId(folder.id)
+      setEditingFolderName(folder.name || "New folder")
+    }
+  }, [
+    activeFolderId,
+    createSourceFolder,
+    setActiveFolder,
+    setEditingFolderId,
+    setEditingFolderName
+  ])
+
+  const handleCommitFolderRename = React.useCallback(
+    (folderId: string) => {
+      const trimmedName = editingFolderName.trim()
+      renameSourceFolder(folderId, trimmedName || "Untitled folder")
+      setEditingFolderId(null)
+      setEditingFolderName("")
+    },
+    [editingFolderName, renameSourceFolder]
+  )
+
+  const handleCancelFolderRename = React.useCallback(() => {
+    setEditingFolderId(null)
+    setEditingFolderName("")
+  }, [])
 
   const resetAnnotationEditor = React.useCallback(() => {
     setAnnotationQuoteDraft("")
@@ -1181,15 +1362,16 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
       const maybeOpen = (
         messageApi as { open?: (config: unknown) => void }
       ).open
+      const removeContent = t(
+        "playground:sources.annotationRemoved",
+        "Annotation removed."
+      )
       const messageConfig = {
         key: undoMessageKey,
         type: "warning",
         duration: WORKSPACE_UNDO_WINDOW_MS / 1000,
-        content: t(
-          "playground:sources.annotationRemoved",
-          "Annotation removed."
-        ),
-        btn: (
+        content: renderWorkspaceMessageActionContent(
+          removeContent,
           <Button
             size="small"
             type="link"
@@ -1205,7 +1387,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
               messageApi.destroy(undoMessageKey)
             }}
           >
-            {t("common:undo", "Undo")}
+            {t("common:undo.action", "Undo")}
           </Button>
         )
       }
@@ -1217,7 +1399,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
           messageApi as { warning?: (content: string) => void }
         ).warning
         if (typeof maybeWarning === "function") {
-          maybeWarning(t("playground:sources.annotationRemoved", "Annotation removed."))
+          maybeWarning(removeContent)
         }
       }
     },
@@ -1256,15 +1438,17 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
       const maybeOpen = (
         messageApi as { open?: (config: unknown) => void }
       ).open
+      const removeContent = t(
+        "playground:sources.undoRemoveNamed",
+        "{{title}} removed. You can undo this for a few seconds.",
+        { title: source.title }
+      )
       const messageConfig = {
         key: undoMessageKey,
         type: "warning",
         duration: WORKSPACE_UNDO_WINDOW_MS / 1000,
-        content: t(
-          "playground:sources.undoRemove",
-          "Source removed."
-        ),
-        btn: (
+        content: renderWorkspaceMessageActionContent(
+          removeContent,
           <Button
             size="small"
             type="link"
@@ -1277,7 +1461,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
               messageApi.destroy(undoMessageKey)
             }}
           >
-            {t("common:undo", "Undo")}
+            {t("common:undo.action", "Undo")}
           </Button>
         )
       }
@@ -1288,7 +1472,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
           messageApi as { warning?: (content: string) => void }
         ).warning
         if (typeof maybeWarning === "function") {
-          maybeWarning(t("playground:sources.undoRemove", "Source removed."))
+          maybeWarning(removeContent)
         }
       }
     },
@@ -1358,7 +1542,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
     const revealTimer = window.setTimeout(() => {
       const element = sourceItemRefs.current[targetSourceId]
       if (element) {
-        element.scrollIntoView({ behavior: "smooth", block: "nearest" })
+        element.scrollIntoView({ behavior: smoothScrollBehavior(), block: "nearest" })
       }
       setHighlightedSourceId(targetSourceId)
     }, 0)
@@ -1403,6 +1587,8 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
     const isReady = sourceStatus === "ready"
     const isProcessing = sourceStatus === "processing"
     const isError = sourceStatus === "error"
+    const isPartiallyQueryable = isWorkspaceSourcePartiallyQueryable(source)
+    const isSelectable = isWorkspaceSourceSelectable(source)
     const canReorder = !isTemporarySortActive && isReady
     const processingStatusText =
       typeof source.statusMessage === "string" && source.statusMessage.trim().length > 0
@@ -1437,16 +1623,22 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
     const isDropTarget = draggedSourceId != null && draggedSourceId !== source.id
     const assignedFolderIds = organizationIndex.folderIdsBySourceId.get(source.id) || []
     const sourceTypeLabel = t(`playground:sources.type.${source.type}`, source.type)
-    const sourceStatusLabel = isProcessing
-      ? t("playground:sources.statusProcessing", "Processing")
+    const sourceStatusLabel = isPartiallyQueryable
+      ? t("playground:sources.statusTextSearchable", "Text searchable")
+      : isProcessing
+        ? t("playground:sources.statusProcessing", "Processing")
       : isError
         ? t("playground:sources.statusErrorShort", "Error")
         : readyStateLabel
-    const sourceStatusClass = isProcessing
-      ? "border-primary/30 bg-primary/10 text-primary"
+    const sourceStatusClass = isPartiallyQueryable
+      ? "border-warning/30 bg-warning/10 text-warning"
+      : isProcessing
+        ? "border-primary/30 bg-primary/10 text-primary"
       : isError
         ? "border-error/30 bg-error/10 text-error"
         : "border-success/30 bg-success/10 text-success"
+    const reviewState = source.reviewState ?? "unset"
+    const reviewBadge = SOURCE_REVIEW_BADGES[reviewState]
 
     return (
       <div
@@ -1512,7 +1704,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
               title: source.title
             })}
             checked={isSelected}
-            disabled={!isReady}
+            disabled={!isSelectable}
             onChange={() => {
               if (selectionOrigin === "folder") {
                 return
@@ -1554,6 +1746,12 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
               >
                 {sourceStatusLabel}
               </span>
+              <span
+                data-testid={`source-review-state-${source.id}`}
+                className={`rounded-full border px-1.5 py-0.5 font-medium ${reviewBadge.className}`}
+              >
+                {reviewBadge.label}
+              </span>
               {selectionOrigin === "direct" && (
                 <span className="rounded-full border border-primary/30 bg-primary/10 px-1.5 py-0.5 font-medium text-primary">
                   {t("playground:sources.selectedDirectBadge", "Direct")}
@@ -1570,6 +1768,30 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
                 </span>
               )}
             </div>
+            {source.webCapture ? (
+              <p className="text-xs text-text-muted">
+                {t(
+                  "playground:sources.extractedSnapshot",
+                  "Extracted article snapshot"
+                )}{" "}
+                · {source.webCapture.capturedAt}
+                <br />
+                {t(
+                  "playground:sources.snapshotVersion",
+                  "Source snapshot: Media version {{version}}",
+                  { version: source.webCapture.versionNumber }
+                )}
+              </p>
+            ) : (
+              source.knowledgeQaEvidence?.snapshot && (
+                <p className="text-xs text-text-muted">
+                  {t(
+                    "playground:sources.retrievedExcerpt",
+                    "Retrieved excerpt"
+                  )}
+                </p>
+              )
+            )}
             <Tooltip title={metadataTooltip}>
               <p className="mt-0.5 inline-flex max-w-full items-center gap-1 truncate text-[11px] text-text-subtle">
                 <Info className="h-3 w-3 shrink-0" />
@@ -1626,12 +1848,69 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
             isSelected ? "border border-primary/20 bg-primary/5" : ""
           }`}
         >
+          {isAbsoluteHttpUrl(source.webCapture?.requestedUrl || source.url) &&
+            onCaptureArticle && (
+              <Button size="small" onClick={() => onCaptureArticle(source)}>
+                {source.webCapture
+                  ? t("playground:sources.refreshCapture", "Refresh capture")
+                  : t("playground:sources.captureArticle", "Capture article")}
+              </Button>
+            )}
           <SourceFolderMembershipMenu
             sourceTitle={source.title}
             folderOptions={sourceFolderOptions}
             selectedFolderIds={assignedFolderIds}
             onChange={(folderIds) => assignSourceToFolders(source.id, folderIds)}
           />
+          <Dropdown
+            disabled={!reviewApiAvailable || reviewUpdateLoading}
+            trigger={["click"]}
+            menu={{
+              items: [
+                {
+                  key: "reviewed",
+                  label: t("playground:sources.markReviewed", "Mark reviewed"),
+                  disabled: reviewState === "reviewed"
+                },
+                {
+                  key: "needs_review",
+                  label: t("playground:sources.markNeedsReview", "Needs review"),
+                  disabled: reviewState === "needs_review"
+                }
+              ],
+              onClick: ({ key }) => {
+                void handleReviewStateUpdate(
+                  [source.id],
+                  key as "reviewed" | "needs_review"
+                )
+              }
+            }}
+          >
+            <Tooltip
+              title={
+                reviewApiAvailable
+                  ? t("playground:sources.changeReviewState", "Change review state")
+                  : t(
+                      "playground:sources.reviewApiUnavailable",
+                      "Source review actions are unavailable on this server."
+                    )
+              }
+            >
+              <button
+                type="button"
+                data-testid={`source-review-actions-${source.id}`}
+                aria-label={t(
+                  "playground:sources.changeReviewStateForSource",
+                  "Change review state for {{title}}",
+                  { title: source.title }
+                )}
+                disabled={!reviewApiAvailable || reviewUpdateLoading}
+                className="rounded p-1 text-text-muted transition hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <ClipboardCheck className="h-3.5 w-3.5" />
+              </button>
+            </Tooltip>
+          </Dropdown>
           <Tooltip title={t("playground:sources.previewAnnotate", "Preview & annotate")}>
             <button
               type="button"
@@ -1752,6 +2031,10 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
   return (
     <div
       data-testid="workspace-sources-pane-root"
+      data-sources-focus-target
+      role="region"
+      aria-label={t("playground:sources.title", "Sources")}
+      tabIndex={-1}
       className="flex h-full min-h-0 flex-col overflow-hidden"
     >
       {messageContextHolder}
@@ -1787,7 +2070,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
             type="primary"
             size="small"
             icon={<Plus className="h-3.5 w-3.5" />}
-            onClick={() => openAddSourceModal("existing")}
+            onClick={() => openAddSourceModal("upload")}
           >
             {t("playground:sources.addSources", "Add Sources")}
           </Button>
@@ -1810,6 +2093,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
       <div className="shrink-0 border-b border-border px-4 py-1.5">
         <Input
           data-testid="quick-url-input"
+          aria-label={t("playground:sources.quickUrlLabel", "Quick add URL")}
           placeholder={t(
             "playground:sources.quickUrlPlaceholder",
             "Paste a URL to add..."
@@ -1847,11 +2131,24 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
         className="custom-scrollbar shrink-0 overflow-y-auto border-b border-border"
         style={sources.length > 0 ? { maxHeight: "min(55%, 30rem)" } : undefined}
       >
+        {sourceSavedViewsController &&
+          onApplySourceListViewState &&
+          onOpenSourceViewOverlay && (
+            <div className="px-4 pb-2">
+              <SourceViewControls
+                controller={sourceSavedViewsController}
+                sourceListViewState={sourceListViewState}
+                onApplySourceListViewState={onApplySourceListViewState}
+                onOpenOverlay={onOpenSourceViewOverlay}
+              />
+            </div>
+          )}
         {/* Search and select controls */}
         {sources.length > 0 && (
           <div className="px-4 py-2">
             <Input
               prefix={<Search className="h-4 w-4 text-text-muted" />}
+              aria-label={t("playground:sources.searchSourcesLabel", "Search sources")}
               placeholder={t("playground:sources.searchPlaceholder", "Search sources...")}
               value={sourceSearchQuery}
               onChange={(e) => setSourceSearchQuery(e.target.value)}
@@ -1924,6 +2221,48 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
                 )}
                 <button
                   type="button"
+                  onClick={() =>
+                    void handleReviewStateUpdate(
+                      effectiveSelectedSourceEntries.map((source) => source.id),
+                      "reviewed"
+                    )
+                  }
+                  disabled={!reviewApiAvailable || reviewUpdateLoading}
+                  title={
+                    reviewApiAvailable
+                      ? undefined
+                      : t(
+                          "playground:sources.reviewApiUnavailable",
+                          "Source review actions are unavailable on this server."
+                        )
+                  }
+                  className="rounded border border-success/30 bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success transition hover:bg-success/20 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {t("playground:sources.markReviewed", "Mark reviewed")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleReviewStateUpdate(
+                      effectiveSelectedSourceEntries.map((source) => source.id),
+                      "needs_review"
+                    )
+                  }
+                  disabled={!reviewApiAvailable || reviewUpdateLoading}
+                  title={
+                    reviewApiAvailable
+                      ? undefined
+                      : t(
+                          "playground:sources.reviewApiUnavailable",
+                          "Source review actions are unavailable on this server."
+                        )
+                  }
+                  className="rounded border border-warning/30 bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning transition hover:bg-warning/20 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {t("playground:sources.markNeedsReview", "Needs review")}
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     if (!singleSelectedSource) return
                     handleOpenPreview(singleSelectedSource.id)
@@ -1967,6 +2306,11 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
           selectionStateByFolderId={selectionStateByFolderId}
           onClearFocus={() => setActiveFolder(null)}
           onCreateFolder={handleCreateSourceFolder}
+          editingFolderId={editingFolderId}
+          editingFolderName={editingFolderName}
+          onEditingFolderNameChange={setEditingFolderName}
+          onCommitFolderRename={handleCommitFolderRename}
+          onCancelFolderRename={handleCancelFolderRename}
           onFocusFolder={setActiveFolder}
           onToggleFolderSelection={toggleSourceFolderSelection}
         />
@@ -2000,9 +2344,37 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
                     </p>
                   </div>
                 ) : (
-                  <span className="text-text-muted">
-                    {t("playground:sources.noResults", "No matching sources")}
-                  </span>
+                  <div className="space-y-2 text-center">
+                    <p className="text-text-muted">
+                      {t(
+                        "playground:sources.noResultsFiltered",
+                        "No sources match the current filters."
+                      )}
+                    </p>
+                    <p className="text-xs text-text-subtle">
+                      {t(
+                        "playground:sources.filteredCountSummary",
+                        "Showing {{filtered}} of {{total}} sources.",
+                        {
+                          filtered: filteredSources.length,
+                          total: sources.length
+                        }
+                      )}
+                    </p>
+                    <Button
+                      size="small"
+                      onClick={() => {
+                        setSourceSearchQuery("")
+                        setActiveFolder(null)
+                        resetAdvancedSourceFilters()
+                      }}
+                    >
+                      {t(
+                        "playground:sources.clearSearchAndFilters",
+                        "Clear search and filters"
+                      )}
+                    </Button>
+                  </div>
                 )
               }
             >
@@ -2011,7 +2383,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
                   type="primary"
                   size="small"
                   icon={<Plus className="h-3.5 w-3.5" />}
-                  onClick={() => openAddSourceModal("existing")}
+                  onClick={() => openAddSourceModal("upload")}
                 >
                   {t("playground:sources.addFirst", "Add your first source")}
                 </Button>
@@ -2098,6 +2470,8 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
               (typeof details?.job?.id === "number"
                 ? String(details.job.id)
                 : null)
+            const reviewState = statusDetailsSource.reviewState ?? "unset"
+            const reviewBadge = SOURCE_REVIEW_BADGES[reviewState]
 
             return (
               <div
@@ -2161,6 +2535,31 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
                     label={t("playground:sources.lastRefreshLabel", "Last refresh")}
                   >
                     {formatStatusDateTime(details?.updatedAt)}
+                  </StatusDetailRow>
+                  <StatusDetailRow
+                    label={t("playground:sources.reviewLabel", "Review")}
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${reviewBadge.className}`}
+                      >
+                        {reviewBadge.label}
+                      </span>
+                      {statusDetailsSource.reviewedByUserId != null && (
+                        <span className="text-xs text-text-muted">
+                          {t(
+                            "playground:sources.reviewedByUser",
+                            "Reviewer: {{userId}}",
+                            { userId: statusDetailsSource.reviewedByUserId }
+                          )}
+                        </span>
+                      )}
+                      {statusDetailsSource.reviewedAt && (
+                        <span className="text-xs text-text-muted">
+                          {formatStatusDateTime(statusDetailsSource.reviewedAt)}
+                        </span>
+                      )}
+                    </div>
                   </StatusDetailRow>
                   <StatusDetailRow
                     label={t("playground:sources.progressLabel", "Progress")}
@@ -2319,6 +2718,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
                       }
                     )
                   : null
+            const previewSafeUrl = safeExternalUrl(previewSource.url)
 
             return (
           <div className="space-y-4">
@@ -2327,14 +2727,14 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
               <p className="text-xs capitalize text-text-muted">
                 {previewSource.type} / {previewStatusLabel}
               </p>
-              {previewSource.url && (
+              {previewSafeUrl && (
                 <a
-                  href={previewSource.url}
+                  href={previewSafeUrl}
                   target="_blank"
                   rel="noreferrer"
                   className="mt-1 inline-block break-all text-xs text-primary hover:underline"
                 >
-                  {previewSource.url}
+                  {previewSafeUrl}
                 </a>
               )}
             </div>
@@ -2555,7 +2955,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
           })()}
       </Modal>
 
-      <AddSourceModal />
+      <AddSourceModal researchWorkspaceCapabilities={researchWorkspaceCapabilities} />
     </div>
   )
 }

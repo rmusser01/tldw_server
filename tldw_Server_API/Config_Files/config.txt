@@ -122,7 +122,7 @@ project_root_allowed_base_paths =
 
 [ACP-WORKSPACE]
 # Optional. If set, workspace root_path must be under one of these paths (comma-separated).
-# Leave empty to allow any absolute path.
+# Empty blocks workspace creation; configure explicit absolute base paths.
 allowed_base_paths =
 # Default max depth for workspace discovery scanning.
 discovery_max_depth = 3
@@ -180,11 +180,15 @@ storage_rollback = false
 processing_choice = cuda
 
 [Media-Processing]
-max_audio_file_size_mb = 500
-max_pdf_file_size_mb = 50
-max_video_file_size_mb = 1000
-max_epub_file_size_mb = 100
-max_document_file_size_mb = 50
+# Standard uploads default to 1 GiB. Values are in MiB.
+max_audio_file_size_mb = 1024
+max_pdf_file_size_mb = 1024
+max_video_file_size_mb = 1024
+max_epub_file_size_mb = 1024
+max_document_file_size_mb = 1024
+max_email_file_size_mb = 50
+max_code_file_size_mb = 50
+max_unknown_file_size_mb = 50
 pdf_conversion_timeout_seconds = 300
 audio_processing_timeout_seconds = 600
 video_processing_timeout_seconds = 1200
@@ -324,7 +328,7 @@ commands_rate_limit = 10
 # env: CHAT_COMMANDS_MAX_CHARS
 commands_max_chars = 300
 
-# Enforce RBAC permissions on commands (env: CHAT_COMMANDS_REQUIRE_PERMISSIONS)
+# Deprecated compatibility flag; declared command permissions are enforced when commands are enabled
 require_permissions = false
 
 # Fallback default location for /weather when no args provided (env: DEFAULT_LOCATION)
@@ -589,8 +593,8 @@ egress_denylist =
 workflows_allowlist =
 workflows_denylist =
 
-# Allowed outbound ports (comma-separated integers; default: 80,443)
-allowed_ports = 80,443
+# Allowed outbound ports (comma-separated integers; default: 80,443,8080)
+allowed_ports = 80,443,8080
 
 # Block private/reserved IP ranges by default (true/false)
 block_private = true
@@ -612,7 +616,7 @@ overlap = 200
 # jobs complete successfully even if no vectors are stored.
 allow_zero_embeddings_media_types = audio,video
 enable_contextual_chunking = false
-contextual_llm_model = gpt-3.5-turbo
+contextual_llm_model = gpt-6-luna
 context_window_size = None
 context_strategy = auto
 context_token_budget = 6000
@@ -626,6 +630,9 @@ CLAIMS_EMBED_MODEL_ID = ""
 CLAIMS_LLM_PROVIDER = ollama
 CLAIMS_LLM_TEMPERATURE = 0.1
 CLAIMS_LLM_MODEL =
+# Optional default verifier for generated artifacts. Blank means use the generation LLM unless the request chooses a verifier.
+CLAIMS_VERIFICATION_PROVIDER =
+CLAIMS_VERIFICATION_MODEL =
 CLAIMS_JOB_BUDGET_ENABLED = false
 CLAIMS_JOB_MAX_COST_USD =
 CLAIMS_JOB_MAX_TOKENS =
@@ -634,7 +641,7 @@ CLAIMS_REBUILD_ENABLED = false
 CLAIMS_REBUILD_INTERVAL_SEC = 3600
 CLAIMS_REBUILD_POLICY = missing
 CLAIMS_STALE_DAYS = 7
-contextual_llm_model = gpt-3.5-turbo
+contextual_llm_model = gpt-6-luna
 contextual_chunk_method = situate_context
 trusted_hf_remote_code_models = NovaSearch/stella_en_400M_v5, BAAI/bge
 max_models_in_memory = 3
@@ -660,6 +667,23 @@ FVA_FORCE_CLAIM_TYPES =
 FVA_MIN_CONFIDENCE_FOR_SKIP = 0.9
 
 [ClaimsMonitoring]
+CLAIMS_REVIEW_METRICS_SCHEDULER_ENABLED = false
+CLAIMS_REVIEW_METRICS_INTERVAL_SEC = 86400
+CLAIMS_REVIEW_METRICS_LOOKBACK_DAYS = 2
+CLAIMS_REVIEW_METRICS_JOBS_ENABLED = false
+CLAIMS_JOBS_ENABLED = false
+CLAIMS_JOBS_QUEUE = default
+CLAIMS_JOBS_MAX_RETRIES_REVIEW_METRICS = 3
+CLAIMS_CLUSTER_REBUILD_JOBS_ENABLED = false
+CLAIMS_JOBS_MAX_RETRIES_CLUSTER_REBUILD = 3
+# Execution ceilings may be lowered, not raised; positive integers only.
+CLAIMS_CLUSTER_REBUILD_MAX_EXACT_CLAIMS = 50000
+CLAIMS_CLUSTER_REBUILD_MAX_EMBEDDING_CLAIMS = 5000
+CLAIMS_CLUSTER_REBUILD_MAX_TEXT_BYTES = 33554432
+CLAIMS_CLUSTER_REBUILD_MAX_VECTOR_WIDTH = 4096
+CLAIMS_CLUSTER_REBUILD_MAX_EMBEDDING_COMPONENTS = 2000000
+CLAIMS_CLUSTER_REBUILD_MAX_SIMILARITY_COMPONENT_COMPARISONS = 50000000
+CLAIMS_CLUSTER_REBUILD_MAX_CLEANUP_REFERENCES = 50000
 CLAIMS_MONITORING_ENABLED = false
 CLAIMS_ALERT_THRESHOLD_DEFAULT = 0.2
 CLAIMS_REBUILD_MAX_QUEUE_ALERT = 1000
@@ -686,11 +710,13 @@ include_sibling_chunks = false
 sibling_window = 1
 include_parent_document = false
 parent_max_tokens = 1200
-default_llm_provider = openai
-default_llm_model = gpt-4o-mini
+# Leave blank to use the configured Chat provider and its model for QA.
+# Set both values to use a separate provider/model for RAG generation.
+default_llm_provider =
+default_llm_model =
 hyde_provider = openai
 
-hyde_model = gpt-4o-mini
+hyde_model = gpt-6-luna
 semantic_cache_enabled = true
 cache_similarity_threshold = 0.85
 enable_reranking = true
@@ -758,6 +784,11 @@ precomputed_spans_retention_days = 30
 implicit_feedback_enabled = true
 
 [Search-Agent]
+# Set false for Deep Research local FTS without embedding/vector initialization.
+deep_research_local_use_vector = true
+# Optional llama.cpp chat-template control; blank preserves the provider default.
+deep_research_llamacpp_enable_thinking =
+
 # Enable LLM-based query classification before search (routes queries intelligently)
 # Env override: SEARCH_QUERY_CLASSIFICATION=true|false (default false)
 search_query_classification = false
@@ -817,6 +848,13 @@ search_image_search = false
 # Env override: SEARCH_VIDEO_SEARCH=true|false (default false)
 search_video_search = false
 
+[Usage-Quotas]
+# Master switch for usage quotas: audio minutes, storage, chatbooks, media, workflows,
+# and billing-plan limits (env: USAGE_QUOTAS_ENABLED; legacy env:
+# LIMIT_ENFORCEMENT_ENABLED). Off by default: no quota applies until an operator turns
+# this on. Request rate limits are separate ([ResourceGovernor]).
+enabled = false
+
 [ResourceGovernor]
 # Global Resource Governor enable flag (env: RG_ENABLED)
 enabled = true
@@ -852,6 +890,37 @@ retention_days_cancelled = 60
 retention_days_quarantined = 90
 # non-terminal (queued/processing); 0 disables
 retention_days_nonterminal = 0
+
+[SlidesStandaloneHtml]
+# Standalone HTML generation is independently gated and disabled by default.
+enabled = false
+egress_enabled = false
+
+# HMAC secrets are environment-only: SLIDES_STANDALONE_HMAC_KEYS_JSON and
+# SLIDES_STANDALONE_HMAC_CURRENT_KEY_ID. Never put those secrets in this file
+# or a database. Source-free key lifecycle metadata is shared through the Jobs
+# store (implemented by the standalone generation registry).
+
+# Configure one exact target and include that same provider/model/adapter tuple
+# in allowed_targets_json. Endpoint identities come only from the built-in
+# adapter catalog; no endpoint/base URL, proxy, router, or fallback is accepted.
+default_provider =
+default_model =
+default_adapter_id =
+allowed_targets_json = []
+
+# Finite server-owned provider budgets. Timeouts can only be lowered from these
+# defaults. max_output_tokens defaults to 16,384 and may be raised only to the
+# fixed 32,768 safety ceiling.
+connect_timeout_seconds = 10
+read_timeout_seconds = 120
+overall_timeout_seconds = 180
+max_output_tokens = 16384
+
+# Effective exposure limits are clamped to these fixed V1 maxima.
+max_source_chars = 200000
+max_source_tokens = 50000
+max_provider_response_bytes = 8388608
 
 [Diarization]
 # VAD backend:
@@ -897,50 +966,51 @@ memory_efficient = false
 max_memory_mb = 2048
 
 [API]
-anthropic_model = claude-opus-4-20250514
+# Leave provider max_tokens blank for the bundled model budget.
+anthropic_model = claude-sonnet-4-6
 anthropic_streaming = True
 anthropic_temperature = 0.7
 anthropic_top_p = 0.95
 anthropic_min_p = 0.05
-anthropic_max_tokens = 4096
+anthropic_max_tokens =
 anthropic_api_timeout = 90
 anthropic_api_retry = 3
 anthropic_api_retry_delay = 1
-cohere_model = command-a-03-2025
+cohere_model = command-a-plus-05-2026
 cohere_streaming = True
 cohere_temperature = 0.7
-cohere_max_tokens = 4096
+cohere_max_tokens =
 cohere_api_timeout = 90
 cohere_api_retry = 3
 cohere_api_retry_delay = 1
-deepseek_model = deepseek-chat
+deepseek_model = deepseek-flash
 deepseek_streaming = True
 deepseek_temperature = 0.7
-deepseek_max_tokens = 4096
+deepseek_max_tokens =
 deepseek_api_timeout = 90
 deepseek_api_retry = 3
 deepseek_api_retry_delay = 1
-qwen_model = qwen-plus
+qwen_model = qwen3.7-plus
 qwen_streaming = True
 qwen_temperature = 0.7
 qwen_top_p = 0.8
-qwen_max_tokens = 4096
+qwen_max_tokens =
 qwen_api_timeout = 90
 qwen_api_retry = 3
 qwen_api_retry_delay = 1
 qwen_api_region = sg
 qwen_api_base_url = https://dashscope-intl.aliyuncs.com/compatible-mode/v1
-google_model = gemini-2.5-flash
+google_model = gemini-3.5-flash-lite
 google_streaming = True
 google_temperature = 0.7
-google_max_tokens = 4096
+google_max_tokens =
 google_api_timeout = 90
 google_api_retry = 3
 google_api_retry_delay = 1
-groq_model = llama-3.3-70b-versatile
+groq_model = openai/gpt-oss-120b
 groq_streaming = True
 groq_temperature = 0.7
-groq_max_tokens = 4096
+groq_max_tokens =
 groq_api_timeout = 90
 groq_api_retry = 3
 groq_api_retry_delay = 1
@@ -948,39 +1018,39 @@ huggingface_use_router_url_format = false
 huggingface_router_base_url = https://router.huggingface.co/hf-inference
 huggingface_api_base_url = https://router.huggingface.co/v1
 huggingface_api_chat_path = chat/completions
-huggingface_model = ServiceNow-AI/Apriel-1.6-15b-Thinker:together
+huggingface_model = Qwen/Qwen3.6-35B-A3B
 huggingface_streaming = True
 huggingface_temperature = 0.7
-huggingface_max_tokens = 4096
+huggingface_max_tokens =
 huggingface_api_timeout = 90
 huggingface_api_retry = 3
 huggingface_api_retry_delay = 1
-mistral_model = open-mistral-nemo
+mistral_model = mistral-small-2603
 mistral_streaming = True
 mistral_temperature = 0.7
-mistral_max_tokens = 4096
+mistral_max_tokens =
 mistral_api_timeout = 90
 mistral_api_retry = 3
 mistral_api_retry_delay = 1
-bedrock_model = anthropic.claude-3-5-sonnet-20241022-v2:0
+bedrock_model = openai.gpt-oss-20b-1:0
 bedrock_streaming = True
 bedrock_temperature = 0.7
 bedrock_top_p = 0.95
-bedrock_max_tokens = 4096
+bedrock_max_tokens =
 bedrock_api_timeout = 90
 bedrock_api_retry = 3
 bedrock_api_retry_delay = 1
-openai_model = gpt-4o
+openai_model = gpt-6-luna
 openai_streaming = False
 openai_temperature = 0.7
 openai_top_p = 0.95
-openai_max_tokens = 4096
+openai_max_tokens =
 openai_api_timeout = 90
 openai_api_retry = 3
 openai_api_retry_delay = 1
-model_for_summarization = gpt-4o
-openrouter_model = openai/gpt-4o-mini
-openrouter_max_tokens = 4096
+model_for_summarization = gpt-6-luna
+openrouter_model = google/gemini-3.1-flash-lite
+openrouter_max_tokens =
 openrouter_api_timeout = 90
 openrouter_api_retry = 3
 openrouter_api_retry_delay = 1
@@ -1059,7 +1129,7 @@ llama_max_tokens = 4096
 llama_api_timeout = 90
 llama_api_retry = 3
 llama_api_retry_delay = 1
-ooba_api_IP = http://192.168.2.235:5000/v1/chat/completions
+ooba_api_IP = http://127.0.0.1:5000/v1/chat/completions
 # text-generation-webui OpenAI routes accept the OpenAI payload; include model to be explicit
 # (docs/12 - OpenAI API.md; server will fall back to the loaded model if omitted).
 # ooba_model = <model_name_for_openai_endpoint>
@@ -1097,7 +1167,7 @@ vllm_api_timeout = 90
 vllm_api_retry = 3
 vllm_api_retry_delay = 1
 # Ollama API requires model (docs/api.md: POST /api/generate -> model required).
-ollama_api_IP =  http://192.168.2.216:11434/v1
+ollama_api_IP =  http://127.0.0.1:11434/v1
 ollama_model = gemma3:1b
 ollama_streaming = False
 ollama_temperature = 0.7
@@ -1152,8 +1222,9 @@ log_output_file =
 [STT-Settings]
 default_transcriber = parakeet
 default_stt_provider = parakeet
-default_batch_transcription_model = parakeet-tdt-0.6b-v3-onnx
-default_streaming_transcription_model = parakeet-tdt-0.6b-v3-onnx
+# auto resolves to parakeet-mlx on macOS and parakeet-tdt-0.6b-v3-onnx on Linux/Windows.
+default_batch_transcription_model = auto
+default_streaming_transcription_model = auto
 nemo_model_variant = onnx
 nemo_device = cpu
 nemo_cache_dir = ./models/nemo
@@ -1172,6 +1243,16 @@ mlx_overlap_duration = 5.0
 buffered_chunk_duration = 20.0
 buffered_total_buffer = 25.0
 buffered_merge_algo = lcs
+
+# --- audio.cpp external ASR server (disabled by default) ---
+# Environment override: STT_AUDIO_CPP_ENABLED
+audio_cpp_enabled = false
+# Environment override: STT_AUDIO_CPP_BASE_URL
+audio_cpp_base_url = http://127.0.0.1:8080
+# Environment override: STT_AUDIO_CPP_DEFAULT_MODEL
+audio_cpp_default_model =
+# Environment override: STT_AUDIO_CPP_TIMEOUT_SECONDS
+audio_cpp_timeout_seconds = 600
 
 # --- Custom Vocabulary (optional) ---
 # Path to a file with domain terms (one per line) or JSON list.
@@ -1381,7 +1462,8 @@ TTS_VOICE_STRICT_DURATION = false
 # API Route Toggles (optional)
 # ---------------------------------------------
 # Control which API route groups are included at startup.
-# You can also override via env vars:
+# Env vars override these only in a test runtime (pytest or TEST_MODE); in production this
+# section is authoritative:
 #   ROUTES_STABLE_ONLY=true|false
 #   ROUTES_DISABLE="sandbox,connectors"
 #   ROUTES_ENABLE="workflows"
@@ -1471,6 +1553,10 @@ web_scraper_ua_mode = fixed
 web_scraper_respect_robots = True
 # Shared outbound safety mode for scraping and websearch data-plane callers: compat|strict
 web_outbound_policy_mode = compat
+# Browser transport admission: auto|disabled|url_guarded|attested_proxy
+# auto allows legacy URL-guarded Playwright only in single_user + compat mode.
+# attested_proxy still requires a concrete in-process governed transport attestation.
+web_browser_transport_mode = auto
 web_scraper_preflight_analyzers = False
 web_scraper_preflight_timeout_s = 0
 web_scraper_preflight_scan_depth = default
@@ -1504,6 +1590,10 @@ per_user_overrides = True
 pii_enabled = False
 categories_enabled =
 runtime_overrides_file = tldw_Server_API/Config_Files/moderation_runtime_overrides.json
+# Per-surface narrowing (can only turn moderation off for a surface; see Docs/Code_Documentation/Moderation-Guardrails.md)
+# surface.rag.generation = false
+# Output stream buffer size in chars (env MODERATION_STREAM_BUFFER_CHARS)
+# stream_buffer_chars = 1024
 
 [Redis]
 redis_enabled = False
@@ -1515,6 +1605,9 @@ cache_ttl = 300
 
 [Web-Scraping]
 stealth_wait_ms = 5000
+# Positive byte limits up to 1073741824 (1 GiB); invalid or larger values use defaults.
+web_scraper_max_article_bytes = 16777216
+web_scraper_max_browser_transfer_bytes = 67108864
 # Ephemeral web-scraping result store tuning (env-only today):
 # - EPHEMERAL_STORE_TTL_SECONDS (default: 900)
 # - EPHEMERAL_STORE_MAX_ENTRIES (default: 256)

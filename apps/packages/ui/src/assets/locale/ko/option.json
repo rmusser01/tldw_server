@@ -600,7 +600,7 @@
     "reviewStorageCapWarning_one": "{{count}}개 파일이 로컬 초안 한도({{cap}})를 초과했습니다. 오디오/비디오를 저장하기 전에 소스를 첨부하세요.",
     "reviewStorageCapWarning_other": "{{count}}개 파일이 로컬 초안 한도({{cap}})를 초과했습니다. 오디오/비디오를 저장하기 전에 소스를 첨부하세요.",
     "storeAfterReview": "검토 후 저장",
-    "reviewBeforeStorage": "저장 전에 검토",
+    "reviewBeforeStorage": "저장하기 전에 추출된 콘텐츠 검토",
     "reviewBeforeStorageHint": "지금 처리한 뒤 서버에 저장하기 전에 로컬에서 초안을 편집하세요.",
     "reviewEnabled": "검토 모드",
     "reviewStorageCap": "로컬 초안은 {{cap}}개로 제한됩니다.",
@@ -789,7 +789,8 @@
     "collapseSidebar": "사이드바 접기",
     "titlePlaceholder": "제목",
     "keywordsEditorPlaceholder": "키워드(태그)",
-    "tagsHelp": "키워드는 왼쪽의 키워드 필터로 이 노트를 찾는 데 도움이 됩니다."
+    "tagsHelp": "키워드는 왼쪽의 키워드 필터로 이 노트를 찾는 데 도움이 됩니다.",
+    "offlineSaveUnavailable": "계정과 로컬 저장소가 확인될 때까지 오프라인 저장을 사용할 수 없습니다. 변경 사항은 저장되지 않은 상태로 유지됩니다."
   },
   "tts": {
     "playground": "TTS 플레이그라운드"

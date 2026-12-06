@@ -10,17 +10,23 @@ job management, conflict resolution, and user isolation.
 """
 
 import pytest
+import asyncio
 import json
 import tempfile
 import zipfile
 import os
 import shutil
 from unittest.mock import MagicMock, patch, AsyncMock
-from datetime import datetime
+from datetime import datetime, timezone
 from uuid import uuid4
 from pathlib import Path
 
-from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService
+from tldw_Server_API.app.core.Chatbooks.chatbook_service import (
+    ChatbookJobLimits,
+    ChatbookService,
+    _ACCOUNT_RESTORE_PAYLOAD_KEY,
+    _build_import_result,
+)
 from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
     ChatbookManifest,
     ChatbookContent,
@@ -33,6 +39,7 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
     ContentType,
     ConflictResolution,
 )
+from tldw_Server_API.app.core.Chatbooks.exceptions import JobError, QuotaExceededError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 
@@ -96,6 +103,59 @@ def sample_manifest():
     )
 
 
+def test_conversation_pipeline_omits_and_distrusts_local_startup(service: ChatbookService, tmp_path: Path) -> None:
+    """Real collection/import must not transport authority from private local history."""
+    from tldw_Server_API.app.core.Chat.assistant_startup import AssistantStartup, decode_assistant_startup
+
+    db = CharactersRAGDB(tmp_path / "startup-transport.db", client_id="test_user")
+    service.db = db
+    try:
+        db.workspace_store.upsert_workspace("chatbook-private-origin-marker", "Private origin")
+        character_id = db.add_character_card({"name": "Transport", "system_prompt": "Help."})
+        source_id = db.add_conversation(
+            {"title": "Transport source", "character_id": character_id},
+            assistant_startup=AssistantStartup(
+                source="workspace_default", workspace_id="chatbook-private-origin-marker", workspace_version=1,
+            ),
+        )
+        db.add_message({"conversation_id": source_id, "sender": "user", "content": "Keep this message."})
+        manifest = ChatbookManifest(version=ChatbookVersion.V1, name="Startup boundary", description="Local only")
+        content = ChatbookContent()
+        service._collect_conversations([source_id], tmp_path, manifest, content)
+        assert source_id in content.conversations
+        item = next(item for item in manifest.content_items if item.id == source_id)
+        export_path = tmp_path / item.file_path
+        encoded = export_path.read_bytes()
+        for forbidden in (b"assistant_startup", b"assistant_startup_json", b"chatbook-private-origin-marker"):
+            assert forbidden not in encoded
+            assert forbidden not in json.dumps(content.conversations).encode()
+
+        payload = json.loads(encoded)
+        payload["name"] = "Imported startup boundary"
+        payload["assistant_startup"] = {
+            "schema_version": 1, "source": "workspace_default",
+            "workspace_id": "forged-private-origin", "workspace_version": 99,
+        }
+        payload["assistant_startup_json"] = json.dumps(payload["assistant_startup"])
+        export_path.write_text(json.dumps(payload), encoding="utf-8")
+        status = ImportJob(job_id="startup-import", user_id="test_user", status=ImportStatus.PENDING, chatbook_path="local")
+        service._import_conversations(
+            tmp_path, manifest, [source_id], ConflictResolution.SKIP, prefix_imported=False, status=status,
+        )
+        assert status.failed_items == 0, status.warnings
+        imported = db.search_conversations_by_title("Imported startup boundary", character_id=character_id)
+        assert len(imported) == 1
+        assert imported[0]["id"] != source_id
+        assert decode_assistant_startup(imported[0]["assistant_startup_json"]).model_dump() == {
+            "schema_version": 1, "source": "unknown", "workspace_id": None, "workspace_version": None,
+        }
+        messages = db.get_messages_for_conversation(imported[0]["id"])
+        assert [message["content"] for message in messages] == ["Keep this message."]
+        assert db.get_conversation_by_id(source_id)["assistant_startup_json"] is not None
+    finally:
+        db.close_all_connections()
+
+
 @pytest.fixture
 def sample_content_items():
     """Create sample content items."""
@@ -155,9 +215,21 @@ class TestChatbookService:
         assert result["job_id"] == job_id
         assert result["status"] == "pending"
 
-        # Check job was saved - looking for INSERT OR REPLACE
+        # Check the job was saved with the shared conflict-update contract.
         call_args = mock_db.execute_query.call_args[0]
-        assert "INSERT OR REPLACE INTO export_jobs" in call_args[0]
+        assert "INSERT INTO export_jobs" in call_args[0] and "ON CONFLICT(job_id) DO UPDATE SET" in call_args[0]
+
+    @pytest.mark.asyncio
+    async def test_create_chatbook_sync_wrapper_reraises_cancelled_error(self, service):
+        """Task cancellation should not be converted into a failed export result."""
+        service._collect_notes = MagicMock(side_effect=asyncio.CancelledError())
+
+        with pytest.raises(asyncio.CancelledError):
+            await service._create_chatbook_sync_wrapper(
+                name="Cancelled Export",
+                description="cancel test",
+                content_selections={ContentType.NOTE: ["note-1"]},
+            )
 
     def test_get_media_db_uses_shared_factory_and_caches_result(self, mock_db, tmp_path, monkeypatch):
         """Media DB lookup should use the shared factory and cache the instance."""
@@ -675,12 +747,13 @@ class TestChatbookService:
     @pytest.mark.asyncio
     async def test_export_manifest_total_size_bytes_matches_archive(self, service):
         """Exported manifest should report the final archive size."""
-        success, _message, export_path = await service.create_chatbook(
-            name="Size Check",
-            description="Ensure manifest size is accurate",
-            content_selections={},
-            async_mode=False
-        )
+        with patch.object(service, "_collect_conversations"):
+            success, _message, export_path = await service.create_chatbook(
+                name="Size Check",
+                description="Ensure manifest size is accurate",
+                content_selections={ContentType.CONVERSATION: ["size-check"]},
+                async_mode=False
+            )
         assert success is True
         assert export_path is not None
 
@@ -740,12 +813,13 @@ class TestChatbookService:
     async def test_export_filename_truncates_long_names(self, service):
         """Export filenames should stay within filesystem limits for long names."""
         long_name = "a" * 300
-        success, _message, export_path = await service.create_chatbook(
-            name=long_name,
-            description="Long name export",
-            content_selections={},
-            async_mode=False,
-        )
+        with patch.object(service, "_collect_conversations"):
+            success, _message, export_path = await service.create_chatbook(
+                name=long_name,
+                description="Long name export",
+                content_selections={ContentType.CONVERSATION: ["filename-check"]},
+                async_mode=False,
+            )
         assert success is True
         assert export_path is not None
 
@@ -783,15 +857,151 @@ class TestChatbookService:
             "content_summary": {},
         }
 
-    def test_import_skips_unsupported_content_types(self, service, tmp_path):
-        """Unsupported content types should be skipped with warnings."""
+    @pytest.mark.asyncio
+    async def test_async_export_rejects_when_concurrent_quota_is_full(self, tmp_path, monkeypatch):
+        """Async export admission checks and inserts the Chatbooks job atomically."""
+        monkeypatch.delenv("CHATBOOKS_DISABLE_QUOTAS", raising=False)
+        monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+        monkeypatch.delenv("TEST_MODE", raising=False)
+        monkeypatch.delenv("TESTING", raising=False)
+        monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+
+        db = CharactersRAGDB(db_path=str(tmp_path / "quota.db"), client_id="quota-test")
+        service = ChatbookService(user_id="123", db=db, user_tier="free")
+
+        async def _fixed_limits() -> ChatbookJobLimits:
+            """This user's resolved concurrency cap (spec 2 §4), fixed for the test."""
+            return ChatbookJobLimits(concurrent_jobs=2)
+
+        monkeypatch.setattr(service, "_resolve_job_limits", _fixed_limits)
+
+        for index in range(2):
+            service._save_export_job(
+                ExportJob(
+                    job_id=f"existing-{index}",
+                    user_id="123",
+                    status=ExportStatus.PENDING,
+                    chatbook_name=f"Existing {index}",
+                    created_at=datetime.now(timezone.utc),
+                )
+            )
+
+        with pytest.raises(QuotaExceededError) as exc_info:
+            await service.create_chatbook(
+                name="Over quota",
+                description="Should be rejected",
+                content_selections={},
+                async_mode=True,
+            )
+
+        assert "Maximum concurrent jobs (2)" in str(exc_info.value)
+        assert exc_info.value.context["quota_type"] == "concurrent_jobs"
+        assert exc_info.value.context["limit"] == 2
+        assert service.count_export_jobs(status=ExportStatus.PENDING.value) == 2
+
+    @pytest.mark.asyncio
+    async def test_sync_export_rejects_when_concurrent_quota_is_full(self, tmp_path, monkeypatch):
+        """Sync export uses the same Chatbooks admission check before building an archive."""
+        monkeypatch.delenv("CHATBOOKS_DISABLE_QUOTAS", raising=False)
+        monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+        monkeypatch.delenv("TEST_MODE", raising=False)
+        monkeypatch.delenv("TESTING", raising=False)
+        monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+
+        db = CharactersRAGDB(db_path=str(tmp_path / "sync-quota.db"), client_id="sync-quota-test")
+        service = ChatbookService(user_id="123", db=db, user_tier="free")
+
+        async def _fixed_limits() -> ChatbookJobLimits:
+            """This user's resolved concurrency cap (spec 2 §4), fixed for the test."""
+            return ChatbookJobLimits(concurrent_jobs=2)
+
+        monkeypatch.setattr(service, "_resolve_job_limits", _fixed_limits)
+
+        for index in range(2):
+            service._save_export_job(
+                ExportJob(
+                    job_id=f"existing-sync-{index}",
+                    user_id="123",
+                    status=ExportStatus.PENDING,
+                    chatbook_name=f"Existing sync {index}",
+                    created_at=datetime.now(timezone.utc),
+                )
+            )
+
+        with pytest.raises(QuotaExceededError) as exc_info:
+            await service.create_chatbook(
+                name="Over sync quota",
+                description="Should be rejected before archive work",
+                content_selections={},
+                async_mode=False,
+            )
+
+        assert "Maximum concurrent jobs (2)" in str(exc_info.value)
+        assert service.count_export_jobs(status=ExportStatus.PENDING.value) == 2
+
+    def test_postgres_quota_admission_lock_precedes_job_insert(self, monkeypatch):
+        """Postgres quota admission serializes count-and-insert with an advisory transaction lock."""
+        monkeypatch.delenv("CHATBOOKS_DISABLE_QUOTAS", raising=False)
+
+        class _BackendType:
+            value = "postgresql"
+
+        class _Transaction:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        class _PostgresQuotaDB:
+            backend_type = _BackendType()
+
+            def __init__(self):
+                self.calls = []
+
+            def transaction(self):
+                return _Transaction()
+
+            def execute_query(self, query, params=None, *, commit=False, script=False):
+                self.calls.append((query, params, commit, script))
+                if "COUNT(1)" in query:
+                    return [(0,)]
+                return []
+
+        db = _PostgresQuotaDB()
+        service = object.__new__(ChatbookService)
+        service.user_id = "123"
+        service.user_tier = "free"
+        service.db = db
+
+        service._save_export_job_with_quota(
+            ExportJob(
+                job_id="new-export",
+                user_id="123",
+                status=ExportStatus.PENDING,
+                chatbook_name="New export",
+                created_at=datetime.now(timezone.utc),
+            ),
+            ChatbookJobLimits(),
+        )
+
+        queries = [call[0] for call in db.calls]
+        lock_index = next(index for index, query in enumerate(queries) if "pg_advisory_xact_lock" in query)
+        insert_index = next(
+            index
+            for index, query in enumerate(queries)
+            if "INSERT INTO export_jobs" in query and "ON CONFLICT(job_id) DO UPDATE SET" in query
+        )
+        assert lock_index < insert_index
+
+    def test_import_skips_media_when_restore_flag_is_false(self, service, tmp_path):
+        """Explicitly disabled media restore should skip media content with warnings."""
         manifest = ChatbookManifest(
             version=ChatbookVersion.V1,
-            name="Unsupported Types",
-            description="Media and prompts are skipped",
+            name="Media Disabled",
+            description="Media is skipped when import_media is false",
             content_items=[
                 ContentItem(id="m1", type=ContentType.MEDIA, title="Media 1"),
-                ContentItem(id="p1", type=ContentType.PROMPT, title="Prompt 1"),
             ],
         )
 
@@ -804,7 +1014,7 @@ class TestChatbookService:
             content_selections=None,
             conflict_resolution=ConflictResolution.SKIP,
             prefix_imported=False,
-            import_media=True,
+            import_media=False,
             import_embeddings=False,
         )
 
@@ -812,7 +1022,7 @@ class TestChatbookService:
         assert "skipped" in message.lower()
         assert details is not None
         assert details["imported_items"] == {}
-        assert any("unsupported content type" in warning.lower() for warning in details["warnings"])
+        assert any("import_media=false" in warning for warning in details["warnings"])
 
     def test_import_conversation_missing_character_falls_back(self, service, mock_db, tmp_path):
         """Missing character_id should fall back to default with a warning."""
@@ -982,6 +1192,139 @@ class TestChatbookService:
 
         call_args = mock_to_thread.await_args.args
         assert call_args[3] is ConflictResolution.SKIP
+
+    @pytest.mark.asyncio
+    async def test_async_import_job_persists_source_format_metadata(self, service):
+        """Async import status keeps the source format needed by polling clients."""
+        sample_path = service.import_dir / "openwebui.json"
+        sample_path.write_text("[]", encoding="utf-8")
+        saved_jobs = []
+        service._save_import_job_with_quota = lambda job, _limits=None: saved_jobs.append(job)
+        service._core_jobs = MagicMock()
+        service._core_jobs.create_job.return_value = {"id": 1}
+
+        success, _message, job_id = await service.import_chatbook(
+            file_path=str(sample_path),
+            source_format="openwebui_json",
+            async_mode=True,
+        )
+
+        assert success is True
+        assert job_id
+        assert saved_jobs[0].metadata["source_format"] == "openwebui_json"
+
+    @pytest.mark.asyncio
+    async def test_async_import_job_stores_safe_source_filename(self, service):
+        """Async jobs retain a user-facing filename without persisting a client path."""
+        sample_path = service.import_dir / "import_0123456789abcdef0123456789abcdef_backup.chatbook"
+        sample_path.write_text("dummy")
+        captured: dict[str, ImportJob] = {}
+
+        class _CoreJobs:
+            def create_job(self, **_kwargs):
+                return {"id": 1}
+
+        service._core_jobs = _CoreJobs()
+
+        def _capture_job(job: ImportJob, _limits: ChatbookJobLimits | None = None) -> None:
+            captured["job"] = job
+
+        with patch.object(service, "_save_import_job_with_quota", side_effect=_capture_job):
+            success, _message, _job_id = await service.import_chatbook(
+                file_path=str(sample_path),
+                async_mode=True,
+                source_filename="/Users/tester/backup.chatbook",
+            )
+
+        assert success is True
+        assert captured["job"].metadata["source_filename"] == "backup.chatbook"
+        assert "/Users/" not in captured["job"].metadata["source_filename"]
+
+    def test_delete_finished_jobs_removes_every_batch(self, service):
+        """Bulk history removal is not limited to the first displayed page."""
+        export_jobs = {
+            f"export-{index}": ExportJob(
+                job_id=f"export-{index}",
+                user_id=service.user_id,
+                status=ExportStatus.COMPLETED,
+                chatbook_name=f"Backup {index}",
+            )
+            for index in range(51)
+        }
+        import_jobs = {
+            f"import-{index}": ImportJob(
+                job_id=f"import-{index}",
+                user_id=service.user_id,
+                status=ImportStatus.COMPLETED,
+                chatbook_path=f"backup-{index}.chatbook",
+            )
+            for index in range(51)
+        }
+
+        def _list_exports(status=None, limit=100, offset=0, *, raise_on_error=False):
+            if status != ExportStatus.COMPLETED.value:
+                return []
+            return list(export_jobs.values())[:limit]
+
+        def _list_imports(status=None, limit=100, offset=0, *, raise_on_error=False):
+            if status != ImportStatus.COMPLETED.value:
+                return []
+            return list(import_jobs.values())[:limit]
+
+        def _delete_export(job_id, delete_file=True):
+            return export_jobs.pop(job_id, None) is not None
+
+        def _delete_import(job_id):
+            return import_jobs.pop(job_id, None) is not None
+
+        with (
+            patch.object(service, "list_export_jobs", side_effect=_list_exports),
+            patch.object(service, "list_import_jobs", side_effect=_list_imports),
+            patch.object(service, "delete_export_job", side_effect=_delete_export),
+            patch.object(service, "delete_import_job", side_effect=_delete_import),
+        ):
+            result = service.delete_finished_jobs(batch_size=50)
+
+        assert result == {
+            "export_jobs_removed": 51,
+            "import_jobs_removed": 51,
+        }
+        assert export_jobs == {}
+        assert import_jobs == {}
+
+    def test_delete_finished_jobs_propagates_listing_failures(self, service, mock_db):
+        """Bulk removal must not report success when a database read fails."""
+        mock_db.execute_query.side_effect = OSError("database unavailable")
+
+        with pytest.raises(OSError, match="database unavailable"):
+            service.delete_finished_jobs()
+
+    def test_delete_export_job_preserves_history_when_archive_delete_fails(
+        self,
+        service,
+        mock_db,
+    ):
+        """Archive removal failure keeps the job record available for retry."""
+        archive_path = service.export_dir / "backup.chatbook"
+        archive_path.write_bytes(b"backup")
+        job = ExportJob(
+            job_id="export-delete-failure",
+            user_id=service.user_id,
+            status=ExportStatus.COMPLETED,
+            chatbook_name="Backup",
+            output_path=str(archive_path),
+        )
+        mock_db.reset_mock()
+
+        with (
+            patch.object(service, "_get_export_job", return_value=job),
+            patch.object(Path, "unlink", side_effect=OSError("read-only storage")),
+            pytest.raises(JobError, match="history was preserved"),
+        ):
+            service.delete_export_job(job.job_id)
+
+        assert archive_path.exists()
+        mock_db.execute_query.assert_not_called()
 
     def test_get_statistics(self, service, mock_db):
         """Test getting import/export statistics."""
@@ -1636,3 +1979,34 @@ class TestGap6BinaryLimitTruncationMetadata:
         trunc = manifest.truncation["embeddings"]
         assert trunc["truncated"] is True
         assert "big_col" in trunc.get("binary_limited_collections", [])
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("total", "successful", "failed", "skipped", "expected"),
+    [
+        (2, 1, 1, 0, (False, "Import incomplete: 1/2 items failed; 1 imported, 0 skipped")),
+        (2, 2, 0, 0, (True, "Successfully imported 2/2 items")),
+        (0, 0, 0, 0, (True, "Import completed: No items to import")),
+        (2, 0, 0, 2, (True, "Import completed: All 2 items were skipped")),
+        (2, 0, 0, 0, (False, "No items were imported")),
+    ],
+)
+def test_import_result_preserves_partial_counts_and_private_finalize_payload(total, successful, failed, skipped, expected):
+    job = ImportJob(
+        job_id="result", user_id="test_user", status=ImportStatus.PENDING, chatbook_path="local",
+        total_items=total, processed_items=total, successful_items=successful, failed_items=failed,
+        skipped_items=skipped, warnings=["retained"],
+    )
+    imported = {"notes": successful}
+    inventory = {"total": total}
+    non_restorable = {"source_files": 1}
+    private = {"preferences": {"retained_for_finalize": True}}
+    ok, message, result = _build_import_result(job, imported, inventory, non_restorable, private)
+    assert (ok, message) == expected  # nosec B101 -- Failed items outrank successes; empty/skipped outcomes retain their messages.
+    assert result == {  # nosec B101 -- Partial counts and the private finalize payload must survive this internal result.
+        "imported_items": imported, "warnings": ["retained"], "total_items": total, "processed_items": total,
+        "successful_items": successful, "failed_items": failed, "skipped_items": skipped,
+        "inventory_summary": inventory, "skipped_non_restorable": non_restorable,
+        _ACCOUNT_RESTORE_PAYLOAD_KEY: private,
+    }
+    assert result["warnings"] is not job.warnings  # nosec B101 -- Result consumers must not mutate the job's warning list.

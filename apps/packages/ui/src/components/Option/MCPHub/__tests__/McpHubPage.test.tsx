@@ -14,17 +14,8 @@ vi.mock("../PathScopesTab", () => ({
   PathScopesTab: () => <div>path scopes tab</div>
 }))
 vi.mock("../WorkspaceSetsTab", () => ({
-  WorkspaceSetsTab: ({
-    focusWorkspaceId
-  }: {
-    focusWorkspaceId?: string | null
-  }) => (
-    <div>
-      workspace sets tab
-      <span data-testid="workspace-sets-focus">
-        {focusWorkspaceId ?? "no workspace context"}
-      </span>
-    </div>
+  WorkspaceSetsTab: ({focusSource, focusWorkspaceId}: {focusSource?: string; focusWorkspaceId?: string}) => (
+    <div>workspace sets tab <span>{focusSource} {focusWorkspaceId}</span></div>
   )
 }))
 vi.mock("../SharedWorkspacesTab", () => ({
@@ -34,13 +25,47 @@ vi.mock("../ApprovalPoliciesTab", () => ({
   ApprovalPoliciesTab: () => <div>approvals tab</div>
 }))
 vi.mock("../ToolCatalogsTab", () => ({
-  ToolCatalogsTab: () => <div>catalog tab</div>
+  ToolCatalogsTab: ({
+    onOpenServerSetup,
+    onOpenServerCredentials,
+    onOpenServerConfig
+  }: {
+    onOpenServerSetup?: () => void
+    onOpenServerCredentials?: (serverId: string) => void
+    onOpenServerConfig?: (serverId: string) => void
+  }) => (
+    <div>
+      catalog tab
+      <button type="button" onClick={onOpenServerSetup}>
+        catalog add server
+      </button>
+      <button type="button" onClick={() => onOpenServerCredentials?.("docs-managed")}>
+        catalog fix credentials
+      </button>
+      <button type="button" onClick={() => onOpenServerConfig?.("docs-managed")}>
+        catalog open config
+      </button>
+    </div>
+  )
 }))
 vi.mock("../ExternalServersTab", () => ({
-  ExternalServersTab: () => <div>credentials tab</div>
-}))
-vi.mock("../DeploymentDiagnosticsPanel", () => ({
-  DeploymentDiagnosticsPanel: () => <div>deployment diagnostics</div>
+  ExternalServersTab: ({
+    drillTarget,
+    onOpenToolCatalog
+  }: {
+    drillTarget?: { action?: string; object_id?: string } | null
+    onOpenToolCatalog?: () => void
+  }) => (
+    <div>
+      credentials tab
+      {drillTarget?.object_id ? (
+        <span>{`drill ${drillTarget.object_id} ${drillTarget.action}`}</span>
+      ) : null}
+      <button type="button" onClick={onOpenToolCatalog}>
+        open catalog from credentials row
+      </button>
+    </div>
+  )
 }))
 vi.mock("../GovernanceAuditTab", () => ({
   GovernanceAuditTab: ({ onOpen }: { onOpen?: (target: { tab: string; object_kind: string; object_id: string }) => void }) => (
@@ -81,24 +106,44 @@ const renderMcpHubPage = (initialEntry = "/mcp-hub") =>
   )
 
 describe("McpHubPage", () => {
-  it("renders a compact status summary before workflow detail", () => {
+  it("forwards the focused workspace from the Research Workspace handoff", () => {
+    renderMcpHubPage("/mcp-hub?workflow=workspaces&view=workspace-sets&workspace_id=last-workspace&source=research-workspace")
+    expect(screen.getByText("research-workspace last-workspace")).toBeTruthy()
+  })
+
+  it("exposes one route-level semantic heading", () => {
     renderMcpHubPage()
 
-    const summary = screen.getByTestId("mcp-hub-status-summary")
+    expect(screen.getByRole("heading", { level: 1, name: "MCP Hub" })).toBeTruthy()
+  })
+
+  it("renders workflow shortcuts without implying live readiness", () => {
+    renderMcpHubPage()
+
+    expect(screen.queryByLabelText("MCP Hub status summary")).toBeNull()
+    const shortcuts = screen.getByRole("navigation", {
+      name: "MCP Hub workflow shortcuts"
+    })
     const workflows = screen.getByTestId("mcp-hub-workflows")
 
-    expect(summary.compareDocumentPosition(workflows)).toBe(
+    expect(shortcuts.compareDocumentPosition(workflows)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING
     )
-    expect(within(summary).getByText("Servers & Credentials")).toBeTruthy()
-    expect(within(summary).getByText("Policy Assignments")).toBeTruthy()
-    expect(within(summary).getByText("Approvals")).toBeTruthy()
-    expect(within(summary).getByText("Workspace Boundaries")).toBeTruthy()
-    expect(within(summary).getByText("Audit Findings")).toBeTruthy()
+    expect(within(shortcuts).getByText("Servers & Credentials")).toBeTruthy()
+    expect(within(shortcuts).getByText("Policy Assignments")).toBeTruthy()
+    expect(within(shortcuts).getByText("Approvals")).toBeTruthy()
+    expect(within(shortcuts).getByText("Workspace Boundaries")).toBeTruthy()
+    expect(within(shortcuts).getByText("Audit Findings")).toBeTruthy()
+    expect(
+      within(shortcuts).queryByText(/ready|healthy|configured|degraded/i)
+    ).toBeNull()
+    expect(
+      within(shortcuts).queryByText(/setup workflow|access workflow|governance workflow|workspaces workflow|audit workflow/i)
+    ).toBeNull()
     expect(screen.getByTestId("mcp-hub-workflow-setup")).toBeTruthy()
   })
 
-  it("opens existing workflow views from status summary actions", async () => {
+  it("opens existing workflow views from shortcut actions", async () => {
     const user = userEvent.setup()
     renderMcpHubPage()
 
@@ -141,12 +186,6 @@ describe("McpHubPage", () => {
     )
   })
 
-  it("shows deployment diagnostics in the Setup workflow", () => {
-    renderMcpHubPage()
-
-    expect(screen.getByText("deployment diagnostics")).toBeTruthy()
-  })
-
   it("derives the active workflow and view from query state", () => {
     renderMcpHubPage("/mcp-hub?workflow=access&view=assignments")
 
@@ -155,19 +194,6 @@ describe("McpHubPage", () => {
       "aria-pressed",
       "true"
     )
-  })
-
-  it("passes research workspace query context into Workspace Sets", () => {
-    renderMcpHubPage(
-      "/mcp-hub?workflow=setup&view=workspace-sets&workspace_id=rw-1&source=research-workspace"
-    )
-
-    expect(screen.getByText("workspace sets tab")).toBeTruthy()
-    expect(screen.getByTestId("mcp-hub-workflow-workspaces")).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    )
-    expect(screen.getByTestId("workspace-sets-focus")).toHaveTextContent("rw-1")
   })
 
   it("updates query state when selecting a workflow", async () => {
@@ -217,6 +243,50 @@ describe("McpHubPage", () => {
     expect(screen.getByTestId("mcp-hub-workflow-access")).toHaveAttribute(
       "aria-pressed",
       "true"
+    )
+  })
+
+  it("routes from external server row actions to the Tool Catalog view", async () => {
+    const user = userEvent.setup()
+    renderMcpHubPage()
+
+    await user.click(screen.getByRole("button", { name: /open catalog from credentials row/i }))
+
+    expect(screen.getByText("catalog tab")).toBeTruthy()
+    expect(screen.getByTestId("mcp-hub-workflow-setup")).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    )
+    expect(screen.getByTestId("location-probe")).toHaveTextContent(
+      "/mcp-hub?workflow=setup&view=tool-catalogs"
+    )
+  })
+
+  it("routes Tool Catalog recovery actions back to server setup and credentials", async () => {
+    const user = userEvent.setup()
+    renderMcpHubPage("/mcp-hub?workflow=setup&view=tool-catalogs")
+
+    await user.click(screen.getByRole("button", { name: /catalog add server/i }))
+
+    expect(screen.getByText("credentials tab")).toBeTruthy()
+    expect(screen.getByTestId("location-probe")).toHaveTextContent(
+      "/mcp-hub?workflow=setup&view=credentials"
+    )
+
+    await user.click(screen.getByRole("button", { name: /open catalog from credentials row/i }))
+    await user.click(screen.getByRole("button", { name: /catalog fix credentials/i }))
+
+    expect(screen.getByText("drill docs-managed focus")).toBeTruthy()
+    expect(screen.getByTestId("location-probe")).toHaveTextContent(
+      "/mcp-hub?workflow=setup&view=credentials"
+    )
+
+    await user.click(screen.getByRole("button", { name: /open catalog from credentials row/i }))
+    await user.click(screen.getByRole("button", { name: /catalog open config/i }))
+
+    expect(screen.getByText("drill docs-managed edit")).toBeTruthy()
+    expect(screen.getByTestId("location-probe")).toHaveTextContent(
+      "/mcp-hub?workflow=setup&view=credentials"
     )
   })
 })

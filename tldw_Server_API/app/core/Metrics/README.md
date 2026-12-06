@@ -134,6 +134,7 @@ export METRICS_SAMPLE_RATE=1.0
 - `llm_tokens_used_total` - Tokens consumed (counter)
 - `llm_request_duration_seconds` - LLM request duration (histogram)
 - `llm_cost_dollars` - Cumulative API costs (counter)
+- `llm_quota_refusals_total` - LLM work refused because a user was over an LLM quota (counter, label `category`)
 
 ### RAG Metrics
 - `rag_queries_total` - RAG queries (counter)
@@ -298,9 +299,9 @@ Count function invocations:
 ```python
 @count_calls(
     metric_name="function_calls_total",
-    label_extractor=lambda *args, **kwargs: {"user_id": kwargs.get("user_id")}
+    label_extractor=lambda *args, **kwargs: {"operation": kwargs.get("operation", "default")}
 )
-def process_user_request(user_id: str):
+def process_request(operation: str):
     pass
 ```
 
@@ -650,7 +651,6 @@ observe_histogram("evaluation_duration_seconds", duration)
 - `tldw_Server_API/app/core/Metrics/traces.py`: tracer provider, context propagation, span helpers
 - `tldw_Server_API/app/core/Metrics/decorators.py`: `@track_metrics`, `@measure_latency`, `@count_calls`, `@track_llm_usage`, `@cache_metrics`
 - `tldw_Server_API/app/core/Metrics/http_middleware.py`: `HTTPMetricsMiddleware` for per-route request count/latency
-- `tldw_Server_API/app/core/Metrics/logger_config.py`: logging integration and metrics-safe logger setup
 - `tldw_Server_API/app/core/Metrics/metrics_logger.py`: legacy compatibility helpers (migrate to registry helpers)
 
 ### Adding New Metrics
@@ -677,10 +677,10 @@ reg.register(
 - Endpoints
   - Core metrics (Prometheus): `tldw_Server_API/app/main.py:2701`
   - Core metrics (JSON): `tldw_Server_API/app/main.py:2758`
-  - Embeddings service metrics (admin): `tldw_Server_API/app/api/v1/endpoints/embeddings_v5_production_enhanced.py:2608`
+  - Embeddings service metrics (admin): `get_metrics` in `tldw_Server_API/app/api/v1/endpoints/embeddings_v5_production_enhanced.py`
   - Evaluations metrics endpoint: `tldw_Server_API/app/api/v1/endpoints/evaluations/evaluations_unified.py`
   - Media ingestion metrics usage: `tldw_Server_API/app/api/v1/endpoints/media/`
-  - Chat request metrics usage: `tldw_Server_API/app/api/v1/endpoints/chat.py:708`, `tldw_Server_API/app/api/v1/endpoints/chat.py:3082`
+  - Chat request metrics usage: `tldw_Server_API/app/api/v1/endpoints/chat.py` (the handler) and `tldw_Server_API/app/core/Chat/completion_execution.py` (the provider call, counters and response size)
   - HTTP middleware class: `tldw_Server_API/app/core/Metrics/http_middleware.py:10`
 - Schemas
   - N/A (metrics are exported via Prometheus and JSON; no dedicated Pydantic schemas)

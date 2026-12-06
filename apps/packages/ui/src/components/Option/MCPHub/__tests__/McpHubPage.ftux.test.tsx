@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi, beforeEach } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { MemoryRouter } from "react-router-dom"
@@ -38,18 +39,46 @@ vi.mock("../CapabilityMappingsTab", () => ({
   CapabilityMappingsTab: () => <div>capability mappings tab</div>
 }))
 
+const serviceMocks = vi.hoisted(() => ({
+  getMcpToolsRecoveryStatus: vi.fn()
+}))
+
+vi.mock("@/services/tldw/domains/setup-onboarding", () => ({
+  setupOnboardingMethods: {
+    getMcpToolsRecoveryStatus: serviceMocks.getMcpToolsRecoveryStatus
+  }
+}))
+
 import { McpHubPage } from "../McpHubPage"
 
-const renderMcpHubPage = () =>
-  render(
-    <MemoryRouter initialEntries={["/mcp-hub"]}>
-      <McpHubPage />
-    </MemoryRouter>
+const renderMcpHubPage = () => {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: {
+        retry: false
+      }
+    }
+  })
+
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={["/mcp-hub"]}>
+        <McpHubPage />
+      </MemoryRouter>
+    </QueryClientProvider>
   )
+}
 
 describe("McpHubPage FTUX", () => {
   beforeEach(() => {
     localStorage.clear()
+    serviceMocks.getMcpToolsRecoveryStatus.mockRejectedValue(
+      new Error("First-run status unavailable")
+    )
+  })
+
+  afterEach(() => {
+    vi.clearAllMocks()
   })
 
   it("renders the subtitle with Model Context Protocol text", () => {
@@ -60,7 +89,9 @@ describe("McpHubPage FTUX", () => {
   it("shows the explainer card on first visit", () => {
     renderMcpHubPage()
     expect(screen.getByTestId("mcp-hub-explainer")).toBeTruthy()
-    expect(screen.getByTestId("mcp-hub-status-summary")).toBeTruthy()
+    expect(
+      screen.getByRole("navigation", { name: "MCP Hub workflow shortcuts" })
+    ).toBeTruthy()
   })
 
   it("hides the explainer card after dismissal and persists to localStorage", async () => {

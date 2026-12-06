@@ -74,6 +74,29 @@ def test_makefile_quickstart_docker_targets_use_opt_in_build_flag():
     _require("--build" not in start_docker_single, "Expected no hardcoded --build in start-docker-single target")
 
 
+def test_makefile_production_targets_require_explicit_operator_inputs():
+    """Production entry points should fail closed and keep preflight offline."""
+    text = _read_text("Makefile")
+
+    for target in ("production-preflight", "production-deploy", "production-rollback"):
+        _require(target in text, f"Expected Makefile target: {target}")
+        block = _target_block(text, target)
+        _require(
+            'test -n "$(PRODUCTION_ENV_FILE)"' in block,
+            f"Expected {target} to require PRODUCTION_ENV_FILE",
+        )
+
+    preflight = _target_block(text, "production-preflight")
+    rollback = _target_block(text, "production-rollback")
+    _require("production_preflight.py" in preflight, "Expected canonical preflight CLI")
+    _require("docker compose up" not in preflight, "Preflight must remain offline")
+    _require(
+        'test -n "$(PRODUCTION_MANIFEST)"' in rollback,
+        "Expected rollback to require a verified manifest",
+    )
+    _require("--restore-artifacts" in rollback, "Expected explicit restore-backed rollback")
+
+
 def test_api_dockerfile_avoids_expensive_copy_and_recursive_chown_layers():
     """The API Dockerfile should avoid heavyweight copy and chown steps."""
     text = _read_text("Dockerfiles/Dockerfile.prod")
@@ -85,6 +108,42 @@ def test_api_dockerfile_avoids_expensive_copy_and_recursive_chown_layers():
         "Expected Dockerfile.prod API copy to use --chown",
     )
     _require("RUN mkdir -p /app/Databases" in text, "Expected Dockerfile.prod to create /app/Databases")
+
+
+def test_api_dockerfile_excludes_protected_frontend_and_bundles_legal_files():
+    """The GPL API image must not bundle protected frontend source."""
+    text = _read_text("Dockerfiles/Dockerfile.prod")
+
+    transfer_lines = tuple(
+        line.strip() for line in text.splitlines() if line.lstrip().upper().startswith(("COPY ", "ADD "))
+    )
+    _require(
+        transfer_lines
+        == (
+            "COPY pyproject.toml README.md LICENSE /app/",
+            "COPY LICENSES /app/LICENSES",
+            "COPY tldw_Server_API /app/tldw_Server_API",
+            "COPY apps/mcp-unified/src /app/apps/mcp-unified/src",
+            # Whole package since bd53b9d71a: its declared schema/fixture data ships too.
+            "COPY packages/tldw_profile_core /app/packages/tldw_profile_core",
+            "COPY --from=builder /install /usr/local",
+            "COPY --chown=appuser:appuser tldw_Server_API /app/tldw_Server_API",
+            "COPY --chown=appuser:appuser Docs /app/Docs",
+            "COPY --chown=appuser:appuser Helper_Scripts /app/Helper_Scripts",
+            "COPY --chown=appuser:appuser LICENSE /app/LICENSE",
+            "COPY --chown=appuser:appuser LICENSES /app/LICENSES",
+            "COPY --chown=appuser:appuser THIRD_PARTY_NOTICES.txt /app/THIRD_PARTY_NOTICES.txt",
+            "COPY Dockerfiles/entrypoints/tldw-app-first-run.sh /usr/local/bin/tldw-app-first-run",
+        ),
+        "Expected Dockerfile.prod to use only the reviewed explicit COPY allowlist and no ADD",
+    )
+    runtime = text.split("FROM python:3.12-slim AS runtime", maxsplit=1)[1]
+    for required_copy in (
+        "LICENSE /app/LICENSE",
+        "LICENSES /app/LICENSES",
+        "THIRD_PARTY_NOTICES.txt /app/THIRD_PARTY_NOTICES.txt",
+    ):
+        _require(required_copy in runtime, f"Expected runtime API image legal copy: {required_copy}")
 
 
 def test_api_dockerfile_uses_runtime_env_for_uvicorn_workers_and_log_level():
@@ -136,8 +195,8 @@ def test_webui_dockerfile_uses_copy_chown_instead_of_recursive_chown():
     )
 
 
-def test_webui_dockerfile_installs_only_frontend_and_ui_workspaces():
-    """The WebUI Docker build should avoid installing every workspace."""
+def test_webui_dockerfile_copies_only_required_workspace_sources():
+    """The WebUI Docker build should avoid copying every workspace source tree."""
     text = _read_text("Dockerfiles/Dockerfile.webui")
 
     _require(
@@ -153,6 +212,15 @@ def test_webui_dockerfile_installs_only_frontend_and_ui_workspaces():
         "Expected Dockerfile.webui to copy the Bun lockfile explicitly",
     )
     _require(
+        "COPY apps/patches /app/apps/patches" in text,
+        "Expected frozen workspace patches to be present before dependency installation",
+    )
+    _require(
+        text.index("COPY apps/patches /app/apps/patches")
+        < text.index("RUN bun install --frozen-lockfile --cwd /app/apps"),
+        "Expected patched dependencies to be copied before the frozen install layer",
+    )
+    _require(
         "COPY apps/tldw-frontend /app/apps/tldw-frontend" in text,
         "Expected Dockerfile.webui to copy the frontend workspace explicitly",
     )
@@ -161,12 +229,20 @@ def test_webui_dockerfile_installs_only_frontend_and_ui_workspaces():
         "Expected Dockerfile.webui to copy the shared ui workspace explicitly",
     )
     _require(
-        "pkg.workspaces=['tldw-frontend','packages/ui']" in text,
-        "Expected Dockerfile.webui to rewrite the workspace manifest down to the frontend and shared ui workspaces",
+        "COPY apps/extension/package.json /app/apps/extension/package.json" in text,
+        "Expected Dockerfile.webui to copy the extension manifest for frozen lockfile workspace resolution",
+    )
+    _require(
+        "COPY apps/extension/scripts/wxt-prepare.mjs /app/apps/extension/scripts/wxt-prepare.mjs" in text,
+        "Expected Dockerfile.webui to copy only the extension prepare shim needed for install scripts",
+    )
+    _require(
+        "pkg.workspaces=" not in text,
+        "Expected Dockerfile.webui not to rewrite the workspace manifest because that invalidates the frozen lockfile",
     )
     _require(
         "RUN bun install --frozen-lockfile --cwd /app/apps" in text,
-        "Expected Dockerfile.webui to install the narrowed Bun workspace set",
+        "Expected Dockerfile.webui to install with the committed Bun lockfile",
     )
 
 

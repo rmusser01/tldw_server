@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 import sqlite3
 from pathlib import Path
 from typing import Any, List, Tuple
@@ -140,6 +139,54 @@ def test_migrate_sqlite_to_postgres_user_scoped_truncate(monkeypatch: pytest.Mon
     assert child_rows == [(1, "u1", 1)]
 
 
+@pytest.mark.parametrize("requested_owner", ["owner-7", ""])
+def test_cli_rejects_scoped_workflows_before_writing_any_target(
+    requested_owner: str, sqlite_db: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def unexpected_backend(_config: DatabaseConfig) -> None:
+        pytest.fail("The CLI contacted PostgreSQL for an unsupported workflow scope")
+
+    monkeypatch.setattr(migration_tools.DatabaseBackendFactory, "create_backend", unexpected_backend)
+    with pytest.raises(SystemExit) as error:
+        migration_tools.main([
+            "--content-sqlite", str(sqlite_db),
+            "--workflows-sqlite", str(sqlite_db),
+            f"--user-id={requested_owner}",
+        ])
+
+    assert error.value.code == 2  # nosec B101 -- CLI usage error contract.
+    diagnostic = capsys.readouterr().err.splitlines()[-1]
+    assert "--user-id" in diagnostic and "--workflows-sqlite" in diagnostic  # nosec B101 -- CLI diagnostic.
+
+
+@pytest.mark.parametrize("batch_size", [0, -1])
+def test_workflow_import_requires_positive_batches_before_connecting(
+    batch_size: int, sqlite_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unexpected_backend(_config: DatabaseConfig) -> None:
+        pytest.fail("Invalid batch size reached the destination")
+
+    monkeypatch.setattr(migration_tools.DatabaseBackendFactory, "create_backend", unexpected_backend)
+    with pytest.raises(ValueError, match="batch size must be positive"):
+        migration_tools.migrate_workflows_sqlite_to_postgres(
+            sqlite_db, DatabaseConfig(backend_type=BackendType.POSTGRESQL), batch_size=batch_size
+        )
+
+
+def test_workflow_import_rejects_sqlite_destination_before_opening_a_backend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "workflows.db"
+    migration_tools.WorkflowsDatabase(db_path=str(source)).close()
+
+    def unexpected_backend(_config: DatabaseConfig) -> None:
+        pytest.fail("A workflow import with a SQLite destination opened a backend")
+
+    monkeypatch.setattr(migration_tools.DatabaseBackendFactory, "create_backend", unexpected_backend)
+    with pytest.raises(ValueError, match="PostgreSQL destination"):
+        migration_tools.migrate_workflows_sqlite_to_postgres(source, DatabaseConfig(backend_type=BackendType.SQLITE))
+
+
 def test_copy_table_escapes_double_quote_identifiers(tmp_path: Path) -> None:
     table_name = 'odd"name'
     col_name = 'col"name'
@@ -201,7 +248,6 @@ def test_sync_sequences_escapes_single_quote_literals() -> None:
 def test_migrate_sqlite_to_postgres_does_not_log_sensitive_label(
     monkeypatch: pytest.MonkeyPatch,
     sqlite_db: Path,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
     stub_backend = _StubBackend()
 
@@ -213,13 +259,22 @@ def test_migrate_sqlite_to_postgres_does_not_log_sensitive_label(
     config = DatabaseConfig(backend_type=BackendType.POSTGRESQL)
     sensitive_label = "postgresql://alice:super-secret@example.test/app"
 
-    with caplog.at_level(logging.DEBUG, logger=migration_tools.logger.name):
+    messages: list[str] = []
+    sink_id = migration_tools.logger.add(
+        lambda message: messages.append(str(message.record.get("message", ""))),
+        level="DEBUG",
+        format="{message}",
+    )
+    try:
         migration_tools.migrate_sqlite_to_postgres(
             sqlite_db,
             config,
             batch_size=10,
             label=sensitive_label,
         )
+    finally:
+        migration_tools.logger.remove(sink_id)
 
-    assert sensitive_label not in caplog.text
-    assert "super-secret" not in caplog.text
+    log_text = "\n".join(messages)
+    assert sensitive_label not in log_text
+    assert "super-secret" not in log_text

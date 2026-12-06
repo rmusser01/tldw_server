@@ -9,6 +9,12 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import unquote, urlparse
 
+from tldw_Server_API.app.core.Collections.utils import (
+    is_supported_reading_url,
+    normalize_reading_status,
+)
+from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords, normalize_keyword_identity
+
 try:
     from tldw_Server_API.app.core.Web_Scraping.url_utils import normalize_for_crawl
 except Exception:  # pragma: no cover - import fallback for isolated tests
@@ -157,6 +163,11 @@ def _split_tags(value: str | None) -> list[str]:
     return [p for p in parts if p]
 
 
+def _sorted_tags(tags: Iterable[Any]) -> list[str]:
+    """Dedupe tags by identity, keeping first-seen casing, in identity order."""
+    return sorted(dedupe_keywords(tags), key=normalize_keyword_identity)
+
+
 def _normalize_tags(value: Any) -> list[str]:
     if not value:
         return []
@@ -169,9 +180,9 @@ def _normalize_tags(value: Any) -> list[str]:
                     tags.append(str(tag))
             elif entry:
                 tags.append(str(entry))
-        return sorted({t.strip().lower() for t in tags if t})
+        return _sorted_tags(tags)
     if isinstance(value, dict):
-        return sorted({str(k).strip().lower() for k in value if k})
+        return _sorted_tags(value)
     if isinstance(value, str):
         return _split_tags(value)
     return []
@@ -212,10 +223,7 @@ def _truthy(value: Any) -> bool:
 
 
 def _normalize_status(value: str | None) -> str:
-    text = str(value or "").strip().lower()
-    if text in _READING_STATUS_PRIORITY:
-        return text
-    return "saved"
+    return normalize_reading_status(value)
 
 
 def _merge_status(left: str | None, right: str | None) -> str:
@@ -231,12 +239,13 @@ def _normalize_import_url(url: str) -> str:
     if not raw:
         return ""
     if normalize_for_crawl is None:
-        return raw
+        return raw if is_supported_reading_url(raw) else ""
     try:
         normalized = normalize_for_crawl(raw, raw)
     except Exception:
         normalized = raw
-    return normalized or raw
+    candidate = normalized or raw
+    return candidate if is_supported_reading_url(candidate) else ""
 
 
 def _title_from_url(url: str) -> str | None:
@@ -275,7 +284,7 @@ def normalize_import_items(items: Iterable[ReadingImportItem]) -> list[ReadingIm
         if not normalized_url:
             continue
 
-        normalized_tags = sorted({str(tag).strip().lower() for tag in (item.tags or []) if str(tag).strip()})
+        normalized_tags = _sorted_tags(item.tags or [])
         normalized_status = _normalize_status(item.status)
         normalized_title = str(item.title).strip() if item.title else None
         if not normalized_title:
@@ -295,16 +304,15 @@ def normalize_import_items(items: Iterable[ReadingImportItem]) -> list[ReadingIm
             },
         )
 
-        key = normalized_url.lower()
-        existing = merged.get(key)
+        existing = merged.get(normalized_url)
         if existing is None:
-            merged[key] = normalized_item
+            merged[normalized_url] = normalized_item
             continue
 
-        merged[key] = ReadingImportItem(
+        merged[normalized_url] = ReadingImportItem(
             url=normalized_url,
             title=_merge_title(existing.title, normalized_item.title, normalized_url),
-            tags=sorted({*existing.tags, *normalized_item.tags}),
+            tags=_sorted_tags([*existing.tags, *normalized_item.tags]),
             status=_merge_status(existing.status, normalized_item.status),
             favorite=existing.favorite or normalized_item.favorite,
             notes=existing.notes or normalized_item.notes,

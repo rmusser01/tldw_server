@@ -8,6 +8,7 @@ import threading
 
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.base import OCRBackend
 from tldw_Server_API.app.core.Utils.Utils import logging
+from tldw_Server_API.app.core.Utils.coercion import env_bool
 
 _TF_MODEL = None
 _TF_TOKENIZER = None
@@ -22,6 +23,13 @@ _POINTS_RUNTIME_EXCEPTIONS = (
     ValueError,
     json.JSONDecodeError,
 )
+
+_POINTS_TRANSFORMERS_EXCEPTIONS = _POINTS_RUNTIME_EXCEPTIONS + (
+    ImportError,
+    ModuleNotFoundError,
+)
+
+_WEPOINTS_MODULE = "wepoints"
 
 
 def _resolve_mode() -> str:
@@ -63,7 +71,10 @@ class PointsReaderBackend(OCRBackend):
             try:
                 has_tf = importlib.util.find_spec("transformers") is not None
                 has_torch = importlib.util.find_spec("torch") is not None
-                return bool(has_tf and has_torch)
+                has_wepoints = importlib.util.find_spec(_WEPOINTS_MODULE) is not None
+                if has_tf and has_torch and not has_wepoints:
+                    logging.warning("PointsReaderBackend transformers mode unavailable: WePOINTS missing")
+                return bool(has_tf and has_torch and has_wepoints)
             except (AttributeError, ImportError, ValueError):
                 return False
         return False
@@ -90,7 +101,10 @@ class PointsReaderBackend(OCRBackend):
 
     def ocr_image(self, image_bytes: bytes, lang: str | None = None) -> str:
         if not self.available():
-            logging.warning("PointsReaderBackend not available: install 'transformers'+'torch' or set up SGLang (requests)")
+            logging.warning(
+                "PointsReaderBackend not available: install 'transformers'+'torch' plus WePOINTS, "
+                "or configure POINTS_SGLANG_URL for SGLang"
+            )
             return ""
 
         prompt = os.getenv("POINTS_PROMPT") or (
@@ -119,8 +133,11 @@ class PointsReaderBackend(OCRBackend):
 
             try:
                 return _ocr_via_transformers(img_path, prompt)
-            except _POINTS_RUNTIME_EXCEPTIONS as e:
-                logging.error(f"POINTS Transformers path failed: {e}", exc_info=True)
+            except _POINTS_TRANSFORMERS_EXCEPTIONS as e:
+                if isinstance(e, (ImportError, ModuleNotFoundError)) and "wepoints" in str(e).lower():
+                    logging.error(f"POINTS Transformers path failed: WePOINTS missing: {e}", exc_info=True)
+                else:
+                    logging.error(f"POINTS Transformers path failed: {e}", exc_info=True)
                 return ""
 
 
@@ -130,7 +147,7 @@ def _ocr_via_sglang(image_path: str, prompt: str) -> str:
     url = os.getenv("POINTS_SGLANG_URL", "http://127.0.0.1:8081/v1/chat/completions")
     model = os.getenv("POINTS_SGLANG_MODEL", "WePoints")
     timeout = int(os.getenv("POINTS_SGLANG_TIMEOUT", "60"))
-    use_data_url = str(os.getenv("POINTS_SGLANG_USE_DATA_URL", "false")).lower() in ("1","true","yes")
+    use_data_url = env_bool("POINTS_SGLANG_USE_DATA_URL", default=False)
 
     def _getf(env, cast, default):
         try:
@@ -163,7 +180,7 @@ def _ocr_via_sglang(image_path: str, prompt: str) -> str:
         "repetition_penalty": _getf("POINTS_REPETITION_PENALTY", float, 1.05),
         "top_p": _getf("POINTS_TOP_P", float, 0.8),
         "top_k": _getf("POINTS_TOP_K", int, 20),
-        "do_sample": _getf("POINTS_DO_SAMPLE", lambda x: str(x).lower() in ("1","true","yes"), True),
+        "do_sample": env_bool("POINTS_DO_SAMPLE", default=True),
     }
 
     from tldw_Server_API.app.core.http_client import fetch_json
@@ -239,7 +256,7 @@ def _ocr_via_transformers(image_path: str, prompt: str) -> str:
         "temperature": _getf("POINTS_TEMPERATURE", float, 0.7),
         "top_p": _getf("POINTS_TOP_P", float, 0.8),
         "top_k": _getf("POINTS_TOP_K", int, 20),
-        "do_sample": _getf("POINTS_DO_SAMPLE", lambda x: str(x).lower() in ("1","true","yes"), True),
+        "do_sample": env_bool("POINTS_DO_SAMPLE", default=True),
     }
 
     try:

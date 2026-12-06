@@ -1,3 +1,4 @@
+import { DEFAULT_SOURCE_LIST_VIEW_STATE } from "../SourcesPane/source-list-view"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { WorkspaceSource } from "@/types/workspace"
@@ -10,11 +11,24 @@ const { mockScheduleWorkspaceUndoAction, mockUndoWorkspaceAction } = vi.hoisted(
   })
 )
 
-const { mockAddMedia, mockGetWorkspaceSourcePreview } = vi.hoisted(() => ({
+const {
+  mockAddMedia,
+  mockGetWorkspaceSourcePreview,
+  mockUpdateWorkspaceSourceReviewState
+} = vi.hoisted(() => ({
   mockAddMedia: vi.fn(),
-  mockGetWorkspaceSourcePreview: vi.fn()
+  mockGetWorkspaceSourcePreview: vi.fn(),
+  mockUpdateWorkspaceSourceReviewState: vi.fn()
 }))
 
+vi.mock("@/services/service-prompts", () => ({
+  loadServicePromptSnapshot: async () => ({
+    requestScope: {},
+    scopeSignal: new AbortController().signal,
+    scopeInvalidatedSignal: new AbortController().signal,
+    release: () => {}
+  })
+}))
 const mockToggleSourceSelection = vi.fn()
 const mockSelectAllSources = vi.fn()
 const mockDeselectAllSources = vi.fn()
@@ -24,6 +38,7 @@ const mockRemoveSource = vi.fn()
 const mockRestoreSource = vi.fn()
 const mockReorderSource = vi.fn()
 const mockClearSourceFocusTarget = vi.fn()
+const mockMergeSourceReviewUpdates = vi.fn()
 
 const defaultSources: WorkspaceSource[] = [
   {
@@ -59,6 +74,7 @@ const workspaceStoreState = {
   removeSource: mockRemoveSource,
   restoreSource: mockRestoreSource,
   reorderSource: mockReorderSource,
+  mergeSourceReviewUpdates: mockMergeSourceReviewUpdates,
 }
 
 vi.mock("react-i18next", () => ({
@@ -103,7 +119,8 @@ vi.mock("@/store/workspace", () => ({
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
     addMedia: mockAddMedia,
-    getWorkspaceSourcePreview: mockGetWorkspaceSourcePreview
+    getWorkspaceSourcePreview: mockGetWorkspaceSourcePreview,
+    updateWorkspaceSourceReviewState: mockUpdateWorkspaceSourceReviewState
   }
 }))
 
@@ -161,6 +178,7 @@ describe("SourcesPane Stage 2 source highlighting", () => {
       }
     )
     workspaceStoreState.sources = [...defaultSources]
+    workspaceStoreState.selectedSourceIds = []
     workspaceStoreState.sourceSearchQuery = ""
     workspaceStoreState.sourceFocusTarget = null
 
@@ -170,6 +188,15 @@ describe("SourcesPane Stage 2 source highlighting", () => {
     mockClearSourceFocusTarget.mockImplementation(() => {
       workspaceStoreState.sourceFocusTarget = null
     })
+    mockMergeSourceReviewUpdates.mockImplementation(
+      (updates: Array<Partial<WorkspaceSource> & Pick<WorkspaceSource, "id">>) => {
+        const updatesById = new Map(updates.map((update) => [update.id, update]))
+        workspaceStoreState.sources = workspaceStoreState.sources.map((source) => ({
+          ...source,
+          ...(updatesById.get(source.id) || {})
+        }))
+      }
+    )
     mockReorderSource.mockImplementation((sourceId: string, targetIndex: number) => {
       const currentIndex = workspaceStoreState.sources.findIndex((source) => source.id === sourceId)
       if (currentIndex < 0) return
@@ -180,12 +207,12 @@ describe("SourcesPane Stage 2 source highlighting", () => {
     })
   })
 
-  it("labels the primary source intake action as Add Sources", () => {
+  it("opens the upload workflow from the primary source intake action", () => {
     render(<SourcesPane />)
 
     fireEvent.click(screen.getByRole("button", { name: "Add Sources" }))
 
-    expect(mockOpenAddSourceModal).toHaveBeenCalledWith("existing")
+    expect(mockOpenAddSourceModal).toHaveBeenCalledWith("upload")
   })
 
   it("surfaces partial workspace context errors as a compact source warning", () => {
@@ -200,22 +227,7 @@ describe("SourcesPane Stage 2 source highlighting", () => {
     render(
       <SourcesPane
         sourceListViewState={{
-          sort: "manual",
-          dateField: "addedAt",
-          dateFrom: null,
-          dateTo: null,
-          statusFilters: [],
-          typeFilters: [],
-          requireUrl: false,
-          requireFileSize: false,
-          requireDuration: false,
-          requirePageCount: false,
-          fileSizeMin: null,
-          fileSizeMax: null,
-          durationMin: null,
-          durationMax: null,
-          pageCountMin: null,
-          pageCountMax: null,
+          ...DEFAULT_SOURCE_LIST_VIEW_STATE,
           expanded: true
         }}
       />
@@ -436,6 +448,48 @@ describe("SourcesPane Stage 2 source highlighting", () => {
     expect(checkboxInput?.disabled).toBe(true)
   })
 
+  it("allows selection for text-search-ready partially queryable sources", () => {
+    workspaceStoreState.sources = [
+      {
+        ...defaultSources[1],
+        id: "s-partial",
+        mediaId: 22,
+        title: "Partial Text Source",
+        type: "text" as const,
+        status: "processing" as const,
+        statusMessage: "Text search is available while vector indexing continues.",
+        readiness: {
+          metadata_ready: true,
+          text_extracted: true,
+          fts_ready: true,
+          vector_ready: false,
+          citation_ready: false,
+          summary_ready: false,
+          tool_accessible: true
+        },
+        statusDetails: {
+          lifecycleState: "partially_queryable",
+          statusReason: "vector_index_pending"
+        }
+      }
+    ]
+
+    render(<SourcesPane />)
+
+    expect(
+      screen.getByText("Text search is available while vector indexing continues.")
+    ).toBeInTheDocument()
+    const partialHitArea = screen.getByTestId("source-checkbox-hitarea-s-partial")
+    const checkboxInput = partialHitArea.querySelector(
+      "input[type='checkbox']"
+    ) as HTMLInputElement | null
+    expect(checkboxInput).toBeTruthy()
+    expect(checkboxInput?.disabled).toBe(false)
+
+    fireEvent.click(checkboxInput as HTMLInputElement)
+    expect(mockToggleSourceSelection).toHaveBeenCalledWith("s-partial")
+  })
+
   it("surfaces backend processing detail text when available", () => {
     workspaceStoreState.sources = [
       defaultSources[0],
@@ -459,6 +513,9 @@ describe("SourcesPane Stage 2 source highlighting", () => {
         ...defaultSources[1],
         status: "processing" as const,
         statusMessage: "Indexing chunks 45/120",
+        reviewState: "reviewed" as const,
+        reviewedAt: new Date("2026-05-23T12:02:00.000Z"),
+        reviewedByUserId: "reviewer-17",
         readiness: {
           metadata_ready: true,
           text_extracted: true,
@@ -509,6 +566,12 @@ describe("SourcesPane Stage 2 source highlighting", () => {
     expect(dialog).toHaveTextContent("Source of truth")
     expect(dialog).toHaveTextContent("Server workspace status projection")
     expect(dialog).toHaveTextContent("Last refresh")
+    expect(dialog).toHaveTextContent("Review")
+    expect(dialog).toHaveTextContent("Reviewed")
+    expect(dialog).toHaveTextContent("Reviewer: reviewer-17")
+    expect(dialog).toHaveTextContent(
+      new Date("2026-05-23T12:02:00.000Z").toLocaleDateString()
+    )
     expect(dialog).toHaveTextContent("Progress")
     expect(dialog).toHaveTextContent("38%")
     expect(dialog).toHaveTextContent("Retry eligibility")
@@ -670,10 +733,15 @@ describe("SourcesPane Stage 2 source highlighting", () => {
     expect(
       screen.getByText("Showing first 47 of 2,400 characters.")
     ).toBeInTheDocument()
-    expect(mockGetWorkspaceSourcePreview).toHaveBeenCalledWith("workspace-1", "s1", {
-      max_chars: 3000,
-      chunk_limit: 3
-    })
+    expect(mockGetWorkspaceSourcePreview).toHaveBeenCalledWith(
+      "workspace-1",
+      "s1",
+      {
+        max_chars: 3000,
+        chunk_limit: 3
+      },
+      undefined
+    )
   })
 
   it("explains when captured content is pending instead of replacing inspection with annotations", async () => {
@@ -798,6 +866,99 @@ describe("SourcesPane Stage 2 source highlighting", () => {
     ).toBeInTheDocument()
   })
 
+  it("renders review-state badges independently from processing status", () => {
+    workspaceStoreState.sources = [
+      { ...defaultSources[0], reviewState: "needs_review" },
+      { ...defaultSources[1], reviewState: "unset" },
+      {
+        ...defaultSources[0],
+        id: "s3",
+        mediaId: 3,
+        title: "Source Three",
+        reviewState: "reviewed"
+      }
+    ]
+
+    render(<SourcesPane />)
+
+    expect(screen.getByText("Needs review")).toBeInTheDocument()
+    expect(screen.getByText("Unreviewed")).toBeInTheDocument()
+    expect(screen.getByText("Reviewed")).toBeInTheDocument()
+  })
+
+  it("marks one source as needing review from its row action", async () => {
+    mockUpdateWorkspaceSourceReviewState.mockResolvedValue([
+      {
+        id: "s1",
+        workspace_id: "workspace-1",
+        media_id: 1,
+        title: "Source One",
+        source_type: "pdf",
+        url: null,
+        position: 0,
+        selected: false,
+        added_at: "2026-02-18T00:00:00.000Z",
+        review_state: "needs_review",
+        review_state_updated_at: "2026-02-19T00:00:00.000Z",
+        reviewed_at: null,
+        reviewed_by_user_id: null,
+        version: 2
+      }
+    ])
+
+    render(<SourcesPane />)
+    fireEvent.click(screen.getByTestId("source-review-actions-s1"))
+    fireEvent.click(await screen.findByText("Needs review"))
+
+    await waitFor(() => {
+      expect(mockUpdateWorkspaceSourceReviewState).toHaveBeenCalledWith(
+        "workspace-1",
+        ["s1"],
+        "needs_review"
+      )
+    })
+    expect(mockMergeSourceReviewUpdates).toHaveBeenCalledWith([
+      expect.objectContaining({ id: "s1", reviewState: "needs_review" })
+    ])
+  })
+
+  it("marks selected sources reviewed and merges the returned rows", async () => {
+    workspaceStoreState.selectedSourceIds = ["s1"]
+    mockUpdateWorkspaceSourceReviewState.mockResolvedValue([
+      {
+        id: "s1",
+        workspace_id: "workspace-1",
+        media_id: 1,
+        title: "Source One",
+        source_type: "pdf",
+        url: null,
+        position: 0,
+        selected: true,
+        added_at: "2026-02-18T00:00:00.000Z",
+        review_state: "reviewed",
+        review_state_updated_at: "2026-02-19T00:00:00.000Z",
+        reviewed_at: "2026-02-19T00:00:00.000Z",
+        reviewed_by_user_id: "reviewer-7",
+        version: 2
+      }
+    ])
+
+    render(<SourcesPane />)
+    fireEvent.click(screen.getByRole("button", { name: "Mark reviewed" }))
+
+    await waitFor(() => {
+      expect(mockUpdateWorkspaceSourceReviewState).toHaveBeenCalledWith(
+        "workspace-1",
+        ["s1"],
+        "reviewed"
+      )
+    })
+    expect(mockMergeSourceReviewUpdates).toHaveBeenCalledWith([
+      expect.objectContaining({ id: "s1", reviewState: "reviewed" })
+    ])
+    expect(workspaceStoreState.selectedSourceIds).toEqual(["s1"])
+  })
+
   it("enables virtualized rendering when source volume crosses threshold", () => {
     workspaceStoreState.sources = Array.from({ length: 70 }, (_, index) => ({
       id: `source-${index + 1}`,
@@ -813,3 +974,122 @@ describe("SourcesPane Stage 2 source highlighting", () => {
     expect(screen.getByTestId("sources-virtualized-list")).toBeInTheDocument()
   })
 })
+
+it("capture and refresh are explicit actions while pinned previews request the exact Media version", async () => {
+  vi.clearAllMocks()
+  const capture = vi.fn()
+  const pin = {
+    clipId: "clip",
+    requestedUrl: "https://example.org",
+    capturedAt: "2026-10-07T00:00:00Z",
+    contentSha256: "digest",
+    refreshOf: null,
+    mediaId: 1,
+    versionNumber: 9,
+    versionUuid: "version-nine"
+  }
+  workspaceStoreState.sources = [
+    { ...defaultSources[0], url: pin.requestedUrl, webCapture: pin }
+  ]
+  mockGetWorkspaceSourcePreview.mockResolvedValue({
+    document_version_number: 9,
+    text_preview: "exact article",
+    content_available: true,
+    snippets: []
+  })
+  render(<SourcesPane onCaptureArticle={capture} />)
+  expect(mockGetWorkspaceSourcePreview).not.toHaveBeenCalled()
+  expect(
+    screen.getByText(/Source snapshot: Media version 9/)
+  ).toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "Refresh capture" }))
+  expect(capture).toHaveBeenCalledWith(workspaceStoreState.sources[0])
+  fireEvent.click(screen.getByTestId("preview-source-s1"))
+  await waitFor(() =>
+    expect(mockGetWorkspaceSourcePreview).toHaveBeenCalledWith(
+      "workspace-1",
+      "s1",
+      expect.objectContaining({ version_number: 9 }),
+      expect.objectContaining({ requestScope: {} })
+    )
+  )
+  expect(await screen.findByText("exact article")).toBeInTheDocument()
+})
+
+
+it("refuses current preview when recovered capture evidence is unavailable", async () => {
+  vi.clearAllMocks();
+  workspaceStoreState.sources = [
+    {
+      ...defaultSources[0],
+      status: "error",
+      statusDetails: {
+        statusReason: "capture_unavailable",
+        retryEligible: false,
+      },
+    },
+  ];
+  render(<SourcesPane />);
+  fireEvent.click(screen.getByTestId("preview-source-s1"));
+  expect(
+    (await screen.findByText("Exact capture version unavailable")).textContent,
+  ).toBe("Exact capture version unavailable");
+  expect(mockGetWorkspaceSourcePreview).not.toHaveBeenCalled();
+});
+
+
+it.each([
+  ["internal Notes", "/notes?source_ref_id=canonical-note"],
+  ["relative URL", "/article"],
+  ["unsupported scheme", "ftp://example.org/article"],
+  ["script URL", "javascript:alert(1)"],
+])("hides Capture article for %s source URLs", (_label, url) => {
+  workspaceStoreState.sources = [{ ...defaultSources[0], url }];
+  render(<SourcesPane onCaptureArticle={vi.fn()} />);
+  expect(screen.queryByRole("button", { name: "Capture article" })).toBeNull();
+});
+
+it.each(["http://example.org/article", "https://example.org/article"])(
+  "retains explicit Capture article for %s",
+  (url) => {
+    const capture = vi.fn();
+    workspaceStoreState.sources = [{ ...defaultSources[0], url }];
+    render(<SourcesPane onCaptureArticle={capture} />);
+    fireEvent.click(screen.getByRole("button", { name: "Capture article" }));
+    expect(capture).toHaveBeenCalledWith(workspaceStoreState.sources[0]);
+  },
+);
+
+it.each([
+  ["/notes?source_ref_id=canonical-note", "https://example.org/article", true],
+  ["https://example.org/article", "/notes?source_ref_id=canonical-note", false],
+])(
+  "uses requested capture target %s -> %s for refresh eligibility",
+  (url, requestedUrl, eligible) => {
+    const capture = vi.fn();
+    const source: WorkspaceSource = {
+      ...defaultSources[0],
+      url,
+      webCapture: {
+        clipId: "clip",
+        requestedUrl,
+        capturedAt: "2026-10-07T00:00:00Z",
+        contentSha256: "digest",
+        refreshOf: null,
+        mediaId: 1,
+        versionNumber: 9,
+        versionUuid: "version-nine",
+      },
+    };
+    workspaceStoreState.sources = [source];
+    render(<SourcesPane onCaptureArticle={capture} />);
+    const action = screen.queryByRole("button", { name: "Refresh capture" });
+    if (eligible) {
+      expect(action).not.toBeNull();
+      fireEvent.click(action!);
+      expect(capture).toHaveBeenCalledWith(source);
+    } else {
+      expect(action).toBeNull();
+    }
+  },
+);

@@ -2,6 +2,7 @@
 # Description: This file contains tests for the media versioning endpoints.
 #
 # Imports
+from collections.abc import Iterator
 import sys
 import time
 import uuid
@@ -29,10 +30,10 @@ from tldw_Server_API.tests.test_utils import temp_db
 #
 # --- Fixtures ---
 
-@pytest.fixture(scope="session")
-def db_instance_session():
+@pytest.fixture
+def db_instance() -> Iterator[MediaDatabase]:
     """
-    Uses the temp_db context manager from test_utils to get an initialized Database instance.
+    Use a fresh temporary database, including search indexes, for each test.
     """
     # temp_db now handles creation and setup (via Database.__init__)
     db = None # Initialize db to None
@@ -59,55 +60,31 @@ def db_instance_session():
             print("--- DB instance was not created, skipping close ---")
 
 
-@pytest.fixture(scope="function")
-def db_session(db_instance_session):
-    """
-     Provides access to the session-scoped DB instance for each test function.
-     Includes cleanup logic after each test.
-     """
-    yield db_instance_session
-    # Explicit cleanup after each test
-    # print("Cleaning up DB after test...") # Debugging
-    try:
-        # Delete data from tables in reverse order of dependency using the provided Database instance methods
-        with db_instance_session.transaction(): # Use transaction for cleanup
-            db_instance_session.execute_query("DELETE FROM MediaKeywords;")
-            db_instance_session.execute_query("DELETE FROM DocumentVersions;")
-            # Add delete statements for other relevant tables if needed
-            # e.g., db_instance_session.execute_query("DELETE FROM UnvectorizedMediaChunks;")
-            # e.g., db_instance_session.execute_query("DELETE FROM MediaChunks;")
-            # e.g., db_instance_session.execute_query("DELETE FROM Transcripts;")
-            db_instance_session.execute_query("DELETE FROM Media;")
-            db_instance_session.execute_query("DELETE FROM Keywords;")
-        # Reset autoincrement (optional, but good for consistency) - needs commit outside transaction usually
-        try:
-            # These need separate commits potentially, or run outside transaction
-            db_instance_session.execute_query("DELETE FROM sqlite_sequence WHERE name IN ('Media', 'Keywords', 'DocumentVersions', 'MediaKeywords', 'Transcripts', 'MediaChunks', 'UnvectorizedMediaChunks');", commit=True)
-        except Exception as seq_e:
-            print(f"Warning: Could not reset sequences - {seq_e}") # Non-fatal usually
+@pytest.fixture
+def db_session(db_instance: MediaDatabase) -> MediaDatabase:
+    """Share this test's database without raw deletion that leaves stale FTS rows."""
+    return db_instance
 
-    except Exception as e:
-        print(f"Error during DB cleanup: {e}") # Avoid masking test failures
 
 # Global reference for shutdown handler (consider if needed)
 test_db_instance_ref = None
 
 @pytest.fixture(scope="function")
-def client_module(db_instance_session):
+def client_module(db_instance: MediaDatabase) -> Iterator[TestClient]:
     """
-    Creates a TestClient for the module, overriding the DB dependency to use the session-scoped test DB.
+    Creates a TestClient for the module, overriding the DB dependency to use this test's temporary DB.
     """
-    async def _override_user():
+    async def _override_user() -> User:
         return User(id=1, username="tester", email=None, is_active=True)
 
-    def override_get_media_db_for_user():
+    def override_get_media_db_for_user() -> MediaDatabase:
 
         # Return a stable instance instead of yielding a generator
         # This avoids generator lifecycle/cleanup mismatches across requests
-        return db_instance_session
+        return db_instance
 
     global test_db_instance_ref
-    test_db_instance_ref = db_instance_session # Store the reference for shutdown
+    test_db_instance_ref = db_instance # Store the reference for shutdown
 
     # Store original overrides
     original_overrides = app.dependency_overrides.copy()
@@ -129,7 +106,7 @@ def client_module(db_instance_session):
 
 # --- Seeding Fixtures ---
 @pytest.fixture(scope="function") # Run for each test function
-def seeded_document_media(db_session):
+def seeded_document_media(db_session: MediaDatabase) -> int:
     """Creates a Media record (type=document) and an initial DocumentVersion."""
     try:
         media_id = None
@@ -162,6 +139,13 @@ def seeded_document_media(db_session):
             if media_id is None:
                 raise RuntimeError("Failed to retrieve media_id after insertion.")
 
+            db_session.sync_refresh_fts_for_entity(
+                db_session.get_connection(),
+                entity="Media",
+                entity_uuid=media_uuid,
+                operation="create",
+            )
+
             # Create an initial version using the imported function
             version_res = MediaDatabase.create_document_version(
                 self=db_session,  # Pass the db_instance
@@ -178,7 +162,7 @@ def seeded_document_media(db_session):
 
 
 @pytest.fixture(scope="function")
-def seeded_multi_media(db_session):
+def seeded_multi_media(db_session: MediaDatabase) -> dict[str, int]:
     """Creates multiple media records (doc, video, audio) with keywords for list/detail tests."""
     media_ids = {}
     try:
@@ -261,6 +245,16 @@ def seeded_multi_media(db_session):
                 id_cursor = db_session.execute_query("SELECT last_insert_rowid();")
                 id_row = id_cursor.fetchone()
                 media_ids["audio"] = id_row[0] if id_row else None
+
+            # These legacy fixtures intentionally omit video/audio document versions.
+            # Refresh their index through the public sync API after inserting the rows.
+            for media_uuid in (doc_uuid, vid_uuid, aud_uuid):
+                db_session.sync_refresh_fts_for_entity(
+                    db_session.get_connection(),
+                    entity="Media",
+                    entity_uuid=media_uuid,
+                    operation="create",
+                )
 
             # Add keywords
             keywords = ["multi", "test", "seed"]
@@ -515,8 +509,7 @@ class TestMediaVersionEndpoints:
             ]
 
         monkeypatch.setattr(
-            media_versions_endpoint,
-            "list_document_versions",
+            "tldw_Server_API.app.core.DB_Management.media_db.api.list_document_versions",
             _fake_list_document_versions,
             raising=False,
         )
@@ -850,6 +843,59 @@ class TestMediaListDetailEndpoints:
         else:
             assert len(data_p2["items"]) == 0 # Should be empty if only one page
 
+    def test_trash_search_filters_before_counting_and_paging(self):
+        """An older item is restorable by its title, type, ID, or source URL."""
+        target, _, _ = self.db.add_media_with_keywords(
+            title="ÉCHO Needle %_", media_type="ebook",
+            url="https://fixture.invalid/retired-source", content="Original text",
+        )
+        assert self.db.mark_as_trash(target)
+        for index in range(20):
+            media_id, _, _ = self.db.add_media_with_keywords(
+                title=f"Filler {index}", media_type="video", content=f"Entry {index}",
+                url=f"https://fixture.invalid/filler-{index}",
+            )
+            assert self.db.mark_as_trash(media_id)
+
+        def page(search=None, number=1, size=20):
+            params = {"page": number, "results_per_page": size}
+            if search is not None:
+                params["search"] = search
+            response = self.client.get("/api/v1/media/trash", params=params)
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        assert target not in [item["id"] for item in page()["items"]]
+        assert [item["id"] for item in page(number=2)["items"]] == [target]
+        for search in ("  nEEdle  ", "écho", "%_", "ebOoK", "retired-source"):
+            result = page(search)
+            assert [item["id"] for item in result["items"]] == [target], search
+            assert result["pagination"]["total_items"] == result["pagination"]["total_pages"] == 1
+        first, second = (page("Filler", number, 10) for number in (1, 2))
+        assert first["pagination"]["total_items"] == second["pagination"]["total_items"] == 20
+        assert first["pagination"]["total_pages"] == second["pagination"]["total_pages"] == 2
+        assert len({item["id"] for item in first["items"] + second["items"]}) == 20
+        assert target in [item["id"] for item in page(str(target))["items"]]
+        assert page("Multi Test Doc")["pagination"]["total_items"] == 0
+        assert page("needle", 2)["items"] == []
+        requested = {"search": "écho", "include_keywords": "true"}
+        initial = self.client.get("/api/v1/media/trash", params=requested)
+        assert initial.is_success
+        assert initial.json()["items"][0]["url"] == f"/api/v1/media/{target}"
+        assert "keywords" in initial.json()["items"][0]
+        cached = {"If-None-Match": initial.headers["ETag"]}
+        assert self.client.get("/api/v1/media/trash", params=requested, headers=cached).status_code == 304
+        assert self.client.post(f"/api/v1/media/{target}/restore").is_success
+        updated = self.client.get("/api/v1/media/trash", params=requested, headers=cached)
+        assert updated.status_code == 200 and updated.headers["ETag"] != initial.headers["ETag"]
+        assert page("needle")["pagination"]["total_items"] == 0
+        assert page()["pagination"]["total_items"] == 20
+        cleared = self.client.post("/api/v1/media/trash/empty")
+        assert cleared.is_success, cleared.text
+        assert cleared.json()["deleted_count"] == 20
+        assert page()["pagination"]["total_items"] == 0
+        assert self.client.get(f"/api/v1/media/{target}").is_success
+
     def test_get_media_trash_pagination_includes_canonical_page_metadata(self):
         doc_id = self.media_ids["document"]
         trash_response = self.client.delete(f"/api/v1/media/{doc_id}")
@@ -1002,10 +1048,22 @@ class TestMediaListDetailEndpoints:
     # --------------------- UPDATE (PUT /media/{id}) TESTS - Basic Placeholder ---------------------
     # These need to be adapted based on the actual PUT endpoint implementation and Pydantic model
 
-    def test_update_media_item_title(self):
+    def test_update_media_item_title(self) -> None:
 
         """Test updating the title of a media item."""
         doc_id = self.media_ids["document"]
+        # Inspect FTS directly: public search can fall back to LIKE on index errors,
+        # hiding the stale/missing-index regression this test protects against.
+        for kind, title in (
+            ("document", "Multi Test Doc"),
+            ("video", "Multi Test Video"),
+            ("audio", "Multi Test Audio"),
+        ):
+            indexed = self.db.execute_query(
+                "SELECT rowid FROM media_fts WHERE media_fts MATCH ?",
+                (f'"{title}"',),
+            ).fetchall()
+            assert [row[0] for row in indexed] == [self.media_ids[kind]]  # nosec B101
         new_title = "Updated Document Title"
         payload = {"title": new_title} # Minimal update payload
 
@@ -1020,6 +1078,15 @@ class TestMediaListDetailEndpoints:
         response_get = self.client.get(f"/api/v1/media/{doc_id}")
         assert response_get.status_code == status.HTTP_200_OK
         assert response_get.json()["source"]["title"] == new_title
+
+        old_matches = self.db.execute_query(
+            "SELECT rowid FROM media_fts WHERE media_fts MATCH ?", ('"Multi Test Doc"',)
+        ).fetchall()
+        new_matches = self.db.execute_query(
+            "SELECT rowid FROM media_fts WHERE media_fts MATCH ?", (f'"{new_title}"',)
+        ).fetchall()
+        assert not old_matches  # nosec B101
+        assert [row[0] for row in new_matches] == [doc_id]  # nosec B101
 
     def test_update_media_item_nonexistent(self):
 

@@ -1,10 +1,11 @@
 import { useState, useCallback } from "react"
 import { useMutation } from "@tanstack/react-query"
-import { Upload, Button, message, Card, Alert, Descriptions } from "antd"
+import { Upload, Button, message, Card, Descriptions } from "antd"
 import type { UploadProps } from "antd"
 import { Upload as UploadIcon, FileJson, CheckCircle } from "lucide-react"
 
-import { importBoard } from "@/services/kanban"
+import { Alert } from "@/components/ui/primitives"
+import { useKanbanScope } from "./KanbanScope"
 import type { BoardImportResponse } from "@/types/kanban"
 
 interface ImportPanelProps {
@@ -22,6 +23,8 @@ interface TrelloPreview {
 }
 
 export const ImportPanel = ({ onImported }: ImportPanelProps) => {
+  const { api, isActive } = useKanbanScope()
+  const { importBoard } = api
   const [fileData, setFileData] = useState<Record<string, any> | null>(null)
   const [preview, setPreview] = useState<TrelloPreview | null>(null)
   const [importResult, setImportResult] = useState<BoardImportResponse | null>(null)
@@ -30,11 +33,13 @@ export const ImportPanel = ({ onImported }: ImportPanelProps) => {
   const importMutation = useMutation({
     mutationFn: (data: Record<string, any>) => importBoard(data),
     onSuccess: (result) => {
+      if (!isActive()) return
       message.success("Board imported successfully!")
       setImportResult(result)
       onImported(result.board.id)
     },
     onError: () => {
+      if (!isActive()) return
       message.error("Failed to import board. Please try again.")
     }
   })
@@ -98,8 +103,10 @@ export const ImportPanel = ({ onImported }: ImportPanelProps) => {
 
   const handleFileRead = useCallback(
     (file: File) => {
+      if (!isActive()) return false
       const reader = new FileReader()
       reader.onerror = () => {
+        if (!isActive()) return
         const errorMessage = reader.error?.message
         message.error(
           errorMessage ? `Failed to read file: ${errorMessage}` : "Failed to read file"
@@ -108,6 +115,7 @@ export const ImportPanel = ({ onImported }: ImportPanelProps) => {
         setPreview(null)
       }
       reader.onload = (e) => {
+        if (!isActive()) return
         const content = e.target?.result as string
         try {
           const data = JSON.parse(content)
@@ -129,7 +137,7 @@ export const ImportPanel = ({ onImported }: ImportPanelProps) => {
       reader.readAsText(file)
       return false // Prevent upload
     },
-    [parseFile]
+    [isActive, parseFile]
   )
 
   const uploadProps: UploadProps = {
@@ -155,21 +163,21 @@ export const ImportPanel = ({ onImported }: ImportPanelProps) => {
       <h3 className="text-lg font-medium mb-4">Import Board</h3>
 
       <Alert
-        type="info"
+        variant="info"
+        aria-live="off"
         className="mb-4"
-        title="Supported formats"
-        description={
-          <ul className="list-disc ml-4 mt-2">
-            <li>
-              <strong>Trello JSON export</strong> - Export your board from Trello
-              (Menu → More → Print, export, and share → Export as JSON)
-            </li>
-            <li>
-              <strong>tldw Kanban export</strong> - Our native format
-            </li>
-          </ul>
-        }
-      />
+        title={<span className="text-text">Supported formats</span>}
+      >
+        <ul className="list-disc ml-4 mt-2 text-text">
+          <li>
+            <strong>Trello JSON export</strong> - Export your board from Trello
+            (Menu → More → Print, export, and share → Export as JSON)
+          </li>
+          <li>
+            <strong>tldw Kanban export</strong> - Our native format
+          </li>
+        </ul>
+      </Alert>
 
       {/* Import result */}
       {importResult && (

@@ -45,6 +45,7 @@ import { HEADER_SHORTCUT_IDS } from "@/services/settings/ui-settings"
 export { HEADER_SHORTCUT_IDS }
 import type { UserPersona } from "@/types/connection"
 import {
+  AUDIO_STUDIO_PATH,
   CHAT_WORKSPACE_PATH,
   DOCUMENT_WORKSPACE_PATH,
   MODERATION_REVIEW_PATH,
@@ -194,6 +195,15 @@ const BASE_HEADER_SHORTCUT_GROUPS: HeaderShortcutGroup[] = [
         shortcutIndex: 7,
         descriptionKey: "settings:researchWorkspaceDesc",
         descriptionDefault: "Three-pane workspace: sources, chat, and generated outputs"
+      },
+      {
+        id: "explainer",
+        to: "/explainer",
+        icon: Workflow,
+        labelKey: "option:header.explainer",
+        labelDefault: "Explainer",
+        descriptionKey: "option:header.explainerDesc",
+        descriptionDefault: "Explore topics and sources through branching explanations"
       },
       {
         id: "knowledge-qa",
@@ -367,10 +377,10 @@ const BASE_HEADER_SHORTCUT_GROUPS: HeaderShortcutGroup[] = [
       },
       {
         id: "audiobook-studio",
-        to: "/audiobook-studio",
+        to: AUDIO_STUDIO_PATH,
         icon: Headphones,
-        labelKey: "option:header.audiobookStudio",
-        labelDefault: "Audiobook Studio"
+        labelKey: "option:header.audioStudio",
+        labelDefault: "Audio Studio"
       },
       {
         id: "presentation-studio",
@@ -391,7 +401,7 @@ const BASE_HEADER_SHORTCUT_GROUPS: HeaderShortcutGroup[] = [
         to: "/kanban",
         icon: Kanban,
         labelKey: "option:header.modeKanban",
-        labelDefault: "Kanban Playground"
+        labelDefault: "Kanban"
       },
       {
         id: "flashcards",
@@ -472,9 +482,9 @@ const BASE_HEADER_SHORTCUT_GROUPS: HeaderShortcutGroup[] = [
         to: "/chatbooks",
         icon: BookOpen,
         labelKey: "option:header.chatbooksPlayground",
-        labelDefault: "Chatbooks Playground",
+        labelDefault: "Chatbooks Backup & Import",
         descriptionKey: "option:header.chatbooksPlaygroundDesc",
-        descriptionDefault: "Export and import chat sessions as portable bundles"
+        descriptionDefault: "Back up and restore account data with selective export options"
       },
       {
         id: "chunking-playground",
@@ -492,6 +502,13 @@ const BASE_HEADER_SHORTCUT_GROUPS: HeaderShortcutGroup[] = [
     titleKey: "option:header.groupAdminHelp",
     titleDefault: "Admin & Help",
     items: [
+      {
+        id: "admin-overview",
+        to: "/admin",
+        icon: CogIcon,
+        labelKey: "option:header.adminOverview",
+        labelDefault: "Admin Operations"
+      },
       {
         id: "admin-server",
         to: "/admin/server",
@@ -552,6 +569,7 @@ const HOSTED_VISIBLE_SHORTCUT_PATHS = new Set([
   "/knowledge",
   "/media",
   "/collections",
+  "/watchlists",
   "/stt",
   "/tts"
 ])
@@ -654,6 +672,7 @@ export const PERSONA_SHORTCUT_DEFAULTS: Record<
     "chat",
     "prompts",
     "deep-research",
+    "explainer",
     "knowledge-qa",
     "media",
     "research-workspace",

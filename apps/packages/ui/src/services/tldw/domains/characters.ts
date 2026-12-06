@@ -1,12 +1,12 @@
+import { requestScopeFields } from "./service-prompts"
+import type { ScopedRequestOptions } from "../TldwApiClient"
 import { bgRequest, bgStream } from '@/services/background-proxy'
 import { buildQuery } from '../client-utils'
 import { appendPathQuery } from '../path-utils'
-import { createSafeStorage } from '@/utils/safe-storage'
 import { tldwRequest } from '@/services/tldw/request-core'
 import type { AllowedPath } from '@/services/tldw/openapi-guard'
 import type { TldwApiClientCore } from '../TldwApiClient'
 import type {
-  TldwConfig,
   CharacterListQueryParams,
   CharacterListQueryResponse,
   CharacterVersionEntry,
@@ -53,13 +53,16 @@ export const characterMethods = {
     return []
   },
 
-  async listCharacters(this: TldwApiClientCore, params?: Record<string, any>): Promise<any[]> {
+  async listCharacters(this: TldwApiClientCore, params?: Record<string, any>, options?: ScopedRequestOptions): Promise<any[]> {
+    const scopeFields = requestScopeFields(options?.requestScope)
     const query = buildQuery(params)
-    const listPathCandidates = ["/api/v1/characters", "/api/v1/characters/"] as const
+    const listPathCandidates = ["/api/v1/characters/", "/api/v1/characters"] as const
     const base = await this.resolveApiPath("characters.list", [...listPathCandidates])
     const requestList = async (path: string) =>
       this.normalizeCharacterListResponse(
         await bgRequest<any>({
+      ...scopeFields,
+      ...(options?.signal ? { abortSignal: options.signal } : {}),
           path: appendPathQuery(path as AllowedPath, query),
           method: "GET"
         })
@@ -351,7 +354,7 @@ export const characterMethods = {
     options?: {
       pageSize?: number
       maxPages?: number
-    }
+    } & Pick<ScopedRequestOptions, "signal" | "requestScope">
   ): Promise<any[]> {
     const requestedPageSize =
       typeof options?.pageSize === "number" && Number.isFinite(options.pageSize)
@@ -368,8 +371,10 @@ export const characterMethods = {
     const seen = new Set<string>()
 
     for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
+      options?.signal?.throwIfAborted()
       const offset = pageIndex * pageSize
-      const page = await this.listCharacters({ limit: pageSize, offset })
+      const page = await this.listCharacters({ limit: pageSize, offset }, options)
+      options?.signal?.throwIfAborted()
       const pageList = Array.isArray(page) ? page : []
       if (pageList.length === 0) {
         break
@@ -397,13 +402,16 @@ export const characterMethods = {
     return characters
   },
 
-  async searchCharacters(this: TldwApiClientCore, query: string, params?: Record<string, any>): Promise<any[]> {
+  async searchCharacters(this: TldwApiClientCore, query: string, params?: Record<string, any>, options?: ScopedRequestOptions): Promise<any[]> {
+    const scopeFields = requestScopeFields(options?.requestScope)
     const qp = buildQuery({ query, ...(params || {}) })
     const base = await this.resolveApiPath("characters.search", [
       "/api/v1/characters/search",
       "/api/v1/characters/search/"
     ])
     return await bgRequest<any[]>({
+      ...scopeFields,
+      ...(options?.signal ? { abortSignal: options.signal } : {}),
       path: appendPathQuery(base, qp),
       method: 'GET'
     })
@@ -428,8 +436,18 @@ export const characterMethods = {
     })
   },
 
-  async getCharacter(this: TldwApiClientCore, id: string | number, options?: { forceRefresh?: boolean }): Promise<any> {
+  async getCharacter(this: TldwApiClientCore, id: string | number, options?: ScopedRequestOptions & { forceRefresh?: boolean }): Promise<any> {
     const cid = String(id)
+    if (options?.requestScope) {
+      // A verified owner must never join an ID-only cache or another owner's read.
+      const template = await this.resolveApiPath("characters.get", ["/api/v1/characters/{id}", "/api/v1/characters/{id}/"])
+      return bgRequest({
+        path: this.fillPathParams(template, cid), method: "GET",
+        ...requestScopeFields(options.requestScope), abortSignal: options.signal
+      })
+    }
+    const cacheRevision = await this.getDomainCacheRevision()
+    this.assertDomainCacheRevision(cacheRevision)
     const forceRefresh = options?.forceRefresh === true
     if (!forceRefresh) {
       const cached = this.characterCache.get(cid)
@@ -447,17 +465,23 @@ export const characterMethods = {
           "/api/v1/characters/{id}/"
         ])
         const path = this.fillPathParams(template, cid)
+        this.assertDomainCacheRevision(cacheRevision)
         const value = await bgRequest<any>({
           path,
-          method: 'GET'
+          method: 'GET',
+          configSnapshot: this.getDomainCacheConfigSnapshot(cacheRevision)
         })
+        await this.getDomainCacheRevision()
+        this.assertDomainCacheRevision(cacheRevision)
         this.characterCache.set(cid, {
           value,
           expiresAt: Date.now() + CHARACTER_CACHE_TTL_MS
         })
         return value
       } finally {
-        this.characterInFlight.delete(cid)
+        if (this.characterInFlight.get(cid) === request) {
+          this.characterInFlight.delete(cid)
+        }
       }
     })()
 
@@ -618,7 +642,6 @@ export const characterMethods = {
     const requestCreateDirect = async (
       requestPath: string
     ): Promise<any> => {
-      const storage = createSafeStorage()
       const response = await tldwRequest(
         {
           path: requestPath as AllowedPath,
@@ -627,8 +650,7 @@ export const characterMethods = {
           body: payload
         },
         {
-          getConfig: () =>
-            storage.get<TldwConfig>("tldwConfig").catch(() => null)
+          getConfig: () => this.getConfig()
         }
       )
       if (response?.ok) {
@@ -966,11 +988,13 @@ export const characterMethods = {
     )
   },
 
-  async getPersonaProfile(this: TldwApiClientCore, id: string | number): Promise<PersonaProfile> {
+  async getPersonaProfile(this: TldwApiClientCore, id: string | number, options?: ScopedRequestOptions): Promise<PersonaProfile> {
     const personaId = encodeURIComponent(String(id))
     const payload = await this.request<any>({
       path: `/api/v1/persona/profiles/${personaId}`,
-      method: "GET"
+      method: "GET",
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal
     })
     return normalizePersonaProfile(
       payload as Record<string, unknown> | null | undefined

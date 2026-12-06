@@ -2,7 +2,8 @@ import type { WorkspaceSlice } from './types'
 import type { WorkspaceState } from '../workspace'
 import type {
   WorkspaceSource,
-  WorkspaceSourceFolder
+  WorkspaceSourceFolder,
+  WorkspaceSourceReviewUpdate
 } from '@/types/workspace'
 
 // TODO: These helpers need to be exported from workspace.ts
@@ -10,14 +11,21 @@ import {
   generateWorkspaceId,
   getUniqueSourceFolderName,
   createWorkspaceOrganizationStateIndex,
-  getWorkspaceSourceStatus,
   reviveDateOrNull
 } from '../workspace'
+import { isWorkspaceSourceSelectable } from '../workspace-source-status'
 
 import {
   collectDescendantFolderIds,
   deriveEffectiveSelectedSourceIds
 } from '@/store/workspace-organization'
+
+/**
+ * WP-45: cap for the in-memory source-text cache (never persisted).
+ * Single source of truth — the ResearchWorkspace source-content resolver
+ * and its tests import this constant instead of mirroring the value.
+ */
+export const SOURCE_CONTENT_CACHE_MAX_ENTRIES = 32
 
 // Extract SourcesActions from workspace.ts (action interface only)
 type SourcesActions = Pick<
@@ -34,6 +42,7 @@ type SourcesActions = Pick<
   | 'addSources'
   | 'removeSource'
   | 'removeSources'
+  | 'mergeSourceReviewUpdates'
   | 'reorderSource'
   | 'toggleSourceSelection'
   | 'selectAllSources'
@@ -52,6 +61,8 @@ type SourcesActions = Pick<
   | 'getSelectedMediaIds'
   | 'getEffectiveSelectedSources'
   | 'getEffectiveSelectedMediaIds'
+  | 'getSourceContentText'
+  | 'setSourceContentText'
 >
 
 export const createSourcesSlice: WorkspaceSlice<SourcesActions> = (set, get) => ({
@@ -315,6 +326,17 @@ export const createSourcesSlice: WorkspaceSlice<SourcesActions> = (set, get) => 
       }
     }),
 
+  mergeSourceReviewUpdates: (updates: WorkspaceSourceReviewUpdate[]) =>
+    set((state) => {
+      const updatesById = new Map(updates.map((update) => [update.id, update]))
+      return {
+        sources: state.sources.map((source) => {
+          const update = updatesById.get(source.id)
+          return update ? { ...source, ...update } : source
+        })
+      }
+    }),
+
   reorderSource: (sourceId, targetIndex) =>
     set((state) => {
       const currentIndex = state.sources.findIndex(
@@ -340,7 +362,7 @@ export const createSourcesSlice: WorkspaceSlice<SourcesActions> = (set, get) => 
   toggleSourceSelection: (id) =>
     set((state) => {
       const source = state.sources.find((entry) => entry.id === id)
-      if (!source || getWorkspaceSourceStatus(source) !== "ready") {
+      if (!source || !isWorkspaceSourceSelectable(source)) {
         return state
       }
       const isSelected = state.selectedSourceIds.includes(id)
@@ -354,7 +376,7 @@ export const createSourcesSlice: WorkspaceSlice<SourcesActions> = (set, get) => 
   selectAllSources: () =>
     set((state) => ({
       selectedSourceIds: state.sources
-        .filter((source) => getWorkspaceSourceStatus(source) === "ready")
+        .filter((source) => isWorkspaceSourceSelectable(source))
         .map((source) => source.id)
     })),
 
@@ -362,13 +384,13 @@ export const createSourcesSlice: WorkspaceSlice<SourcesActions> = (set, get) => 
 
   setSelectedSourceIds: (ids) =>
     set((state) => {
-      const readySourceIds = new Set(
+      const selectableSourceIds = new Set(
         state.sources
-          .filter((source) => getWorkspaceSourceStatus(source) === "ready")
+          .filter((source) => isWorkspaceSourceSelectable(source))
           .map((source) => source.id)
       )
       return {
-        selectedSourceIds: ids.filter((id) => readySourceIds.has(id))
+        selectedSourceIds: ids.filter((id) => selectableSourceIds.has(id))
       }
     }),
 
@@ -418,7 +440,14 @@ export const createSourcesSlice: WorkspaceSlice<SourcesActions> = (set, get) => 
       if (!targetSource) return state
 
       const nextSources = state.sources.map((source) =>
-        source.mediaId === mediaId
+        source.mediaId === mediaId &&
+        // Media readiness cannot validate an immutable captured pin.
+        !(
+          source.status === "error" &&
+          (source.statusDetails?.statusReason === "capture_unavailable" ||
+            (source.webCapture &&
+              source.statusDetails?.statusReason === "capture_head_changed"))
+        )
           ? {
               ...source,
               status,
@@ -426,10 +455,10 @@ export const createSourcesSlice: WorkspaceSlice<SourcesActions> = (set, get) => 
               statusDetails:
                 statusDetails ??
                 (source.status === status ? source.statusDetails : undefined),
-              readiness: readiness ?? source.readiness
+              readiness: readiness ?? source.readiness,
             }
-          : source
-      )
+          : source,
+      );
       return {
         sources: nextSources,
         selectedSourceIds:
@@ -494,7 +523,7 @@ export const createSourcesSlice: WorkspaceSlice<SourcesActions> = (set, get) => 
 
       const shouldSelect =
         options?.select === true &&
-        getWorkspaceSourceStatus(source) === "ready"
+        isWorkspaceSourceSelectable(source)
 
       return {
         sources: nextSources,
@@ -509,7 +538,7 @@ export const createSourcesSlice: WorkspaceSlice<SourcesActions> = (set, get) => 
     const selectedSet = new Set(state.selectedSourceIds)
     return state.sources.filter(
       (source) =>
-        selectedSet.has(source.id) && getWorkspaceSourceStatus(source) === "ready"
+        selectedSet.has(source.id) && isWorkspaceSourceSelectable(source)
     )
   },
 
@@ -520,7 +549,7 @@ export const createSourcesSlice: WorkspaceSlice<SourcesActions> = (set, get) => 
       .filter(
         (source) =>
           selectedSet.has(source.id) &&
-          getWorkspaceSourceStatus(source) === "ready"
+          isWorkspaceSourceSelectable(source)
       )
       .map((s) => s.mediaId)
   },
@@ -542,5 +571,40 @@ export const createSourcesSlice: WorkspaceSlice<SourcesActions> = (set, get) => 
   getEffectiveSelectedMediaIds: () =>
     get()
       .getEffectiveSelectedSources()
-      .map((source) => source.mediaId)
+      .map((source) => source.mediaId),
+
+  getSourceContentText: (mediaId, version = null) => {
+    const entry = get().sourceContentCache.get(mediaId)
+    if (
+      !entry ||
+      entry.version !== version ||
+      typeof entry.text !== "string" ||
+      entry.text.length === 0
+    ) {
+      return null
+    }
+    return entry.text
+  },
+
+  setSourceContentText: (mediaId, version, text, title = null) => {
+    const normalizedText = text.trim()
+    if (!Number.isFinite(mediaId) || normalizedText.length === 0) return
+    set((state) => {
+      // The cache is a Map so integer mediaId keys keep insertion order
+      // (a plain object iterates integer-like keys numerically, which made
+      // eviction drop the smallest id instead of the least-recently-used
+      // one). Delete + re-insert refreshes recency for this mediaId, and
+      // the first key is the least-recently-used entry to evict.
+      const nextCache = new Map(state.sourceContentCache)
+      nextCache.delete(mediaId)
+      nextCache.set(mediaId, { version, text: normalizedText, title })
+      if (nextCache.size > SOURCE_CONTENT_CACHE_MAX_ENTRIES) {
+        const oldestKey = nextCache.keys().next().value
+        if (oldestKey !== undefined) {
+          nextCache.delete(oldestKey)
+        }
+      }
+      return { sourceContentCache: nextCache }
+    })
+  }
 })

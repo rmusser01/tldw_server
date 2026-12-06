@@ -64,6 +64,61 @@ modules:
     max_concurrent: 10
     settings: {}
 
+  - id: prompts
+    class: tldw_Server_API.app.core.MCP_unified.modules.implementations.prompts_module:PromptsModule
+    enabled: true
+    name: Prompts
+    version: "1.0.0"
+    department: knowledge
+    max_concurrent: 10
+    settings:
+      prompt_list_page_size: 50
+      max_rendered_prompt_chars: 100000
+      config_prompts:
+        enabled: true
+        entries: []
+        # Example entries; replace entries: [] with explicit entries like these
+        # to publish config prompts through MCP.
+        # entries:
+        #   - id: rag.retrieval_guidance
+        #     module: rag
+        #     key: retrieval_guidance
+        #     title: Retrieval Guidance
+        #   - id: chat.summary
+        #     title: Conversation Summary
+        #     messages:
+        #       - role: system
+        #         module: chat
+        #         key: summary_system
+        #       - role: user
+        #         module: chat
+        #         key: summary_user
+        #   - id: mcp.search_knowledge
+        #     module: mcp
+        #     key: search_knowledge
+        #     title: Search Knowledge
+
+  - id: skills
+    class: tldw_Server_API.app.core.MCP_unified.modules.implementations.skills_module:SkillsModule
+    enabled: true
+    name: Skills
+    version: "0.1.0"
+    department: knowledge
+    max_concurrent: 10
+    settings:
+      list_page_size: 50
+      max_rendered_skill_chars: 100000
+
+  - id: cooking
+    class: tldw_Server_API.app.core.MCP_unified.modules.implementations.cooking_module:CookingModule
+    enabled: true
+    name: Cooking
+    version: "1.0.0"
+    department: utility
+    max_concurrent: 20
+    description: Read-only cooking recipe card UI payload tools
+    settings: {}
+
   - id: persona_visuals
     class: tldw_Server_API.app.core.MCP_unified.modules.implementations.persona_visuals_module:PersonaVisualsModule
     enabled: false
@@ -76,7 +131,9 @@ modules:
 
   - id: filesystem
     class: tldw_Server_API.app.core.MCP_unified.modules.implementations.filesystem_module:FilesystemModule
-    enabled: true
+    # Disabled by default because it exposes local file/workspace access.
+    # Set enabled: true only for deployments that intentionally grant this capability.
+    enabled: false
     name: Filesystem
     version: "1.0.0"
     department: system
@@ -108,9 +165,50 @@ modules:
     max_concurrent: 10
     settings: {}
 
+  - id: docs
+    class: tldw_Server_API.app.core.MCP_unified.modules.implementations.docs_module:DocsModule
+    enabled: true
+    name: Docs Corpus
+    version: "0.1.0"
+    department: knowledge
+    max_concurrent: 10
+    settings:
+      db_path: Databases/mcp_docs.db
+      trusted_roots:
+        - Docs
+      enable_web_acquisition: false
+      web_source_profile: locked_down
+      allow_arbitrary_public_domains: false
+      preapproved_domains: []
+      allowed_url_prefixes: []
+      denied_domains: []
+      max_url_redirects: 3
+      max_url_body_bytes: 2000000
+      url_request_timeout_seconds: 10.0
+      allowed_content_types:
+        - text/html
+        - application/xhtml+xml
+        - text/plain
+        - text/markdown
+      respect_robots: false
+      max_import_file_bytes: 2000000
+
+  - id: rag
+    class: tldw_Server_API.app.core.MCP_unified.modules.implementations.rag_module:RagModule
+    enabled: true
+    name: RAG
+    version: "1.0.0"
+    department: knowledge
+    max_concurrent: 6
+    settings:
+      max_documents: 6
+      max_content_chars: 2000
+
   - id: run_command
     class: tldw_Server_API.app.core.MCP_unified.modules.implementations.run_command_module:RunCommandModule
-    enabled: true
+    # Disabled by default because it can run configured local command families.
+    # Set enabled: true only for deployments that intentionally grant this capability.
+    enabled: false
     name: Run Command
     version: "0.1.0"
     department: system

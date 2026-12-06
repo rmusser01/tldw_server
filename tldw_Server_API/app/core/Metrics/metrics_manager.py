@@ -5,8 +5,10 @@ This module provides a unified interface for all metric operations,
 supporting both OpenTelemetry and fallback implementations.
 """
 
+import hmac
 import os
 import re
+import secrets
 import statistics
 import threading
 import time
@@ -18,8 +20,9 @@ from typing import Any, Callable, Optional
 
 from loguru import logger
 
-from .telemetry import OTEL_AVAILABLE, get_telemetry_manager
+from .email_metrics import iter_email_metric_definitions
 from .stt_metrics import iter_stt_metric_definitions
+from .telemetry import OTEL_AVAILABLE, get_telemetry_manager
 
 if OTEL_AVAILABLE:
     from opentelemetry.metrics import CallbackOptions, Observation
@@ -57,6 +60,11 @@ class MetricsRegistry:
 
     _PROM_METRIC_NAME_RE = re.compile(r"[^a-zA-Z0-9_:]")
     _PROM_LABEL_KEY_RE = re.compile(r"[^a-zA-Z0-9_]")
+    _SENSITIVE_LABEL_RENAMES = {"user_id": "user_hash"}
+    _SENSITIVE_LABEL_HASH_ENV = "METRICS_SENSITIVE_LABEL_HASH_KEY"
+    _SENSITIVE_LABEL_HASH_FALLBACK_ENV = "TLDW_LOG_HASH_SECRET"
+    _SENSITIVE_LABEL_HASH_FALLBACK_KEY = secrets.token_bytes(32)
+    _sensitive_label_hash_fallback_warned = False
 
     def __init__(self):
         """Initialize the metrics registry."""
@@ -87,6 +95,7 @@ class MetricsRegistry:
         self.instruments: dict[str, Any] = {}
         # Rolling window of metric samples; size configurable via METRICS_RING_BUFFER_MAXLEN_OR_UNBOUNDED.
         self.values: dict[str, deque] = defaultdict(lambda: deque(maxlen=buffer_maxlen))
+        self._latest_gauges: dict[str, dict[tuple[tuple[str, str], ...], MetricValue]] = defaultdict(dict)
         # Cumulative aggregates for Prometheus export (monotonic counters, full histograms).
         self._cumulative_counters: dict[str, dict[tuple[tuple[str, str], ...], float]] = defaultdict(dict)
         self._cumulative_histograms: dict[str, dict[tuple[tuple[str, str], ...], dict[str, Any]]] = defaultdict(dict)
@@ -149,6 +158,47 @@ class MetricsRegistry:
             normalized = f"label_{normalized}"
         return normalized
 
+    @staticmethod
+    def _env_truthy(name: str) -> bool:
+        return str(os.getenv(name) or "").strip().lower() in {"1", "true", "yes", "on"}
+
+    @classmethod
+    def _sensitive_label_hash_key(cls) -> bytes:
+        raw_secret = os.getenv(cls._SENSITIVE_LABEL_HASH_ENV) or os.getenv(
+            cls._SENSITIVE_LABEL_HASH_FALLBACK_ENV
+        )
+        if raw_secret:
+            return raw_secret.encode("utf-8")
+        if cls._env_truthy("METRICS_REQUIRE_SENSITIVE_LABEL_HASH_KEY") or cls._env_truthy(
+            "TLDW_ENFORCE_LOG_HASH_SECRET"
+        ):
+            raise RuntimeError(
+                "METRICS_SENSITIVE_LABEL_HASH_KEY or TLDW_LOG_HASH_SECRET is required for sensitive metric labels"
+            )
+        if not cls._sensitive_label_hash_fallback_warned:
+            logger.warning(
+                "MetricsRegistry using process-local sensitive label hash key; set {} for stable hashes",
+                cls._SENSITIVE_LABEL_HASH_ENV,
+            )
+            cls._sensitive_label_hash_fallback_warned = True
+        return cls._SENSITIVE_LABEL_HASH_FALLBACK_KEY
+
+    @classmethod
+    def _hash_sensitive_label_value(cls, value: Any) -> str:
+        """Return a stable non-reversible public label value."""
+        if value is None:
+            return "unknown"
+        value_str = str(value)
+        if not value_str:
+            return "unknown"
+        digest = hmac.digest(
+            cls._sensitive_label_hash_key(),
+            # lgtm[py/weak-sensitive-data-hashing]: HMAC-SHA256 is used for label pseudonymization, not password storage.
+            value_str.encode("utf-8"),
+            "sha256",
+        ).hex()[:16]
+        return f"u_{digest}"
+
     @classmethod
     def _normalize_labels(
         cls,
@@ -165,7 +215,11 @@ class MetricsRegistry:
         normalized: dict[str, str] = {}
         for key, value in labels.items():
             normalized_key = cls._normalize_label_name(str(key))
-            normalized_value = "" if value is None else str(value)
+            if normalized_key in cls._SENSITIVE_LABEL_RENAMES:
+                normalized_key = cls._SENSITIVE_LABEL_RENAMES[normalized_key]
+                normalized_value = cls._hash_sensitive_label_value(value)
+            else:
+                normalized_value = "" if value is None else str(value)
             if normalized_key in normalized and normalized[normalized_key] != normalized_value:
                 if reject_collisions:
                     raise ValueError(
@@ -215,6 +269,34 @@ class MetricsRegistry:
             labels=list(definition.labels),
             buckets=list(definition.buckets) if definition.buckets is not None else None,
         )
+
+    @staticmethod
+    def _metric_definitions_compatible(existing: MetricDefinition, candidate: MetricDefinition) -> bool:
+        """Return True when a duplicate registration preserves metric semantics."""
+        return (
+            existing.type == candidate.type
+            and existing.description == candidate.description
+            and existing.unit == candidate.unit
+            and existing.labels == candidate.labels
+            and (existing.buckets or None) == (candidate.buckets or None)
+        )
+
+    @classmethod
+    def _normalize_label_lookup_name(cls, label_name: str) -> str:
+        """Normalize caller-supplied label names for lookups."""
+        normalized_label = cls._normalize_label_name(label_name)
+        return cls._SENSITIVE_LABEL_RENAMES.get(normalized_label, normalized_label)
+
+    @classmethod
+    def _normalize_definition_label_names(cls, labels: list[str]) -> list[str]:
+        """Normalize label names declared by metric definitions."""
+        normalized_labels: list[str] = []
+        for label in labels:
+            normalized_label = cls._normalize_label_name(label)
+            normalized_label = cls._SENSITIVE_LABEL_RENAMES.get(normalized_label, normalized_label)
+            if normalized_label not in normalized_labels:
+                normalized_labels.append(normalized_label)
+        return normalized_labels
 
     def _register_standard_metrics(self):
         """Register standard application metrics."""
@@ -363,6 +445,14 @@ class MetricsRegistry:
                 labels=["provider", "model"]
             )
         )
+        self.register_metric(
+            MetricDefinition(
+                name="llm_quota_refusals_total",
+                type=MetricType.COUNTER,
+                description="LLM work refused because a user was over an LLM quota",
+                labels=["category"],
+            )
+        )
         # Detailed LLM usage variants for dashboards
         self.register_metric(
             MetricDefinition(
@@ -370,7 +460,7 @@ class MetricsRegistry:
                 type=MetricType.COUNTER,
                 description="Cumulative LLM API cost in dollars by user",
                 unit="$",
-                labels=["provider", "model", "user_id"],
+                labels=["provider", "model", "user_hash"],
             )
         )
 
@@ -450,7 +540,7 @@ class MetricsRegistry:
                 name="llm_tokens_used_total_by_user",
                 type=MetricType.COUNTER,
                 description="Total number of tokens used by user",
-                labels=["provider", "model", "type", "user_id"],
+                labels=["provider", "model", "type", "user_hash"],
             )
         )
         self.register_metric(
@@ -1279,7 +1369,7 @@ class MetricsRegistry:
                 name="uploads_total",
                 type=MetricType.COUNTER,
                 description="Total number of uploaded files",
-                labels=["user_id", "media_type"]
+                labels=["user_hash", "media_type"]
             )
         )
         self.register_metric(
@@ -1288,7 +1378,7 @@ class MetricsRegistry:
                 type=MetricType.COUNTER,
                 description="Total bytes uploaded",
                 unit="bytes",
-                labels=["user_id", "media_type"]
+                labels=["user_hash", "media_type"]
             )
         )
         self.register_metric(
@@ -1333,6 +1423,57 @@ class MetricsRegistry:
                 labels=["path_kind", "outcome"],
             )
         )
+        for definition in iter_email_metric_definitions():
+            self.register_metric(
+                MetricDefinition(**{**definition, "type": MetricType(definition["type"])})
+            )
+
+        self.register_metric(
+            MetricDefinition(
+                name="email_native_persist_total",
+                type=MetricType.COUNTER,
+                description="Native email persistence outcomes by path",
+                labels=["path_kind", "outcome"],
+            )
+        )
+
+        # Email query helpers emit only fixed phase and boolean-presence labels.
+        self.register_metric(
+            MetricDefinition(
+                name="email_native_search_requests_total",
+                type=MetricType.COUNTER,
+                description="Native email search attempts and outcomes",
+                labels=["phase", "query_present", "include_deleted"],
+            )
+        )
+        self.register_metric(
+            MetricDefinition(
+                name="email_native_search_parse_failures_total",
+                type=MetricType.COUNTER,
+                description="Native email search query and cursor validation failures",
+                labels=["query_present", "include_deleted"],
+            )
+        )
+        self.register_metric(
+            MetricDefinition(
+                name="email_native_search_duration_seconds",
+                type=MetricType.HISTOGRAM,
+                description="Native email search duration including failed attempts",
+                unit="s",
+                labels=["query_present", "include_deleted"],
+                buckets=[0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30],
+            )
+        )
+        self.register_metric(
+            MetricDefinition(
+                name="email_native_search_results_total",
+                type=MetricType.HISTOGRAM,
+                description="Matching message count per successful native email search",
+                unit="messages",
+                labels=["query_present", "include_deleted"],
+                buckets=[0, 1, 5, 10, 25, 50, 100, 250, 500, 1000, 10000],
+            )
+        )
 
         self.register_metric(
             MetricDefinition(
@@ -1342,6 +1483,34 @@ class MetricsRegistry:
                 unit="s",
                 labels=["provider", "model"],
                 buckets=[0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1]
+            )
+        )
+
+        # Quiz generation: bounded profile/source labels shared by every client.
+        self.register_metric(
+            MetricDefinition(
+                name="quiz_generation_requests_total",
+                type=MetricType.COUNTER,
+                description="Quiz generation attempts entering the shared generation service",
+                labels=["profile", "source_type"],
+            )
+        )
+        self.register_metric(
+            MetricDefinition(
+                name="quiz_generation_outcomes_total",
+                type=MetricType.COUNTER,
+                description="Completed quiz generation attempts by outcome",
+                labels=["profile", "source_type", "outcome"],
+            )
+        )
+        self.register_metric(
+            MetricDefinition(
+                name="quiz_generation_duration_seconds",
+                type=MetricType.HISTOGRAM,
+                description="End-to-end quiz generation duration including failed and cancelled attempts",
+                unit="s",
+                labels=["profile", "source_type", "outcome"],
+                buckets=[0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600],
             )
         )
 
@@ -1499,7 +1668,7 @@ class MetricsRegistry:
                 type=MetricType.GAUGE,
                 description="Per-user storage used in MB",
                 unit="MB",
-                labels=["user_id"],
+                labels=["user_hash"],
             )
         )
         self.register_metric(
@@ -1508,7 +1677,7 @@ class MetricsRegistry:
                 type=MetricType.GAUGE,
                 description="Per-user storage quota in MB",
                 unit="MB",
-                labels=["user_id"],
+                labels=["user_hash"],
             )
         )
 
@@ -1742,34 +1911,38 @@ class MetricsRegistry:
             if normalized_name != definition.name:
                 logger.debug(f"Normalizing metric name: {definition.name} -> {normalized_name}")
 
+            candidate = self._clone_metric_definition(definition)
+            candidate.name = normalized_name
+            candidate.labels = self._normalize_definition_label_names(candidate.labels)
+
             if normalized_name in self.metrics:
-                logger.warning(f"Metric {normalized_name} already registered")
+                existing = self.metrics[normalized_name]
+                if self._metric_definitions_compatible(existing, candidate):
+                    logger.debug(f"Metric {normalized_name} already registered with compatible definition")
+                    return True
+                logger.warning(
+                    "Metric {} already registered with incompatible definition: existing type={}, labels={}; "
+                    "candidate type={}, labels={}",
+                    normalized_name,
+                    existing.type.value,
+                    existing.labels,
+                    candidate.type.value,
+                    candidate.labels,
+                )
                 return False
 
-            if normalized_name != definition.name:
-                definition = self._clone_metric_definition(
-                    MetricDefinition(
-                        name=normalized_name,
-                        type=definition.type,
-                        description=definition.description,
-                        unit=definition.unit,
-                        labels=definition.labels,
-                        buckets=definition.buckets,
-                    )
-                )
-
             if persistent:
-                self._persistent_metric_definitions[normalized_name] = self._clone_metric_definition(definition)
+                self._persistent_metric_definitions[normalized_name] = self._clone_metric_definition(candidate)
 
-            self.metrics[normalized_name] = definition
+            self.metrics[normalized_name] = candidate
 
             # Create OpenTelemetry instrument
             if OTEL_AVAILABLE and self.meter and getattr(self.telemetry, "config", None) and self.telemetry.config.enable_metrics:
-                instrument = self._create_instrument(definition)
+                instrument = self._create_instrument(candidate)
                 if instrument:
-                    self.instruments[definition.name] = instrument
+                    self.instruments[candidate.name] = instrument
 
-            logger.debug(f"Registered metric: {definition.name}")
+            logger.debug(f"Registered metric: {candidate.name}")
             return True
 
     def normalize_metric_name(self, name: str) -> str:
@@ -1831,11 +2004,7 @@ class MetricsRegistry:
             # Group latest value by label set
             latest_by_labels: dict[tuple[tuple[str, str], ...], MetricValue] = {}
             with self._lock:
-                if metric_name in self.values:
-                    for mv in self.values[metric_name]:
-                        # Build a stable key from sorted labels
-                        label_key = self._normalize_label_key(mv.labels)
-                        latest_by_labels[label_key] = mv
+                latest_by_labels.update(self._latest_gauges.get(metric_name, {}))
 
             for mv in latest_by_labels.values():
                 observations.append(Observation(value=mv.value, attributes=mv.labels))
@@ -1878,8 +2047,12 @@ class MetricsRegistry:
                 return
 
             definition = self.metrics[metric_name]
-            label_key = self._normalize_label_key(labels)
+            label_key = tuple(sorted((labels or {}).items()))
             store_sample = True
+
+            if definition.type == MetricType.COUNTER and value < 0:
+                logger.warning("Rejecting negative counter increment for metric {}: {}", metric_name, value)
+                return
 
             if definition.type in (MetricType.COUNTER, MetricType.UP_DOWN_COUNTER):
                 series = self._cumulative_counters[metric_name]
@@ -1913,6 +2086,22 @@ class MetricsRegistry:
                         )
                         self._cumulative_series_warned.add(metric_name)
                     store_sample = False
+            elif definition.type == MetricType.GAUGE:
+                series = self._latest_gauges[metric_name]
+                if (
+                    label_key not in series
+                    and self._cumulative_series_cap is not None
+                    and len(series) >= self._cumulative_series_cap
+                ):
+                    self._cumulative_series_dropped[metric_name] += 1
+                    if metric_name not in self._cumulative_series_warned:
+                        logger.warning(
+                            "Gauge series cap reached for metric {} (cap={}); dropping new label sets",
+                            metric_name,
+                            self._cumulative_series_cap,
+                        )
+                        self._cumulative_series_warned.add(metric_name)
+                    store_sample = False
 
             if store_sample:
                 # Store value for aggregation only when the series is admitted.
@@ -1938,6 +2127,8 @@ class MetricsRegistry:
                         for bucket in definition.buckets:
                             if value <= bucket:
                                 hist["buckets"][bucket] += 1
+                elif definition.type == MetricType.GAUGE:
+                    self._latest_gauges[metric_name][label_key] = metric_value
 
             instrument = self.instruments.get(metric_name)
             callbacks = list(self.callbacks.get(metric_name, []))
@@ -1991,6 +2182,12 @@ class MetricsRegistry:
             value: Amount to increment (default 1)
             labels: Optional labels
         """
+        if not self._allows_metric_operation(
+            metric_name,
+            {MetricType.COUNTER, MetricType.UP_DOWN_COUNTER},
+            "increment",
+        ):
+            return
         self.record(metric_name, value, labels)
 
     def set_gauge(self, metric_name: str, value: float, labels: Optional[dict[str, str]] = None):
@@ -2002,6 +2199,8 @@ class MetricsRegistry:
             value: Value to set
             labels: Optional labels
         """
+        if not self._allows_metric_operation(metric_name, {MetricType.GAUGE}, "set_gauge"):
+            return
         self.record(metric_name, value, labels)
 
     def observe(self, metric_name: str, value: float, labels: Optional[dict[str, str]] = None):
@@ -2013,7 +2212,29 @@ class MetricsRegistry:
             value: Value to observe
             labels: Optional labels
         """
+        if not self._allows_metric_operation(metric_name, {MetricType.HISTOGRAM}, "observe"):
+            return
         self.record(metric_name, value, labels)
+
+    def _allows_metric_operation(
+        self,
+        metric_name: str,
+        expected_types: set[MetricType],
+        operation: str,
+    ) -> bool:
+        """Return False when a typed helper is used with an incompatible metric."""
+        normalized_name = self._normalize_metric_name(metric_name)
+        with self._lock:
+            definition = self.metrics.get(normalized_name)
+        if definition is None or definition.type in expected_types:
+            return True
+        logger.warning(
+            "Rejecting {} for metric {} registered as {}",
+            operation,
+            normalized_name,
+            definition.type.value,
+        )
+        return False
 
     @contextmanager
     def timer(self, metric_name: str, labels: Optional[dict[str, str]] = None):
@@ -2063,7 +2284,7 @@ class MetricsRegistry:
     def get_cumulative_counter_totals_by_label(self, metric_name: str, label_name: str) -> dict[str, float]:
         """Aggregate cumulative counter totals grouped by a specific label key."""
         metric_name = self._normalize_metric_name(metric_name)
-        normalized_label = self._normalize_label_name(label_name)
+        normalized_label = self._normalize_label_lookup_name(label_name)
         totals: dict[str, float] = defaultdict(float)
         with self._lock:
             series = self._cumulative_counters.get(metric_name, {})
@@ -2124,7 +2345,7 @@ class MetricsRegistry:
     ) -> dict[str, int]:
         """Return sample counts grouped by a normalized label key."""
         metric_name = self._normalize_metric_name(metric_name)
-        normalized_label = self._normalize_label_name(label_name)
+        normalized_label = self._normalize_label_lookup_name(label_name)
         totals: dict[str, int] = defaultdict(int)
         with self._lock:
             histogram_series = dict(self._cumulative_histograms.get(metric_name, {}))
@@ -2249,6 +2470,21 @@ class MetricsRegistry:
                             lines.append(f"{metric_name}_sum {hist['sum']}")
                             lines.append(f"{metric_name}_count {hist['count']}")
 
+                elif definition.type == MetricType.GAUGE:
+                    series = self._latest_gauges.get(metric_name)
+                    if not series:
+                        continue
+
+                    lines.append(f"# HELP {metric_name} {definition.description}")
+                    lines.append(f"# TYPE {metric_name} {prom_type}")
+
+                    for label_key, latest in series.items():
+                        label_dict = dict(label_key)
+                        label_str = self._format_label_str(label_dict)
+                        if label_str:
+                            lines.append(f"{metric_name}{{{label_str}}} {latest.value}")
+                        else:
+                            lines.append(f"{metric_name} {latest.value}")
                 else:
                     if metric_name not in self.values:
                         continue
@@ -2284,6 +2520,7 @@ class MetricsRegistry:
             self.instruments.clear()
             self.callbacks.clear()
             self.values.clear()
+            self._latest_gauges.clear()
             self._cumulative_counters.clear()
             self._cumulative_histograms.clear()
             self._cumulative_series_dropped.clear()

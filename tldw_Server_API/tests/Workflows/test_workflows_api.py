@@ -6,6 +6,7 @@ import time
 import types
 import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 # Stub heavyweight audio deps before app import for local test stability.
 if "torch" not in sys.modules:
@@ -47,18 +48,23 @@ if "transformers" not in sys.modules:
 
 from tldw_Server_API.app.main import app
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
-from tldw_Server_API.app.core.MCP_unified.auth.jwt_manager import get_jwt_manager
 from tldw_Server_API.app.core.AuthNZ.jwt_service import JWTService
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings as get_auth_settings
 from tldw_Server_API.app.api.v1.endpoints import workflows as wf_mod
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.tests.Workflows.test_workflow_expected_user import (
+    private_workflow_paths as private_workflow_paths,
+    single_user_cookie_client as single_user_cookie_client,
+    workflow_accounts as workflow_accounts,
+)
 
 
 pytestmark = pytest.mark.integration
 
 
 @pytest.fixture()
-def client_with_workflows_db(tmp_path, auth_headers):
+def client_with_workflows_db(tmp_path, auth_headers, monkeypatch):
+    monkeypatch.setenv("WORKFLOWS_SQLITE_POOL_SIZE", "4")
     db = WorkflowsDatabase(str(tmp_path / "wf.db"))
 
     async def override_user():
@@ -82,6 +88,107 @@ def client_with_workflows_db(tmp_path, auth_headers):
         yield client
 
     app.dependency_overrides.clear()
+    db.close()
+
+
+def _wait_for_run_row(db: WorkflowsDatabase, run_id: str, timeout: float = 5.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        run = db.get_run(run_id)
+        if run is not None:
+            return run
+        time.sleep(0.02)
+    pytest.fail(f"workflow run row was not created for {run_id}")
+
+
+def _wait_for_run_terminal_data(client: TestClient, run_id: str, timeout: float = 10.0) -> dict:
+    deadline = time.time() + timeout
+    last_status = None
+    last_response_text = None
+    while time.time() < deadline:
+        response = client.get(f"/api/v1/workflows/runs/{run_id}")
+        if response.status_code == 404:
+            last_response_text = response.text
+            time.sleep(0.02)
+            continue
+        assert response.status_code == 200, response.text
+        data = response.json()
+        last_status = data.get("status")
+        if last_status in ("succeeded", "failed", "cancelled"):
+            return data
+        time.sleep(0.02)
+    pytest.fail(
+        f"workflow run {run_id} did not reach terminal status; "
+        f"last_status={last_status}; last_response={last_response_text}"
+    )
+
+
+def _wait_for_run_terminal(client: TestClient, run_id: str, timeout: float = 10.0) -> str:
+    return str(_wait_for_run_terminal_data(client, run_id, timeout=timeout).get("status"))
+
+
+def _wait_for_run_id_in_list(
+    client: TestClient,
+    params,
+    run_id: str,
+    timeout: float = 5.0,
+) -> list[str]:
+    deadline = time.time() + timeout
+    last_payload = None
+    while time.time() < deadline:
+        response = client.get("/api/v1/workflows/runs", params=params)
+        assert response.status_code == 200, response.text
+        last_payload = response.json()
+        run_ids = [str(r["run_id"]) for r in last_payload.get("runs", [])]
+        if run_id in run_ids:
+            return run_ids
+        time.sleep(0.05)
+    pytest.fail(f"workflow run {run_id} was not returned by list filter; last_payload={last_payload}")
+
+
+def _wait_for_webhook_delivery_status(
+    client: TestClient,
+    run_id: str,
+    expected_status: str,
+    timeout: float = 5.0,
+) -> list[str]:
+    deadline = time.time() + timeout
+    statuses: list[str] = []
+    while time.time() < deadline:
+        response = client.get(f"/api/v1/workflows/runs/{run_id}/events")
+        assert response.status_code == 200, response.text
+        events = response.json()
+        statuses = [
+            (e.get("payload") or {}).get("status")
+            for e in events
+            if e.get("event_type") == "webhook_delivery"
+        ]
+        if expected_status in statuses:
+            return statuses
+        time.sleep(0.05)
+    pytest.fail(
+        f"workflow run {run_id} did not record webhook_delivery status "
+        f"{expected_status!r}; statuses={statuses}"
+    )
+
+
+def _wait_for_event_type(
+    client: TestClient,
+    run_id: str,
+    event_type: str,
+    timeout: float = 5.0,
+) -> list[str]:
+    deadline = time.time() + timeout
+    event_types: list[str] = []
+    while time.time() < deadline:
+        response = client.get(f"/api/v1/workflows/runs/{run_id}/events")
+        assert response.status_code == 200, response.text
+        events = response.json()
+        event_types = [e["event_type"] for e in events]
+        if event_type in event_types:
+            return event_types
+        time.sleep(0.02)
+    pytest.fail(f"workflow run {run_id} did not record event {event_type!r}; events={event_types}")
 
 
 def test_create_and_run_saved_workflow(client_with_workflows_db: TestClient):
@@ -105,31 +212,120 @@ def test_create_and_run_saved_workflow(client_with_workflows_db: TestClient):
     assert run_resp.status_code == 200, run_resp.text
     run_id = run_resp.json()["run_id"]
 
-    # Poll until complete
-    for _ in range(50):
-        r = client.get(f"/api/v1/workflows/runs/{run_id}")
-        assert r.status_code == 200
-        data = r.json()
-        if data["status"] in ("succeeded", "failed"):
-            break
-        time.sleep(0.05)
-    assert data["status"] == "succeeded"
+    data = _wait_for_run_terminal_data(client, run_id)
+    assert data["status"] == "succeeded", data
     assert (data.get("outputs") or {}).get("text") == "Hello Alice"
 
     # Events include run_completed
-    ev = client.get(f"/api/v1/workflows/runs/{run_id}/events")
-    assert ev.status_code == 200
-    types = [e["event_type"] for e in ev.json()]
+    types = _wait_for_event_type(client, run_id, "run_completed")
     assert "run_completed" in types
 
 
-def test_run_adhoc_requires_workflows_scope_like_saved_run(tmp_path):
-    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+@pytest.mark.parametrize("tenant_id", [None, "   "])
+def test_workflow_write_endpoints_normalize_empty_tenant_to_default(
+    tmp_path,
+    auth_headers,
+    monkeypatch: pytest.MonkeyPatch,
+    tenant_id,
+) -> None:
+    """Definition, saved-run, and ad-hoc writes share default tenant resolution."""
+    db = WorkflowsDatabase(str(tmp_path / "wf-default-tenant.db"))
+
+    async def override_user():
+        return User(
+            id=1,
+            username="tester",
+            email="t@e.com",
+            is_active=True,
+            is_admin=True,
+            roles=["admin"],
+            tenant_id=tenant_id,
+        )
+
+    app.dependency_overrides[get_request_user] = override_user
+    app.dependency_overrides[wf_mod._get_db] = lambda: db
+    monkeypatch.setattr(wf_mod.WorkflowEngine, "submit", lambda *_args, **_kwargs: None)
+
+    definition = {
+        "name": f"default-tenant-{tenant_id!r}",
+        "version": 1,
+        "steps": [{"id": "s1", "type": "prompt", "config": {"template": "bad"}}],
+    }
+
+    try:
+        with TestClient(app, headers=auth_headers) as client:
+            create_response = client.post("/api/v1/workflows", json=definition)
+            assert create_response.status_code == 201, create_response.text
+            workflow_id = create_response.json()["id"]
+
+            saved_response = client.post(
+                f"/api/v1/workflows/{workflow_id}/run",
+                json={"inputs": {}},
+            )
+            assert saved_response.status_code == 200, saved_response.text
+
+            adhoc_response = client.post(
+                "/api/v1/workflows/run",
+                json={"definition": definition, "inputs": {}},
+            )
+            assert adhoc_response.status_code == 200, adhoc_response.text
+
+        stored_definition = db.get_definition(workflow_id)
+        saved_run = db.get_run(saved_response.json()["run_id"])
+        adhoc_run = db.get_run(adhoc_response.json()["run_id"])
+        assert stored_definition is not None
+        assert stored_definition.tenant_id == "default"
+        assert saved_run is not None
+        assert saved_run.tenant_id == "default"
+        assert {event["tenant_id"] for event in db.get_events(saved_run.run_id)} == {"default"}
+        assert {step["tenant_id"] for step in db.list_step_runs(run_id=saved_run.run_id)} == {"default"}
+        assert adhoc_run is not None
+        assert adhoc_run.tenant_id == "default"
+    finally:
+        app.dependency_overrides.clear()
+        db.close()
+
+
+def test_get_run_normalizes_falsey_status(
+    client_with_workflows_db: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A transient falsey DB status should not break response validation."""
+    client = client_with_workflows_db
+
+    definition = {
+        "name": "status-normalization",
+        "version": 1,
+        "steps": [{"id": "s1", "type": "log", "config": {"message": "status"}}],
+    }
+    wid = client.post("/api/v1/workflows", json=definition).json()["id"]
+    run_id = client.post(f"/api/v1/workflows/{wid}/run", json={"inputs": {}}).json()["run_id"]
+
+    db: WorkflowsDatabase = client.app.dependency_overrides[wf_mod._get_db]()
+    original_get_run = db.get_run
+
+    def patched_get_run(rid: str):
+        run = original_get_run(rid)
+        if run and run.run_id == run_id:
+            run.status = None  # type: ignore[assignment]
+        return run
+
+    monkeypatch.setattr(db, "get_run", patched_get_run, raising=False)
+
+    response = client.get(f"/api/v1/workflows/runs/{run_id}")
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "queued"
+
+
+def test_run_adhoc_requires_workflows_scope_like_saved_run(workflow_accounts):
+    context = workflow_accounts
+    db = context.db
+    account = context.accounts["bob"]
     workflow_id = db.create_definition(
         tenant_id="default",
         name="scope-check",
         version=1,
-        owner_id="1",
+        owner_id=str(account["id"]),
         visibility="private",
         description=None,
         tags=[],
@@ -140,79 +336,42 @@ def test_run_adhoc_requires_workflows_scope_like_saved_run(tmp_path):
         },
     )
 
-    async def override_user():
-        return User(
-            id=1,
-            username="tester",
-            email="t@e.com",
-            is_active=True,
-            is_admin=False,
-            roles=["user"],
-            tenant_id="default",
-        )
-
-    def override_db():
-        return db
-
-    app.dependency_overrides[get_request_user] = override_user
-    app.dependency_overrides[wf_mod._get_db] = override_db
-
     jwt_service = JWTService(get_auth_settings())
     token = jwt_service.create_virtual_access_token(
-        user_id=1,
-        username="tester",
+        user_id=account["id"],
+        username="bob",
         role="user",
         scope="not-workflows",
         ttl_minutes=5,
     )
 
     headers = {"Authorization": f"Bearer {token}"}
-    client = TestClient(app, headers=headers)
-    try:
-        saved_resp = client.post(f"/api/v1/workflows/{workflow_id}/run", json={"inputs": {}})
-        adhoc_resp = client.post(
-            "/api/v1/workflows/run",
-            json={
-                "definition": {
-                    "name": "adhoc",
-                    "version": 1,
-                    "steps": [{"id": "s1", "type": "prompt", "config": {"template": "hi"}}],
-                },
-                "inputs": {},
+    client = context.client
+    saved_resp = client.post(f"/api/v1/workflows/{workflow_id}/run", headers=headers, json={"inputs": {}})
+    adhoc_resp = client.post(
+        "/api/v1/workflows/run",
+        headers=headers,
+        json={
+            "definition": {
+                "name": "adhoc",
+                "version": 1,
+                "steps": [{"id": "s1", "type": "prompt", "config": {"template": "hi"}}],
             },
-        )
-    finally:
-        client.close()
-        app.dependency_overrides.clear()
+            "inputs": {},
+        },
+    )
 
-    assert saved_resp.status_code == 403
-    assert adhoc_resp.status_code == 403
+    assert saved_resp.status_code == 403, saved_resp.json()  # nosec B101 - Pytest workflow recovery regression assertion.
+    assert adhoc_resp.status_code == 403, adhoc_resp.json()  # nosec B101 - Pytest workflow recovery regression assertion.
 
 
-def test_run_adhoc_rejects_virtual_key_excluded_by_endpoint_allowlist(tmp_path):
-    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
-
-    async def override_user():
-        return User(
-            id=1,
-            username="tester",
-            email="t@e.com",
-            is_active=True,
-            is_admin=False,
-            roles=["user"],
-            tenant_id="default",
-        )
-
-    def override_db():
-        return db
-
-    app.dependency_overrides[get_request_user] = override_user
-    app.dependency_overrides[wf_mod._get_db] = override_db
-
+def test_run_adhoc_rejects_virtual_key_excluded_by_endpoint_allowlist(workflow_accounts):
+    context = workflow_accounts
+    account = context.accounts["bob"]
     jwt_service = JWTService(get_auth_settings())
     token = jwt_service.create_virtual_access_token(
-        user_id=1,
-        username="tester",
+        user_id=account["id"],
+        username="bob",
         role="user",
         scope="workflows",
         ttl_minutes=5,
@@ -220,24 +379,21 @@ def test_run_adhoc_rejects_virtual_key_excluded_by_endpoint_allowlist(tmp_path):
     )
 
     headers = {"Authorization": f"Bearer {token}"}
-    client = TestClient(app, headers=headers)
-    try:
-        adhoc_resp = client.post(
-            "/api/v1/workflows/run",
-            json={
-                "definition": {
-                    "name": "adhoc",
-                    "version": 1,
-                    "steps": [{"id": "s1", "type": "prompt", "config": {"template": "hi"}}],
-                },
-                "inputs": {},
+    client = context.client
+    adhoc_resp = client.post(
+        "/api/v1/workflows/run",
+        headers=headers,
+        json={
+            "definition": {
+                "name": "adhoc",
+                "version": 1,
+                "steps": [{"id": "s1", "type": "prompt", "config": {"template": "hi"}}],
             },
-        )
-    finally:
-        client.close()
-        app.dependency_overrides.clear()
+            "inputs": {},
+        },
+    )
 
-    assert adhoc_resp.status_code == 403
+    assert adhoc_resp.status_code == 403, adhoc_resp.json()  # nosec B101 - Pytest workflow recovery regression assertion.
 
 
 def test_adhoc_limits_and_validation(client_with_workflows_db: TestClient):
@@ -280,20 +436,35 @@ def test_websocket_auth_and_events(client_with_workflows_db: TestClient):
     wid = client.post("/api/v1/workflows", json=definition).json()["id"]
     run_id = client.post(f"/api/v1/workflows/{wid}/run", json={"inputs": {"name": "Bob"}}).json()["run_id"]
 
-    # Token for user id 1
-    jwtm = get_jwt_manager()
-    token = jwtm.create_access_token(subject="1", username="tester", roles=["user"], permissions=[])
-
-    # Connect and receive snapshot
-    with client.websocket_connect(f"/api/v1/workflows/ws?run_id={run_id}&token={token}") as ws:
+    # The client's single-user X-API-KEY authenticates the socket as user 1, the run's owner.
+    with client.websocket_connect(f"/api/v1/workflows/ws?run_id={run_id}") as ws:
         msg = ws.receive_json()
         assert msg["type"] == "snapshot"
 
-    # Unauthorized with wrong user
-    bad_token = jwtm.create_access_token(subject="999", username="intruder", roles=["user"], permissions=[])
-    with pytest.raises(Exception):
-        with client.websocket_connect(f"/api/v1/workflows/ws?run_id={run_id}&token={bad_token}"):
+    # Another user's run is refused.
+    app.dependency_overrides[wf_mod._get_db]().create_run(
+        run_id="foreign-run",
+        tenant_id="default",
+        user_id="999",
+        inputs={},
+        workflow_id=None,
+        definition_version=1,
+        definition_snapshot=definition,
+    )
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with client.websocket_connect("/api/v1/workflows/ws?run_id=foreign-run"):
             pass
+    assert exc_info.value.code == 4403
+
+
+def test_websocket_missing_run_closes_with_4404(client_with_workflows_db: TestClient):
+    client = client_with_workflows_db
+
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with client.websocket_connect("/api/v1/workflows/ws?run_id=missing-run"):
+            pass
+
+    assert exc_info.value.code == 4404
 
 
 def test_step_types_and_runs_listing(client_with_workflows_db: TestClient):
@@ -361,16 +532,24 @@ def test_runs_list_created_after_before(client_with_workflows_db: TestClient):
     d = {"name": "time-filter", "version": 1, "steps": [{"id": "s1", "type": "prompt", "config": {"template": "ok"}}]}
     wid = client.post("/api/v1/workflows", json=d).json()["id"]
     r1 = client.post(f"/api/v1/workflows/{wid}/run", json={"inputs": {}}).json()["run_id"]
+    assert _wait_for_run_terminal(client, r1, timeout=30.0) == "succeeded"
     import time
     time.sleep(0.05)
     r2 = client.post(f"/api/v1/workflows/{wid}/run", json={"inputs": {}}).json()["run_id"]
+    assert _wait_for_run_terminal(client, r2, timeout=30.0) == "succeeded"
 
     # Extract created_at via DB
     from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
     from tldw_Server_API.app.api.v1.endpoints import workflows as wf_mod
     db: WorkflowsDatabase = client.app.dependency_overrides[wf_mod._get_db]()
-    c1 = db.get_run(r1).created_at
-    c2 = db.get_run(r2).created_at
+    _wait_for_run_row(db, r1)
+    _wait_for_run_row(db, r2)
+
+    c1 = "2026-01-01T00:00:00+00:00"
+    c2 = "2026-01-01T00:00:01+00:00"
+    db._conn.execute("UPDATE workflow_runs SET created_at = ? WHERE run_id = ?", (c1, r1))
+    db._conn.execute("UPDATE workflow_runs SET created_at = ? WHERE run_id = ?", (c2, r2))
+    db._conn.commit()
 
     # created_after just after c1 should include r2 only
     from datetime import datetime, timedelta
@@ -379,18 +558,16 @@ def test_runs_list_created_after_before(client_with_workflows_db: TestClient):
     except Exception:
         dt1 = datetime.strptime(c1.split('.') [0], "%Y-%m-%dT%H:%M:%S")
     ca = (dt1 + timedelta(milliseconds=1)).isoformat()
-    lst_after = client.get("/api/v1/workflows/runs", params={"created_after": ca}).json()
-    after_ids = [r["run_id"] for r in lst_after.get("runs", [])]
-    assert r2 in after_ids
+    after_ids = _wait_for_run_id_in_list(client, {"created_after": ca}, r2)
+    assert r1 not in after_ids
     # created_before just before c2 should include r1 only (if ordering tight)
     try:
         dt2 = datetime.fromisoformat(c2)
     except Exception:
         dt2 = datetime.strptime(c2.split('.') [0], "%Y-%m-%dT%H:%M:%S")
     cb = (dt2 - timedelta(milliseconds=1)).isoformat()
-    lst_before = client.get("/api/v1/workflows/runs", params={"created_before": cb}).json()
-    before_ids = [r["run_id"] for r in lst_before.get("runs", [])]
-    assert r1 in before_ids
+    before_ids = _wait_for_run_id_in_list(client, {"created_before": cb}, r1)
+    assert r2 not in before_ids
 
 
 def test_runs_multi_status_and_ordering(client_with_workflows_db: TestClient):
@@ -433,6 +610,7 @@ def test_artifact_download_scope_non_strict(monkeypatch, client_with_workflows_d
     d = {"name": "artifacts", "version": 1, "steps": [{"id": "s1", "type": "prompt", "config": {"template": "ok"}}]}
     wid = client.post("/api/v1/workflows", json=d).json()["id"]
     run_id = client.post(f"/api/v1/workflows/{wid}/run", json={"inputs": {}}).json()["run_id"]
+    assert _wait_for_run_terminal(client, run_id) == "succeeded"
 
     # Prepare a temp file outside of the recorded workdir
     import os, tempfile, pathlib
@@ -475,6 +653,7 @@ def test_artifact_download_per_run_non_block(monkeypatch, client_with_workflows_
     d = {"name": "artifacts2", "version": 1, "steps": [{"id": "s1", "type": "prompt", "config": {"template": "ok"}}]}
     wid = client.post("/api/v1/workflows", json=d).json()["id"]
     run_id = client.post(f"/api/v1/workflows/{wid}/run", json={"inputs": {}}).json()["run_id"]
+    assert _wait_for_run_terminal(client, run_id) == "succeeded"
 
     # Prepare a temp file outside of the recorded workdir
     import os, tempfile, pathlib
@@ -570,6 +749,37 @@ def test_step_types_includes_acp_stage(client_with_workflows_db: TestClient):
     assert "stage" in properties
     assert "workspace_id" in properties
     assert "workspace_group_id" in properties
+
+
+@pytest.mark.parametrize("field", ["user_answers", "answers"])
+def test_catalog_quiz_answers_run_in_saved_workflow(client_with_workflows_db: TestClient, field: str):
+    import jsonschema
+
+    from tldw_Server_API.app.core.Workflows.adapters import registry
+
+    client = client_with_workflows_db
+    catalog = client.get("/api/v1/workflows/step-types").json()
+    schema = next(step["schema"] for step in catalog if step["name"] == "quiz_evaluate")
+    registration = next(step for step in registry.get_catalog()["evaluation"] if step["name"] == "quiz_evaluate")
+    assert schema["properties"] == registration["config_schema"]["properties"]  # nosec B101
+    assert set(schema["properties"]["scoring"]["enum"]) == {"binary", "partial", "weighted"}  # nosec B101
+    step = {
+        "id": "grade",
+        "type": "quiz_evaluate",
+        "config": {
+            "questions": [{"id": "first", "correct_answer": "A"}, {"id": "second", "correct_answer": "B"}],
+            field: "{{ inputs.choices }}",
+            "provide_feedback": True,
+        },
+    }
+    jsonschema.validate(step["config"], schema)
+    saved = client.post("/api/v1/workflows", json={"name": "Quiz", "version": 1, "steps": [step]})
+    assert saved.status_code == 201, saved.text  # nosec B101
+    run = client.post(f"/api/v1/workflows/{saved.json()['id']}/run", json={"inputs": {"choices": ["A", "B"]}})
+    assert run.status_code == 200, run.text  # nosec B101
+    record = _wait_for_run_terminal_data(client, run.json()["run_id"])
+    assert (record["status"], record["outputs"]["score"]) == ("succeeded", 100)  # nosec B101
+    assert [row["feedback"] for row in record["outputs"]["results"]] == ["Correct.", "Correct."]  # nosec B101
 
 
 def test_step_types_includes_deep_research_select_bundle_fields(client_with_workflows_db: TestClient):
@@ -861,13 +1071,7 @@ def test_run_workflow_launches_deep_research_session(monkeypatch, client_with_wo
         json={"inputs": {"topic": "evidence-backed forecasting"}},
     ).json()["run_id"]
 
-    deadline = time.time() + 5
-    data = {}
-    while time.time() < deadline:
-        data = client.get(f"/api/v1/workflows/runs/{run_id}").json()
-        if data["status"] in ("succeeded", "failed", "cancelled"):
-            break
-        time.sleep(0.05)
+    data = _wait_for_run_terminal_data(client, run_id)
 
     assert data["status"] == "succeeded"
     assert (data.get("outputs") or {}) == {
@@ -962,13 +1166,7 @@ def test_run_workflow_waits_for_deep_research_completion(monkeypatch, client_wit
         json={"inputs": {"topic": "evidence-backed forecasting"}},
     ).json()["run_id"]
 
-    deadline = time.time() + 5
-    data = {}
-    while time.time() < deadline:
-        data = client.get(f"/api/v1/workflows/runs/{run_id}").json()
-        if data["status"] in ("succeeded", "failed", "cancelled"):
-            break
-        time.sleep(0.05)
+    data = _wait_for_run_terminal_data(client, run_id)
 
     assert data["status"] == "succeeded"
     assert (data.get("outputs") or {}) == {
@@ -1560,13 +1758,7 @@ def test_run_workflow_loads_bundle_refs_after_wait(monkeypatch, client_with_work
         json={"inputs": {"topic": "evidence-backed forecasting"}},
     ).json()["run_id"]
 
-    deadline = time.time() + 5
-    data = {}
-    while time.time() < deadline:
-        data = client.get(f"/api/v1/workflows/runs/{run_id}").json()
-        if data["status"] in ("succeeded", "failed", "cancelled"):
-            break
-        time.sleep(0.05)
+    data = _wait_for_run_terminal_data(client, run_id)
 
     assert data["status"] == "succeeded"
     assert (data.get("outputs") or {}) == {
@@ -1705,15 +1897,8 @@ def test_run_workflow_launches_waits_selects_research_bundle_fields_and_uses_the
         json={"inputs": {"topic": "evidence-backed forecasting"}},
     ).json()["run_id"]
 
-    deadline = time.time() + 5
-    data = {}
-    while time.time() < deadline:
-        data = client.get(f"/api/v1/workflows/runs/{run_id}").json()
-        if data["status"] in ("succeeded", "failed", "cancelled"):
-            break
-        time.sleep(0.05)
-
-    assert data["status"] == "succeeded"
+    data = _wait_for_run_terminal_data(client, run_id)
+    assert data["status"] == "succeeded", data
     assert (data.get("outputs") or {}) == {
         "text": "Investigate evidence-backed forecasting :: 2"
     }
@@ -1725,6 +1910,8 @@ def test_artifact_manifest_verify_mismatch(monkeypatch, client_with_workflows_db
     d = {"name": "manifest", "version": 1, "steps": [{"id": "s1", "type": "prompt", "config": {"template": "ok"}}]}
     wid = client.post("/api/v1/workflows", json=d).json()["id"]
     run_id = client.post(f"/api/v1/workflows/{wid}/run", json={"inputs": {}}).json()["run_id"]
+    terminal = _wait_for_run_terminal_data(client, run_id)
+    assert terminal["status"] == "succeeded", terminal
 
     # Create temp artifact with wrong checksum
     import os, tempfile
@@ -1766,18 +1953,11 @@ def test_completion_webhook_tenant_denylist_blocked(monkeypatch, client_with_wor
     }
     wid = client.post("/api/v1/workflows", json=definition).json()["id"]
     run_id = client.post(f"/api/v1/workflows/{wid}/run", json={"inputs": {}}).json()["run_id"]
-    # Wait for completion
-    import time
-    deadline = time.time() + 3
-    while time.time() < deadline:
-        st = client.get(f"/api/v1/workflows/runs/{run_id}").json()["status"]
-        if st in ("succeeded", "failed", "cancelled"):
-            break
-        time.sleep(0.05)
-    ev = client.get(f"/api/v1/workflows/runs/{run_id}/events").json()
-    statuses = [e.get("payload", {}).get("status") for e in ev if e.get("event_type") == "webhook_delivery"]
+    data = _wait_for_run_terminal_data(client, run_id)
+    assert data["status"] == "succeeded", data
+
     # blocked event should be present
-    assert "blocked" in statuses
+    _wait_for_webhook_delivery_status(client, run_id, "blocked")
 
     # Admin can filter by specific owner (user 2) and should see that run
     # Ensure there is at least one run owned by user id=2

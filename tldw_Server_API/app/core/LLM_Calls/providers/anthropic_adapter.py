@@ -3,15 +3,15 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import threading
 from collections.abc import AsyncIterator, Iterable
 from typing import Any
 
-from tldw_Server_API.app.core.LLM_Calls.capability_registry import validate_payload
+from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import canonical_anthropic_model_id
 from tldw_Server_API.app.core.LLM_Calls.cache_intents import (
     apply_billing_prompt_cache_intent,
     attach_cache_intent_metadata,
 )
+from tldw_Server_API.app.core.LLM_Calls.capability_registry import validate_payload
 from tldw_Server_API.app.core.LLM_Calls.payload_utils import merge_extra_body, merge_extra_headers
 from tldw_Server_API.app.core.LLM_Calls.sse import (
     finalize_stream,
@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.LLM_Calls.sse import (
     sse_data,
     sse_done,
 )
+from tldw_Server_API.app.core.LLM_Calls.streaming import wrap_sync_stream
 from tldw_Server_API.app.core.testing import is_truthy
 
 from .base import ChatProvider
@@ -58,8 +59,6 @@ else:
     )
 
 
-def _prefer_httpx_in_tests() -> bool:
-    return bool(os.getenv("PYTEST_CURRENT_TEST"))
 from tldw_Server_API.app.core.http_client import (
     create_client as _hc_create_client,
 )
@@ -79,9 +78,6 @@ class AnthropicAdapter(ChatProvider):
         }
 
     def _use_native_http(self) -> bool:
-        import os
-        if os.getenv("PYTEST_CURRENT_TEST"):
-            return True
         v = (os.getenv("LLM_ADAPTERS_NATIVE_HTTP_ANTHROPIC") or "").strip().lower()
         if v in {"0", "false", "no", "off"}:
             return False
@@ -90,7 +86,6 @@ class AnthropicAdapter(ChatProvider):
         return True
 
     def _anthropic_base_url(self) -> str:
-        import os
         return os.getenv("ANTHROPIC_BASE_URL", "https://api.anthropic.com/v1")
 
     def _resolve_base_url(self, request: dict[str, Any]) -> str:
@@ -106,6 +101,8 @@ class AnthropicAdapter(ChatProvider):
                 return base.strip()
         except _ANTHROPIC_NONCRITICAL_EXCEPTIONS:
             pass
+        if request.get("credentials_resolved") is True:
+            return "https://api.anthropic.com/v1"
         return self._anthropic_base_url()
 
     def _resolve_timeout(self, request: dict[str, Any], fallback: float | None) -> float:
@@ -258,8 +255,19 @@ class AnthropicAdapter(ChatProvider):
             if parts:
                 messages.append({"role": role, "content": parts})
 
+        model = canonical_anthropic_model_id(request["model"]) if request.get("model") else None
+        if model == "claude-sonnet-4-6" and messages and messages[-1]["role"] == "assistant":
+            from tldw_Server_API.app.core.LLM_Calls.commercial_model_defaults import is_bundled_model_endpoint
+
+            if all(part.get("type") == "text" for part in messages[-1]["content"]) and is_bundled_model_endpoint(
+                self.name, model, self._resolve_base_url(request)
+            ):
+                messages.append({
+                    "role": "user",
+                    "content": "Continue from where your previous response ended. Return only the continuation.",
+                })
         payload = {
-            "model": request.get("model"),
+            "model": model,
             "messages": messages,
             "max_tokens": request.get("max_tokens") or 1024,
         }
@@ -376,17 +384,32 @@ class AnthropicAdapter(ChatProvider):
         }
         usage = data.get("usage") or {}
         if isinstance(usage, dict):
+            # input_tokens is only the uncached remainder; prompt_tokens is the whole prompt, as in OpenAI's usage (ADR-075).
+            cache = {
+                key: usage[key]
+                for key in ("cache_creation_input_tokens", "cache_read_input_tokens")
+                if isinstance(usage.get(key), int)
+            }
+            # Billing facts the cost uses: the 5-minute / 1-hour split of the writes (TASK-13878), fast mode and
+            # US-only inference (TASK-13885). Not token counts, so not part of prompt_tokens.
+            breakdown = {key: usage[key] for key in ("cache_creation", "speed", "inference_geo") if usage.get(key)}
+            prompt_tokens = usage.get("input_tokens")
+            if cache:
+                prompt_tokens = (prompt_tokens or 0) + sum(cache.values())
             shaped["usage"] = {
-                "prompt_tokens": usage.get("input_tokens"),
+                "prompt_tokens": prompt_tokens,
                 "completion_tokens": usage.get("output_tokens"),
-                "total_tokens": (usage.get("input_tokens") or 0) + (usage.get("output_tokens") or 0),
+                "total_tokens": (prompt_tokens or 0) + (usage.get("output_tokens") or 0),
+                **cache,
+                **breakdown,
             }
         shaped["provider_response"] = data
         return shaped
 
     def chat(self, request: dict[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
+        request = self._bind_request_credentials(request)
         request = validate_payload(self.name, request or {})
-        if _prefer_httpx_in_tests() or os.getenv("PYTEST_CURRENT_TEST") or self._use_native_http():
+        if self._use_native_http():
             api_key = request.get("api_key")
             url = f"{self._resolve_base_url(request).rstrip('/')}/messages"
             headers = self._headers(api_key)
@@ -401,12 +424,13 @@ class AnthropicAdapter(ChatProvider):
                     resp = client.post(url, headers=headers, json=payload)
                     resp.raise_for_status()
                     data = resp.json()
+                    self._raise_if_in_band_provider_error(data, phase="chat_response")
                     return attach_cache_intent_metadata(
                         self._normalize_to_openai_shape(data),
                         cache_intent_diagnostic,
                     )
             except _ANTHROPIC_NONCRITICAL_EXCEPTIONS as e:
-                raise self.normalize_error(e) from e
+                self._raise_sanitized_provider_failure(e, phase="chat")
         # If native HTTP is explicitly disabled, raise a clear error rather than
         # delegating to legacy paths to avoid recursion and mixed behaviors.
         raise RuntimeError("AnthropicAdapter native HTTP disabled by configuration")
@@ -437,8 +461,9 @@ class AnthropicAdapter(ChatProvider):
         return sse_data(payload)
 
     def stream(self, request: dict[str, Any], *, timeout: float | None = None) -> Iterable[str]:
+        request = self._bind_request_credentials({**request, "stream": True})
         request = validate_payload(self.name, request or {})
-        if _prefer_httpx_in_tests() or os.getenv("PYTEST_CURRENT_TEST") or self._use_native_http():
+        if self._use_native_http():
             api_key = request.get("api_key")
             url = f"{self._resolve_base_url(request).rstrip('/')}/messages"
             headers = self._headers(api_key)
@@ -455,6 +480,8 @@ class AnthropicAdapter(ChatProvider):
                         tool_states: dict[int, dict[str, Any]] = {}
                         tool_counter = 0
                         done_sent = False
+                        # Own loop (TASK-13373): translates Anthropic events into OpenAI deltas;
+                        # the shared SSE helpers only pass lines through.
                         for raw in resp.iter_lines():
                             if not raw:
                                 continue
@@ -462,6 +489,10 @@ class AnthropicAdapter(ChatProvider):
                                 line = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
                             except _ANTHROPIC_NONCRITICAL_EXCEPTIONS:
                                 line = str(raw)
+                            self._raise_if_in_band_provider_error(
+                                line,
+                                phase="stream_response",
+                            )
                             if is_done_line(line):
                                 if not done_sent:
                                     done_sent = True
@@ -554,7 +585,7 @@ class AnthropicAdapter(ChatProvider):
                         yield from finalize_stream(response=resp, done_already=done_sent)
                 return
             except _ANTHROPIC_NONCRITICAL_EXCEPTIONS as e:
-                raise self.normalize_error(e) from e
+                self._raise_sanitized_provider_failure(e, phase="stream")
         # If native HTTP is explicitly disabled, raise a clear error rather than
         # delegating to legacy paths to avoid recursion and mixed behaviors.
         raise RuntimeError("AnthropicAdapter native HTTP disabled by configuration")
@@ -563,81 +594,9 @@ class AnthropicAdapter(ChatProvider):
         return await asyncio.to_thread(self.chat, request, timeout=timeout)
 
     async def astream(self, request: dict[str, Any], *, timeout: float | None = None) -> AsyncIterator[str]:
-        gen = self.stream(request, timeout=timeout)
-        loop = asyncio.get_running_loop()
-        queue: asyncio.Queue[Any] = asyncio.Queue()
-        sentinel = object()
-        stop_event = threading.Event()
-
-        def _worker() -> None:
-            try:
-                for item in gen:
-                    if stop_event.is_set():
-                        break
-                    loop.call_soon_threadsafe(queue.put_nowait, item)
-            except Exception as exc:
-                loop.call_soon_threadsafe(queue.put_nowait, exc)
-            finally:
-                try:
-                    if hasattr(gen, "close"):
-                        gen.close()
-                except _ANTHROPIC_NONCRITICAL_EXCEPTIONS:
-                    pass
-                loop.call_soon_threadsafe(queue.put_nowait, sentinel)
-
-        thread = threading.Thread(target=_worker, daemon=True)
-        thread.start()
-
-        try:
-            while True:
-                item = await queue.get()
-                if item is sentinel:
-                    break
-                if isinstance(item, Exception):
-                    raise item
-                yield item
-        finally:
-            stop_event.set()
+        async for item in wrap_sync_stream(self.stream(request, timeout=timeout)):
+            yield item
 
     def normalize_error(self, exc: Exception):  # type: ignore[override]
-        from tldw_Server_API.app.core.LLM_Calls.error_utils import (
-            get_http_error_text,
-            get_http_status_from_exception,
-            is_http_status_error,
-            log_http_400_body,
-        )
-        if is_http_status_error(exc):
-            from tldw_Server_API.app.core.Chat.Chat_Deps import (
-                ChatAPIError,
-                ChatAuthenticationError,
-                ChatBadRequestError,
-                ChatProviderError,
-                ChatRateLimitError,
-            )
-            resp = getattr(exc, "response", None)
-            status = get_http_status_from_exception(exc)
-            body = None
-            try:
-                body = resp.json()
-            except _ANTHROPIC_NONCRITICAL_EXCEPTIONS:
-                body = None
-            log_http_400_body(self.name, exc, body)
-            detail = None
-            # Anthropic returns {"error": {"type": "...", "message": "..."}}
-            if isinstance(body, dict) and isinstance(body.get("error"), dict):
-                eobj = body["error"]
-                msg = (eobj.get("message") or "").strip()
-                typ = (eobj.get("type") or "").strip()
-                detail = (f"{typ} {msg}" if typ else msg) or str(exc)
-            else:
-                detail = get_http_error_text(exc)
-            if status in (400, 404, 422):
-                return ChatBadRequestError(provider=self.name, message=str(detail))
-            if status in (401, 403):
-                return ChatAuthenticationError(provider=self.name, message=str(detail))
-            if status == 429:
-                return ChatRateLimitError(provider=self.name, message=str(detail))
-            if status and 500 <= status < 600:
-                return ChatProviderError(provider=self.name, message=str(detail), status_code=status)
-            return ChatAPIError(provider=self.name, message=str(detail), status_code=status or 500)
+        """Delegate to the shared bounded error policy."""
         return super().normalize_error(exc)

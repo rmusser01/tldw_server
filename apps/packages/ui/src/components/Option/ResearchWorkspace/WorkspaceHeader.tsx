@@ -1,4 +1,6 @@
+import { useStartTutorial } from "@/hooks/useStartTutorial"
 import React from "react"
+import { BuddyManagementButton } from "@/components/Common/PersonaBuddy/BuddyManagementButton"
 import { useTranslation } from "react-i18next"
 import { useNavigate } from "react-router-dom"
 import {
@@ -36,14 +38,30 @@ import {
   CircleHelp,
   Bot,
   History,
-  ShieldAlert
+  ShieldAlert,
+  Search
 } from "lucide-react"
 import type {
+  EffectiveWorkspaceAssistantDefault,
+  GeneratedArtifact,
   SavedWorkspace,
+  WorkspaceAssistantDefaults,
   WorkspaceBannerImage,
-  WorkspaceCollection
+  WorkspaceCollection,
+  WorkspacePersonaMemoryMode
 } from "@/types/workspace"
+import {
+  tldwClient,
+  type PersonaProfileSummary
+} from "@/services/tldw/TldwApiClient"
+import type { WorkspaceApiResponse } from "@/services/tldw/domains/workspace-api"
 import { useWorkspaceStore } from "@/store/workspace"
+import { requestScopeFields } from "@/services/tldw/domains/service-prompts"
+import { loadWorkspaceArtifacts, persistWorkspaceArtifact, rememberCanonicalArtifactWorkspace } from "@/services/workspace-artifact-persistence"
+import { bindWorkspaceArtifactOrigin } from "@/store/workspace-artifact-codec"
+import { mapServerArtifactToLocal } from "@/store/workspace-api"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
+import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { useConnectionStore } from "@/store/connection"
 import { DESIGN_SYSTEM_STATES, getDesignSystemState } from "@/design-system"
 import { deriveConnectionUxState } from "@/types/connection"
@@ -67,6 +85,7 @@ import {
 import {
   WORKSPACE_TEMPLATE_PRESETS,
   buildWorkspaceBibtex,
+  buildWorkspaceTemplateNoteContent,
   createWorkspaceBibtexFilename,
   filterSavedWorkspaces,
   formatWorkspaceLastAccessed,
@@ -83,7 +102,6 @@ import {
   undoWorkspaceAction,
   clearAllPendingUndoActions
 } from "./undo-manager"
-import { useTutorialStore } from "@/store/tutorials"
 import {
   FEATURE_ROLLOUT_PERCENTAGE_STORAGE_KEYS,
   FEATURE_ROLLOUT_SUBJECT_ID_STORAGE_KEY,
@@ -91,17 +109,25 @@ import {
   normalizeRolloutPercentage
 } from "@/utils/feature-rollout"
 import { WorkspaceShortcutsModal } from "./WorkspaceShortcutsModal"
-import { WorkspaceAgentTaskHandoffModal } from "./WorkspaceAgentTaskHandoffModal"
-import { WorkspaceACPHistoryModal } from "./WorkspaceACPHistoryModal"
+import {
+  WorkspaceAgentTaskHandoffModal,
+  type WorkspaceAgentTaskPrefill
+} from "./WorkspaceAgentTaskHandoffModal"
+import {
+  WorkspaceACPHistoryModal,
+  type WorkspaceACPRunArtifactSaveInput
+} from "./WorkspaceACPHistoryModal"
 import { WorkspaceSandboxDiagnosticsPanel } from "./WorkspaceSandboxDiagnosticsPanel"
 import { WORKSPACES_PATH } from "@/routes/route-paths"
 import { useActiveWorkspaceContext } from "@/services/workspace-context"
+import { renderWorkspaceMessageActionContent } from "./workspace-message-content"
 
 interface WorkspaceHeaderProps {
   leftPaneOpen: boolean
   rightPaneOpen: boolean
   onToggleLeftPane: () => void
   onToggleRightPane: () => void
+  onOpenSearch?: () => void
   onOpenSplitWorkspace?: () => void
   /** Hide pane toggle buttons (for mobile layout) */
   hideToggles?: boolean
@@ -121,6 +147,12 @@ interface WorkspaceHeaderProps {
   provenanceEnabled?: boolean
   /** Rollout gate for status/guardrails surfaces (connectivity/quota/conflict state). */
   statusGuardrailsEnabled?: boolean
+  /** Increment when page-level workspace reconciliation has fresh server context. */
+  serverContextRefreshVersion?: number
+  /** Increment to open the agent-task modal from a route or extension handoff. */
+  agentTaskHandoffOpenSignal?: number
+  /** Optional title/description for the next agent-task modal open. */
+  agentTaskPrefill?: WorkspaceAgentTaskPrefill | null
 }
 
 const TELEMETRY_EVENT_ORDER: ResearchWorkspaceTelemetryEventType[] = [
@@ -153,6 +185,17 @@ const WORKSPACE_ROLLOUT_CONTROL_ORDER: WorkspaceRolloutControlKey[] = [
   "research_workspace_status_guardrails_v1"
 ]
 const WORKSPACE_ROLLOUT_PRESET_PERCENTAGES = [0, 10, 50, 100] as const
+const WORKSPACE_IMPORT_ACCEPT = ".json,.workspace.json,.zip,.workspace.zip"
+
+const isSupportedWorkspaceImportFile = (file: File): boolean => {
+  const name = file.name.toLowerCase()
+  return (
+    name.endsWith(".json") ||
+    name.endsWith(".workspace.json") ||
+    name.endsWith(".zip") ||
+    name.endsWith(".workspace.zip")
+  )
+}
 
 const getServerWorkspaceContextStatusCopy = (
   context: ReturnType<typeof useActiveWorkspaceContext>["context"],
@@ -205,11 +248,57 @@ const getServerWorkspaceContextStatusCopy = (
   }
 }
 
+const getDefaultAssistantDegradedReasonCopy = (
+  reason: string | null | undefined
+) => {
+  switch (reason) {
+    case "persona_deleted":
+      return {
+        key: "playground:workspace.defaultAssistantDegraded.personaDeleted",
+        fallback: "Persona deleted"
+      }
+    case "persona_unavailable":
+      return {
+        key: "playground:workspace.defaultAssistantDegraded.personaUnavailable",
+        fallback: "Persona unavailable"
+      }
+    case "persona_feature_disabled":
+      return {
+        key: "playground:workspace.defaultAssistantDegraded.personaFeatureDisabled",
+        fallback: "Persona feature disabled"
+      }
+    case "permission_denied":
+      return {
+        key: "playground:workspace.defaultAssistantDegraded.permissionDenied",
+        fallback: getDesignSystemState("permission_denied").label
+      }
+    case "invalid_default":
+      return {
+        key: "playground:workspace.defaultAssistantDegraded.invalidDefault",
+        fallback: "Invalid default"
+      }
+    case "unsupported_assistant_kind":
+      return {
+        key: "playground:workspace.defaultAssistantDegraded.unsupportedAssistantKind",
+        fallback: "Unsupported assistant kind"
+      }
+    default:
+      return {
+        key: "playground:workspace.defaultAssistantDegraded.unavailable",
+        fallback: getDesignSystemState("unavailable").label
+      }
+  }
+}
+
+const getPersonaProfileLabel = (profile: PersonaProfileSummary) =>
+  profile.name?.trim() || profile.id
+
 export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
   leftPaneOpen,
   rightPaneOpen,
   onToggleLeftPane,
   onToggleRightPane,
+  onOpenSearch,
   onOpenSplitWorkspace,
   hideToggles = false,
   storageUsedBytes,
@@ -219,17 +308,34 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
   storageAccountUsedBytes,
   storageAccountQuotaBytes,
   provenanceEnabled = true,
-  statusGuardrailsEnabled = true
+  statusGuardrailsEnabled = true,
+  serverContextRefreshVersion,
+  agentTaskHandoffOpenSignal = 0,
+  agentTaskPrefill = null
 }) => {
   const { t } = useTranslation(["playground", "option", "common"])
   const navigate = useNavigate()
-  const startTutorial = useTutorialStore((s) => s.startTutorial)
+  const startTutorial = useStartTutorial()
   const [messageApi, messageContextHolder] = message.useMessage()
+  const handleStartWorkspaceTour = React.useCallback(() => {
+    if (!startTutorial("research-workspace-basics")) return
+    messageApi.info(
+      t(
+        "playground:workspace.tourStarted",
+        "Tour started. Follow the highlighted steps."
+      )
+    )
+  }, [messageApi, startTutorial, t])
   const [isEditing, setIsEditing] = React.useState(false)
   const [editName, setEditName] = React.useState("")
   const [workspaceBrowserOpen, setWorkspaceBrowserOpen] = React.useState(false)
+  const [workspaceSwitcherOpen, setWorkspaceSwitcherOpen] = React.useState(false)
+  const [workspaceSettingsOpen, setWorkspaceSettingsOpen] = React.useState(false)
   const [shortcutsModalOpen, setShortcutsModalOpen] = React.useState(false)
   const [agentTaskModalOpen, setAgentTaskModalOpen] = React.useState(false)
+  const [agentTaskModalPrefill, setAgentTaskModalPrefill] =
+    React.useState<WorkspaceAgentTaskPrefill | null>(null)
+  const lastAgentTaskHandoffSignalRef = React.useRef(0)
   const [acpHistoryModalOpen, setAcpHistoryModalOpen] = React.useState(false)
   const [sandboxDiagnosticsOpen, setSandboxDiagnosticsOpen] = React.useState(false)
   const [deleteConfirmOpen, setDeleteConfirmOpen] = React.useState(false)
@@ -276,6 +382,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
     })
   }, [])
   const [shareDialogOpen, setShareDialogOpen] = React.useState(false)
+  const [importDialogOpen, setImportDialogOpen] = React.useState(false)
   const [bannerModalOpen, setBannerModalOpen] = React.useState(false)
   const [bannerTitleDraft, setBannerTitleDraft] = React.useState("")
   const [bannerSubtitleDraft, setBannerSubtitleDraft] = React.useState("")
@@ -285,6 +392,34 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
   const [bannerModalError, setBannerModalError] = React.useState<string | null>(
     null
   )
+  const [defaultAssistantModalOpen, setDefaultAssistantModalOpen] =
+    React.useState(false)
+  const [defaultAssistantLoading, setDefaultAssistantLoading] =
+    React.useState(false)
+  const [defaultAssistantSaving, setDefaultAssistantSaving] =
+    React.useState(false)
+  const [defaultAssistantError, setDefaultAssistantError] =
+    React.useState<string | null>(null)
+  const [defaultAssistantWorkspace, setDefaultAssistantWorkspace] =
+    React.useState<WorkspaceApiResponse | null>(null)
+
+  React.useEffect(() => {
+    if (agentTaskHandoffOpenSignal <= 0) return
+    if (lastAgentTaskHandoffSignalRef.current === agentTaskHandoffOpenSignal) return
+    lastAgentTaskHandoffSignalRef.current = agentTaskHandoffOpenSignal
+    setAgentTaskModalPrefill(agentTaskPrefill)
+    setAgentTaskModalOpen(true)
+  }, [agentTaskHandoffOpenSignal, agentTaskPrefill])
+  const [personaProfiles, setPersonaProfiles] = React.useState<
+    PersonaProfileSummary[]
+  >([])
+  const [defaultAssistantPersonaId, setDefaultAssistantPersonaId] =
+    React.useState("")
+  const [defaultAssistantMemoryMode, setDefaultAssistantMemoryMode] =
+    React.useState<WorkspacePersonaMemoryMode>("read_only")
+  const [defaultAssistantConfirmReadWrite, setDefaultAssistantConfirmReadWrite] =
+    React.useState(false)
+  const defaultAssistantRequestIdRef = React.useRef(0)
   const lastConnectivityStatusRef = React.useRef<string | null>(null)
   const importFileInputRef = React.useRef<HTMLInputElement | null>(null)
   const bannerFileInputRef = React.useRef<HTMLInputElement | null>(null)
@@ -321,7 +456,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
       storageOriginUsedBytes >= 0 &&
       typeof storageOriginQuotaBytes === "number" &&
       Number.isFinite(storageOriginQuotaBytes) &&
-      storageOriginQuotaBytes > 0
+      storageOriginQuotaBytes >= 0
 
     const hasAccountUsage =
       typeof storageAccountUsedBytes === "number" &&
@@ -329,7 +464,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
       storageAccountUsedBytes >= 0 &&
       typeof storageAccountQuotaBytes === "number" &&
       Number.isFinite(storageAccountQuotaBytes) &&
-      storageAccountQuotaBytes > 0
+      storageAccountQuotaBytes >= 0
 
     let accountUsageShortLabel: string | null = null
     let accountRatio: number | null = null
@@ -344,10 +479,10 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
           ? String(Math.round(roundedAccountQuota))
           : roundedAccountQuota.toFixed(1)
       accountUsageShortLabel = `${roundedAccountUsed.toFixed(1)}/${accountQuotaLabel} MB`
-      accountRatio = Math.max(
-        0,
-        Math.min(1, storageAccountUsedBytes / storageAccountQuotaBytes)
-      )
+      accountRatio =
+        storageAccountQuotaBytes > 0
+          ? Math.max(0, Math.min(1, storageAccountUsedBytes / storageAccountQuotaBytes))
+          : 1
     }
 
     const ratio = accountRatio ?? workspaceRatio
@@ -491,7 +626,10 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
   const {
     context: serverWorkspaceContext,
     loading: serverWorkspaceContextLoading
-  } = useActiveWorkspaceContext({ workspaceId })
+  } = useActiveWorkspaceContext({
+    workspaceId,
+    refreshKey: serverContextRefreshVersion
+  })
   const workspaceBanner = useWorkspaceStore((s) => s.workspaceBanner) || {
     title: "",
     subtitle: "",
@@ -529,6 +667,14 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
     (s) => s.restoreArchivedWorkspace
   )
   const deleteWorkspace = useWorkspaceStore((s) => s.deleteWorkspace)
+  const restoreArtifact = useWorkspaceStore((s) => s.restoreArtifact)
+  const pendingAcpDrafts = React.useRef(new Map<string, { draft: GeneratedArtifact; intent: string }>())
+  React.useLayoutEffect(() => {
+    pendingAcpDrafts.current.clear()
+    return watchChatAccountChanges((invalidated) => {
+      if (invalidated) pendingAcpDrafts.current.clear()
+    })
+  }, [workspaceId])
   const captureUndoSnapshot = useWorkspaceStore((s) => s.captureUndoSnapshot)
   const restoreUndoSnapshot = useWorkspaceStore((s) => s.restoreUndoSnapshot)
   const saveCurrentWorkspace = useWorkspaceStore((s) => s.saveCurrentWorkspace)
@@ -589,11 +735,13 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
   }
 
   const handleOpenAgentTaskModal = () => {
+    setAgentTaskModalPrefill(null)
     setAgentTaskModalOpen(true)
   }
 
   const handleCloseAgentTaskModal = () => {
     setAgentTaskModalOpen(false)
+    setAgentTaskModalPrefill(null)
   }
 
   const handleOpenAcpHistoryModal = () => {
@@ -604,8 +752,338 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
     setAcpHistoryModalOpen(false)
   }
 
+  const handleSaveAcpRunArtifact = React.useCallback(
+    async (input: WorkspaceACPRunArtifactSaveInput) => {
+      const isCurrent = () => input.isCurrent() && !input.scope.scopeSignal.aborted &&
+        !input.scope.scopeInvalidatedSignal.aborted &&
+        useWorkspaceStore.getState().workspaceId === input.workspaceId
+      const assertCurrent = () => {
+        if (!isCurrent()) throw createServicePromptScopeChangedError()
+      }
+      assertCurrent()
+      const deadline = performance.now() + 15000
+      const key = JSON.stringify([input.scope.scopeKey, input.workspaceId, input.runId])
+      const intent = JSON.stringify([input.projectId, input.projectName, input.taskId,
+        input.taskTitle, input.runId, input.status, input.resultPreview, input.sessionId,
+        input.agentType, input.startedAt, input.completedAt, input.links, input.history])
+      const pending = pendingAcpDrafts.current.get(key)
+      if (pending && pending.intent !== intent) {
+        pendingAcpDrafts.current.delete(key)
+        throw new Error("The run result changed. Save again to save the currently displayed result as a new version.")
+      }
+      let draft = pending?.draft
+      if (!draft) {
+        const rows = await loadWorkspaceArtifacts(input.workspaceId, {
+          ...requestScopeFields(input.scope.requestScope),
+          abortSignal: AbortSignal.any([input.scope.scopeSignal, input.scope.scopeInvalidatedSignal, AbortSignal.timeout(15000)]),
+          timeoutMs: Math.max(1, Math.ceil(deadline - performance.now()))
+        })
+        assertCurrent()
+        if (!Array.isArray(rows) || rows.some(row => row.workspace_id !== input.workspaceId))
+          throw new Error("Saved artifacts belong to another workspace.")
+        rememberCanonicalArtifactWorkspace(input.workspaceId, input.scope.scopeKey)
+        const rootArtifactId = `acp-run-${input.runId}`
+        const versionIdPrefix = `${rootArtifactId}-v`
+        const currentArtifacts = rows.map(mapServerArtifactToLocal)
+        const priorVersions = currentArtifacts.filter(
+          (artifact: GeneratedArtifact) =>
+            artifact.rootArtifactId === rootArtifactId ||
+            artifact.artifactVersionId?.startsWith(versionIdPrefix)
+        )
+        const getArtifactVersion = (artifact: GeneratedArtifact): number => {
+          const suffix = artifact.artifactVersionId?.startsWith(versionIdPrefix)
+            ? artifact.artifactVersionId.slice(versionIdPrefix.length)
+            : ""
+          return suffix && /^\d+$/.test(suffix) ? Number(suffix) : artifact.version ?? 0
+        }
+        const previousArtifact = priorVersions.reduce<GeneratedArtifact | null>(
+          (latest, artifact) => {
+            if (!latest) return artifact
+            return getArtifactVersion(artifact) > getArtifactVersion(latest)
+              ? artifact
+              : latest
+          },
+          null
+        )
+        const version = (previousArtifact ? getArtifactVersion(previousArtifact) : 0) + 1
+        const artifactVersionId = `${rootArtifactId}-v${version}`
+        const savedAt = new Date()
+        const parsedCompletedAt = input.completedAt
+          ? new Date(input.completedAt)
+          : savedAt
+        const completedAt = Number.isNaN(parsedCompletedAt.getTime())
+          ? savedAt
+          : parsedCompletedAt
+
+        draft = bindWorkspaceArtifactOrigin({
+          id: artifactVersionId, createdAt: savedAt,
+          type: "report",
+          status: "completed",
+          title: t(
+            "playground:workspace.savedAgentResultTitle",
+            "Agent result: {{taskTitle}}",
+            { taskTitle: input.taskTitle }
+          ),
+          content: input.resultPreview,
+          previewText: input.resultPreview,
+          summary: input.resultPreview,
+          version,
+          artifactVersionId,
+          rootArtifactId,
+          previousVersionId: previousArtifact?.artifactVersionId,
+          projectId: String(input.projectId),
+          taskId: String(input.taskId),
+          ownerScope: "research_workspace",
+          ownerId: input.workspaceId,
+          producerMetadata: {
+            producerType: "acp_agent_task",
+            producerId: String(input.taskId),
+            runId: String(input.runId),
+            sessionId: input.sessionId || undefined,
+            taskId: String(input.taskId),
+            projectId: String(input.projectId),
+            agentType: input.agentType || undefined,
+            links: input.links
+          },
+          versionMetadata: {
+            revisionReason: "Saved from ACP run history",
+            versionLabel: `v${version}`
+          },
+          data: {
+            acpRun: {
+              runId: input.runId,
+              sessionId: input.sessionId,
+              status: input.status,
+              agentType: input.agentType,
+              startedAt: input.startedAt,
+              completedAt: input.completedAt,
+              savedAt: savedAt.toISOString(),
+              artifactCount: input.history?.artifact_count ?? 0,
+              diagnosticCount: input.history?.diagnostic_count ?? 0,
+              auditEventCount: input.history?.audit_event_count ?? 0,
+              eventCount: input.history?.event_count ?? 0
+            }
+          },
+          completedAt
+        }, input.scope.scopeKey, input.workspaceId)
+        pendingAcpDrafts.current.set(key, { draft, intent })
+      }
+      let saved: GeneratedArtifact
+      try {
+        saved = await persistWorkspaceArtifact(draft, {
+          workspaceId: input.workspaceId, scope: input.scope,
+          isCurrent: () => isCurrent() && pendingAcpDrafts.current.get(key)?.draft === draft,
+          deadline
+        })
+      } catch (error) {
+        if ((error as { status?: number })?.status === 409 ||
+          (error instanceof Error && error.message === "This saved draft changed. Reload it before saving another revision."))
+          pendingAcpDrafts.current.delete(key)
+        throw error
+      }
+      assertCurrent()
+      restoreArtifact({ ...saved, completedAt: saved.completedAt ?? draft.completedAt }, { index: 0 })
+      pendingAcpDrafts.current.delete(key)
+      messageApi.success(
+        t(
+          "playground:workspace.acpRunSavedToStudio",
+          "Agent result saved to Studio outputs."
+        )
+      )
+      saveCurrentWorkspace()
+    },
+    [restoreArtifact, messageApi, saveCurrentWorkspace, t]
+  )
+
+  const applyDefaultAssistantWorkspaceState = (
+    workspace: WorkspaceApiResponse
+  ) => {
+    setDefaultAssistantWorkspace(workspace)
+    setDefaultAssistantPersonaId(workspace.assistantDefaults?.assistantId ?? "")
+    setDefaultAssistantMemoryMode(
+      workspace.assistantDefaults?.personaMemoryMode ?? "read_only"
+    )
+    setDefaultAssistantConfirmReadWrite(false)
+  }
+
+  const resetDefaultAssistantModalState = () => {
+    setDefaultAssistantWorkspace(null)
+    setPersonaProfiles([])
+    setDefaultAssistantPersonaId("")
+    setDefaultAssistantMemoryMode("read_only")
+    setDefaultAssistantConfirmReadWrite(false)
+  }
+
+  const syncDefaultAssistantWorkspaceState = (
+    workspace: WorkspaceApiResponse
+  ) => {
+    useWorkspaceStore.setState((state) => {
+      if (state.workspaceId !== workspace.id) return {}
+      return {
+        assistantDefaults: workspace.assistantDefaults ?? null,
+        effectiveAssistantDefault: workspace.effectiveAssistantDefault ?? null
+      }
+    })
+
+    const currentState = useWorkspaceStore.getState()
+    if (currentState.workspaceId === workspace.id) {
+      currentState.saveCurrentWorkspace()
+    }
+  }
+
+  const handleOpenDefaultAssistantModal = async () => {
+    if (!workspaceId) return
+    const requestId = ++defaultAssistantRequestIdRef.current
+
+    setDefaultAssistantModalOpen(true)
+    setDefaultAssistantLoading(true)
+    setDefaultAssistantError(null)
+    resetDefaultAssistantModalState()
+    try {
+      const [workspace, personas] = await Promise.all([
+        tldwClient.getWorkspace(workspaceId),
+        tldwClient.listPersonaProfiles()
+      ])
+      if (requestId !== defaultAssistantRequestIdRef.current) return
+      applyDefaultAssistantWorkspaceState(workspace)
+      setPersonaProfiles(personas)
+    } catch {
+      if (requestId !== defaultAssistantRequestIdRef.current) return
+      resetDefaultAssistantModalState()
+      setDefaultAssistantError(
+        t(
+          "playground:workspace.defaultAssistantLoadError",
+          "Could not load default assistant settings."
+        )
+      )
+    } finally {
+      if (requestId === defaultAssistantRequestIdRef.current) {
+        setDefaultAssistantLoading(false)
+      }
+    }
+  }
+
+  const handleCloseDefaultAssistantModal = () => {
+    defaultAssistantRequestIdRef.current += 1
+    setDefaultAssistantModalOpen(false)
+    setDefaultAssistantLoading(false)
+    setDefaultAssistantError(null)
+    setDefaultAssistantSaving(false)
+    resetDefaultAssistantModalState()
+  }
+
+  const handleDefaultAssistantMemoryModeChange = (
+    event: React.ChangeEvent<HTMLSelectElement>
+  ) => {
+    const nextMode = event.target.value as WorkspacePersonaMemoryMode
+    setDefaultAssistantMemoryMode(nextMode)
+    if (nextMode !== "read_write") {
+      setDefaultAssistantConfirmReadWrite(false)
+    }
+  }
+
+  const buildDefaultAssistantPayload = (): WorkspaceAssistantDefaults => ({
+    assistantKind: "persona",
+    assistantId: defaultAssistantPersonaId.trim(),
+    personaMemoryMode: defaultAssistantMemoryMode,
+    voice: null,
+    style: null,
+    toolPolicyProfileId: null
+  })
+
+  const handleSaveDefaultAssistant = async () => {
+    if (!defaultAssistantWorkspace) return
+    const loadedWorkspaceId = defaultAssistantWorkspace.id?.trim()
+    if (!loadedWorkspaceId) return
+    if (!defaultAssistantPersonaId.trim()) {
+      setDefaultAssistantError(
+        t(
+          "playground:workspace.defaultAssistantSelectRequired",
+          "Select a Persona before saving."
+        )
+      )
+      return
+    }
+    if (
+      defaultAssistantMemoryMode === "read_write" &&
+      !defaultAssistantConfirmReadWrite
+    ) {
+      setDefaultAssistantError(
+        t(
+          "playground:workspace.defaultAssistantReadWriteConfirmRequired",
+          "Confirm read-write memory access before saving."
+        )
+      )
+      return
+    }
+
+    setDefaultAssistantSaving(true)
+    setDefaultAssistantError(null)
+    try {
+      const updatedWorkspace = await tldwClient.patchWorkspace(loadedWorkspaceId, {
+        version: defaultAssistantWorkspace.version,
+        assistantDefaults: buildDefaultAssistantPayload(),
+        ...(defaultAssistantMemoryMode === "read_write"
+          ? { confirmReadWriteAssistantDefault: true }
+          : {})
+      })
+      applyDefaultAssistantWorkspaceState(updatedWorkspace)
+      syncDefaultAssistantWorkspaceState(updatedWorkspace)
+      setDefaultAssistantModalOpen(false)
+      messageApi.success(
+        t(
+          "playground:workspace.defaultAssistantSaved",
+          "Default assistant updated"
+        )
+      )
+    } catch {
+      setDefaultAssistantError(
+        t(
+          "playground:workspace.defaultAssistantSaveError",
+          "Could not save default assistant settings."
+        )
+      )
+    } finally {
+      setDefaultAssistantSaving(false)
+    }
+  }
+
+  const handleClearDefaultAssistant = async () => {
+    if (!defaultAssistantWorkspace) return
+    const loadedWorkspaceId = defaultAssistantWorkspace.id?.trim()
+    if (!loadedWorkspaceId) return
+
+    setDefaultAssistantSaving(true)
+    setDefaultAssistantError(null)
+    try {
+      const updatedWorkspace = await tldwClient.patchWorkspace(loadedWorkspaceId, {
+        version: defaultAssistantWorkspace.version,
+        assistantDefaults: null
+      })
+      applyDefaultAssistantWorkspaceState(updatedWorkspace)
+      syncDefaultAssistantWorkspaceState(updatedWorkspace)
+      setDefaultAssistantModalOpen(false)
+      messageApi.success(
+        t(
+          "playground:workspace.defaultAssistantCleared",
+          "Default assistant cleared"
+        )
+      )
+    } catch {
+      setDefaultAssistantError(
+        t(
+          "playground:workspace.defaultAssistantClearError",
+          "Could not clear default assistant settings."
+        )
+      )
+    } finally {
+      setDefaultAssistantSaving(false)
+    }
+  }
+
   const handleOpenAgentTasksPage = () => {
     setAgentTaskModalOpen(false)
+    setAgentTaskModalPrefill(null)
     setAcpHistoryModalOpen(false)
     const canonicalWorkspaceId = workspaceId?.trim()
     if (!canonicalWorkspaceId) {
@@ -630,18 +1108,42 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
     setCurrentNote({
       id: undefined,
       title: template.noteTitle,
-      content: template.noteContent,
-      keywords: [...template.keywords],
+      content: buildWorkspaceTemplateNoteContent(template),
+      keywords: Array.from(new Set([...template.keywords, "template"])),
       version: undefined,
       isDirty: true
     })
 
-    messageApi.success(
-      t("playground:workspace.templateCreated", {
-        defaultValue: "Created workspace from template: {{template}}",
-        template: template.label
-      })
+    const templateMessageKey = `workspace-template-${template.id}`
+    const content = t(
+      "playground:workspace.templateAppliedDetailed",
+      "{{template}} template applied. Added outline, source checklist, suggested prompts, and Studio recommendations.",
+      { template: template.label }
     )
+    const maybeOpen = (messageApi as { open?: (config: unknown) => void }).open
+    const messageConfig = {
+      key: templateMessageKey,
+      type: "success",
+      duration: 8,
+      content: renderWorkspaceMessageActionContent(
+        content,
+        <Button
+          type="link"
+          size="small"
+          onClick={() => {
+            createNewWorkspace()
+            messageApi.destroy(templateMessageKey)
+          }}
+        >
+          {t("playground:workspace.startOver", "Start over")}
+        </Button>
+      )
+    }
+    if (typeof maybeOpen === "function") {
+      maybeOpen(messageConfig)
+    } else {
+      messageApi.success(content)
+    }
   }
 
   const handleSwitchWorkspace = (id: string) => {
@@ -1061,15 +1563,16 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
     const undoMessageKey = `workspace-delete-undo-${undoHandle.id}`
     const maybeOpen = (messageApi as { open?: (config: unknown) => void })
       .open
+    const deletedContent = t(
+      "playground:workspace.deleted",
+      "Workspace deleted."
+    )
     const messageConfig = {
       key: undoMessageKey,
       type: "warning",
       duration: WORKSPACE_UNDO_WINDOW_MS / 1000,
-      content: t(
-        "playground:workspace.deleted",
-        "Workspace deleted."
-      ),
-      btn: (
+      content: renderWorkspaceMessageActionContent(
+        deletedContent,
         <button
           type="button"
           className="rounded border border-border px-2 py-0.5 text-xs font-medium hover:bg-surface2"
@@ -1085,7 +1588,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
             messageApi.destroy(undoMessageKey)
           }}
         >
-          {t("common:undo", "Undo")}
+          {t("common:undo.action", "Undo")}
         </button>
       )
     }
@@ -1096,14 +1599,58 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
         messageApi as { warning?: (content: string) => void }
       ).warning
       if (typeof maybeWarning === "function") {
-        maybeWarning(t("playground:workspace.deleted", "Workspace deleted."))
+        maybeWarning(deletedContent)
       }
     }
   }
 
   const handleDuplicateCurrentWorkspace = () => {
     if (!workspaceId) return
-    duplicateWorkspace(workspaceId)
+    const originalWorkspaceId = workspaceId
+    const originalWorkspaceName =
+      workspaceName?.trim() ||
+      t("playground:workspace.currentWorkspace", "current workspace")
+    const duplicatedWorkspaceId = duplicateWorkspace(originalWorkspaceId)
+    if (!duplicatedWorkspaceId) {
+      messageApi.warning(
+        t(
+          "playground:workspace.duplicateFailed",
+          "Workspace could not be duplicated."
+        )
+      )
+      return
+    }
+
+    const messageKey = `workspace-duplicate-${duplicatedWorkspaceId}`
+    const content = t(
+      "playground:workspace.duplicateSuccessNamed",
+      "Duplicated {{name}}. You are editing the new copy.",
+      { name: originalWorkspaceName }
+    )
+    const maybeOpen = (messageApi as { open?: (config: unknown) => void }).open
+    const messageConfig = {
+      key: messageKey,
+      type: "success",
+      duration: 6,
+      content: renderWorkspaceMessageActionContent(
+        content,
+        <button
+          type="button"
+          className="rounded border border-border px-2 py-0.5 text-xs font-medium hover:bg-surface2"
+          onClick={() => {
+            switchWorkspace(originalWorkspaceId)
+            messageApi.destroy(messageKey)
+          }}
+        >
+          {t("playground:workspace.openOriginal", "Open original")}
+        </button>
+      )
+    }
+    if (typeof maybeOpen === "function") {
+      maybeOpen(messageConfig)
+    } else {
+      messageApi.success(content)
+    }
   }
 
   const handleArchiveCurrentWorkspace = () => {
@@ -1131,15 +1678,16 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
         const undoMessageKey = `workspace-archive-undo-${undoHandle.id}`
         const maybeOpen = (messageApi as { open?: (config: unknown) => void })
           .open
+        const archiveContent = t(
+          "playground:workspace.archived",
+          "Workspace archived."
+        )
         const messageConfig = {
           key: undoMessageKey,
           type: "warning",
           duration: WORKSPACE_UNDO_WINDOW_MS / 1000,
-          content: t(
-            "playground:workspace.archived",
-            "Workspace archived."
-          ),
-          btn: (
+          content: renderWorkspaceMessageActionContent(
+            archiveContent,
             <Button
               size="small"
               type="link"
@@ -1152,7 +1700,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
                 messageApi.destroy(undoMessageKey)
               }}
             >
-              {t("common:undo", "Undo")}
+              {t("common:undo.action", "Undo")}
             </Button>
           )
         }
@@ -1163,7 +1711,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
             messageApi as { warning?: (content: string) => void }
           ).warning
           if (typeof maybeWarning === "function") {
-            maybeWarning(t("playground:workspace.archived", "Workspace archived."))
+            maybeWarning(archiveContent)
           }
         }
       },
@@ -1267,7 +1815,11 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
       )
       triggerFileDownload(zipBlob, zipFilename)
       messageApi.success(
-        t("playground:workspace.exportSuccessZip", "Workspace exported (.zip)")
+        t(
+          "playground:workspace.exportSuccessNamed",
+          "Workspace exported: {{filename}}",
+          { filename: zipFilename }
+        )
       )
       return
     } catch {
@@ -1282,13 +1834,17 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
         )
       )
       messageApi.success(
-        t("playground:workspace.exportSuccess", "Workspace exported")
+        t(
+          "playground:workspace.exportSuccessNamed",
+          "Workspace exported: {{filename}}",
+          { filename }
+        )
       )
     }
   }
 
   const handleOpenImportWorkspace = () => {
-    importFileInputRef.current?.click()
+    setImportDialogOpen(true)
   }
 
   const handleExportWorkspaceCitations = () => {
@@ -1327,7 +1883,8 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
     messageApi.success(
       t(
         "playground:workspace.exportCitationsSuccess",
-        "Citations exported (BibTeX)"
+        "Citations exported: {{filename}}",
+        { filename }
       )
     )
   }
@@ -1338,6 +1895,15 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
     const file = event.target.files?.[0]
     event.target.value = ""
     if (!file) return
+    if (!isSupportedWorkspaceImportFile(file)) {
+      messageApi.error(
+        t(
+          "playground:workspace.importUnsupportedFile",
+          "Choose a .workspace.zip or workspace JSON export."
+        )
+      )
+      return
+    }
 
     try {
       const parsed = await parseWorkspaceImportFile(file)
@@ -1346,9 +1912,21 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
         throw new Error("import-failed")
       }
 
+      const importedName =
+        typeof parsed.workspace?.name === "string" && parsed.workspace.name.trim()
+          ? parsed.workspace.name.trim()
+          : t(
+              "playground:workspace.importedWorkspaceFallback",
+              "Imported workspace"
+            )
       messageApi.success(
-        t("playground:workspace.importSuccess", "Workspace imported")
+        t(
+          "playground:workspace.importSuccessNamed",
+          "Workspace imported: {{name}}",
+          { name: importedName }
+        )
       )
+      setImportDialogOpen(false)
     } catch {
       messageApi.error(
         t(
@@ -1600,6 +2178,17 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
             onClick: () => setSandboxDiagnosticsOpen(true)
           },
           {
+            key: "default-assistant",
+            icon: <Bot className="h-4 w-4" />,
+            label: t(
+              "playground:workspace.defaultAssistant",
+              "Default assistant"
+            ),
+            onClick: () => {
+              void handleOpenDefaultAssistantModal()
+            }
+          },
+          {
             key: "duplicate-current",
             icon: <Copy className="h-4 w-4" />,
             label: t(
@@ -1687,7 +2276,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
       key: "replay-tour",
       icon: <FlaskConical className="h-4 w-4" />,
       label: t("playground:workspace.replayTour", "Replay tour"),
-      onClick: () => startTutorial("research-workspace-basics")
+      onClick: handleStartWorkspaceTour
     },
     {
       key: "keyboard-shortcuts",
@@ -1714,13 +2303,81 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
     }
   ]
 
+  const effectiveDefaultAssistant: EffectiveWorkspaceAssistantDefault | null =
+    defaultAssistantWorkspace?.effectiveAssistantDefault ?? null
+  const storedDefaultAssistant = defaultAssistantWorkspace?.assistantDefaults ?? null
+  const redactedDefaultAssistantId =
+    effectiveDefaultAssistant?.status === "unavailable"
+      ? storedDefaultAssistant?.assistantId ?? null
+      : null
+  const selectedDefaultAssistantIsRedacted =
+    Boolean(redactedDefaultAssistantId) &&
+    redactedDefaultAssistantId === defaultAssistantPersonaId
+  const personaProfileOptions = redactedDefaultAssistantId
+    ? personaProfiles.filter((profile) => profile.id !== redactedDefaultAssistantId)
+    : personaProfiles
+  const selectedDefaultAssistantProfile = personaProfiles.find(
+    (profile) =>
+      !selectedDefaultAssistantIsRedacted &&
+      profile.id === defaultAssistantPersonaId
+  )
+  const selectedDefaultAssistantAvailable =
+    !defaultAssistantPersonaId || Boolean(selectedDefaultAssistantProfile)
+  const defaultAssistantStatusTitle =
+    effectiveDefaultAssistant?.status === "available"
+      ? effectiveDefaultAssistant.label ||
+        selectedDefaultAssistantProfile?.name ||
+        t(
+          "playground:workspace.defaultAssistantPersonaDefault",
+          "Persona default"
+        )
+      : effectiveDefaultAssistant?.status === "unavailable"
+        ? t(
+            "playground:workspace.defaultAssistantUnavailable",
+            "Default unavailable"
+          )
+        : t(
+            "playground:workspace.defaultAssistantNone",
+            "No default assistant"
+          )
+  const defaultAssistantDegradedReasonCopy =
+    getDefaultAssistantDegradedReasonCopy(
+      effectiveDefaultAssistant?.degradedReason
+    )
+  const defaultAssistantStatusDetail =
+    effectiveDefaultAssistant?.status === "available"
+      ? t(
+          "playground:workspace.defaultAssistantAvailableDetail",
+          "New workspace chats can inherit this Persona when no assistant is selected."
+        )
+      : effectiveDefaultAssistant?.status === "unavailable"
+        ? t(
+            defaultAssistantDegradedReasonCopy.key,
+            defaultAssistantDegradedReasonCopy.fallback
+          )
+        : t(
+            "playground:workspace.defaultAssistantNoneDetail",
+            "New workspace chats start without a default Persona."
+          )
+  const defaultAssistantSaveDisabled =
+    defaultAssistantLoading ||
+    defaultAssistantSaving ||
+    !defaultAssistantWorkspace ||
+    !defaultAssistantPersonaId.trim() ||
+    !selectedDefaultAssistantAvailable ||
+    (defaultAssistantMemoryMode === "read_write" &&
+      !defaultAssistantConfirmReadWrite)
+
   return (
     <header
       data-testid="workspace-header"
       className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-[linear-gradient(90deg,var(--surface)_0%,var(--surface-2)_100%)] px-4 py-3.5"
     >
       {messageContextHolder}
-      <div className="flex min-w-0 flex-1 items-center gap-3">
+      {workspaceId ? (
+        <BuddyManagementButton target={{ scope_type: "workspace", scope_id: workspaceId }} />
+      ) : null}
+      <div className="flex min-w-0 basis-full flex-wrap items-center gap-2 lg:basis-auto lg:flex-1 lg:flex-nowrap lg:gap-3">
         <span className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-primary/30 bg-primary/10">
           <FlaskConical className="h-4 w-4 text-primary" />
         </span>
@@ -1728,6 +2385,10 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
           {isEditing ? (
             <div className="flex items-center gap-1">
               <Input
+                aria-label={t(
+                  "playground:workspace.nameInputLabel",
+                  "Workspace name"
+                )}
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
                 onKeyDown={handleKeyDown}
@@ -1776,12 +2437,12 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
         </div>
         <div
           data-testid="workspace-server-context-indicator"
-          className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-md border border-border bg-surface/80 px-2 py-1 text-xs text-text-muted"
+          className="order-last flex min-w-0 max-w-full basis-full flex-wrap items-center gap-1.5 rounded-md border border-border bg-surface/80 px-2 py-1 text-xs text-text-muted lg:order-none lg:basis-auto"
         >
-          <span className="font-medium text-text">
+          <span className="sr-only font-medium text-text lg:not-sr-only lg:inline">
             {t("playground:workspace.serverWorkspace", "Server Workspace")}
           </span>
-          <span className="max-w-[14rem] truncate">
+          <span className="sr-only max-w-[14rem] truncate lg:not-sr-only lg:inline">
             {serverWorkspaceContextLabel}
           </span>
           <span className="rounded bg-surface2 px-1.5 py-0.5">
@@ -1791,7 +2452,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
             )}
           </span>
           {showServerWorkspaceRecovery && (
-            <span className="min-w-0">
+            <span className="sr-only min-w-0 lg:not-sr-only lg:inline">
               {serverWorkspaceRecovery.message}
             </span>
           )}
@@ -1810,7 +2471,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
 
       <div
         data-testid="workspace-header-actions"
-        className="flex min-w-0 max-w-full flex-1 flex-wrap items-center justify-end gap-2 overflow-hidden"
+        className="flex w-full min-w-0 max-w-full flex-none basis-full flex-nowrap items-center justify-end gap-2 overflow-hidden lg:w-auto lg:basis-auto lg:flex-1 lg:flex-wrap"
       >
         {/* Left pane expand button (only shown when collapsed) */}
         {!hideToggles && !leftPaneOpen && (
@@ -1858,11 +2519,46 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
           </Tooltip>
         )}
 
+        {onOpenSearch && (
+          <Tooltip
+            title={t(
+              "playground:workspace.openSearchShortcut",
+              `Search workspace (${shortcutModifierLabel}+K)`
+            )}
+          >
+            <button
+              type="button"
+              data-testid="workspace-search-button"
+              onClick={onOpenSearch}
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-sm font-medium text-text transition hover:bg-surface2"
+              aria-label={t(
+                "playground:workspace.openSearchShortcut",
+                `Search workspace (${shortcutModifierLabel}+K)`
+              )}
+            >
+              <Search className="h-4 w-4 text-text-muted" />
+              <span className="hidden sm:inline">
+                {t("playground:workspace.search", "Search")}
+              </span>
+              <kbd className="rounded bg-surface2 px-1 py-0.5 text-[10px] font-semibold leading-none text-text-muted">
+                {shortcutModifierLabel}+K
+              </kbd>
+            </button>
+          </Tooltip>
+        )}
+
         {/* Workspace Switcher Dropdown */}
         <Dropdown
           menu={{ items: workspaceSwitcherItems }}
           trigger={["click"]}
           placement="bottomRight"
+          destroyOnHidden
+          open={workspaceSwitcherOpen}
+          styles={workspaceSwitcherOpen ? undefined : { root: { display: "none" } }}
+          onOpenChange={(open) => {
+            setWorkspaceSwitcherOpen(open)
+            if (open) setWorkspaceSettingsOpen(false)
+          }}
         >
           <button
             type="button"
@@ -1894,7 +2590,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
           <button
             type="button"
             data-testid="workspace-help-tour-button"
-            onClick={() => startTutorial("research-workspace-basics")}
+            onClick={handleStartWorkspaceTour}
             className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border bg-surface text-text-muted transition-colors hover:bg-surface2 hover:text-text"
             aria-label={t("playground:workspace.takeTour", "Take a tour of the workspace")}
           >
@@ -1907,6 +2603,13 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
           menu={{ items: workspaceSettingsItems }}
           trigger={["click"]}
           placement="bottomRight"
+          destroyOnHidden
+          open={workspaceSettingsOpen}
+          styles={workspaceSettingsOpen ? undefined : { root: { display: "none" } }}
+          onOpenChange={(open) => {
+            setWorkspaceSettingsOpen(open)
+            if (open) setWorkspaceSwitcherOpen(false)
+          }}
         >
           <Tooltip title={t("playground:workspace.workspaceSettings", "Workspace settings")}>
             <button
@@ -1926,6 +2629,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
         workspaceId={workspaceId}
         workspaceName={workspaceName}
         workspaceTag={workspaceTag}
+        prefill={agentTaskModalPrefill}
         onBeforeSubmit={saveCurrentWorkspace}
         onCancel={handleCloseAgentTaskModal}
         onOpenAgentTasks={handleOpenAgentTasksPage}
@@ -1937,6 +2641,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
         workspaceName={workspaceName}
         onCancel={handleCloseAcpHistoryModal}
         onOpenAgentTasks={handleOpenAgentTasksPage}
+        onSaveRunArtifact={handleSaveAcpRunArtifact}
       />
 
       <Modal
@@ -1959,16 +2664,215 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
         )}
       </Modal>
 
+      <Modal
+        title={t(
+          "playground:workspace.defaultAssistantTitle",
+          "Default assistant"
+        )}
+        open={defaultAssistantModalOpen}
+        onCancel={handleCloseDefaultAssistantModal}
+        width={620}
+        destroyOnHidden
+        footer={[
+          <Button
+            key="clear-default-assistant"
+            danger
+            disabled={
+              defaultAssistantLoading ||
+              defaultAssistantSaving ||
+              !defaultAssistantWorkspace ||
+              !storedDefaultAssistant
+            }
+            onClick={() => void handleClearDefaultAssistant()}
+          >
+            {t(
+              "playground:workspace.defaultAssistantClear",
+              "Clear default"
+            )}
+          </Button>,
+          <Button
+            key="cancel-default-assistant"
+            onClick={handleCloseDefaultAssistantModal}
+          >
+            {t("common:cancel", "Cancel")}
+          </Button>,
+          <Button
+            key="save-default-assistant"
+            type="primary"
+            loading={defaultAssistantSaving}
+            disabled={defaultAssistantSaveDisabled}
+            onClick={() => void handleSaveDefaultAssistant()}
+          >
+            {t("playground:workspace.defaultAssistantSave", "Save default")}
+          </Button>
+        ]}
+      >
+        <div
+          data-testid="workspace-default-assistant-modal"
+          className="space-y-4"
+        >
+          <div className="rounded-lg border border-border bg-surface2 px-3 py-2">
+            <p className="text-xs font-semibold uppercase text-text-muted">
+              {t(
+                "playground:workspace.defaultAssistantCurrent",
+                "Current default"
+              )}
+            </p>
+            <p className="mt-1 text-sm font-medium text-text">
+              {defaultAssistantStatusTitle}
+            </p>
+            <p className="mt-1 text-xs text-text-muted">
+              {defaultAssistantLoading
+                ? t(
+                    "playground:workspace.defaultAssistantLoading",
+                    "Loading default assistant settings..."
+                  )
+                : defaultAssistantStatusDetail}
+            </p>
+          </div>
+
+          <label className="block space-y-1 text-sm text-text">
+            <span className="font-medium">
+              {t("playground:workspace.defaultAssistantPersona", "Persona")}
+            </span>
+            <select
+              data-testid="workspace-default-assistant-select"
+              value={defaultAssistantPersonaId}
+              disabled={defaultAssistantLoading || defaultAssistantSaving}
+              onChange={(event) =>
+                setDefaultAssistantPersonaId(event.target.value)
+              }
+              className="w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-text"
+            >
+              <option value="">
+                {t(
+                  "playground:workspace.defaultAssistantSelectPersona",
+                  "Select a Persona"
+                )}
+              </option>
+              {defaultAssistantPersonaId && !selectedDefaultAssistantAvailable && (
+                <option value={defaultAssistantPersonaId}>
+                  {t(
+                    "playground:workspace.defaultAssistantUnavailablePersona",
+                    "Unavailable Persona"
+                  )}
+                </option>
+              )}
+              {personaProfileOptions.map((profile) => (
+                <option key={profile.id} value={profile.id}>
+                  {getPersonaProfileLabel(profile)}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="block space-y-1 text-sm text-text">
+            <span className="font-medium">
+              {t(
+                "playground:workspace.defaultAssistantMemoryMode",
+                "Memory access"
+              )}
+            </span>
+            <select
+              data-testid="workspace-default-assistant-memory-mode"
+              value={defaultAssistantMemoryMode}
+              disabled={defaultAssistantLoading || defaultAssistantSaving}
+              onChange={handleDefaultAssistantMemoryModeChange}
+              className="w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-text"
+            >
+              <option value="read_only">
+                {t(
+                  "playground:workspace.defaultAssistantReadOnly",
+                  "Read only"
+                )}
+              </option>
+              <option value="read_write">
+                {t(
+                  "playground:workspace.defaultAssistantReadWrite",
+                  "Read and write"
+                )}
+              </option>
+            </select>
+          </label>
+
+          {defaultAssistantMemoryMode === "read_write" && (
+            <label className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-text">
+              <input
+                data-testid="workspace-default-assistant-read-write-confirm"
+                type="checkbox"
+                checked={defaultAssistantConfirmReadWrite}
+                disabled={defaultAssistantSaving}
+                onChange={(event) =>
+                  setDefaultAssistantConfirmReadWrite(event.target.checked)
+                }
+                className="mt-0.5"
+              />
+              <span>
+                {t(
+                  "playground:workspace.defaultAssistantReadWriteConfirm",
+                  "Allow this Persona default to write memory in this workspace."
+                )}
+              </span>
+            </label>
+          )}
+
+          {defaultAssistantError && (
+            <p className="rounded border border-error/40 bg-error/10 px-3 py-2 text-sm text-error">
+              {defaultAssistantError}
+            </p>
+          )}
+        </div>
+      </Modal>
+
       <input
         ref={importFileInputRef}
         type="file"
-        accept=".json,.workspace.json,.zip,.workspace.zip"
+        accept={WORKSPACE_IMPORT_ACCEPT}
         className="hidden"
         data-testid="workspace-import-input"
         onChange={(event) => {
           void handleImportWorkspaceFile(event)
         }}
       />
+
+      <Modal
+        title={t("playground:workspace.importWorkspace", "Import Workspace")}
+        open={importDialogOpen}
+        onCancel={() => setImportDialogOpen(false)}
+        footer={null}
+        destroyOnHidden
+      >
+        <div className="space-y-3">
+          <p className="text-sm text-text-muted">
+            {t(
+              "playground:workspace.importWorkspaceHelp",
+              "Choose a Research Workspace JSON or .workspace.zip export to import."
+            )}
+          </p>
+          <label
+            htmlFor="workspace-import-visible-input"
+            className="block text-sm font-medium text-text"
+          >
+            {t(
+              "playground:workspace.importWorkspaceFileLabel",
+              "Workspace bundle file"
+            )}
+          </label>
+          <input
+            id="workspace-import-visible-input"
+            type="file"
+            accept={WORKSPACE_IMPORT_ACCEPT}
+            className="block w-full rounded border border-border bg-surface px-3 py-2 text-sm text-text"
+            aria-label={t(
+              "playground:workspace.importWorkspaceFileLabel",
+              "Workspace bundle file"
+            )}
+            onChange={(event) => {
+              void handleImportWorkspaceFile(event)
+            }}
+          />
+        </div>
+      </Modal>
 
       <input
         ref={bannerFileInputRef}
@@ -2009,6 +2913,10 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
       >
         <div className="space-y-3">
           <Input
+            aria-label={t(
+              "playground:workspace.bannerTitleLabel",
+              "Banner title"
+            )}
             value={bannerTitleDraft}
             onChange={(event) => setBannerTitleDraft(event.target.value)}
             placeholder={t(
@@ -2019,6 +2927,10 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
             data-testid="workspace-banner-title-input"
           />
           <Input.TextArea
+            aria-label={t(
+              "playground:workspace.bannerSubtitleLabel",
+              "Banner subtitle"
+            )}
             value={bannerSubtitleDraft}
             onChange={(event) => setBannerSubtitleDraft(event.target.value)}
             placeholder={t(
@@ -2090,6 +3002,10 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
       >
         <div className="space-y-3">
           <Input
+            aria-label={t(
+              "playground:workspace.searchWorkspacesLabel",
+              "Search workspaces"
+            )}
             value={workspaceSearchQuery}
             onChange={(event) => setWorkspaceSearchQuery(event.target.value)}
             placeholder={t(
@@ -2132,6 +3048,10 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
 
             <div className="flex min-w-[240px] flex-1 items-center gap-2">
               <Input
+                aria-label={t(
+                  "playground:workspace.collectionCreateLabel",
+                  "New collection name"
+                )}
                 value={workspaceCollectionDraft}
                 onChange={(event) =>
                   setWorkspaceCollectionDraft(event.target.value)
@@ -2712,6 +3632,10 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
                 )}
               </p>
               <Input
+                aria-label={t(
+                  "playground:workspace.deleteConfirmLabel",
+                  "Confirm workspace deletion"
+                )}
                 value={deleteConfirmInput}
                 onChange={(e) => setDeleteConfirmInput(e.target.value)}
                 placeholder={deleteTargetWorkspace.name}

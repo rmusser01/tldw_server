@@ -1,9 +1,11 @@
-import { fireEvent, render, screen } from "@testing-library/react"
-import { describe, expect, it, vi } from "vitest"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import React, { StrictMode } from "react"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { QuizPlayground } from "../QuizPlayground"
 import { RESULTS_FILTER_PREFS_KEY, TAKE_QUIZ_LIST_PREFS_KEY } from "../stateKeys"
 import { useAttemptsQuery, useQuizzesQuery } from "../hooks"
+import { buildSourceReviewQuizRoute } from "@/services/tldw/source-review-handoff"
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -70,6 +72,7 @@ vi.mock("../tabs/TakeQuizTab", () => ({
   TakeQuizTab: ({
     startQuizId,
     highlightQuizId,
+    forceShowWorkspaceItems,
     navigationSource,
     assignmentMode,
     assignmentDueAt,
@@ -88,13 +91,23 @@ vi.mock("../tabs/TakeQuizTab", () => ({
         assignedByRole,
         externalSearchQuery
       })}
+      <span data-testid="take-force-show-workspace-items">
+        {String(forceShowWorkspaceItems ?? false)}
+      </span>
     </div>
   )
 }))
 
 vi.mock("../tabs/GenerateTab", () => ({
-  GenerateTab: ({ onNavigateToTake, onNavigateToManage }: any) => (
+  GenerateTab: ({
+    initialSourceReviewIntent,
+    onNavigateToTake,
+    onNavigateToManage
+  }: any) => (
     <div>
+      <div data-testid="generate-source-review-intent">
+        {JSON.stringify(initialSourceReviewIntent ?? null)}
+      </div>
       <button
         type="button"
         onClick={() =>
@@ -113,8 +126,13 @@ vi.mock("../tabs/GenerateTab", () => ({
   )
 }))
 
+afterEach(() => {
+  window.history.replaceState({}, "", "/")
+  window.sessionStorage.clear()
+})
+
 vi.mock("../tabs/CreateTab", () => ({
-  CreateTab: ({ onNavigateToTake, onDirtyStateChange }: any) => (
+  CreateTab: ({ onNavigateToTake, onNavigateToManage, onDirtyStateChange }: any) => (
     <div>
       <button
         type="button"
@@ -130,19 +148,32 @@ vi.mock("../tabs/CreateTab", () => ({
       <button type="button" onClick={() => onDirtyStateChange?.(true)}>
         Mock Mark Create Dirty
       </button>
+      <button type="button" onClick={() => onNavigateToManage?.()}>
+        Mock Create Review
+      </button>
     </div>
   )
 }))
 
 vi.mock("../tabs/ManageTab", () => ({
-  ManageTab: ({ onStartQuiz, externalSearchQuery }: any) => (
-    <div>
-      <button type="button" onClick={() => onStartQuiz(99)}>
-        Mock Manage Start
-      </button>
-      <div data-testid="manage-search-intent">{externalSearchQuery ?? ""}</div>
-    </div>
-  )
+  ManageTab: ({ onStartQuiz, externalSearchQuery, onDirtyStateChange }: any) => {
+    const [localState, setLocalState] = React.useState(0)
+    return (
+      <div>
+        <button type="button" onClick={() => onStartQuiz(99)}>
+          Mock Manage Start
+        </button>
+        <button type="button" onClick={() => {
+          setLocalState((value) => value + 1)
+          onDirtyStateChange?.(true)
+        }}>
+          Mock Mark Manage Dirty
+        </button>
+        <div data-testid="manage-local-state">{localState}</div>
+        <div data-testid="manage-search-intent">{externalSearchQuery ?? ""}</div>
+      </div>
+    )
+  }
 }))
 
 vi.mock("../tabs/ResultsTab", () => ({
@@ -164,6 +195,111 @@ vi.mock("../tabs/ResultsTab", () => ({
 }))
 
 describe("QuizPlayground navigation intents", () => {
+  it("opens Generate and hydrates a source-review token without putting excerpts in the URL", async () => {
+    const excerpt = "Sensitive spinal-cord review excerpt"
+    const route = buildSourceReviewQuizRoute({
+      occurrence_id: 42,
+      plan_id: 7,
+      plan_title: "Neuro review",
+      activity_type: "quiz",
+      source_bundle: {
+        items: [
+          {
+            source_type: "media",
+            source_id: "19",
+            label: "Neuroanatomy atlas",
+            excerpt_text: excerpt
+          }
+        ]
+      }
+    })
+    window.history.replaceState({}, "", route)
+
+    render(
+      <StrictMode>
+        <QuizPlayground />
+      </StrictMode>
+    )
+
+    expect(screen.getByTestId("active-tab")).toHaveTextContent("generate")
+    expect(await screen.findByTestId("generate-source-review-intent")).toHaveTextContent(
+      '"occurrence_id":42'
+    )
+    expect(screen.getByTestId("generate-source-review-intent")).toHaveTextContent(
+      '"source_id":"19"'
+    )
+    await waitFor(() => {
+      expect(window.location.search).not.toContain("source_review_token")
+      expect(window.location.search).not.toContain("source_review=1")
+    })
+    expect(window.location.href).not.toContain(excerpt)
+    expect(window.location.href).not.toContain(encodeURIComponent(excerpt))
+  })
+
+  it("keeps an expired source-review handoff recoverable on Generate", async () => {
+    window.history.replaceState(
+      {},
+      "",
+      "/quiz?tab=generate&source_review=1&source_review_token=expired"
+    )
+
+    render(<QuizPlayground />)
+
+    expect(screen.getByTestId("active-tab")).toHaveTextContent("generate")
+    expect(await screen.findByTestId("generate-source-review-intent")).toHaveTextContent(
+      '"error":"expired_or_missing"'
+    )
+  })
+
+  it("keeps a storage-failure source-review handoff recoverable on Generate", async () => {
+    window.history.replaceState(
+      {},
+      "",
+      "/quiz?tab=generate&source_review=1"
+    )
+
+    render(<QuizPlayground />)
+
+    expect(screen.getByTestId("active-tab")).toHaveTextContent("generate")
+    expect(await screen.findByTestId("generate-source-review-intent")).toHaveTextContent(
+      '"error":"missing_token"'
+    )
+  })
+
+  it("honors the token-storage fallback Generate route", async () => {
+    window.history.replaceState({}, "", "/quiz?tab=generate")
+
+    render(<QuizPlayground />)
+
+    expect(screen.getByTestId("active-tab")).toHaveTextContent("generate")
+    expect(await screen.findByTestId("generate-source-review-intent")).toHaveTextContent(
+      "null"
+    )
+  })
+
+  it("clears a hydrated source-review intent when Generate is reset", async () => {
+    const route = buildSourceReviewQuizRoute({
+      occurrence_id: 42,
+      plan_id: 7,
+      activity_type: "quiz",
+      source_bundle: {
+        items: [{ source_type: "note", source_id: "note-8" }]
+      }
+    })
+    window.history.replaceState({}, "", route)
+
+    render(<QuizPlayground />)
+
+    expect(await screen.findByTestId("generate-source-review-intent")).toHaveTextContent(
+      '"occurrence_id":42'
+    )
+    fireEvent.click(screen.getByTestId("quiz-reset-current-tab"))
+
+    await waitFor(() => {
+      expect(screen.getByTestId("generate-source-review-intent")).toHaveTextContent("null")
+    })
+  })
+
   it("prompts before leaving Create tab when unsaved changes are present", async () => {
     const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false)
 
@@ -187,6 +323,25 @@ describe("QuizPlayground navigation intents", () => {
     fireEvent.click(screen.getByRole("button", { name: "Take Quiz" }))
 
     expect(screen.getByTestId("active-tab")).toHaveTextContent("take")
+
+    confirmSpy.mockRestore()
+  })
+
+  it("guards resetting a dirty Manage editor and remounts only after confirmation", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false)
+
+    render(<QuizPlayground />)
+    fireEvent.click(screen.getByRole("button", { name: "Manage" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Mock Mark Manage Dirty" }))
+    expect(screen.getByTestId("manage-local-state")).toHaveTextContent("1")
+
+    fireEvent.click(screen.getByTestId("quiz-reset-current-tab"))
+    expect(confirmSpy).toHaveBeenCalledWith("You have unsaved OSCE station changes. Reset Manage tab?")
+    expect(screen.getByTestId("manage-local-state")).toHaveTextContent("1")
+
+    confirmSpy.mockReturnValue(true)
+    fireEvent.click(screen.getByTestId("quiz-reset-current-tab"))
+    expect(screen.getByTestId("manage-local-state")).toHaveTextContent("0")
 
     confirmSpy.mockRestore()
   })
@@ -279,6 +434,29 @@ describe("QuizPlayground navigation intents", () => {
     expect(screen.getByTestId("quiz-reset-current-tab")).toBeInTheDocument()
   })
 
+  it("does not let the late FTUX default override an explicit Manage tab click", async () => {
+    vi.mocked(useQuizzesQuery)
+      .mockReturnValueOnce({
+        data: undefined,
+        isLoading: true
+      } as any)
+      .mockReturnValueOnce({
+        data: { items: [], count: 0 },
+        isLoading: false
+      } as any)
+
+    const { rerender } = render(<QuizPlayground />)
+
+    fireEvent.click(screen.getByRole("button", { name: "Manage" }))
+    expect(screen.getByTestId("active-tab")).toHaveTextContent("manage")
+
+    rerender(<QuizPlayground />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId("active-tab")).toHaveTextContent("manage")
+    })
+  })
+
   it("keeps inactive tab panes mounted for per-tab state preservation", () => {
     render(<QuizPlayground />)
     expect(screen.getByTestId("destroy-inactive-tab-pane")).toHaveTextContent("false")
@@ -320,6 +498,15 @@ describe("QuizPlayground navigation intents", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Generate" }))
     fireEvent.click(await screen.findByRole("button", { name: "Mock Generate Review" }))
+
+    expect(screen.getByTestId("active-tab")).toHaveTextContent("manage")
+  })
+
+  it("routes a completed OSCE create action into Manage tab", async () => {
+    render(<QuizPlayground />)
+
+    fireEvent.click(screen.getByRole("button", { name: "Create" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Mock Create Review" }))
 
     expect(screen.getByTestId("active-tab")).toHaveTextContent("manage")
   })
@@ -367,6 +554,31 @@ describe("QuizPlayground navigation intents", () => {
         externalSearchQuery: null
       })
     )
+
+    window.history.replaceState({}, "", originalUrl)
+  })
+
+  it("hydrates flashcards-origin URL params into Take tab intent with workspace visibility", async () => {
+    const originalUrl = window.location.href
+    window.history.replaceState(
+      {},
+      "",
+      "/quiz?tab=take&source=flashcards&start_quiz_id=19&highlight_quiz_id=20&deck_id=44&deck_name=Biology&source_attempt_id=101&include_workspace_items=1"
+    )
+
+    render(<QuizPlayground />)
+
+    expect(screen.getByTestId("take-intent").textContent).toContain(
+      '"navigationSource":"flashcards"'
+    )
+    expect(screen.getByTestId("take-force-show-workspace-items")).toHaveTextContent(
+      "true"
+    )
+    await waitFor(() => {
+      expect(screen.getByTestId("take-intent").textContent).toContain(
+        '"externalSearchQuery":"Biology"'
+      )
+    })
 
     window.history.replaceState({}, "", originalUrl)
   })

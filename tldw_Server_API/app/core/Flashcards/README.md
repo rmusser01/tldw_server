@@ -23,6 +23,19 @@ flashcards endpoint and DB adapters; this package holds portable card logic.
 - Compute review scheduling metadata for SM-2 and FSRS-style flows.
 - Resolve card asset references without coupling card logic to storage internals.
 
+## Review scheduling
+
+FSRS decks use the FSRS-6 default weights in py-fsrs 6.3.3. A review updates
+stability and difficulty using the rating and time since the previous review.
+The deck's target retention determines the interval, bounded by its maximum.
+Optional fuzz spreads due dates deterministically by card UUID and interval.
+The due queue, cram list, and saved rating use the same calculation.
+
+Existing cards keep their stored stability and difficulty. Cards without memory
+bootstrap from their scheduling snapshot on first review. The saved state includes
+the model version and predicted retrievability on the scheduled due date.
+New, learning, and relearning cards continue to use the deck's shared steps.
+
 ## Module Map
 
 - `apkg_exporter.py` creates Anki collection SQLite files and ZIP packages.
@@ -31,6 +44,8 @@ flashcards endpoint and DB adapters; this package holds portable card logic.
 - `scheduler_sm2.py` and `scheduler_fsrs.py` compute review state transitions.
 - `study_assistant.py` contains service helpers for study sessions.
 - `asset_refs.py` validates and normalizes media references on cards.
+- `flashcard_schemas.py` holds the flashcard generation request models, re-exported by
+  `app/api/v1/schemas/flashcards.py`.
 
 ## How It Connects
 
@@ -38,6 +53,12 @@ flashcards endpoint and DB adapters; this package holds portable card logic.
 - StudyPacks can generate flashcards and enqueue background study-pack jobs.
 - File/asset storage is handled by adjacent storage and DB modules, not by the
   APKG helpers directly.
+
+## Study assistant history
+
+Flashcard and quiz-question contexts read the newest eight messages by default and present them in chronological order. In the Python context builders, zero requests an empty history and a negative limit requests the complete thread. The ordinary storage pagination method starts at the oldest message.
+
+Both response routes generate the reply before opening the turn's write transaction. The user message, assistant message and updated thread are published together. Each successful pair increases the thread's message count and version by two. Concurrent requests may generate replies from the same history. An expected version lets only the matching turn publish and produces HTTP 409 when another writer has advanced the thread. A failure to save either message keeps the prior thread intact so the client can retry with its original version.
 
 ## Extension Points
 

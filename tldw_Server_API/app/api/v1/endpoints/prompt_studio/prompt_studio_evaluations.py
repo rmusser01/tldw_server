@@ -17,41 +17,63 @@ Security
 
 import asyncio
 import json
-import os
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
-from loguru import logger
+from pydantic import PositiveInt, TypeAdapter, ValidationError
 
-from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import get_prompt_studio_db, get_prompt_studio_user
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_offset_pagination_meta
-from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import require_expected_user
+from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import (
+    get_prompt_studio_db,
+    get_prompt_studio_user,
+    require_project_access,
+    require_project_write_access,
+)
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
+from tldw_Server_API.app.api.v1.utils.prompt_studio_resource_binding import (
+    authoritative_prompt_project,
+    require_test_cases_in_project,
+)
 from tldw_Server_API.app.api.v1.schemas.prompt_studio_schemas import (
+    EvaluationConfig,
     EvaluationCreate,
     EvaluationList,
     EvaluationResponse,
 )
-from tldw_Server_API.app.core.AuthNZ.byok_runtime import (
-    record_byok_missing_credentials,
-    resolve_byok_credentials,
-)
-from tldw_Server_API.app.core.Chat.chat_service import resolve_provider_api_key
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
+from tldw_Server_API.app.core.Chat.streaming_utils import sanitized_provider_stream_exception
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import DatabaseError, PromptStudioDatabase
-from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key
-from tldw_Server_API.app.core.Prompt_Management.prompt_studio.evaluation_manager import EvaluationManager
-from tldw_Server_API.app.core.testing import is_test_mode
+from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError, raise_detached_error
+from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved
+from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
+from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES
+from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
+    ByokResolutionError,
+    record_byok_missing_credentials,
+)
+from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+    capture_provider_override_call_snapshot,
+)
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+    ProviderCallCredentials,
+    ProviderCredentialRuntime,
+    mark_provider_credential_used,
+)
 
 router = APIRouter(prefix="/api/v1/prompt-studio", tags=["prompt-studio"])
 
 from tldw_Server_API.app.core.Logging.log_context import (
-    ensure_request_id,
-    ensure_traceparent,
-    get_ps_logger,
     log_context,
 )
+import tldw_Server_API.app.core.LLM_Calls.provider_metadata as _provider_metadata
+import tldw_Server_API.app.core.Logging.log_context as _log_context
+import tldw_Server_API.app.core.Prompt_Management.prompt_studio.evaluation_manager as _evaluation_manager
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
+import tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime as _provider_credential_runtime
+import tldw_Server_API.app.core.testing as _testing
 
 _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -74,8 +96,44 @@ _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS = (
 )
 
 
-def _is_prompt_studio_test_mode() -> bool:
-    return is_test_mode() or os.getenv("PYTEST_CURRENT_TEST") is not None
+def _prompt_studio_credential_http_exception(exc: ByokResolutionError) -> HTTPException:
+    """Map credential policy/storage failures to bounded Prompt Studio responses."""
+    code = getattr(exc, "policy_code", exc.code)
+    if code in ADMIN_POLICY_CODES | {"credential_scope_revoked"}:
+        message = (
+            "The active credential scope is no longer available."
+            if code == "credential_scope_revoked"
+            else "The selected provider or model is disabled by administrator policy."
+        )
+        return HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error_code": code,
+                "message": message,
+            },
+        )
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail={
+            "error_code": code,
+            "message": "Provider credentials are temporarily unavailable.",
+        },
+    )
+
+
+def _prompt_studio_provider_auth_is_resolved(
+    provider: str,
+    credentials: ProviderCallCredentials,
+) -> bool:
+    """Honor provider-specific auth contracts such as the AWS default chain."""
+
+    return provider_auth_is_resolved(
+        provider,
+        api_key=credentials.api_key,
+        app_config=credentials.app_config,
+        credentials_resolved=credentials.credentials_resolved,
+    )
+
 
 @router.post(
     "/evaluations",
@@ -157,48 +215,72 @@ async def create_evaluation(
     Returns:
         Created evaluation response
     """
+    credential_runtime: _provider_credential_runtime.ProviderCredentialRuntime | None = None
+    credential_runtime_transferred = False
     try:
-        # Normalize incoming model configuration to a list of dicts for storage.
-        # Support both legacy shape (model_configs: List[dict]) and new shape (config: dict).
-        incoming_configs = None
-        try:
-            incoming_configs = evaluation.model_configs
-        except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
-            incoming_configs = None
+        _, project_id = authoritative_prompt_project(
+            db,
+            evaluation.prompt_id,
+            compatibility_project_id=evaluation.project_id,
+        )
+        await require_project_write_access(
+            project_id,
+            user_context=user_context,
+            db=db,
+        )
+        test_case_ids = require_test_cases_in_project(
+            db,
+            evaluation.test_case_ids or [],
+            project_id,
+        )
 
-        if incoming_configs and isinstance(incoming_configs, list):
-            configs_list: list[dict[str, Any]] = incoming_configs
-        else:
-            single_cfg = getattr(evaluation, "config", None)
-            if single_cfg is not None:
-                try:
-                    # Support pydantic model or plain dict
-                    if hasattr(single_cfg, "model_dump"):
-                        cfg_dict = single_cfg.model_dump(exclude_none=True)
-                    elif isinstance(single_cfg, dict):
-                        cfg_dict = single_cfg
-                    else:
-                        cfg_dict = {}
-                except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
-                    cfg_dict = {}
-                configs_list = [cfg_dict] if cfg_dict else []
-            else:
-                configs_list = []
+        configs = evaluation.model_configs or ([evaluation.config] if evaluation.config else [])
+        configs_list = [
+            EvaluationConfig.model_validate(config).model_dump(include=_PUBLIC_CONFIG_FIELDS, exclude_none=True)
+            for config in configs
+        ]
+        name = evaluation.name or "Evaluation"
+        description = evaluation.description or ""
+        client_id = user_context.get("client_id", "api")
+
+        if evaluation.metrics is not None:
+            record = db.create_evaluation(
+                prompt_id=evaluation.prompt_id,
+                project_id=project_id,
+                name=name,
+                description=description,
+                model_configs=configs_list,
+                test_case_ids=test_case_ids,
+                aggregate_metrics=evaluation.metrics.model_dump(exclude_unset=True),
+                status="completed",
+                client_id=client_id,
+            )
+            return EvaluationResponse(**_public_evaluation_response(record))
 
         # Determine effective config to run with (first item if provided)
         first_cfg = configs_list[0] if configs_list else {}
-        model_name = first_cfg.get("model_name") or first_cfg.get("model") or "gpt-3.5-turbo"
+        provider_name = canonical_provider_name(
+            (first_cfg.get("provider") or first_cfg.get("api_name") or "openai").strip() or "openai"
+        )
+        configured_model = first_cfg.get("model_name") or first_cfg.get("model")
+        if configured_model:
+            model_name = configured_model
+        elif provider_name == "openai":
+            model_name = "gpt-3.5-turbo"
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Model is required for an explicit non-OpenAI provider.",
+            )
         temperature = first_cfg.get("temperature", 0.7)
         max_tokens = first_cfg.get("max_tokens", 1000)
-        provider_name = (first_cfg.get("provider") or first_cfg.get("api_name") or "openai").strip() or "openai"
-        provider_key = provider_name.lower()
-
-        def _fallback_resolver(name: str) -> Optional[str]:
-            key_val, _ = resolve_provider_api_key(
-                name,
-                prefer_module_keys_in_tests=True,
-            )
-            return key_val
+        timeout_seconds = first_cfg.get("timeout_seconds")
+        if not configs_list:
+            configs_list = [{
+                "provider": provider_name, "model": model_name,
+                "temperature": temperature, "max_tokens": max_tokens,
+            }]
+        provider_key = provider_name
 
         user_id_int = None
         try:
@@ -206,16 +288,39 @@ async def create_evaluation(
         except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
             user_id_int = None
 
-        byok_resolution = await resolve_byok_credentials(
-            provider_key,
-            user_id=user_id_int,
-            request=request,
-            fallback_resolver=_fallback_resolver,
+        runtime_user_id, team_ids, org_ids, trusted_base_url_override = (
+            _byok_helpers.derive_trusted_credential_scope(request, None)
         )
-        provider_api_key = byok_resolution.api_key
-        app_config_override = byok_resolution.app_config
+        if runtime_user_id is None:
+            runtime_user_id = user_id_int
+        credential_runtime = _provider_credential_runtime.ProviderCredentialRuntime(
+            user_id=runtime_user_id,
+            team_ids=team_ids,
+            org_ids=org_ids,
+            trusted_base_url_override=trusted_base_url_override,
+            override_snapshot_resolver=capture_provider_override_call_snapshot,
+        )
+        provider_credentials = await credential_runtime.resolve(
+            provider_key,
+            model=model_name,
+        )
+        provider_api_key = provider_credentials.api_key
+        app_config_override = provider_credentials.app_config
 
-        if provider_requires_api_key(provider_key) and not provider_api_key and not _is_prompt_studio_test_mode():
+        async def _mark_provider_success() -> None:
+            await mark_provider_credential_used(
+                credential_runtime,
+                provider_credentials,
+            )
+
+        if (
+            _provider_metadata.provider_requires_api_key(provider_key)
+            and not _prompt_studio_provider_auth_is_resolved(
+                provider_key,
+                provider_credentials,
+            )
+            and not _testing.is_test_context()
+        ):
             record_byok_missing_credentials(provider_key, operation="prompt_studio")
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -225,154 +330,202 @@ async def create_evaluation(
                 },
             )
 
-        # If metrics provided, return an immediate response echoing metrics (test compatibility).
-        if evaluation.metrics is not None:
-            return EvaluationResponse(
-                id=0,
-                uuid=str(uuid.uuid4()),
-                project_id=evaluation.project_id,
-                prompt_id=evaluation.prompt_id,
-                name=evaluation.name or "Evaluation",
-                description=evaluation.description or "",
-                status="completed",
-                created_at=datetime.now().isoformat(),
-                metrics=evaluation.metrics.model_dump() if hasattr(evaluation.metrics, "model_dump") else dict(evaluation.metrics),
-                config=evaluation.config.model_dump() if hasattr(evaluation.config, "model_dump") and evaluation.config else {},
-            )
-
         # Use EvaluationManager for sync path; for async we create a record and update later
-        eval_manager = EvaluationManager(db)
+        eval_manager = _evaluation_manager.EvaluationManager(db)
 
         if getattr(evaluation, 'run_async', False):
             # Create a pending evaluation record tied to this request
-            eval_uuid = str(uuid.uuid4())
-            conn = db.get_connection()
-            cursor = conn.cursor()
-            model_configs = json.dumps(configs_list)
-            started_ts = datetime.utcnow()
-            cursor.execute(
-                """
-                INSERT INTO prompt_studio_evaluations (
-                    uuid, project_id, prompt_id, name, description,
-                    test_case_ids, model_configs, status, client_id, started_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)
-                """,
-                (
-                    eval_uuid,
-                    evaluation.project_id,
-                    evaluation.prompt_id,
-                    evaluation.name or "Evaluation",
-                    evaluation.description or "",
-                    json.dumps(evaluation.test_case_ids or []),
-                    model_configs,
-                    user_context.get("client_id", "api"),
-                    started_ts,
-                ),
+            created_record = db.create_evaluation(
+                prompt_id=evaluation.prompt_id,
+                project_id=project_id,
+                model_configs=configs_list,
+                status="running",
+                test_case_ids=test_case_ids,
+                client_id=client_id,
+                name=name,
+                description=description,
             )
-            eval_id = cursor.lastrowid
-            conn.commit()
+            eval_id = created_record["id"]
 
             # In test environments, run inline to ensure timely completion for polling tests
             import os as _os
-            if _os.getenv("PYTEST_CURRENT_TEST") or is_test_mode():
-                req_id = ensure_request_id(request) if request is not None else None
-                tp = ensure_traceparent(request) if request is not None else ""
+            if _os.getenv("PYTEST_CURRENT_TEST") or _testing.is_test_mode():
+                req_id = _log_context.ensure_request_id(request) if request is not None else None
+                tp = _log_context.ensure_traceparent(request) if request is not None else ""
+                credential_runtime_transferred = True
                 await run_evaluation_async(
                     eval_id,
                     db,
                     user_id=user_id_int,
                     provider=provider_name,
+                    model=model_name,
+                    timeout_seconds=timeout_seconds,
+                    credential_runtime=credential_runtime,
+                    provider_credentials=provider_credentials,
                     request_id=req_id,
                     traceparent=tp,
                 )
-                refreshed = db.get_evaluation(eval_id) or {}
-                return EvaluationResponse(
-                    id=eval_id,
-                    uuid=eval_uuid,
-                    project_id=evaluation.project_id,
-                    prompt_id=evaluation.prompt_id,
-                    name=evaluation.name or "Evaluation",
-                    description=evaluation.description or "",
-                    status=refreshed.get("status", "completed"),
-                    created_at=datetime.now().isoformat(),
-                    metrics=refreshed.get("aggregate_metrics"),
-                )
+                return EvaluationResponse(**_public_evaluation_response(db.get_evaluation(eval_id)))
             else:
                 # Schedule via FastAPI BackgroundTasks for normal operation.
                 # Propagate request_id/traceparent for log correlation.
-                req_id = ensure_request_id(request) if request is not None else None
-                tp = ensure_traceparent(request) if request is not None else ""
+                req_id = _log_context.ensure_request_id(request) if request is not None else None
+                tp = _log_context.ensure_traceparent(request) if request is not None else ""
                 background_tasks.add_task(
                     run_evaluation_async,
                     eval_id,
                     db,
                     user_id=user_id_int,
                     provider=provider_name,
+                    model=model_name,
+                    timeout_seconds=timeout_seconds,
+                    credential_runtime=credential_runtime,
+                    provider_credentials=provider_credentials,
                     request_id=req_id,
                     traceparent=tp,
                 )
-                return EvaluationResponse(
-                    id=eval_id,
-                    uuid=eval_uuid,
-                    project_id=evaluation.project_id,
-                    prompt_id=evaluation.prompt_id,
-                    name=evaluation.name or "Evaluation",
-                    description=evaluation.description or "",
-                    status="running",
-                    created_at=datetime.now().isoformat(),
-                )
+                credential_runtime_transferred = True
+                return EvaluationResponse(**_public_evaluation_response(created_record))
         else:
             # Run synchronously and return results
             result = await eval_manager.run_evaluation_async(
                 prompt_id=evaluation.prompt_id,
-                test_case_ids=evaluation.test_case_ids or [],
+                test_case_ids=test_case_ids,
                 model=model_name,
                 temperature=temperature,
                 max_tokens=max_tokens,
                 provider=provider_name,
                 api_key=provider_api_key,
                 app_config=app_config_override,
+                credentials_resolved=True,
+                provider_credentials=provider_credentials,
+                timeout_seconds=timeout_seconds,
+                on_provider_success=_mark_provider_success,
+                model_configs=configs_list,
+                name=name,
+                description=description,
             )
-
-            if byok_resolution and byok_resolution.uses_byok:
-                await byok_resolution.touch_last_used()
-
-            return EvaluationResponse(
-                id=result["id"],
-                uuid=result["uuid"],
-                project_id=evaluation.project_id,
-                prompt_id=result["prompt_id"],
-                name=evaluation.name or "Evaluation",
-                description=evaluation.description or "",
-                status=result["status"],
-                created_at=datetime.now().isoformat(),
-                metrics=result.get("metrics"),
-            )
+            return EvaluationResponse(**_public_evaluation_response(db.get_evaluation(result["id"])))
 
     except HTTPException:
         raise
+    except ByokResolutionError as e:
+        raise_detached_error(_prompt_studio_credential_http_exception(e))
     except DatabaseError as e:
-        rid = ensure_request_id(request) if request is not None else None
-        tp = ensure_traceparent(request) if request is not None else ""
-        get_ps_logger(
+        rid = _log_context.ensure_request_id(request) if request is not None else None
+        tp = _log_context.ensure_traceparent(request) if request is not None else ""
+        _log_context.get_ps_logger(
             request_id=rid,
             ps_component="endpoint",
             ps_job_kind="evaluations",
             traceparent=tp,
         ).error("Failed to create evaluation")
-        raise map_db_error_to_http(e, default_detail="Failed to create evaluation") from e
-    except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS as e:
-        rid = ensure_request_id(request) if request is not None else None
-        tp = ensure_traceparent(request) if request is not None else ""
-        get_ps_logger(
+        raise_detached_error(
+            map_db_error_to_http(
+                e,
+                default_detail="Failed to create evaluation",
+                log_error=False,
+            )
+        )
+    except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
+        rid = _log_context.ensure_request_id(request) if request is not None else None
+        tp = _log_context.ensure_traceparent(request) if request is not None else ""
+        _log_context.get_ps_logger(
             request_id=rid,
             ps_component="endpoint",
             ps_job_kind="evaluations",
             traceparent=tp,
         ).error("Failed to create evaluation")
-        raise HTTPException(status_code=500, detail="Failed to create evaluation") from e
+        raise_detached_error(
+            HTTPException(status_code=500, detail="Failed to create evaluation")
+        )
+    finally:
+        if credential_runtime is not None and not credential_runtime_transferred:
+            await await_owned_worker(credential_runtime.close())
 
-@router.get("/evaluations", response_model=EvaluationList, openapi_extra={
+_CONFIG_NAMES = {"provider", "api_name", "model", "model_name"}
+_CONFIG_NUMBERS = {
+    "temperature", "max_tokens", "top_p", "frequency_penalty", "presence_penalty",
+    "timeout_seconds", "retry_count", "parallel_requests",
+}
+_PUBLIC_CONFIG_FIELDS = _CONFIG_NAMES | _CONFIG_NUMBERS
+_CASE_IDS = TypeAdapter(list[PositiveInt])
+
+
+def _stored_case_ids(value: Any) -> list[int] | None:
+    """Keep legacy numeric IDs, without treating a scalar or a boolean as a case."""
+    if not isinstance(value, list) or any(isinstance(case_id, bool) for case_id in value):
+        return None
+    try:
+        return _CASE_IDS.validate_python(value)
+    except ValidationError:
+        return None
+
+
+def _public_evaluation_response(record: dict[str, Any], *, project_id: int | None = None) -> dict[str, Any]:
+    """Project recorded read metadata without exposing execution secrets or rerunning it."""
+    # Older synchronous producers stored one dict; asynchronous producers
+    # stored a list. Keep only recorded public names/parameters, never keys,
+    # endpoints or arbitrary historical execution configuration.
+    configs = record.get("model_configs")
+    if isinstance(configs, dict):
+        configs = [configs]
+    public_configs = None
+    if isinstance(configs, list) and all(isinstance(item, dict) for item in configs):
+        public_configs = [{key: value for key, value in item.items()
+                           if (key in _CONFIG_NAMES and isinstance(value, str))
+                           or (key in _CONFIG_NUMBERS and type(value) in (int, float))}
+                          for item in configs]
+
+    # Normalize metrics
+    agg = record.get("aggregate_metrics")
+    if isinstance(agg, str) and agg:
+        try:
+            metrics_obj = json.loads(agg)
+        except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
+            metrics_obj = {}
+    elif isinstance(agg, dict):
+        metrics_obj = agg
+    else:
+        metrics_obj = {}
+
+    # Normalize timestamps to strings
+    def _ts(val):
+        try:
+            import datetime as _dt
+            if isinstance(val, (_dt.datetime, _dt.date)):
+                return val.isoformat()
+        except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
+            pass
+        return val
+
+    # Derive status fallback: if pending but started_at set, treat as running
+    status_val = record.get("status", "pending")
+    if status_val == "pending" and record.get("started_at"):
+        status_val = "running"
+
+    return {
+        "id": int(record["id"]),
+        "uuid": record.get("uuid"),
+        "project_id": int(record.get("project_id", project_id or 0)),
+        "prompt_id": int(record.get("prompt_id", 0)) if record.get("prompt_id") is not None else 0,
+        "name": record.get("name"),
+        "description": record.get("description"),
+        "status": status_val,
+        "created_at": _ts(record.get("created_at")),
+        "completed_at": _ts(record.get("completed_at")),
+        "metrics": metrics_obj,
+        "config": public_configs[0] if public_configs else {},
+        "model_configs": public_configs,
+        "test_case_ids": _stored_case_ids(record.get("test_case_ids")),
+        "test_run_ids": record.get("test_run_ids"),
+        "aggregate_metrics": metrics_obj if agg is not None else None,
+        "error_message": record.get("error_message"),
+        "tags": []
+    }
+
+
+@router.get("/evaluations", response_model=EvaluationList, dependencies=[Depends(require_expected_user)], openapi_extra={
     "responses": {"200": {"description": "Evaluations", "content": {"application/json": {"examples": {"list": {"summary": "Eval list", "value": [{"id": 501, "project_id": 1, "prompt_id": 12, "status": "running"}]}}}}}}
 })
 async def list_evaluations(
@@ -398,9 +551,10 @@ async def list_evaluations(
     Returns:
         List of evaluations
     """
+    await require_project_access(project_id, user_context=user_context, db=db)
     try:
         # Use EvaluationManager to list evaluations
-        eval_manager = EvaluationManager(db)
+        eval_manager = _evaluation_manager.EvaluationManager(db)
 
         # Convert the public offset contract onto the manager's page API without
         # returning rows before the requested offset.
@@ -427,18 +581,7 @@ async def list_evaluations(
         # Convert to response format
         evaluations = []
         for eval_data in evaluation_rows:
-            evaluations.append(EvaluationResponse(
-                id=eval_data["id"],
-                uuid=eval_data.get("uuid", ""),
-                project_id=project_id,  # Add project_id since it might not be in the result
-                prompt_id=eval_data["prompt_id"],
-                name=eval_data.get("prompt_name", "Evaluation"),
-                description="",  # Not returned by manager
-                status=eval_data.get("status", "pending"),
-                created_at=eval_data.get("created_at", ""),
-                completed_at=eval_data.get("completed_at"),
-                metrics=eval_data.get("aggregate_metrics") or {},
-            ))
+            evaluations.append(EvaluationResponse(**_public_evaluation_response(eval_data, project_id=project_id)))
 
         pagination_data = result.get("pagination") if isinstance(result.get("pagination"), dict) else {}
         total = int(pagination_data.get("total", result.get("total", len(evaluations))))
@@ -456,29 +599,38 @@ async def list_evaluations(
         }
 
     except DatabaseError as e:
-        rid = ensure_request_id(request) if request is not None else None
-        tp = ensure_traceparent(request) if request is not None else ""
-        get_ps_logger(
+        rid = _log_context.ensure_request_id(request) if request is not None else None
+        tp = _log_context.ensure_traceparent(request) if request is not None else ""
+        _log_context.get_ps_logger(
             request_id=rid,
             ps_component="endpoint",
             ps_job_kind="evaluations",
             traceparent=tp,
         ).error("Failed to list evaluations")
-        raise map_db_error_to_http(e, default_detail="Failed to list evaluations") from e
-    except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS as e:
-        rid = ensure_request_id(request) if request is not None else None
-        tp = ensure_traceparent(request) if request is not None else ""
-        get_ps_logger(
+        raise_detached_error(
+            map_db_error_to_http(
+                e,
+                default_detail="Failed to list evaluations",
+                log_error=False,
+            )
+        )
+    except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
+        rid = _log_context.ensure_request_id(request) if request is not None else None
+        tp = _log_context.ensure_traceparent(request) if request is not None else ""
+        _log_context.get_ps_logger(
             request_id=rid,
             ps_component="endpoint",
             ps_job_kind="evaluations",
             traceparent=tp,
         ).error("Failed to list evaluations")
-        raise HTTPException(status_code=500, detail="Failed to list evaluations") from e
+        raise_detached_error(
+            HTTPException(status_code=500, detail="Failed to list evaluations")
+        )
 
 @router.get(
     "/evaluations/{evaluation_id}",
     response_model=EvaluationResponse,
+    dependencies=[Depends(require_expected_user)],
     openapi_extra={
         "responses": {
             "200": {
@@ -520,93 +672,44 @@ async def get_evaluation(
         Evaluation details
     """
     try:
-        conn = db.get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute("""
-            SELECT id, uuid, project_id, prompt_id, name, description,
-                   status, started_at, created_at, completed_at, aggregate_metrics
-            FROM prompt_studio_evaluations
-            WHERE id = ?
-        """, (evaluation_id,))
-
-        row = cursor.fetchone()
-        if not row:
+        eval_dict = db.get_evaluation(evaluation_id)
+        if not eval_dict:
             raise HTTPException(status_code=404, detail="Evaluation not found")
 
-        # Build a plain dict using sqlite3.Row mapping support
-        try:
-            keys = row.keys() if hasattr(row, 'keys') else [d[0] for d in cursor.description]
-            eval_dict = {k: row[k] if hasattr(row, 'keys') else row[i] for i, k in enumerate(keys)}
-        except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
-            # Final fallback: zip description to row tuple
-            cols = [d[0] for d in cursor.description]
-            eval_dict = {c: row[idx] for idx, c in enumerate(cols)}
+        await require_project_access(eval_dict["project_id"], user_context=user_context, db=db)
 
-        # Normalize metrics
-        agg = eval_dict.get("aggregate_metrics")
-        if isinstance(agg, str) and agg:
-            try:
-                metrics_obj = json.loads(agg)
-            except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
-                metrics_obj = {}
-        elif isinstance(agg, dict):
-            metrics_obj = agg
-        else:
-            metrics_obj = {}
-
-        # Normalize timestamps to strings
-        def _ts(val):
-            try:
-                import datetime as _dt
-                if isinstance(val, (_dt.datetime, _dt.date)):
-                    return val.isoformat()
-            except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
-                pass
-            return val
-
-        # Derive status fallback: if pending but started_at set, treat as running
-        status_val = eval_dict.get("status", "pending")
-        if status_val == "pending" and eval_dict.get("started_at"):
-            status_val = "running"
-
-        return {
-            "id": int(eval_dict["id"]),
-            "uuid": str(eval_dict.get("uuid", "")),
-            "project_id": int(eval_dict.get("project_id", 0)),
-            "prompt_id": int(eval_dict.get("prompt_id", 0)) if eval_dict.get("prompt_id") is not None else 0,
-            "name": eval_dict.get("name", ""),
-            "description": eval_dict.get("description", ""),
-            "status": status_val,
-            "created_at": _ts(eval_dict.get("created_at", "")),
-            "completed_at": _ts(eval_dict.get("completed_at")),
-            "metrics": metrics_obj,
-            "config": {},
-            "tags": []
-        }
+        return _public_evaluation_response(eval_dict)
 
     except HTTPException:
         raise
     except DatabaseError as e:
-        rid = ensure_request_id(request) if request is not None else None
-        tp = ensure_traceparent(request) if request is not None else ""
-        get_ps_logger(
+        rid = _log_context.ensure_request_id(request) if request is not None else None
+        tp = _log_context.ensure_traceparent(request) if request is not None else ""
+        _log_context.get_ps_logger(
             request_id=rid,
             ps_component="endpoint",
             ps_job_kind="evaluations",
             traceparent=tp,
         ).error("Failed to get evaluation")
-        raise map_db_error_to_http(e, default_detail="Failed to get evaluation") from e
-    except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS as e:
-        rid = ensure_request_id(request) if request is not None else None
-        tp = ensure_traceparent(request) if request is not None else ""
-        get_ps_logger(
+        raise_detached_error(
+            map_db_error_to_http(
+                e,
+                default_detail="Failed to get evaluation",
+                log_error=False,
+            )
+        )
+    except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
+        rid = _log_context.ensure_request_id(request) if request is not None else None
+        tp = _log_context.ensure_traceparent(request) if request is not None else ""
+        _log_context.get_ps_logger(
             request_id=rid,
             ps_component="endpoint",
             ps_job_kind="evaluations",
             traceparent=tp,
         ).error("Failed to get evaluation")
-        raise HTTPException(status_code=500, detail="Failed to get evaluation") from e
+        raise_detached_error(
+            HTTPException(status_code=500, detail="Failed to get evaluation")
+        )
 
 @router.delete("/evaluations/{evaluation_id}", openapi_extra={
     "responses": {"200": {"description": "Deleted", "content": {"application/json": {"examples": {"deleted": {"value": {"message": "Evaluation 123 deleted successfully"}}}}}}}
@@ -629,68 +732,41 @@ async def delete_evaluation(
         Success message
     """
     try:
-        conn = db.get_connection()
-        cursor = conn.cursor()
-
-        supports_soft_delete = False
-        try:
-            if db.backend_type == BackendType.POSTGRESQL and db.backend is not None:
-                table_info = db.backend.get_table_info(
-                    "prompt_studio_evaluations",
-                    connection=conn.raw_connection,
-                )
-                columns = {info.get("name") for info in table_info}
-            else:
-                cursor.execute("PRAGMA table_info(prompt_studio_evaluations)")
-                columns = {row[1] for row in cursor.fetchall()}
-            supports_soft_delete = "deleted" in columns and "deleted_at" in columns
-        except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
-            logger.debug("Failed to check prompt_studio_evaluations columns")
-
-        if supports_soft_delete:
-            cursor.execute(
-                """
-                UPDATE prompt_studio_evaluations
-                SET deleted = 1, deleted_at = ?
-                WHERE id = ?
-                """,
-                (datetime.utcnow(), evaluation_id),
-            )
-        else:
-            cursor.execute(
-                "DELETE FROM prompt_studio_evaluations WHERE id = ?",
-                (evaluation_id,),
-            )
-
-        if cursor.rowcount == 0:
+        if not db.delete_evaluation(evaluation_id):
             raise HTTPException(status_code=404, detail="Evaluation not found")
-
-        conn.commit()
 
         return {"message": f"Evaluation {evaluation_id} deleted successfully"}
 
     except HTTPException:
         raise
     except DatabaseError as e:
-        rid = ensure_request_id(request) if request is not None else None
-        tp = ensure_traceparent(request) if request is not None else ""
-        get_ps_logger(
+        rid = _log_context.ensure_request_id(request) if request is not None else None
+        tp = _log_context.ensure_traceparent(request) if request is not None else ""
+        _log_context.get_ps_logger(
             request_id=rid,
             ps_component="endpoint",
             ps_job_kind="evaluations",
             traceparent=tp,
         ).error("Failed to delete evaluation")
-        raise map_db_error_to_http(e, default_detail="Failed to delete evaluation") from e
-    except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS as e:
-        rid = ensure_request_id(request) if request is not None else None
-        tp = ensure_traceparent(request) if request is not None else ""
-        get_ps_logger(
+        raise_detached_error(
+            map_db_error_to_http(
+                e,
+                default_detail="Failed to delete evaluation",
+                log_error=False,
+            )
+        )
+    except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
+        rid = _log_context.ensure_request_id(request) if request is not None else None
+        tp = _log_context.ensure_traceparent(request) if request is not None else ""
+        _log_context.get_ps_logger(
             request_id=rid,
             ps_component="endpoint",
             ps_job_kind="evaluations",
             traceparent=tp,
         ).error("Failed to delete evaluation")
-        raise HTTPException(status_code=500, detail="Failed to delete evaluation") from e
+        raise_detached_error(
+            HTTPException(status_code=500, detail="Failed to delete evaluation")
+        )
 
 ########################################################################################################################
 # Background Task Health
@@ -712,7 +788,10 @@ async def _complete_ping(ping_id: str):
 @router.post("/background/ping", openapi_extra={
     "responses": {"200": {"description": "Ping scheduled", "content": {"application/json": {"examples": {"scheduled": {"value": {"id": "abc123", "status": "processing", "created_at": "2024-09-21T12:00:00"}}}}}}}
 })
-async def background_ping(background_tasks: BackgroundTasks) -> dict[str, Any]:
+async def background_ping(
+    background_tasks: BackgroundTasks,
+    _user: dict = Depends(get_prompt_studio_user),
+) -> dict[str, Any]:
     """Schedule a trivial background task to verify background execution works."""
     pid = str(uuid.uuid4())
     _BG_PINGS[pid] = {"id": pid, "status": "processing", "created_at": datetime.now().isoformat()}
@@ -723,7 +802,10 @@ async def background_ping(background_tasks: BackgroundTasks) -> dict[str, Any]:
 @router.get("/background/pings/{ping_id}", openapi_extra={
     "responses": {"200": {"description": "Ping status", "content": {"application/json": {"examples": {"done": {"value": {"id": "abc123", "status": "completed", "completed_at": "2024-09-21T12:00:01"}}}}}}, "404": {"description": "Not found"}}
 })
-async def get_ping_status(ping_id: str) -> dict[str, Any]:
+async def get_ping_status(
+    ping_id: str,
+    _user: dict = Depends(get_prompt_studio_user),
+) -> dict[str, Any]:
     if ping_id not in _BG_PINGS:
         raise HTTPException(status_code=404, detail="Ping not found")
     return _BG_PINGS[ping_id]
@@ -734,19 +816,20 @@ async def run_evaluation_async(
     *,
     user_id: Optional[int] = None,
     provider: str = "openai",
+    model: str | None = None,
+    timeout_seconds: float | None = None,
+    credential_runtime: ProviderCredentialRuntime | None = None,
+    provider_credentials: ProviderCallCredentials | None = None,
     request_id: str | None = None,
     traceparent: str = "",
-):
+) -> None:
     """
     Execute an evaluation and update the existing record.
 
-    Best-effort: computes simple metrics; tolerates missing LLM credentials by
-    marking failures while still completing the record.
+    Invalid stored inputs fail the evaluation before any provider work. Record
+    the original evaluation's terminal state and release its credential runtime.
     """
-    import json as _json
-
-    conn = db.get_connection()
-    cursor = conn.cursor()
+    record_loaded = False
     try:
         with log_context(
             request_id=request_id,
@@ -758,95 +841,102 @@ async def run_evaluation_async(
                 evaluation_id,
             )
 
-            cursor.execute(
-                """
-                SELECT id, project_id, prompt_id, test_case_ids, model_configs
-                FROM prompt_studio_evaluations
-                WHERE id = ?
-                """,
-                (evaluation_id,),
-            )
-            row = cursor.fetchone()
-            if not row:
+            record = db.get_evaluation(evaluation_id)
+            if not record:
                 raise RuntimeError("Evaluation not found")
+            record_loaded = True
+            db.update_evaluation(evaluation_id, {"status": "running", "started_at": datetime.utcnow()})
 
-            cursor.execute(
-                """
-                UPDATE prompt_studio_evaluations
-                SET status = 'running', started_at = ?
-                WHERE id = ?
-                """,
-                (datetime.utcnow(), evaluation_id),
+            prompt_id = record.get("prompt_id")
+            # The repository decodes SQLite JSON text once; psycopg returns native JSONB.
+            test_case_ids = _stored_case_ids(record.get("test_case_ids"))
+            configs = record.get("model_configs")
+            if isinstance(configs, dict):
+                configs = [configs]
+            try:
+                if test_case_ids is None:
+                    raise ValueError("Invalid stored test case IDs")
+                if configs is not None and not isinstance(configs, list):
+                    raise ValueError("Invalid stored model configuration")
+                validated_configs = [EvaluationConfig.model_validate(item) for item in (configs or [])]
+            except ValueError:
+                # Validation errors can include private values from historical rows.
+                db.update_evaluation(evaluation_id, {
+                    "status": "failed",
+                    "completed_at": datetime.utcnow(),
+                    "error_message": "Invalid stored evaluation inputs.",
+                })
+                _log.warning("PS evaluation.async.invalid_inputs evaluation_id={}", evaluation_id)
+                return
+            cfg = validated_configs[0].model_dump(exclude_none=True) if validated_configs else {}
+            temperature = cfg.get("temperature", 0.7)
+            max_tokens = cfg.get("max_tokens", 1000)
+            provider_name = (
+                provider
+                if provider_credentials is not None
+                else (cfg.get("provider") or cfg.get("api_name") or provider or "openai")
             )
-            conn.commit()
-
-            _id, _project_id, prompt_id, tc_ids_json, model_cfg_json = row
-            try:
-                test_case_ids = _json.loads(tc_ids_json) if tc_ids_json else []
-            except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
-                test_case_ids = []
-            try:
-                cfg_raw = _json.loads(model_cfg_json) if model_cfg_json else {}
-            except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
-                cfg_raw = {}
-
-            if isinstance(cfg_raw, list) and cfg_raw:
-                cfg = cfg_raw[0]
-            elif isinstance(cfg_raw, dict):
-                cfg = cfg_raw
+            provider_name = canonical_provider_name(str(provider_name).strip() or "openai")
+            configured_model = model or cfg.get("model_name") or cfg.get("model")
+            if configured_model:
+                model_name = configured_model
+            elif provider_name == "openai":
+                model_name = "gpt-3.5-turbo"
             else:
-                cfg = {}
+                raise RuntimeError("Model is required for the selected provider.")
+            effective_timeout_seconds = timeout_seconds
+            if effective_timeout_seconds is None and provider_credentials is None:
+                effective_timeout_seconds = cfg.get("timeout_seconds")
+            provider_key = provider_name
 
-            model_name = cfg.get("model_name") or cfg.get("model") or "gpt-3.5-turbo"
-            try:
-                temperature = float(cfg.get("temperature", 0.7))
-            except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
-                temperature = 0.7
-            try:
-                max_tokens = int(cfg.get("max_tokens", 1000))
-            except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
-                max_tokens = 1000
-            provider_name = (cfg.get("provider") or cfg.get("api_name") or provider or "openai").strip() or "openai"
-            provider_key = provider_name.lower()
-
-            byok_resolution = None
-            provider_api_key = None
-            app_config_override = None
-            if user_id is not None:
-                def _fallback_resolver(name: str) -> Optional[str]:
-                    key_val, _ = resolve_provider_api_key(
-                        name,
-                        prefer_module_keys_in_tests=True,
-                    )
-                    return key_val
-
-                byok_resolution = await resolve_byok_credentials(
-                    provider_key,
+            if credential_runtime is None:
+                credential_runtime = _provider_credential_runtime.ProviderCredentialRuntime(
                     user_id=user_id,
-                    request=None,
-                    fallback_resolver=_fallback_resolver,
+                    team_ids=None,
+                    org_ids=None,
+                    trusted_base_url_override=False,
+                    override_snapshot_resolver=capture_provider_override_call_snapshot,
                 )
-                provider_api_key = byok_resolution.api_key
-                app_config_override = byok_resolution.app_config
+            if provider_credentials is None:
+                provider_credentials = await credential_runtime.resolve(
+                    provider_key,
+                    model=model_name,
+                )
+            provider_api_key = provider_credentials.api_key
+            app_config_override = provider_credentials.app_config
 
-            if provider_requires_api_key(provider_key) and not provider_api_key and not _is_prompt_studio_test_mode():
+            async def _mark_provider_success() -> None:
+                await mark_provider_credential_used(
+                    credential_runtime,
+                    provider_credentials,
+                )
+
+            if (
+                _provider_metadata.provider_requires_api_key(provider_key)
+                and not _prompt_studio_provider_auth_is_resolved(
+                    provider_key,
+                    provider_credentials,
+                )
+                and not _testing.is_test_context()
+            ):
                 raise RuntimeError(f"Provider '{provider_name}' requires an API key.")
 
-            eval_manager = EvaluationManager(db)
+            eval_manager = _evaluation_manager.EvaluationManager(db)
             result = await eval_manager.run_evaluation_with_existing_record(
                 evaluation_id=evaluation_id,
                 prompt_id=int(prompt_id),
-                test_case_ids=[int(t) for t in (test_case_ids or [])],
+                test_case_ids=test_case_ids,
                 model=model_name,
                 temperature=temperature,
                 max_tokens=max_tokens,
                 provider=provider_name,
                 api_key=provider_api_key,
                 app_config=app_config_override,
+                credentials_resolved=provider_credentials.credentials_resolved,
+                provider_credentials=provider_credentials,
+                timeout_seconds=effective_timeout_seconds,
+                on_provider_success=_mark_provider_success,
             )
-
-            if byok_resolution and byok_resolution.uses_byok:
-                await byok_resolution.touch_last_used()
 
             _log.info(
                 "PS evaluation.async.done evaluation_id={} total_tests={} pass_rate={}",
@@ -855,22 +945,51 @@ async def run_evaluation_async(
                 round(float((result.get("metrics") or {}).get("pass_rate", 0.0)), 3),
             )
 
-    except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS as e:
-        get_ps_logger(
+    except asyncio.CancelledError:
+        cancellation_log = _log_context.get_ps_logger(
             request_id=request_id,
             ps_component="evaluation_bg",
             ps_job_kind="evaluations",
             traceparent=traceparent,
-        ).exception("Failed to run async evaluation: {}", e)
-        try:
-            cursor.execute(
-                """
-                UPDATE prompt_studio_evaluations
-                SET status = 'failed', error_message = ?
-                WHERE id = ?
-                """,
-                (str(e), evaluation_id),
-            )
-            conn.commit()
-        except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
-            pass
+        )
+        cancellation_log.info(
+            "PS evaluation.async.cancelled evaluation_id={}",
+            evaluation_id,
+        )
+        if record_loaded:
+            try:
+                db.cancel_evaluation_if_active(evaluation_id, "Evaluation cancelled")
+            except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
+                cancellation_log.warning(
+                    "PS evaluation.async.cancel_persist_failed evaluation_id={}",
+                    evaluation_id,
+                )
+        raise
+    except LLMQuotaExceededError:
+        # EvaluationManager has marked the record failed with llm_quota_exceeded.
+        _log_context.get_ps_logger(
+            request_id=request_id,
+            ps_component="evaluation_bg",
+            ps_job_kind="evaluations",
+            traceparent=traceparent,
+        ).info("PS evaluation.async.refused evaluation_id={}", evaluation_id)
+    except (ByokResolutionError, *_PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS) as e:
+        safe_error = sanitized_provider_stream_exception(e)
+        _log_context.get_ps_logger(
+            request_id=request_id,
+            ps_component="evaluation_bg",
+            ps_job_kind="evaluations",
+            traceparent=traceparent,
+        ).error("Failed to run async evaluation error_code={}", safe_error.code)
+        if record_loaded:
+            try:
+                db.update_evaluation(evaluation_id, {
+                    "status": "failed",
+                    "completed_at": datetime.now(timezone.utc).replace(tzinfo=None),
+                    "error_message": str(safe_error),
+                })
+            except _PROMPT_STUDIO_EVAL_NONCRITICAL_EXCEPTIONS:
+                pass
+    finally:
+        if credential_runtime is not None:
+            await await_owned_worker(credential_runtime.close())

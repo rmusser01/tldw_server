@@ -47,7 +47,6 @@ export function useDictionaryEntryCreate({
   const { mutate: addEntry, isPending: adding } = useMutation({
     mutationFn: (value: any) => tldwClient.addDictionaryEntry(dictionaryId, value),
     onSuccess: (_data, variables) => {
-      qc.invalidateQueries({ queryKey: ["tldw:listDictionaryEntries", dictionaryId] })
       qc.invalidateQueries({ queryKey: allEntriesQueryKey })
       const patternPreview =
         variables?.pattern ||

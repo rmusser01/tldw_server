@@ -1,13 +1,16 @@
 # test_database.py
 # Database tests for Prompt Studio
 
+import gc
+import json
 import pytest
 import sqlite3
 import tempfile
-import os
+import time
 from pathlib import Path
 from datetime import datetime
 from typing import Any, Dict, List
+from types import SimpleNamespace
 
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import (
     PromptStudioDatabase, DatabaseError, ConflictError, InputError
@@ -16,6 +19,23 @@ from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import (
 ########################################################################################################################
 # Test Fixtures
 
+def _unlink_sqlite_temp_db(path: str | Path) -> None:
+    """Remove a SQLite temp DB and sidecar files, retrying transient Windows locks."""
+    db_path = Path(path)
+    for target in (db_path, Path(f"{db_path}-wal"), Path(f"{db_path}-shm")):
+        max_attempts = 40
+        for attempt in range(max_attempts):
+            try:
+                target.unlink()
+                break
+            except FileNotFoundError:
+                break
+            except PermissionError:
+                if attempt == max_attempts - 1:
+                    raise
+                gc.collect()
+                time.sleep(0.1)
+
 @pytest.fixture
 def temp_db_path():
     """Create a temporary database path."""
@@ -23,8 +43,7 @@ def temp_db_path():
         path = Path(tmp.name)
     yield path
     # Cleanup
-    if path.exists():
-        os.unlink(path)
+    _unlink_sqlite_temp_db(path)
 
 @pytest.fixture
 def test_db(temp_db_path):
@@ -92,10 +111,38 @@ def multi_user_prompt_dbs():
             except Exception:
                 _ = None
         for path in temp_paths:
-            try:
-                os.unlink(path)
-            except FileNotFoundError:
-                _ = None
+            _unlink_sqlite_temp_db(path)
+
+
+def test_unlink_sqlite_temp_db_retries_extended_transient_permission_error(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """Windows can hold SQLite handles after close longer than one short retry loop."""
+    db_path = tmp_path / "locked.db"
+    db_path.write_text("", encoding="utf-8")
+    attempts = 0
+    original_unlink = Path.unlink
+    retry_effects = []
+    monkeypatch.setattr(
+        __name__ + ".gc", SimpleNamespace(collect=lambda: retry_effects.append("collect")),
+    )
+    monkeypatch.setattr(__name__ + ".time", SimpleNamespace(sleep=retry_effects.append))
+
+    def _flaky_unlink(self: Path, *args: Any, **kwargs: Any) -> None:
+        nonlocal attempts
+        if self == db_path and attempts < 6:
+            attempts += 1
+            raise PermissionError("transient Windows SQLite lock")
+        original_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", _flaky_unlink)
+
+    _unlink_sqlite_temp_db(db_path)
+
+    assert attempts == 6
+    assert retry_effects == ["collect", 0.1] * 6
+    assert not db_path.exists()
 
 ########################################################################################################################
 # Database Initialization Tests
@@ -106,11 +153,14 @@ class TestDatabaseInitialization:
     def test_database_creation(self, temp_db_path: Path):
         """Test that database is created successfully."""
         db = PromptStudioDatabase(temp_db_path, "test_client")
-        assert temp_db_path.exists()
+        try:
+            assert temp_db_path.exists()
 
-        # Check that connection works
-        conn = db.get_connection()
-        assert conn is not None
+            # Check that connection works
+            conn = db.get_connection()
+            assert conn is not None
+        finally:
+            db.close()
 
     def test_schema_creation(self, test_db: PromptStudioDatabase):
         """Test that all required tables are created."""
@@ -433,6 +483,34 @@ class TestSignatureOperations:
 
         assert test_db.delete_signature(signature["id"])
         assert test_db.get_signature(signature["id"]) is None
+
+    def test_soft_delete_signature_logs_canonical_delete_operation(
+        self,
+        test_db: PromptStudioDatabase,
+    ) -> None:
+        project = self._create_project(test_db)
+        signature = test_db.create_signature(
+            project_id=project["id"],
+            name="Soft Delete Audit",
+            input_schema=[],
+            output_schema=[],
+        )
+
+        assert test_db.delete_signature(signature["id"])
+
+        row = test_db.get_connection().execute(
+            """
+            SELECT operation, payload
+            FROM sync_log
+            WHERE entity = 'prompt_studio_signature' AND entity_uuid = ?
+            ORDER BY change_id DESC
+            LIMIT 1
+            """,
+            (signature["uuid"],),
+        ).fetchone()
+        assert row is not None
+        assert row[0] == "delete"
+        assert json.loads(row[1]) == {"hard": False}
 
     def test_create_signature_conflict(self, test_db: PromptStudioDatabase):
         project = self._create_project(test_db)
@@ -759,6 +837,45 @@ class TestPromptOperations:
         """)
         versions = [row[0] for row in cursor.fetchall()]
         assert versions == [1, 2, 3]
+
+    def test_prompt_version_events_use_canonical_create_operation(
+        self,
+        test_db: PromptStudioDatabase,
+    ) -> None:
+        project = test_db.create_project(name="Version Audit Project")
+        prompt = test_db.create_prompt(
+            project_id=project["id"],
+            name="Version Audit Prompt",
+            system_prompt="System v1",
+            user_prompt="User v1",
+        )
+
+        created_version = test_db.create_prompt_version(
+            prompt["id"],
+            change_description="Create v2",
+            system_prompt="System v2",
+        )
+        reverted_version = test_db.revert_prompt_to_version(
+            created_version["id"],
+            1,
+        )
+
+        rows = test_db.get_connection().execute(
+            """
+            SELECT entity_uuid, operation, payload
+            FROM sync_log
+            WHERE entity = 'prompt_studio_prompt' AND entity_uuid IN (?, ?)
+            """,
+            (created_version["uuid"], reverted_version["uuid"]),
+        ).fetchall()
+        events = {
+            entity_uuid: (operation, json.loads(payload))
+            for entity_uuid, operation, payload in rows
+        }
+        assert events[created_version["uuid"]][0] == "create"
+        assert events[created_version["uuid"]][1]["version_operation"] == "create"
+        assert events[reverted_version["uuid"]][0] == "create"
+        assert events[reverted_version["uuid"]][1]["version_operation"] == "revert"
 
 ########################################################################################################################
 # Test Case CRUD Tests

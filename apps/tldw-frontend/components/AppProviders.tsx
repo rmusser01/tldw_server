@@ -1,15 +1,13 @@
 import React, { useEffect, useRef, useState } from "react"
+import dynamic from "next/dynamic"
 import { App as AntdApp, ConfigProvider, Empty } from "antd"
 import { StyleProvider } from "@ant-design/cssinjs"
-import { QueryClientProvider } from "@tanstack/react-query"
+import { AccountQueryClientProvider } from "@/components/Common/AccountQueryClientProvider"
 import { useTranslation } from "react-i18next"
 import { useTheme } from "@/hooks/useTheme"
 import { PageAssistProvider } from "@/components/Common/PageAssistProvider"
 import { FontSizeProvider } from "@/context/FontSizeProvider"
 import { DemoModeProvider } from "@/context/demo-mode"
-import { getQueryClient } from "@/services/query-client"
-import { SplashOverlay } from "@/components/Common/SplashScreen"
-import { NotificationToastBridge } from "@web/components/notifications/NotificationToastBridge"
 import { useSplashScreen } from "@/hooks/useSplashScreen"
 import { SPLASH_TRIGGER_EVENT } from "@/services/splash-events"
 import { patchStaticAntdNotificationCompat } from "@/utils/antd-notification-compat"
@@ -19,11 +17,21 @@ type AppProvidersProps = {
   children: React.ReactNode
 }
 
-const queryClient = getQueryClient()
+const SplashOverlay = dynamic(
+  () =>
+    import('@/components/Common/SplashScreen/SplashOverlay').catch((error) => {
+      console.warn('Unable to load splash screen', error);
+      throw error;
+    }),
+  { ssr: false, loading: () => null }
+);
+
 const EMPTY_STYLES = { image: { height: 60 } }
 patchStaticAntdNotificationCompat()
 
-export const AppProviders: React.FC<AppProvidersProps> = ({ children }) => {
+export const AppProviders: React.FC<AppProvidersProps> = ({
+  children
+}) => {
   const { antdTheme } = useTheme()
   const { i18n, t } = useTranslation("common")
   const splash = useSplashScreen()
@@ -52,7 +60,7 @@ export const AppProviders: React.FC<AppProvidersProps> = ({ children }) => {
 
   useEffect(() => {
     if (typeof document === "undefined") return
-    const language = i18n.resolvedLanguage || i18n.language
+    const language = i18n.language || i18n.resolvedLanguage
     document.documentElement.lang = language
     document.documentElement.dir = i18n.dir(language)
     setDirection(i18n.dir(language))
@@ -60,20 +68,13 @@ export const AppProviders: React.FC<AppProvidersProps> = ({ children }) => {
 
   useEffect(() => {
     if (typeof window === "undefined") return
-    const onSplashTrigger = (event: Event) => {
-      const detail =
-        event instanceof CustomEvent
-          ? (event as CustomEvent<{ force?: boolean }>).detail
-          : undefined
-      splash.show({ force: detail?.force === true })
-    }
-    window.addEventListener(SPLASH_TRIGGER_EVENT, onSplashTrigger)
-    return () => window.removeEventListener(SPLASH_TRIGGER_EVENT, onSplashTrigger)
+    window.addEventListener(SPLASH_TRIGGER_EVENT, splash.show)
+    return () => window.removeEventListener(SPLASH_TRIGGER_EVENT, splash.show)
   }, [splash.show])
 
   return (
     <StyleProvider hashPriority="high">
-      <QueryClientProvider client={queryClient}>
+      <AccountQueryClientProvider>
         <DemoModeProvider>
           <PageAssistProvider>
             <FontSizeProvider>
@@ -84,7 +85,6 @@ export const AppProviders: React.FC<AppProvidersProps> = ({ children }) => {
                 direction={direction}
               >
                 <ToastProvider>
-                  <NotificationToastBridge />
                   <AntdApp>{children}</AntdApp>
                   {splash.visible && splash.card && (
                     <SplashOverlay
@@ -99,7 +99,7 @@ export const AppProviders: React.FC<AppProvidersProps> = ({ children }) => {
             </FontSizeProvider>
           </PageAssistProvider>
         </DemoModeProvider>
-      </QueryClientProvider>
+      </AccountQueryClientProvider>
     </StyleProvider>
   )
 }

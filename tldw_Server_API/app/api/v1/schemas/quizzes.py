@@ -1,7 +1,8 @@
+from datetime import datetime
 from enum import Enum
-from typing import Literal, Optional
+from typing import Annotated, Any, Literal, Optional, TypeAlias
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, model_validator
 
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
 
@@ -10,6 +11,18 @@ from .flashcards import (
     DeckSchedulerSettingsEnvelope,
     DeckSchedulerType,
     _coerce_scheduler_settings_envelope,
+)
+from .osce import (
+    OsceChecklistItemCreate,
+    OsceKeyPointCreate,
+    OsceRubricDomainCreate,
+    OsceRubricLevelCreate,
+    OsceStationAuthoringResponse,
+    OsceStationCreateContent,
+    OsceStationOrigin,
+    OsceVerificationState,
+    QuizActivityType,
+    StrictModel,
 )
 
 
@@ -27,6 +40,37 @@ class QuestionType(str, Enum):
     MATCHING = "matching"
     TRUE_FALSE = "true_false"
     FILL_BLANK = "fill_blank"
+
+
+class QuizGenerationProfile(str, Enum):
+    STANDARD_RECALL = "standard_recall"
+    MIXED_ASSESSMENT = "mixed_assessment"
+    BEST_OF_FIVE = "best_of_five"
+    EMQ = "emq"
+    ASSERTION_REASONING = "assertion_reasoning"
+    OSCE_SCENARIO = "osce_scenario"
+
+
+class AvailableQuizGenerationProfile(str, Enum):
+    STANDARD_RECALL = "standard_recall"
+    MIXED_ASSESSMENT = "mixed_assessment"
+    BEST_OF_FIVE = "best_of_five"
+    EMQ = "emq"
+    ASSERTION_REASONING = "assertion_reasoning"
+    OSCE_SCENARIO = "osce_scenario"
+
+
+def _validate_available_generation_profiles() -> None:
+    """Fail fast if request profiles drift from the available catalog."""
+    expected = {profile.value for profile in QuizGenerationProfile}
+    actual = {profile.value for profile in AvailableQuizGenerationProfile}
+    if actual != expected:
+        raise RuntimeError(
+            "AvailableQuizGenerationProfile must match all available quiz profiles"
+        )
+
+
+_validate_available_generation_profiles()
 
 
 class QuizSourceType(str, Enum):
@@ -57,6 +101,17 @@ class QuizGenerateSource(BaseModel):
     source_id: str = Field(..., min_length=1)
 
 
+class QuizQuestionPlanItem(BaseModel):
+    """One generated quiz question type and count requested by the caller."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    question_type: QuestionType
+    count: int = Field(..., ge=1, le=100)
+    option_count: Optional[int] = Field(None, ge=2, le=6)
+    pair_count: Optional[int] = Field(None, ge=2, le=6)
+
+
 class QuizCreate(BaseModel):
     name: str = Field(..., description="Quiz name")
     description: Optional[str] = Field(None, description="Optional quiz description")
@@ -68,6 +123,16 @@ class QuizCreate(BaseModel):
     )
     time_limit_seconds: Optional[int] = Field(None, ge=1, description="Optional time limit in seconds")
     passing_score: Optional[int] = Field(None, ge=0, le=100, description="Passing score percentage")
+    activity_type: QuizActivityType = QuizActivityType.QUESTIONS
+
+    @model_validator(mode="after")
+    def reject_osce_question_settings(self) -> "QuizCreate":
+        if self.activity_type is QuizActivityType.OSCE:
+            supplied = self.model_fields_set & {"passing_score", "time_limit_seconds"}
+            if supplied:
+                fields = ", ".join(sorted(supplied))
+                raise ValueError(f"OSCE quizzes do not accept question settings: {fields}")
+        return self
 
 
 class QuizUpdate(BaseModel):
@@ -82,6 +147,16 @@ class QuizUpdate(BaseModel):
     time_limit_seconds: Optional[int] = Field(None, ge=1)
     passing_score: Optional[int] = Field(None, ge=0, le=100)
     expected_version: Optional[int] = None
+    activity_type: Optional[QuizActivityType] = None
+
+    @model_validator(mode="after")
+    def reject_osce_question_settings(self) -> "QuizUpdate":
+        if self.activity_type is QuizActivityType.OSCE:
+            supplied = self.model_fields_set & {"passing_score", "time_limit_seconds"}
+            if supplied:
+                fields = ", ".join(sorted(supplied))
+                raise ValueError(f"OSCE quizzes do not accept question settings: {fields}")
+        return self
 
 
 class QuizResponse(BaseModel):
@@ -93,6 +168,9 @@ class QuizResponse(BaseModel):
     media_id: Optional[int] = None
     source_bundle_json: Optional[list[QuizGenerateSource]] = None
     total_questions: int
+    activity_type: QuizActivityType = QuizActivityType.QUESTIONS
+    generation_profile: Optional[QuizGenerationProfile] = None
+    total_stations: int = Field(default=0, ge=0)
     time_limit_seconds: Optional[int] = None
     passing_score: Optional[int] = None
     deleted: bool
@@ -114,9 +192,23 @@ class QuizListResponse(BaseModel):
         return _default_offset_pagination_aliases(self)
 
 
+class QuizGenerationProfileDefinition(BaseModel):
+    id: QuizGenerationProfile
+    label: str
+    description: str
+    status: Literal["available", "planned"]
+    output_kind: Literal["questions", "osce_stations"] = "questions"
+    default_num_stations: Optional[int] = Field(None, ge=1, le=10)
+    default_num_questions: int = Field(..., ge=1, le=100)
+    default_difficulty: Literal["easy", "medium", "hard", "mixed"]
+    default_question_types: list[QuestionType]
+
+
 class QuestionCreate(BaseModel):
     question_type: QuestionType
     question_text: str
+    group_id: Optional[str] = Field(None, max_length=128)
+    group_prompt: Optional[str] = Field(None, max_length=2000)
     options: Optional[list[str]] = Field(None, description="Multiple choice options")
     correct_answer: AnswerValue
     explanation: Optional[str] = None
@@ -133,6 +225,8 @@ class QuestionUpdate(BaseModel):
 
     question_type: Optional[QuestionType] = None
     question_text: Optional[str] = None
+    group_id: Optional[str] = Field(None, max_length=128)
+    group_prompt: Optional[str] = Field(None, max_length=2000)
     options: Optional[list[str]] = None
     correct_answer: Optional[AnswerValue] = None
     explanation: Optional[str] = None
@@ -150,6 +244,8 @@ class QuestionPublicResponse(BaseModel):
     quiz_id: int
     question_type: QuestionType
     question_text: str
+    group_id: Optional[str] = Field(None, max_length=128)
+    group_prompt: Optional[str] = Field(None, max_length=2000)
     options: Optional[list[str]] = None
     hint: Optional[str] = None
     hint_penalty_points: int = Field(0, ge=0)
@@ -321,12 +417,17 @@ class QuizRemediationConvertResponse(BaseModel):
 class QuizGenerateRequest(BaseModel):
     media_id: Optional[int] = Field(None, ge=1)
     sources: Optional[list[QuizGenerateSource]] = Field(None, min_length=1)
+    generation_profile: QuizGenerationProfile = QuizGenerationProfile.STANDARD_RECALL
     num_questions: int = Field(10, ge=1, le=100)
+    num_stations: int = Field(1, ge=1, le=10)
     question_types: Optional[list[QuestionType]] = None
+    question_plan: Optional[list[QuizQuestionPlanItem]] = Field(None, min_length=1)
     difficulty: str = Field("mixed", description="easy, medium, hard, mixed")
     focus_topics: Optional[list[str]] = None
     model: Optional[str] = None
     api_provider: Optional[str] = None
+    claims_verification_provider: Optional[str] = Field(None, description="Optional Claims verification LLM provider override")
+    claims_verification_model: Optional[str] = Field(None, description="Optional Claims verification LLM model override")
     workspace_id: Optional[str] = Field(None, description="Canonical owning workspace ID; null means general scope")
     workspace_tag: Optional[str] = Field(None, description="Optional workspace tag (e.g., 'workspace:<slug-or-id>')")
 
@@ -334,17 +435,56 @@ class QuizGenerateRequest(BaseModel):
     def validate_media_id_or_sources(self) -> "QuizGenerateRequest":
         if self.media_id is None and not self.sources:
             raise ValueError("Either media_id or sources must be provided")
+        if self.generation_profile is QuizGenerationProfile.OSCE_SCENARIO:
+            supplied = self.model_fields_set & {
+                "num_questions",
+                "question_types",
+                "question_plan",
+            }
+            if supplied:
+                fields = ", ".join(sorted(supplied))
+                raise ValueError(f"OSCE generation does not accept question settings: {fields}")
+            return self
+        if "num_stations" in self.model_fields_set:
+            raise ValueError("num_stations is only valid for OSCE generation")
+        if self.question_plan is not None:
+            if "num_questions" not in self.model_fields_set:
+                raise ValueError("num_questions must be provided when question_plan is used")
+            if "question_types" in self.model_fields_set:
+                raise ValueError("question_types cannot be used with question_plan")
+            if sum(item.count for item in self.question_plan) != self.num_questions:
+                raise ValueError("question_plan counts must sum to num_questions")
+
+            seen_types: set[QuestionType] = set()
+            for item in self.question_plan:
+                if item.question_type in seen_types:
+                    raise ValueError("question_plan cannot contain duplicate question_type rows")
+                seen_types.add(item.question_type)
+
+                if item.question_type in {QuestionType.MULTIPLE_CHOICE, QuestionType.MULTI_SELECT}:
+                    if item.pair_count is not None:
+                        raise ValueError("pair_count is only valid for matching questions")
+                elif item.question_type == QuestionType.MATCHING:
+                    if item.option_count is not None:
+                        raise ValueError("option_count is not valid for matching questions")
+                elif item.option_count is not None or item.pair_count is not None:
+                    raise ValueError("option_count and pair_count are not valid for this question_type")
         return self
 
 
 class QuizGenerateResponse(BaseModel):
+    output_kind: Literal["questions", "osce_stations"] = "questions"
     quiz: QuizResponse
-    questions: list[QuestionAdminResponse]
+    questions: list[QuestionAdminResponse] = Field(default_factory=list)
+    osce_stations: list[OsceStationAuthoringResponse] = Field(default_factory=list)
+    claim_verification: Optional[dict[str, Any]] = None
 
 
 class QuizImportQuestion(BaseModel):
     question_type: QuestionType
     question_text: str
+    group_id: Optional[str] = Field(None, max_length=128)
+    group_prompt: Optional[str] = Field(None, max_length=2000)
     options: Optional[list[str]] = None
     correct_answer: AnswerValue
     explanation: Optional[str] = None
@@ -380,11 +520,166 @@ class QuizImportRequest(BaseModel):
     quizzes: list[QuizImportEntry]
 
 
+class QuizExportSourceV2(StrictModel):
+    source_type: Annotated[QuizSourceType, Field(strict=False)]
+    source_id: str = Field(min_length=1, max_length=512)
+
+
+class QuizExportMetadataV2(StrictModel):
+    id: Any | None = None
+    name: str = Field(min_length=1, max_length=255)
+    description: str | None = Field(default=None, max_length=2000)
+    workspace_id: str | None = Field(default=None, max_length=128)
+    workspace_tag: str | None = Field(default=None, max_length=255)
+    media_id: int | None = Field(default=None, ge=1)
+    source_bundle_json: list[QuizExportSourceV2] | None = None
+    activity_type: Literal["questions", "osce"] | None = None
+    generation_profile: Annotated[QuizGenerationProfile, Field(strict=False)] | None = None
+    total_questions: int | None = Field(default=None, ge=0)
+    total_stations: int | None = Field(default=None, ge=0)
+    time_limit_seconds: int | None = Field(default=None, ge=1)
+    passing_score: int | None = Field(default=None, ge=0, le=100)
+    deleted: bool | None = None
+    client_id: str | None = Field(default=None, max_length=255)
+    version: int | None = Field(default=None, ge=1)
+    created_at: str | None = Field(default=None, max_length=64)
+    last_modified: str | None = Field(default=None, max_length=64)
+
+
+class QuizExportCitationV2(SourceCitation):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    source_type: Annotated[QuizSourceType, Field(strict=False)] | None = None
+    source_id: str | None = Field(default=None, min_length=1, max_length=512)
+    label: str | None = Field(default=None, max_length=200)
+    quote: str | None = Field(default=None, max_length=1000)
+    chunk_id: str | None = Field(default=None, min_length=1, max_length=512)
+    source_url: str | None = Field(default=None, min_length=1, max_length=2048)
+
+
+class QuizExportQuestionV2(QuizImportQuestion):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    id: Any | None = None
+    quiz_id: Any | None = None
+    question_type: Annotated[QuestionType, Field(strict=False)]
+    source_citations: list[QuizExportCitationV2] | None = None
+    deleted: bool | None = None
+    client_id: str | None = Field(default=None, max_length=255)
+    version: int | None = Field(default=None, ge=1)
+    created_at: str | None = Field(default=None, max_length=64)
+    last_modified: str | None = Field(default=None, max_length=64)
+
+
+class OsceChecklistItemExportV2(OsceChecklistItemCreate):
+    id: Any | None = None
+
+
+class OsceRubricLevelExportV2(OsceRubricLevelCreate):
+    id: Any | None = None
+
+
+class OsceRubricDomainExportV2(OsceRubricDomainCreate):
+    id: Any | None = None
+    levels: list[OsceRubricLevelExportV2] = Field(min_length=2, max_length=6)
+
+
+class OsceKeyPointExportV2(OsceKeyPointCreate):
+    id: Any | None = None
+
+
+class OsceStationContentExportV2(OsceStationCreateContent):
+    checklist_items: list[OsceChecklistItemExportV2] = Field(min_length=1, max_length=50)
+    rubric_domains: list[OsceRubricDomainExportV2] = Field(min_length=1, max_length=12)
+    expected_key_points: list[OsceKeyPointExportV2] = Field(min_length=1, max_length=50)
+
+
+class OsceStationExportV2(StrictModel):
+    id: Any | None = None
+    quiz_id: Any | None = None
+    content: OsceStationContentExportV2
+    order_index: int = Field(default=0, ge=0)
+    version: int | None = Field(default=None, ge=1)
+    origin: Annotated[OsceStationOrigin, Field(strict=False)] | None = None
+    provenance: dict[str, Any] | None = None
+    source_bundle: list[QuizExportSourceV2] = Field(default_factory=list)
+    verification_state: Annotated[OsceVerificationState, Field(strict=False)] | None = None
+    verification_timestamp: str | None = Field(default=None, max_length=64)
+    verification_summary: str | None = Field(default=None, max_length=2000)
+    deleted: bool | None = None
+    created_at: str | None = Field(default=None, max_length=64)
+    updated_at: str | None = Field(default=None, max_length=64)
+
+
+class QuestionQuizExportV2(StrictModel):
+    activity_type: Literal["questions"]
+    quiz: QuizExportMetadataV2
+    questions: list[QuizExportQuestionV2] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_nested_activity(self) -> "QuestionQuizExportV2":
+        if self.quiz.activity_type not in {None, "questions"}:
+            raise ValueError("question export quiz metadata has incompatible activity_type")
+        return self
+
+
+class OsceQuizExportV2(StrictModel):
+    activity_type: Literal["osce"]
+    quiz: QuizExportMetadataV2
+    stations: list[OsceStationExportV2] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_nested_activity(self) -> "OsceQuizExportV2":
+        if self.quiz.activity_type not in {None, "osce"}:
+            raise ValueError("OSCE export quiz metadata has incompatible activity_type")
+        if self.quiz.time_limit_seconds is not None or self.quiz.passing_score is not None:
+            raise ValueError("OSCE export quiz metadata contains question-only settings")
+        return self
+
+
+QuizExportV2Entry: TypeAlias = Annotated[
+    QuestionQuizExportV2 | OsceQuizExportV2,
+    Field(discriminator="activity_type"),
+]
+
+
+class QuizExportV2(StrictModel):
+    export_format: Literal["tldw.quiz.export.v2"]
+    exported_at: Annotated[datetime, Field(strict=False)]
+    quizzes: list[QuizExportV2Entry]
+
+
+class QuizImportV2Request(StrictModel):
+    """Strict v2 envelope whose entries are validated independently for batch isolation."""
+
+    export_format: Literal["tldw.quiz.export.v2"]
+    exported_at: Annotated[datetime, Field(strict=False)]
+    quizzes: list[Any]
+
+
+def _quiz_import_payload_kind(value: Any) -> str:
+    if isinstance(value, QuizImportV2Request):
+        return "v2"
+    if isinstance(value, dict) and value.get("export_format") == "tldw.quiz.export.v2":
+        return "v2"
+    return "v1"
+
+
+QuizImportPayload: TypeAlias = Annotated[
+    Annotated[QuizImportV2Request, Tag("v2")]
+    | Annotated[QuizImportRequest, Tag("v1")],
+    Discriminator(_quiz_import_payload_kind),
+]
+
+
 class QuizImportItemResult(BaseModel):
     source_index: int = Field(..., ge=0, description="Index of the input quiz entry")
     quiz_id: int
     imported_questions: int = Field(..., ge=0)
     failed_questions: int = Field(..., ge=0)
+    imported_stations: int = Field(default=0, ge=0)
+    failed_stations: int = Field(default=0, ge=0)
+    station_ids: list[int] = Field(default_factory=list)
 
 
 class QuizImportError(BaseModel):
@@ -399,5 +694,7 @@ class QuizImportResponse(BaseModel):
     failed_quizzes: int = Field(..., ge=0)
     imported_questions: int = Field(..., ge=0)
     failed_questions: int = Field(..., ge=0)
+    imported_stations: int = Field(default=0, ge=0)
+    failed_stations: int = Field(default=0, ge=0)
     items: list[QuizImportItemResult] = Field(default_factory=list)
     errors: list[QuizImportError] = Field(default_factory=list)

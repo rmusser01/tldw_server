@@ -221,6 +221,8 @@ export function useCreateQuizMutation() {
         workspace_tag: payload.workspace_tag ?? null,
         media_id: payload.media_id ?? null,
         total_questions: 0,
+        activity_type: payload.activity_type ?? "questions",
+        total_stations: 0,
         time_limit_seconds: payload.time_limit_seconds ?? null,
         passing_score: payload.passing_score ?? null,
         deleted: false,
@@ -395,6 +397,7 @@ export function useCreateQuestionMutation() {
     mutationFn: (params: { quizId: number; question: QuestionCreate }) =>
       createQuestion(params.quizId, params.question),
     onSuccess: (_, variables) => {
+      qc.invalidateQueries({ queryKey: ["quizzes:list"] })
       qc.invalidateQueries({ queryKey: ["quizzes:questions", variables.quizId] })
       qc.invalidateQueries({ queryKey: ["quizzes:detail", variables.quizId] })
     }
@@ -428,6 +431,7 @@ export function useDeleteQuestionMutation() {
     mutationFn: (params: { quizId: number; questionId: number; version: number }) =>
       deleteQuestion(params.quizId, params.questionId, params.version),
     onSuccess: (_, variables) => {
+      qc.invalidateQueries({ queryKey: ["quizzes:list"] })
       qc.invalidateQueries({ queryKey: ["quizzes:questions", variables.quizId] })
       qc.invalidateQueries({ queryKey: ["quizzes:detail", variables.quizId] })
     }

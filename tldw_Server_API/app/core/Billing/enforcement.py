@@ -4,6 +4,7 @@ enforcement.py
 Billing limit enforcement that integrates with the Resource Governor system.
 Provides dependencies for checking and enforcing subscription limits.
 """
+
 from __future__ import annotations
 
 import importlib
@@ -11,7 +12,7 @@ import os
 import sqlite3
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from enum import Enum
 from typing import TYPE_CHECKING, Any
@@ -48,6 +49,9 @@ _BILLING_ENFORCEMENT_NONCRITICAL_EXCEPTIONS = (
     ValueError,
     sqlite3.Error,
 )
+
+# The plan's LLM tokens leave out calls on a member's own provider key (ADR-083, TASK-13955).
+_OWN_KEY_EXCLUDED = "AND COALESCE(l.credential_source, '') <> 'user'"
 
 _BILLING_ENFORCEMENT_FAILURE_MODE_ENV = "BILLING_ENFORCEMENT_FAILURE_MODE"
 _BILLING_ENFORCEMENT_FAILURE_MODE_OPEN = "open"
@@ -116,6 +120,11 @@ class UsageSummary:
     transcription_minutes_month: int = 0
     rag_queries_today: int = 0
     concurrent_jobs: int = 0
+
+
+def _safe_exception_label(exc: BaseException) -> str:
+    """Return a sanitized exception label suitable for operator logs."""
+    return exc.__class__.__name__
 
 
 class BillingEnforcer:
@@ -187,13 +196,22 @@ class BillingEnforcer:
             try:
                 self._overage_policy = OveragePolicy.from_env()
             except _BILLING_ENFORCEMENT_NONCRITICAL_EXCEPTIONS as exc:
-                logger.warning(f"Overage policy initialization skipped: {exc}")
+                logger.warning(
+                    "Overage policy initialization skipped ({})",
+                    _safe_exception_label(exc),
+                )
                 self._overage_policy = None
         return self._overage_policy
 
     @classmethod
     def _fail_closed_on_data_error(cls) -> bool:
         return cls._get_failure_mode() == _BILLING_ENFORCEMENT_FAILURE_MODE_CLOSED
+
+    @staticmethod
+    def _log_source_failure(level: str, message: str, org_id: int, exc: BaseException) -> None:
+        """Log data-source failures without including raw backend exception text."""
+        log_fn = getattr(logger, level)
+        log_fn("{} for org {} ({})", message, org_id, _safe_exception_label(exc))
 
     @staticmethod
     def _permissive_limit_fallbacks() -> dict[str, Any]:
@@ -262,17 +280,39 @@ class BillingEnforcer:
         except _BILLING_ENFORCEMENT_NONCRITICAL_EXCEPTIONS as exc:
             if self._fail_closed_on_data_error():
                 logger.error(
-                    "Failed to get org limits for {}: {}. Applying fail-closed fallback.",
+                    "Failed to get org limits for {} ({}). Applying fail-closed fallback.",
                     org_id,
-                    exc,
+                    _safe_exception_label(exc),
                 )
                 return self._restrictive_limit_fallbacks()
             logger.warning(
-                "Failed to get org limits for {}: {}. Applying fail-open fallback.",
+                "Failed to get org limits for {} ({}). Applying fail-open fallback.",
                 org_id,
-                exc,
+                _safe_exception_label(exc),
             )
             return self._permissive_limit_fallbacks()
+
+    async def get_mcp_token_limit(self, scope: Any, *, operator_limit: int | None, conn: Any) -> int | None:
+        """Combine operator and active hosted limits on the supplied transaction."""
+        if conn is None:
+            raise ValueError("MCP billing limits require a supplied connection")
+        if operator_limit is not None and (type(operator_limit) is not int or not 0 <= operator_limit < (1 << 63)):
+            raise ValueError("Invalid MCP operator quota")
+        if scope.kind != "org":
+            return operator_limit
+        if not await billing_checks_active():
+            return operator_limit
+        from tldw_Server_API.app.core.Billing.subscription_service import (
+            get_subscription_service,
+        )
+
+        limits = await (await get_subscription_service()).get_org_limits(scope.value, conn=conn)
+        value = limits["llm_tokens_month"]
+        if type(value) is not int or not -1 <= value < (1 << 63):
+            raise ValueError("Invalid MCP subscription quota")
+        if value == -1:
+            return operator_limit
+        return value if operator_limit is None else min(value, operator_limit)
 
     async def get_org_usage(self, org_id: int) -> UsageSummary:
         """
@@ -286,7 +326,7 @@ class BillingEnforcer:
         if org_id in self._usage_cache:
             cached, cached_at = self._usage_cache[org_id]
             if now - cached_at < self._cache_ttl:
-                return cached
+                return await self._with_native_storage(cached)
 
         summary = UsageSummary(org_id=org_id)
 
@@ -317,94 +357,41 @@ class BillingEnforcer:
 
         except _BILLING_ENFORCEMENT_NONCRITICAL_EXCEPTIONS as exc:
             # Log at ERROR level since this affects billing enforcement
-            logger.error(f"Failed to get org usage for {org_id}: {exc}")
+            logger.error(
+                "Failed to get org usage for {} ({}).",
+                org_id,
+                _safe_exception_label(exc),
+            )
             # Try to return cached value if available (even if expired)
             if org_id in self._usage_cache:
                 cached, _ = self._usage_cache[org_id]
                 logger.warning(f"Using stale cached usage for org {org_id}")
-                return cached
+                return await self._with_native_storage(cached)
             if self._fail_closed_on_data_error():
                 logger.error(
                     "No cached usage for org {}; returning restrictive usage (fail-closed).",
                     org_id,
                 )
-                return self._restrictive_usage_fallback(org_id)
+                return await self._with_native_storage(self._restrictive_usage_fallback(org_id))
             # Otherwise return zeros (fail-open) but log warning
             logger.warning(f"No cached usage for org {org_id}, returning zeros (fail-open)")
 
-        return summary
+        return await self._with_native_storage(summary)
 
     async def _get_api_calls_today(self, org_id: int) -> int:
-        """Get API call count for today from usage_daily table."""
+        """Read today's canonical user-scoped API rollup for the organization."""
         try:
             from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+            from tldw_Server_API.app.core.AuthNZ.repos.usage_repo import AuthnzUsageRepo
 
             pool = await get_db_pool()
-            today = datetime.now(timezone.utc).date().isoformat()
-            is_postgres = self._is_postgres_pool(pool)
-
-            async with pool.acquire() as conn:
-                if is_postgres:
-                    query_variants: tuple[tuple[str, tuple[Any, ...]], ...] = (
-                        (
-                            """
-                            SELECT COALESCE(SUM(requests), 0)
-                            FROM usage_daily
-                            WHERE org_id = $1 AND day = $2
-                            """,
-                            (org_id, today),
-                        ),
-                        (
-                            """
-                            SELECT COALESCE(SUM(request_count), 0)
-                            FROM usage_daily
-                            WHERE org_id = $1 AND day = $2
-                            """,
-                            (org_id, today),
-                        ),
-                    )
-                    result = 0
-                    for query, params in query_variants:
-                        try:
-                            fetched = await conn.fetchval(query, *params)
-                            result = int(fetched or 0)
-                            break
-                        except Exception as exc:  # noqa: BLE001 - schema variance fallback
-                            logger.debug("usage_daily PG query variant failed: {}", exc)
-                            continue
-                else:
-                    query_variants = (
-                        (
-                            """
-                            SELECT COALESCE(SUM(requests), 0)
-                            FROM usage_daily
-                            WHERE org_id = ? AND day = ?
-                            """,
-                            (org_id, today),
-                        ),
-                        (
-                            """
-                            SELECT COALESCE(SUM(request_count), 0)
-                            FROM usage_daily
-                            WHERE org_id = ? AND day = ?
-                            """,
-                            (org_id, today),
-                        ),
-                    )
-                    result = 0
-                    for query, params in query_variants:
-                        try:
-                            cur = await conn.execute(query, params)
-                            row = await cur.fetchone()
-                            result = int((row[0] if row else 0) or 0)
-                            break
-                        except Exception as exc:  # noqa: BLE001 - schema variance fallback
-                            logger.debug("usage_daily SQLite query variant failed: {}", exc)
-                            continue
-
-                return int(result or 0)
+            return await AuthnzUsageRepo(pool).sum_org_api_requests(
+                org_id=org_id, day=datetime.now(timezone.utc).date(),
+            )
         except _BILLING_ENFORCEMENT_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(f"Failed to get API calls for org {org_id}: {exc}")
+            self._log_source_failure("debug", "Failed to get API calls", org_id, exc)
+            if self._fail_closed_on_data_error():
+                raise
             return 0
 
     async def _get_llm_tokens_month(self, org_id: int) -> int:
@@ -416,80 +403,111 @@ class BillingEnforcer:
         User-scoped calls are attributed to a user's primary org (earliest
         org_members.added_at, tie-broken by lowest org_id) to avoid
         double-counting when a user belongs to multiple orgs.
+
+        Calls on a member's own provider key are left out (ADR-083), except on
+        a schema without ``credential_source``, where every row counts.
+        Explicit request-time organization attribution takes precedence. Legacy
+        calls without it use the primary org or API-key org. Unresolved MCP
+        exposure is added without age filtering; reconciled rows are excluded.
         """
         try:
             from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+            from tldw_Server_API.app.core.AuthNZ.repos.usage_repo import missing_credential_source
 
             pool = await get_db_pool()
             now = datetime.now(timezone.utc)
-            month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-            is_postgres = self._is_postgres_pool(pool)
+            # Naive UTC: on PostgreSQL llm_usage_log.ts is TIMESTAMP without time zone, and asyncpg
+            # refuses an aware bound for it, so the plan's tokens counted nothing there (TASK-13955).
+            month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+            from tldw_Server_API.app.core.AuthNZ.repos.usage_repo import AuthnzUsageRepo
 
-            async with pool.acquire() as conn:
-                if is_postgres:
-                    # PostgreSQL: single-pass attribution, no UNION path.
-                    result = await conn.fetchval(
-                        """
-                        WITH primary_org AS (
-                            SELECT user_id, org_id
-                            FROM (
-                                SELECT user_id, org_id,
-                                       ROW_NUMBER() OVER (
-                                           PARTITION BY user_id
-                                           ORDER BY added_at ASC, org_id ASC
-                                       ) AS rn
-                                FROM org_members
-                            ) ranked
-                            WHERE rn = 1
-                        )
-                        SELECT COALESCE(SUM(l.total_tokens), 0)
-                        FROM llm_usage_log AS l
-                        LEFT JOIN primary_org AS po ON l.user_id = po.user_id
-                        LEFT JOIN api_keys AS ak ON l.key_id = ak.id
-                        WHERE l.ts >= $2
-                          AND (
-                                po.org_id = $1
-                                OR ak.org_id = $1
-                              )
-                        """,
-                        org_id, month_start,
-                    )
-                else:
-                    # SQLite: single-pass attribution, no UNION path.
-                    month_start_str = month_start.strftime("%Y-%m-%d %H:%M:%S")
-                    cur = await conn.execute(
-                        """
-                        WITH primary_org AS (
-                            SELECT om.user_id, MIN(om.added_at) AS min_added
-                            FROM org_members om
-                            GROUP BY om.user_id
-                        ),
-                        primary_org_resolved AS (
-                            SELECT om.user_id, MIN(om.org_id) AS org_id
-                            FROM org_members om
-                            JOIN primary_org po
-                              ON po.user_id = om.user_id AND po.min_added = om.added_at
-                            GROUP BY om.user_id
-                        )
-                        SELECT COALESCE(SUM(l.total_tokens), 0)
-                        FROM llm_usage_log AS l
-                        LEFT JOIN primary_org_resolved po ON l.user_id = po.user_id
-                        LEFT JOIN api_keys AS ak ON l.key_id = ak.id
-                        WHERE l.ts >= ?
-                          AND (
-                                po.org_id = ?
-                                OR ak.org_id = ?
-                              )
-                        """,
-                        (month_start_str, org_id, org_id),
-                    )
-                    row = await cur.fetchone()
-                    result = row[0] if row else 0
-
-                return int(result or 0)
+            missing_schema_errors: tuple[type[Exception], ...] = (sqlite3.OperationalError,)
+            if asyncpg is not None:
+                missing_schema_errors += (asyncpg.UndefinedTableError, asyncpg.UndefinedColumnError)
+            try:
+                async with pool.acquire() as conn:
+                    return await AuthnzUsageRepo(pool).read_org_token_exposure(conn, org_id, month_start)
+            except missing_schema_errors as exc:
+                if not any(
+                    name in str(exc) for name in ("billing_org_id", "provider_usage_reservations", "credential_source")
+                ):
+                    raise
+                # Only legacy Billing readers may fall back to pre-MCP schema.
+            try:
+                return await self._sum_org_llm_tokens(pool, org_id, month_start, _OWN_KEY_EXCLUDED)
+            except Exception as exc:
+                if not missing_credential_source(exc, "the billing plan's llm_tokens_month"):
+                    raise
+                return await self._sum_org_llm_tokens(pool, org_id, month_start, "")  # every row counts
         except _BILLING_ENFORCEMENT_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(f"Failed to get LLM tokens for org {org_id}: {exc}")
+            self._log_source_failure("debug", "Failed to get LLM tokens", org_id, exc)
+            if self._fail_closed_on_data_error():
+                raise
             return 0
+
+    async def _sum_org_llm_tokens(self, pool: Any, org_id: int, month_start: datetime, own_key: str) -> int:
+        """Sum the org's ``llm_usage_log`` tokens since ``month_start``; ``own_key`` is "" or ``_OWN_KEY_EXCLUDED``."""
+        async with pool.acquire() as conn:
+            if self._is_postgres_pool(pool):
+                # PostgreSQL: single-pass attribution, no UNION path.
+                result = await conn.fetchval(
+                    f"""
+                    WITH primary_org AS (
+                        SELECT user_id, org_id
+                        FROM (
+                            SELECT user_id, org_id,
+                                   ROW_NUMBER() OVER (
+                                       PARTITION BY user_id
+                                       ORDER BY added_at ASC, org_id ASC
+                                   ) AS rn
+                            FROM org_members
+                        ) ranked
+                        WHERE rn = 1
+                    )
+                    SELECT COALESCE(SUM(l.total_tokens), 0)
+                    FROM llm_usage_log AS l
+                    LEFT JOIN primary_org AS po ON l.user_id = po.user_id
+                    LEFT JOIN api_keys AS ak ON l.key_id = ak.id
+                    WHERE l.ts >= $2 {own_key}
+                      AND (
+                            po.org_id = $1
+                            OR ak.org_id = $1
+                          )
+                    """,  # nosec B608
+                    org_id, month_start,
+                )
+            else:
+                # SQLite: single-pass attribution, no UNION path.
+                month_start_str = month_start.strftime("%Y-%m-%d %H:%M:%S")
+                cur = await conn.execute(
+                    f"""
+                    WITH primary_org AS (
+                        SELECT om.user_id, MIN(om.added_at) AS min_added
+                        FROM org_members om
+                        GROUP BY om.user_id
+                    ),
+                    primary_org_resolved AS (
+                        SELECT om.user_id, MIN(om.org_id) AS org_id
+                        FROM org_members om
+                        JOIN primary_org po
+                          ON po.user_id = om.user_id AND po.min_added = om.added_at
+                        GROUP BY om.user_id
+                    )
+                    SELECT COALESCE(SUM(l.total_tokens), 0)
+                    FROM llm_usage_log AS l
+                    LEFT JOIN primary_org_resolved po ON l.user_id = po.user_id
+                    LEFT JOIN api_keys AS ak ON l.key_id = ak.id
+                    WHERE l.ts >= ? {own_key}
+                      AND (
+                            po.org_id = ?
+                            OR ak.org_id = ?
+                          )
+                    """,  # nosec B608
+                    (month_start_str, org_id, org_id),
+                )
+                row = await cur.fetchone()
+                result = row[0] if row else 0
+            return int(result or 0)
 
     async def _get_team_member_count(self, org_id: int) -> int:
         """Get current team member count for organization."""
@@ -520,7 +538,9 @@ class BillingEnforcer:
 
             return total_members
         except _BILLING_ENFORCEMENT_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(f"Failed to get team members for org {org_id}: {exc}")
+            self._log_source_failure("debug", "Failed to get team members", org_id, exc)
+            if self._fail_closed_on_data_error():
+                raise
             return 0
 
     async def _get_concurrent_jobs(self, org_id: int) -> int:
@@ -588,8 +608,25 @@ class BillingEnforcer:
 
             return int(total_active)
         except _BILLING_ENFORCEMENT_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(f"Failed to get concurrent jobs for org {org_id}: {exc}")
+            self._log_source_failure("debug", "Failed to get concurrent jobs", org_id, exc)
+            if self._fail_closed_on_data_error():
+                raise
             return 0
+
+    async def _with_native_storage(self, legacy: UsageSummary) -> UsageSummary:
+        """Never cache a native aggregate or turn an unknown ledger into empty usage."""
+        from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+        from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import (
+            NativeQuotaReservationStore,
+            NativeQuotaUnavailableError,
+        )
+        try:
+            native = await NativeQuotaReservationStore(await get_db_pool()).org_member_usage(legacy.org_id)
+        except NativeQuotaUnavailableError:
+            raise
+        except Exception as exc:
+            raise NativeQuotaUnavailableError('Native retained storage usage is unavailable') from exc
+        return replace(legacy, storage_bytes=legacy.storage_bytes + native)
 
     async def _get_storage_bytes(self, org_id: int) -> int:
         """Sum storage_used_mb from users table for all org members."""
@@ -650,7 +687,9 @@ class BillingEnforcer:
             # Convert MB to bytes
             return int(total_mb * 1024 * 1024)
         except _BILLING_ENFORCEMENT_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(f"Failed to get storage for org {org_id}: {exc}")
+            self._log_source_failure("debug", "Failed to get storage", org_id, exc)
+            if self._fail_closed_on_data_error():
+                raise
             return 0
 
     async def _get_transcription_minutes_month(self, org_id: int) -> int:
@@ -676,7 +715,9 @@ class BillingEnforcer:
 
             return int(window.get("total", 0)) if window else 0
         except _BILLING_ENFORCEMENT_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(f"Failed to get transcription minutes for org {org_id}: {exc}")
+            self._log_source_failure("debug", "Failed to get transcription minutes", org_id, exc)
+            if self._fail_closed_on_data_error():
+                raise
             return 0
 
     async def _get_rag_queries_today(self, org_id: int) -> int:
@@ -703,7 +744,9 @@ class BillingEnforcer:
 
             return int(total or 0)
         except _BILLING_ENFORCEMENT_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(f"Failed to get RAG queries for org {org_id}: {exc}")
+            self._log_source_failure("debug", "Failed to get RAG queries", org_id, exc)
+            if self._fail_closed_on_data_error():
+                raise
             return 0
 
     async def check_limit(
@@ -810,7 +853,10 @@ class BillingEnforcer:
                     f"{percent_used:.0f}% used"
                 )
         except _BILLING_ENFORCEMENT_NONCRITICAL_EXCEPTIONS as exc:
-            logger.warning(f"Overage policy evaluation skipped: {exc}")
+            logger.warning(
+                "Overage policy evaluation skipped ({})",
+                _safe_exception_label(exc),
+            )
 
         return LimitCheckResult(
             category=category.value,
@@ -997,6 +1043,31 @@ billing_enabled = is_billing_enabled
 
 
 def enforcement_enabled() -> bool:
-    """Check if limit enforcement is enabled (can be separate from billing)."""
-    # Can have enforcement without Stripe billing (e.g., for usage caps)
-    return os.environ.get("LIMIT_ENFORCEMENT_ENABLED", "true").lower() == "true"
+    """The usage-quota master switch; this name is kept for existing imports (config.usage_quotas_enabled)."""
+    from tldw_Server_API.app.core.config import usage_quotas_enabled
+
+    return usage_quotas_enabled()
+
+
+_PLAN_LIMITS_UNENFORCED_WARNED = False
+
+
+async def billing_checks_active() -> bool:
+    """
+    True when org billing-plan limits apply: usage quotas are on and a billing repository
+    is wired (the hosted product). OSS installs wire none, so billing checks, org
+    resolution and usage aggregation never run there (spec 2 §6).
+    """
+    global _PLAN_LIMITS_UNENFORCED_WARNED
+    from tldw_Server_API.app.core.Billing.subscription_service import billing_repo_configured
+
+    repo_wired = await billing_repo_configured()
+    if enforcement_enabled():
+        return repo_wired
+    if repo_wired and not _PLAN_LIMITS_UNENFORCED_WARNED:
+        _PLAN_LIMITS_UNENFORCED_WARNED = True
+        logger.warning(
+            "A billing repository is configured but usage quotas are off: plan limits are NOT enforced. "
+            "Set USAGE_QUOTAS_ENABLED=true to enforce them."
+        )
+    return False

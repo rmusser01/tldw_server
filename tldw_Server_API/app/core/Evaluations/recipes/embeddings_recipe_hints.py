@@ -10,13 +10,16 @@ from typing import Any, Callable
 
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.schemas.evaluation_schemas_unified import RunStatus
+from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
+from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
+    EMBEDDING_APPLY_AUDIT_KEY as APPLY_AUDIT_METADATA_KEY,
+)
+from tldw_Server_API.app.core.Evaluations.run_state import RunStatus
 
 RECIPE_ID = "embeddings_model_selection"
-APPLY_AUDIT_METADATA_KEY = "embedding_recipe_apply_audit"
 ConfigUpdater = Callable[..., object]
 _EMBEDDING_POLICY_HELPER_MODULE = (
-    "tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced"
+    "tldw_Server_API.app.core.Embeddings.request_policy"
 )
 _EMBEDDING_CONFIG_OVERRIDE_ENV_KEYS = (
     "EMBEDDINGS_DEFAULT_PROVIDER",
@@ -35,20 +38,12 @@ _LOCALISH_PROVIDERS = {
 _REMOTE_PROVIDERS_REQUIRING_KEYS = {
     "openai",
     "cohere",
-    "voyage",
-    "jina",
-    "mistral",
     "google",
-    "azure",
 }
 _PROVIDER_ENV_KEYS = {
     "openai": ("OPENAI_API_KEY",),
     "cohere": ("COHERE_API_KEY",),
-    "voyage": ("VOYAGE_API_KEY", "VOYAGEAI_API_KEY"),
-    "jina": ("JINA_API_KEY", "JINAAI_API_KEY"),
-    "mistral": ("MISTRAL_API_KEY",),
     "google": ("GOOGLE_API_KEY", "GEMINI_API_KEY"),
-    "azure": ("AZURE_OPENAI_API_KEY",),
 }
 
 
@@ -118,6 +113,17 @@ def should_enforce_embedding_policy(user: object | None = None) -> bool:
     if helper is None:
         return False
     return bool(helper(user))
+
+
+def _implemented_embedding_providers() -> set[str] | None:
+    """The providers the embeddings runtime serves, or None when its policy module cannot be loaded."""
+    try:
+        module = import_module(_EMBEDDING_POLICY_HELPER_MODULE)
+    except (ImportError, RuntimeError) as exc:
+        logger.warning("Embedding implemented-provider list unavailable: {}", type(exc).__name__)
+        return None
+    implemented = getattr(module, "IMPLEMENTED_PROVIDERS", None)
+    return {str(item).lower() for item in implemented} if implemented is not None else None
 
 
 def _load_embedding_policy_helper(helper_name: str) -> Callable[..., Any] | None:
@@ -331,7 +337,7 @@ def apply_embedding_recipe_recommendation(
         "backup_path": None,
         "status": "pending",
     }
-    _persist_embedding_apply_audit(service, run_id, audit)
+    service.record_embedding_apply_audit(run_id, audit)
 
     try:
         backup_path = config_updater(updates, create_backup=True)
@@ -342,7 +348,7 @@ def apply_embedding_recipe_recommendation(
             "failed_at": datetime.now(UTC).isoformat(),
             "failure": "config_update_failed",
         }
-        _persist_embedding_apply_audit(service, run_id, failed_audit)
+        service.record_embedding_apply_audit(run_id, failed_audit)
         raise
 
     backup_path_str = str(backup_path) if backup_path is not None else None
@@ -353,7 +359,7 @@ def apply_embedding_recipe_recommendation(
         "status": "applied",
         "applied_at": datetime.now(UTC).isoformat(),
     }
-    _persist_embedding_apply_audit(service, run_id, final_audit)
+    service.record_embedding_apply_audit(run_id, final_audit)
 
     logger.info(
         "Applied embeddings recipe recommendation run_id={} slot={} candidate_run_id={}",
@@ -369,19 +375,6 @@ def apply_embedding_recipe_recommendation(
         }
     )
     return preview
-
-
-def _persist_embedding_apply_audit(
-    service: object,
-    run_id: str,
-    audit: dict[str, object],
-) -> None:
-    record = service.get_run(run_id)
-    metadata = dict(getattr(record, "metadata", {}) or {})
-    metadata[APPLY_AUDIT_METADATA_KEY] = audit
-    updated = getattr(service, "db").update_recipe_run(run_id, metadata=metadata)
-    if not updated:
-        raise RuntimeError("Failed to record embeddings recommendation apply audit metadata.")
 
 
 def get_embedding_config_override_env_keys() -> list[str]:
@@ -452,6 +445,13 @@ def _classify_candidate(
     if not provider or not model:
         return "unknown", "Provider and model are required."
 
+    implemented = _implemented_embedding_providers()
+    if implemented is not None and provider.lower() not in implemented:
+        return "disallowed_provider", f"Provider '{provider.lower()}' not implemented for embeddings."
+    unimplemented = unimplemented_provider_message(provider)
+    if unimplemented:
+        return "disallowed_provider", f"{unimplemented} for embeddings."
+
     policy_enforced = should_enforce_embedding_policy(user)
     allowed_providers = get_allowed_embedding_providers()
     if policy_enforced and allowed_providers is not None and provider.lower() not in {
@@ -462,6 +462,9 @@ def _classify_candidate(
     allowed_models = get_allowed_embedding_models()
     if policy_enforced and allowed_models is not None and not _model_allowed(model, allowed_models):
         return "disallowed_model", f"Model '{model}' is not allowed by embedding policy."
+
+    if provider_config is not None and not provider_config.get("enabled", True):
+        return "disallowed_provider", f"Provider '{provider}' is disabled in embedding configuration."
 
     if _remote_provider_requires_key(provider) and not _provider_has_key(provider, provider_config):
         return "missing_key", f"Provider '{provider}' requires an API key."

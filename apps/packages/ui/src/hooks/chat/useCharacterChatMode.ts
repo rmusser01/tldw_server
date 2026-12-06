@@ -19,6 +19,7 @@ import {
   resolveApiProviderForModel,
 } from "@/utils/resolve-api-provider";
 import { consumeStreamingChunk } from "@/utils/streaming-chunks";
+import { createStreamingTextScheduler } from "@/hooks/chat/streamingThrottle";
 import { normalizeConversationState } from "@/utils/conversation-state";
 import {
   WEBUI_CHARACTER_CHAT_SOURCE,
@@ -43,17 +44,17 @@ import {
   discardAbortedTurnIfRequested,
 } from "@/hooks/chat/abort-turn-cleanup";
 import { resolveSavedDegradedCharacterPersist } from "@/hooks/chat/characterPersistOutcome";
+import { createCharacterEmoteStream } from "@/hooks/chat/character-emote-stream";
 import type { Character } from "@/types/character";
+import type { CharacterEmoteEvent } from "@/utils/character-emotes";
 import type { ChatScope } from "@/types/chat-scope";
-import type { ChatHistory, Message } from "@/store/option";
+import type { ChatHistory, Message, MessageMetadataExtra } from "@/store/option";
 import {
   attemptCharacterStreamRecoveryPersist,
   type TldwChatMeta,
   type SaveMessagePayload,
   type ChatModelSettingsStore,
 } from "./chat-action-utils";
-
-const STREAMING_UPDATE_INTERVAL_MS = 80;
 
 export type CharacterChatFailureRecovery =
   | {
@@ -135,6 +136,7 @@ const collectChatFailureStrings = (
 
   for (const key of [
     "code",
+    "error_code",
     "error",
     "message",
     "detail",
@@ -152,7 +154,7 @@ const collectChatFailureStrings = (
     if (values.length >= MAX_FAILURE_DETAIL_VALUES) return values;
   }
 
-  for (const key of ["response", "data", "body", "cause"]) {
+  for (const key of ["response", "data", "body", "details", "cause"]) {
     collectChatFailureStrings(value[key], values, seen);
     if (values.length >= MAX_FAILURE_DETAIL_VALUES) return values;
   }
@@ -193,6 +195,10 @@ export const classifyCharacterChatFailureRecovery = (
   const lower = detail.toLowerCase();
 
   const providerUnconfigured =
+    lower.includes("provider_authentication_failed") ||
+    lower.includes("invalid_provider_credentials") ||
+    lower.includes("missing_provider_credentials") ||
+    lower.includes("provider_configuration_invalid") ||
     lower.includes("provider_not_configured") ||
     lower.includes("no_provider_configured") ||
     lower.includes("no llm providers are configured") ||
@@ -269,7 +275,7 @@ export const classifyCharacterChatFailureRecovery = (
   };
 };
 
-const buildCharacterChatAssistantErrorContent = (
+export const buildCharacterChatAssistantErrorContent = (
   botMessage: string | undefined,
   rawError: unknown,
   t: TFunction,
@@ -339,7 +345,7 @@ export type CharacterChatModeDeps = {
   setIsProcessing: (isProcessing: boolean) => void;
   setStreaming: (streaming: boolean) => void;
   setAbortController: (controller: AbortController | null) => void;
-  setServerChatId: (id: string | null) => void;
+  setServerChatId: import("@/store/option/types").State["setServerChatId"];
   setServerChatTitle: (title: string | null) => void;
   setServerChatCharacterId: (id: string | number | null) => void;
   setServerChatMetaLoaded: (loaded: boolean) => void;
@@ -470,6 +476,9 @@ export const createCharacterChatMode = (deps: CharacterChatModeDeps) => {
         return fromHistory.content.trim();
       }
 
+      // Existing turns own their transcript; only reuse a recorded greeting.
+      if (hasUserTurns) return "";
+
       if (selectedGreeting.length > 0) {
         return selectedGreeting;
       }
@@ -523,49 +532,62 @@ export const createCharacterChatMode = (deps: CharacterChatModeDeps) => {
         ? normalizeMessageVariants(regenerateFromMessage)
         : [];
     const resolvedModel = model?.trim();
-    let streamingTimer: ReturnType<typeof setTimeout> | null = null;
-    let pendingStreamingText = "";
-    let pendingReasoningTime = 0;
-    let lastStreamingUpdateAt = 0;
     let inactivityTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const flushStreamingUpdate = () => {
-      if (pendingStreamingText.length === 0) return;
+    // Shared 80ms streaming throttle (hooks/chat/streamingThrottle.ts): chunks
+    // coalesce into at most one transcript update per window, and the update
+    // replaces only the streaming message instead of cloning via prev.map.
+    const streamingScheduler = createStreamingTextScheduler(
+      generateMessageId,
+      setMessages,
+    );
+    const emoteStream = createCharacterEmoteStream();
+    const getExplicitEmoteMoodLabel = () =>
+      emoteStream.events.length > 0
+        ? emoteStream.events[emoteStream.events.length - 1]?.state
+        : undefined;
+    const getExplicitEmoteMetadataExtra = (): MessageMetadataExtra | undefined => {
+      const moodLabel = getExplicitEmoteMoodLabel();
+      return moodLabel
+        ? {
+            mood_label: moodLabel,
+            mood_confidence: null,
+            mood_topic: null,
+            emote_events: [...emoteStream.events],
+          }
+        : undefined;
+    };
+    const applyEmoteEventsToMessage = (
+      newEvents: CharacterEmoteEvent[],
+    ) => {
+      if (newEvents.length === 0) return;
+      const moodLabel = getExplicitEmoteMoodLabel();
       setMessages((prev) =>
         prev.map((m) =>
           m.id === generateMessageId
             ? updateActiveVariant(m, {
-                message: pendingStreamingText,
-                reasoning_time_taken: pendingReasoningTime,
+                moodLabel,
+                metadataExtra: {
+                  ...(m.metadataExtra ?? {}),
+                  emote_events: [...emoteStream.events],
+                },
               })
             : m,
         ),
       );
-      pendingStreamingText = "";
-      pendingReasoningTime = 0;
-      lastStreamingUpdateAt = Date.now();
+    };
+    const flushCharacterEmoteStream = () => {
+      const flushedEmotes = emoteStream.flush({ fullText, contentToSave });
+      fullText = flushedEmotes.fullText;
+      contentToSave = flushedEmotes.contentToSave;
+      applyEmoteEventsToMessage(flushedEmotes.emoteEvents);
     };
 
-    const scheduleStreamingUpdate = (text: string, reasoningTime: number) => {
-      pendingStreamingText = text;
-      pendingReasoningTime = reasoningTime;
-      if (streamingTimer !== null) return;
-      const elapsed = Date.now() - lastStreamingUpdateAt;
-      const delay = Math.max(0, STREAMING_UPDATE_INTERVAL_MS - elapsed);
-      streamingTimer = setTimeout(() => {
-        streamingTimer = null;
-        flushStreamingUpdate();
-      }, delay);
-    };
-
-    const cancelStreamingUpdate = () => {
-      if (streamingTimer === null) return;
-      clearTimeout(streamingTimer);
-      streamingTimer = null;
-    };
-
-    const abortCancelStreamingUpdate = () => cancelStreamingUpdate();
-    signal.addEventListener("abort", abortCancelStreamingUpdate);
+    // Abort keeps the former inline-cancel semantics: disarm the trailing
+    // flush but keep the pending text, so the post-stream flushNow() below can
+    // still land the partial streamed text before error handling.
+    const abortDisarmStreamingUpdate = () => streamingScheduler.disarm();
+    signal.addEventListener("abort", abortDisarmStreamingUpdate);
 
     try {
       if (!resolvedModel) {
@@ -658,7 +680,7 @@ export const createCharacterChatMode = (deps: CharacterChatModeDeps) => {
               name: "You",
               message,
               sources: [],
-              images: [],
+              images: image ? [image] : [],
               createdAt,
               id: resolvedUserMessageId,
               parentMessageId: null,
@@ -753,7 +775,7 @@ export const createCharacterChatMode = (deps: CharacterChatModeDeps) => {
         }
         chatId = normalizedId;
         createdNewChat = true;
-        setServerChatId(normalizedId);
+        setServerChatId(normalizedId, { preserveTemporaryChat: temporaryChat });
         const createdTitle =
           created && typeof created === "object"
             ? String(created.title ?? "")
@@ -790,8 +812,7 @@ export const createCharacterChatMode = (deps: CharacterChatModeDeps) => {
               for (let i = 0; i < updated.length; i += 1) {
                 if (
                   updated[i]?.isBot &&
-                  isGreetingMessageType(updated[i]?.messageType) &&
-                  !updated[i]?.serverMessageId
+                  isGreetingMessageType(updated[i]?.messageType)
                 ) {
                   updated[i] = {
                     ...updated[i],
@@ -945,16 +966,19 @@ export const createCharacterChatMode = (deps: CharacterChatModeDeps) => {
             detail.length > 0 ? detail : streamTransportInterruptionReason;
           continue;
         }
+        const previousFullText = fullText;
         const chunkState = consumeStreamingChunk(
           { fullText, contentToSave, apiReasoning },
           chunk,
         );
-        fullText = chunkState.fullText;
-        contentToSave = chunkState.contentToSave;
-        apiReasoning = chunkState.apiReasoning;
+        const sanitizedChunkState = emoteStream.sanitizeChunk(chunkState);
+        fullText = sanitizedChunkState.fullText;
+        contentToSave = sanitizedChunkState.contentToSave;
+        apiReasoning = sanitizedChunkState.apiReasoning;
+        applyEmoteEventsToMessage(sanitizedChunkState.emoteEvents);
 
-        if (chunkState.token) {
-          scheduleStreamingUpdate(`${fullText}▋`, timetaken);
+        if (fullText !== previousFullText) {
+          streamingScheduler.schedule(`${fullText}▋`, timetaken);
         }
         if (count === 0) {
           setIsProcessing(true);
@@ -978,9 +1002,11 @@ export const createCharacterChatMode = (deps: CharacterChatModeDeps) => {
         count++;
         if (signal?.aborted) break;
       }
-      cancelStreamingUpdate();
-      flushStreamingUpdate();
+      // Flush any trailing streamed text (and disarm the timer) so the last
+      // chunk is never dropped.
+      streamingScheduler.flushNow();
       if (inactivityTimer) clearTimeout(inactivityTimer);
+      flushCharacterEmoteStream();
 
       if (inactivityAborted) {
         const timeoutError = new Error(
@@ -1036,7 +1062,7 @@ export const createCharacterChatMode = (deps: CharacterChatModeDeps) => {
         let resolvedMoodLabel: string | undefined;
         let resolvedMoodConfidence: number | undefined;
         let resolvedMoodTopic: string | undefined;
-        let metadataExtra: Record<string, unknown> | undefined;
+        let metadataExtra: MessageMetadataExtra | undefined;
         try {
           fallbackSpeakerId = Number.parseInt(
             String(activeCharacter.id),
@@ -1049,20 +1075,26 @@ export const createCharacterChatMode = (deps: CharacterChatModeDeps) => {
               : Number.isFinite(fallbackSpeakerId) && fallbackSpeakerId > 0
                 ? fallbackSpeakerId
                 : undefined;
-          detectedMood = detectCharacterMood({
-            assistantText: finalPersistedContent,
-            userText: message,
-          });
-          resolvedMoodLabel = detectedMood.label;
-          resolvedMoodConfidence =
-            typeof detectedMood.confidence === "number" &&
-            Number.isFinite(detectedMood.confidence)
-              ? detectedMood.confidence
-              : undefined;
-          resolvedMoodTopic =
-            typeof detectedMood.topic === "string" && detectedMood.topic.trim()
-              ? detectedMood.topic.trim()
-              : undefined;
+          if (emoteStream.events.length > 0) {
+            resolvedMoodLabel =
+              emoteStream.events[emoteStream.events.length - 1]?.state;
+          } else {
+            detectedMood = detectCharacterMood({
+              assistantText: finalPersistedContent,
+              userText: message,
+            });
+            resolvedMoodLabel = detectedMood.label;
+            resolvedMoodConfidence =
+              typeof detectedMood.confidence === "number" &&
+              Number.isFinite(detectedMood.confidence)
+                ? detectedMood.confidence
+                : undefined;
+            resolvedMoodTopic =
+              typeof detectedMood.topic === "string" &&
+              detectedMood.topic.trim()
+                ? detectedMood.topic.trim()
+                : undefined;
+          }
 
           const persistPayload: Record<string, unknown> = {
             assistant_content: finalPersistedContent,
@@ -1079,6 +1111,9 @@ export const createCharacterChatMode = (deps: CharacterChatModeDeps) => {
           if (resolvedMoodTopic) {
             persistPayload.mood_topic = resolvedMoodTopic;
           }
+          if (emoteStream.events.length > 0) {
+            persistPayload.emote_events = [...emoteStream.events];
+          }
           if (persistedUserServerMessageId) {
             persistPayload.user_message_id = persistedUserServerMessageId;
           }
@@ -1088,6 +1123,9 @@ export const createCharacterChatMode = (deps: CharacterChatModeDeps) => {
             mood_label: resolvedMoodLabel,
             mood_confidence: resolvedMoodConfidence ?? null,
             mood_topic: resolvedMoodTopic ?? null,
+            ...(emoteStream.events.length > 0
+              ? { emote_events: [...emoteStream.events] }
+              : {}),
           };
 
           const persisted = (await tldwClient.persistCharacterCompletion(
@@ -1161,6 +1199,7 @@ export const createCharacterChatMode = (deps: CharacterChatModeDeps) => {
                 {
                   role: "assistant",
                   content: finalPersistedContent,
+                  ...(metadataExtra ? { metadata_extra: metadataExtra } : {}),
                 },
                 scope ? { scope } : undefined,
               )) as { id?: string | number; version?: number } | null;
@@ -1271,7 +1310,10 @@ export const createCharacterChatMode = (deps: CharacterChatModeDeps) => {
         return;
       }
 
-      cancelStreamingUpdate();
+      streamingScheduler.cancel();
+      flushCharacterEmoteStream();
+      const recoveryMoodLabel = getExplicitEmoteMoodLabel();
+      const recoveryMetadataExtra = getExplicitEmoteMetadataExtra();
       await attemptCharacterStreamRecoveryPersist({
         chatId: activeChatId,
         temporaryChat,
@@ -1280,12 +1322,92 @@ export const createCharacterChatMode = (deps: CharacterChatModeDeps) => {
         error: e,
         persist: async (assistantContent) => {
           if (!activeChatId) return false;
+          if (recoveryMoodLabel) {
+            try {
+              const persistPayload: Record<string, unknown> = {
+                assistant_content: assistantContent,
+                assistant_message_id: generateMessageId,
+                mood_label: recoveryMoodLabel,
+                emote_events: [...emoteStream.events],
+              };
+              if (persistedUserServerMessageId) {
+                persistPayload.user_message_id = persistedUserServerMessageId;
+              }
+              const persisted = (await tldwClient.persistCharacterCompletion(
+                activeChatId,
+                persistPayload,
+                scope ? { scope } : undefined,
+              )) as {
+                assistant_message_id?: string | number;
+                message_id?: string | number;
+                id?: string | number;
+                version?: number;
+              } | null;
+              const createdAsstServerId =
+                persisted?.assistant_message_id ??
+                persisted?.message_id ??
+                persisted?.id;
+              if (createdAsstServerId != null) {
+                assistantPersistedToServer = true;
+                setMessages(
+                  (prev) =>
+                    (prev as any[]).map((m) => {
+                      if (m.id !== generateMessageId) return m;
+                      return updateActiveVariant(m, {
+                        serverMessageId: String(createdAsstServerId),
+                        serverMessageVersion: persisted?.version,
+                        metadataExtra: {
+                          ...(m.metadataExtra ?? {}),
+                          ...(recoveryMetadataExtra ?? {}),
+                        },
+                        moodLabel: recoveryMoodLabel,
+                        moodConfidence: null,
+                        moodTopic: null,
+                      });
+                    }) as Message[],
+                );
+                return true;
+              }
+            } catch (persistError) {
+              const savedOutcome =
+                resolveSavedDegradedCharacterPersist(persistError);
+              if (savedOutcome?.saved) {
+                assistantPersistedToServer = true;
+                setMessages(
+                  (prev) =>
+                    (prev as any[]).map((m) => {
+                      if (m.id !== generateMessageId) return m;
+                      const serverMessageId =
+                        savedOutcome.assistantMessageId != null
+                          ? String(savedOutcome.assistantMessageId)
+                          : undefined;
+                      return updateActiveVariant(m, {
+                        serverMessageId,
+                        serverMessageVersion: savedOutcome.version,
+                        metadataExtra: {
+                          ...(m.metadataExtra ?? {}),
+                          ...(recoveryMetadataExtra ?? {}),
+                        },
+                        moodLabel: recoveryMoodLabel,
+                        moodConfidence: null,
+                        moodTopic: null,
+                      });
+                    }) as Message[],
+                );
+                return true;
+              }
+            }
+          }
+          const payload: Record<string, unknown> = {
+            role: "assistant",
+            content: assistantContent,
+          };
+          if (recoveryMetadataExtra) {
+            payload.metadata_extra = recoveryMetadataExtra;
+          }
           const createdAsst = (await tldwClient.addChatMessage(
             activeChatId,
-            {
-              role: "assistant",
-              content: assistantContent,
-            },
+            payload,
             scope ? { scope } : undefined,
           )) as { id?: string | number; version?: number } | null;
           if (createdAsst?.id == null) return false;
@@ -1297,6 +1419,17 @@ export const createCharacterChatMode = (deps: CharacterChatModeDeps) => {
                 return updateActiveVariant(m, {
                   serverMessageId: String(createdAsst.id),
                   serverMessageVersion: createdAsst?.version,
+                  ...(recoveryMetadataExtra
+                    ? {
+                        metadataExtra: {
+                          ...(m.metadataExtra ?? {}),
+                          ...recoveryMetadataExtra,
+                        },
+                        moodLabel: recoveryMoodLabel,
+                        moodConfidence: null,
+                        moodTopic: null,
+                      }
+                    : {}),
                 });
               }) as Message[],
           );
@@ -1316,6 +1449,17 @@ export const createCharacterChatMode = (deps: CharacterChatModeDeps) => {
             msg.id === generateMessageId
               ? updateActiveVariant(msg, {
                   message: assistantContent,
+                  ...(recoveryMetadataExtra
+                    ? {
+                        metadataExtra: {
+                          ...(msg.metadataExtra ?? {}),
+                          ...recoveryMetadataExtra,
+                        },
+                        moodLabel: recoveryMoodLabel,
+                        moodConfidence: null,
+                        moodTopic: null,
+                      }
+                    : {}),
                   generationInfo: {
                     ...(msg.generationInfo || {}),
                     interrupted: true,
@@ -1329,6 +1473,7 @@ export const createCharacterChatMode = (deps: CharacterChatModeDeps) => {
       }
       const errorSave = await saveMessageOnError({
         e,
+        conversationId: activeChatId,
         botMessage: assistantContent,
         history: historyBase,
         historyId,
@@ -1359,8 +1504,8 @@ export const createCharacterChatMode = (deps: CharacterChatModeDeps) => {
       setStreaming(false);
     } finally {
       discardCurrentTurnOnAbortRef.current = false;
-      cancelStreamingUpdate();
-      signal.removeEventListener("abort", abortCancelStreamingUpdate);
+      streamingScheduler.cancel();
+      signal.removeEventListener("abort", abortDisarmStreamingUpdate);
       if (inactivityTimer) clearTimeout(inactivityTimer);
       setAbortController(null);
     }

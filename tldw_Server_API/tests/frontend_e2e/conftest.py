@@ -1,25 +1,29 @@
 import contextlib
 import json
 import os
-import socket
-import subprocess
 import shlex
 import shutil
+import socket
+import subprocess
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
 import pytest
+
+_FRONTEND_RESPONSE_CHUNK_BYTES = 64 * 1024
+_FRONTEND_RESPONSE_MAX_BYTES = 1024 * 1024
+_FRONTEND_READINESS_MARKERS = (b"__NEXT_DATA__", b'id="__next"')
 
 # Robust import of server_lifecycle regardless of PYTHONPATH layout in CI.
 try:
     from tldw_Server_API.tests.scripts import server_lifecycle
 except ModuleNotFoundError:  # pragma: no cover - environment specific
-    import sys
     import importlib
+    import sys
     here = Path(__file__).resolve()
     repo_root = None
     for cand in [here.parent, *here.parents]:
@@ -104,16 +108,28 @@ def _fetch_frontend(base_url: str) -> Dict[str, Optional[str]]:
         raise ValueError(f"Unsupported frontend URL scheme: {parsed.scheme or '<empty>'}")
     try:
         with urllib.request.urlopen(base_url, timeout=1) as response:
-            body = response.read(4096).decode(
-                response.headers.get_content_charset() or "utf-8",
-                errors="ignore",
-            )
+            body = _read_frontend_body(response)
             return {"status": str(response.status), "body": body}
     except urllib.error.HTTPError as error:
-        body = error.read().decode("utf-8", errors="ignore")
+        body = _read_frontend_body(error)
         return {"status": str(error.code), "body": body}
     except Exception:
         return {"status": None, "body": None}
+
+
+def _read_frontend_body(response: Any) -> str:
+    """Read a bounded response body until readiness is found or input ends."""
+    body = bytearray()
+    while len(body) < _FRONTEND_RESPONSE_MAX_BYTES:
+        remaining = _FRONTEND_RESPONSE_MAX_BYTES - len(body)
+        chunk = response.read(min(_FRONTEND_RESPONSE_CHUNK_BYTES, remaining))
+        if not chunk:
+            break
+        body.extend(chunk)
+        if any(marker in body for marker in _FRONTEND_READINESS_MARKERS):
+            break
+    charset = response.headers.get_content_charset() or "utf-8"
+    return body.decode(charset, errors="ignore")
 
 
 def _is_frontend_response(body: Optional[str]) -> bool:
@@ -242,9 +258,14 @@ def _ensure_frontend_running(repo_root: Path, base_url: str, server_url: str, ap
 
 
 def _seed_config_script(server_url: str, api_key: str) -> str:
+    """Seed the same origin-bound credential record as a configured WebUI."""
     config = {
         "serverUrl": server_url,
         "authMode": "single-user",
+        "authSource": "manual",
+        "credentialSource": "manual",
+        "apiKeyPersistence": "device",
+        "apiKeyServerOrigin": server_url,
         "apiKey": api_key,
     }
     config_json = json.dumps(config)
@@ -252,13 +273,14 @@ def _seed_config_script(server_url: str, api_key: str) -> str:
         "(() => {"
         f"const cfg = {config_json};"
         "localStorage.setItem('tldwConfig', JSON.stringify(cfg));"
+        "localStorage.setItem('isMigrated', 'true');"
         "localStorage.setItem('__tldw_first_run_complete', 'true');"
         "})();"
     )
 
 
 @pytest.fixture(scope="session")
-def server_url() -> str:
+def server_url(tmp_path_factory: pytest.TempPathFactory) -> str:
     port = _find_free_port()
     base_url = f"http://127.0.0.1:{port}"
     label = os.environ.get("SERVER_LABEL", "frontend-webui")
@@ -271,6 +293,8 @@ def server_url() -> str:
         "SINGLE_USER_API_KEY": os.getenv("SINGLE_USER_API_KEY", "sk-test-1234567890-VALID"),
         "CSRF_ENABLED": "true",
         "TEST_MODE": os.getenv("TEST_MODE", "true"),
+        "JOBS_DB_PATH": str(tmp_path_factory.mktemp("webui-jobs") / "jobs.db"),
+        "MEDIA_INGEST_JOBS_WORKER_ENABLED": "true",
         "EPHEMERAL_CLEANUP_ENABLED": "false",
         "CLAIMS_REBUILD_ENABLED": "false",
     }

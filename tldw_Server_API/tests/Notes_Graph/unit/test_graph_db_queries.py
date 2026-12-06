@@ -4,6 +4,7 @@ import uuid
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 pytestmark = pytest.mark.unit
@@ -13,7 +14,7 @@ pytestmark = pytest.mark.unit
 def db(tmp_path):
     """Fresh DB for each test."""
     db_path = tmp_path / "test_graph_queries.db"
-    _db = CharactersRAGDB(str(db_path), client_id="test_graph")
+    _db = CharactersRAGDB(str(db_path), client_id="u1")
     yield _db
 
 
@@ -131,6 +132,39 @@ class TestGetNoteTagEdges:
         assert rows == []
 
 
+class TestGraphSeedLookups:
+    def test_get_note_ids_by_tag_for_graph_finds_older_match_with_limit(self, db):
+        for index in range(5):
+            _make_note(db, title=f"Recent {index}")
+        matching = _make_note(db, title="Older tagged")
+        kw_id = db.add_keyword("deep-tag")
+        db.link_note_to_keyword(matching, kw_id)
+
+        rows = db.get_note_ids_by_tag_for_graph("deep-tag", limit=1)
+
+        assert rows == [matching]
+
+    def test_get_note_ids_by_source_for_graph_accepts_canonical_source_id(self, db):
+        character_id = db.add_character_card({"name": "Graph Source Character"})
+        conversation_id = db.add_conversation(
+            {
+                "character_id": character_id,
+                "title": "Source Conversation",
+                "source": "youtube",
+                "external_ref": "video-123",
+            }
+        )
+        matching = db.add_note(
+            title="Sourced note",
+            content="body",
+            conversation_id=conversation_id,
+        )
+
+        rows = db.get_note_ids_by_source_for_graph("source:youtube:video-123", limit=5)
+
+        assert rows == [matching]
+
+
 # ---------- count_notes_per_tag ----------
 
 class TestCountNotesPerTag:
@@ -176,15 +210,15 @@ class TestCountUserNotes:
         assert db.count_user_notes(include_deleted=False) == 1
 
 
-# ---------- _chunk_list ----------
+# ---------- ChaChaContext.chunk_list ----------
 
 class TestChunkList:
     def test_empty(self):
-        assert CharactersRAGDB._chunk_list([], 10) == []
+        assert ChaChaContext.chunk_list([], 10) == []
 
     def test_exact_size(self):
-        assert CharactersRAGDB._chunk_list([1, 2, 3], 3) == [[1, 2, 3]]
+        assert ChaChaContext.chunk_list([1, 2, 3], 3) == [[1, 2, 3]]
 
     def test_smaller_chunks(self):
-        result = CharactersRAGDB._chunk_list([1, 2, 3, 4, 5], 2)
+        result = ChaChaContext.chunk_list([1, 2, 3, 4, 5], 2)
         assert result == [[1, 2], [3, 4], [5]]

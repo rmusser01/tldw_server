@@ -57,6 +57,15 @@ import { WorldBookDetailPanel, type WorldBookDetailTabKey } from "./WorldBookDet
 
 export { WorldBookForm } from "./WorldBookForm"
 
+const isInaccessibleCharacterRelationship = (error: unknown): boolean => {
+  const candidate = error as
+    | { status?: unknown; response?: { status?: unknown } }
+    | null
+    | undefined
+  const status = candidate?.status ?? candidate?.response?.status
+  return status === 403 || status === 404
+}
+
 export const WorldBooksManager: React.FC = () => {
   const isOnline = useServerOnline()
   const { t } = useTranslation(["option"])
@@ -130,7 +139,7 @@ export const WorldBooksManager: React.FC = () => {
     }, 0)
   }, [])
 
-  const { data, status } = useQuery({
+  const { data, status, error: worldBooksError, refetch: refetchWorldBooks, isFetching: isFetchingWorldBooks } = useQuery({
     queryKey: ['tldw:listWorldBooks'],
     queryFn: async () => {
       await tldwClient.initialize()
@@ -149,27 +158,40 @@ export const WorldBooksManager: React.FC = () => {
     enabled: isOnline
   })
 
-  const { data: characters } = useQuery({
+  const {
+    data: characters,
+    isLoading: charactersLoading,
+    isError: charactersError
+  } = useQuery({
     queryKey: ['tldw:listCharactersForWB'],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       await tldwClient.initialize()
-      return await tldwClient.listCharacters()
+      return tldwClient.listAllCharacters({ signal })
     },
-    enabled: isOnline
+    enabled: isOnline && attachmentsHydrationRequested
   })
 
-  const { data: attachmentsByBook, isLoading: attachmentsLoading } = useQuery({
+  const {
+    data: attachmentsByBook,
+    isLoading: attachmentRelationshipsLoading,
+    isError: attachmentRelationshipsError
+  } = useQuery({
     queryKey: ['tldw:worldBookAttachments', (characters || []).map((c: any) => c.id).join(',')],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       if (!characters || characters.length === 0) return {}
       await tldwClient.initialize()
       const results: Array<{ character: any; books: any[] }> = []
-      for (const character of characters || []) {
+      for (const character of characters) {
+        signal.throwIfAborted()
         try {
-          const books = await tldwClient.listCharacterWorldBooks(character.id)
+          const books = await tldwClient.listCharacterWorldBooks(character.id, true, { signal })
           results.push({ character, books: books || [] })
-        } catch {
-          results.push({ character, books: [] })
+        } catch (error) {
+          if (isInaccessibleCharacterRelationship(error)) {
+            results.push({ character, books: [] })
+          } else {
+            throw error
+          }
         }
       }
       const map: Record<number, any[]> = {}
@@ -190,9 +212,18 @@ export const WorldBooksManager: React.FC = () => {
     enabled: isOnline && attachmentsHydrationRequested && !!characters && characters.length > 0
   })
 
+  const attachmentsLoading = charactersLoading || attachmentRelationshipsLoading
+  const attachmentsError = charactersError || attachmentRelationshipsError
+
   const requestAttachmentHydration = React.useCallback(() => {
     setAttachmentsHydrationRequested(true)
   }, [])
+
+  const retryAttachmentHydration = React.useCallback(() => {
+    requestAttachmentHydration()
+    void qc.invalidateQueries({ queryKey: ["tldw:listCharactersForWB"] })
+    void qc.invalidateQueries({ queryKey: ["tldw:worldBookAttachments"] })
+  }, [qc, requestAttachmentHydration])
 
   const maxRecursiveDepth =
     typeof worldBookRuntimeConfig?.max_recursive_depth === "number" &&
@@ -1257,6 +1288,22 @@ export const WorldBooksManager: React.FC = () => {
 
       {status === "pending" && <Skeleton active paragraph={{ rows: 6 }} />}
 
+      {status === "error" && (
+        <div role="alert">
+          <FeatureEmptyState
+            title={t("worldBooks.loadError.title", { defaultValue: "Unable to load world books" })}
+            description={worldBooksError instanceof Error
+              ? worldBooksError.message
+              : t("worldBooks.loadError.description", {
+                  defaultValue: "Could not load world books right now. Check your server connection and try again."
+                })}
+            primaryActionLabel={t("common:retry", "Retry")}
+            primaryDisabled={isFetchingWorldBooks}
+            onPrimaryAction={() => void refetchWorldBooks()}
+          />
+        </div>
+      )}
+
       {status === "success" && (
         Array.isArray(data) && data.length === 0 && !hasActiveListFilters ? (
           <WorldBookEmptyState
@@ -1292,6 +1339,9 @@ export const WorldBooksManager: React.FC = () => {
                     attachedCharacters={selectedWorldBookAttached}
                     allWorldBooks={(data || []) as any[]}
                     allCharacters={(characters || []) as any[]}
+                    attachmentsLoading={attachmentsLoading}
+                    attachmentsError={attachmentsError}
+                    onRetryAttachments={retryAttachmentHydration}
                     activeTab={detailActiveTab}
                     onActiveTabChange={setDetailActiveTab}
                     onUpdateWorldBook={updateWB}
@@ -1348,6 +1398,9 @@ export const WorldBooksManager: React.FC = () => {
                   attachedCharacters={selectedWorldBookAttached}
                   allWorldBooks={(data || []) as any[]}
                   allCharacters={(characters || []) as any[]}
+                  attachmentsLoading={attachmentsLoading}
+                  attachmentsError={attachmentsError}
+                  onRetryAttachments={retryAttachmentHydration}
                   activeTab={detailActiveTab}
                   onActiveTabChange={setDetailActiveTab}
                   onUpdateWorldBook={updateWB}
@@ -1404,6 +1457,9 @@ export const WorldBooksManager: React.FC = () => {
                     attachedCharacters={selectedWorldBookAttached}
                     allWorldBooks={(data || []) as any[]}
                     allCharacters={(characters || []) as any[]}
+                    attachmentsLoading={attachmentsLoading}
+                    attachmentsError={attachmentsError}
+                    onRetryAttachments={retryAttachmentHydration}
                     activeTab={detailActiveTab}
                     onActiveTabChange={setDetailActiveTab}
                     onUpdateWorldBook={updateWB}

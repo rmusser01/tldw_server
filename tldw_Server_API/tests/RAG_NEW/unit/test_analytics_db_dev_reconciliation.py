@@ -32,6 +32,9 @@ class FakePostgresBackend:
     def fetch_one(self, *args, **kwargs):
         return None
 
+    def table_exists(self, table_name: str, connection=None):  # noqa: ANN001
+        return True
+
     def transaction(self):
         class Transaction:
             def __enter__(self):
@@ -41,6 +44,17 @@ class FakePostgresBackend:
                 return False
 
         return Transaction()
+
+
+@pytest.fixture(autouse=True)
+def isolate_bootstrapped_backend_targets():
+    original_targets = set(analytics_db.AnalyticsDatabase._bootstrapped_backend_targets)
+    analytics_db.AnalyticsDatabase._bootstrapped_backend_targets.clear()
+    try:
+        yield
+    finally:
+        analytics_db.AnalyticsDatabase._bootstrapped_backend_targets.clear()
+        analytics_db.AnalyticsDatabase._bootstrapped_backend_targets.update(original_targets)
 
 
 def test_analytics_database_refreshes_shared_content_backend_after_error(monkeypatch, tmp_path):

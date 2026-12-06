@@ -442,6 +442,13 @@ class ACPTriggerManager:
             logger.warning("Webhook verification failed for trigger_id={}", trigger_id)
             return {"error": "verification_failed", "status": "rejected"}
 
+        # 5b. A security-locked owner acts through nobody: refuse before anything is built or submitted.
+        from tldw_Server_API.app.core.AuthNZ.account_lock import is_user_security_locked
+
+        if await is_user_security_locked(int(trigger["owner_user_id"])):
+            logger.info("Webhook for trigger_id={} refused: owner account is locked", trigger_id)
+            return {"error": "account_locked", "status": "rejected"}
+
         # 6. Build acp_run payload
         agent_config = trigger.get("agent_config", {})
         prompt_template = trigger.get("prompt_template", "")
@@ -484,11 +491,16 @@ class ACPTriggerManager:
         """Submit an ``acp_run`` task via the global scheduler."""
         from tldw_Server_API.app.core.Scheduler import get_global_scheduler
 
-        scheduler = get_global_scheduler()
+        user_id = str(payload.get("user_id") or "").strip()
+        if not user_id:
+            raise ValueError("acp_run payload requires user_id")
+
+        scheduler = await get_global_scheduler()
         task_id = await scheduler.submit(
             handler="acp_run",
             payload=payload,
             queue_name="acp",
+            metadata={"user_id": user_id},
         )
         return task_id
 

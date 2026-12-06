@@ -5,23 +5,33 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import math
 import mimetypes
 import os
 import re
 import shutil
 import subprocess  # nosec B404
 import tempfile
+import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
 from loguru import logger
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
-from tldw_Server_API.app.core.Slides.slides_assets import SlidesAssetError, resolve_slide_asset
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock, LockAcquisitionError
+from tldw_Server_API.app.core.Slides.presentation_service import STRUCTURED_SLIDES
+from tldw_Server_API.app.core.Slides.slides_assets import (
+    MAX_RESOLVED_SLIDE_ASSET_BYTES,
+    SlidesAssetError,
+    resolve_slide_asset,
+)
 from tldw_Server_API.app.core.Slides.slides_db import SlidesDatabase
+from tldw_Server_API.app.core.Slides.visual_style_generation import slide_body_with_visuals, visual_blocks
 
 _SUPPORTED_RENDER_FORMATS = {"mp4", "webm"}
 _RENDER_WIDTH = 1280
@@ -33,6 +43,10 @@ _ACCENT_COLOR = "#38bdf8"
 _DEFAULT_FFMPEG_TIMEOUT_SECONDS = 120
 _DEFAULT_FFPROBE_TIMEOUT_SECONDS = 30
 _TRANSITION_DURATION_SECONDS = 0.75
+MAX_RENDER_SLIDES = 200
+MAX_RENDER_SLIDE_DURATION_SECONDS = 300.0
+MAX_RENDER_TOTAL_DURATION_SECONDS = 3600.0
+MAX_RENDER_AUDIO_ASSET_BYTES = 50 * 1024 * 1024
 _TRANSITION_FILTERS = {
     "cut": "cut",
     "fade": "fade",
@@ -77,7 +91,6 @@ class _PreparedSlideRender:
     slide: dict[str, Any]
     frame_path: Path
     audio_path: Path | None
-    audio_duration_seconds: float | None
     effective_duration_seconds: float
 
 
@@ -88,6 +101,13 @@ def load_presentation_render_snapshot(
     presentation_version: int,
 ) -> PresentationRenderSnapshot:
     """Load a specific version snapshot for rendering."""
+
+    try:
+        kind = db.get_presentation_kind(presentation_id)
+    except KeyError as exc:
+        raise PresentationRenderError("presentation_render_version_not_found") from exc
+    if kind.content_kind != STRUCTURED_SLIDES:
+        raise PresentationRenderError("operation_not_supported_for_content_kind")
 
     try:
         version_row = db.get_presentation_version(
@@ -145,9 +165,42 @@ def _sanitize_name(value: str) -> str:
     return cleaned[:80] or "presentation"
 
 
-def _build_storage_name(*, presentation_id: str, presentation_version: int, output_format: str) -> str:
-    stem = _sanitize_name(presentation_id)
-    return f"{stem}-v{presentation_version}.{output_format}"
+def _pending_render_token(path: Path) -> str | None:
+    """Read the private filename reservation for a rendered, unregistered job."""
+    try:
+        token = path.read_text(encoding="ascii")
+    except FileNotFoundError:
+        return None
+    return token if re.fullmatch(r"[0-9a-f]{32}", token) else None
+
+
+def _render_reservation(
+    output_root: Path, presentation_id: str, version: int, fmt: str, job_id: int | str | None,
+) -> tuple[str, Path | None]:
+    """Keep unregistered render receipts separate from user-visible output filenames."""
+    prefix = f"{_sanitize_name(presentation_id)}-v{version}"
+    pending = (
+        output_root / ".presentation-render" / f"{prefix}-job-{_sanitize_name(str(job_id))}.{fmt}.pending"
+        if job_id is not None else None
+    )
+    return prefix, pending
+
+
+def finish_render_registration(
+    output_root: Path, presentation_id: str, version: int, fmt: str, job_id: int | str,
+    registered_filename: str | None, *, removed_file_token: str | None = None,
+) -> None:
+    """Release unregistered bytes and the reservation once Collections confirms the winning output."""
+    prefix, pending = _render_reservation(output_root, presentation_id, version, fmt, job_id)
+    if pending is None or not pending.exists():
+        return
+    with FileLock(pending.parent / "publication.lock"):
+        token = _pending_render_token(pending)
+        if token is not None:
+            candidate = output_root / f"{prefix}-{token}.{fmt}"
+            if candidate.name != registered_filename and token != removed_file_token:
+                candidate.unlink(missing_ok=True)
+            pending.unlink(missing_ok=True)
 
 
 def _resolve_ffmpeg_path() -> str:
@@ -200,8 +253,7 @@ def _run_ffmpeg_command(command: list[str], *, output_path: Path, timeout_second
         subprocess.run(
             command,
             check=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             timeout=resolved_timeout,
         )  # nosec B603
     except FileNotFoundError as exc:
@@ -230,12 +282,48 @@ def _slide_studio_metadata(slide: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
-def _duration_seconds_from_ms(value: Any) -> float | None:
-    if not isinstance(value, (int, float)):
+def validate_render_duration_ms(value: Any) -> float | None:
+    """Return an optional finite duration in milliseconds for a stored or submitted slide."""
+    if value is None or value == "":
         return None
-    if value <= 0:
-        return None
-    return float(value) / 1000.0
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise PresentationRenderError("presentation_render_duration_invalid")
+    try:
+        duration_ms = float(value)
+    except (ValueError, OverflowError) as exc:
+        raise PresentationRenderError("presentation_render_duration_invalid") from exc
+    if not math.isfinite(duration_ms) or duration_ms < 1:
+        raise PresentationRenderError("presentation_render_duration_invalid")
+    if duration_ms > MAX_RENDER_SLIDE_DURATION_SECONDS * 1000:
+        raise PresentationRenderError("presentation_render_duration_too_long")
+    return duration_ms
+
+
+def _validate_render_slides_before_ffmpeg(slides: list[dict[str, Any]]) -> None:
+    if len(slides) > MAX_RENDER_SLIDES:
+        raise PresentationRenderError("presentation_render_slides_too_many")
+    known_duration = 0.0
+    for slide in slides:
+        studio = _slide_studio_metadata(slide)
+        audio = studio.get("audio")
+        audio_seconds = _resolve_slide_audio_duration_seconds(slide, audio_path=None)
+        # The probe may shorten the note-based estimate. Only count known time here.
+        needs_probe = isinstance(audio, dict) and audio_seconds is None and bool(audio.get("asset_ref"))
+        known_duration += _resolve_effective_slide_duration_seconds(
+            slide, audio_duration_seconds=0.0 if needs_probe else audio_seconds,
+        )
+    _validate_resolved_render_duration(slide_duration_seconds=0.0, total_duration_seconds=known_duration)
+
+
+def _validate_resolved_render_duration(
+    *,
+    slide_duration_seconds: float,
+    total_duration_seconds: float | None = None,
+) -> None:
+    if slide_duration_seconds > MAX_RENDER_SLIDE_DURATION_SECONDS:
+        raise PresentationRenderError("presentation_render_duration_too_long")
+    if total_duration_seconds is not None and total_duration_seconds > MAX_RENDER_TOTAL_DURATION_SECONDS:
+        raise PresentationRenderError("presentation_render_duration_too_long")
 
 
 def _probe_media_duration_seconds(media_path: Path) -> float | None:
@@ -257,8 +345,7 @@ def _probe_media_duration_seconds(media_path: Path) -> float | None:
         completed = subprocess.run(  # nosec B603
             command,
             check=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             timeout=_DEFAULT_FFPROBE_TIMEOUT_SECONDS,
         )
     except FileNotFoundError:
@@ -286,7 +373,7 @@ def _probe_media_duration_seconds(media_path: Path) -> float | None:
         duration_seconds = float((completed.stdout or b"").decode("utf-8", "ignore").strip())
     except ValueError:
         return None
-    if duration_seconds <= 0:
+    if not math.isfinite(duration_seconds) or duration_seconds <= 0:
         return None
     return duration_seconds
 
@@ -311,9 +398,7 @@ def _guess_suffix(*, mime: str | None, filename: str | None, fallback: str) -> s
 
 
 @contextmanager
-def _collections_db_context(
-    *, user_id: int | None, collections_db: Any | None
-) -> Iterator[Any | None]:
+def _collections_db_context(*, user_id: int | None, collections_db: Any | None) -> Iterator[Any | None]:
     if collections_db is not None:
         yield collections_db
         return
@@ -343,10 +428,17 @@ def _materialize_slide_image(
     asset_ref = image.get("asset_ref")
     if isinstance(asset_ref, str) and asset_ref.strip():
         try:
-            resolved = resolve_slide_asset(asset_ref, collections_db=collections_db, user_id=user_id)
+            resolved = resolve_slide_asset(
+                asset_ref,
+                collections_db=collections_db,
+                user_id=user_id,
+                max_bytes=MAX_RESOLVED_SLIDE_ASSET_BYTES,
+            )
         except SlidesAssetError as exc:
             raise PresentationRenderError("presentation_render_asset_unavailable") from exc
-        raw_bytes = _decode_data_b64(str(resolved.get("data_b64") or ""), error_code="presentation_render_asset_invalid")
+        raw_bytes = _decode_data_b64(
+            str(resolved.get("data_b64") or ""), error_code="presentation_render_asset_invalid"
+        )
         suffix = _guess_suffix(
             mime=str(resolved.get("mime") or ""),
             filename=str(resolved.get("filename") or ""),
@@ -382,7 +474,12 @@ def _materialize_slide_audio(
         return None
 
     try:
-        resolved = resolve_slide_asset(asset_ref, collections_db=collections_db, user_id=user_id)
+        resolved = resolve_slide_asset(
+            asset_ref,
+            collections_db=collections_db,
+            user_id=user_id,
+            max_bytes=MAX_RENDER_AUDIO_ASSET_BYTES,
+        )
     except SlidesAssetError as exc:
         raise PresentationRenderError("presentation_render_asset_unavailable") from exc
 
@@ -416,9 +513,9 @@ def _resolve_slide_audio_duration_seconds(
     if not isinstance(audio, dict):
         return None
 
-    metadata_duration_seconds = _duration_seconds_from_ms(audio.get("duration_ms"))
-    if metadata_duration_seconds is not None:
-        return max(1.0, metadata_duration_seconds)
+    metadata_duration_ms = validate_render_duration_ms(audio.get("duration_ms"))
+    if metadata_duration_ms is not None:
+        return max(1.0, metadata_duration_ms / 1000)
 
     if audio_path is None:
         return None
@@ -436,12 +533,10 @@ def _resolve_effective_slide_duration_seconds(
 ) -> float:
     studio = _slide_studio_metadata(slide)
     timing_mode = str(studio.get("timing_mode") or "").strip().lower()
-    manual_duration_seconds = _duration_seconds_from_ms(studio.get("manual_duration_ms"))
+    manual_duration_ms = validate_render_duration_ms(studio.get("manual_duration_ms"))
 
-    if timing_mode == "manual" and manual_duration_seconds is not None:
-        if audio_duration_seconds is not None:
-            return max(audio_duration_seconds, manual_duration_seconds)
-        return manual_duration_seconds
+    if timing_mode == "manual" and manual_duration_ms is not None:
+        return max(audio_duration_seconds or 0.0, manual_duration_ms / 1000)
 
     if audio_duration_seconds is not None:
         return audio_duration_seconds
@@ -532,7 +627,7 @@ def _render_slide_frame(
                 text_right = image_left - image_gap
 
     title = str(slide.get("title") or "Untitled slide").strip() or "Untitled slide"
-    content = str(slide.get("content") or "").strip()
+    content = slide_body_with_visuals(str(slide.get("content") or ""), visual_blocks(_slide_metadata(slide))).strip()
     notes = str(slide.get("speaker_notes") or "").strip()
 
     title_lines = _wrap_text(draw, title, font=title_font, max_width=max(220, text_right - text_left))
@@ -594,12 +689,14 @@ def _build_segment_command(
     else:
         command.extend(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"])
 
-    command.extend(["-r", "30", "-tune", "stillimage", "-t", f"{duration_seconds:.2f}"])
+    command.extend(["-r", "30", "-t", f"{duration_seconds:.3f}"])
     if output_format == "mp4":
         command.extend(
             [
                 "-c:v",
                 "libx264",
+                "-tune",
+                "stillimage",
                 "-pix_fmt",
                 "yuv420p",
                 "-c:a",
@@ -639,7 +736,7 @@ def _build_visual_segment_command(
         "-framerate",
         "30",
         "-t",
-        f"{duration_seconds:.2f}",
+        f"{duration_seconds:.3f}",
         "-i",
         str(frame_path),
         "-an",
@@ -665,7 +762,7 @@ def _build_audio_segment_command(
         command.extend(["-i", str(audio_path), "-af", "apad"])
     else:
         command.extend(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"])
-    command.extend(["-t", f"{duration_seconds:.2f}"])
+    command.extend(["-t", f"{duration_seconds:.3f}"])
     if output_format == "mp4":
         command.extend(["-c:a", "aac"])
     else:
@@ -756,12 +853,10 @@ def _build_transition_video_command(
             next_label = f"{index}:v"
             cumulative_offset += effective_durations_seconds[index - 1]
             if boundary_transition == "cut":
-                filter_parts.append(
-                    f"[{current_label}][{next_label}]concat=n=2:v=1:a=0[{output_label}]"
-                )
+                filter_parts.append(f"[{current_label}][{next_label}]concat=n=2:v=1:a=0[{output_label}]")
             else:
                 filter_parts.append(
-                    f"[{current_label}][{next_label}]xfade=transition={boundary_transition}:duration={_TRANSITION_DURATION_SECONDS:.2f}:offset={cumulative_offset:.2f}[{output_label}]"
+                    f"[{current_label}][{next_label}]xfade=transition={boundary_transition}:duration={_TRANSITION_DURATION_SECONDS:.2f}:offset={cumulative_offset:.3f}[{output_label}]"
                 )
             current_label = output_label
         command.extend(["-filter_complex", ";".join(filter_parts), "-map", f"[{current_label}]"])
@@ -808,6 +903,7 @@ def render_presentation_video(
     slides: list[dict[str, Any]],
     output_format: str,
     output_dir: Path | str,
+    job_id: int | str | None = None,
     user_id: int | None = None,
     collections_db: Any | None = None,
 ) -> PresentationRenderResult:
@@ -816,16 +912,6 @@ def render_presentation_video(
     normalized_format = str(output_format or "").strip().lower()
     if normalized_format not in _SUPPORTED_RENDER_FORMATS:
         raise PresentationRenderError("presentation_render_format_invalid")
-
-    output_root = Path(output_dir)
-    output_root.mkdir(parents=True, exist_ok=True)
-    storage_name = _build_storage_name(
-        presentation_id=presentation_id,
-        presentation_version=presentation_version,
-        output_format=normalized_format,
-    )
-    output_path = output_root / storage_name
-    ffmpeg_path = _resolve_ffmpeg_path()
 
     render_slides = slides or [
         {
@@ -837,19 +923,33 @@ def render_presentation_video(
             "metadata": {},
         }
     ]
+    _validate_render_slides_before_ffmpeg(render_slides)
 
-    with tempfile.TemporaryDirectory(prefix="presentation-render-") as temp_dir_str:
+    output_root = Path(output_dir)
+    output_root.mkdir(parents=True, exist_ok=True)
+    prefix, pending_path = _render_reservation(
+        output_root, presentation_id, presentation_version, normalized_format, job_id,
+    )
+    if pending_path is not None:
+        token = _pending_render_token(pending_path)
+        if token is not None:
+            ready = output_root / f"{prefix}-{token}.{normalized_format}"
+            try:
+                size = ready.stat().st_size
+            except FileNotFoundError:
+                pass
+            else:
+                return PresentationRenderResult(normalized_format, ready.name, ready, size)
+    ffmpeg_path = _resolve_ffmpeg_path()
+
+    with tempfile.TemporaryDirectory(prefix=".presentation-render-", dir=output_root) as temp_dir_str:
         temp_dir = Path(temp_dir_str)
+        output_path = temp_dir / f"render.{normalized_format}"
         with _collections_db_context(user_id=user_id, collections_db=collections_db) as asset_db:
             prepared_slides: list[_PreparedSlideRender] = []
+            total_expected_duration_seconds = 0.0
             for slide_index, slide in enumerate(render_slides):
                 frame_path = temp_dir / f"slide-{slide_index:03d}.png"
-                _render_slide_frame(
-                    slide,
-                    output_path=frame_path,
-                    collections_db=asset_db,
-                    user_id=user_id,
-                )
                 audio_path = _materialize_slide_audio(
                     slide,
                     temp_dir=temp_dir,
@@ -865,24 +965,26 @@ def render_presentation_video(
                     slide,
                     audio_duration_seconds=audio_duration_seconds,
                 )
+                total_expected_duration_seconds += slide_duration_seconds
+                _validate_resolved_render_duration(
+                    slide_duration_seconds=slide_duration_seconds,
+                    total_duration_seconds=total_expected_duration_seconds,
+                )
                 prepared_slides.append(
                     _PreparedSlideRender(
                         slide=slide,
                         frame_path=frame_path,
                         audio_path=audio_path,
-                        audio_duration_seconds=audio_duration_seconds,
                         effective_duration_seconds=slide_duration_seconds,
                     )
                 )
+            for prepared in prepared_slides:
+                _render_slide_frame(
+                    prepared.slide, output_path=prepared.frame_path, collections_db=asset_db, user_id=user_id,
+                )
 
-        boundary_transitions = [
-            _resolve_slide_transition_filter(prepared.slide)
-            for prepared in prepared_slides[1:]
-        ]
+        boundary_transitions = [_resolve_slide_transition_filter(prepared.slide) for prepared in prepared_slides[1:]]
         has_visual_transitions = any(transition != "cut" for transition in boundary_transitions)
-        total_expected_duration_seconds = sum(
-            prepared.effective_duration_seconds for prepared in prepared_slides
-        )
 
         if not has_visual_transitions:
             segment_paths: list[Path] = []
@@ -906,7 +1008,7 @@ def render_presentation_video(
                 segment_paths.append(segment_path)
             concat_list_path = temp_dir / "segments.txt"
             concat_list_path.write_text(
-                "\n".join(f"file '{segment_path.as_posix()}'" for segment_path in segment_paths),
+                "\n".join(f"file '{segment_path.name}'" for segment_path in segment_paths),
                 encoding="utf-8",
             )
             concat_command = _build_concat_command(
@@ -929,9 +1031,7 @@ def render_presentation_video(
 
             for slide_index, prepared in enumerate(prepared_slides):
                 outgoing_transition = (
-                    boundary_transitions[slide_index]
-                    if slide_index < len(boundary_transitions)
-                    else "cut"
+                    boundary_transitions[slide_index] if slide_index < len(boundary_transitions) else "cut"
                 )
                 visual_duration_seconds = prepared.effective_duration_seconds + (
                     _TRANSITION_DURATION_SECONDS if outgoing_transition != "cut" else 0.0
@@ -974,9 +1074,7 @@ def render_presentation_video(
             transitioned_video_command = _build_transition_video_command(
                 ffmpeg_path=ffmpeg_path,
                 video_paths=visual_paths,
-                effective_durations_seconds=[
-                    prepared.effective_duration_seconds for prepared in prepared_slides
-                ],
+                effective_durations_seconds=[prepared.effective_duration_seconds for prepared in prepared_slides],
                 boundary_transitions=boundary_transitions,
                 output_path=transitioned_video_path,
                 output_format=normalized_format,
@@ -1019,9 +1117,36 @@ def render_presentation_video(
                 ),
             )
 
+        # Only the complete file enters the public namespace. Redeliveries can
+        # finish encoding together; the first publication owns this job's bytes.
+        try:
+            with FileLock(output_root / ".presentation-render" / "publication.lock"):
+                token = _pending_render_token(pending_path) if pending_path is not None else None
+                # A missing reserved file may have been removed after the database
+                # committed but before the worker observed its acknowledgement.
+                # Give newly encoded bytes a new identity so cleanup can distinguish
+                # them from an original file the owner deliberately retained.
+                if token is None or not (output_root / f"{prefix}-{token}.{normalized_format}").exists():
+                    token = uuid.uuid4().hex
+                    while (output_root / f"{prefix}-{token}.{normalized_format}").exists():
+                        token = uuid.uuid4().hex
+                    if pending_path is not None:
+                        # Install the reservation before moving the file so retry can
+                        # recover either side of the subsequent database registration.
+                        marker = temp_dir / "reservation"
+                        marker.write_text(token, encoding="ascii")
+                        os.replace(marker, pending_path)
+                storage_name = f"{prefix}-{token}.{normalized_format}"
+                published_path = output_root / storage_name
+                if not published_path.exists():
+                    os.replace(output_path, published_path)
+                byte_size = published_path.stat().st_size
+        except LockAcquisitionError as exc:
+            raise PresentationRenderError("presentation_render_publish_busy", retryable=True) from exc
+
     return PresentationRenderResult(
         output_format=normalized_format,
         storage_path=storage_name,
-        output_path=output_path,
-        byte_size=output_path.stat().st_size,
+        output_path=published_path,
+        byte_size=byte_size,
     )

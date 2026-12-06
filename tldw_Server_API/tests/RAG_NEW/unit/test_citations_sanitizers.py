@@ -1,12 +1,17 @@
+from types import SimpleNamespace
+
 import pytest
 
-from tldw_Server_API.app.core.RAG.rag_service import citations
-from tldw_Server_API.app.core.RAG.rag_service import evidence_chains
+from tldw_Server_API.app.core.RAG.rag_service import citations, evidence_chains
 from tldw_Server_API.app.core.RAG.rag_service.citations import (
     AcademicCitationFormatter,
     CitationGenerator,
+    CitationStyle,
 )
 from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
+from tldw_Server_API.tests.RAG_NEW.unit.test_generation_executor import (
+    _RecordingCredentialRuntime,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -88,3 +93,59 @@ async def test_evidence_chain_building_fallback_log_omits_exception_details(
     assert "/private/" not in joined
     assert "secret-token" not in joined
     assert "evidence.db" not in joined
+
+
+@pytest.mark.asyncio
+async def test_citation_chain_builder_receives_credential_runtime(monkeypatch) -> None:
+    runtime = _RecordingCredentialRuntime()
+    captured: dict[str, object] = {}
+
+    class FakeChainBuilder:
+        def __init__(self, **kwargs) -> None:
+            captured.update(kwargs)
+
+        async def build_chains(self, **_kwargs):
+            return SimpleNamespace(chains=[])
+
+    monkeypatch.setattr(evidence_chains, "EvidenceChainBuilder", FakeChainBuilder)
+    document = Document(
+        id="chunk-runtime",
+        content="Credential runtime evidence.",
+        source=DataSource.MEDIA_DB,
+        metadata={"title": "Runtime Evidence"},
+    )
+
+    await CitationGenerator().generate_citations_with_chains(
+        documents=[document],
+        query="credential runtime",
+        credential_runtime=runtime,
+        llm_provider="anthropic",
+        llm_model="claude-test",
+    )
+
+    assert captured["credential_runtime"] is runtime
+    assert captured["llm_provider"] == "anthropic"
+    assert captured["llm_model"] == "claude-test"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("style", tuple(CitationStyle))
+async def test_bibliography_keeps_standalone_styles_and_numbers_only_emitted_sources(style):
+    documents = [
+        Document(id="empty", content="", metadata={}),
+        Document(id="b1", content="first", source_document_id="b", metadata={"title": "Beta"}),
+        Document(id="a1", content="second", source_document_id="a", metadata={"title": "Alpha"}),
+        Document(id="b2", content="last", source_document_id="b", metadata={"title": "Beta"}),
+    ]
+    generator = CitationGenerator()
+    formatter = AcademicCitationFormatter()
+    result = await generator.generate_citations(documents, style=style, include_chunks=False)
+    if style == CitationStyle.IEEE:
+        assert formatter.format_citation({"title": "Beta"}, style) == '[1] "Beta".'
+        assert result.academic_citations == ['[1] "Beta".', '[2] "Alpha".']
+    else:
+        assert result.academic_citations == [
+            formatter.format_citation({"title": title}, style) for title in ("Beta", "Alpha")
+        ]
+    assert result.citation_map == {"b": ["b1", "b2"], "a": ["a1"]}
+    assert result.chunk_citations == []

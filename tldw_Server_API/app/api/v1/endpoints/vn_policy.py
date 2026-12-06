@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
 from tldw_Server_API.app.api.v1.schemas.vn_policy_schemas import (
     VNGenerationProfileCreate,
@@ -20,7 +21,6 @@ from tldw_Server_API.app.api.v1.schemas.vn_policy_schemas import (
     VNPolicyProfilePatch,
     VNPolicyProfileResponse,
 )
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.VNPolicy_DB import VNPolicyProfileStore
@@ -46,9 +46,7 @@ def _current_user_id(current_user: User) -> int:
 
 
 async def _profile_store(db_pool: DatabasePool = Depends(get_db_pool)) -> VNPolicyProfileStore:
-    store = VNPolicyProfileStore(db_pool)
-    await store.initialize()
-    return store
+    return await VNPolicyProfileStore.for_pool(db_pool)
 
 
 def _service(

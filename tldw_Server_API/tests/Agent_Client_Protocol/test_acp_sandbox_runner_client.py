@@ -3,27 +3,48 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+from typing import Any
 from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
 
-from tldw_Server_API.app.core.Agent_Client_Protocol.config import ACPSandboxConfig
-from tldw_Server_API.app.core.Agent_Client_Protocol.config import ACPRunnerConfig
-from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import ACPRunnerClient
+from tldw_Server_API.app.core.Agent_Client_Protocol.config import ACPRunnerConfig, ACPSandboxConfig
+from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import ACPRunnerClient, ActivePrompt
 from tldw_Server_API.app.core.Agent_Client_Protocol.sandbox_runner_client import (
     ACPSandboxRunnerManager,
     SandboxSessionHandle,
     _is_self_referential_agent_command,
 )
-from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import ACPMessage
-from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import ACPResponseError
+from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import ACPMessage, ACPResponseError, ACPStdioClient
+from tldw_Server_API.app.core.Agent_Client_Protocol.stream_client import ACPStreamClient
 from tldw_Server_API.app.core.Sandbox.models import RuntimeType
-from tldw_Server_API.app.core.Sandbox.runtime_capabilities import RuntimePreflightResult
 from tldw_Server_API.app.core.Sandbox.runners.lima_runner import LimaRunner
+from tldw_Server_API.app.core.Sandbox.runtime_capabilities import RuntimePreflightResult
 from tldw_Server_API.app.services.acp_runtime_policy_service import (
     ACPRuntimePolicySnapshot,
 )
+
+
+def _standard_runner_config(**overrides: Any) -> ACPRunnerConfig:
+    config: dict[str, Any] = {
+        "command": "echo",
+        "allowed_session_cwd_roots": ["/repo"],
+    }
+    config.update(overrides)
+    return ACPRunnerConfig(**config)
+
+
+def _bind_permission_source(manager, session_id):
+    """Admit this policy unit test's real stream source before its request."""
+    async def discard(_data):
+        pass
+    client = ACPStreamClient(send_bytes=discard)
+    manager._sessions[session_id] = SandboxSessionHandle(
+        session_id, 55, "policy-test", "policy-test-run", client, asyncio.current_task(),
+    )
+    manager._active_prompts[session_id] = ActivePrompt(source_client=client, task=asyncio.current_task())
+    return client
 
 
 @pytest.mark.unit
@@ -90,8 +111,8 @@ def test_is_self_referential_agent_command_detects_runner_binary() -> None:
 
 @pytest.mark.unit
 def test_permission_policy_tier_resolution_matches_standard_runner(monkeypatch) -> None:
-    from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import ACPRunnerClient
     import tldw_Server_API.app.services.admin_acp_sessions_service as store_src
+    from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import ACPRunnerClient
 
     class _PolicyStore:
         def resolve_permission_tier(self, tool_name: str) -> str | None:
@@ -152,7 +173,7 @@ async def test_create_session_requires_authenticated_user_id() -> None:
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_standard_runner_create_session_sends_session_env() -> None:
+async def test_standard_runner_create_session_rejects_session_env_by_default() -> None:
     class _CallResult:
         def __init__(self, result: dict[str, object]) -> None:
             self.result = result
@@ -167,7 +188,38 @@ async def test_standard_runner_create_session_sends_session_env() -> None:
             self.calls.append((method, payload))
             return _CallResult({"sessionId": "session-env"})
 
-    runner = ACPRunnerClient(ACPRunnerConfig(command="echo"))
+    runner = ACPRunnerClient(_standard_runner_config())
+    fake_client = _FakeClient()
+    runner._client = fake_client
+    workspace_auth_value = f"workspace-{uuid4().hex}"
+
+    with pytest.raises(ACPResponseError, match="session env"):
+        await runner.create_session(
+            "/repo",
+            session_env={"WORKSPACE_TOKEN": workspace_auth_value},
+        )
+
+    assert fake_client.calls == []
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_standard_runner_create_session_sends_session_env_when_enabled() -> None:
+    class _CallResult:
+        def __init__(self, result: dict[str, object]) -> None:
+            self.result = result
+
+    class _FakeClient:
+        is_running = True
+
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict[str, object]]] = []
+
+        async def call(self, method: str, payload: dict[str, object]):
+            self.calls.append((method, payload))
+            return _CallResult({"sessionId": "session-env"})
+
+    runner = ACPRunnerClient(_standard_runner_config(allow_session_env=True))
     fake_client = _FakeClient()
     runner._client = fake_client
     workspace_auth_value = f"workspace-{uuid4().hex}"
@@ -203,7 +255,7 @@ async def test_standard_runner_create_session_sends_explicit_empty_mcp_servers()
             self.calls.append((method, payload))
             return _CallResult({"sessionId": "session-empty-mcp"})
 
-    runner = ACPRunnerClient(ACPRunnerConfig(command="echo"))
+    runner = ACPRunnerClient(_standard_runner_config())
     fake_client = _FakeClient()
     runner._client = fake_client
 
@@ -238,7 +290,7 @@ async def test_standard_runner_create_session_retries_without_agent_type_for_nat
                 raise ACPResponseError("Invalid params")
             return _CallResult({"sessionId": "session-native-hermes"})
 
-    runner = ACPRunnerClient(ACPRunnerConfig(command="echo"))
+    runner = ACPRunnerClient(_standard_runner_config())
     fake_client = _FakeClient()
     runner._client = fake_client
 
@@ -270,7 +322,7 @@ async def test_standard_runner_create_session_retries_without_mcp_servers_for_le
                 raise ACPResponseError("Invalid params")
             return _CallResult({"sessionId": "session-legacy-no-mcp"})
 
-    runner = ACPRunnerClient(ACPRunnerConfig(command="echo"))
+    runner = ACPRunnerClient(_standard_runner_config())
     fake_client = _FakeClient()
     runner._client = fake_client
 
@@ -302,7 +354,7 @@ async def test_standard_runner_create_session_retries_without_agent_type_then_mc
                 raise ACPResponseError("Invalid params")
             return _CallResult({"sessionId": "session-legacy-no-agent-mcp"})
 
-    runner = ACPRunnerClient(ACPRunnerConfig(command="echo"))
+    runner = ACPRunnerClient(_standard_runner_config())
     fake_client = _FakeClient()
     runner._client = fake_client
 
@@ -318,16 +370,93 @@ async def test_standard_runner_create_session_retries_without_agent_type_then_mc
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_standard_runner_close_session_uses_standard_acp_close() -> None:
-    class _CallResult:
-        def __init__(self, result: dict[str, object]) -> None:
-            self.result = result
-
+async def test_standard_runner_create_session_rejects_cwd_outside_allowed_roots() -> None:
     class _FakeClient:
         is_running = True
 
         def __init__(self) -> None:
             self.calls: list[tuple[str, dict[str, object]]] = []
+
+        async def call(self, method: str, payload: dict[str, object]):
+            self.calls.append((method, payload))
+            raise AssertionError("unsafe cwd should be rejected before runner call")
+
+    runner = ACPRunnerClient(_standard_runner_config())
+    fake_client = _FakeClient()
+    runner._client = fake_client
+
+    with pytest.raises(ACPResponseError, match="cwd"):
+        await runner.create_session("/etc")
+
+    assert fake_client.calls == []
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_standard_runner_create_session_rejects_stdio_mcp_by_default() -> None:
+    class _FakeClient:
+        is_running = True
+
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict[str, object]]] = []
+
+        async def call(self, method: str, payload: dict[str, object]):
+            self.calls.append((method, payload))
+            raise AssertionError("stdio MCP should be rejected before runner call")
+
+    runner = ACPRunnerClient(_standard_runner_config())
+    fake_client = _FakeClient()
+    runner._client = fake_client
+
+    with pytest.raises(ACPResponseError, match="stdio MCP"):
+        await runner.create_session(
+            "/repo",
+            mcp_servers=[{"type": "stdio", "command": "python", "args": ["server.py"]}],
+        )
+
+    assert fake_client.calls == []
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_standard_runner_update_queue_is_bounded() -> None:
+    from tldw_Server_API.app.core.Agent_Client_Protocol.hardening import ACP_SESSION_UPDATE_QUEUE_MAXLEN
+
+    runner = ACPRunnerClient(_standard_runner_config())
+    session_id = "bounded-session"
+
+    for index in range(ACP_SESSION_UPDATE_QUEUE_MAXLEN + 3):
+        await runner._handle_notification(
+            ACPMessage(
+                jsonrpc="2.0",
+                method="session/update",
+                params={"sessionId": session_id, "type": "progress", "index": index},
+            )
+        )
+
+    updates = runner.pop_updates(session_id, limit=ACP_SESSION_UPDATE_QUEUE_MAXLEN + 10)
+    assert len(updates) == ACP_SESSION_UPDATE_QUEUE_MAXLEN
+    assert updates[0]["index"] == 3
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_standard_runner_close_session_uses_standard_acp_close() -> None:
+    class _CallResult:
+        def __init__(self, result: dict[str, object]) -> None:
+            self.result = result
+
+    class _FakeClient(ACPStdioClient):
+        is_running = True
+
+        def __init__(self) -> None:
+            super().__init__(command="echo", args=[])
+            self.calls: list[tuple[str, dict[str, object]]] = []
+            self.unregistered: list[str] = []
+
+        async def _unregister_permission_session(self, session_id: str) -> None:
+            self.unregistered.append(session_id)
+            await super()._unregister_permission_session(session_id)
 
         async def call(self, method: str, payload: dict[str, object]):
             self.calls.append((method, payload))
@@ -337,6 +466,7 @@ async def test_standard_runner_close_session_uses_standard_acp_close() -> None:
 
     runner = ACPRunnerClient(ACPRunnerConfig(command="echo"))
     fake_client = _FakeClient()
+    fake_client._register_permission_session("session-close")
     runner._client = fake_client
     runner._updates["session-close"] = asyncio.Queue()
     runner._session_owners["session-close"] = 7
@@ -348,6 +478,9 @@ async def test_standard_runner_close_session_uses_standard_acp_close() -> None:
     ]
     assert "session-close" not in runner._updates
     assert "session-close" not in runner._session_owners
+    assert "session-close" not in fake_client._permission_sessions
+
+    assert fake_client.unregistered == ["session-close"]  # nosec B101 -- exactly one permission-session release.
 
 
 @pytest.mark.unit
@@ -357,11 +490,17 @@ async def test_standard_runner_close_session_falls_back_to_private_runner_close(
         def __init__(self, result: dict[str, object]) -> None:
             self.result = result
 
-    class _FakeClient:
+    class _FakeClient(ACPStdioClient):
         is_running = True
 
         def __init__(self) -> None:
+            super().__init__(command="echo", args=[])
             self.calls: list[tuple[str, dict[str, object]]] = []
+            self.unregistered: list[str] = []
+
+        async def _unregister_permission_session(self, session_id: str) -> None:
+            self.unregistered.append(session_id)
+            await super()._unregister_permission_session(session_id)
 
         async def call(self, method: str, payload: dict[str, object]):
             self.calls.append((method, payload))
@@ -373,6 +512,7 @@ async def test_standard_runner_close_session_falls_back_to_private_runner_close(
 
     runner = ACPRunnerClient(ACPRunnerConfig(command="echo"))
     fake_client = _FakeClient()
+    fake_client._register_permission_session("session-close-legacy")
     runner._client = fake_client
 
     await runner.close_session("session-close-legacy")
@@ -381,6 +521,9 @@ async def test_standard_runner_close_session_falls_back_to_private_runner_close(
         ("session/close", {"sessionId": "session-close-legacy"}),
         ("_tldw/session/close", {"sessionId": "session-close-legacy"}),
     ]
+    assert "session-close-legacy" not in fake_client._permission_sessions
+
+    assert fake_client.unregistered == ["session-close-legacy"]  # nosec B101 -- exactly one permission-session release.
 
 
 @pytest.mark.unit
@@ -390,11 +533,17 @@ async def test_standard_runner_close_session_falls_back_on_json_rpc_method_not_f
         def __init__(self, result: dict[str, object]) -> None:
             self.result = result
 
-    class _FakeClient:
+    class _FakeClient(ACPStdioClient):
         is_running = True
 
         def __init__(self) -> None:
+            super().__init__(command="echo", args=[])
             self.calls: list[tuple[str, dict[str, object]]] = []
+            self.unregistered: list[str] = []
+
+        async def _unregister_permission_session(self, session_id: str) -> None:
+            self.unregistered.append(session_id)
+            await super()._unregister_permission_session(session_id)
 
         async def call(self, method: str, payload: dict[str, object]):
             self.calls.append((method, payload))
@@ -406,6 +555,7 @@ async def test_standard_runner_close_session_falls_back_on_json_rpc_method_not_f
 
     runner = ACPRunnerClient(ACPRunnerConfig(command="echo"))
     fake_client = _FakeClient()
+    fake_client._register_permission_session("session-close-code")
     runner._client = fake_client
 
     await runner.close_session("session-close-code")
@@ -414,6 +564,9 @@ async def test_standard_runner_close_session_falls_back_on_json_rpc_method_not_f
         ("session/close", {"sessionId": "session-close-code"}),
         ("_tldw/session/close", {"sessionId": "session-close-code"}),
     ]
+    assert "session-close-code" not in fake_client._permission_sessions
+
+    assert fake_client.unregistered == ["session-close-code"]  # nosec B101 -- exactly one permission-session release.
 
 
 @pytest.mark.unit
@@ -438,6 +591,8 @@ async def test_create_session_rejects_unavailable_vz_macos_runtime(monkeypatch) 
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_create_session_rejects_seatbelt_without_standard_opt_in(monkeypatch) -> None:
+    import tldw_Server_API.app.core.Agent_Client_Protocol.sandbox_runner_client as src
+
     manager = ACPSandboxRunnerManager(
         ACPSandboxConfig(
             enabled=True,
@@ -450,6 +605,18 @@ async def test_create_session_rejects_seatbelt_without_standard_opt_in(monkeypat
     monkeypatch.setenv("SANDBOX_ENABLE_EXECUTION", "1")
     monkeypatch.setenv("TLDW_SANDBOX_SEATBELT_AVAILABLE", "1")
     monkeypatch.delenv("TLDW_SANDBOX_SEATBELT_STANDARD_ENABLED", raising=False)
+    monkeypatch.setattr(
+        src,
+        "collect_runtime_preflights",
+        lambda *, network_policy=None: {
+            RuntimeType.seatbelt: RuntimePreflightResult(
+                runtime=RuntimeType.seatbelt,
+                available=True,
+                supported_trust_levels=["trusted"],
+                enforcement_ready={"deny_all": True, "allowlist": True},
+            )
+        },
+    )
 
     with pytest.raises(ACPResponseError, match="seatbelt_standard_disabled"):
         await manager.create_session(cwd="/workspace", user_id=7)
@@ -528,6 +695,7 @@ async def test_sandbox_create_session_merges_config_and_session_env(monkeypatch)
             if method == "initialize":
                 return _CallResult({"agentCapabilities": {}})
             if method == "session/new":
+                capture["session_wire"] = payload
                 return _CallResult({"sessionId": "acp-session-env"})
             if method == "_tldw/session/close":
                 return _CallResult({})
@@ -543,7 +711,7 @@ async def test_sandbox_create_session_merges_config_and_session_env(monkeypatch)
         def delete_acp_session_control(self, _session_id: str) -> bool:
             return True
 
-    monkeypatch.setattr(src.sandbox_ep, "_service", _FakeSandboxService(), raising=True)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sandbox.default_service.sandbox_service", _FakeSandboxService())
     monkeypatch.setattr(src, "get_hub", lambda: _FakeHub())
     monkeypatch.setattr(src, "ACPStreamClient", _FakeStreamClient)
     monkeypatch.setattr(manager, "_get_sandbox_store", lambda: _Store())
@@ -552,6 +720,7 @@ async def test_sandbox_create_session_merges_config_and_session_env(monkeypatch)
         cwd="/workspace",
         user_id=7,
         session_env={"WORKSPACE_TOKEN": session_workspace_auth_value},
+        mcp_servers=[{"name": "public", "type": "stdio", "command": "/usr/bin/python3"}],
     )
 
     assert session_id == "acp-session-env"
@@ -561,6 +730,10 @@ async def test_sandbox_create_session_merges_config_and_session_env(monkeypatch)
         "CONFIG_ONLY": "yes",
         "WORKSPACE_TOKEN": session_workspace_auth_value,
     }
+
+    assert capture["session_wire"]["mcpServers"] == [  # nosec B101 -- sandbox uses the same complete ACP configuration.
+        {"name": "public", "type": "stdio", "command": "/usr/bin/python3", "args": [], "env": []},
+    ]
 
 
 @pytest.mark.unit
@@ -583,6 +756,22 @@ async def test_create_session_persists_stream_backed_control_for_vz_linux(monkey
     monkeypatch.setenv("TLDW_SANDBOX_VZ_LINUX_TEMPLATE_READY", "1")
 
     import tldw_Server_API.app.core.Agent_Client_Protocol.sandbox_runner_client as src
+
+    # The real vz_linux preflight needs a macOS/Apple Silicon host plus the
+    # virtualization helper; this test is about session-control persistence,
+    # so stub the preflight like the other runtime tests in this file.
+    monkeypatch.setattr(
+        src,
+        "collect_runtime_preflights",
+        lambda *, network_policy=None: {
+            RuntimeType.vz_linux: RuntimePreflightResult(
+                runtime=RuntimeType.vz_linux,
+                available=True,
+                supported_trust_levels=["standard"],
+                enforcement_ready={"deny_all": True, "allowlist": False},
+            )
+        },
+    )
 
     class _Obj:
         def __init__(self, obj_id: str) -> None:
@@ -654,7 +843,7 @@ async def test_create_session_persists_stream_backed_control_for_vz_linux(monkey
             return True
 
     fake_service = _FakeSandboxService()
-    monkeypatch.setattr(src.sandbox_ep, "_service", fake_service, raising=True)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sandbox.default_service.sandbox_service", fake_service)
     monkeypatch.setattr(src, "get_hub", lambda: _FakeHub())
     monkeypatch.setattr(src, "ACPStreamClient", _FakeStreamClient)
     monkeypatch.setattr(manager, "_get_sandbox_store", lambda: _Store())
@@ -787,7 +976,7 @@ async def test_create_session_propagates_non_root_read_only_and_internal_ssh_por
             return True
 
     fake_service = _FakeSandboxService()
-    monkeypatch.setattr(src.sandbox_ep, "_service", fake_service, raising=True)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sandbox.default_service.sandbox_service", fake_service)
     monkeypatch.setattr(src, "get_hub", lambda: _FakeHub())
     monkeypatch.setattr(src, "ACPStreamClient", _FakeStreamClient)
     monkeypatch.setattr(manager, "_get_sandbox_store", lambda: _Store())
@@ -803,7 +992,6 @@ async def test_create_session_propagates_non_root_read_only_and_internal_ssh_por
         pytest.fail(f"Expected acp-session-hardened, got {session_id!r}")
 
     session_spec = capture.get("session_spec")
-    run_spec = capture.get("run_spec")
     if session_spec is None:
         pytest.fail("Expected sandbox session spec capture")
 
@@ -845,6 +1033,7 @@ async def test_sandbox_permission_request_denies_tool_from_runtime_snapshot(monk
         return None
 
     monkeypatch.setattr(manager, "check_permission_governance", _fake_check_permission_governance, raising=False)
+    source = _bind_permission_source(manager, "sandbox-session")
 
     response = await manager._handle_request(
         ACPMessage(
@@ -855,7 +1044,8 @@ async def test_sandbox_permission_request_denies_tool_from_runtime_snapshot(monk
                 "sessionId": "sandbox-session",
                 "tool": {"name": "exec.run", "input": {"command": "whoami"}},
             },
-        )
+        ),
+        source_client=source,
     )
 
     assert response.result == {
@@ -878,6 +1068,7 @@ async def test_sandbox_permission_request_refreshes_runtime_snapshot_when_policy
         )
     )
     session_id = "sandbox-refresh-policy"
+    source = _bind_permission_source(manager, session_id)
     policy_state = {"allowed_tools": ["web.search"], "fingerprint": "sandbox-allow"}
     call_count = {"build_snapshot": 0}
 
@@ -959,7 +1150,8 @@ async def test_sandbox_permission_request_refreshes_runtime_snapshot_when_policy
                 "sessionId": session_id,
                 "tool": {"name": "web.search", "input": {"query": "opa"}},
             },
-        )
+        ),
+        source_client=source,
     )
     assert allowed_response.result == {"outcome": {"outcome": "approved"}}
 
@@ -975,7 +1167,8 @@ async def test_sandbox_permission_request_refreshes_runtime_snapshot_when_policy
                 "sessionId": session_id,
                 "tool": {"name": "web.search", "input": {"query": "opa"}},
             },
-        )
+        ),
+        source_client=source,
     )
     assert denied_response.result == {
         "outcome": {
@@ -998,6 +1191,7 @@ async def test_low_risk_permission_reuses_cached_runtime_snapshot(monkeypatch) -
         )
     )
     session_id = "sandbox-refresh-cache"
+    source = _bind_permission_source(manager, session_id)
     policy_state = {"allowed_tools": ["web.search"], "fingerprint": "sandbox-cache"}
     call_count = {"build_snapshot": 0}
 
@@ -1078,7 +1272,8 @@ async def test_low_risk_permission_reuses_cached_runtime_snapshot(monkeypatch) -
                 "sessionId": session_id,
                 "tool": {"name": "web.search", "input": {"query": "opa"}},
             },
-        )
+        ),
+        source_client=source,
     )
     assert first.result == {"outcome": {"outcome": "approved"}}
     assert call_count["build_snapshot"] == 1
@@ -1095,7 +1290,8 @@ async def test_low_risk_permission_reuses_cached_runtime_snapshot(monkeypatch) -
                 "sessionId": session_id,
                 "tool": {"name": "web.search", "input": {"query": "opa"}},
             },
-        )
+        ),
+        source_client=source,
     )
     assert second.result == {"outcome": {"outcome": "approved"}}
     assert call_count["build_snapshot"] == 1
@@ -1176,7 +1372,7 @@ async def test_create_session_rolls_back_when_control_record_persist_fails(monke
             raise RuntimeError("store_write_failed")
 
     fake_service = _FakeSandboxService()
-    monkeypatch.setattr(src.sandbox_ep, "_service", fake_service, raising=True)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sandbox.default_service.sandbox_service", fake_service)
     monkeypatch.setattr(src, "get_hub", lambda: _FakeHub())
     monkeypatch.setattr(src, "ACPStreamClient", _FakeStreamClient)
     monkeypatch.setattr(manager, "_get_sandbox_store", lambda: _BrokenStore())
@@ -1235,6 +1431,70 @@ async def test_control_record_fallback_supports_access_and_metadata(monkeypatch)
     assert ssh_info[0] == "127.0.0.1"
     assert ssh_info[1] == 4022
     assert ssh_info[2] == "acp"
+
+
+@pytest.mark.unit
+def test_store_control_record_omits_ssh_private_key_by_default(monkeypatch) -> None:
+    manager = ACPSandboxRunnerManager(
+        ACPSandboxConfig(
+            enabled=True,
+            agent_command="/usr/local/bin/codex",
+            ssh_enabled=True,
+        )
+    )
+    persisted: dict[str, object] = {}
+
+    class _Store:
+        def put_acp_session_control(self, **kwargs) -> None:
+            persisted.update(kwargs)
+
+    handle = SandboxSessionHandle(
+        session_id="acp-session-key",
+        user_id=42,
+        sandbox_session_id="sandbox-key",
+        run_id="run-key",
+        client=MagicMock(),
+        reader_task=MagicMock(),
+        ssh_user="acp",
+        ssh_host="127.0.0.1",
+        ssh_port=4022,
+        ssh_private_key="PRIVATE-KEY-MATERIAL",
+    )
+    monkeypatch.setattr(manager, "_get_sandbox_store", lambda: _Store())
+
+    assert manager._store_control_record(handle, required=True) is True
+    assert persisted["ssh_private_key"] is None
+    assert manager._control_record_from_handle(handle)["ssh_private_key"] == "PRIVATE-KEY-MATERIAL"
+
+
+@pytest.mark.unit
+def test_sandbox_allowed_egress_hosts_fail_fast_until_enforced(monkeypatch) -> None:
+    import tldw_Server_API.app.core.Agent_Client_Protocol.sandbox_runner_client as src
+
+    manager = ACPSandboxRunnerManager(
+        ACPSandboxConfig(
+            enabled=True,
+            runtime="docker",
+            network_policy="allowlist",
+            allowed_egress_hosts=["api.openai.com"],
+            agent_command="/usr/local/bin/codex",
+        )
+    )
+    monkeypatch.setattr(
+        src,
+        "collect_runtime_preflights",
+        lambda *, network_policy=None: {
+            RuntimeType.docker: RuntimePreflightResult(
+                runtime=RuntimeType.docker,
+                available=True,
+                supported_trust_levels=["standard"],
+                enforcement_ready={"deny_all": True, "allowlist": True},
+            )
+        },
+    )
+
+    with pytest.raises(ACPResponseError, match="allowed egress"):
+        manager._validate_runtime_requirements(RuntimeType.docker)
 
 
 @pytest.mark.unit
@@ -1323,8 +1583,6 @@ async def test_close_session_falls_back_to_persisted_control(monkeypatch) -> Non
 
     monkeypatch.setattr(manager, "_release_ssh_port", _fake_release)
 
-    import tldw_Server_API.app.core.Agent_Client_Protocol.sandbox_runner_client as src
-
     class _FakeSandboxService:
         def __init__(self) -> None:
             self.cancelled: list[str] = []
@@ -1337,7 +1595,7 @@ async def test_close_session_falls_back_to_persisted_control(monkeypatch) -> Non
             self.destroyed.append(session_id)
 
     fake_service = _FakeSandboxService()
-    monkeypatch.setattr(src.sandbox_ep, "_service", fake_service, raising=True)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sandbox.default_service.sandbox_service", fake_service)
 
     await manager.close_session("acp-session-3")
     assert fake_service.cancelled == ["run-3"]

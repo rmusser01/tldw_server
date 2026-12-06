@@ -7,8 +7,19 @@ import { useDocumentTTS } from "@/hooks/document-workspace/useDocumentTTS"
 
 const mocks = vi.hoisted(() => ({
   fetchTldwVoices: vi.fn(async () => []),
+  synthesizeSpeech: vi.fn(async () => new ArrayBuffer(8)),
   getTldwTTSModel: vi.fn(async () => "KittenML/kitten-tts-nano-0.8"),
   getTldwTTSVoice: vi.fn(async () => "Bella")
+}))
+
+const requestScope = { config: { serverUrl: "http://fixture.test", authMode: "multi-user" }, userId: "alice" }
+vi.mock("@/services/tldw", () => ({ tldwClient: { synthesizeSpeech: mocks.synthesizeSpeech } }))
+vi.mock("@/hooks/document-workspace/useDocumentOperation", () => ({
+  useDocumentOperation: () => ({
+    requestScope,
+    signal: new AbortController().signal,
+    isCurrent: () => true
+  })
 }))
 
 vi.mock("@/services/tldw/audio-voices", () => ({
@@ -62,11 +73,6 @@ describe("useDocumentTTS", () => {
   it("uses configured tldw model and voice when speaking", async () => {
     vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:tts-audio")
     vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {})
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      blob: vi.fn().mockResolvedValue(new Blob(["audio"]))
-    })
-    vi.stubGlobal("fetch", fetchMock)
 
     class MockAudio {
       paused = true
@@ -108,17 +114,14 @@ describe("useDocumentTTS", () => {
       await result.current.speak("Read this text")
     })
 
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/api/v1/audio/speech",
+    expect(mocks.synthesizeSpeech).toHaveBeenCalledWith(
+      "Read this text",
       expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({
-          input: "Read this text",
-          voice: "Bella",
-          model: "KittenML/kitten-tts-nano-0.8",
-          speed: 1,
-          response_format: "mp3"
-        })
+        voice: "Bella",
+        model: "KittenML/kitten-tts-nano-0.8",
+        speed: 1,
+        responseFormat: "mp3",
+        requestScope
       })
     )
 
@@ -129,11 +132,6 @@ describe("useDocumentTTS", () => {
     mocks.getTldwTTSVoice.mockResolvedValue("Jasper")
     vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:tts-audio")
     vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {})
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      blob: vi.fn().mockResolvedValue(new Blob(["audio"]))
-    })
-    vi.stubGlobal("fetch", fetchMock)
 
     class MockAudio {
       paused = true
@@ -175,19 +173,76 @@ describe("useDocumentTTS", () => {
       await result.current.speak("Configured voice text")
     })
 
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/api/v1/audio/speech",
+    expect(mocks.synthesizeSpeech).toHaveBeenCalledWith(
+      "Configured voice text",
       expect.objectContaining({
-        body: JSON.stringify({
-          input: "Configured voice text",
-          voice: "Jasper",
-          model: "KittenML/kitten-tts-nano-0.8",
-          speed: 1,
-          response_format: "mp3"
-        })
+        voice: "Jasper",
+        model: "KittenML/kitten-tts-nano-0.8",
+        speed: 1,
+        responseFormat: "mp3",
+        requestScope
       })
     )
     expect(result.current.voice).toBe("Jasper")
+  })
+
+  it("revokes the object URL when audio playback errors", async () => {
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:tts-error")
+    const revokeSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => {})
+
+    let lastAudio: any = null
+    class MockAudio {
+      paused = true
+      ended = false
+      duration = 0
+      currentTime = 0
+      volume = 1
+      onended: (() => void) | null = null
+      onerror: (() => void) | null = null
+      onplay: (() => void) | null = null
+      onpause: (() => void) | null = null
+      ontimeupdate: (() => void) | null = null
+
+      constructor(public src: string) {
+        lastAudio = this
+      }
+
+      pause() {
+        this.paused = true
+        this.onpause?.()
+      }
+
+      play() {
+        this.paused = false
+        this.onplay?.()
+        return Promise.resolve()
+      }
+    }
+
+    vi.stubGlobal("Audio", MockAudio)
+
+    const { result } = renderHook(() => useDocumentTTS(), {
+      wrapper: buildWrapper()
+    })
+
+    await waitFor(() => {
+      expect(result.current.voicesLoading).toBe(false)
+    })
+
+    await act(async () => {
+      await result.current.speak("Broken audio")
+    })
+
+    expect(revokeSpy).not.toHaveBeenCalledWith("blob:tts-error")
+
+    act(() => {
+      lastAudio?.onerror?.()
+    })
+
+    expect(revokeSpy).toHaveBeenCalledWith("blob:tts-error")
+    expect(result.current.state.error).toBe("Failed to play audio")
   })
 
   it("does not overwrite a user-selected voice when configured voice resolves later", async () => {

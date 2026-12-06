@@ -3,9 +3,11 @@ from pathlib import Path
 
 import pytest
 
+from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_test_user
+
 
 @pytest.mark.asyncio
-async def test_create_virtual_key_and_budget_checks(tmp_path):
+async def test_create_virtual_key_and_budget_checks(tmp_path, fresh_services):
     # Configure SQLite for AuthNZ
     os.environ['AUTH_MODE'] = 'single_user'
     db_path = tmp_path / 'users.db'
@@ -13,21 +15,17 @@ async def test_create_virtual_key_and_budget_checks(tmp_path):
 
     # Reset singletons
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
-    from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool, get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
     reset_settings()
-    await reset_db_pool()
 
     pool = await get_db_pool()
     ensure_authnz_tables(Path(pool.db_path))
 
-    # Create a dummy user for FK
-    async with pool.transaction() as conn:
-        await conn.execute(
-            "INSERT INTO users (username, email, password_hash, is_active) VALUES (?, ?, ?, 1)",
-            ("bob", "bob@example.com", "x"),
-        )
-    user_id = await pool.fetchval("SELECT id FROM users WHERE username = ?", "bob")
+    # Create a dummy user for FK through the guarded write path.
+    user_id = await create_authnz_test_user(
+        pool, username="bob", email="bob@example.com"
+    )
 
     # Create a virtual key
     from tldw_Server_API.app.core.AuthNZ.api_key_manager import APIKeyManager

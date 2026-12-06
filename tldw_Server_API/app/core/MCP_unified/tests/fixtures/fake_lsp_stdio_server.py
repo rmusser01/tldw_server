@@ -25,11 +25,18 @@ def main() -> int:
             if method == "exit":
                 _write_trace(trace_path, methods)
                 return 0
+            if method in {"textDocument/didOpen", "textDocument/didChange"}:
+                _publish_fake_diagnostics(payload.get("params") or {})
             continue
 
         request_id = payload["id"]
         params = payload.get("params") or {}
         if method == "initialize":
+            if params.get("fail_initialize") or (
+                len(sys.argv) > 2 and sys.argv[2] == "--fail-initialize"
+            ):
+                _write_error(request_id, code=-32000, message="initialize failed")
+                continue
             _write_response(
                 request_id,
                 {
@@ -41,6 +48,33 @@ def main() -> int:
             _write_response(request_id, None)
         elif method == "test/echo":
             _write_response(request_id, {"value": params.get("value"), "request_id": request_id})
+        elif method == "test/server_request_same_id":
+            _write_payload(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "method": "workspace/configuration",
+                    "params": {"items": [{"section": "ruff"}, {"section": "pylsp"}]},
+                }
+            )
+            config_reply = _read_message()
+            _write_payload(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "method": "client/registerCapability",
+                    "params": {"registrations": []},
+                }
+            )
+            register_reply = _read_message()
+            _write_response(
+                request_id,
+                {
+                    "request_id": request_id,
+                    "config_reply": config_reply[1] if config_reply else None,
+                    "register_reply": register_reply[1] if register_reply else None,
+                },
+            )
         elif method == "test/sleep":
             time.sleep(float(params.get("seconds", 1)))
             _write_response(request_id, {"slept": True})
@@ -50,6 +84,36 @@ def main() -> int:
             _write_response(request_id, {"ok": True})
         elif method == "test/crash":
             return 42
+        elif method == "textDocument/formatting":
+            _write_response(
+                request_id,
+                [{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}}, "newText": "x = 1"}],
+            )
+        elif method == "textDocument/codeAction":
+            text_doc = params.get("textDocument") or {}
+            uri = text_doc.get("uri", "")
+            _write_response(
+                request_id,
+                [
+                    {
+                        "title": "Fix unused import",
+                        "kind": "quickfix",
+                        "edit": {
+                            "changes": {
+                                uri: [
+                                    {
+                                        "range": {
+                                            "start": {"line": 0, "character": 0},
+                                            "end": {"line": 1, "character": 0},
+                                        },
+                                        "newText": "# cleaned\n",
+                                    }
+                                ]
+                            }
+                        },
+                    }
+                ],
+            )
         elif method == "textDocument/definition":
             _write_response(
                 request_id,
@@ -116,6 +180,56 @@ def _write_trace(trace_path: Path | None, methods: list[str]) -> None:
     if trace_path is None:
         return
     trace_path.write_text(json.dumps({"methods": methods}), encoding="utf-8")
+
+
+def _publish_fake_diagnostics(params: dict[str, Any]) -> None:
+    text_doc = params.get("textDocument")
+    if not isinstance(text_doc, dict):
+        return
+    uri = text_doc.get("uri")
+    version = text_doc.get("version")
+    if not isinstance(uri, str):
+        return
+    if isinstance(version, int) and version > 1:
+        # Simulate a stale in-flight diagnostic from the previous document version arriving first.
+        _write_payload(
+            {
+                "jsonrpc": "2.0",
+                "method": "textDocument/publishDiagnostics",
+                "params": {
+                    "uri": uri,
+                    "version": version - 1,
+                    "diagnostics": [
+                        {
+                            "range": _sample_range(),
+                            "severity": 2,
+                            "code": "STALE",
+                            "source": "ruff",
+                            "message": f"stale diagnostic v{version - 1} for {uri}",
+                        }
+                    ],
+                },
+            }
+        )
+    _write_payload(
+        {
+            "jsonrpc": "2.0",
+            "method": "textDocument/publishDiagnostics",
+            "params": {
+                "uri": uri,
+                "version": version,
+                "diagnostics": [
+                    {
+                        "range": _sample_range(),
+                        "severity": 2,
+                        "code": "F401",
+                        "source": "ruff",
+                        "message": f"diagnostic v{version} for {uri.rsplit('/', 1)[-1]}",
+                    }
+                ],
+            },
+        }
+    )
 
 
 def _sample_range() -> dict[str, dict[str, int]]:

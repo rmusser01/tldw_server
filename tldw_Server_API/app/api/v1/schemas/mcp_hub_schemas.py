@@ -230,6 +230,9 @@ class WorkspaceSetObjectResponse(BaseModel):
     owner_scope_type: ScopeType
     owner_scope_id: int | None = None
     is_active: bool
+    member_workspace_ids: list[str] | None = Field(
+        default=None, description="Ordered workspace IDs included in catalog responses.",
+    )
     readiness_summary: WorkspaceSourceReadinessSummaryResponse | None = None
     created_by: int | None = None
     updated_by: int | None = None
@@ -605,6 +608,95 @@ class ToolRegistryModuleResponse(BaseModel):
 class ToolRegistrySummaryResponse(BaseModel):
     entries: list[ToolRegistryEntryResponse] = Field(default_factory=list)
     modules: list[ToolRegistryModuleResponse] = Field(default_factory=list)
+
+
+McpHubDisplayState = Literal["needs_setup", "checking", "ready", "needs_attention", "no_tools", "stale"]
+McpHubReasonCode = Literal[
+    "not_configured",
+    "preflight_failed",
+    "discovery_not_run",
+    "auth_missing",
+    "runtime_unavailable",
+    "unreachable",
+    "discovery_failed",
+    "no_tools_returned",
+    "config_changed",
+    "catalog_expired",
+    "partial_capability",
+]
+McpHubReadinessAction = Literal[
+    "add_server",
+    "edit_config",
+    "open_credentials",
+    "refresh_discovery",
+    "validate",
+    "view_details",
+    "open_tool_catalog",
+    "open_audit",
+]
+McpHubCredentialState = Literal[
+    "not_required",
+    "required_missing",
+    "configured",
+    "legacy_fallback",
+    "unknown",
+]
+McpHubOperationType = Literal["validation", "discovery"]
+
+
+class McpHubCurrentOperationResponse(BaseModel):
+    """In-flight MCP Hub readiness operation shown without secret material."""
+
+    operation_type: McpHubOperationType
+    started_at: datetime | str | None = None
+    message: str | None = None
+
+
+class McpHubDiscoveryRefreshResultResponse(BaseModel):
+    """Sanitized result summary for an external-server discovery refresh."""
+
+    refreshed_servers: int = 0
+    total_servers: int = 0
+    virtual_tools: int = 0
+    errors: dict[str, str] = Field(default_factory=dict)
+
+
+class McpServerReadinessResponse(BaseModel):
+    """Per-server MCP Hub setup and tool-catalog readiness state."""
+
+    server_id: str
+    server_name: str
+    display_state: McpHubDisplayState
+    credential_state: McpHubCredentialState
+    tool_count: int
+    reason_codes: list[McpHubReasonCode] = Field(default_factory=list)
+    primary_reason_code: McpHubReasonCode | None = None
+    allowed_actions: list[McpHubReadinessAction] = Field(default_factory=list)
+    message: str
+    current_operation: McpHubCurrentOperationResponse | None = None
+    last_validation_at: datetime | str | None = None
+    last_discovery_at: datetime | str | None = None
+    last_successful_discovery_at: datetime | str | None = None
+    last_error_category: str | None = None
+    last_error_message: str | None = None
+    refresh_result: McpHubDiscoveryRefreshResultResponse | None = None
+
+
+class McpHubReadinessResponse(BaseModel):
+    """Aggregate MCP Hub readiness summary for the caller's visible servers."""
+
+    display_state: McpHubDisplayState
+    reason_codes: list[McpHubReasonCode] = Field(default_factory=list)
+    primary_reason_code: McpHubReasonCode | None = None
+    allowed_actions: list[McpHubReadinessAction] = Field(default_factory=list)
+    message: str
+    servers: list[McpServerReadinessResponse] = Field(default_factory=list)
+    total_servers: int = 0
+    ready_server_count: int = 0
+    checking_server_count: int = 0
+    attention_server_count: int = 0
+    no_tool_server_count: int = 0
+    stale_server_count: int = 0
 
 
 class ExternalServerCreateRequest(BaseModel):

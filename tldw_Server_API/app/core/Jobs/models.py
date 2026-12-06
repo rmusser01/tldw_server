@@ -4,6 +4,15 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+TERMINAL_JOB_STATUSES: frozenset[str] = frozenset(
+    {"completed", "failed", "cancelled", "quarantined"}
+)
+
+
+def is_terminal_job_status(value: Any) -> bool:
+    """Return whether a value is a canonical terminal Jobs status."""
+    return isinstance(value, str) and value in TERMINAL_JOB_STATUSES
+
 
 @dataclass
 class JobRecord:
@@ -36,3 +45,8 @@ class JobRecord:
     created_at: datetime | None
     updated_at: datetime | None
     completed_at: datetime | None
+    resource: str | None = None
+    resource_authority_uuid: str | None = None
+    resource_generation: int | None = None
+    resource_settings_json: str | None = None
+    resource_settings_fingerprint: str | None = None

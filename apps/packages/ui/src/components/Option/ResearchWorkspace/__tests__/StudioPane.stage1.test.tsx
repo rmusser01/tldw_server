@@ -1,9 +1,11 @@
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { Modal } from "antd"
 import type { AudioGenerationSettings, WorkspaceSource } from "@/types/workspace"
 import { StudioPane } from "../StudioPane"
+import { buildUnknownResearchWorkspaceCapabilities } from "../research-workspace-capabilities"
+import { createGroundedClaimVerification } from "./studio-test-fixtures"
 
 const {
   mockAddArtifact,
@@ -14,6 +16,7 @@ const {
   mockMessageSuccess,
   mockMessageError,
   mockMessageInfo,
+  mockMessageOpen,
   mockGenerateFlashcardsService,
   mockCreateFlashcardsBulk,
   mockRagSearch,
@@ -23,7 +26,11 @@ const {
   mockCreateChatCompletion,
   mockGetMediaDetails,
   mockUpsertWorkspace,
+  mockGenerateResearchWorkspaceArtifact,
   mockGetChatModels,
+  mockGetModel,
+  mockFetchTtsProviders,
+  mockFetchTldwTtsModels,
   messageOptionStoreState,
   chatModelSettingsStoreState,
   baseAudioSettings,
@@ -38,6 +45,7 @@ const {
   const messageSuccess = vi.fn()
   const messageError = vi.fn()
   const messageInfo = vi.fn()
+  const messageOpen = vi.fn()
   const generateFlashcardsService = vi.fn()
   const createFlashcardsBulk = vi.fn()
   const ragSearch = vi.fn()
@@ -47,7 +55,11 @@ const {
   const createChatCompletion = vi.fn()
   const getMediaDetails = vi.fn()
   const upsertWorkspace = vi.fn()
+  const generateResearchWorkspaceArtifact = vi.fn()
   const getChatModels = vi.fn()
+  const getModel = vi.fn()
+  const fetchTtsProviders = vi.fn()
+  const fetchTldwTtsModels = vi.fn()
   const defaultAudioSettings: AudioGenerationSettings = {
     provider: "browser",
     model: "kokoro",
@@ -128,6 +140,7 @@ const {
     mockMessageSuccess: messageSuccess,
     mockMessageError: messageError,
     mockMessageInfo: messageInfo,
+    mockMessageOpen: messageOpen,
     mockGenerateFlashcardsService: generateFlashcardsService,
     mockCreateFlashcardsBulk: createFlashcardsBulk,
     mockRagSearch: ragSearch,
@@ -137,7 +150,11 @@ const {
     mockCreateChatCompletion: createChatCompletion,
     mockGetMediaDetails: getMediaDetails,
     mockUpsertWorkspace: upsertWorkspace,
+    mockGenerateResearchWorkspaceArtifact: generateResearchWorkspaceArtifact,
     mockGetChatModels: getChatModels,
+    mockGetModel: getModel,
+    mockFetchTtsProviders: fetchTtsProviders,
+    mockFetchTldwTtsModels: fetchTldwTtsModels,
     messageOptionStoreState: messageOptionState,
     chatModelSettingsStoreState: chatModelSettingsState,
     baseAudioSettings: defaultAudioSettings,
@@ -182,6 +199,14 @@ vi.mock("@/services/tldw/audio-voices", () => ({
   fetchTldwVoiceCatalog: vi.fn().mockResolvedValue([])
 }))
 
+vi.mock("@/services/tldw/audio-providers", () => ({
+  fetchTtsProviders: mockFetchTtsProviders
+}))
+
+vi.mock("@/services/tldw/audio-models", () => ({
+  fetchTldwTtsModels: mockFetchTldwTtsModels
+}))
+
 vi.mock("@/services/tts-provider", () => ({
   inferTldwProviderFromModel: vi.fn().mockReturnValue(null)
 }))
@@ -200,10 +225,14 @@ vi.mock("@/services/flashcards", () => ({
   })
 }))
 
+vi.mock("@/services/researchWorkspaceArtifacts", () => ({
+  generateResearchWorkspaceArtifact: mockGenerateResearchWorkspaceArtifact
+}))
+
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
     ragSearch: mockRagSearch,
-    synthesizeSpeech: mockSynthesizeSpeech,
+    synthesizeSpeechDetailed: mockSynthesizeSpeech,
     generateSlidesFromMedia: mockGenerateSlidesFromMedia,
     listVisualStyles: vi.fn().mockResolvedValue([]),
     createChatCompletion: mockCreateChatCompletion,
@@ -217,6 +246,8 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
 vi.mock("@/services/tldw", () => ({
   tldwModels: {
     getChatModels: mockGetChatModels,
+    clearCache: vi.fn(async () => undefined),
+    getModel: mockGetModel,
     getProviderDisplayName: (provider: string) => provider
   }
 }))
@@ -234,9 +265,10 @@ vi.mock("@/store/model", () => ({
 }))
 
 vi.mock("@/store/workspace", () => ({
-  useWorkspaceStore: (
+  hasResearchWorkspaceMigrationTombstone: () => false,
+  useWorkspaceStore: Object.assign((
     selector: (state: typeof workspaceStoreState) => unknown
-  ) => selector(workspaceStoreState)
+  ) => selector(workspaceStoreState), { getState: () => workspaceStoreState })
 }))
 
 vi.mock("antd", async () => {
@@ -246,7 +278,7 @@ vi.mock("antd", async () => {
     message: {
       useMessage: () => [
         {
-          open: vi.fn(),
+          open: mockMessageOpen,
           warning: vi.fn(),
           destroy: vi.fn(),
           success: mockMessageSuccess,
@@ -308,8 +340,8 @@ const createChatCompletionResponse = (
     }
   )
 
-const renderStudioPane = () => {
-  const renderResult = render(<StudioPane />)
+const renderStudioPane = (props: React.ComponentProps<typeof StudioPane> = {}) => {
+  const renderResult = render(<StudioPane {...props} />)
   expandOutputTypesSection()
   const moreOutputsToggle = screen.queryByRole("button", {
     name: /More outputs/i
@@ -324,7 +356,9 @@ const renderStudioPane = () => {
 describe("StudioPane Stage 1 generation lifecycle control", () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    localStorage.removeItem("tldw:research-workspace:recent-output-types:v1")
+    if (typeof localStorage.removeItem === "function") {
+      localStorage.removeItem("tldw:research-workspace:recent-output-types:v1")
+    }
 
     workspaceStoreState.selectedSourceIds = ["source-1"]
     workspaceStoreState.selectedSourceFolderIds = []
@@ -377,7 +411,8 @@ describe("StudioPane Stage 1 generation lifecycle control", () => {
               ? {
                   ...artifact,
                   status,
-                  ...updates
+                  ...updates,
+                  ...(status === "completed" ? { completedAt: updates.completedAt ?? new Date() } : {})
                 }
               : artifact
         )
@@ -417,7 +452,16 @@ describe("StudioPane Stage 1 generation lifecycle control", () => {
       flashcards: [{ front: "Term", back: "Definition" }],
       count: 1
     })
-    mockSynthesizeSpeech.mockResolvedValue(new ArrayBuffer(8))
+    mockGenerateResearchWorkspaceArtifact.mockResolvedValue({
+      artifact_type: "audio_overview",
+      content: "Audio script",
+      data: {},
+      claim_verification: createGroundedClaimVerification()
+    })
+    mockSynthesizeSpeech.mockResolvedValue({
+      buffer: new ArrayBuffer(8),
+      fallbackUsed: false
+    })
     mockGenerateSlidesFromMedia.mockResolvedValue({
       id: "presentation-1",
       title: "Generated Slides",
@@ -427,6 +471,239 @@ describe("StudioPane Stage 1 generation lifecycle control", () => {
       created_at: "2026-02-18T00:00:00.000Z"
     })
     mockGetChatModels.mockResolvedValue([])
+    mockGetModel.mockResolvedValue(null)
+    mockFetchTtsProviders.mockResolvedValue(null)
+    mockFetchTldwTtsModels.mockResolvedValue([])
+  })
+
+  it("starts a workspace agent task from studio context", () => {
+    const onStartWorkspaceTask = vi.fn()
+    workspaceStoreState.generatedArtifacts = [
+      {
+        id: "artifact-1",
+        type: "summary",
+        title: "Current Summary",
+        status: "completed",
+        content: "A generated summary.",
+        createdAt: new Date("2026-02-18T00:00:00.000Z")
+      }
+    ]
+
+    renderStudioPane({ onStartWorkspaceTask })
+
+    fireEvent.click(screen.getByRole("button", { name: "Start workspace task" }))
+
+    expect(onStartWorkspaceTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: expect.stringContaining("Studio"),
+        description: expect.stringContaining("DSPy Prompting Talk"),
+        metadata: expect.objectContaining({
+          entrypoint: "studio",
+          selectedSourceIds: ["source-1"],
+          selectedSourceTitles: ["DSPy Prompting Talk"],
+          artifactIds: ["artifact-1"],
+          artifactTitles: ["Current Summary"]
+        })
+      })
+    )
+  })
+
+  it("starts a workspace agent task when generated artifacts are not hydrated", () => {
+    const onStartWorkspaceTask = vi.fn()
+    workspaceStoreState.generatedArtifacts = undefined as any
+
+    renderStudioPane({ onStartWorkspaceTask })
+
+    fireEvent.click(screen.getByRole("button", { name: "Start workspace task" }))
+
+    expect(onStartWorkspaceTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          artifactIds: [],
+          artifactTitles: []
+        })
+      })
+    )
+  })
+
+  it("includes selected sources that are not yet usable in studio workspace task metadata", () => {
+    const onStartWorkspaceTask = vi.fn()
+    workspaceStoreState.sources = [
+      {
+        id: "source-ready",
+        mediaId: 101,
+        title: "Ready Transcript",
+        type: "video",
+        status: "ready",
+        addedAt: new Date("2026-02-18T00:00:00.000Z")
+      },
+      {
+        id: "source-processing",
+        mediaId: 202,
+        title: "Still Indexing Interview",
+        type: "audio",
+        status: "processing",
+        addedAt: new Date("2026-02-18T00:00:00.000Z")
+      }
+    ]
+    workspaceStoreState.selectedSourceIds = ["source-ready", "source-processing"]
+
+    renderStudioPane({ onStartWorkspaceTask })
+
+    fireEvent.click(screen.getByRole("button", { name: "Start workspace task" }))
+
+    expect(onStartWorkspaceTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        description: expect.stringContaining("Still Indexing Interview"),
+        metadata: expect.objectContaining({
+          selectedSourceIds: ["source-ready", "source-processing"],
+          selectedSourceTitles: ["Ready Transcript", "Still Indexing Interview"]
+        })
+      })
+    )
+  })
+
+  it("caps selected source ids in studio workspace task metadata", () => {
+    const onStartWorkspaceTask = vi.fn()
+    workspaceStoreState.sources = Array.from({ length: 6 }, (_, index) => ({
+      id: `source-${index + 1}`,
+      mediaId: index + 1,
+      title: `Source ${index + 1}`,
+      type: "pdf" as const,
+      status: "ready" as const,
+      addedAt: new Date("2026-02-18T00:00:00.000Z")
+    }))
+    workspaceStoreState.selectedSourceIds = workspaceStoreState.sources.map(
+      (source) => source.id
+    )
+
+    renderStudioPane({ onStartWorkspaceTask })
+
+    fireEvent.click(screen.getByRole("button", { name: "Start workspace task" }))
+
+    expect(onStartWorkspaceTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          selectedSourceIds: ["source-1", "source-2", "source-3", "source-4", "source-5"],
+          selectedSourceTitles: ["Source 1", "Source 2", "Source 3", "Source 4", "Source 5"],
+          selectedSourceCount: 6
+        })
+      })
+    )
+  })
+
+  it("exposes accessible names for studio option controls", () => {
+    renderStudioPane()
+
+    fireEvent.click(screen.getByRole("button", { name: /Studio Options/i }))
+
+    const modelRuntime = screen.getByRole("region", { name: "Model Runtime" })
+    expect(within(modelRuntime).getByLabelText("API Provider")).toBeInTheDocument()
+    expect(within(modelRuntime).getByLabelText("Model")).toBeInTheDocument()
+    expect(within(modelRuntime).getByLabelText("Claims verifier provider")).toBeInTheDocument()
+    expect(within(modelRuntime).getByLabelText("Claims verifier model")).toBeInTheDocument()
+    expect(
+      within(modelRuntime).getByText(
+        "Claims verification uses the Studio generation model unless you choose a verifier or the server config sets one."
+      )
+    ).toBeInTheDocument()
+    expect(
+      within(modelRuntime).getByRole("slider", { name: "Temperature" })
+    ).toBeInTheDocument()
+    expect(within(modelRuntime).getByRole("slider", { name: "Top P" })).toBeInTheDocument()
+    expect(within(modelRuntime).getByLabelText("Max Tokens")).toBeInTheDocument()
+
+    const ragSettings = screen.getByRole("region", { name: "RAG Settings" })
+    expect(within(ragSettings).getByLabelText("Search Mode")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: /Audio Settings/i }))
+    const audioSettings = screen.getByTestId("studio-audio-settings-accordion")
+    expect(within(audioSettings).getByLabelText("TTS Provider")).toBeInTheDocument()
+    expect(within(audioSettings).getByRole("slider", { name: "Speed" })).toBeInTheDocument()
+    expect(within(audioSettings).getByLabelText("Output Format")).toBeInTheDocument()
+    expect(within(audioSettings).getByLabelText("Flashcard Deck")).toBeInTheDocument()
+  })
+
+  it("shows discovered TTS gateway policy controls only when explicitly supported", async () => {
+    workspaceStoreState.audioSettings = {
+      ...baseAudioSettings,
+      provider: "tldw",
+      model: "voice-model",
+      voice: "alloy",
+      backend: "gateway:Company",
+      allowFallback: false
+    }
+    mockFetchTtsProviders.mockResolvedValue({
+      supports_explicit_backend: true,
+      providers: {
+        "gateway:Company": {
+          display_name: "Company Voice Gateway",
+          models: ["voice-model"],
+          default_model: "voice-model"
+        },
+        "gateway:Backup": {
+          display_name: "Backup Voice Gateway",
+          models: ["backup-model"],
+          default_model: "backup-model",
+          model_capabilities: {
+            "backup-model": { default_voice: "backup-voice" }
+          }
+        }
+      },
+      voices: {}
+    })
+    mockFetchTldwTtsModels.mockResolvedValue([
+      { id: "voice-model", label: "voice-model" }
+    ])
+
+    renderStudioPane()
+    fireEvent.click(screen.getByRole("button", { name: /Audio Settings/i }))
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("TTS Backend")).toBeInTheDocument()
+    })
+    expect(screen.getByText("Company Voice Gateway")).toBeInTheDocument()
+    expect(screen.getByLabelText("Allow configured fallback")).not.toBeChecked()
+    expect(mockFetchTldwTtsModels).toHaveBeenCalledWith("gateway:Company")
+
+    fireEvent.mouseDown(screen.getByLabelText("TTS Backend"))
+    fireEvent.click(
+      await screen.findByText("Backup Voice Gateway", {
+        selector: ".ant-select-item-option-content"
+      })
+    )
+    expect(mockSetAudioSettings).toHaveBeenCalledWith({
+      backend: "gateway:Backup",
+      allowFallback: false,
+      model: "backup-model",
+      voice: "backup-voice"
+    })
+  })
+
+  it("hides TTS gateway policy controls without an explicit support signal", async () => {
+    workspaceStoreState.audioSettings = {
+      ...baseAudioSettings,
+      provider: "tldw",
+      backend: "gateway:Company"
+    }
+    mockFetchTtsProviders.mockResolvedValue({
+      supports_explicit_backend: false,
+      providers: {
+        "gateway:Company": { display_name: "Company Voice Gateway" }
+      },
+      voices: {}
+    })
+
+    renderStudioPane()
+    fireEvent.click(screen.getByRole("button", { name: /Audio Settings/i }))
+
+    await waitFor(() => {
+      expect(mockFetchTtsProviders).toHaveBeenCalled()
+    })
+    expect(screen.queryByLabelText("TTS Backend")).not.toBeInTheDocument()
+    expect(
+      screen.queryByLabelText("Allow configured fallback")
+    ).not.toBeInTheDocument()
   })
 
   it("shows cancel control during generation and aborts active run", async () => {
@@ -716,6 +993,28 @@ describe("StudioPane Stage 1 generation lifecycle control", () => {
     renderStudioPane()
 
     expect(screen.getByText(/select a chat model/i)).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Summary" })).toBeDisabled()
+    fireEvent.click(screen.getByRole("button", { name: "Summary" }))
+    expect(mockAddArtifact).not.toHaveBeenCalled()
+    expect(mockCreateChatCompletion).not.toHaveBeenCalled()
+  })
+
+  it("shows provider-specific Studio capability blocks before generation", () => {
+    const capabilities = buildUnknownResearchWorkspaceCapabilities()
+    capabilities.capabilities.artifact_text_generation = {
+      status: "unavailable",
+      mode: "block",
+      dependencies: ["llm"],
+      reason_code: "provider_unavailable"
+    }
+
+    renderStudioPane({ researchWorkspaceCapabilities: capabilities })
+
+    expect(
+      screen.getByText(
+        "Summary is unavailable because the model provider is unavailable. Open model settings or retry status."
+      )
+    ).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Summary" })).toBeDisabled()
     fireEvent.click(screen.getByRole("button", { name: "Summary" }))
     expect(mockAddArtifact).not.toHaveBeenCalled()
@@ -1236,18 +1535,25 @@ describe("StudioPane Stage 1 generation lifecycle control", () => {
     expect(mockRagSearch).not.toHaveBeenCalled()
   })
 
-  it("uses selected source content directly for slides fallback generation", async () => {
-    mockGenerateSlidesFromMedia.mockRejectedValue(new Error("Slides API unavailable"))
+  it.each([404, 405, 501])(
+  "completes slides artifacts from usable markdown when the API is unsupported (%s)",
+  async (status) => {
+    mockGenerateSlidesFromMedia.mockRejectedValue(
+      Object.assign(new Error("Slides API unavailable"), {
+        status,
+        details: { detail: "Not Found" },
+      }),
+    )
     mockGetMediaDetails.mockResolvedValue({
       source: { title: "DSPy Prompting Talk" },
       content: {
-        text: "Project Falcon launched in March 2026 and improved retention by 18 percent."
-      }
+        text: "Project Falcon launched in March 2026 and improved retention by 18 percent.",
+      },
     })
     mockCreateChatCompletion.mockResolvedValue(
       createChatCompletionResponse(
-        "# Project Falcon Review\n\n## Slide 1: Overview\n- Project Falcon launched in March 2026.\n\n## Slide 2: Outcomes\n- Retention improved by 18 percent."
-      )
+        "# Project Falcon Review\n\n## Slide 1: Overview\n- Project Falcon launched in March 2026.\n\n## Slide 2: Outcomes\n- Retention improved by 18 percent.",
+      ),
     )
 
     renderStudioPane()
@@ -1260,15 +1566,24 @@ describe("StudioPane Stage 1 generation lifecycle control", () => {
 
     const slidesRequest = mockCreateChatCompletion.mock.calls[0]?.[0]
     expect(slidesRequest).toMatchObject({
-      model: "gpt-4o-mini"
+      model: "gpt-4o-mini",
     })
     expect(slidesRequest.messages?.[0]?.content).toContain(
-      "source-grounded presentation writer"
+      "source-grounded presentation writer",
     )
     expect(slidesRequest.messages?.[1]?.content).toContain("Project Falcon")
     expect(slidesRequest.messages?.[1]?.content).toContain("March 2026")
     expect(mockRagSearch).not.toHaveBeenCalled()
-  })
+    expect(mockUpdateArtifactStatus).toHaveBeenCalledWith(
+      expect.stringMatching(/^artifact-/),
+      "completed",
+      expect.objectContaining({
+        content: expect.stringContaining("# Project Falcon"),
+        presentationId: undefined,
+      }),
+    )
+  },
+)
 
   it("falls back to the default summary instruction when no custom prompt is set", async () => {
     messageOptionStoreState.ragAdvancedOptions = {
@@ -1309,7 +1624,284 @@ describe("StudioPane Stage 1 generation lifecycle control", () => {
     expect(mockCreateChatCompletion).not.toHaveBeenCalled()
   })
 
-  it("passes the selected model runtime through to slides generation", async () => {
+  it("gates stale tldw model selections before summary generation", async () => {
+    messageOptionStoreState.selectedModel = "tldw:gemma3:1b"
+    mockGetChatModels.mockResolvedValue([
+      {
+        id: "ollama/gemma3:1b",
+        name: "gemma3:1b",
+        provider: "ollama",
+        type: "chat"
+      }
+    ])
+    const capabilities = buildUnknownResearchWorkspaceCapabilities()
+
+    renderStudioPane({ researchWorkspaceCapabilities: capabilities })
+
+    await waitFor(() => {
+      expect(mockGetChatModels).toHaveBeenCalled()
+    })
+
+    expect(
+      screen.getByText(/selected Studio model is no longer available/i)
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText(/Summary may be degraded\. You can still try it\./i)
+    ).not.toBeInTheDocument()
+
+    const summaryButton = screen.getByRole("button", { name: "Summary" })
+    expect(summaryButton).toBeDisabled()
+
+    fireEvent.click(summaryButton)
+
+    expect(mockAddArtifact).not.toHaveBeenCalled()
+    expect(mockUpdateArtifactStatus).not.toHaveBeenCalled()
+    expect(mockCreateChatCompletion).not.toHaveBeenCalled()
+  })
+
+  it("shows readiness details when the selected Studio model is unavailable", async () => {
+    messageOptionStoreState.selectedModel = "ollama/gemma3:1b"
+    mockGetChatModels.mockResolvedValue([])
+    mockGetModel.mockResolvedValue({
+      id: "ollama/gemma3:1b",
+      name: "gemma3:1b",
+      provider: "ollama",
+      type: "chat",
+      providerEnabled: false,
+      availability: "unavailable",
+      readinessReasonCode: "egress_blocked",
+      readinessMessage: "Ollama is configured, but the endpoint is blocked by server egress policy: Port not allowed: 11434.",
+      chatProvider: "ollama"
+    })
+
+    renderStudioPane()
+
+    await waitFor(() => {
+      expect(mockGetModel).toHaveBeenCalledWith("ollama/gemma3:1b")
+    })
+
+    expect(
+      screen.getByText(/endpoint is blocked by server egress policy/i)
+    ).toBeInTheDocument()
+
+    const summaryButton = screen.getByRole("button", { name: "Summary" })
+    expect(summaryButton).toBeDisabled()
+
+    fireEvent.click(summaryButton)
+
+    expect(mockAddArtifact).not.toHaveBeenCalled()
+    expect(mockUpdateArtifactStatus).not.toHaveBeenCalled()
+    expect(mockCreateChatCompletion).not.toHaveBeenCalled()
+  })
+
+  it("keeps provider-qualified unavailable selections blocked while readiness details load", async () => {
+    messageOptionStoreState.selectedModel = "ollama/gemma3:1b"
+    mockGetChatModels.mockResolvedValue([])
+    mockGetModel.mockImplementation(() => new Promise(() => {}))
+
+    renderStudioPane()
+
+    await waitFor(() => {
+      expect(mockGetModel).toHaveBeenCalledWith("ollama/gemma3:1b")
+    })
+
+    expect(
+      screen.getByText(/not available in the current chat model catalog/i)
+    ).toBeInTheDocument()
+
+    const summaryButton = screen.getByRole("button", { name: "Summary" })
+    expect(summaryButton).toBeDisabled()
+
+    fireEvent.click(summaryButton)
+
+    expect(mockAddArtifact).not.toHaveBeenCalled()
+    expect(mockUpdateArtifactStatus).not.toHaveBeenCalled()
+    expect(mockCreateChatCompletion).not.toHaveBeenCalled()
+  })
+
+  it("does not show catalog-missing model warnings while chat models are loading", () => {
+    messageOptionStoreState.selectedModel = "ollama/gemma3:1b"
+    mockGetChatModels.mockImplementation(() => new Promise(() => {}))
+
+    renderStudioPane()
+
+    expect(
+      screen.queryByText(/not available in the current chat model catalog/i)
+    ).not.toBeInTheDocument()
+  })
+
+  it("keeps configured provider-qualified model selections available for summary generation", async () => {
+    messageOptionStoreState.selectedModel = "ollama/gemma3:1b"
+    mockGetChatModels.mockResolvedValue([
+      {
+        id: "ollama/gemma3:1b",
+        name: "gemma3:1b",
+        provider: "ollama",
+        type: "chat"
+      }
+    ])
+
+    renderStudioPane()
+
+    await waitFor(() => {
+      expect(mockGetChatModels).toHaveBeenCalled()
+    })
+
+    const summaryButton = screen.getByRole("button", { name: "Summary" })
+    expect(summaryButton).not.toBeDisabled()
+
+    fireEvent.click(summaryButton)
+
+    await waitFor(() => {
+      expect(mockCreateChatCompletion).toHaveBeenCalled()
+    })
+
+    expect(mockCreateChatCompletion.mock.calls[0]?.[0]).toMatchObject({
+      model: "ollama/gemma3:1b",
+      api_provider: "ollama"
+    })
+  })
+
+  it.each(["llama:", "tldw:llama.cpp:"])(
+    "allows the configured repo model selected with provider prefix %s",
+    async (prefix) => {
+      const model = "unsloth/Qwen3.8-27B-GGUF:Q8_0"
+      messageOptionStoreState.selectedModel = prefix + model
+      mockGetChatModels.mockResolvedValue([
+        {
+          id: model,
+          name: model,
+          provider: "llama",
+          chatProvider: "llama.cpp",
+          type: "chat",
+          isConfigured: true,
+          providerEnabled: true,
+          availability: "enabled"
+        }
+      ])
+      renderStudioPane()
+      await act(async () => {
+        await Promise.resolve()
+      })
+
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Slides" })).toBeEnabled()
+      )
+      fireEvent.click(screen.getByRole("button", { name: "Slides" }))
+
+      await waitFor(() =>
+        expect(mockGenerateSlidesFromMedia).toHaveBeenCalledWith(
+          101,
+          expect.objectContaining({ model, provider: "llama.cpp" })
+        )
+      )
+      expect(
+        screen.queryByText(/not available in the current chat model catalog/i)
+      ).not.toBeInTheDocument()
+    }
+  )
+
+  it.each(["unsloth/Qwen3.8-27B-GGUF:Q8_0", "gemma3"])(
+    "does not borrow another provider's configured repo model %s",
+    async (model) => {
+      messageOptionStoreState.selectedModel = "ollama:" + model
+      mockGetChatModels.mockResolvedValue([
+        {
+          id: model,
+          name: model,
+          provider: "llama",
+          chatProvider: "llama.cpp",
+          type: "chat",
+          isConfigured: true,
+          providerEnabled: true,
+          availability: "enabled"
+        }
+      ])
+      renderStudioPane()
+      await act(async () => {
+        await Promise.resolve()
+      })
+      await waitFor(() =>
+        expect(
+          screen.getByText(/not available in the current chat model catalog/i)
+        ).toBeInTheDocument()
+      )
+
+      const slides = screen.getByRole("button", { name: "Slides" })
+      expect(slides).toBeDisabled()
+      fireEvent.click(slides)
+      expect(mockGenerateSlidesFromMedia).not.toHaveBeenCalled()
+      expect(mockAddArtifact).not.toHaveBeenCalled()
+    }
+  )
+
+  it("uses chatProvider and raw model id for provider-qualified llama.cpp selections", async () => {
+    messageOptionStoreState.selectedModel =
+      "llama.cpp:gemma-4-26B-A4B-it-ultra-uncensored-heretic-Q4_K_M.gguf"
+    mockGetChatModels.mockResolvedValue([
+      {
+        id: "gemma-4-26B-A4B-it-ultra-uncensored-heretic-Q4_K_M.gguf",
+        name: "Gemma 4 26B",
+        provider: "llama",
+        chatProvider: "llama.cpp",
+        type: "chat"
+      }
+    ])
+
+    renderStudioPane()
+
+    await waitFor(() => {
+      expect(mockGetChatModels).toHaveBeenCalled()
+    })
+
+    const summaryButton = screen.getByRole("button", { name: "Summary" })
+    expect(summaryButton).not.toBeDisabled()
+
+    fireEvent.click(summaryButton)
+
+    await waitFor(() => {
+      expect(mockCreateChatCompletion).toHaveBeenCalled()
+    })
+
+    expect(mockCreateChatCompletion.mock.calls[0]?.[0]).toMatchObject({
+      model: "gemma-4-26B-A4B-it-ultra-uncensored-heretic-Q4_K_M.gguf",
+      api_provider: "llama.cpp"
+    })
+  })
+
+  it("normalizes configured tldw-prefixed model selections before summary generation", async () => {
+    messageOptionStoreState.selectedModel = "tldw:ollama/gemma3:1b"
+    mockGetChatModels.mockResolvedValue([
+      {
+        id: "ollama/gemma3:1b",
+        name: "gemma3:1b",
+        provider: "ollama",
+        type: "chat"
+      }
+    ])
+
+    renderStudioPane()
+
+    await waitFor(() => {
+      expect(mockGetChatModels).toHaveBeenCalled()
+    })
+
+    const summaryButton = screen.getByRole("button", { name: "Summary" })
+    expect(summaryButton).not.toBeDisabled()
+
+    fireEvent.click(summaryButton)
+
+    await waitFor(() => {
+      expect(mockCreateChatCompletion).toHaveBeenCalled()
+    })
+
+    expect(mockCreateChatCompletion.mock.calls[0]?.[0]).toMatchObject({
+      model: "ollama/gemma3:1b",
+      api_provider: "ollama"
+    })
+  })
+
+  it("passes the selected model runtime and token budget through to slides generation", async () => {
     messageOptionStoreState.selectedModel = "llama-3.1-8b"
     chatModelSettingsStoreState.apiProvider = "ollama"
 
@@ -1323,7 +1915,8 @@ describe("StudioPane Stage 1 generation lifecycle control", () => {
         expect.objectContaining({
           model: "llama-3.1-8b",
           provider: "ollama",
-          temperature: 0.7
+          temperature: 0.7,
+          maxTokens: 800
         })
       )
     })
@@ -1436,22 +2029,19 @@ describe("StudioPane Stage 1 generation lifecycle control", () => {
       ...baseAudioSettings,
       provider: "browser"
     }
-    mockGetMediaDetails.mockResolvedValue({
-      source: { title: "DSPy Prompting Talk" },
-      content: {
-        text: "Project Falcon improved retention by 18 percent after the March 2026 onboarding update."
-      }
+    mockGenerateResearchWorkspaceArtifact.mockResolvedValue({
+      artifact_type: "audio_overview",
+      content: "Audio script",
+      data: {},
+      claim_verification: createGroundedClaimVerification()
     })
-    mockCreateChatCompletion.mockResolvedValue(
-      createChatCompletionResponse("Audio script")
-    )
 
     renderStudioPane()
 
     fireEvent.click(screen.getByRole("button", { name: "Audio Summary" }))
 
     await waitFor(() => {
-      expect(mockCreateChatCompletion).toHaveBeenCalled()
+      expect(mockGenerateResearchWorkspaceArtifact).toHaveBeenCalled()
     })
 
     await waitFor(() => {
@@ -1465,12 +2055,14 @@ describe("StudioPane Stage 1 generation lifecycle control", () => {
       )
     })
 
-    const audioRequest = mockCreateChatCompletion.mock.calls[0]?.[0]
-    expect(audioRequest.messages?.[0]?.content).toContain(
-      "source-grounded audio script writer"
+    expect(mockGenerateResearchWorkspaceArtifact).toHaveBeenCalledWith(
+      expect.objectContaining({
+        artifact_type: "audio_overview",
+        media_ids: [101],
+        model: "gpt-4o-mini"
+      }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
     )
-    expect(audioRequest.messages?.[1]?.content).toContain("DSPy Prompting Talk")
-    expect(audioRequest.messages?.[1]?.content).toContain("March 2026 onboarding")
     expect(mockRagSearch).not.toHaveBeenCalled()
     expect(mockSynthesizeSpeech).not.toHaveBeenCalled()
   })
@@ -1507,24 +2099,63 @@ describe("StudioPane Stage 1 generation lifecycle control", () => {
     consoleErrorSpy.mockRestore()
   })
 
+  it("passes the persisted gateway policy to audio artifact generation", async () => {
+    workspaceStoreState.audioSettings = {
+      ...baseAudioSettings,
+      provider: "tldw",
+      backend: "gateway:research",
+      allowFallback: false,
+      model: "SpeechModel",
+      voice: "narrator"
+    }
+    mockGetMediaDetails.mockResolvedValue({
+      source: { title: "DSPy Prompting Talk" },
+      content: { text: "Research evidence for a narrated overview." }
+    })
+    mockCreateChatCompletion.mockResolvedValue(
+      createChatCompletionResponse("Audio script")
+    )
+    mockSynthesizeSpeech.mockResolvedValue({
+      buffer: new ArrayBuffer(8),
+      actualBackend: "gateway:research",
+      fallbackUsed: false
+    })
+
+    renderStudioPane()
+    fireEvent.click(screen.getByRole("button", { name: "Audio Summary" }))
+
+    await waitFor(() => {
+      expect(mockSynthesizeSpeech).toHaveBeenCalledWith(
+        "Audio script",
+        expect.objectContaining({
+          backend: "gateway:research",
+          allowFallback: false,
+          model: "SpeechModel",
+          voice: "narrator"
+        })
+      )
+    })
+  })
+
   it("fails non-browser audio overview generation when the script is an error response", async () => {
     workspaceStoreState.audioSettings = {
       ...baseAudioSettings,
       provider: "tldw",
       model: "kokoro"
     }
-    mockGetMediaDetails.mockResolvedValue({
-      source: { title: "DSPy Prompting Talk" },
-      content: {
-        text: "Project Falcon improved retention by 18 percent after the March 2026 onboarding update."
+    mockGenerateResearchWorkspaceArtifact.mockResolvedValue({
+      artifact_type: "audio_overview",
+      content: "Sorry, I encountered an error. Please try again.",
+      data: {},
+      claim_verification: {
+        verdict: "grounded",
+        metadata: {}
       }
     })
-    mockCreateChatCompletion.mockResolvedValue(
-      createChatCompletionResponse(
-        "Sorry, I encountered an error. Please try again."
-      )
-    )
-    mockSynthesizeSpeech.mockResolvedValue(new ArrayBuffer(8))
+    mockSynthesizeSpeech.mockResolvedValue({
+      buffer: new ArrayBuffer(8),
+      fallbackUsed: false
+    })
 
     renderStudioPane()
 
@@ -1568,7 +2199,8 @@ describe("StudioPane Stage 1 generation lifecycle control", () => {
       expect(mockGenerateFlashcardsService).toHaveBeenCalledWith(
         expect.objectContaining({
           text: expect.stringContaining("DSPy Prompting Talk")
-        })
+        }),
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
       )
     })
 
@@ -1634,6 +2266,18 @@ describe("StudioPane Stage 1 generation lifecycle control", () => {
 
     expect(confirmSpy).toHaveBeenCalledTimes(1)
     expect(mockRemoveArtifact).toHaveBeenCalledWith("artifact-failed")
+
+    const openConfig = mockMessageOpen.mock.calls.at(-1)?.[0] as
+      | { content: React.ReactNode; btn?: unknown; type?: string }
+      | undefined
+    expect(openConfig?.type).toBe("warning")
+
+    const undoToast = render(<>{openConfig?.content}</>)
+    expect(undoToast.getByText("Output deleted.")).toBeInTheDocument()
+    expect(
+      undoToast.getByRole("button", { name: "Undo" })
+    ).toBeInTheDocument()
+    expect(openConfig).not.toHaveProperty("btn")
   })
 
   it("regenerates in replace mode without creating a new artifact", async () => {
@@ -1692,4 +2336,174 @@ describe("StudioPane Stage 1 generation lifecycle control", () => {
       )
     })
   })
+  it.each(["failure", "cancel", "unmount", "early-cancel"])("retains saved slides when replacement ends in %s", async (outcome) => {
+    const original = {
+      id: "artifact-saved-slides",
+      type: "slides",
+      title: "Saved Rowan slides",
+      status: "completed",
+      content: "# Rowan\nOpened in 2019.",
+      presentationId: "saved-presentation",
+      presentationVersion: 4,
+      exportRefs: [{ format: "json", url: "/saved-export" }],
+      data: { saved: "exact original payload" },
+      createdAt: new Date("2026-02-18T10:00:00.000Z"),
+      completedAt: new Date("2026-02-18T10:01:00.000Z")
+    }
+    workspaceStoreState.generatedArtifacts = [original]
+    let resolve!: (value: unknown) => void
+    const pending = new Promise((done) => { resolve = done })
+    mockGenerateSlidesFromMedia.mockReturnValueOnce(pending)
+    const view = renderStudioPane()
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Regenerate options" }))
+      fireEvent.click(await screen.findByText("Replace existing"))
+      if (outcome !== "early-cancel") {
+        await waitFor(() => expect(mockGenerateSlidesFromMedia).toHaveBeenCalledTimes(1))
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+        await waitFor(() => expect(workspaceStoreState.isGeneratingOutput).toBe(false))
+        expect(mockGenerateSlidesFromMedia).not.toHaveBeenCalled()
+      }
+      if (outcome === "cancel") fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+      if (outcome === "unmount") view.unmount()
+      await act(async () => {
+        resolve({
+          id: "late-presentation",
+          title: "Late replacement",
+          theme: "black",
+          version: 1,
+          slides: outcome === "failure" ? [] : [{ order: 0, layout: "title", title: "Late", content: "Replacement" }]
+        })
+        await pending
+      })
+      await waitFor(() => expect(workspaceStoreState.generatedArtifacts[0]).toMatchObject(original))
+      if (outcome === "unmount") expect(workspaceStoreState.isGeneratingOutput).toBe(false)
+      expect(mockMessageSuccess).not.toHaveBeenCalled()
+    } finally {
+      resolve({ id: "unused", slides: [] })
+      view.unmount()
+    }
+  })
+
+  it.each([401, 403, 422, 429, 500, 0, undefined])(
+  "preserves saved slides without another inference after API status %s",
+  async (status) => {
+    const original = {
+      id: "artifact-policy-slides",
+      type: "slides",
+      title: "Saved Rowan slides",
+      status: "completed",
+      content: "# Rowan\nOpened in 2019.",
+      presentationId: "saved-presentation",
+      presentationVersion: 4,
+      createdAt: new Date("2026-02-18T10:00:00.000Z"),
+      completedAt: new Date("2026-02-18T10:01:00.000Z"),
+    }
+    workspaceStoreState.generatedArtifacts = [original]
+    mockGenerateSlidesFromMedia.mockReset()
+    mockGenerateSlidesFromMedia.mockRejectedValue(
+      Object.assign(new Error("Refused slide generation"), { status }),
+    )
+    mockCreateChatCompletion.mockRejectedValue(new Error("Unexpected fallback"))
+    const view = renderStudioPane()
+    try {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Regenerate options" }),
+      )
+      fireEvent.click(await screen.findByText("Replace existing"))
+      await waitFor(() => expect(mockMessageError).toHaveBeenCalled())
+      expect(workspaceStoreState.generatedArtifacts[0]).toMatchObject(original)
+      expect(mockGenerateSlidesFromMedia).toHaveBeenCalledTimes(1)
+      expect(mockCreateChatCompletion).not.toHaveBeenCalled()
+      expect(mockMessageSuccess).not.toHaveBeenCalled()
+    } finally {
+      view.unmount()
+    }
+  },
+)
+
+  it.each(["visual_style_not_found", "media_not_found", undefined])(
+  "does not turn a domain or unclassified 404 (%s) into a differently styled outline",
+  async (detail) => {
+    mockGenerateSlidesFromMedia.mockReset()
+    mockGenerateSlidesFromMedia.mockRejectedValue(
+      Object.assign(new Error("Missing requested presentation input"), {
+        status: 404,
+        details: detail ? { detail } : undefined,
+      }),
+    )
+    mockGetMediaDetails.mockResolvedValue({
+      source: { title: "Readable Rowan source" },
+      content: {
+        text: "Rowan Observatory opened in 2019. Its telescope is Selene.",
+      },
+    })
+    mockCreateChatCompletion.mockRejectedValue(new Error("Unexpected fallback"))
+    const view = renderStudioPane()
+    try {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Slides" }),
+      )
+      await waitFor(() => expect(mockMessageError).toHaveBeenCalled())
+      expect(mockGenerateSlidesFromMedia).toHaveBeenCalledTimes(1)
+      expect(mockCreateChatCompletion).not.toHaveBeenCalled()
+      expect(mockMessageSuccess).not.toHaveBeenCalled()
+    } finally {
+      view.unmount()
+    }
+  },
+)
+
+  it("retires the original Generate click when the authenticated account changes during capability refresh", async () => {
+    let finish!: (value: unknown) => void
+    const refresh = vi.fn(() => new Promise<ReturnType<typeof buildUnknownResearchWorkspaceCapabilities>>((resolve) => { finish = resolve }))
+    renderStudioPane({ onRefreshResearchWorkspaceCapabilities: refresh })
+    fireEvent.click(screen.getByRole("button", { name: "Summary" }))
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
+    await act(async () => {
+      window.dispatchEvent(new Event("tldw:auth-principal-changed"))
+      finish(buildUnknownResearchWorkspaceCapabilities())
+    })
+    expect(mockGetMediaDetails).not.toHaveBeenCalled()
+    expect(mockCreateChatCompletion).not.toHaveBeenCalled()
+    expect(mockAddArtifact).not.toHaveBeenCalled()
+    expect(mockMessageSuccess).not.toHaveBeenCalled()
+  })
+
+  it("retires a held Generate capability refresh when Studio unmounts", async () => {
+    let finish!: (value: ReturnType<typeof buildUnknownResearchWorkspaceCapabilities>) => void
+    const refresh = vi.fn(() => new Promise<ReturnType<typeof buildUnknownResearchWorkspaceCapabilities>>(resolve => { finish = resolve }))
+    const view = renderStudioPane({ onRefreshResearchWorkspaceCapabilities: refresh })
+    fireEvent.click(screen.getByRole("button", { name: "Summary" }))
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
+    view.unmount()
+    await act(async () => { finish(buildUnknownResearchWorkspaceCapabilities()) })
+    expect(mockAddArtifact).not.toHaveBeenCalled()
+    expect(mockGetMediaDetails).not.toHaveBeenCalled()
+    expect(mockCreateChatCompletion).not.toHaveBeenCalled()
+  })
+
+  it("retires a held Generate click across a workspace A-B-A round trip", async () => {
+    let finish!: (value: ReturnType<typeof buildUnknownResearchWorkspaceCapabilities>) => void
+    const refresh = vi.fn(() => new Promise<ReturnType<typeof buildUnknownResearchWorkspaceCapabilities>>(resolve => { finish = resolve }))
+    Object.assign(workspaceStoreState, { workspaceId: "click-workspace-a" })
+    try {
+      const props = { onRefreshResearchWorkspaceCapabilities: refresh }
+      const view = renderStudioPane(props)
+      fireEvent.click(screen.getByRole("button", { name: "Summary" }))
+      await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
+      Object.assign(workspaceStoreState, { workspaceId: "click-workspace-b" })
+      view.rerender(<StudioPane {...props} />)
+      Object.assign(workspaceStoreState, { workspaceId: "click-workspace-a" })
+      view.rerender(<StudioPane {...props} />)
+      await act(async () => { finish(buildUnknownResearchWorkspaceCapabilities()) })
+      expect(mockAddArtifact).not.toHaveBeenCalled()
+      expect(mockGetMediaDetails).not.toHaveBeenCalled()
+      expect(mockCreateChatCompletion).not.toHaveBeenCalled()
+    } finally {
+      Reflect.deleteProperty(workspaceStoreState, "workspaceId")
+    }
+  })
+
 })

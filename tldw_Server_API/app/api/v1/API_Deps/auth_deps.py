@@ -3,15 +3,14 @@
 #
 import asyncio
 import inspect
+import math
 import os
 import re
 import threading
 import time
-from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Mapping
-from datetime import datetime, timezone
+from dataclasses import dataclass
 from typing import Annotated, Any, Callable, Optional
-from weakref import WeakKeyDictionary
 
 #
 # 3rd-party imports
@@ -27,8 +26,12 @@ from tldw_Server_API.app.core.AuthNZ.auth_principal_resolver import (
 
 #
 # Local imports
-from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.AuthNZ.database import (
+    DatabasePool,
+    get_db_pool,
+)
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
+    ConnectionPoolExhaustedError,
     DatabaseError,
     DatabaseLockError,
     InvalidTokenError,
@@ -43,28 +46,43 @@ from tldw_Server_API.app.core.AuthNZ.ip_allowlist import (
 )
 from tldw_Server_API.app.core.AuthNZ.jwt_service import JWTService, get_jwt_service
 from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService, get_password_service
+from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS, PLATFORM_ADMIN_ROLES
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal, is_single_user_principal
+from tldw_Server_API.app.core.AuthNZ.privilege_catalog import load_catalog
 from tldw_Server_API.app.core.AuthNZ.rate_limiter import RateLimiter, get_rate_limiter
 from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager, get_session_manager
 from tldw_Server_API.app.core.AuthNZ.settings import (
     get_settings,
 )
+from tldw_Server_API.app.core.AuthNZ.transaction_hooks import (
+    begin_after_commit_scope,
+    finish_after_commit_scope,
+)
+from tldw_Server_API.app.core.AuthNZ.transaction_policy import (
+    get_authnz_transaction_policy,
+)
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
-    authenticate_api_key_user,
-    get_single_user_instance,
-    get_request_user,
-    resolve_user_id_for_request as resolve_user_id_for_request,
     User as User,
+)
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
+    _looks_like_jwt,
+    authenticate_api_key_user,
+    get_request_user,
+    get_single_user_instance,
+    record_pending_api_key_usage,
     verify_jwt_and_fetch_user,
+)
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
+    resolve_user_id_for_request as resolve_user_id_for_request,
 )
 from tldw_Server_API.app.core.DB_Management.scope_context import set_scope
 from tldw_Server_API.app.core.exceptions import InactiveUserError
 from tldw_Server_API.app.core.External_Sources.connectors_service import get_policy
 from tldw_Server_API.app.core.External_Sources.policy import get_default_policy_from_env
-from tldw_Server_API.app.core.MCP_unified.monitoring import metrics
 from tldw_Server_API.app.core.testing import (
     env_flag_enabled as _env_flag_enabled,
-    is_explicit_pytest_runtime as _is_explicit_pytest_runtime,
+)
+from tldw_Server_API.app.core.testing import (
     is_production_like_env as _is_production_like_env,
 )
 from tldw_Server_API.app.core.testing import is_test_mode as _is_test_mode
@@ -91,20 +109,27 @@ _AUTH_DEPS_NONCRITICAL_EXCEPTIONS = (
     InactiveUserError,
 )
 
-# Test stub shared state (persist across dependency calls under TEST_MODE/pytest)
-_TEST_SESSION_STATE: dict = {"sid": 1000, "sessions": {}}
-_TEST_SESSION_LOCKS: "WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = WeakKeyDictionary()
-_TEST_SESSION_LOCK_GUARD = threading.Lock()
-_TEST_SESSION_STATE_GUARD = threading.Lock()
-_TEST_EPHEMERAL_STATE: dict = {"values": {}}
-_TEST_EPHEMERAL_STATE_GUARD = threading.Lock()
-
 _SENSITIVE_USER_KEY_PATTERN = re.compile(
     r"(password|secret|token|api[_-]?key|ssn|totp|otp|mfa|backup_codes|recovery_codes)",
     re.IGNORECASE,
 )
 _AUTH_DEPS_RG_DIAGNOSTICS_ONLY_LOGGED: set[str] = set()
-_AUTH_DEPS_FALLBACK_RATE_WINDOWS: dict[tuple[str, str], deque[float]] = {}
+
+
+@dataclass(slots=True)
+class _FallbackRateBucket:
+    tokens: float
+    last_refill: float
+    limit: int
+    burst: int
+    window_seconds: float
+
+
+_AUTH_DEPS_FALLBACK_RATE_WINDOWS: dict[
+    tuple[str, str], _FallbackRateBucket
+] = {}
+# Bound process-local fallback state without evicting active quota buckets.
+_AUTH_DEPS_FALLBACK_RATE_BUCKET_CAPACITY = 10_000
 _AUTH_DEPS_FALLBACK_RATE_WINDOWS_LOCK = threading.Lock()
 
 
@@ -144,36 +169,10 @@ def _read_non_negative_float_env(name: str, default: float) -> float:
     return max(parsed, 0.0)
 
 
-def _authnz_sqlite_lock_retry_config() -> tuple[int, float, float, int]:
-    """Return retry/backoff config for transient AuthNZ SQLite lock contention."""
-    max_retries = _read_non_negative_int_env(
-        "AUTHNZ_SQLITE_LOCK_MAX_RETRIES",
-        2,
-    )
-    retry_after_seconds = _read_non_negative_int_env(
-        "AUTHNZ_SQLITE_LOCK_RETRY_AFTER_SECONDS",
-        1,
-    )
-    base_backoff_seconds = _read_non_negative_float_env(
-        "AUTHNZ_SQLITE_LOCK_RETRY_BASE_SECONDS",
-        0.05,
-    )
-    max_backoff_seconds = _read_non_negative_float_env(
-        "AUTHNZ_SQLITE_LOCK_RETRY_MAX_SECONDS",
-        0.25,
-    )
-    if max_backoff_seconds < base_backoff_seconds:
-        max_backoff_seconds = base_backoff_seconds
-    return (
-        max_retries,
-        base_backoff_seconds,
-        max_backoff_seconds,
-        retry_after_seconds,
-    )
-
-
-def _authnz_busy_http_exception(retry_after_seconds: int) -> HTTPException:
-    """Create a consistent 503 response for temporary AuthNZ DB contention."""
+def _authnz_busy_http_exception(retry_after_seconds: int | None = None) -> HTTPException:
+    """Create a consistent 503, resolving live policy when no retry is supplied."""
+    if retry_after_seconds is None:
+        retry_after_seconds = get_authnz_transaction_policy().busy_retry_after_seconds
     return HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail="Authentication database is busy. Please retry shortly.",
@@ -198,89 +197,7 @@ def _public_user_dict(user: Mapping[str, Any]) -> dict[str, Any]:
     return safe
 
 
-def _looks_like_jwt(token: Optional[str]) -> bool:
-    if not isinstance(token, str):
-        return False
-    return token.count(".") == 2
-
-
 async def _authenticate_api_key_from_request(request: Request, api_key: str) -> dict[str, Any]:
-    test_mode = _is_test_mode()
-    if test_mode:
-        # SECURITY: Warn loudly about TEST_MODE and block in production unless explicitly allowed
-        allow_test_in_prod = _env_flag_enabled("ALLOW_TEST_MODE_IN_PRODUCTION")
-        environment = os.getenv("ENVIRONMENT", "").strip().lower()
-        prod_flag = _env_flag_enabled("tldw_production")
-        is_production = environment in {"production", "prod"} or prod_flag
-        if is_production:
-            if not allow_test_in_prod:
-                logger.critical(
-                    "TEST_MODE is enabled in production environment! "
-                    "This is a SEVERE security risk. Set ALLOW_TEST_MODE_IN_PRODUCTION=1 to override (NOT recommended)."
-                )
-                raise HTTPException(
-                    status_code=500,
-                    detail="Server configuration error"
-                )
-            else:
-                logger.warning(
-                    "TEST_MODE is enabled in production with explicit override. "
-                    "This bypasses normal authentication and should only be used for debugging."
-                )
-        else:
-            logger.debug("TEST_MODE is enabled for non-production environment")
-        try:
-            settings = get_settings()
-        except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS:
-            settings = None
-        allowed_keys: set[str] = set()
-        test_key = os.getenv("SINGLE_USER_TEST_API_KEY")
-        if test_key:
-            allowed_keys.add(test_key)
-        if settings and settings.SINGLE_USER_API_KEY:
-            allowed_keys.add(settings.SINGLE_USER_API_KEY)
-        if api_key in allowed_keys:
-            client_ip = resolve_client_ip(request, settings)
-            if settings and settings.AUTH_MODE == "single_user":
-                if not is_single_user_ip_allowed(client_ip, settings):
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Invalid or missing API Key",
-                    )
-            try:
-                if settings and isinstance(settings.DATABASE_URL, str) and settings.DATABASE_URL.startswith("sqlite:///"):
-                    from pathlib import Path as _Path
-
-                    from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables as _ensure_authnz_tables
-                    db_path = settings.DATABASE_URL.replace("sqlite:///", "")
-                    _ensure_authnz_tables(_Path(db_path))
-            except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS as _ensure_err:
-                logger.debug(
-                    "AuthNZ test fallback: ensure_authnz_tables skipped/failed: error_type={}",
-                    type(_ensure_err).__name__,
-                )
-            fixed_id = getattr(settings, "SINGLE_USER_FIXED_ID", 1)
-            user = {
-                "id": fixed_id,
-                "username": "single_user",
-                "email": None,
-                "role": "admin",
-                "roles": ["admin"],
-                "permissions": ["*"],
-                "is_active": True,
-                "is_verified": True,
-            }
-            user = _public_user_dict(user)
-            try:
-                request.state.user_id = fixed_id
-                request.state.team_ids = []
-                request.state.org_ids = []
-            except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS as state_exc:
-                logger.debug(
-                    "API key test-mode path: unable to attach state context: {}",
-                    state_exc,
-                )
-            return user
     try:
         # Force API key manager resolution through this module so tests can
         # monkeypatch `auth_deps.get_api_key_manager` and assert error logging
@@ -301,40 +218,14 @@ async def _authenticate_api_key_from_request(request: Request, api_key: str) -> 
         # Propagate explicit HTTP errors unchanged (401/403, etc.)
         raise
     except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS as e:
-        if _is_test_mode():
-            logger.exception("API key authentication error in get_current_user (TEST_MODE)")
-        else:
-            logger.error(
-                "API key authentication error in get_current_user (type={})",
-                type(e).__name__,
-            )
+        logger.error(
+            "API key authentication error in get_current_user (type={})",
+            type(e).__name__,
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Could not validate API key",
         ) from e
-
-
-def _get_test_session_lock() -> asyncio.Lock:
-    """
-    Lazily initialize and return a test session lock scoped to the current event loop.
-
-    The lock is created on first use within the currently running event loop
-    instead of at module import time to avoid binding it to the wrong loop
-    in test environments.
-    """
-    loop = asyncio.get_running_loop()
-    with _TEST_SESSION_LOCK_GUARD:
-        lock = _TEST_SESSION_LOCKS.get(loop)
-        if lock is None:
-            lock = asyncio.Lock()
-            _TEST_SESSION_LOCKS[loop] = lock
-        return lock
-
-
-def reset_test_ephemeral_state() -> None:
-    """Clear the test-only in-process ephemeral KV store (pytest/TEST_MODE)."""
-    with _TEST_EPHEMERAL_STATE_GUARD:
-        _TEST_EPHEMERAL_STATE["values"].clear()
 
 #######################################################################################################################
 #
@@ -359,7 +250,17 @@ def _activate_scope_context(
     try:
         active_org = getattr(request.state, "active_org_id", None)
         active_team = getattr(request.state, "active_team_id", None)
-        token = set_scope(
+        # No reset token is kept, and none is needed. Starlette runs each request
+        # in its own copied context -- for threadpool handlers as well as async
+        # ones -- so a scope set here cannot reach another request. See
+        # tests/API_Deps/test_content_scope_does_not_leak_between_requests.py,
+        # which pins that invariant rather than leaving it assumed.
+        #
+        # Work that outlives the request is a different matter: a task spawned
+        # here captures the context as it was at creation, and resetting here
+        # would not affect it. Such workers must establish their own scope, as
+        # services/media_ingest_jobs_worker.py does with scoped_context.
+        set_scope(
             user_id=user_id,
             org_ids=org_ids or (),
             team_ids=team_ids or (),
@@ -367,182 +268,109 @@ def _activate_scope_context(
             active_team_id=active_team,
             is_admin=is_admin,
         )
-        request.state._content_scope_token = token
     except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS as exc:
         logger.debug(
             "Unable to establish content scope context: {}",
             exc,
         )
 
+
+async def get_login_db_connection() -> AsyncGenerator[Any, None]:
+    """Yield a statement-autocommit connection for sign-in and token refresh.
+
+    Lockout and session services use separate database connections. A
+    SQLite ``BEGIN IMMEDIATE`` around the whole request would block those
+    security checks against the same database, while a normal deferred
+    connection could retain a rehash write lock. SQLite therefore uses a true
+    autocommit connection; asyncpg statements are already autocommit outside an
+    explicit transaction.
+    """
+    connection_entered = False
+    try:
+        db_pool = await get_db_pool()
+        async with db_pool.acquire_statement_autocommit() as conn:
+            connection_entered = True
+            yield conn
+    except (DatabaseLockError, ConnectionPoolExhaustedError) as exc:
+        # Only acquisition failure guarantees that the request has not written.
+        if connection_entered:
+            raise
+        raise _authnz_busy_http_exception(
+            get_authnz_transaction_policy().busy_retry_after_seconds
+        ) from exc
+
+
 async def get_db_transaction() -> AsyncGenerator[Any, None]:
     """Get database connection in transaction mode.
 
-    Always behaves as an async generator for FastAPI compatibility. In explicit test mode,
-    yields a lightweight pool adapter that runs queries without holding a long-lived
-    transaction to avoid event-loop and teardown issues. Otherwise, yields a
-    request-scoped transaction connection.
+    Always behaves as an async generator for FastAPI compatibility. Yields the
+    request-scoped transaction connection from ``db_pool.transaction()`` on every
+    backend and in every runtime.
     """
     db_pool = await get_db_pool()
 
-    # Decide whether to use the lightweight adapter (explicit test mode) or a real transaction
-    use_adapter = False
-    try:
-        if _is_test_mode():
-            use_adapter = True
-    except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS:
-        # If any detection fails, fall back to default transaction behavior
-        use_adapter = False
+    # Yield a request-scoped transaction so writes commit reliably.
+    # For SQLite lock contention, retry only transaction-entry failures.
+    policy = get_authnz_transaction_policy()
+    max_retries = policy.sqlite_lock_max_retries
+    backoff_base = policy.sqlite_lock_retry_base_seconds
+    backoff_max = policy.sqlite_lock_retry_max_seconds
+    retry_after = policy.busy_retry_after_seconds
+    entry_attempt = 0
+    txn_cm = None
+    conn = None
 
-    if use_adapter:
-        # Keep a single connection open for the request lifetime so cursors remain valid
-        is_postgres_backend = bool(getattr(db_pool, "pool", None) is not None)
-        conn_cm = db_pool.acquire()
-        conn = await conn_cm.__aenter__()
-
-        # NOTE: This adapter normalizes asyncpg-style ($1, fetch*) and SQLite-style
-        # query/return semantics for tests. If other modules need similar behavior,
-        # it can be extracted into the DB_Management layer.
-        class _ConnAdapter:
-            def __init__(self, _conn: Any, *, is_postgres: bool) -> None:
-                self._conn = _conn
-                self._is_sqlite = not is_postgres
-                self._dollar_param = re.compile(r"\$\d+")
-
-            def _normalize_sqlite_sql(self, query: str) -> str:
-                if not self._is_sqlite or "$" not in query:
-                    return query
-                # Replace $1, $2 ... with '?'
-                return self._dollar_param.sub("?", query)
-
-            async def execute(self, query: str, *args: object) -> Any:
-                # Postgres (asyncpg) supports variadic args; SQLite expects a sequence
-                if not self._is_sqlite:
-                    # asyncpg connection
-                    return await self._conn.execute(query, *args)
-                else:
-                    params = args[0] if (len(args) == 1 and isinstance(args[0], (list, tuple))) else args
-                    q = self._normalize_sqlite_sql(query)
-                    cur = await self._conn.execute(q, params)
-                    try:
-                        await self._conn.commit()
-                    except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS as exc:
-                        logger.debug(
-                            "Test DB adapter: sqlite commit failed: {}",
-                            exc,
-                        )
-                        raise
-                    return cur
-
-            async def fetchval(self, query: str, *args: object) -> Any | None:
-                if not self._is_sqlite:
-                    # asyncpg connection
-                    return await self._conn.fetchval(query, *args)
-                else:
-                    params = args[0] if (len(args) == 1 and isinstance(args[0], (list, tuple))) else args
-                    q = self._normalize_sqlite_sql(query)
-                    cur = await self._conn.execute(q, params)
-                    row = await cur.fetchone()
-                    return row[0] if row else None
-
-            async def fetch(self, query: str, *args: object) -> list[Any]:
-                if not self._is_sqlite:
-                    # asyncpg connection
-                    rows = await self._conn.fetch(query, *args)
-                    return [dict(r) for r in rows]
-                else:
-                    params = args[0] if (len(args) == 1 and isinstance(args[0], (list, tuple))) else args
-                    q = self._normalize_sqlite_sql(query)
-                    cur = await self._conn.execute(q, params)
-                    rows = await cur.fetchall()
-                    normalized_rows: list[Any] = []
-                    for row in rows:
-                        try:
-                            keys = row.keys()  # sqlite3.Row / aiosqlite.Row
-                            normalized_rows.append({key: row[key] for key in keys})
-                            continue
-                        except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS:
-                            pass
-                        normalized_rows.append(row)
-                    return normalized_rows
-
-            async def fetchrow(self, query: str, *args: object) -> Any | None:
-                if not self._is_sqlite:
-                    # asyncpg connection
-                    return await self._conn.fetchrow(query, *args)
-                else:
-                    params = args[0] if (len(args) == 1 and isinstance(args[0], (list, tuple))) else args
-                    q = self._normalize_sqlite_sql(query)
-                    cur = await self._conn.execute(q, params)
-                    row = await cur.fetchone()
-                    try:
-                        if not row:
-                            return None
-                        keys = row.keys()  # sqlite3.Row / aiosqlite.Row
-                        return {key: row[key] for key in keys}
-                    except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS:
-                        return row
-
-            async def commit(self) -> None:
-                if self._is_sqlite:
-                    try:
-                        await self._conn.commit()
-                    except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS as exc:
-                        logger.debug(
-                            "Test DB adapter: sqlite commit failed: {}",
-                            exc,
-                        )
-                        raise
-
-        adapter = _ConnAdapter(conn, is_postgres=is_postgres_backend)
+    while True:
+        txn_cm = db_pool.transaction(
+            acquire_timeout_seconds=policy.db_pool_acquire_timeout_seconds,
+        )
         try:
-            yield adapter
-        finally:
-            await conn_cm.__aexit__(None, None, None)
-    else:
-        # Default: yield a request-scoped transaction so writes commit reliably.
-        # For SQLite lock contention, retry only transaction-entry failures.
-        max_retries, backoff_base, backoff_max, retry_after = _authnz_sqlite_lock_retry_config()
-        entry_attempt = 0
-        txn_cm = None
-        conn = None
-
-        while True:
-            txn_cm = db_pool.transaction()
-            try:
-                conn = await txn_cm.__aenter__()
-                break
-            except DatabaseLockError as lock_exc:
-                if entry_attempt >= max_retries:
-                    logger.warning(
-                        "AuthNZ DB lock contention exhausted entry retries (attempts={})",
-                        entry_attempt + 1,
-                    )
-                    raise _authnz_busy_http_exception(retry_after) from lock_exc
-                sleep_seconds = min(backoff_base * (2 ** entry_attempt), backoff_max)
-                logger.debug(
-                    "AuthNZ DB lock contention on transaction entry; retrying (attempt={} sleep={}s)",
+            conn = await txn_cm.__aenter__()
+            break
+        except DatabaseLockError:
+            if entry_attempt >= max_retries:
+                logger.warning(
+                    "AuthNZ DB lock contention exhausted entry retries (attempts={})",
                     entry_attempt + 1,
-                    sleep_seconds,
                 )
-                entry_attempt += 1
-                await asyncio.sleep(sleep_seconds)
+                raise _authnz_busy_http_exception(retry_after) from None
+            sleep_seconds = min(backoff_base * (2 ** entry_attempt), backoff_max)
+            logger.debug(
+                "AuthNZ DB lock contention on transaction entry; retrying (attempt={} sleep={}s)",
+                entry_attempt + 1,
+                sleep_seconds,
+            )
+            entry_attempt += 1
+            await asyncio.sleep(sleep_seconds)
+        except ConnectionPoolExhaustedError:
+            raise _authnz_busy_http_exception(retry_after) from None
 
-        if txn_cm is None:
-            raise RuntimeError("AuthNZ transaction context manager was not initialized")
+    if txn_cm is None:
+        raise RuntimeError("AuthNZ transaction context manager was not initialized")
 
+    after_commit_token = begin_after_commit_scope()
+    committed = False
+    try:
+        yield conn
+    except BaseException as exc:
         try:
-            yield conn
-        except BaseException as exc:
-            try:
-                await txn_cm.__aexit__(type(exc), exc, exc.__traceback__)
-            except DatabaseLockError as lock_exc:
-                raise _authnz_busy_http_exception(retry_after) from lock_exc
-            raise
-        else:
-            try:
-                await txn_cm.__aexit__(None, None, None)
-            except DatabaseLockError as lock_exc:
-                raise _authnz_busy_http_exception(retry_after) from lock_exc
+            await txn_cm.__aexit__(type(exc), exc, exc.__traceback__)
+        except DatabaseLockError:
+            if isinstance(exc, asyncio.CancelledError):
+                raise exc from None
+            raise _authnz_busy_http_exception(retry_after) from None
+        raise
+    else:
+        try:
+            await txn_cm.__aexit__(None, None, None)
+        except DatabaseLockError:
+            raise _authnz_busy_http_exception(retry_after) from None
+        committed = True
+    finally:
+        await finish_after_commit_scope(
+            after_commit_token,
+            committed=committed,
+        )
 
 
 async def get_password_service_dep() -> PasswordService:
@@ -556,158 +384,7 @@ async def get_jwt_service_dep() -> JWTService:
 
 
 async def get_session_manager_dep() -> SessionManager:
-    """Get session manager dependency"""
-    # In explicit pytest runtime + test mode, return a lightweight stub to avoid heavy init.
-    # Never use this stub in production-like environments.
-    try:
-        force_real = _env_flag_enabled("AUTHNZ_FORCE_REAL_SESSION_MANAGER")
-        in_production_like = bool(_is_production_like_env())
-        if (
-            not force_real
-            and not in_production_like
-            and _is_explicit_pytest_runtime()
-            and _is_test_mode()
-        ):
-            class _StubSessionManager:
-                enabled = True
-
-                async def is_token_blacklisted(
-                    self,
-                    token: str,
-                    jti: Optional[str] = None,
-                    *,
-                    token_type: Optional[str] = None,
-                    user_id: Optional[int] = None,
-                ) -> bool:
-                    return False
-
-                async def create_session(
-                    self,
-                    user_id: int,
-                    access_token: str,
-                    refresh_token: str,
-                    ip_address: Optional[str] = None,
-                    user_agent: Optional[str] = None,
-                    device_id: Optional[str] = None,
-                    expires_at_override: Optional[datetime] = None,
-                    refresh_expires_at_override: Optional[datetime] = None,
-                    **_kwargs: Any,
-                ) -> dict[str, Any]:
-                    async with _get_test_session_lock():
-                        with _TEST_SESSION_STATE_GUARD:
-                            _TEST_SESSION_STATE["sid"] += 1
-                            sid = _TEST_SESSION_STATE["sid"]
-                            now = datetime.now(timezone.utc)
-                            expires_at = expires_at_override or now
-                            refresh_expires_at = refresh_expires_at_override or now
-                            sess = {
-                                "id": sid,
-                                "session_id": sid,
-                                "user_id": user_id,
-                                "ip_address": ip_address or "",
-                                "user_agent": user_agent or "",
-                                "device_id": device_id,
-                                "created_at": now,
-                                "last_activity": now,
-                                "expires_at": expires_at,
-                                "refresh_expires_at": refresh_expires_at,
-                                "is_active": True,
-                                "is_revoked": False,
-                            }
-                            _TEST_SESSION_STATE["sessions"][sid] = sess
-                            return sess
-
-                async def update_session_tokens(
-                    self,
-                    _session_id: int = 0,
-                    _access_token: str = "",
-                    _refresh_token: str = "",
-                    **_kwargs: object,
-                ) -> bool:
-                    # No-op in stub
-                    return True
-
-                async def refresh_session(self, *_args: object, **kwargs: object) -> dict[str, Any]:
-                    return {
-                        "session_id": kwargs.get("session_id") or 1,
-                        "user_id": kwargs.get("user_id") or 1,
-                        "expires_at": datetime.now(timezone.utc).isoformat(),
-                    }
-
-                async def get_user_sessions(self, user_id: int) -> list[dict[str, Any]]:
-                    async with _get_test_session_lock():
-                        with _TEST_SESSION_STATE_GUARD:
-                            sessions = list(_TEST_SESSION_STATE["sessions"].values())
-                        return [s for s in sessions if s.get("user_id") == user_id]
-
-                async def revoke_session(self, session_id: int, *_args: object, **_kwargs: object) -> bool:
-                    async with _get_test_session_lock():
-                        with _TEST_SESSION_STATE_GUARD:
-                            sess = _TEST_SESSION_STATE["sessions"].get(session_id)
-                            if sess is None:
-                                return False
-                            sess["is_revoked"] = True
-                            sess["is_active"] = False
-                            return True
-
-                async def revoke_all_user_sessions(self, user_id: int) -> int:
-                    async with _get_test_session_lock():
-                        with _TEST_SESSION_STATE_GUARD:
-                            changed = 0
-                            for s in _TEST_SESSION_STATE["sessions"].values():
-                                if s.get("user_id") == user_id:
-                                    s["is_revoked"] = True
-                                    s["is_active"] = False
-                                    changed += 1
-                            return changed
-
-                async def store_ephemeral_value(self, key: str, value: str, ttl_seconds: int) -> None:
-                    ttl = max(int(ttl_seconds), 1)
-                    now = time.monotonic()
-                    expires_at = now + ttl
-                    with _TEST_EPHEMERAL_STATE_GUARD:
-                        # Opportunistic pruning to keep long-running test suites bounded.
-                        values = _TEST_EPHEMERAL_STATE["values"]
-                        for k, (_v, exp) in list(values.items()):
-                            if exp <= now:
-                                values.pop(k, None)
-                        values[key] = (value, expires_at)
-
-                async def get_ephemeral_value(self, key: str) -> Optional[str]:
-                    now = time.monotonic()
-                    with _TEST_EPHEMERAL_STATE_GUARD:
-                        entry = _TEST_EPHEMERAL_STATE["values"].get(key)
-                        if not entry:
-                            return None
-                        value, expires_at = entry
-                        if expires_at <= now:
-                            _TEST_EPHEMERAL_STATE["values"].pop(key, None)
-                            return None
-                        return value
-
-                async def consume_ephemeral_value(self, key: str) -> Optional[str]:
-                    now = time.monotonic()
-                    with _TEST_EPHEMERAL_STATE_GUARD:
-                        entry = _TEST_EPHEMERAL_STATE["values"].get(key)
-                        if not entry:
-                            return None
-                        value, expires_at = entry
-                        if expires_at <= now:
-                            _TEST_EPHEMERAL_STATE["values"].pop(key, None)
-                            return None
-                        _TEST_EPHEMERAL_STATE["values"].pop(key, None)
-                        return value
-
-                async def delete_ephemeral_value(self, key: str) -> None:
-                    with _TEST_EPHEMERAL_STATE_GUARD:
-                        _TEST_EPHEMERAL_STATE["values"].pop(key, None)
-
-            return _StubSessionManager()  # type: ignore[return-value]
-    except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.debug(
-            "get_session_manager_dep: test stub resolution failed; falling back to real SessionManager: {}",
-            exc,
-        )
+    """Get the app's session manager (the same in every runtime; tests inject a fake)."""
     return await get_session_manager()
 
 
@@ -844,6 +521,7 @@ async def get_current_user(
                         "Fast-path: unable to (re)establish content scope context: {}",
                         exc,
                     )
+                await record_pending_api_key_usage(request)
                 return safe_user
     except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS as exc:
         # Fall through to standard auth behavior if any issue occurs
@@ -1046,6 +724,8 @@ def _mapping_from_user_like(user_obj: Any) -> dict[str, Any]:
         "subject": getattr(user_obj, "subject", None),
         "token_type": getattr(user_obj, "token_type", None),
         "jti": getattr(user_obj, "jti", None),
+        "impersonation": getattr(user_obj, "impersonation", False),
+        "impersonated_by": getattr(user_obj, "impersonated_by", None),
     }
 
 
@@ -1069,7 +749,12 @@ def _principal_from_legacy_active_user_override(
     is_admin = bool(data.get("is_admin"))
     if not is_admin:
         roles_lc = {str(value).strip().lower() for value in roles}
-        is_admin = ("admin" in roles_lc) or bool(permissions_lc & {"*", "system.configure"})
+        # Both canonical sets: this path re-derives admin from a raw claims dict with no
+        # resolver behind it, and used to accept only the literal "admin" role and omit
+        # the service-account "admin" permission (TASK-13353, see platform_admin.py).
+        is_admin = bool(roles_lc & PLATFORM_ADMIN_ROLES) or bool(
+            permissions_lc & PLATFORM_ADMIN_PERMISSIONS
+        )
 
     org_ids = [
         int(org_id)
@@ -1094,6 +779,10 @@ def _principal_from_legacy_active_user_override(
     subject = data.get("subject")
     token_type = data.get("token_type")
     jti = data.get("jti")
+    impersonation = data.get("impersonation") is True
+    impersonated_by = (
+        _coerce_optional_int(data.get("impersonated_by")) if impersonation else None
+    )
 
     return AuthPrincipal(
         kind="user",
@@ -1104,6 +793,8 @@ def _principal_from_legacy_active_user_override(
         subject=str(subject) if subject else None,
         token_type=str(token_type) if token_type else "access",
         jti=str(jti) if jti else None,
+        impersonation=impersonation,
+        impersonated_by=impersonated_by,
         roles=roles,
         permissions=permissions,
         is_admin=is_admin,
@@ -1384,7 +1075,50 @@ async def get_auth_principal(
     return principal
 
 
-def require_permissions(*permissions: str) -> Callable[[AuthPrincipal], Awaitable[AuthPrincipal]]:
+async def require_expected_user(
+    expected_user_id: str | None = Header(
+        default=None,
+        alias="X-TLDW-Expected-User-ID",
+        description="Authenticated user ID observed when the request scope was loaded.",
+    ),
+    principal: AuthPrincipal = Depends(get_auth_principal),
+) -> None:
+    """Reject a request when its optional user-scope assertion is stale."""
+
+    if expected_user_id is None:
+        return
+    actual_user_id = principal.user_id
+    if actual_user_id is not None and expected_user_id.strip() == str(actual_user_id):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_412_PRECONDITION_FAILED,
+        headers={"Cache-Control": "no-store"},
+        detail={
+            "code": "request_config_scope_changed",
+            "message": (
+                "The server or authenticated account changed before the request was sent."
+            ),
+        },
+    )
+
+
+async def require_expected_user_if_present(
+    request: Request,
+    expected_user_id: str | None = Header(
+        default=None,
+        alias="X-TLDW-Expected-User-ID",
+        description="Authenticated user ID observed when the request scope was loaded.",
+    ),
+) -> None:
+    """Assert an explicitly captured account without changing legacy auth seams."""
+    if expected_user_id is not None:
+        await require_expected_user(expected_user_id, await get_auth_principal(request))
+
+
+def require_permissions(
+    *permissions: str,
+    detail: Any | None = None,
+) -> Callable[[AuthPrincipal], Awaitable[AuthPrincipal]]:
     """
     Dependency factory that enforces required permission claims on the principal.
 
@@ -1407,7 +1141,11 @@ def require_permissions(*permissions: str) -> Callable[[AuthPrincipal], Awaitabl
                 logger.debug("require_permissions denied principal; missing={}", missing)
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Permission denied: missing {', '.join(missing)}",
+                detail=(
+                    detail
+                    if detail is not None
+                    else f"Permission denied: missing {', '.join(missing)}"
+                ),
             )
         return principal
 
@@ -1671,7 +1409,7 @@ async def get_org_policy_from_principal(
 
 
 _ADMIN_BYPASS_PERMISSIONS = frozenset({"*"})
-_ADMIN_CLAIM_PERMISSIONS = frozenset({"*", "system.configure"})
+_ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platform_admin.py
 
 
 def _normalized_claim_values(values: list[Any] | tuple[Any, ...] | None) -> set[str]:
@@ -1695,6 +1433,12 @@ def _principal_has_admin_bypass_claims(principal: AuthPrincipal | None) -> bool:
     return bool(permissions & _ADMIN_BYPASS_PERMISSIONS)
 
 
+def principal_has_admin_bypass_claims(principal: AuthPrincipal | None) -> bool:
+    """Return whether verified role/permission claims authorize an admin bypass."""
+
+    return _principal_has_admin_bypass_claims(principal)
+
+
 def _principal_has_admin_claims(principal: AuthPrincipal | None) -> bool:
     if principal is None:
         return False
@@ -1712,11 +1456,6 @@ def _principal_has_admin_claims(principal: AuthPrincipal | None) -> bool:
 def _rg_enabled_for_request(request: Request) -> bool:
     state = getattr(request, "state", None)
     return bool(state is not None and getattr(state, "rg_policy_id", None))
-
-
-def _rg_enabled_flag() -> bool:
-    raw = os.getenv("RG_ENABLED", "")
-    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _log_auth_deps_rg_diagnostics_only_shim(
@@ -1769,29 +1508,68 @@ def _consume_auth_deps_fallback_rate_token(
     dependency: str,
     identifier: str,
     limit: int,
+    burst: int | None = None,
     window_seconds: float,
 ) -> tuple[bool, int]:
-    """Consume one token from an in-process fallback fixed-window limiter."""
-    safe_limit = max(1, int(limit))
+    """Consume one token from an in-process fallback token bucket."""
+    safe_limit = int(limit)
+    safe_burst = safe_limit if burst is None else int(burst)
     safe_window = max(1.0, float(window_seconds))
     now = time.monotonic()
-    cutoff = now - safe_window
     key = (dependency, identifier)
 
     with _AUTH_DEPS_FALLBACK_RATE_WINDOWS_LOCK:
+        stale_keys = []
+        for candidate_key, candidate in _AUTH_DEPS_FALLBACK_RATE_WINDOWS.items():
+            refill_rate = candidate.limit / candidate.window_seconds
+            seconds_to_full = (
+                max(0.0, candidate.burst - candidate.tokens) / refill_rate
+            )
+            stale_after = max(candidate.window_seconds, seconds_to_full)
+            if now - candidate.last_refill >= stale_after:
+                stale_keys.append(candidate_key)
+        for stale_key in stale_keys:
+            _AUTH_DEPS_FALLBACK_RATE_WINDOWS.pop(stale_key, None)
+
+        if safe_limit <= 0 or safe_burst <= 0:
+            return False, int(math.ceil(safe_window))
+
         bucket = _AUTH_DEPS_FALLBACK_RATE_WINDOWS.get(key)
-        if bucket is None:
-            bucket = deque()
+        if (
+            bucket is None
+            and len(_AUTH_DEPS_FALLBACK_RATE_WINDOWS)
+            >= _AUTH_DEPS_FALLBACK_RATE_BUCKET_CAPACITY
+        ):
+            return False, int(math.ceil(safe_window))
+        if (
+            bucket is None
+            or bucket.limit != safe_limit
+            or bucket.burst != safe_burst
+            or bucket.window_seconds != safe_window
+        ):
+            bucket = _FallbackRateBucket(
+                tokens=float(safe_burst),
+                last_refill=now,
+                limit=safe_limit,
+                burst=safe_burst,
+                window_seconds=safe_window,
+            )
             _AUTH_DEPS_FALLBACK_RATE_WINDOWS[key] = bucket
+        else:
+            elapsed = max(0.0, now - bucket.last_refill)
+            bucket.tokens = min(
+                float(safe_burst),
+                bucket.tokens + elapsed * safe_limit / safe_window,
+            )
+            bucket.last_refill = now
 
-        while bucket and bucket[0] <= cutoff:
-            bucket.popleft()
-
-        if len(bucket) >= safe_limit:
-            retry_after = int(max(1.0, (bucket[0] + safe_window) - now))
+        if bucket.tokens < 1.0:
+            retry_after = math.ceil(
+                (1.0 - bucket.tokens) * safe_window / safe_limit
+            )
             return False, retry_after
 
-        bucket.append(now)
+        bucket.tokens -= 1.0
         return True, 0
 
 
@@ -1816,10 +1594,24 @@ async def _enforce_auth_deps_ingress_guard(
     fallback_limit_default: int,
     fallback_window_default: float,
     limit_exceeded_detail: str,
+    honor_rg_switch: bool = False,
 ) -> None:
-    """Apply fail-closed ingress fallback limits when RG policy metadata is absent."""
+    """Apply fail-closed ingress fallback limits when RG policy metadata is absent.
+
+    ``honor_rg_switch`` makes this fallback part of the single-switch rule: when
+    True and Resource Governor is globally disabled (``RG_ENABLED``/config.txt),
+    this fallback does not enforce either, so turning RG off is honest end to end.
+    ``check_auth_rate_limit`` passes False deliberately -- its 30/min auth-endpoint
+    floor is a brute-force guard, not RG enforcement, and stays on regardless.
+    """
     if _rg_enabled_for_request(request):
         return
+
+    if honor_rg_switch:
+        from tldw_Server_API.app.core.config import rg_enabled
+
+        if not rg_enabled(True):
+            return
 
     principal = _auth_deps_request_principal(request)
     if is_single_user_principal(principal):
@@ -1827,10 +1619,6 @@ async def _enforce_auth_deps_ingress_guard(
 
     # Claim-first governor hook (primarily for test invariants)
     await get_auth_governor()
-
-    # In test mode, bypass rate limiting entirely for deterministic tests.
-    if _is_test_mode():
-        return
 
     try:
         fallback_limit = _read_non_negative_int_env(fallback_limit_env, fallback_limit_default)
@@ -1863,7 +1651,11 @@ async def _enforce_auth_deps_ingress_guard(
 
 
 async def check_rate_limit(request: Request, rate_limiter=None) -> None:
-    """General ingress rate-limit guard with fail-closed fallback enforcement."""
+    """General ingress rate-limit guard with fail-closed fallback enforcement.
+
+    Honors the RG single switch: with RG_ENABLED=false this fallback does not
+    enforce either (see ``_enforce_auth_deps_ingress_guard``'s ``honor_rg_switch``).
+    """
     _ = rate_limiter
     endpoint = request.url.path if getattr(request, "url", None) else "unknown"
     await _enforce_auth_deps_ingress_guard(
@@ -1875,11 +1667,17 @@ async def check_rate_limit(request: Request, rate_limiter=None) -> None:
         fallback_limit_default=120,
         fallback_window_default=60.0,
         limit_exceeded_detail=f"Rate limit exceeded for endpoint: {endpoint}",
+        honor_rg_switch=True,
     )
 
 
 async def check_auth_rate_limit(request: Request, rate_limiter=None) -> None:
-    """Auth endpoint ingress rate-limit guard with fail-closed fallback enforcement."""
+    """Auth endpoint ingress rate-limit guard with fail-closed fallback enforcement.
+
+    Deliberately does *not* honor the RG single switch: this is the brute-force
+    floor for auth endpoints, not Resource Governor enforcement, and stays on
+    even when RG_ENABLED=false.
+    """
     _ = rate_limiter
     endpoint = request.url.path if getattr(request, "url", None) else "auth"
     await _enforce_auth_deps_ingress_guard(
@@ -1895,74 +1693,46 @@ async def check_auth_rate_limit(request: Request, rate_limiter=None) -> None:
 
 
 # ---------------------------------------------------------------------------------
-# RBAC resource-aware rate limit (stub - logs selected limits, no enforcement yet)
+# RBAC resource-aware rate limit
+
+
+def _catalog_rate_limit_for_resource(resource: str) -> tuple[int, int] | None:
+    """Resolve the resource's configured catalog rate class."""
+
+    catalog = load_catalog()
+    scope_entry = next((entry for entry in catalog.scopes if entry.id == resource), None)
+    if scope_entry is None:
+        return None
+    rate_class = next(
+        (
+            entry
+            for entry in catalog.rate_limit_classes
+            if entry.id == scope_entry.rate_limit_class
+        ),
+        None,
+    )
+    if rate_class is None:
+        return None
+    return int(rate_class.requests_per_min), int(rate_class.burst)
 
 async def enforce_rbac_rate_limit(
     request: Request,
     resource: str,
-    db_pool: DatabasePool = Depends(get_db_pool)
+    db_pool: DatabasePool = Depends(get_db_pool),
+    *,
+    per_user: bool = False,
 ):
-    """
-    Resource-aware rate limit selector (stub).
+    """Enforce configured limits, optionally sharing a user's budget across auth kinds."""
+    user_id = getattr(request.state, "user_id", None)
+    if not user_id:
+        return
 
-    Reads the strictest configured limit for the current user from rbac_user_rate_limits
-    and rbac_role_rate_limits. Currently logs selected limits without enforcing.
-    """
+    candidates: list[tuple[int | None, int | None]] = []
     try:
-        user_id = getattr(request.state, 'user_id', None)
-        if not user_id:
-            # Unknown user context; skip
-            return
+        from tldw_Server_API.app.core.AuthNZ.repos.rbac_rate_limits_repo import effective_limits
 
-        # User-level limit
-        user_limit = None
-        role_limit = None
+        user_limit, role_limit = await effective_limits(db_pool, user_id, resource)
 
-        # SQLite vs Postgres param binding
-        if db_pool.pool:  # Postgres
-            user_limit = await db_pool.fetchone(
-                "SELECT limit_per_min, burst FROM rbac_user_rate_limits WHERE user_id = $1 AND resource = $2",
-                user_id, resource
-            )
-            # Get roles for user
-            role_ids = await db_pool.fetchall(
-                """
-                SELECT role_id FROM user_roles
-                WHERE user_id = $1 AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)
-                """,
-                user_id
-            )
-            if role_ids:
-                role_ids_list = [r['role_id'] for r in role_ids]
-                # Take the strictest (min) among role limits
-                role_limit = await db_pool.fetchone(
-                    """
-                    SELECT MIN(limit_per_min) as limit_per_min, MIN(burst) as burst
-                    FROM rbac_role_rate_limits WHERE role_id = ANY($1) AND resource = $2
-                    """,
-                    role_ids_list, resource
-                )
-        else:  # SQLite
-            async with db_pool.acquire() as conn:
-                c1 = await conn.execute(
-                    "SELECT limit_per_min, burst FROM rbac_user_rate_limits WHERE user_id = ? AND resource = ?",
-                    (user_id, resource)
-                )
-                user_limit = await c1.fetchone()
-                c2 = await conn.execute(
-                    """
-                    SELECT MIN(rl.limit_per_min), MIN(rl.burst)
-                    FROM rbac_role_rate_limits rl
-                    JOIN user_roles ur ON ur.role_id = rl.role_id
-                    WHERE ur.user_id = ? AND (ur.expires_at IS NULL OR ur.expires_at > CURRENT_TIMESTAMP)
-                      AND rl.resource = ?
-                    """,
-                    (user_id, resource)
-                )
-                role_limit = await c2.fetchone()
-
-        # Choose strictest (lowest) effective limits
-        candidates = []
         if user_limit:
             lp = user_limit[0] if not isinstance(user_limit, dict) else user_limit.get('limit_per_min')
             bp = user_limit[1] if not isinstance(user_limit, dict) else user_limit.get('burst')
@@ -1972,26 +1742,82 @@ async def enforce_rbac_rate_limit(
             bp = role_limit[1] if not isinstance(role_limit, dict) else role_limit.get('burst')
             candidates.append((lp, bp))
 
-        if candidates:
-            limit_per_min = min([c[0] for c in candidates if c[0] is not None]) if any(c[0] for c in candidates) else None
-            burst = min([c[1] for c in candidates if c[1] is not None]) if any(c[1] for c in candidates) else None
-            logger.debug(
-                "RBAC rate-limit selected for user {}, resource {}: rpm={}, burst={}",
-                user_id,
-                resource,
-                limit_per_min,
-                burst,
-            )
-        else:
-            logger.debug("RBAC rate-limit: no configured limits for user {}, resource {}", user_id, resource)
     except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS as e:
         logger.debug("RBAC rate-limit selection failed: error_type={}", type(e).__name__)
 
+    try:
+        catalog_limit = _catalog_rate_limit_for_resource(resource)
+    except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS as exc:
+        logger.error(
+            "RBAC rate-limit catalog lookup failed: error_type={}",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Rate limiting temporarily unavailable",
+        ) from exc
+    if catalog_limit is not None:
+        candidates.append(catalog_limit)
 
-def rbac_rate_limit(resource: str):
-    """Factory returning a dependency that logs selected RBAC limits for the given resource."""
+    per_minute_values = [
+        int(limit)
+        for limit, _burst in candidates
+        if limit is not None
+    ]
+    if not per_minute_values:
+        logger.debug("RBAC rate-limit: no configured limit")
+        return
+
+    burst_values = [
+        int(burst)
+        for _limit, burst in candidates
+        if burst is not None
+    ]
+    limit_per_min = min(per_minute_values)
+    burst = min(burst_values) if burst_values else limit_per_min
+    identifier = f"user:{user_id}:{resource}" if per_user else _auth_deps_rate_limit_identifier(request, resource)
+    try:
+        allowed, retry_after = _consume_auth_deps_fallback_rate_token(
+            dependency=f"rbac_rate_limit:{resource}",
+            identifier=identifier,
+            limit=limit_per_min,
+            burst=burst,
+            window_seconds=60.0,
+        )
+    except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS as exc:
+        logger.error(
+            "RBAC rate-limit enforcement failed: error_type={}",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Rate limiting temporarily unavailable",
+        ) from exc
+
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Rate limit exceeded for resource: {resource}",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
+def rbac_rate_limit(resource: str, *, detail: Any | None = None, per_user: bool = False):
+    """Build a rate dependency; opt into per-user buckets independent of auth kind."""
     async def _dep(request: Request, db_pool: DatabasePool = Depends(get_db_pool)):
-        await enforce_rbac_rate_limit(request, resource, db_pool)
+        try:
+            if per_user:
+                await enforce_rbac_rate_limit(request, resource, db_pool, per_user=True)
+            else:
+                await enforce_rbac_rate_limit(request, resource, db_pool)
+        except HTTPException as exc:
+            if detail is None or exc.status_code != status.HTTP_429_TOO_MANY_REQUESTS:
+                raise
+            raise HTTPException(
+                status_code=exc.status_code,
+                detail=detail,
+                headers=exc.headers,
+            ) from exc
     try:
         _dep._tldw_rate_limit_resource = resource
     except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS as exc:
@@ -2041,6 +1867,109 @@ def _vk_usage_check_and_increment(key: object, limit: int) -> bool:
         return True
 
 
+async def _consume_token_quota_plan(
+    plan: Mapping[str, Any],
+    *,
+    db_pool: DatabasePool,
+) -> None:
+    """Consume one previously validated JWT or API-key quota unit."""
+
+    quota_kind = str(plan.get("kind") or "")
+    identifier = str(plan.get("identifier") or "")
+    counter_type = str(plan.get("counter_type") or "")
+    limit = plan.get("limit")
+    if not quota_kind or not identifier or not counter_type or not isinstance(limit, int):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Token quota validation is unavailable",
+        )
+
+    try:
+        if quota_kind == "jwt":
+            from tldw_Server_API.app.core.AuthNZ.quotas import (
+                increment_and_check_jwt_quota,
+            )
+
+            allowed, _count = await increment_and_check_jwt_quota(
+                db_pool=db_pool,
+                jti=identifier,
+                counter_type=counter_type,
+                limit=limit,
+            )
+            fallback_key = (f"jwt:{identifier}", counter_type)
+        elif quota_kind == "api_key":
+            from tldw_Server_API.app.core.AuthNZ.quotas import (
+                increment_and_check_api_key_quota,
+            )
+
+            allowed, _count = await increment_and_check_api_key_quota(
+                db_pool=db_pool,
+                api_key_id=int(identifier),
+                counter_type=counter_type,
+                limit=limit,
+            )
+            fallback_key = (f"apikey:{identifier}", counter_type)
+        else:
+            raise ValueError("unsupported deferred quota kind")
+    except HTTPException:
+        raise
+    except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS as exc:
+        fallback_key = (
+            f"{quota_kind}:{identifier}",
+            counter_type,
+        )
+        if not _vk_usage_check_and_increment(fallback_key, limit):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: token quota exceeded",
+            ) from exc
+        return
+
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: token quota exceeded",
+        )
+
+
+async def consume_deferred_token_quota(
+    request: Request,
+    db_pool: DatabasePool = Depends(get_db_pool),
+) -> None:
+    """Debit a quota plan recorded by ``require_token_scope`` exactly once."""
+
+    if getattr(request.state, "_auth_deferred_token_quota_consumed", False):
+        return
+    plan = getattr(request.state, "_auth_deferred_token_quota", None)
+    if plan is None:
+        return
+    await _consume_token_quota_plan(plan, db_pool=db_pool)
+    request.state._auth_deferred_token_quota_consumed = True
+
+
+async def _consume_or_defer_token_quota(
+    request: Request,
+    *,
+    db_pool: DatabasePool,
+    kind: str,
+    identifier: str,
+    counter_type: str,
+    limit: int,
+    defer_count: bool,
+) -> None:
+    plan = {
+        "kind": kind,
+        "identifier": identifier,
+        "counter_type": counter_type,
+        "limit": limit,
+    }
+    if defer_count:
+        request.state._auth_deferred_token_quota = plan
+        request.state._auth_deferred_token_quota_consumed = False
+        return
+    await _consume_token_quota_plan(plan, db_pool=db_pool)
+
+
 def require_token_scope(
     scope: str,
     *,
@@ -2051,6 +1980,7 @@ def require_token_scope(
     allow_admin_bypass: bool = True,
     endpoint_id: Optional[str] = None,
     count_as: Optional[str] = None,
+    defer_count: bool = False,
 ):
     """
     Create a dependency that enforces a scoped JWT ("virtual key").
@@ -2062,8 +1992,11 @@ def require_token_scope(
       match the request path param `schedule_path_param` when present, or header `schedule_header`.
     - When `require_if_present=True`, missing/invalid credentials fail closed (401).
       API keys are accepted via `X-API-KEY` or Authorization bearer (non-JWT).
+      Headerless single-user cookie sessions use canonical principal validation.
     - If `allow_admin_bypass=True`, admin users skip this enforcement.
     - If the bearer token is not a JWT, enforce API key constraints using that token.
+    - If ``defer_count`` is true, validate quota metadata now and let the caller
+      debit it later with ``consume_deferred_token_quota``.
     """
     async def _checker(
         request: Request,
@@ -2121,7 +2054,15 @@ def require_token_scope(
                     principal = ctx.principal
             except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS:
                 principal = None
-            if principal is None and credentials:
+            if principal is None and (
+                credentials
+                or (
+                    request.headers.get("Authorization") is None
+                    and request.headers.get("X-API-KEY") is None
+                    and getattr(request, "cookies", None)
+                    and request.cookies.get(get_settings().SINGLE_USER_SESSION_COOKIE_NAME)
+                )
+            ):
                 try:
                     resolver = get_auth_principal
                     try:
@@ -2249,19 +2190,24 @@ def require_token_scope(
                             max_calls = payload.get("max_calls")
                         if isinstance(max_calls, int) and max_calls >= 0:
                             try:
-                                from tldw_Server_API.app.core.AuthNZ.quotas import increment_and_check_jwt_quota
-                                allowed, _cnt = await increment_and_check_jwt_quota(
+                                await _consume_or_defer_token_quota(
+                                    request,
                                     db_pool=db_pool,
-                                    jti=str(jti),
+                                    kind="jwt",
+                                    identifier=str(jti),
                                     counter_type=str(count_as),
                                     limit=int(max_calls),
+                                    defer_count=defer_count,
                                 )
-                                if not allowed:
-                                    raise HTTPException(status_code=403, detail="Forbidden: token quota exceeded")
                             except HTTPException:
                                 raise
                             except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS as err:
                                 # Defensive: fall back to process-local counters if quota backend fails.
+                                if defer_count:
+                                    raise HTTPException(
+                                        status_code=503,
+                                        detail="Token quota validation is unavailable",
+                                    ) from err
                                 if not _vk_usage_check_and_increment(key, int(max_calls)):
                                     raise HTTPException(
                                         status_code=403,
@@ -2310,11 +2256,9 @@ def require_token_scope(
                 )
                 return None
             if require_if_present:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Authentication required",
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
+                # Headerless single-user sessions carry no virtual-key constraints.
+                # Resolve their canonical owner; invalid explicit headers still fail closed.
+                await get_auth_principal(request)
             return None
         if api_key:
             try:
@@ -2347,13 +2291,6 @@ def require_token_scope(
                     primary_key = getattr(settings, "SINGLE_USER_API_KEY", None)
                     if primary_key:
                         allowed_keys.add(primary_key)
-                    env_primary_key = os.getenv("SINGLE_USER_API_KEY") or os.getenv("API_KEY")
-                    if env_primary_key:
-                        allowed_keys.add(env_primary_key)
-                    if _is_test_mode():
-                        test_key = os.getenv("SINGLE_USER_TEST_API_KEY")
-                        if test_key:
-                            allowed_keys.add(test_key)
                     if api_key in allowed_keys:
                         client_ip = resolve_client_ip(request, settings)
                         if not is_single_user_ip_allowed(client_ip, settings):
@@ -2464,19 +2401,24 @@ def require_token_scope(
                                 quota = meta.get("max_calls")
                             if isinstance(quota, int) and quota >= 0:
                                 try:
-                                    from tldw_Server_API.app.core.AuthNZ.quotas import increment_and_check_api_key_quota
-                                    allowed, _cnt = await increment_and_check_api_key_quota(
+                                    await _consume_or_defer_token_quota(
+                                        request,
                                         db_pool=db_pool,
-                                        api_key_id=int(key_id),
+                                        kind="api_key",
+                                        identifier=str(key_id),
                                         counter_type=str(count_as),
                                         limit=int(quota),
+                                        defer_count=defer_count,
                                     )
-                                    if not allowed:
-                                        raise HTTPException(status_code=403, detail="Forbidden: API key quota exceeded")
                                 except HTTPException:
                                     raise
                                 except _AUTH_DEPS_NONCRITICAL_EXCEPTIONS as err:
                                     # Defensive: fall back to process-local counters if quota backend fails.
+                                    if defer_count:
+                                        raise HTTPException(
+                                            status_code=503,
+                                            detail="Token quota validation is unavailable",
+                                        ) from err
                                     key = (f"apikey:{key_id}", str(count_as))
                                     if not _vk_usage_check_and_increment(key, int(quota)):
                                         raise HTTPException(
@@ -2499,6 +2441,7 @@ def require_token_scope(
     try:
         _checker._tldw_endpoint_id = endpoint_id
         _checker._tldw_count_as = count_as
+        _checker._tldw_defer_count = defer_count
         _checker._tldw_scope_name = scope
         _checker._tldw_token_scope = True
         _checker._tldw_token_scope_required = str(scope)

@@ -18,6 +18,14 @@ class _DummyConn:
         return None
 
 
+class _DummyTransaction:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+
 class _DummyCursor:
     def __init__(self, rows):
         self._rows = rows
@@ -36,6 +44,9 @@ class FakeDB:
     def get_connection(self):
         return _DummyConn()
 
+    def transaction(self):
+        return _DummyTransaction()
+
     def execute_query(self, sql, params=(), commit=False):
         sql_norm = " ".join(str(sql).strip().split()).lower()
         # Create tables: no-op
@@ -45,13 +56,14 @@ class FakeDB:
             return _DummyCursor([])
 
         # Upsert export job
-        if sql_norm.startswith("insert or replace into export_jobs"):
+        if sql_norm.startswith("insert into export_jobs") and "on conflict(job_id) do update" in sql_norm:
             (
                 job_id, user_id, status, chatbook_name, output_path,
                 created_at, started_at, completed_at, error_message,
                 progress_percentage, total_items, processed_items,
-                file_size_bytes, download_url, expires_at,
+                file_size_bytes, download_url, expires_at, *rest,
             ) = params
+            metadata = rest[0] if rest else None
             self._export_jobs[job_id] = {
                 "job_id": job_id,
                 "user_id": user_id,
@@ -68,6 +80,7 @@ class FakeDB:
                 "file_size_bytes": file_size_bytes,
                 "download_url": download_url,
                 "expires_at": expires_at,
+                "metadata": metadata,
             }
             return _DummyCursor([])
 

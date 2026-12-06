@@ -1003,6 +1003,11 @@
     {
       "dependencies": [
         {
+          "id": "ChaCha_Notes_DB_Deps.get_chacha_db_for_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps",
+          "type": "dependency"
+        },
+        {
           "id": "User_DB_Handling.get_request_user",
           "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
           "type": "dependency"
@@ -1105,6 +1110,38 @@
       ],
       "name": "create_workspace",
       "path": "/api/v1/agent-orchestration/workspaces",
+      "rate_limit_resources": [],
+      "summary": null,
+      "tags": [
+        "agent-orchestration",
+        "agent-orchestration"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "ChaCha_Notes_DB_Deps.get_chacha_db_for_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps",
+          "type": "dependency"
+        },
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "Find or create an ACP execution workspace linked to a canonical workspace.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.agent_orchestration.ensure_canonical_workspace_bridge",
+      "methods": [
+        "POST"
+      ],
+      "name": "ensure_canonical_workspace_bridge",
+      "path": "/api/v1/agent-orchestration/workspaces/canonical-bridge",
       "rate_limit_resources": [],
       "summary": null,
       "tags": [
@@ -2415,6 +2452,11 @@
     {
       "dependencies": [
         {
+          "id": "ChaCha_Notes_DB_Deps.get_chacha_db_for_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps",
+          "type": "dependency"
+        },
+        {
           "id": "User_DB_Handling.get_request_user",
           "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
           "type": "dependency"
@@ -2486,6 +2528,38 @@
       ],
       "name": "create_workspace",
       "path": "/api/v1/agent-orchestration/workspaces",
+      "rate_limit_resources": [],
+      "summary": null,
+      "tags": [
+        "agent-orchestration",
+        "agent-orchestration"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "ChaCha_Notes_DB_Deps.get_chacha_db_for_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps",
+          "type": "dependency"
+        },
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "Find or create an ACP execution workspace linked to a canonical workspace.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.agent_orchestration.ensure_canonical_workspace_bridge",
+      "methods": [
+        "POST"
+      ],
+      "name": "ensure_canonical_workspace_bridge",
+      "path": "/api/v1/agent-orchestration/workspaces/canonical-bridge",
       "rate_limit_resources": [],
       "summary": null,
       "tags": [
@@ -2934,6 +3008,348 @@
     {
       "dependencies": [
         {
+          "id": "DB_Deps.get_media_db_for_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.DB_Deps",
+          "type": "dependency"
+        },
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.audio.audio_presets.list_audio_presets_endpoint",
+      "methods": [
+        "GET"
+      ],
+      "name": "list_audio_presets_endpoint",
+      "path": "/api/v1/audio/presets",
+      "rate_limit_resources": [],
+      "summary": "List reusable audio presets.",
+      "tags": [
+        "audio",
+        "Audio",
+        "Audio"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "DB_Deps.get_media_db_for_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.DB_Deps",
+          "type": "dependency"
+        },
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.audio.audio_presets.create_audio_preset_endpoint",
+      "methods": [
+        "POST"
+      ],
+      "name": "create_audio_preset_endpoint",
+      "path": "/api/v1/audio/presets",
+      "rate_limit_resources": [],
+      "summary": "Create a reusable audio preset.",
+      "tags": [
+        "audio",
+        "Audio",
+        "Audio"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "DB_Deps.get_media_db_for_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.DB_Deps",
+          "type": "dependency"
+        },
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.audio.audio_presets.delete_audio_preset_endpoint",
+      "methods": [
+        "DELETE"
+      ],
+      "name": "delete_audio_preset_endpoint",
+      "path": "/api/v1/audio/presets/{preset_id}",
+      "rate_limit_resources": [],
+      "summary": "Delete a reusable audio preset.",
+      "tags": [
+        "audio",
+        "Audio",
+        "Audio"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "DB_Deps.get_media_db_for_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.DB_Deps",
+          "type": "dependency"
+        },
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.audio.audio_presets.update_audio_preset_endpoint",
+      "methods": [
+        "PATCH"
+      ],
+      "name": "update_audio_preset_endpoint",
+      "path": "/api/v1/audio/presets/{preset_id}",
+      "rate_limit_resources": [],
+      "summary": "Update a reusable audio preset.",
+      "tags": [
+        "audio",
+        "Audio",
+        "Audio"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "DB_Deps.get_media_db_for_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.DB_Deps",
+          "type": "dependency"
+        },
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.audio.audio_presets.validate_audio_preset_endpoint",
+      "methods": [
+        "POST"
+      ],
+      "name": "validate_audio_preset_endpoint",
+      "path": "/api/v1/audio/presets/{preset_id}/validate",
+      "rate_limit_resources": [],
+      "summary": "Validate a reusable audio preset against current runtime assumptions.",
+      "tags": [
+        "audio",
+        "Audio",
+        "Audio"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "audio_tts.get_tts_service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.audio.audio_tts",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "List Fish S2 managed references from local user-scoped metadata.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.audio.audio_voices.list_fish_s2_references",
+      "methods": [
+        "GET"
+      ],
+      "name": "list_fish_s2_references",
+      "path": "/api/v1/audio/providers/fish_s2/references",
+      "rate_limit_resources": [],
+      "summary": "List managed Fish S2 references for the current user",
+      "tags": [
+        "audio",
+        "Audio",
+        "Audio"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "audio_tts.get_tts_service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.audio.audio_tts",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "Create a managed Fish S2 reference from an existing stored voice or a new upload.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.audio.audio_voices.create_fish_s2_reference",
+      "methods": [
+        "POST"
+      ],
+      "name": "create_fish_s2_reference",
+      "path": "/api/v1/audio/providers/fish_s2/references",
+      "rate_limit_resources": [],
+      "summary": "Create or sync a managed Fish S2 reference",
+      "tags": [
+        "audio",
+        "Audio",
+        "Audio"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "audio_tts.get_tts_service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.audio.audio_tts",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "Import one or more Fish S2 managed references from JSON or Markdown.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.audio.audio_voices.import_fish_s2_references",
+      "methods": [
+        "POST"
+      ],
+      "name": "import_fish_s2_references",
+      "path": "/api/v1/audio/providers/fish_s2/references/import",
+      "rate_limit_resources": [],
+      "summary": "Import managed Fish S2 references from JSON or Markdown",
+      "tags": [
+        "audio",
+        "Audio",
+        "Audio"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "audio_tts.get_tts_service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.audio.audio_tts",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "Delete the remote Fish S2 reference while preserving the local voice asset.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.audio.audio_voices.delete_fish_s2_reference",
+      "methods": [
+        "DELETE"
+      ],
+      "name": "delete_fish_s2_reference",
+      "path": "/api/v1/audio/providers/fish_s2/references/{reference_id}",
+      "rate_limit_resources": [],
+      "summary": "Delete a managed Fish S2 reference",
+      "tags": [
+        "audio",
+        "Audio",
+        "Audio"
+      ]
+    },
+    {
+      "dependencies": [
+        {
           "id": "DB_Deps.try_get_media_db_for_user",
           "module": "tldw_Server_API.app.api.v1.API_Deps.DB_Deps",
           "type": "dependency"
@@ -2955,6 +3371,11 @@
         },
         {
           "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.require_expected_user_if_present",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
           "type": "dependency"
         },
@@ -3121,6 +3542,11 @@
           "type": "dependency"
         },
         {
+          "id": "auth_deps.require_expected_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
           "id": "billing_deps._check_limit",
           "module": "tldw_Server_API.app.api.v1.API_Deps.billing_deps",
           "type": "dependency"
@@ -3140,6 +3566,39 @@
       "path": "/api/v1/audio/transcriptions",
       "rate_limit_resources": [],
       "summary": "Transcribes audio into text (OpenAI Compatible)",
+      "tags": [
+        "audio",
+        "Audio",
+        "Audio"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "Return read-only STT capability metadata without warming models.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.audio.audio_health.get_stt_capabilities",
+      "methods": [
+        "GET"
+      ],
+      "name": "get_stt_capabilities",
+      "path": "/api/v1/audio/transcriptions/capabilities",
+      "rate_limit_resources": [],
+      "summary": "Summarize STT model capabilities",
       "tags": [
         "audio",
         "Audio",
@@ -3539,7 +3998,7 @@
           "type": "dependency"
         }
       ],
-      "description": "Returns available chat slash commands with their descriptions. When permission enforcement is enabled, commands requiring a permission are filtered by the current user's privileges in multi-user mode.",
+      "description": "Returns available chat slash commands with their descriptions. Commands requiring a permission are filtered by the current user's privileges.",
       "endpoint": "tldw_Server_API.app.api.v1.endpoints.chat.list_chat_commands",
       "methods": [
         "GET"
@@ -3587,6 +4046,11 @@
           "type": "dependency"
         },
         {
+          "id": "auth_deps.require_expected_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
           "id": "billing_deps._check_limit",
           "module": "tldw_Server_API.app.api.v1.API_Deps.billing_deps",
           "type": "dependency"
@@ -3597,8 +4061,13 @@
           "type": "dependency"
         },
         {
+          "id": "jobs_deps.try_get_job_manager",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.jobs_deps",
+          "type": "dependency"
+        },
+        {
           "id": "llm_budget_guard.enforce_llm_budget",
-          "module": "tldw_Server_API.app.core.AuthNZ.llm_budget_guard",
+          "module": "tldw_Server_API.app.core.Usage.llm_budget_guard",
           "type": "dependency"
         },
         {
@@ -4401,7 +4870,22 @@
           "type": "dependency"
         },
         {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
           "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.require_expected_user",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
           "type": "dependency"
         },
@@ -4423,10 +4907,54 @@
       ],
       "name": "ingest_web_content",
       "path": "/api/v1/media/ingest-web-content",
-      "rate_limit_resources": [],
+      "rate_limit_resources": [
+        "media.create"
+      ],
       "summary": null,
       "tags": [
         "media"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.get_auth_principal",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.require_expected_user_if_present",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "llm_routing_deps.get_request_routing_decision_store",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.llm_routing_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "Generate and validate one draft-only candidate without persistence.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.prompts.improve_prompt_endpoint",
+      "methods": [
+        "POST"
+      ],
+      "name": "improve_prompt_endpoint",
+      "path": "/api/v1/prompts/improve",
+      "rate_limit_resources": [],
+      "summary": "Improve one isolated prompt draft with the active chat model",
+      "tags": [
+        "prompts",
+        "prompts"
       ]
     },
     {
@@ -4437,8 +4965,18 @@
           "type": "dependency"
         },
         {
+          "id": "Collections_DB_Deps.get_collections_db_for_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps",
+          "type": "dependency"
+        },
+        {
           "id": "DB_Deps.get_media_db_for_user",
           "module": "tldw_Server_API.app.api.v1.API_Deps.DB_Deps",
+          "type": "dependency"
+        },
+        {
+          "id": "Prompts_DB_Deps.get_prompts_db_for_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps",
           "type": "dependency"
         },
         {
@@ -4462,8 +5000,18 @@
           "type": "dependency"
         },
         {
+          "id": "auth_deps.require_expected_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
           "id": "billing_deps._check_limit",
           "module": "tldw_Server_API.app.api.v1.API_Deps.billing_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "usage_quota_deps._check",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps",
           "type": "dependency"
         }
       ],
@@ -4478,6 +5026,45 @@
         "rag.search"
       ],
       "summary": "Unified RAG Search",
+      "tags": [
+        "rag-unified",
+        "rag-unified"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "Read-only pre-query source readiness for Knowledge QA.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rag_unified.source_health_endpoint",
+      "methods": [
+        "GET"
+      ],
+      "name": "source_health_endpoint",
+      "path": "/api/v1/rag/source-health",
+      "rate_limit_resources": [
+        "rag.search"
+      ],
+      "summary": "Knowledge source health",
       "tags": [
         "rag-unified",
         "rag-unified"
@@ -4513,6 +5100,11 @@
         {
           "id": "billing_deps._check_limit",
           "module": "tldw_Server_API.app.api.v1.API_Deps.billing_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "usage_quota_deps._check",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps",
           "type": "dependency"
         }
       ],
@@ -4732,6 +5324,206 @@
       ]
     }
   ],
+  "audio.presets.create": [
+    {
+      "dependencies": [
+        {
+          "id": "DB_Deps.get_media_db_for_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.DB_Deps",
+          "type": "dependency"
+        },
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.audio.audio_presets.create_audio_preset_endpoint",
+      "methods": [
+        "POST"
+      ],
+      "name": "create_audio_preset_endpoint",
+      "path": "/api/v1/audio/presets",
+      "rate_limit_resources": [],
+      "summary": "Create a reusable audio preset.",
+      "tags": [
+        "audio",
+        "Audio",
+        "Audio"
+      ]
+    }
+  ],
+  "audio.presets.delete": [
+    {
+      "dependencies": [
+        {
+          "id": "DB_Deps.get_media_db_for_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.DB_Deps",
+          "type": "dependency"
+        },
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.audio.audio_presets.delete_audio_preset_endpoint",
+      "methods": [
+        "DELETE"
+      ],
+      "name": "delete_audio_preset_endpoint",
+      "path": "/api/v1/audio/presets/{preset_id}",
+      "rate_limit_resources": [],
+      "summary": "Delete a reusable audio preset.",
+      "tags": [
+        "audio",
+        "Audio",
+        "Audio"
+      ]
+    }
+  ],
+  "audio.presets.list": [
+    {
+      "dependencies": [
+        {
+          "id": "DB_Deps.get_media_db_for_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.DB_Deps",
+          "type": "dependency"
+        },
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.audio.audio_presets.list_audio_presets_endpoint",
+      "methods": [
+        "GET"
+      ],
+      "name": "list_audio_presets_endpoint",
+      "path": "/api/v1/audio/presets",
+      "rate_limit_resources": [],
+      "summary": "List reusable audio presets.",
+      "tags": [
+        "audio",
+        "Audio",
+        "Audio"
+      ]
+    }
+  ],
+  "audio.presets.update": [
+    {
+      "dependencies": [
+        {
+          "id": "DB_Deps.get_media_db_for_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.DB_Deps",
+          "type": "dependency"
+        },
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.audio.audio_presets.update_audio_preset_endpoint",
+      "methods": [
+        "PATCH"
+      ],
+      "name": "update_audio_preset_endpoint",
+      "path": "/api/v1/audio/presets/{preset_id}",
+      "rate_limit_resources": [],
+      "summary": "Update a reusable audio preset.",
+      "tags": [
+        "audio",
+        "Audio",
+        "Audio"
+      ]
+    }
+  ],
+  "audio.presets.validate": [
+    {
+      "dependencies": [
+        {
+          "id": "DB_Deps.get_media_db_for_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.DB_Deps",
+          "type": "dependency"
+        },
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.audio.audio_presets.validate_audio_preset_endpoint",
+      "methods": [
+        "POST"
+      ],
+      "name": "validate_audio_preset_endpoint",
+      "path": "/api/v1/audio/presets/{preset_id}/validate",
+      "rate_limit_resources": [],
+      "summary": "Validate a reusable audio preset against current runtime assumptions.",
+      "tags": [
+        "audio",
+        "Audio",
+        "Audio"
+      ]
+    }
+  ],
   "audio.speech": [
     {
       "dependencies": [
@@ -4757,6 +5549,11 @@
         },
         {
           "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.require_expected_user_if_present",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
           "type": "dependency"
         },
@@ -4889,44 +5686,6 @@
       "path": "/api/v1/audio/speech/metadata",
       "rate_limit_resources": [],
       "summary": "Returns alignment metadata for a TTS request.",
-      "tags": [
-        "audio",
-        "Audio",
-        "Audio"
-      ]
-    },
-    {
-      "dependencies": [
-        {
-          "id": "User_DB_Handling.get_request_user",
-          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
-          "type": "dependency"
-        },
-        {
-          "id": "audio_tts.get_tts_service",
-          "module": "tldw_Server_API.app.api.v1.endpoints.audio.audio_tts",
-          "type": "dependency"
-        },
-        {
-          "id": "auth_deps._checker",
-          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
-          "type": "dependency"
-        },
-        {
-          "id": "auth_deps.check_rate_limit",
-          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
-          "type": "dependency"
-        }
-      ],
-      "description": "Release one cached TTS provider runtime so it can be reloaded on demand.",
-      "endpoint": "tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.unload_tts_provider",
-      "methods": [
-        "POST"
-      ],
-      "name": "unload_tts_provider",
-      "path": "/api/v1/audio/tts/providers/{provider}/unload",
-      "rate_limit_resources": [],
-      "summary": "Unload a cached TTS provider runtime",
       "tags": [
         "audio",
         "Audio",
@@ -5101,6 +5860,11 @@
           "type": "dependency"
         },
         {
+          "id": "auth_deps.require_expected_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
           "id": "billing_deps._check_limit",
           "module": "tldw_Server_API.app.api.v1.API_Deps.billing_deps",
           "type": "dependency"
@@ -5120,6 +5884,41 @@
       "path": "/api/v1/audio/transcriptions",
       "rate_limit_resources": [],
       "summary": "Transcribes audio into text (OpenAI Compatible)",
+      "tags": [
+        "audio",
+        "Audio",
+        "Audio"
+      ]
+    }
+  ],
+  "audio.transcriptions.capabilities": [
+    {
+      "dependencies": [
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "Return read-only STT capability metadata without warming models.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.audio.audio_health.get_stt_capabilities",
+      "methods": [
+        "GET"
+      ],
+      "name": "get_stt_capabilities",
+      "path": "/api/v1/audio/transcriptions/capabilities",
+      "rate_limit_resources": [],
+      "summary": "Summarize STT model capabilities",
       "tags": [
         "audio",
         "Audio",
@@ -5187,6 +5986,46 @@
       ]
     }
   ],
+  "audio.tts_provider_unload": [
+    {
+      "dependencies": [
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "audio_tts.get_tts_service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.audio.audio_tts",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "Release one cached TTS provider runtime so it can be reloaded on demand.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.audio.audio_tts.unload_tts_provider",
+      "methods": [
+        "POST"
+      ],
+      "name": "unload_tts_provider",
+      "path": "/api/v1/audio/tts/providers/{provider}/unload",
+      "rate_limit_resources": [],
+      "summary": "Unload a cached TTS provider runtime",
+      "tags": [
+        "audio",
+        "Audio",
+        "Audio"
+      ]
+    }
+  ],
   "audio.voice_conversion": [
     {
       "dependencies": [
@@ -5228,6 +6067,44 @@
     }
   ],
   "audio.voices.delete": [
+    {
+      "dependencies": [
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "audio_tts.get_tts_service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.audio.audio_tts",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "Delete the remote Fish S2 reference while preserving the local voice asset.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.audio.audio_voices.delete_fish_s2_reference",
+      "methods": [
+        "DELETE"
+      ],
+      "name": "delete_fish_s2_reference",
+      "path": "/api/v1/audio/providers/fish_s2/references/{reference_id}",
+      "rate_limit_resources": [],
+      "summary": "Delete a managed Fish S2 reference",
+      "tags": [
+        "audio",
+        "Audio",
+        "Audio"
+      ]
+    },
     {
       "dependencies": [
         {
@@ -5341,6 +6218,44 @@
           "type": "dependency"
         },
         {
+          "id": "audio_tts.get_tts_service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.audio.audio_tts",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "List Fish S2 managed references from local user-scoped metadata.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.audio.audio_voices.list_fish_s2_references",
+      "methods": [
+        "GET"
+      ],
+      "name": "list_fish_s2_references",
+      "path": "/api/v1/audio/providers/fish_s2/references",
+      "rate_limit_resources": [],
+      "summary": "List managed Fish S2 references for the current user",
+      "tags": [
+        "audio",
+        "Audio",
+        "Audio"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
           "id": "auth_deps._checker",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
           "type": "dependency"
@@ -5408,6 +6323,82 @@
     }
   ],
   "audio.voices.upload": [
+    {
+      "dependencies": [
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "audio_tts.get_tts_service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.audio.audio_tts",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "Create a managed Fish S2 reference from an existing stored voice or a new upload.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.audio.audio_voices.create_fish_s2_reference",
+      "methods": [
+        "POST"
+      ],
+      "name": "create_fish_s2_reference",
+      "path": "/api/v1/audio/providers/fish_s2/references",
+      "rate_limit_resources": [],
+      "summary": "Create or sync a managed Fish S2 reference",
+      "tags": [
+        "audio",
+        "Audio",
+        "Audio"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "audio_tts.get_tts_service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.audio.audio_tts",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "Import one or more Fish S2 managed references from JSON or Markdown.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.audio.audio_voices.import_fish_s2_references",
+      "methods": [
+        "POST"
+      ],
+      "name": "import_fish_s2_references",
+      "path": "/api/v1/audio/providers/fish_s2/references/import",
+      "rate_limit_resources": [],
+      "summary": "Import managed Fish S2 references from JSON or Markdown",
+      "tags": [
+        "audio",
+        "Audio",
+        "Audio"
+      ]
+    },
     {
       "dependencies": [
         {
@@ -5501,7 +6492,7 @@
           "type": "dependency"
         }
       ],
-      "description": "Returns available chat slash commands with their descriptions. When permission enforcement is enabled, commands requiring a permission are filtered by the current user's privileges in multi-user mode.",
+      "description": "Returns available chat slash commands with their descriptions. Commands requiring a permission are filtered by the current user's privileges.",
       "endpoint": "tldw_Server_API.app.api.v1.endpoints.chat.list_chat_commands",
       "methods": [
         "GET"
@@ -5551,6 +6542,11 @@
           "type": "dependency"
         },
         {
+          "id": "auth_deps.require_expected_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
           "id": "billing_deps._check_limit",
           "module": "tldw_Server_API.app.api.v1.API_Deps.billing_deps",
           "type": "dependency"
@@ -5561,8 +6557,13 @@
           "type": "dependency"
         },
         {
+          "id": "jobs_deps.try_get_job_manager",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.jobs_deps",
+          "type": "dependency"
+        },
+        {
           "id": "llm_budget_guard.enforce_llm_budget",
-          "module": "tldw_Server_API.app.core.AuthNZ.llm_budget_guard",
+          "module": "tldw_Server_API.app.core.Usage.llm_budget_guard",
           "type": "dependency"
         },
         {
@@ -6662,7 +7663,22 @@
           "type": "dependency"
         },
         {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
           "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.require_expected_user",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
           "type": "dependency"
         },
@@ -6684,10 +7700,552 @@
       ],
       "name": "ingest_web_content",
       "path": "/api/v1/media/ingest-web-content",
-      "rate_limit_resources": [],
+      "rate_limit_resources": [
+        "media.create"
+      ],
       "summary": null,
       "tags": [
         "media"
+      ]
+    }
+  ],
+  "notes": [
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "notes_semantic_index.get_semantic_api",
+          "module": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index",
+          "type": "dependency"
+        }
+      ],
+      "description": "",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index.disable_semantic_index",
+      "methods": [
+        "DELETE"
+      ],
+      "name": "disable_semantic_index",
+      "path": "/api/v1/notes/graph/semantic-index",
+      "rate_limit_resources": [
+        "notes.graph.write"
+      ],
+      "summary": null,
+      "tags": [
+        "notes",
+        "notes",
+        "notes-semantic-index"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "notes_semantic_index.get_semantic_api",
+          "module": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index",
+          "type": "dependency"
+        }
+      ],
+      "description": "",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index.get_semantic_status",
+      "methods": [
+        "GET"
+      ],
+      "name": "get_semantic_status",
+      "path": "/api/v1/notes/graph/semantic-index",
+      "rate_limit_resources": [
+        "notes.graph.read"
+      ],
+      "summary": null,
+      "tags": [
+        "notes",
+        "notes",
+        "notes-semantic-index"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "notes_semantic_index.get_semantic_api",
+          "module": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index",
+          "type": "dependency"
+        }
+      ],
+      "description": "",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index.enable_semantic_index",
+      "methods": [
+        "PUT"
+      ],
+      "name": "enable_semantic_index",
+      "path": "/api/v1/notes/graph/semantic-index",
+      "rate_limit_resources": [
+        "notes.graph.write"
+      ],
+      "summary": null,
+      "tags": [
+        "notes",
+        "notes",
+        "notes-semantic-index"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "notes_semantic_index.get_semantic_api",
+          "module": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index",
+          "type": "dependency"
+        }
+      ],
+      "description": "",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index.get_semantic_capabilities",
+      "methods": [
+        "GET"
+      ],
+      "name": "get_semantic_capabilities",
+      "path": "/api/v1/notes/graph/semantic-index/capabilities",
+      "rate_limit_resources": [
+        "notes.graph.read"
+      ],
+      "summary": null,
+      "tags": [
+        "notes",
+        "notes",
+        "notes-semantic-index"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "notes_semantic_index.get_semantic_api",
+          "module": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index",
+          "type": "dependency"
+        }
+      ],
+      "description": "",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index.create_semantic_run",
+      "methods": [
+        "POST"
+      ],
+      "name": "create_semantic_run",
+      "path": "/api/v1/notes/graph/semantic-index/runs",
+      "rate_limit_resources": [
+        "notes.graph.write"
+      ],
+      "summary": null,
+      "tags": [
+        "notes",
+        "notes",
+        "notes-semantic-index"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "notes_semantic_index.get_semantic_api",
+          "module": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index",
+          "type": "dependency"
+        }
+      ],
+      "description": "",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index.get_semantic_run",
+      "methods": [
+        "GET"
+      ],
+      "name": "get_semantic_run",
+      "path": "/api/v1/notes/graph/semantic-index/runs/{run_id}",
+      "rate_limit_resources": [
+        "notes.graph.read"
+      ],
+      "summary": null,
+      "tags": [
+        "notes",
+        "notes",
+        "notes-semantic-index"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "notes_semantic_index.get_semantic_api",
+          "module": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index",
+          "type": "dependency"
+        }
+      ],
+      "description": "",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index.cancel_semantic_run",
+      "methods": [
+        "POST"
+      ],
+      "name": "cancel_semantic_run",
+      "path": "/api/v1/notes/graph/semantic-index/runs/{run_id}/cancel",
+      "rate_limit_resources": [
+        "notes.graph.write"
+      ],
+      "summary": null,
+      "tags": [
+        "notes",
+        "notes",
+        "notes-semantic-index"
+      ]
+    }
+  ],
+  "notes.graph.read": [
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "notes_semantic_index.get_semantic_api",
+          "module": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index",
+          "type": "dependency"
+        }
+      ],
+      "description": "",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index.get_semantic_status",
+      "methods": [
+        "GET"
+      ],
+      "name": "get_semantic_status",
+      "path": "/api/v1/notes/graph/semantic-index",
+      "rate_limit_resources": [
+        "notes.graph.read"
+      ],
+      "summary": null,
+      "tags": [
+        "notes",
+        "notes",
+        "notes-semantic-index"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "notes_semantic_index.get_semantic_api",
+          "module": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index",
+          "type": "dependency"
+        }
+      ],
+      "description": "",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index.get_semantic_capabilities",
+      "methods": [
+        "GET"
+      ],
+      "name": "get_semantic_capabilities",
+      "path": "/api/v1/notes/graph/semantic-index/capabilities",
+      "rate_limit_resources": [
+        "notes.graph.read"
+      ],
+      "summary": null,
+      "tags": [
+        "notes",
+        "notes",
+        "notes-semantic-index"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "notes_semantic_index.get_semantic_api",
+          "module": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index",
+          "type": "dependency"
+        }
+      ],
+      "description": "",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index.get_semantic_run",
+      "methods": [
+        "GET"
+      ],
+      "name": "get_semantic_run",
+      "path": "/api/v1/notes/graph/semantic-index/runs/{run_id}",
+      "rate_limit_resources": [
+        "notes.graph.read"
+      ],
+      "summary": null,
+      "tags": [
+        "notes",
+        "notes",
+        "notes-semantic-index"
+      ]
+    }
+  ],
+  "notes.graph.write": [
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "notes_semantic_index.get_semantic_api",
+          "module": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index",
+          "type": "dependency"
+        }
+      ],
+      "description": "",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index.disable_semantic_index",
+      "methods": [
+        "DELETE"
+      ],
+      "name": "disable_semantic_index",
+      "path": "/api/v1/notes/graph/semantic-index",
+      "rate_limit_resources": [
+        "notes.graph.write"
+      ],
+      "summary": null,
+      "tags": [
+        "notes",
+        "notes",
+        "notes-semantic-index"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "notes_semantic_index.get_semantic_api",
+          "module": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index",
+          "type": "dependency"
+        }
+      ],
+      "description": "",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index.enable_semantic_index",
+      "methods": [
+        "PUT"
+      ],
+      "name": "enable_semantic_index",
+      "path": "/api/v1/notes/graph/semantic-index",
+      "rate_limit_resources": [
+        "notes.graph.write"
+      ],
+      "summary": null,
+      "tags": [
+        "notes",
+        "notes",
+        "notes-semantic-index"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "notes_semantic_index.get_semantic_api",
+          "module": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index",
+          "type": "dependency"
+        }
+      ],
+      "description": "",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index.create_semantic_run",
+      "methods": [
+        "POST"
+      ],
+      "name": "create_semantic_run",
+      "path": "/api/v1/notes/graph/semantic-index/runs",
+      "rate_limit_resources": [
+        "notes.graph.write"
+      ],
+      "summary": null,
+      "tags": [
+        "notes",
+        "notes",
+        "notes-semantic-index"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "notes_semantic_index.get_semantic_api",
+          "module": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index",
+          "type": "dependency"
+        }
+      ],
+      "description": "",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.notes_semantic_index.cancel_semantic_run",
+      "methods": [
+        "POST"
+      ],
+      "name": "cancel_semantic_run",
+      "path": "/api/v1/notes/graph/semantic-index/runs/{run_id}/cancel",
+      "rate_limit_resources": [
+        "notes.graph.write"
+      ],
+      "summary": null,
+      "tags": [
+        "notes",
+        "notes",
+        "notes-semantic-index"
+      ]
+    }
+  ],
+  "prompts.improve": [
+    {
+      "dependencies": [
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.get_auth_principal",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.require_expected_user_if_present",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "llm_routing_deps.get_request_routing_decision_store",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.llm_routing_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "Generate and validate one draft-only candidate without persistence.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.prompts.improve_prompt_endpoint",
+      "methods": [
+        "POST"
+      ],
+      "name": "improve_prompt_endpoint",
+      "path": "/api/v1/prompts/improve",
+      "rate_limit_resources": [],
+      "summary": "Improve one isolated prompt draft with the active chat model",
+      "tags": [
+        "prompts",
+        "prompts"
       ]
     }
   ],
@@ -6700,8 +8258,18 @@
           "type": "dependency"
         },
         {
+          "id": "Collections_DB_Deps.get_collections_db_for_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps",
+          "type": "dependency"
+        },
+        {
           "id": "DB_Deps.get_media_db_for_user",
           "module": "tldw_Server_API.app.api.v1.API_Deps.DB_Deps",
+          "type": "dependency"
+        },
+        {
+          "id": "Prompts_DB_Deps.get_prompts_db_for_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps",
           "type": "dependency"
         },
         {
@@ -6725,8 +8293,18 @@
           "type": "dependency"
         },
         {
+          "id": "auth_deps.require_expected_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
           "id": "billing_deps._check_limit",
           "module": "tldw_Server_API.app.api.v1.API_Deps.billing_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "usage_quota_deps._check",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps",
           "type": "dependency"
         }
       ],
@@ -6744,6 +8322,953 @@
       "tags": [
         "rag-unified",
         "rag-unified"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.check_rate_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "Read-only pre-query source readiness for Knowledge QA.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rag_unified.source_health_endpoint",
+      "methods": [
+        "GET"
+      ],
+      "name": "source_health_endpoint",
+      "path": "/api/v1/rag/source-health",
+      "rate_limit_resources": [
+        "rag.search"
+      ],
+      "summary": "Knowledge source health",
+      "tags": [
+        "rag-unified",
+        "rag-unified"
+      ]
+    }
+  ],
+  "rpg": [
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "Create an RPG campaign.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.create_campaign",
+      "methods": [
+        "POST"
+      ],
+      "name": "create_campaign",
+      "path": "/api/v1/rpg/campaigns",
+      "rate_limit_resources": [
+        "rpg.campaigns.manage"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "List campaign-level rules-pack references.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.list_campaign_rules_pack_refs",
+      "methods": [
+        "GET"
+      ],
+      "name": "list_campaign_rules_pack_refs",
+      "path": "/api/v1/rpg/campaigns/{campaign_id}/rules-packs",
+      "rate_limit_resources": [
+        "rpg.campaigns.read"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._rules_service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "Replace campaign-level rules-pack references.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.replace_campaign_rules_pack_refs",
+      "methods": [
+        "PUT"
+      ],
+      "name": "replace_campaign_rules_pack_refs",
+      "path": "/api/v1/rpg/campaigns/{campaign_id}/rules-packs",
+      "rate_limit_resources": [
+        "rpg.campaigns.manage"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "Create an RPG session under a campaign.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.create_session",
+      "methods": [
+        "POST"
+      ],
+      "name": "create_session",
+      "path": "/api/v1/rpg/campaigns/{campaign_id}/sessions",
+      "rate_limit_resources": [
+        "rpg.sessions.manage"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "List supported RPG rules adapters.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.list_adapters",
+      "methods": [
+        "GET"
+      ],
+      "name": "list_adapters",
+      "path": "/api/v1/rpg/rules/adapters",
+      "rate_limit_resources": [
+        "rpg.rules.read"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "Return one supported RPG rules adapter.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.get_adapter",
+      "methods": [
+        "GET"
+      ],
+      "name": "get_adapter",
+      "path": "/api/v1/rpg/rules/adapters/{adapter_key}",
+      "rate_limit_resources": [
+        "rpg.rules.read"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._rules_service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "Build a bounded RPG session context bundle.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.build_context",
+      "methods": [
+        "POST"
+      ],
+      "name": "build_context",
+      "path": "/api/v1/rpg/sessions/{session_id}/context",
+      "rate_limit_resources": [
+        "rpg.sessions.read"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "Record user-authored RPG session events.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.record_events",
+      "methods": [
+        "POST"
+      ],
+      "name": "record_events",
+      "path": "/api/v1/rpg/sessions/{session_id}/events",
+      "rate_limit_resources": [
+        "rpg.sessions.manage"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "Apply a pending model proposal after review.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.apply_proposal",
+      "methods": [
+        "POST"
+      ],
+      "name": "apply_proposal",
+      "path": "/api/v1/rpg/sessions/{session_id}/proposals/{proposal_id}/apply",
+      "rate_limit_resources": [
+        "rpg.proposals.review"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "Reject a pending model proposal after review.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.reject_proposal",
+      "methods": [
+        "POST"
+      ],
+      "name": "reject_proposal",
+      "path": "/api/v1/rpg/sessions/{session_id}/proposals/{proposal_id}/reject",
+      "rate_limit_resources": [
+        "rpg.proposals.review"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "List session-level rules-pack references.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.list_session_rules_pack_refs",
+      "methods": [
+        "GET"
+      ],
+      "name": "list_session_rules_pack_refs",
+      "path": "/api/v1/rpg/sessions/{session_id}/rules-packs",
+      "rate_limit_resources": [
+        "rpg.sessions.read"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._rules_service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "Replace session-level rules-pack references.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.replace_session_rules_pack_refs",
+      "methods": [
+        "PUT"
+      ],
+      "name": "replace_session_rules_pack_refs",
+      "path": "/api/v1/rpg/sessions/{session_id}/rules-packs",
+      "rate_limit_resources": [
+        "rpg.sessions.manage"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.get_auth_principal",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._rules_service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "Run scoped rules lookup or answer mode for an RPG session.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.lookup_rules",
+      "methods": [
+        "POST"
+      ],
+      "name": "lookup_rules",
+      "path": "/api/v1/rpg/sessions/{session_id}/rules/lookup",
+      "rate_limit_resources": [
+        "rpg.rules.read"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
+      ]
+    }
+  ],
+  "rpg.campaigns.manage": [
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "Create an RPG campaign.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.create_campaign",
+      "methods": [
+        "POST"
+      ],
+      "name": "create_campaign",
+      "path": "/api/v1/rpg/campaigns",
+      "rate_limit_resources": [
+        "rpg.campaigns.manage"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._rules_service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "Replace campaign-level rules-pack references.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.replace_campaign_rules_pack_refs",
+      "methods": [
+        "PUT"
+      ],
+      "name": "replace_campaign_rules_pack_refs",
+      "path": "/api/v1/rpg/campaigns/{campaign_id}/rules-packs",
+      "rate_limit_resources": [
+        "rpg.campaigns.manage"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
+      ]
+    }
+  ],
+  "rpg.campaigns.read": [
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "List campaign-level rules-pack references.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.list_campaign_rules_pack_refs",
+      "methods": [
+        "GET"
+      ],
+      "name": "list_campaign_rules_pack_refs",
+      "path": "/api/v1/rpg/campaigns/{campaign_id}/rules-packs",
+      "rate_limit_resources": [
+        "rpg.campaigns.read"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
+      ]
+    }
+  ],
+  "rpg.proposals.review": [
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "Apply a pending model proposal after review.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.apply_proposal",
+      "methods": [
+        "POST"
+      ],
+      "name": "apply_proposal",
+      "path": "/api/v1/rpg/sessions/{session_id}/proposals/{proposal_id}/apply",
+      "rate_limit_resources": [
+        "rpg.proposals.review"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "Reject a pending model proposal after review.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.reject_proposal",
+      "methods": [
+        "POST"
+      ],
+      "name": "reject_proposal",
+      "path": "/api/v1/rpg/sessions/{session_id}/proposals/{proposal_id}/reject",
+      "rate_limit_resources": [
+        "rpg.proposals.review"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
+      ]
+    }
+  ],
+  "rpg.rules.read": [
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "List supported RPG rules adapters.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.list_adapters",
+      "methods": [
+        "GET"
+      ],
+      "name": "list_adapters",
+      "path": "/api/v1/rpg/rules/adapters",
+      "rate_limit_resources": [
+        "rpg.rules.read"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "Return one supported RPG rules adapter.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.get_adapter",
+      "methods": [
+        "GET"
+      ],
+      "name": "get_adapter",
+      "path": "/api/v1/rpg/rules/adapters/{adapter_key}",
+      "rate_limit_resources": [
+        "rpg.rules.read"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.get_auth_principal",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._rules_service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "Run scoped rules lookup or answer mode for an RPG session.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.lookup_rules",
+      "methods": [
+        "POST"
+      ],
+      "name": "lookup_rules",
+      "path": "/api/v1/rpg/sessions/{session_id}/rules/lookup",
+      "rate_limit_resources": [
+        "rpg.rules.read"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
+      ]
+    }
+  ],
+  "rpg.sessions.manage": [
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "Create an RPG session under a campaign.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.create_session",
+      "methods": [
+        "POST"
+      ],
+      "name": "create_session",
+      "path": "/api/v1/rpg/campaigns/{campaign_id}/sessions",
+      "rate_limit_resources": [
+        "rpg.sessions.manage"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "Record user-authored RPG session events.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.record_events",
+      "methods": [
+        "POST"
+      ],
+      "name": "record_events",
+      "path": "/api/v1/rpg/sessions/{session_id}/events",
+      "rate_limit_resources": [
+        "rpg.sessions.manage"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._rules_service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "Replace session-level rules-pack references.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.replace_session_rules_pack_refs",
+      "methods": [
+        "PUT"
+      ],
+      "name": "replace_session_rules_pack_refs",
+      "path": "/api/v1/rpg/sessions/{session_id}/rules-packs",
+      "rate_limit_resources": [
+        "rpg.sessions.manage"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
+      ]
+    }
+  ],
+  "rpg.sessions.read": [
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._rules_service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "Build a bounded RPG session context bundle.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.build_context",
+      "methods": [
+        "POST"
+      ],
+      "name": "build_context",
+      "path": "/api/v1/rpg/sessions/{session_id}/context",
+      "rate_limit_resources": [
+        "rpg.sessions.read"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
+      ]
+    },
+    {
+      "dependencies": [
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "rpg._service",
+          "module": "tldw_Server_API.app.api.v1.endpoints.rpg",
+          "type": "dependency"
+        }
+      ],
+      "description": "List session-level rules-pack references.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.rpg.list_session_rules_pack_refs",
+      "methods": [
+        "GET"
+      ],
+      "name": "list_session_rules_pack_refs",
+      "path": "/api/v1/rpg/sessions/{session_id}/rules-packs",
+      "rate_limit_resources": [
+        "rpg.sessions.read"
+      ],
+      "summary": null,
+      "tags": [
+        "rpg",
+        "rpg"
       ]
     }
   ],
@@ -7018,6 +9543,11 @@
         {
           "id": "billing_deps._check_limit",
           "module": "tldw_Server_API.app.api.v1.API_Deps.billing_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "usage_quota_deps._check",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps",
           "type": "dependency"
         }
       ],
@@ -7579,6 +10109,11 @@
           "type": "dependency"
         },
         {
+          "id": "auth_deps.require_expected_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
           "id": "workflows._get_db",
           "module": "tldw_Server_API.app.api.v1.endpoints.workflows",
           "type": "dependency"
@@ -7653,6 +10188,11 @@
         },
         {
           "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.require_expected_user",
           "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
           "type": "dependency"
         },

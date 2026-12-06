@@ -15,11 +15,12 @@ from typing import Callable, Optional, Union
 from loguru import logger
 
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.config_sections.auth import load_auth_config
 from tldw_Server_API.app.core.DB_Management.media_db.constants import (
     MEDIA_DB_FILENAME,
 )
 from tldw_Server_API.app.core.exceptions import InvalidStoragePathError, StorageUnavailableError
-from tldw_Server_API.app.core.testing import is_test_mode
+from tldw_Server_API.app.core.testing import is_test_context
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.core.Utils.Utils import get_project_root
 
@@ -27,10 +28,6 @@ UserId = Union[int, str]
 _SAFE_TEST_USER_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _SAFE_OUTPUT_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _TEST_FALLBACK_RUN_TAG = uuid.uuid4().hex[:8]
-
-
-def _is_test_context() -> bool:
-    return bool(os.getenv("PYTEST_CURRENT_TEST")) or is_test_mode()
 
 
 def _get_test_fallback_run_tag() -> str:
@@ -50,7 +47,7 @@ def _normalize_user_id(user_id: UserId) -> str:
         if int(raw) < 1:
             raise ValueError(f"user_id must be a positive integer for filesystem path: {user_id!r}")
         return raw
-    if _is_test_context():
+    if is_test_context():
         if (
             _SAFE_TEST_USER_ID_RE.fullmatch(raw)
             and raw[0].isalnum()
@@ -63,16 +60,7 @@ def _normalize_user_id(user_id: UserId) -> str:
 
 
 def _get_auth_mode() -> str:
-    raw = os.getenv("AUTH_MODE")
-    if raw:
-        return raw.strip().lower()
-    try:
-        from_settings = settings.get("AUTH_MODE")
-    except Exception:
-        from_settings = None
-    if not from_settings:
-        return "single_user"
-    return str(from_settings).strip().lower() or "single_user"
+    return str(load_auth_config().mode).strip().lower() or "single_user"
 
 
 def _is_single_user_mode() -> bool:
@@ -112,9 +100,15 @@ def _normalize_user_db_base_dir(raw_path: Path) -> Path:
 
 def _ensure_dir(path: Path, *, label: str) -> bool:
     try:
+        # lgtm[py/path-injection] callers pass paths normalized to trusted project/user database roots.
         path.mkdir(parents=True, exist_ok=False)
         return True
     except FileExistsError as e:
+        # lgtm[py/path-injection] callers pass paths normalized to trusted project/user database roots.
+        if path.is_symlink():
+            logger.error(f"Refusing to use symlinked {label} directory {path}")
+            raise StorageUnavailableError(f"Failed to create {label} directory") from e
+        # lgtm[py/path-injection] callers pass paths normalized to trusted project/user database roots.
         if path.is_dir():
             return False
         logger.error(f"Failed to create {label} directory {path}: {e}")
@@ -169,7 +163,7 @@ def _iter_trusted_database_roots(
                 continue
             trusted_roots.extend(normalized_roots)
 
-    if _is_test_context():
+    if is_test_context():
         trusted_roots.extend(_normalize_trusted_root(tempfile.gettempdir(), project_root=project_root))
         trusted_roots.extend(_normalize_trusted_root(Path.cwd(), project_root=project_root))
 
@@ -297,7 +291,12 @@ def require_trusted_database_parent_exists(
 
 def _build_user_dir(base_path: Path, user_id: Optional[UserId]) -> tuple[Path, bool]:
     safe_user_id = _resolve_user_id_for_storage(user_id)
-    user_dir = (base_path / safe_user_id).resolve()
+    joined_user_dir = safe_join(
+        str(base_path),
+        safe_user_id,
+        error_factory=lambda _exc: ValueError("Computed user directory escapes base path"),
+    )
+    user_dir = Path(joined_user_dir)
     try:
         user_dir.relative_to(base_path)
     except ValueError as exc:
@@ -386,7 +385,6 @@ def normalize_output_storage_filename(
     return candidate_name
 
 
-
 class DatabasePaths:
     """Centralized database path management."""
 
@@ -403,6 +401,7 @@ class DatabasePaths:
     RESEARCH_SESSIONS_DB_NAME = "ResearchSessions.db"
     KANBAN_DB_NAME = "Kanban.db"
     SLIDES_DB_NAME = "Slides.db"
+    EXPLAINER_DB_NAME = "Explainer.db"
     VOICE_REGISTRY_DB_NAME = "voice_registry.db"
     CIRCUIT_BREAKER_REGISTRY_DB_NAME = "circuit_breaker_registry.db"
 
@@ -424,6 +423,7 @@ class DatabasePaths:
     CHATBOOKS_TEMP_SUBDIR = "temp"
     READING_IMPORTS_SUBDIR = "reading_imports"
     PERSONA_VISUALS_SUBDIR = "persona_visuals"
+    VISUAL_IDENTITIES_SUBDIR = "visual_identities"
 
     @staticmethod
     def resolve_user_db_base_dir(*, allow_legacy_alias: bool = False) -> Path:
@@ -435,23 +435,14 @@ class DatabasePaths:
         """
         env_user_db_base = os.getenv("USER_DB_BASE_DIR")
         settings_user_db_base = settings.get("USER_DB_BASE_DIR")
+        if env_user_db_base is not None:
+            env_user_db_base = env_user_db_base.strip() or None
+        if isinstance(settings_user_db_base, str):
+            settings_user_db_base = settings_user_db_base.strip() or None
         project_root = Path(get_project_root())
         default_base = (project_root / "Databases" / "user_databases").resolve()
-        user_db_base = settings_user_db_base or env_user_db_base
-        if _is_test_context() and env_user_db_base:
-            try:
-                settings_candidate = Path(settings_user_db_base) if settings_user_db_base else None
-                if settings_candidate is not None:
-                    settings_candidate = settings_candidate.expanduser()
-                    if not settings_candidate.is_absolute():
-                        settings_candidate = (project_root / settings_candidate).resolve()
-                    else:
-                        settings_candidate = settings_candidate.resolve()
-            except Exception:
-                settings_candidate = None
-            if settings_candidate is None or settings_candidate == default_base:
-                user_db_base = env_user_db_base
-        if _is_test_context() and not env_user_db_base:
+        user_db_base = env_user_db_base or settings_user_db_base
+        if is_test_context() and not env_user_db_base:
             try:
                 candidate = Path(settings_user_db_base) if settings_user_db_base else None
                 if candidate is not None:
@@ -473,7 +464,7 @@ class DatabasePaths:
                 )
                 user_db_base = legacy_base
         if not user_db_base:
-            if _is_test_context():
+            if is_test_context():
                 import tempfile
 
                 run_tag = _get_test_fallback_run_tag()
@@ -528,6 +519,33 @@ class DatabasePaths:
         user_dir, created = _build_user_dir(base_path, user_id)
         if created:
             logger.debug(f"Created user directory: {user_dir}")
+        return user_dir
+
+    @staticmethod
+    def resolve_user_base_directory(
+        user_id: Optional[UserId],
+        *,
+        base_dir_override: Optional[Union[str, Path]] = None,
+        allow_legacy_alias: bool = False,
+    ) -> Path:
+        """Resolve a user's database directory without creating it."""
+        if base_dir_override is not None:
+            base_path = _normalize_user_db_base_dir(Path(base_dir_override))
+        else:
+            base_path = DatabasePaths.resolve_user_db_base_dir(
+                allow_legacy_alias=allow_legacy_alias
+            )
+        safe_user_id = _resolve_user_id_for_storage(user_id)
+        joined_user_dir = safe_join(
+            str(base_path),
+            safe_user_id,
+            error_factory=lambda _exc: ValueError("Computed user directory escapes base path"),
+        )
+        user_dir = Path(joined_user_dir)
+        try:
+            user_dir.relative_to(base_path)
+        except ValueError as exc:
+            raise ValueError(f"Computed user directory escapes base path: {user_dir!r}") from exc
         return user_dir
 
     @staticmethod
@@ -644,6 +662,12 @@ class DatabasePaths:
         return user_dir / DatabasePaths.GUARDIAN_DB_NAME
 
     @staticmethod
+    def resolve_guardian_db_path(user_id: Optional[UserId]) -> Path:
+        """Resolve the user's Guardian DB path without creating directories."""
+        user_dir = DatabasePaths.resolve_user_base_directory(user_id)
+        return user_dir / DatabasePaths.GUARDIAN_DB_NAME
+
+    @staticmethod
     def get_workflows_db_path(user_id: Optional[UserId]) -> Path:
         """Get the path to the user's workflows database."""
         user_dir = DatabasePaths.get_user_base_directory(user_id)
@@ -684,6 +708,18 @@ class DatabasePaths:
         return user_dir / DatabasePaths.SLIDES_DB_NAME
 
     @staticmethod
+    def resolve_slides_db_path(user_id: Optional[UserId]) -> Path:
+        """Resolve the user's Slides DB path without creating directories."""
+        user_dir = DatabasePaths.resolve_user_base_directory(user_id)
+        return user_dir / DatabasePaths.SLIDES_DB_NAME
+
+    @staticmethod
+    def get_explainer_db_path(user_id: Optional[UserId]) -> Path:
+        """Get the path to the user's Explainer database."""
+        user_dir = DatabasePaths.get_user_base_directory(user_id)
+        return user_dir / DatabasePaths.EXPLAINER_DB_NAME
+
+    @staticmethod
     def get_prompt_studio_db_path(user_id: Optional[UserId]) -> Path:
         """Get the path to the user's Prompt Studio database."""
         user_dir = DatabasePaths.get_user_base_directory(user_id)
@@ -706,6 +742,28 @@ class DatabasePaths:
         outputs_dir = user_dir / DatabasePaths.OUTPUTS_TEMP_SUBDIR
         _ensure_dir(outputs_dir, label="temp outputs")
         return outputs_dir
+
+    @staticmethod
+    def resolve_user_chroma_directory(
+        user_id: UserId,
+        *,
+        base_dir_override: Optional[Union[str, Path]] = None,
+    ) -> Path:
+        """Resolve canonical owner vector storage without provisioning anything."""
+        base = (
+            _normalize_user_db_base_dir(Path(base_dir_override))
+            if base_dir_override is not None
+            else DatabasePaths.resolve_user_db_base_dir()
+        )
+        expected = base / _resolve_user_id_for_storage(user_id)
+        user_dir = DatabasePaths.resolve_user_base_directory(user_id, base_dir_override=base_dir_override)
+        # Reject aliases rather than assigning a second owner/lock to one store.
+        if user_dir != expected or expected.is_symlink():
+            raise ValueError("Chroma owner directory must not be aliased")
+        path = user_dir / DatabasePaths.CHROMA_SUBDIR
+        if path.is_symlink():
+            raise ValueError("Chroma storage root must not be a symlink")
+        return path
 
     @staticmethod
     def get_user_chroma_dir(
@@ -808,6 +866,14 @@ class DatabasePaths:
         return visuals_dir
 
     @staticmethod
+    def get_user_visual_identities_dir(user_id: Optional[UserId]) -> Path:
+        """Get the path to the user's shared visual identity asset directory."""
+        user_dir = DatabasePaths.get_user_base_directory(user_id)
+        visuals_dir = user_dir / DatabasePaths.VISUAL_IDENTITIES_SUBDIR
+        _ensure_dir(visuals_dir, label="visual identities")
+        return visuals_dir
+
+    @staticmethod
     def get_user_rewrite_cache_path(user_id: Optional[UserId]) -> Path:
         """Get the path to the user's rewrite cache file."""
         base_path = DatabasePaths.get_user_db_base_dir(allow_legacy_alias=True)
@@ -842,6 +908,7 @@ class DatabasePaths:
             "research_sessions": DatabasePaths.get_research_sessions_db_path(user_id),
             "kanban": DatabasePaths.get_kanban_db_path(user_id),
             "slides": DatabasePaths.get_slides_db_path(user_id),
+            "explainer": DatabasePaths.get_explainer_db_path(user_id),
         }
 
     @staticmethod

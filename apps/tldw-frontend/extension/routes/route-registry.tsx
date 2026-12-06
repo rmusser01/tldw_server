@@ -30,9 +30,11 @@ import {
   Table2,
   Library,
   ListTodo,
+  MonitorSmartphone,
   PenLine,
   ShieldCheck,
-  SquareTerminal
+  SquareTerminal,
+  Workflow
 } from "lucide-react"
 import { Navigate } from "react-router-dom"
 import { ALL_TARGETS, type PlatformTarget } from "@/config/platform"
@@ -74,8 +76,8 @@ const OptionModal = createSettingsRoute(
   "ModelsBody"
 )
 const OptionPrompt = createSettingsRoute(
-  () => import("~/components/Option/Settings/WorkspaceLinks"),
-  "PromptWorkspaceSettings"
+  () => import("~/components/Option/Settings/ServicePromptsSettings"),
+  "ServicePromptsSettings"
 )
 const OptionShare = createSettingsRoute(
   () => import("~/components/Option/Share"),
@@ -112,6 +114,10 @@ const OptionTldwSettings = createSettingsRoute(
 const OptionProviderKeysSettings = createSettingsRoute(
   () => import("~/components/Option/Settings/ProviderKeysSettings"),
   "ProviderKeysSettings"
+)
+const OptionActiveSessionsSettings = createSettingsRoute(
+  () => import("~/components/Option/Settings/ActiveSessionsSettings"),
+  "ActiveSessionsSettings"
 )
 const OptionMedia = lazy(() => import("./option-media"))
 const OptionMediaCollection = lazy(() => import("./option-media-collection"))
@@ -211,6 +217,7 @@ const OptionResearchWorkspace = lazy(
   () => import("./option-research-workspace")
 )
 const OptionChatWorkspace = lazy(() => import("./option-chat-workspace"))
+const OptionExplainer = lazy(() => import("./option-explainer"))
 const OptionAdminSources = lazy(() => import("./option-admin-sources"))
 
 const ERROR_BOUNDARY_TEST_ENABLED = process.env.NODE_ENV !== "production"
@@ -269,6 +276,17 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
   },
   {
     kind: "options",
+    path: "/settings/sessions",
+    element: <OptionActiveSessionsSettings />,
+    nav: {
+      group: "server",
+      labelToken: "settings:activeSessions.navTitle",
+      icon: MonitorSmartphone,
+      order: 1.6
+    }
+  },
+  {
+    kind: "options",
     path: "/settings/model",
     element: <OptionModal />,
     nav: {
@@ -284,7 +302,7 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
     element: <OptionPrompt />,
     nav: {
       group: "workspace",
-      labelToken: "settings:managePrompts.title",
+      labelToken: "settings:servicePrompts.title",
       icon: BookIcon,
       order: 6
     }
@@ -520,6 +538,18 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
       labelToken: "option:header.chatWorkspace",
       icon: SquareTerminal,
       order: 1
+    }
+  },
+  {
+    kind: "options",
+    path: "/explainer",
+    element: <OptionExplainer />,
+    nav: {
+      group: "workspace",
+      labelToken: "option:header.explainer",
+      icon: Workflow,
+      order: 0.5,
+      beta: true
     }
   },
   {

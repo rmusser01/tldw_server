@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 import time
 
 import pytest
@@ -9,7 +10,6 @@ from tldw_Server_API.app.core.Infrastructure.provider_registry import (
     ProviderRegistryConfig,
     ProviderStatus,
 )
-
 
 pytestmark = pytest.mark.unit
 
@@ -55,6 +55,72 @@ def test_class_adapter_initializes_lazily_once_and_is_cached() -> None:
     second = registry.get_adapter("lazy")
     assert second is first
     assert state["init_count"] == 1
+
+
+def test_sync_get_adapter_materializes_once_under_concurrency() -> None:
+    state = {"init_count": 0}
+    state_lock = threading.Lock()
+    start_event = threading.Event()
+    results: list[object | None] = []
+    errors: list[BaseException] = []
+
+    class _SlowAdapter:
+        def __init__(self) -> None:
+            with state_lock:
+                state["init_count"] += 1
+            time.sleep(0.05)
+
+    registry: ProviderRegistryBase[object] = ProviderRegistryBase()
+    registry.register_adapter("slow", _SlowAdapter)
+
+    def _worker() -> None:
+        try:
+            start_event.wait(timeout=1)
+            results.append(registry.get_adapter("slow"))
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_worker) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    start_event.set()
+    for thread in threads:
+        thread.join(timeout=2)
+
+    assert errors == []
+    assert len(results) == 6
+    assert len({id(adapter) for adapter in results}) == 1
+    assert state["init_count"] == 1
+
+
+def test_sync_stale_materialization_calls_disposer_once() -> None:
+    discarded: list[tuple[str, object]] = []
+
+    class _FirstAdapter:
+        pass
+
+    class _SecondAdapter:
+        pass
+
+    def _materialize(provider_name: str, spec: object) -> object:
+        assert isinstance(spec, type)
+        adapter = spec()
+        registry.register_adapter(provider_name, _SecondAdapter)
+        return adapter
+
+    registry: ProviderRegistryBase[object] = ProviderRegistryBase(
+        adapter_materializer=_materialize,
+        adapter_disposer=lambda provider_name, adapter: discarded.append(
+            (provider_name, adapter)
+        ),
+    )
+    registry.register_adapter("provider", _FirstAdapter)
+
+    assert registry.get_adapter("provider") is None
+    assert len(discarded) == 1
+    assert discarded[0][0] == "provider"
+    assert isinstance(discarded[0][1], _FirstAdapter)
+    assert registry.get_cached_adapters() == {}
 
 
 def test_register_dotted_path_adapter() -> None:

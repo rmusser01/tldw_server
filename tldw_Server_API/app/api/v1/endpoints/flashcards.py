@@ -1,23 +1,40 @@
 # flashcards.py
 # REST endpoints for Flashcards/Decks backed by ChaChaNotes DB (schema v5)
 
+import contextlib
 import json
 import os
 import re
-from typing import Any, Optional
+from datetime import datetime, timezone
+from itertools import chain
+from tempfile import SpooledTemporaryFile
+from typing import Any, BinaryIO, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import Response, StreamingResponse
 from loguru import logger
 from pydantic import BaseModel
+from starlette.types import Receive, Scope, Send
 
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_offset_pagination_meta
-from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_owner, get_chacha_db_for_user
-from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit, get_auth_principal, get_request_user, User
+import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
+import tldw_Server_API.app.core.Claims_Extraction.artifact_verification as _artifact_verification
+import tldw_Server_API.app.core.config as _config
+import tldw_Server_API.app.core.Flashcards.study_assistant as _study_assistant
+import tldw_Server_API.app.core.Workflows.adapters.content as _content
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    User,
+    check_rate_limit,
+    get_auth_principal,
+    get_request_user,
+    require_expected_user_if_present,
+)
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
-from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
-from tldw_Server_API.app.api.v1.schemas.chat_request_schemas import DEFAULT_LLM_PROVIDER
+from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
+from tldw_Server_API.app.api.v1.API_Deps.study_assistant_deps import (
+    get_study_assistant_guidance,
+    study_assistant_own_key,
+)
 from tldw_Server_API.app.api.v1.schemas.flashcards import (
     Deck,
     DeckCreate,
@@ -39,41 +56,64 @@ from tldw_Server_API.app.api.v1.schemas.flashcards import (
     FlashcardGenerateResponse,
     FlashcardListResponse,
     FlashcardNextReviewResponse,
-    FlashcardTemplate,
-    FlashcardTemplateCreate,
-    FlashcardTemplateListResponse,
-    FlashcardTemplateUpdate,
     FlashcardResetSchedulingRequest,
     FlashcardReviewRequest,
     FlashcardReviewResponse,
     FlashcardReviewSessionSummary,
-    FlashcardTagSuggestionsResponse,
     FlashcardsImportRequest,
+    FlashcardTagSuggestionsResponse,
     FlashcardTagsUpdate,
+    FlashcardTemplate,
+    FlashcardTemplateCreate,
+    FlashcardTemplateListResponse,
+    FlashcardTemplateUpdate,
     FlashcardUpdate,
+    SourceReviewDueListResponse,
+    SourceReviewOccurrenceActionResponse,
+    SourceReviewPlanCreateRequest,
+    SourceReviewPlanDeleteResponse,
+    SourceReviewPlanListResponse,
+    SourceReviewPlanResponse,
     StructuredQaImportPreviewRequest,
     StructuredQaImportPreviewResponse,
     StudyAssistantContextResponse,
     StudyAssistantRespondRequest,
     StudyAssistantRespondResponse,
+    StudyPackDeckCardsResponse,
 )
 from tldw_Server_API.app.api.v1.schemas.study_packs import (
     StudyPackCreateJobRequest,
     StudyPackJobAcceptedResponse,
     StudyPackJobListResponse,
     StudyPackJobStatusResponse,
+    StudyPackMediaSection,
+    StudyPackMediaSectionPreview,
     StudyPackSummaryResponse,
 )
+from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.permissions import FLASHCARDS_ADMIN
+from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.core.config import loaded_config_data
+from tldw_Server_API.app.core.Chat.Chat_Deps import (
+    ChatAPIError,
+    ChatAuthenticationError,
+    ChatBadRequestError,
+    ChatConfigurationError,
+    ChatRateLimitError,
+)
+from tldw_Server_API.app.core.config_llm_providers import get_default_provider
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
     ConflictError,
     InputError,
 )
-from tldw_Server_API.app.core.Flashcards.apkg_exporter import export_apkg_from_rows
+from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import MediaDbSession
+from tldw_Server_API.app.core.DB_Management.scope_context import ScopeContext, get_scope, scoped_context
+from tldw_Server_API.app.core.Flashcards.apkg_exporter import write_apkg_from_rows
 from tldw_Server_API.app.core.Flashcards.apkg_importer import (
     APKGImportError,
     import_rows_from_apkg_bytes,
@@ -82,6 +122,13 @@ from tldw_Server_API.app.core.Flashcards.asset_refs import (
     build_flashcard_asset_markdown,
     build_flashcard_asset_reference,
     extract_flashcard_asset_uuids,
+)
+from tldw_Server_API.app.core.Flashcards.export_formats import csv_chunks, json_chunks
+from tldw_Server_API.app.core.Flashcards.generation import (
+    FlashcardGenerationPlanError,
+    _build_test_mode_flashcards,
+    _get_flashcard_generation_plan,
+    _normalize_generated_flashcards,
 )
 from tldw_Server_API.app.core.Flashcards.scheduler_fsrs import (
     FsrsSettingsError,
@@ -92,12 +139,12 @@ from tldw_Server_API.app.core.Flashcards.scheduler_sm2 import (
     build_next_interval_previews,
     get_default_scheduler_settings_envelope,
 )
+from tldw_Server_API.app.core.Flashcards.source_review import normalize_source_review_bundle
 from tldw_Server_API.app.core.Flashcards.structured_qa_import import parse_structured_qa_preview
-from tldw_Server_API.app.core.Flashcards.study_assistant import (
-    build_flashcard_assistant_context,
-    generate_study_assistant_reply,
-)
+from tldw_Server_API.app.core.Flashcards.verification import build_flashcard_verification_units
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.RAG.rag_service.types import Document
+from tldw_Server_API.app.core.StudyPacks.chapter_browser import browse_deck_cards
 from tldw_Server_API.app.core.StudyPacks.jobs import (
     STUDY_PACKS_DOMAIN,
     STUDY_PACKS_JOB_TYPE,
@@ -105,6 +152,13 @@ from tldw_Server_API.app.core.StudyPacks.jobs import (
     extract_study_pack_source_items,
     study_pack_jobs_queue,
 )
+from tldw_Server_API.app.core.StudyPacks.media_sections import (
+    MAX_STUDY_PACK_PASSES,
+    plan_media_sections,
+    section_passages,
+)
+from tldw_Server_API.app.core.StudyPacks.source_resolver import StudySourceResolver, _max_evidence_chars_per_source
+from tldw_Server_API.app.core.StudyPacks.types import CHAPTER_ID_PATTERN, STUDY_PACK_FAILURE_MESSAGES
 from tldw_Server_API.app.core.StudySuggestions.jobs import (
     STUDY_SUGGESTIONS_DOMAIN,
     STUDY_SUGGESTIONS_REFRESH_JOB_TYPE,
@@ -116,7 +170,6 @@ from tldw_Server_API.app.core.Utils.image_validation import (
     get_max_flashcard_asset_bytes,
     validate_uploaded_image_bytes,
 )
-from tldw_Server_API.app.core.Workflows.adapters.content import run_flashcard_generate_adapter
 
 router = APIRouter(prefix="/flashcards", tags=["flashcards"])
 MAX_STUDY_PACK_JOBS_OFFSET = 10_000
@@ -129,7 +182,7 @@ _FLASHCARDS_INT_PARSE_EXCEPTIONS: tuple[type[BaseException], ...] = (
 def _ensure_workspace_exists(db: CharactersRAGDB, workspace_id: Optional[str]) -> None:
     if workspace_id is None:
         return
-    if db.get_workspace(workspace_id) is None:
+    if db.workspace_store.get_workspace(workspace_id) is None:
         raise HTTPException(status_code=404, detail=f"Workspace '{workspace_id}' not found")
 
 
@@ -149,44 +202,6 @@ def _parse_scheduler_settings_envelope(raw: Any) -> dict[str, Any]:
     if isinstance(raw, dict):
         return raw
     return {}
-
-
-def _truncate_test_mode_flashcard_text(text: str, limit: int = 220) -> str:
-    normalized = " ".join(str(text or "").split()).strip()
-    if len(normalized) <= limit:
-        return normalized
-    return f"{normalized[: limit - 1].rstrip()}…"
-
-
-def _build_test_mode_flashcards(payload: FlashcardGenerateRequest) -> list[dict[str, Any]]:
-    normalized_text = _truncate_test_mode_flashcard_text(payload.text) or "Workspace study aid coverage."
-    card_type = str(payload.card_type or "basic").strip().lower() or "basic"
-    if card_type not in ("basic", "basic_reverse", "cloze"):
-        card_type = "basic"
-
-    tags = [str(topic).strip() for topic in (payload.focus_topics or []) if str(topic).strip()]
-    if not tags:
-        tags = ["workspace", "study"]
-
-    cards: list[dict[str, Any]] = []
-    for index in range(max(1, int(payload.num_cards or 1))):
-        if card_type == "cloze":
-            front = f"{{{{c1::Study point {index + 1}}}}}: {normalized_text}"
-            back = f"Study point {index + 1}"
-        else:
-            front = f"What study point {index + 1} should you remember?"
-            back = normalized_text
-
-        cards.append(
-            {
-                "front": front,
-                "back": back,
-                "tags": tags,
-                "model_type": card_type,
-                "notes": "Deterministic test-mode flashcard.",
-            }
-        )
-    return cards
 
 
 def _should_return_test_mode_flashcards(error: object) -> bool:
@@ -214,12 +229,6 @@ def _attach_scheduler_preview(card: dict[str, Any], deck: dict[str, Any] | None)
     return card
 
 
-def _build_review_scope_key(*, review_mode: str, deck_id: int | None, tag_filter: str | None = None) -> str:
-    scope_parts = [str(review_mode or "due").strip().lower() or "due"]
-    scope_parts.append(f"deck:{deck_id}" if deck_id is not None else "global")
-    if tag_filter:
-        scope_parts.append(f"tag:{tag_filter}")
-    return ":".join(scope_parts)
 _FLASHCARDS_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
     CharactersRAGDBError,
@@ -231,12 +240,13 @@ _FLASHCARDS_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     ValueError,
     json.JSONDecodeError,
 )
-_ADMIN_CLAIM_PERMISSIONS = frozenset({"*", "system.configure"})
+_ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platform_admin.py
 _STUDY_PACK_JOB_STATUS_MAP = {
     "queued": "queued",
     "processing": "running",
     "completed": "completed",
     "failed": "failed",
+    "quarantined": "failed",
     "cancelled": "cancelled",
 }
 
@@ -255,7 +265,7 @@ def _int_env(name: str, default: int) -> int:
 
 def _config_default_llm_provider() -> str | None:
     """Return the configured server default LLM provider when present."""
-    cfg = loaded_config_data
+    cfg = _config.loaded_config_data
 
     for section in ("llm_api_settings", "API"):
         try:
@@ -289,7 +299,7 @@ def _resolve_flashcard_generation_provider(request_provider: str | None) -> str:
     if is_test_mode():
         return "local-llm"
 
-    fallback = str(DEFAULT_LLM_PROVIDER or "openai").strip().lower()
+    fallback = str(get_default_provider() or "openai").strip().lower()
     return fallback or "openai"
 
 
@@ -309,6 +319,88 @@ def _is_admin_principal(principal: AuthPrincipal) -> bool:
 
 def _serialize_study_pack(pack: dict[str, Any]) -> dict[str, Any]:
     return StudyPackSummaryResponse.model_validate(pack).model_dump(mode="json")
+
+
+def _serialize_source_review_plan(plan: dict[str, Any]) -> SourceReviewPlanResponse:
+    """Convert a persisted plan row into its public response model."""
+    data = dict(plan)
+    data["source_bundle"] = data.pop("source_bundle_json", {"items": []})
+    return SourceReviewPlanResponse.model_validate(data)
+
+
+def _bounded_source_review_text(value: Any, limit: int) -> str | None:
+    """Normalize optional source text and truncate it to a response-safe limit."""
+    if value is None:
+        return None
+    return str(value).strip()[:limit] or None
+
+
+def _source_review_source_summary(source_bundle: Any) -> list[dict[str, str | None]]:
+    """Return bounded source identifiers and previews for due-list scanning."""
+
+    if not isinstance(source_bundle, dict):
+        return []
+    source_items = source_bundle.get("items")
+    if not isinstance(source_items, list):
+        return []
+
+    summary: list[dict[str, str | None]] = []
+    for item in source_items[:10]:
+        if not isinstance(item, dict):
+            continue
+        source_type = item.get("source_type")
+        source_id = item.get("source_id")
+        if source_type not in {"note", "media", "message"} or not isinstance(source_id, str):
+            continue
+        source_id = source_id.strip()[:256]
+        if not source_id:
+            continue
+        label = item.get("label") or item.get("source_title")
+        excerpt = item.get("excerpt_text")
+        summary.append(
+            {
+                "source_type": source_type,
+                "source_id": source_id,
+                "label": _bounded_source_review_text(label, 200),
+                "excerpt_preview": _bounded_source_review_text(excerpt, 240),
+            }
+        )
+    return summary
+
+
+def _serialize_source_review_occurrence(
+    occurrence: dict[str, Any],
+    *,
+    include_launch_state: bool = True,
+) -> SourceReviewOccurrenceActionResponse:
+    """Convert an occurrence row into a bounded API response."""
+    data = dict(occurrence)
+    launch_state = data.pop("launch_state_json", None)
+    source_bundle = data.pop("source_bundle_json", {"items": []})
+    if isinstance(launch_state, str):
+        with contextlib.suppress(json.JSONDecodeError):
+            launch_state = json.loads(launch_state)
+    if include_launch_state and isinstance(launch_state, dict):
+        launch_state = {**launch_state, "source_bundle": source_bundle}
+    else:
+        launch_state = None
+    data["source_summary"] = _source_review_source_summary(source_bundle)
+    data["launch_state"] = launch_state
+    return SourceReviewOccurrenceActionResponse.model_validate(data)
+
+
+def _source_review_now_utc() -> datetime:
+    """Return the current timezone-aware UTC timestamp."""
+    return datetime.now(timezone.utc)
+
+
+def _map_source_review_db_error(
+    exc: Exception,
+    *,
+    default_detail: str,
+) -> HTTPException:
+    """Map source-review persistence failures through the shared DB mapper."""
+    return map_db_error_to_http(exc, default_detail=default_detail)
 
 
 def _serialize_study_pack_job(job: dict[str, Any]) -> dict[str, Any]:
@@ -335,7 +427,7 @@ def _study_pack_from_job_result(db: CharactersRAGDB, job: dict[str, Any]) -> dic
     pack_id = result.get("pack_id") if isinstance(result, dict) else None
     if pack_id is None:
         return None
-    pack = db.get_study_pack(int(pack_id))
+    pack = db.flashcard_store.get_study_pack(int(pack_id))
     return _serialize_study_pack(pack) if pack else None
 
 
@@ -344,8 +436,12 @@ def _public_study_pack_job_error(job: dict[str, Any]) -> str | None:
     if raw_status == "cancelled":
         reason = str(job.get("cancellation_reason") or "").strip()
         return reason or "Study pack generation was cancelled."
-    if raw_status != "failed":
+    if raw_status not in {"failed", "quarantined"}:
         return None
+
+    message = STUDY_PACK_FAILURE_MESSAGES.get(str(job.get("error_code") or ""))
+    if message:
+        return message
 
     raw_error = str(job.get("last_error") or job.get("error_message") or "").strip()
     if raw_error:
@@ -392,7 +488,7 @@ async def _study_pack_db_for_job(
     if not owner_user_id or owner_user_id == str(current_user.id):
         return request_db
 
-    return await get_chacha_db_for_owner(int(owner_user_id))
+    return await _ChaCha_Notes_DB_Deps.get_chacha_db_for_owner(int(owner_user_id))
 
 
 def _validate_bulk_flashcard_field_lengths(data: dict[str, Any]) -> None:
@@ -418,7 +514,7 @@ def _validate_bulk_flashcard_field_lengths(data: dict[str, Any]) -> None:
 
 
 def _fetch_flashcard_or_404(card_uuid: str, db: CharactersRAGDB) -> dict:
-    card = db.get_flashcard(card_uuid)
+    card = db.flashcard_store.get_flashcard(card_uuid)
     if not card:
         raise HTTPException(status_code=404, detail="Flashcard not found")
     return card
@@ -427,7 +523,7 @@ def _fetch_flashcard_or_404(card_uuid: str, db: CharactersRAGDB) -> dict:
 def _fetch_flashcard_template_or_404(template_id: int, db: CharactersRAGDB) -> FlashcardTemplate:
     """Return a validated flashcard template or raise a 404 when it does not exist."""
 
-    template = db.get_flashcard_template(template_id)
+    template = db.flashcard_store.get_flashcard_template(template_id)
     if not template:
         raise HTTPException(status_code=404, detail="Flashcard template not found")
     return FlashcardTemplate.model_validate(template)
@@ -524,14 +620,14 @@ def _prepare_flashcard_update(
     data = payload.model_dump(exclude_unset=True)
     expected_version = data.pop("expected_version", None)
     tags = data.pop("tags", None)
-    current = db.get_flashcard(card_uuid)
+    current = db.flashcard_store.get_flashcard(card_uuid)
     if not current:
         raise HTTPException(status_code=404, detail="Flashcard not found")
 
     if "deck_id" in data:
         deck_id = data.get("deck_id")
         if deck_id is not None:
-            deck = db.get_deck(int(deck_id))
+            deck = db.flashcard_store.get_deck(int(deck_id))
             if not deck or bool(deck.get("deleted")):
                 raise HTTPException(
                     status_code=400,
@@ -602,7 +698,7 @@ def _validate_flashcard_asset_refs(
             if asset_uuid in seen:
                 continue
             seen.add(asset_uuid)
-            asset = db.get_flashcard_asset(asset_uuid)
+            asset = db.flashcard_store.get_flashcard_asset(asset_uuid)
             if not asset:
                 invalid_fields.append(field_name)
                 problems.append(f"Unknown asset: {asset_uuid}")
@@ -625,11 +721,11 @@ def _validate_flashcard_asset_refs(
 
 
 def _reconcile_flashcard_assets_or_500(card_uuid: str, db: CharactersRAGDB) -> None:
-    card = db.get_flashcard(card_uuid)
+    card = db.flashcard_store.get_flashcard(card_uuid)
     if not card:
         raise HTTPException(status_code=404, detail="Flashcard not found")
     try:
-        db.reconcile_flashcard_asset_refs(
+        db.flashcard_store.reconcile_flashcard_asset_refs(
             card_uuid,
             front=card.get("front"),
             back=card.get("back"),
@@ -686,7 +782,7 @@ def create_deck(payload: DeckCreate, db: CharactersRAGDB = Depends(get_chacha_db
         visibility = payload.visibility if "visibility" in payload.model_fields_set else None
         review_prompt_side = payload.review_prompt_side if "review_prompt_side" in payload.model_fields_set else None
         parent_deck_id = payload.parent_deck_id if "parent_deck_id" in payload.model_fields_set else ...
-        deck_id = db.add_deck(
+        deck_id = db.flashcard_store.add_deck(
             payload.name,
             payload.description,
             payload.scheduler_settings.model_dump() if payload.scheduler_settings else None,
@@ -697,7 +793,7 @@ def create_deck(payload: DeckCreate, db: CharactersRAGDB = Depends(get_chacha_db
             review_prompt_side=review_prompt_side,
         )
         # Return the exact deck row by id
-        deck = db.get_deck(deck_id)
+        deck = db.flashcard_store.get_deck(deck_id)
         if deck:
             return deck
         # Fallback: minimal shape if retrieval failed (should not happen)
@@ -740,7 +836,7 @@ def list_decks(
     offset: int = Query(0, ge=0),
 ):
     try:
-        return db.list_decks(
+        return db.flashcard_store.list_decks(
             limit=limit,
             offset=offset,
             include_deleted=include_deleted,
@@ -751,7 +847,7 @@ def list_decks(
         raise map_db_error_to_http(exc, default_detail="Failed to list decks") from exc
 
 
-@router.patch("/decks/{deck_id}", response_model=Deck)
+@router.patch("/decks/{deck_id}", response_model=Deck, dependencies=[Depends(require_expected_user_if_present)])
 def update_deck(
     deck_id: int,
     payload: DeckUpdate,
@@ -768,7 +864,7 @@ def update_deck(
     try:
         if workspace_id is not ...:
             _ensure_workspace_exists(db, workspace_id)
-        ok = db.update_deck(
+        ok = db.flashcard_store.update_deck(
             deck_id,
             name=data.get("name"),
             description=data.get("description"),
@@ -782,7 +878,7 @@ def update_deck(
         )
         if not ok:
             raise HTTPException(status_code=404, detail="Deck not found or not updated")
-        deck = db.get_deck(deck_id)
+        deck = db.flashcard_store.get_deck(deck_id)
         if not deck:
             raise HTTPException(status_code=404, detail="Deck not found")
         return deck
@@ -805,10 +901,10 @@ def list_deck_shares(
 ) -> list[DeckShare]:
     """List all per-user share grants for a deck owned by the current user."""
     try:
-        deck = db.get_deck(deck_id)
+        deck = db.flashcard_store.get_deck(deck_id)
         if not deck or deck.get("deleted"):
             raise HTTPException(status_code=404, detail="Deck not found")
-        return [DeckShare.model_validate(item) for item in db.list_deck_shares(deck_id)]
+        return [DeckShare.model_validate(item) for item in db.flashcard_store.list_deck_shares(deck_id)]
     except HTTPException:
         raise
     except CharactersRAGDBError as exc:
@@ -829,11 +925,11 @@ def upsert_deck_share(
 ) -> DeckShare:
     """Create or update a user's share role for a deck owned by the current user."""
     try:
-        deck = db.get_deck(deck_id)
+        deck = db.flashcard_store.get_deck(deck_id)
         if not deck or deck.get("deleted"):
             raise HTTPException(status_code=404, detail="Deck not found")
         return DeckShare.model_validate(
-            db.upsert_deck_share(
+            db.flashcard_store.upsert_deck_share(
                 deck_id,
                 user_id=user_id,
                 role=payload.role,
@@ -860,10 +956,10 @@ def delete_deck_share(
 ) -> DeckShareDeleteResponse:
     """Remove a per-user share grant from a deck owned by the current user."""
     try:
-        deck = db.get_deck(deck_id)
+        deck = db.flashcard_store.get_deck(deck_id)
         if not deck or deck.get("deleted"):
             raise HTTPException(status_code=404, detail="Deck not found")
-        return DeckShareDeleteResponse(removed=db.delete_deck_share(deck_id, user_id=user_id))
+        return DeckShareDeleteResponse(removed=db.flashcard_store.delete_deck_share(deck_id, user_id=user_id))
     except HTTPException:
         raise
     except CharactersRAGDBError as exc:
@@ -877,10 +973,10 @@ def delete_deck(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> DeckDeleteResponse:
     try:
-        deck = db.get_deck(deck_id)
+        deck = db.flashcard_store.get_deck(deck_id)
         if not deck or deck.get("deleted"):
             raise HTTPException(status_code=404, detail="Deck not found")
-        db.soft_delete_deck_by_id(deck_id, expected_version=expected_version)
+        db.flashcard_store.soft_delete_deck_by_id(deck_id, expected_version=expected_version)
         return DeckDeleteResponse(deleted=True)
     except HTTPException:
         raise
@@ -907,7 +1003,7 @@ async def upload_flashcard_asset(
     original_filename = file.filename or "image"
     alt_text = os.path.splitext(original_filename)[0] or "image"
     try:
-        asset_uuid = db.add_flashcard_asset(
+        asset_uuid = db.flashcard_store.add_flashcard_asset(
             image_bytes=file_bytes,
             mime_type=file.content_type or "application/octet-stream",
             original_filename=original_filename,
@@ -946,10 +1042,10 @@ def get_flashcard_asset_content(
     asset_uuid: str,
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ):
-    asset = db.get_flashcard_asset(asset_uuid)
+    asset = db.flashcard_store.get_flashcard_asset(asset_uuid)
     if not asset:
         raise HTTPException(status_code=404, detail="Flashcard asset not found")
-    content = db.get_flashcard_asset_content(asset_uuid)
+    content = db.flashcard_store.get_flashcard_asset_content(asset_uuid)
     if content is None:
         raise HTTPException(status_code=404, detail="Flashcard asset content not found")
     return Response(content=content, media_type=str(asset.get("mime_type") or "application/octet-stream"))
@@ -968,7 +1064,7 @@ def create_flashcard(payload: FlashcardCreate, db: CharactersRAGDB = Depends(get
         # Validate deck_id if provided
         deck_id = data.get("deck_id")
         if deck_id is not None:
-            deck = db.get_deck(int(deck_id))
+            deck = db.flashcard_store.get_deck(int(deck_id))
             if not deck or bool(deck.get("deleted")):
                 raise HTTPException(
                     status_code=400,
@@ -988,20 +1084,20 @@ def create_flashcard(payload: FlashcardCreate, db: CharactersRAGDB = Depends(get
         data["model_type"] = effective_model
         data["is_cloze"] = eff_is_cloze
         data["reverse"] = eff_reverse
-        card_uuid = db.add_flashcard(data)
+        card_uuid = db.flashcard_store.add_flashcard(data)
         # Link keyword tags if provided
         if tags:
             try:
-                db.set_flashcard_tags(card_uuid, tags)
+                db.flashcard_store.set_flashcard_tags(card_uuid, tags)
             except _FLASHCARDS_NONCRITICAL_EXCEPTIONS as _e:
                 logger.warning(f"Failed to link tags->keywords on create: {_e}")
         # Return the created flashcard via direct fetch
-        card = db.get_flashcard(card_uuid)
+        card = db.flashcard_store.get_flashcard(card_uuid)
         if not card:
             raise HTTPException(status_code=500, detail="Failed to fetch created flashcard")
         if refs_by_field:
             _reconcile_flashcard_assets_or_500(card_uuid, db)
-            card = db.get_flashcard(card_uuid)
+            card = db.flashcard_store.get_flashcard(card_uuid)
             if not card:
                 raise HTTPException(status_code=500, detail="Failed to fetch created flashcard")
         return card
@@ -1043,7 +1139,7 @@ def create_flashcards_bulk(payload: list[FlashcardCreate], db: CharactersRAGDB =
         # Validate all referenced deck IDs before inserting; collect all invalids
         invalid_deck_ids: list[int] = []
         for did in deck_ids_to_validate:
-            d = db.get_deck(did)
+            d = db.flashcard_store.get_deck(did)
             if not d or bool(d.get("deleted")):
                 invalid_deck_ids.append(did)
         if invalid_deck_ids:
@@ -1055,25 +1151,25 @@ def create_flashcards_bulk(payload: list[FlashcardCreate], db: CharactersRAGDB =
                     "message": "Fix or remove invalid deck_id values and retry",
                 },
             )
-        uuids = db.add_flashcards_bulk(raw_list)
+        uuids = db.flashcard_store.add_flashcards_bulk(raw_list)
         # Link keyword tags for each created card
         for u, tags in zip(uuids, tag_lists):
             if tags:
                 try:
-                    db.set_flashcard_tags(u, tags)
+                    db.flashcard_store.set_flashcard_tags(u, tags)
                 except _FLASHCARDS_NONCRITICAL_EXCEPTIONS as _e:
                     logger.warning(f"Failed to link tags for {u}: {_e}")
             _reconcile_flashcard_assets_or_500(u, db)
         # Fetch created cards precisely by uuid (order-preserving)
         try:
-            items = db.get_flashcards_by_uuids(uuids)
+            items = db.flashcard_store.get_flashcards_by_uuids(uuids)
             index = {c["uuid"]: c for c in items}
             for u in uuids:
                 if u in index:
                     card_dicts.append(index[u])
         except _FLASHCARDS_NONCRITICAL_EXCEPTIONS:
             for u in uuids:
-                c = db.get_flashcard(u)
+                c = db.flashcard_store.get_flashcard(u)
                 if c:
                     card_dicts.append(c)
         return {"items": card_dicts, "count": len(card_dicts)}
@@ -1094,7 +1190,7 @@ def update_flashcards_bulk(
                     **item.model_dump(exclude={"uuid"}, exclude_unset=True)
                 )
                 data, expected_version, tags = _prepare_flashcard_update(item.uuid, update_payload, db)
-                current = db.get_flashcard(item.uuid)
+                current = db.flashcard_store.get_flashcard(item.uuid)
                 if not current:
                     raise HTTPException(status_code=404, detail="Flashcard not found")
                 refs_by_field = _collect_flashcard_asset_refs_by_field(
@@ -1104,7 +1200,7 @@ def update_flashcards_bulk(
                     }
                 )
                 _validate_flashcard_asset_refs(refs_by_field, db, card_uuid=item.uuid)
-                ok = db.update_flashcard(item.uuid, data, expected_version, tags=tags)
+                ok = db.flashcard_store.update_flashcard(item.uuid, data, expected_version, tags=tags)
                 if not ok:
                     results.append(
                         FlashcardBulkUpdateResult(
@@ -1114,7 +1210,7 @@ def update_flashcards_bulk(
                         )
                     )
                     continue
-                card = db.get_flashcard(item.uuid)
+                card = db.flashcard_store.get_flashcard(item.uuid)
                 if not card:
                     results.append(
                         FlashcardBulkUpdateResult(
@@ -1126,7 +1222,7 @@ def update_flashcards_bulk(
                     continue
                 if refs_by_field:
                     _reconcile_flashcard_assets_or_500(item.uuid, db)
-                    card = db.get_flashcard(item.uuid)
+                    card = db.flashcard_store.get_flashcard(item.uuid)
                     if not card:
                         results.append(
                             FlashcardBulkUpdateResult(
@@ -1177,6 +1273,7 @@ def list_flashcards(
     deck_id: Optional[int] = None,
     workspace_id: Optional[str] = None,
     include_workspace_items: bool = False,
+    include_scheduler_preview: bool = False,
     tag: Optional[str] = None,
     due_status: Optional[str] = Query('all', pattern="^(new|learning|due|all)$"),
     q: Optional[str] = None,
@@ -1186,7 +1283,7 @@ def list_flashcards(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user)
 ):
     try:
-        items = db.list_flashcards(
+        items = db.flashcard_store.list_flashcards(
             deck_id=deck_id,
             workspace_id=workspace_id,
             include_workspace_items=include_workspace_items,
@@ -1198,7 +1295,7 @@ def list_flashcards(
             offset=offset,
             order_by=order_by or 'due_at',
         )
-        total = db.count_flashcards(
+        total = db.flashcard_store.count_flashcards(
             deck_id=deck_id,
             workspace_id=workspace_id,
             include_workspace_items=include_workspace_items,
@@ -1207,6 +1304,17 @@ def list_flashcards(
             q=q,
             include_deleted=False,
         )
+        if include_scheduler_preview:
+            decks: dict[int, dict[str, Any] | None] = {}
+            for card in items:
+                card_deck_id = card.get("deck_id")
+                deck = None
+                if card_deck_id is not None:
+                    card_deck_id = int(card_deck_id)
+                    if card_deck_id not in decks:
+                        decks[card_deck_id] = db.flashcard_store.get_deck(card_deck_id)
+                    deck = decks[card_deck_id]
+                _attach_scheduler_preview(card, deck)
         total_int = int(total)
         return {
             "items": items,
@@ -1219,6 +1327,8 @@ def list_flashcards(
                 count=len(items),
             ),
         }
+    except (SchedulerSettingsError, FsrsSettingsError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except CharactersRAGDBError as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to list flashcards") from exc
 
@@ -1244,7 +1354,7 @@ def list_flashcard_tag_suggestions(
         A typed response containing matching tag suggestions and the number returned.
     """
     try:
-        items = db.list_flashcard_tag_suggestions(q=q, limit=limit)
+        items = db.flashcard_store.list_flashcard_tag_suggestions(q=q, limit=limit)
         return FlashcardTagSuggestionsResponse(items=items, count=len(items))
     except CharactersRAGDBError as exc:
         raise map_db_error_to_http(
@@ -1261,7 +1371,7 @@ def get_flashcard_analytics_summary(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ):
     try:
-        return db.get_flashcard_analytics_summary(
+        return db.flashcard_store.get_flashcard_analytics_summary(
             deck_id=deck_id,
             workspace_id=workspace_id,
             include_workspace_items=include_workspace_items,
@@ -1288,7 +1398,7 @@ def get_flashcard(card_uuid: str, db: CharactersRAGDB = Depends(get_chacha_db_fo
 def update_flashcard(card_uuid: str, payload: FlashcardUpdate, db: CharactersRAGDB = Depends(get_chacha_db_for_user)):
     try:
         data, expected_version, tags = _prepare_flashcard_update(card_uuid, payload, db)
-        current = db.get_flashcard(card_uuid)
+        current = db.flashcard_store.get_flashcard(card_uuid)
         if not current:
             raise HTTPException(status_code=404, detail="Flashcard not found")
         refs_by_field = _collect_flashcard_asset_refs_by_field(
@@ -1298,12 +1408,12 @@ def update_flashcard(card_uuid: str, payload: FlashcardUpdate, db: CharactersRAG
             }
         )
         _validate_flashcard_asset_refs(refs_by_field, db, card_uuid=card_uuid)
-        ok = db.update_flashcard(card_uuid, data, expected_version, tags=tags)
+        ok = db.flashcard_store.update_flashcard(card_uuid, data, expected_version, tags=tags)
         if not ok:
             raise HTTPException(status_code=404, detail="Flashcard not found or not updated")
         if refs_by_field:
             _reconcile_flashcard_assets_or_500(card_uuid, db)
-        card = db.get_flashcard(card_uuid)
+        card = db.flashcard_store.get_flashcard(card_uuid)
         if not card:
             raise HTTPException(status_code=404, detail="Flashcard not found")
         return card
@@ -1316,7 +1426,7 @@ def update_flashcard(card_uuid: str, payload: FlashcardUpdate, db: CharactersRAG
 @router.delete("/{card_uuid}")
 def delete_flashcard(card_uuid: str, expected_version: int = Query(..., ge=1), db: CharactersRAGDB = Depends(get_chacha_db_for_user)):
     try:
-        ok = db.soft_delete_flashcard(card_uuid, expected_version)
+        ok = db.flashcard_store.soft_delete_flashcard(card_uuid, expected_version)
         if not ok:
             raise HTTPException(status_code=404, detail="Flashcard not found or already deleted")
         return {"deleted": True}
@@ -1333,13 +1443,13 @@ def reset_flashcard_scheduling(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ):
     try:
-        ok = db.reset_flashcard_scheduling(
+        ok = db.flashcard_store.reset_flashcard_scheduling(
             card_uuid,
             expected_version=payload.expected_version,
         )
         if not ok:
             raise HTTPException(status_code=404, detail="Flashcard not found or not updated")
-        card = db.get_flashcard(card_uuid)
+        card = db.flashcard_store.get_flashcard(card_uuid)
         if not card:
             raise HTTPException(status_code=404, detail="Flashcard not found")
         return card
@@ -1355,9 +1465,9 @@ def reset_flashcard_scheduling(
 @router.put("/{card_uuid}/tags", response_model=Flashcard)
 def set_flashcard_tags(card_uuid: str, payload: FlashcardTagsUpdate, db: CharactersRAGDB = Depends(get_chacha_db_for_user)):
     try:
-        db.set_flashcard_tags(card_uuid, payload.tags)
-        card = db.get_flashcard(card_uuid)
-        return card
+        if not db.flashcard_store.set_flashcard_tags(card_uuid, payload.tags):
+            raise HTTPException(status_code=404, detail="Flashcard not found or not updated")
+        return _fetch_flashcard_or_404(card_uuid, db)
     except CharactersRAGDBError as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to set flashcard tags") from exc
 
@@ -1365,7 +1475,7 @@ def set_flashcard_tags(card_uuid: str, payload: FlashcardTagsUpdate, db: Charact
 @router.get("/{card_uuid}/tags")
 def get_flashcard_tags(card_uuid: str, db: CharactersRAGDB = Depends(get_chacha_db_for_user)):
     try:
-        kws = db.get_keywords_for_flashcard(card_uuid)
+        kws = db.flashcard_store.get_keywords_for_flashcard(card_uuid)
         return {"items": kws, "count": len(kws)}
     except CharactersRAGDBError as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to get flashcard tags") from exc
@@ -1469,12 +1579,12 @@ def import_flashcards(
         # Preload existing decks once
         existing_decks = {
             d.get('name'): d.get('id')
-            for d in db.list_decks(limit=10000, offset=0, include_deleted=False, include_workspace_items=True)
+            for d in db.flashcard_store.list_decks(limit=10000, offset=0, include_deleted=False, include_workspace_items=True)
         }
         default_deck_name = 'Default'
         # Ensure default deck exists in cache
         if default_deck_name not in existing_decks:
-            did = db.add_deck(default_deck_name, description=None)
+            did = db.flashcard_store.add_deck(default_deck_name, description=None)
             existing_decks[default_deck_name] = did
         decks_cache.update(existing_decks)
         created: list[dict] = []
@@ -1583,7 +1693,7 @@ def import_flashcards(
                 if eff_deck_name in existing_decks:
                     deck_id = existing_decks[eff_deck_name]
                 else:
-                    deck_id = db.add_deck(eff_deck_name, description=deck_desc)
+                    deck_id = db.flashcard_store.add_deck(eff_deck_name, description=deck_desc)
                     existing_decks[eff_deck_name] = deck_id
                 decks_cache[eff_deck_name] = deck_id
             # Parse tags from space-delimited
@@ -1612,11 +1722,11 @@ def import_flashcards(
                 data['extra'] = extra
             if eff_model_type == 'cloze':
                 data['is_cloze'] = True
-            uuid = db.add_flashcard(data)
+            uuid = db.flashcard_store.add_flashcard(data)
             created.append({'uuid': uuid, 'deck_id': deck_id})
             # Also ensure keyword links reflect tags
             if tags_list:
-                db.set_flashcard_tags(uuid, tags_list)
+                db.flashcard_store.set_flashcard_tags(uuid, tags_list)
             processed += 1
         return {'imported': len(created), 'items': created, 'errors': errors}
     except HTTPException:
@@ -1670,12 +1780,12 @@ async def import_flashcards_json(
         # Deck cache
         existing_decks = {
             d.get('name'): d.get('id')
-            for d in db.list_decks(limit=10000, offset=0, include_deleted=False, include_workspace_items=True)
+            for d in db.flashcard_store.list_decks(limit=10000, offset=0, include_deleted=False, include_workspace_items=True)
         }
         decks_cache: dict[str, int] = dict(existing_decks)
         default_deck_name = 'Default'
         if default_deck_name not in decks_cache:
-            did = db.add_deck(default_deck_name, description=None)
+            did = db.flashcard_store.add_deck(default_deck_name, description=None)
             decks_cache[default_deck_name] = did
             existing_decks[default_deck_name] = did
 
@@ -1734,7 +1844,7 @@ async def import_flashcards_json(
             if eff_deck in decks_cache:
                 deck_id = decks_cache[eff_deck]
             else:
-                deck_id = db.add_deck(eff_deck, description=deck_desc)
+                deck_id = db.flashcard_store.add_deck(eff_deck, description=deck_desc)
                 decks_cache[eff_deck] = deck_id
                 existing_decks[eff_deck] = deck_id
 
@@ -1763,10 +1873,10 @@ async def import_flashcards_json(
             if effective_is_cloze:
                 data['is_cloze'] = True
 
-            uuid = db.add_flashcard(data)
+            uuid = db.flashcard_store.add_flashcard(data)
             created.append({'uuid': uuid, 'deck_id': deck_id})
             if tags_list:
-                db.set_flashcard_tags(uuid, tags_list)
+                db.flashcard_store.set_flashcard_tags(uuid, tags_list)
             processed += 1
 
         return {'imported': len(created), 'items': created, 'errors': errors}
@@ -1815,7 +1925,7 @@ async def import_flashcards_apkg(
             if not is_valid:
                 raise APKGImportError(error_message or "Invalid APKG image media")
             try:
-                return db.add_flashcard_asset(
+                return db.flashcard_store.add_flashcard_asset(
                     image_bytes=content,
                     mime_type=mime_type,
                     original_filename=original_filename,
@@ -1836,11 +1946,11 @@ async def import_flashcards_apkg(
 
         existing_decks = {
             d.get("name"): d.get("id")
-            for d in db.list_decks(limit=10000, offset=0, include_deleted=False, include_workspace_items=True)
+            for d in db.flashcard_store.list_decks(limit=10000, offset=0, include_deleted=False, include_workspace_items=True)
         }
         decks_cache: dict[str, int] = dict(existing_decks)
         if "Default" not in decks_cache:
-            did = db.add_deck("Default", description=None)
+            did = db.flashcard_store.add_deck("Default", description=None)
             decks_cache["Default"] = did
             existing_decks["Default"] = did
 
@@ -1849,7 +1959,7 @@ async def import_flashcards_apkg(
             deck_name = str(row.get("deck_name") or "Default").strip() or "Default"
             deck_id = decks_cache.get(deck_name)
             if deck_id is None:
-                deck_id = db.add_deck(deck_name, description=None)
+                deck_id = db.flashcard_store.add_deck(deck_name, description=None)
                 decks_cache[deck_name] = deck_id
                 existing_decks[deck_name] = deck_id
 
@@ -1887,11 +1997,11 @@ async def import_flashcards_apkg(
                 "lapses": int(row.get("lapses") or 0),
                 "due_at": row.get("due_at"),
             }
-            uuid = db.add_flashcard(data)
+            uuid = db.flashcard_store.add_flashcard(data)
             if _collect_flashcard_asset_refs_by_field(data):
                 _reconcile_flashcard_assets_or_500(uuid, db)
             if tags_list:
-                db.set_flashcard_tags(uuid, tags_list)
+                db.flashcard_store.set_flashcard_tags(uuid, tags_list)
             created.append({"uuid": uuid, "deck_id": deck_id})
 
         return {"imported": len(created), "items": created, "errors": errors}
@@ -1909,21 +2019,18 @@ async def import_flashcards_apkg(
 @router.post("/review", response_model=FlashcardReviewResponse)
 def review_flashcard(payload: FlashcardReviewRequest, db: CharactersRAGDB = Depends(get_chacha_db_for_user)):
     try:
-        card = db.get_flashcard(payload.card_uuid)
+        card = db.flashcard_store.get_flashcard(payload.card_uuid)
         if not card:
             raise HTTPException(status_code=404, detail=f"Flashcard not found ({payload.card_uuid})")
-        deck_id = int(card["deck_id"]) if card.get("deck_id") is not None else None
-        session = db.get_or_create_flashcard_review_session(
-            deck_id=deck_id,
-            review_mode="due",
-            tag_filter=None,
-            scope_key=_build_review_scope_key(review_mode="due", deck_id=deck_id),
-        )
-        updated = db.review_flashcard(
+        context = payload.review_context
+        updated = db.flashcard_store.review_flashcard(
             payload.card_uuid,
             payload.rating,
             payload.answer_time_ms,
-            review_session_id=session["id"],
+            review_session_id=payload.review_session_id,
+            review_mode=context.review_mode if context is not None else None,
+            review_deck_id=context.deck_id if context is not None else None,
+            review_tag_filter=context.tag_filter if context is not None else None,
         )
         return updated
     except (SchedulerSettingsError, FsrsSettingsError) as e:
@@ -1946,7 +2053,7 @@ def list_review_sessions(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ):
     try:
-        return db.list_flashcard_review_sessions(
+        return db.flashcard_store.list_flashcard_review_sessions(
             deck_id=deck_id,
             scope_key=scope_key,
             status=status,
@@ -1964,7 +2071,7 @@ def end_review_session(
     jm: JobManager = Depends(get_job_manager),
 ):
     try:
-        session = db.mark_flashcard_review_session_completed(int(payload.review_session_id))
+        session = db.flashcard_store.mark_flashcard_review_session_completed(int(payload.review_session_id))
         _enqueue_study_suggestions_refresh(
             jm=jm,
             current_user=current_user,
@@ -1999,13 +2106,247 @@ def get_next_review_card(
         )
         if not card:
             return {"card": None, "selection_reason": "none"}
-        deck = db.get_deck(int(card["deck_id"])) if card.get("deck_id") is not None else None
+        deck = db.flashcard_store.get_deck(int(card["deck_id"])) if card.get("deck_id") is not None else None
         card = _attach_scheduler_preview(card, deck)
         return {"card": card, "selection_reason": selection_reason}
     except (SchedulerSettingsError, FsrsSettingsError) as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except (InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to fetch next review card") from exc
+
+
+@router.post(
+    "/source-review-plans",
+    response_model=SourceReviewPlanResponse,
+    dependencies=[Depends(check_rate_limit)],
+)
+def create_source_review_plan(
+    payload: SourceReviewPlanCreateRequest,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    _current_user: User = Depends(get_request_user),
+) -> SourceReviewPlanResponse:
+    """Create a source-grounded review plan and its scheduled occurrences."""
+    try:
+        plan_id = db.workspace_store.create_source_review_plan(
+            title=payload.title,
+            starts_on=payload.starts_on.isoformat(),
+            timezone_name=payload.timezone,
+            source_bundle_json=normalize_source_review_bundle(payload.source_items),
+            schedule=payload.computed_schedule(),
+        )
+        plan = db.workspace_store.get_source_review_plan(plan_id)
+        if plan is None:
+            raise CharactersRAGDBError("Created source review plan could not be loaded")
+        return _serialize_source_review_plan(plan)
+    except CharactersRAGDBError as exc:
+        raise _map_source_review_db_error(
+            exc,
+            default_detail="Failed to create source review plan",
+        ) from exc
+
+
+@router.get(
+    "/source-review-plans",
+    response_model=SourceReviewPlanListResponse,
+    dependencies=[Depends(check_rate_limit)],
+)
+def list_source_review_plans(
+    limit: int = Query(50, ge=1),
+    offset: int = Query(0, ge=0),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    _current_user: User = Depends(get_request_user),
+) -> SourceReviewPlanListResponse:
+    """List active source-grounded review plans for the current user."""
+    try:
+        plans, total = db.workspace_store.list_source_review_plans(limit=min(limit, 100), offset=offset)
+        return SourceReviewPlanListResponse(
+            items=[_serialize_source_review_plan(plan) for plan in plans],
+            total=total,
+        )
+    except CharactersRAGDBError as exc:
+        raise _map_source_review_db_error(
+            exc,
+            default_detail="Failed to list source review plans",
+        ) from exc
+
+
+@router.get(
+    "/source-review-plans/due",
+    response_model=SourceReviewDueListResponse,
+    dependencies=[Depends(check_rate_limit)],
+)
+def list_due_source_review_occurrences(
+    limit: int = Query(50, ge=1),
+    offset: int = Query(0, ge=0),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    _current_user: User = Depends(get_request_user),
+) -> SourceReviewDueListResponse:
+    """List due source-review occurrences with bounded source summaries."""
+    now = _source_review_now_utc()
+    now_iso = now.isoformat().replace("+00:00", "Z")
+    try:
+        occurrences, total = db.workspace_store.list_due_source_review_occurrences(
+            now_utc=now_iso,
+            limit=min(limit, 100),
+            offset=offset,
+        )
+        return SourceReviewDueListResponse(
+            items=[
+                _serialize_source_review_occurrence(
+                    occurrence,
+                    include_launch_state=False,
+                )
+                for occurrence in occurrences
+            ],
+            total=total,
+            now=now,
+        )
+    except CharactersRAGDBError as exc:
+        raise _map_source_review_db_error(
+            exc,
+            default_detail="Failed to list due source reviews",
+        ) from exc
+
+
+def _source_review_occurrence_action(
+    *,
+    db: CharactersRAGDB,
+    occurrence_id: int,
+    action: str,
+) -> SourceReviewOccurrenceActionResponse:
+    """Apply one occurrence lifecycle action and serialize its result."""
+    try:
+        if action == "start":
+            occurrence = db.workspace_store.start_source_review_occurrence(occurrence_id)
+        elif action == "complete":
+            occurrence = db.workspace_store.complete_source_review_occurrence(occurrence_id)
+        else:
+            occurrence = db.workspace_store.skip_source_review_occurrence(occurrence_id)
+        return _serialize_source_review_occurrence(occurrence)
+    except (CharactersRAGDBError, NotFoundError) as exc:
+        raise _map_source_review_db_error(
+            exc,
+            default_detail=f"Failed to {action} source review occurrence",
+        ) from exc
+
+
+@router.post(
+    "/source-review-plans/occurrences/{occurrence_id}/start",
+    response_model=SourceReviewOccurrenceActionResponse,
+    dependencies=[Depends(check_rate_limit)],
+)
+def start_source_review_occurrence(
+    occurrence_id: int,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    _current_user: User = Depends(get_request_user),
+) -> SourceReviewOccurrenceActionResponse:
+    """Start or resume one source-review occurrence."""
+    return _source_review_occurrence_action(
+        db=db,
+        occurrence_id=occurrence_id,
+        action="start",
+    )
+
+
+@router.post(
+    "/source-review-plans/occurrences/{occurrence_id}/complete",
+    response_model=SourceReviewOccurrenceActionResponse,
+    dependencies=[Depends(check_rate_limit)],
+)
+def complete_source_review_occurrence(
+    occurrence_id: int,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    _current_user: User = Depends(get_request_user),
+) -> SourceReviewOccurrenceActionResponse:
+    """Complete one in-progress source-review occurrence."""
+    return _source_review_occurrence_action(
+        db=db,
+        occurrence_id=occurrence_id,
+        action="complete",
+    )
+
+
+@router.post(
+    "/source-review-plans/occurrences/{occurrence_id}/skip",
+    response_model=SourceReviewOccurrenceActionResponse,
+    dependencies=[Depends(check_rate_limit)],
+)
+def skip_source_review_occurrence(
+    occurrence_id: int,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    _current_user: User = Depends(get_request_user),
+) -> SourceReviewOccurrenceActionResponse:
+    """Skip one pending or in-progress source-review occurrence."""
+    return _source_review_occurrence_action(
+        db=db,
+        occurrence_id=occurrence_id,
+        action="skip",
+    )
+
+
+@router.delete(
+    "/source-review-plans/{plan_id}",
+    response_model=SourceReviewPlanDeleteResponse,
+    dependencies=[Depends(check_rate_limit)],
+)
+def delete_source_review_plan(
+    plan_id: int,
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    _current_user: User = Depends(get_request_user),
+) -> SourceReviewPlanDeleteResponse:
+    """Soft-delete a source-review plan and its active occurrences."""
+    try:
+        return SourceReviewPlanDeleteResponse(
+            deleted=db.workspace_store.soft_delete_source_review_plan(plan_id)
+        )
+    except (CharactersRAGDBError, NotFoundError) as exc:
+        raise _map_source_review_db_error(
+            exc,
+            default_detail="Failed to delete source review plan",
+        ) from exc
+
+
+@router.get(
+    "/study-packs/media/{media_id}/sections",
+    response_model=StudyPackMediaSectionPreview,
+    dependencies=[Depends(check_rate_limit)],
+)
+def preview_study_pack_media_sections(
+    media_id: int,
+    media_db: MediaDbSession = Depends(get_media_db_for_user),
+    current_user: User = Depends(get_request_user),
+    request_scope: ScopeContext | None = Depends(get_scope),
+) -> StudyPackMediaSectionPreview:
+    """Show the saved source's chapter and section boundaries without returning its body."""
+    try:
+        # A preview must use the same media visibility as the queued owner job.
+        with scoped_context(
+            user_id=current_user.id,
+            is_admin=False,
+            session_role=request_scope.session_role if request_scope else None,
+        ):
+            resolver = StudySourceResolver(media_db=media_db, expand_whole_media=True)
+            (item,) = resolver.resolve([{"source_type": "media", "source_id": str(media_id)}]).items
+        limit = _max_evidence_chars_per_source()
+        revision, sections = plan_media_sections(item.evidence_text, limit)
+    except ValueError as exc:
+        missing = str(exc).endswith(" not found")
+        raise HTTPException(status_code=404 if missing else 422, detail=str(exc)) from exc
+
+    return StudyPackMediaSectionPreview(
+        revision=revision,
+        max_generation_passes=MAX_STUDY_PACK_PASSES,
+        pass_chars=limit,
+        sections=[
+            StudyPackMediaSection(
+                index=index,
+                title=section.title,
+                character_count=section.end - section.start,
+                generation_passes=sum(1 for _ in section_passages(item.evidence_text, section, limit)),
+            )
+            for index, section in enumerate(sections)
+        ],
+    )
 
 
 @router.post("/study-packs/jobs", response_model=StudyPackJobAcceptedResponse, status_code=202)
@@ -2103,12 +2444,40 @@ async def get_study_pack_job_status(
     )
 
 
+@router.get(
+    "/study-packs/decks/{deck_id}/cards",
+    response_model=StudyPackDeckCardsResponse,
+    dependencies=[Depends(check_rate_limit)],
+)
+def browse_study_pack_deck_cards(
+    deck_id: int,
+    chapter_id: str | None = Query(None, pattern=CHAPTER_ID_PATTERN),
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+) -> StudyPackDeckCardsResponse:
+    try:
+        deck = db.flashcard_store.get_deck(deck_id)
+        if deck is None or deck["deleted"]:
+            raise HTTPException(status_code=404, detail="Deck not found")
+        page = browse_deck_cards(db, deck_id, chapter_id=chapter_id, limit=limit, offset=offset)
+        return StudyPackDeckCardsResponse(
+            **page,
+            count=len(page["items"]),
+            pagination=build_offset_pagination_meta(
+                total=page["total"], limit=limit, offset=offset, count=len(page["items"]),
+            ),
+        )
+    except CharactersRAGDBError as exc:
+        raise map_db_error_to_http(exc, default_detail="Failed to browse the deck's cards") from exc
+
+
 @router.get("/study-packs/{pack_id}", response_model=StudyPackSummaryResponse)
 def get_study_pack_detail(
     pack_id: int,
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ):
-    pack = db.get_study_pack(pack_id)
+    pack = db.flashcard_store.get_study_pack(pack_id)
     if not pack:
         raise HTTPException(status_code=404, detail="Study pack not found")
     return _serialize_study_pack(pack)
@@ -2121,7 +2490,7 @@ def regenerate_study_pack(
     current_user: User = Depends(get_request_user),
     jm: JobManager = Depends(get_job_manager),
 ) -> StudyPackJobAcceptedResponse:
-    pack = db.get_study_pack(pack_id)
+    pack = db.flashcard_store.get_study_pack(pack_id)
     if not pack:
         raise HTTPException(status_code=404, detail="Study pack not found")
 
@@ -2137,19 +2506,26 @@ def regenerate_study_pack(
             "source_items": source_items,
         }
     )
-    job = jm.create_job(
-        domain=STUDY_PACKS_DOMAIN,
-        queue=study_pack_jobs_queue(),
-        job_type=STUDY_PACKS_JOB_TYPE,
-        payload=build_study_pack_job_payload(
-            request,
-            regenerate_from_pack_id=pack_id,
-            expected_version=int(pack["version"]) if pack.get("version") is not None else None,
-        ),
-        owner_user_id=str(current_user.id),
-        priority=5,
-        max_retries=2,
-    )
+    try:
+        job = jm.create_job(
+            domain=STUDY_PACKS_DOMAIN,
+            queue=study_pack_jobs_queue(),
+            job_type=STUDY_PACKS_JOB_TYPE,
+            payload=build_study_pack_job_payload(
+                request,
+                regenerate_from_pack_id=pack_id,
+                expected_version=int(pack["version"]) if pack.get("version") is not None else None,
+            ),
+            owner_user_id=str(current_user.id),
+            priority=5,
+            max_retries=2,
+        )
+    except ValueError as exc:
+        logger.warning("Study-pack regeneration payload rejected for pack {}: {}", pack_id, exc)
+        raise HTTPException(
+            status_code=400,
+            detail="Study pack regeneration payload is too large to enqueue.",
+        ) from exc
     return StudyPackJobAcceptedResponse(job=_serialize_study_pack_job(job))
 
 
@@ -2160,7 +2536,7 @@ def get_flashcard_assistant(
 ):
     try:
         _fetch_flashcard_or_404(card_uuid, db)
-        context = build_flashcard_assistant_context(db, card_uuid)
+        context = _study_assistant.build_flashcard_assistant_context(db, card_uuid)
         return {
             "thread": context["thread"],
             "messages": context["history"],
@@ -2182,63 +2558,72 @@ def get_flashcard_assistant(
         raise map_db_error_to_http(exc, default_detail="Failed to fetch study assistant context") from exc
 
 
-@router.post("/{card_uuid}/assistant/respond", response_model=StudyAssistantRespondResponse)
+@router.post(
+    "/{card_uuid}/assistant/respond",
+    response_model=StudyAssistantRespondResponse,
+)
 async def respond_flashcard_assistant(
     card_uuid: str,
     payload: StudyAssistantRespondRequest,
+    own_key: Any = Depends(study_assistant_own_key),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    guidance: str | None = Depends(get_study_assistant_guidance),
 ):
     try:
         _fetch_flashcard_or_404(card_uuid, db)
-        context = build_flashcard_assistant_context(db, card_uuid)
+        context = _study_assistant.build_flashcard_assistant_context(db, card_uuid)
         thread = context["thread"]
         if payload.expected_thread_version is not None and int(thread["version"]) != int(payload.expected_thread_version):
             raise HTTPException(status_code=409, detail="Study assistant thread version mismatch")
 
         user_content = str(payload.message or "").strip() or _default_study_assistant_message(payload.action, context)
-        reply = await generate_study_assistant_reply(
+        reply = await _study_assistant.generate_study_assistant_reply(
             action=payload.action,
             context=context,
             message=user_content,
             provider=payload.provider,
             model=payload.model,
+            guidance=guidance,
+            provider_credentials=own_key,
         )
-        context_snapshot = _build_assistant_context_snapshot(context)
-        user_message = db.append_study_assistant_message(
+        return db.append_study_assistant_turn(
             thread_id=int(thread["id"]),
-            role="user",
-            action_type=payload.action,
+            action=payload.action,
             input_modality=payload.input_modality,
-            content=user_content,
-            structured_payload={"action": payload.action},
-            context_snapshot=context_snapshot,
+            user_content=user_content,
+            context_snapshot=_build_assistant_context_snapshot(context),
             provider=payload.provider,
             model=payload.model,
             expected_thread_version=payload.expected_thread_version,
+            reply=reply,
         )
-        assistant_message = db.append_study_assistant_message(
-            thread_id=int(thread["id"]),
-            role="assistant",
-            action_type=payload.action,
-            input_modality="text",
-            content=str(reply.get("assistant_text") or "").strip(),
-            structured_payload=reply.get("structured_payload") or {},
-            context_snapshot=context_snapshot,
-            provider=str(reply.get("provider") or payload.provider or "default"),
-            model=reply.get("model") or payload.model,
-        )
-        updated_thread = db.get_study_assistant_thread(int(thread["id"]))
-        if not updated_thread:
-            raise HTTPException(status_code=404, detail="Study assistant thread not found after update")
-        return {
-            "thread": updated_thread,
-            "user_message": user_message,
-            "assistant_message": assistant_message,
-            "structured_payload": reply.get("structured_payload") or {},
-            "context_snapshot": context_snapshot,
-        }
     except HTTPException:
         raise
+    except ChatConfigurationError:
+        raise HTTPException(
+            status_code=400,
+            detail="No usable chat provider and model are configured. Configure them or ask your server administrator.",
+        ) from None
+    except ChatAuthenticationError:
+        raise HTTPException(
+            status_code=400,
+            detail="The chat provider rejected its credentials. Check provider settings or ask your server administrator.",
+        ) from None
+    except ChatBadRequestError:
+        raise HTTPException(
+            status_code=400,
+            detail="The chat provider rejected the request. Check the selected provider and model.",
+        ) from None
+    except ChatRateLimitError:
+        raise HTTPException(
+            status_code=429,
+            detail="The chat provider is rate limited. Try again shortly.",
+        ) from None
+    except ChatAPIError:
+        raise HTTPException(
+            status_code=502,
+            detail="The chat provider could not complete the study response. Try again shortly.",
+        ) from None
     except ConflictError as exc:
         raise map_db_error_to_http(
             exc,
@@ -2251,16 +2636,35 @@ async def respond_flashcard_assistant(
         raise HTTPException(status_code=500, detail="Failed to generate study assistant response") from exc
 
 
-@router.post("/generate", response_model=FlashcardGenerateResponse)
-async def generate_flashcards(payload: FlashcardGenerateRequest):
-    """Generate flashcards from free text using the workflows flashcard_generate adapter."""
+@router.post(
+    "/generate",
+    response_model=FlashcardGenerateResponse,
+    dependencies=[Depends(check_rate_limit)],
+)
+async def generate_flashcards(
+    payload: FlashcardGenerateRequest,
+    current_user: User = Depends(get_request_user),
+) -> FlashcardGenerateResponse:
+    """Generate flashcards from free text using the workflows flashcard_generate adapter.
+
+    Args:
+        payload: Source text and generation options.
+        current_user: Authenticated caller. Generation is not scoped per user,
+            but it spends the operator's configured LLM provider credits, so it
+            must not be reachable anonymously. Every other route on this router
+            already resolves a user.
+
+    Returns:
+        The generated cards.
+    """
     try:
         provider = _resolve_flashcard_generation_provider(payload.provider)
-        result = await run_flashcard_generate_adapter(
+        result = await _content.run_flashcard_generate_adapter(
             {
                 "text": payload.text,
-                "num_cards": payload.num_cards,
-                "card_type": payload.card_type,
+                "num_cards": int(payload.num_cards or 10),
+                "card_type": payload.card_type or "basic",
+                "card_plan": _get_flashcard_generation_plan(payload) if payload.card_plan is not None else None,
                 "difficulty": payload.difficulty,
                 "focus_topics": payload.focus_topics,
                 "provider": provider,
@@ -2273,60 +2677,77 @@ async def generate_flashcards(payload: FlashcardGenerateRequest):
             raise HTTPException(status_code=499, detail="Generation cancelled")
 
         error = result.get("error") if isinstance(result, dict) else None
-        if error:
-            if is_test_mode() and _should_return_test_mode_flashcards(error):
-                generated_cards = _build_test_mode_flashcards(payload)
-                return {
-                    "flashcards": generated_cards,
-                    "count": len(generated_cards),
-                }
-            raise HTTPException(status_code=400, detail=str(error))
-
         raw_flashcards = result.get("flashcards") if isinstance(result, dict) else []
-        generated_cards: list[dict] = []
-        for raw in raw_flashcards or []:
-            if not isinstance(raw, dict):
-                continue
-            front = str(raw.get("front") or "").strip()
-            back = str(raw.get("back") or "").strip()
-            if not front or not back:
-                continue
-
-            tags_value = raw.get("tags")
-            if isinstance(tags_value, list):
-                tags = [str(tag).strip() for tag in tags_value if str(tag).strip()]
-            elif isinstance(tags_value, str):
-                tags = [token for token in tags_value.replace(",", " ").split() if token]
+        if error:
+            if error == "duplicate_flashcards":
+                raise HTTPException(status_code=422, detail=error)
+            if is_test_mode() and _should_return_test_mode_flashcards(error):
+                raw_flashcards = _build_test_mode_flashcards(payload)
             else:
-                tags = []
+                raise HTTPException(status_code=400, detail=str(error))
 
-            model_type = str(raw.get("model_type") or payload.card_type).lower()
-            if model_type not in ("basic", "basic_reverse", "cloze"):
-                model_type = payload.card_type
+        try:
+            generated_cards = _normalize_generated_flashcards(raw_flashcards, payload)
+        except FlashcardGenerationPlanError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not generated_cards:
+            raise HTTPException(
+                status_code=422,
+                detail="Flashcard generation returned no usable cards",
+            )
 
-            card = {
-                "front": front,
-                "back": back,
-                "tags": tags,
-                "model_type": model_type,
-            }
-            notes = raw.get("notes")
-            if isinstance(notes, str) and notes.strip():
-                card["notes"] = notes
-            extra = raw.get("extra")
-            if isinstance(extra, str) and extra.strip():
-                card["extra"] = extra
-            generated_cards.append(card)
+        claim_verification = await _artifact_verification.verify_generated_artifact_against_sources(
+            artifact_type="flashcards",
+            units=build_flashcard_verification_units(generated_cards),
+            source_documents=[
+                Document(
+                    id="flashcards-source",
+                    content=payload.text,
+                    metadata={"title": "Flashcard generation source"},
+                )
+            ],
+            generation_provider=provider,
+            generation_model=payload.model,
+            verification_provider=payload.claims_verification_provider,
+            verification_model=payload.claims_verification_model,
+        )
+        claim_verification_payload = claim_verification.to_dict()
+        if claim_verification.verdict != "grounded":
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "claim_verification_failed",
+                    "claimVerification": claim_verification_payload,
+                },
+            )
 
         return {
             "flashcards": generated_cards,
             "count": len(generated_cards),
+            "claim_verification": claim_verification_payload,
         }
     except HTTPException:
         raise
     except _FLASHCARDS_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"Flashcard generation failed: {e}")
         raise HTTPException(status_code=500, detail="Failed to generate flashcards") from e
+
+
+class _FlashcardDownload(StreamingResponse):
+    """Close the completed export on exhaustion, disconnect, or a failed ASGI send."""
+
+    def __init__(self, output: BinaryIO, media_type: str, filename: str):
+        self.output = output
+        super().__init__(
+            iter(lambda: output.read(64 * 1024), b""), media_type=media_type,
+            headers={"Content-Disposition": f"attachment; filename={filename}"},
+        )
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.output.close()
 
 
 @router.get(
@@ -2357,99 +2778,48 @@ def export_flashcards(
     extended_header: Optional[bool] = Query(False, description="Include Extra and Reverse columns"),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user)
 ):
+    def asset_loader(asset_uuid: str) -> dict[str, Any]:
+        asset = db.flashcard_store.get_flashcard_asset(asset_uuid)
+        if not asset:
+            raise ValueError(f"Managed flashcard asset not found: {asset_uuid}")
+        content = db.flashcard_store.get_flashcard_asset_content(asset_uuid)
+        if content is None:
+            raise ValueError(f"Managed flashcard asset content missing: {asset_uuid}")
+        return {
+            "content": content,
+            "mime_type": asset.get("mime_type"),
+            "original_filename": asset.get("original_filename"),
+        }
+
     try:
-        items = db.list_flashcards(
-            deck_id=deck_id,
-            workspace_id=workspace_id,
-            include_workspace_items=include_workspace_items,
-            tag=tag,
-            q=q,
-            due_status='all',
-            include_deleted=False,
-            limit=100000,
-            offset=0,
-        )
-        if export_format == 'json':
-            def _parse_tags(raw) -> list:
-                if isinstance(raw, str):
-                    try:
-                        parsed = json.loads(raw)
-                        if isinstance(parsed, list):
-                            return [str(t).strip() for t in parsed if str(t).strip()]
-                        return []
-                    except (json.JSONDecodeError, TypeError):
-                        return []
-                if isinstance(raw, list):
-                    return [str(t).strip() for t in raw if str(t).strip()]
-                return []
-
-            def _stream_json():
-                yield "[\n"
-                first = True
-                for item in items:
-                    row = {
-                        "front": item.get("front", ""),
-                        "back": item.get("back", ""),
-                        "notes": item.get("notes", ""),
-                        "tags": _parse_tags(item.get("tags_json")),
-                        "deck": item.get("deck_name", ""),
-                        "model_type": item.get("model_type", "basic"),
-                        "extra": item.get("extra", ""),
-                        "reverse": bool(item.get("reverse")),
-                        "is_cloze": bool(item.get("is_cloze")),
-                    }
-                    chunk = json.dumps(row, ensure_ascii=False)
-                    if not first:
-                        yield ",\n"
-                    first = False
-                    yield "  " + chunk
-                yield "\n]\n"
-
-            return StreamingResponse(
-                _stream_json(),
-                media_type="application/json; charset=utf-8",
-                headers={"Content-Disposition": "attachment; filename=flashcards.json"},
-            )
-        if export_format == 'apkg':
-            apkg_max_media_bytes = _get_flashcards_apkg_max_media_bytes()
-
-            def asset_loader(asset_uuid: str) -> dict[str, Any]:
-                asset = db.get_flashcard_asset(asset_uuid)
-                if not asset:
-                    raise ValueError(f"Managed flashcard asset not found: {asset_uuid}")
-                content = db.get_flashcard_asset_content(asset_uuid)
-                if content is None:
-                    raise ValueError(f"Managed flashcard asset content missing: {asset_uuid}")
-                return {
-                    "content": content,
-                    "mime_type": asset.get("mime_type"),
-                    "original_filename": asset.get("original_filename"),
-                }
-
-            apkg = export_apkg_from_rows(
-                items,
-                include_reverse=include_reverse,
-                asset_loader=asset_loader,
-                max_total_media_bytes=apkg_max_media_bytes,
-            )
-            return StreamingResponse(iter([apkg]), media_type="application/apkg",
-                                     headers={"Content-Disposition": "attachment; filename=flashcards.apkg"})
-        # default csv/tsv
-        dlm = delimiter or '\t'
-        data = db.export_flashcards_csv(
-            deck_id=deck_id,
-            workspace_id=workspace_id,
-            include_workspace_items=include_workspace_items,
-            tag=tag,
-            q=q,
-            delimiter=dlm,
-            include_header=bool(include_header),
-            extended_header=bool(extended_header),
-        )
-        media_type = "text/tab-separated-values; charset=utf-8" if dlm == '\t' else "text/csv; charset=utf-8"
-        filename = "flashcards.tsv" if dlm == '\t' else "flashcards.csv"
-        return StreamingResponse(iter([data]), media_type=media_type,
-                                 headers={"Content-Disposition": f"attachment; filename={filename}"})
+        # Prepare the entire snapshot on this sync worker. A slow or disconnected
+        # reader then owns only the completed spool, and a late DB error is still HTTP 500.
+        with contextlib.ExitStack() as files:
+            output = files.enter_context(SpooledTemporaryFile(max_size=1024 * 1024))
+            with chacha_operation(independent=True), contextlib.closing(db.flashcard_store.iter_flashcard_export_pages(
+                deck_id=deck_id, workspace_id=workspace_id, include_workspace_items=include_workspace_items,
+                tag=tag, q=q,
+            )) as pages:
+                if export_format == "apkg":
+                    write_apkg_from_rows(
+                        output, chain.from_iterable(pages), include_reverse=bool(include_reverse),
+                        asset_loader=asset_loader, max_total_media_bytes=_get_flashcards_apkg_max_media_bytes(),
+                    )
+                    media_type, filename = "application/apkg", "flashcards.apkg"
+                elif export_format == "json":
+                    output.writelines(json_chunks(pages))
+                    media_type, filename = "application/json; charset=utf-8", "flashcards.json"
+                else:
+                    dlm = delimiter or "\t"
+                    output.writelines(csv_chunks(pages, dlm, bool(include_header), bool(extended_header)))
+                    if dlm == "\t":
+                        media_type, filename = "text/tab-separated-values; charset=utf-8", "flashcards.tsv"
+                    else:
+                        media_type, filename = "text/csv; charset=utf-8", "flashcards.csv"
+            output.seek(0)
+            response = _FlashcardDownload(output, media_type, filename)
+            files.pop_all()  # The response now closes the file even when sending fails.
+            return response
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except CharactersRAGDBError as exc:
@@ -2464,7 +2834,7 @@ def create_flashcard_template(
     """Create a reusable flashcard authoring template for the current user."""
 
     try:
-        template_id = db.add_flashcard_template(**payload.model_dump())
+        template_id = db.flashcard_store.add_flashcard_template(**payload.model_dump())
         return _fetch_flashcard_template_or_404(template_id, db)
     except ConflictError as e:
         raise map_db_error_to_http(e) from e
@@ -2484,8 +2854,8 @@ def list_flashcard_templates(
     """List flashcard authoring templates for the current user."""
 
     try:
-        items = db.list_flashcard_templates(limit=limit, offset=offset)
-        total = db.count_flashcard_templates()
+        items = db.flashcard_store.list_flashcard_templates(limit=limit, offset=offset)
+        total = db.flashcard_store.count_flashcard_templates()
         return FlashcardTemplateListResponse(
             items=items,
             count=len(items),
@@ -2533,7 +2903,7 @@ def update_flashcard_template(
     try:
         data = payload.model_dump(exclude_unset=True)
         expected_version = data.pop("expected_version", None)
-        ok = db.update_flashcard_template(template_id, data, expected_version)
+        ok = db.flashcard_store.update_flashcard_template(template_id, data, expected_version)
         if not ok:
             raise HTTPException(status_code=404, detail="Flashcard template not found or not updated")
         return _fetch_flashcard_template_or_404(template_id, db)
@@ -2555,7 +2925,7 @@ def delete_flashcard_template(
     """Soft-delete a flashcard authoring template using optimistic locking."""
 
     try:
-        ok = db.soft_delete_flashcard_template(template_id, expected_version)
+        ok = db.flashcard_store.soft_delete_flashcard_template(template_id, expected_version)
         if not ok:
             raise HTTPException(status_code=404, detail="Flashcard template not found or already deleted")
         return {"deleted": True}

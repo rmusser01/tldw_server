@@ -1,13 +1,14 @@
 import base64
 import sys
 import types
+from unittest.mock import patch
 
 import numpy as np
 import pytest
 
 from tldw_Server_API.app.core.TTS.adapters.base import AudioFormat, TTSRequest
 from tldw_Server_API.app.core.TTS.adapters.qwen3_tts_adapter import Qwen3TTSAdapter
-from tldw_Server_API.app.core.TTS.tts_exceptions import TTSValidationError, TTSInvalidVoiceReferenceError
+from tldw_Server_API.app.core.TTS.tts_exceptions import TTSInvalidVoiceReferenceError, TTSValidationError
 
 
 class _FakeBackend:
@@ -116,6 +117,14 @@ async def test_auto_model_selects_customvoice_cpu(fake_qwen_module):
     assert fake_qwen_module["last_model_id"] == adapter.MODEL_CUSTOMVOICE_06B
 
 
+def test_resolve_torch_dtype_falls_back_for_partial_torch_module(monkeypatch):
+    module = types.ModuleType("torch")
+    monkeypatch.setitem(sys.modules, "torch", module)
+    adapter = Qwen3TTSAdapter({"device": "cpu", "model": "auto", "dtype": "float16"})
+
+    assert adapter._resolve_torch_dtype() == "float16"
+
+
 @pytest.mark.parametrize("model_alias", ["qwen3_tts", "qwen3-tts"])
 def test_provider_style_model_aliases_resolve_to_canonical_model(model_alias):
     adapter = Qwen3TTSAdapter({"device": "cpu", "model": "auto"})
@@ -197,7 +206,7 @@ async def test_streaming_transcode_fallback_buffers_output(fake_qwen_module, mon
     async def fake_generate_pcm(_request, _model_id):
         return np.zeros(480, dtype=np.int16)
 
-    async def fake_convert(_audio, source_format, target_format, sample_rate):
+    async def fake_convert(_audio, target_format, sample_rate):
         return b"converted-bytes"
 
     monkeypatch.setattr(adapter, "_can_stream_transcode", lambda _fmt: (False, "no-writer"))
@@ -282,3 +291,20 @@ async def test_builder_discovers_qwen3_tts_model(fake_qwen_model_module):
     response = await adapter.generate(request)
     assert response.audio_content
     assert fake_qwen_model_module["last_model_id"] == adapter.MODEL_CUSTOMVOICE_06B
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("text", "expected"), [("日本語です" * 32, ["日本語です"] * 32), ("A. B. End.", ["A. B.", "End."])])
+@pytest.mark.parametrize("fade", [0, 1])
+async def test_upstream_bounded_segments_reach_qwen_in_order(fake_qwen_module, text, expected, fade):
+    adapter = Qwen3TTSAdapter({"runtime": "upstream", "device": "cpu", "model": "auto", "max_text_length": 5})
+    request = TTSRequest(
+        text=text, voice="Vivian", language="ja", format=AudioFormat.PCM, stream=False,
+        extra_params={"chunk_max_chars": 250, "chunk_crossfade_ms": fade, "audio_checks": False},
+    )
+    with patch.object(np, "concatenate", wraps=np.concatenate) as joins:
+        response = await adapter.generate(request)
+    copied = sum(array.size for call in joins.call_args_list for array in call.args[0])
+    assert copied <= 3 * len(expected) * 160
+    assert len(response.audio_content) == 2 * (160 * len(expected) - 24 * fade * (len(expected) - 1))
+    assert [call["text"] for call in fake_qwen_module["backend"].calls] == expected

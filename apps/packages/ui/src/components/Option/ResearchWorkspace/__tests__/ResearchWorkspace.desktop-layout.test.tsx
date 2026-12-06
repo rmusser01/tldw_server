@@ -1,9 +1,17 @@
 import { readFileSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render as renderUI, screen } from "@testing-library/react"
+import { MemoryRouter } from "react-router-dom"
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { ResearchWorkspace } from "../index"
+
+
+// Match the router context provided by both deployed shells.
+const render = (ui: Parameters<typeof renderUI>[0]) =>
+  renderUI(ui, {
+    wrapper: ({ children }) => <MemoryRouter>{children}</MemoryRouter>
+  })
 
 const testDirname = dirname(fileURLToPath(import.meta.url))
 const chatPanePropsSpy = vi.fn()
@@ -14,10 +22,10 @@ const stripTsxComments = (source: string): string =>
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/^\s*\/\/.*$/gm, "")
 
-const getResearchWorkspaceWrapperClassName = (source: string): string | null => {
+const getResearchWorkspaceGateWrapperClassName = (source: string): string | null => {
   const uncommentedSource = stripTsxComments(source)
   const wrapperMatch = uncommentedSource.match(
-    /<([A-Za-z][\w.]*)\b([^>]*)>\s*<ResearchWorkspace\s*\/>\s*<\/\1>/m
+    /<([A-Za-z][\w.]*)\b([^>]*)>\s*<ResearchWorkspaceRouteGate\s*\/>\s*<\/\1>/m
   )
   if (!wrapperMatch) return null
 
@@ -159,9 +167,15 @@ vi.mock("@/store/workspace", () => ({
     })
 }))
 
-vi.mock("@/utils/research-workspace-prefill", () => ({
-  consumeResearchWorkspacePrefill: vi.fn().mockResolvedValue(null),
-  buildKnowledgeQaSeedNote: vi.fn().mockReturnValue(""),
+vi.mock("@/utils/use-research-workspace-prefill", () => ({
+  useResearchWorkspacePrefill: () => ({
+    attached: 0,
+    pending: 0,
+    failed: 0,
+    importing: false,
+    error: null,
+    retry: vi.fn(),
+  }),
 }))
 
 vi.mock("@/services/tldw/TldwApiClient", () => ({
@@ -406,9 +420,9 @@ describe("ResearchWorkspace desktop layout guardrails", () => {
       ),
       "utf8"
     )
-    const sharedWrapperClassName = getResearchWorkspaceWrapperClassName(sharedRoute)
+    const sharedWrapperClassName = getResearchWorkspaceGateWrapperClassName(sharedRoute)
     const extensionWrapperClassName =
-      getResearchWorkspaceWrapperClassName(extensionRoute)
+      getResearchWorkspaceGateWrapperClassName(extensionRoute)
 
     expect(sharedWrapperClassName?.split(/\s+/)).toEqual(
       expect.arrayContaining(["h-full", "min-h-0", "flex-1", "overflow-hidden"])

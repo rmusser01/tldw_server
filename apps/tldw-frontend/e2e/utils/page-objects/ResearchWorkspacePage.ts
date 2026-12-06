@@ -1,7 +1,15 @@
 /**
  * Page Object for Research Workspace workflow coverage
  */
-import { type Locator, type Page, expect } from "@playwright/test"
+import {
+  type ConsoleMessage,
+  type Locator,
+  type Page,
+  type Request,
+  type Response,
+  type TestInfo,
+  expect
+} from "@playwright/test"
 import { dispatchKeyboardShortcut, waitForConnection } from "../helpers"
 
 type WorkspaceSeedSource = {
@@ -10,6 +18,387 @@ type WorkspaceSeedSource = {
   type?: "pdf" | "video" | "audio" | "website" | "document" | "text"
   status?: "processing" | "ready" | "error"
   url?: string
+}
+
+export type SharedRecipientForbiddenRequestKind =
+  | "local_workspace"
+  | "studio"
+  | "notes"
+  | "mcp"
+  | "acp"
+  | "sandbox"
+  | "artifact"
+  | "source_mutation"
+  | "extension_writable_destination"
+  | "removed_full_media"
+
+export type SharedRecipientRequestLedgerEntry = {
+  method: string
+  url: string
+  pathname: string
+  forbiddenKind: SharedRecipientForbiddenRequestKind | null
+  allowed: boolean
+}
+
+export type SharedRecipientAllowedOperation = {
+  method: string
+  pathname: string | RegExp
+}
+
+export type SharedRecipientExpectedHttpError = {
+  method: string
+  pathname: string
+  status: number
+}
+
+export type SharedRecipientRequestLedgerOptions = {
+  allowedOperations: readonly SharedRecipientAllowedOperation[]
+}
+
+export type SharedRecipientRequestLedger = {
+  snapshot: () => SharedRecipientRequestLedgerEntry[]
+  allowExpectedHttpError: (error: SharedRecipientExpectedHttpError) => void
+  assertClean: () => void
+  dispose: () => void
+}
+
+const isMutatingMethod = (method: string): boolean =>
+  !["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase())
+
+export function classifySharedRecipientForbiddenRequest(
+  rawUrl: string,
+  method: string,
+  shareId: number
+): SharedRecipientForbiddenRequestKind | null {
+  void shareId
+  let pathname: string
+  try {
+    pathname = new URL(rawUrl).pathname.toLowerCase()
+  } catch {
+    return "local_workspace"
+  }
+
+  if (
+    /^\/api\/v1\/sharing\/shared-with-me\/[^/]+\/(?:media|full-media)(?:\/|$)/.test(
+      pathname
+    )
+  ) {
+    return "removed_full_media"
+  }
+  if (
+    /^\/api\/v1\/workspaces(?:\/|$)/.test(pathname) ||
+    /^\/api\/v1\/sharing\/workspaces(?:\/|$)/.test(pathname)
+  ) {
+    return "local_workspace"
+  }
+  if (
+    /\/api\/v1\/(?:prompt-)?studio(?:\/|$)/.test(pathname) ||
+    /\/api\/v1\/research-workspace\/studio(?:\/|$)/.test(pathname)
+  ) {
+    return "studio"
+  }
+  if (/\/api\/v1\/notes?(?:\/|$)/.test(pathname)) {
+    return "notes"
+  }
+  if (/\/api\/v1\/mcp(?:\/|$)/.test(pathname)) {
+    return "mcp"
+  }
+  if (/\/api\/v1\/acp(?:\/|$)/.test(pathname)) {
+    return "acp"
+  }
+  if (/\/api\/v1\/sandbox(?:\/|$)/.test(pathname)) {
+    return "sandbox"
+  }
+  if (
+    /\/api\/v1\/artifacts?(?:\/|$)/.test(pathname) ||
+    /\/api\/v1\/research-workspace\/artifacts?(?:\/|$)/.test(pathname)
+  ) {
+    return "artifact"
+  }
+  if (isMutatingMethod(method) && /\/sources(?:\/|$)/.test(pathname)) {
+    return "source_mutation"
+  }
+  if (
+    isMutatingMethod(method) &&
+    /\/api\/v1\/(?:media|ingestion|web-clips?|web-clipper|clips?|capture)(?:\/|$)/.test(
+      pathname
+    )
+  ) {
+    return "extension_writable_destination"
+  }
+  if (/^\/api\/v1\/research-workspace(?:\/|$)/.test(pathname)) {
+    return "local_workspace"
+  }
+  return null
+}
+
+const operationMatches = (
+  operation: SharedRecipientAllowedOperation,
+  method: string,
+  pathname: string
+): boolean => {
+  if (operation.method.toUpperCase() !== method) return false
+  return typeof operation.pathname === "string"
+    ? operation.pathname === pathname
+    : operation.pathname.test(pathname)
+}
+
+const expectedErrorKey = (error: SharedRecipientExpectedHttpError): string =>
+  `${error.method.toUpperCase()} ${error.pathname} ${error.status}`
+
+export function startSharedRecipientRequestLedger(
+  page: Page,
+  shareId: number,
+  options: SharedRecipientRequestLedgerOptions
+): SharedRecipientRequestLedger {
+  const entries: SharedRecipientRequestLedgerEntry[] = []
+  const requestFailures: string[] = []
+  const unexpectedResponses: string[] = []
+  const pageErrors: string[] = []
+  const consoleErrors: string[] = []
+  const expectedHttpErrors = new Set<string>()
+  const expectedConsoleDiagnosticUrls = new Set<string>()
+  const onRequest = (request: Request) => {
+    const url = request.url()
+    const method = request.method().toUpperCase()
+    let pathname = url
+    try {
+      pathname = new URL(url).pathname
+    } catch {
+      // Keep the raw URL in diagnostics when parsing fails.
+    }
+    entries.push({
+      method,
+      url,
+      pathname,
+      forbiddenKind: classifySharedRecipientForbiddenRequest(url, method, shareId),
+      allowed: options.allowedOperations.some((operation) =>
+        operationMatches(operation, method, pathname)
+      )
+    })
+  }
+  const onRequestFailed = (request: Request) => {
+    requestFailures.push(
+      `${request.method().toUpperCase()} ${request.url()} (${request.failure()?.errorText || "request failed"})`
+    )
+  }
+  const onResponse = (response: Response) => {
+    if (response.status() < 400) return
+    const request = response.request()
+    const pathname = new URL(response.url()).pathname
+    const error = {
+      method: request.method(),
+      pathname,
+      status: response.status()
+    }
+    if (!expectedHttpErrors.has(expectedErrorKey(error))) {
+      unexpectedResponses.push(
+        `${request.method().toUpperCase()} ${pathname} -> ${response.status()}`
+      )
+    } else if (response.status() === 404) {
+      expectedConsoleDiagnosticUrls.add(response.url())
+    }
+  }
+  const onPageError = (error: Error) => pageErrors.push(error.message)
+  const onConsole = (message: ConsoleMessage) => {
+    if (message.type() !== "error") return
+    const locationUrl = message.location().url
+    if (
+      message.text() ===
+        "Failed to load resource: the server responded with a status of 404 (Not Found)" &&
+      expectedConsoleDiagnosticUrls.delete(locationUrl)
+    ) {
+      return
+    }
+    consoleErrors.push(message.text())
+  }
+
+  page.on("request", onRequest)
+  page.on("requestfailed", onRequestFailed)
+  page.on("response", onResponse)
+  page.on("pageerror", onPageError)
+  page.on("console", onConsole)
+  return {
+    snapshot: () => entries.map((entry) => ({ ...entry })),
+    allowExpectedHttpError: (error) => {
+      expectedHttpErrors.add(expectedErrorKey(error))
+    },
+    assertClean: () => {
+      const forbidden = entries.filter((entry) => entry.forbiddenKind !== null)
+      const unexpectedApi = entries.filter((entry) => {
+        try {
+          return new URL(entry.url).pathname.startsWith("/api/") && !entry.allowed
+        } catch {
+          return true
+        }
+      })
+      expect(
+        forbidden,
+        `Shared recipient request ledger contained forbidden requests:\n${forbidden
+          .map(
+            (entry) =>
+              `${entry.forbiddenKind}: ${entry.method} ${entry.pathname}`
+          )
+          .join("\n")}`
+      ).toEqual([])
+      expect(
+        unexpectedApi,
+        `Shared recipient request ledger contained unclassified API requests:\n${unexpectedApi
+          .map((entry) => `${entry.method} ${entry.pathname}`)
+          .join("\n")}`
+      ).toEqual([])
+      expect(requestFailures, "Shared recipient requests failed").toEqual([])
+      expect(unexpectedResponses, "Shared recipient API responses failed").toEqual(
+        []
+      )
+      expect(pageErrors, "Shared recipient page errors").toEqual([])
+      expect(consoleErrors, "Shared recipient console errors").toEqual([])
+    },
+    dispose: () => {
+      page.off("request", onRequest)
+      page.off("requestfailed", onRequestFailed)
+      page.off("response", onResponse)
+      page.off("pageerror", onPageError)
+      page.off("console", onConsole)
+    }
+  }
+}
+
+export type ResearchWorkspaceUatPersona = "beginner-no-key" | "power-api-key"
+
+export type ResearchWorkspaceRouteTiming = {
+  route: "/research-workspace"
+  url: string
+  startedAt: string
+  completedAt: string
+  durationMs: number
+  navigationDurationMs: number | null
+  domContentLoadedMs: number | null
+  loadEventMs: number | null
+}
+
+export type ResearchWorkspaceUatDiagnosticsSnapshot = {
+  console: Array<{
+    type: string
+    text: string
+    location?: {
+      url: string
+      lineNumber: number
+    }
+  }>
+  pageErrors: Array<{
+    message: string
+    stack?: string
+  }>
+  requestFailures: Array<{
+    url: string
+    method: string
+    errorText: string
+  }>
+  failedResponses: Array<{
+    url: string
+    method: string
+    status: number
+  }>
+}
+
+export type ResearchWorkspaceUatEvidence = {
+  label: string
+  persona: ResearchWorkspaceUatPersona
+  url: string
+  title: string
+  capturedAt: string
+  routeTiming: ResearchWorkspaceRouteTiming
+  warmRouteTiming?: ResearchWorkspaceRouteTiming
+  diagnostics: ResearchWorkspaceUatDiagnosticsSnapshot
+}
+
+export type ResearchWorkspaceUatDiagnosticsRecorder = {
+  snapshot: () => ResearchWorkspaceUatDiagnosticsSnapshot
+  dispose: () => void
+}
+
+const cloneDiagnostics = (
+  data: ResearchWorkspaceUatDiagnosticsSnapshot
+): ResearchWorkspaceUatDiagnosticsSnapshot => ({
+  console: [...data.console],
+  pageErrors: [...data.pageErrors],
+  requestFailures: [...data.requestFailures],
+  failedResponses: [...data.failedResponses]
+})
+
+const sanitizeEvidenceLabel = (label: string): string =>
+  label
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80) || "research-workspace-uat"
+
+export function startResearchWorkspaceUatDiagnostics(
+  page: Page
+): ResearchWorkspaceUatDiagnosticsRecorder {
+  const data: ResearchWorkspaceUatDiagnosticsSnapshot = {
+    console: [],
+    pageErrors: [],
+    requestFailures: [],
+    failedResponses: []
+  }
+
+  const onConsole = (message: ConsoleMessage) => {
+    const location = message.location()
+    data.console.push({
+      type: message.type(),
+      text: message.text(),
+      location: location.url
+        ? {
+            url: location.url,
+            lineNumber: location.lineNumber
+          }
+        : undefined
+    })
+  }
+
+  const onPageError = (error: Error) => {
+    data.pageErrors.push({
+      message: error.message,
+      stack: error.stack
+    })
+  }
+
+  const onRequestFailed = (request: Request) => {
+    data.requestFailures.push({
+      url: request.url(),
+      method: request.method(),
+      errorText: request.failure()?.errorText || "request failed"
+    })
+  }
+
+  const onResponse = (response: Response) => {
+    if (response.status() < 400) {
+      return
+    }
+    const request = response.request()
+    data.failedResponses.push({
+      url: response.url(),
+      method: request.method(),
+      status: response.status()
+    })
+  }
+
+  page.on("console", onConsole)
+  page.on("pageerror", onPageError)
+  page.on("requestfailed", onRequestFailed)
+  page.on("response", onResponse)
+
+  return {
+    snapshot: () => cloneDiagnostics(data),
+    dispose: () => {
+      page.off("console", onConsole)
+      page.off("pageerror", onPageError)
+      page.off("requestfailed", onRequestFailed)
+      page.off("response", onResponse)
+    }
+  }
 }
 
 export class ResearchWorkspacePage {
@@ -25,6 +414,11 @@ export class ResearchWorkspacePage {
   readonly globalSearchModal: Locator
   readonly globalSearchInput: Locator
   readonly addSourceModal: Locator
+  readonly sharedShell: Locator
+  readonly sharedSourcesPanel: Locator
+  readonly sharedChatPanel: Locator
+  readonly sharedComposer: Locator
+  readonly sharedPreviewDialog: Locator
 
   constructor(page: Page) {
     this.page = page
@@ -50,6 +444,15 @@ export class ResearchWorkspacePage {
       .getByRole("dialog")
       .filter({ hasText: /add sources/i })
       .first()
+    this.sharedShell = page.getByTestId("shared-workspace-shell")
+    this.sharedSourcesPanel = page.getByTestId("shared-workspace-sources-pane")
+    this.sharedChatPanel = page.getByTestId("shared-workspace-chat-pane")
+    this.sharedComposer = page.getByRole("textbox", {
+      name: "Ask about shared sources"
+    })
+    this.sharedPreviewDialog = page.getByRole("dialog", {
+      name: /source preview|loading source preview/i
+    })
   }
 
   private async disableNextJsPortalPointerInterception(): Promise<void> {
@@ -119,6 +522,187 @@ export class ResearchWorkspacePage {
     })
     await waitForConnection(this.page).catch(() => {})
     await this.disableNextJsPortalPointerInterception()
+  }
+
+  async gotoShared(shareId: number): Promise<void> {
+    await this.page.goto(`/research-workspace?shared=${shareId}`, {
+      waitUntil: "domcontentloaded"
+    })
+    await this.disableNextJsPortalPointerInterception()
+  }
+
+  async waitForSharedReady(workspaceName: string): Promise<void> {
+    await expect(this.sharedShell).toBeVisible({ timeout: 30_000 })
+    await expect(
+      this.page.getByRole("heading", { name: workspaceName, exact: true })
+    ).toBeVisible({ timeout: 30_000 })
+    await expect(this.sharedSourcesPanel).toBeVisible({ timeout: 30_000 })
+  }
+
+  async searchSharedSources(query: string): Promise<void> {
+    const search = this.page.getByRole("searchbox", {
+      name: "Search shared sources"
+    })
+    await expect(search).toBeVisible({ timeout: 10_000 })
+    const response = this.page.waitForResponse((candidate) => {
+      const url = new URL(candidate.url())
+      return (
+        candidate.request().method() === "GET" &&
+        /\/api\/v1\/sharing\/shared-with-me\/\d+\/sources$/.test(
+          url.pathname
+        ) &&
+        (url.searchParams.get("q") || "") === query &&
+        candidate.status() === 200
+      )
+    })
+    await search.fill(query)
+    await response
+  }
+
+  async filterSharedSourcesByState(state: string): Promise<void> {
+    const response = this.page.waitForResponse((candidate) => {
+      const url = new URL(candidate.url())
+      return (
+        candidate.request().method() === "GET" &&
+        /\/api\/v1\/sharing\/shared-with-me\/\d+\/sources$/.test(
+          url.pathname
+        ) &&
+        url.searchParams.get("state") === state &&
+        candidate.status() === 200
+      )
+    })
+    await this.page
+      .getByRole("combobox", { name: "Filter shared sources by state" })
+      .selectOption(state)
+    await response
+  }
+
+  async clearSharedSourceSelection(): Promise<void> {
+    await this.sharedSourcesPanel
+      .getByRole("button", { name: "Clear selected sources" })
+      .click()
+  }
+
+  async selectSharedSource(title: string): Promise<void> {
+    const checkbox = this.sharedSourcesPanel.getByRole("checkbox", {
+      name: `Select ${title}`
+    })
+    await expect(checkbox).toBeVisible({ timeout: 10_000 })
+    await checkbox.check()
+  }
+
+  async previewSharedSource(title: string): Promise<void> {
+    await this.sharedSourcesPanel
+      .getByRole("button", { name: `Preview ${title}` })
+      .click()
+    await expect(this.sharedPreviewDialog).toBeVisible({ timeout: 10_000 })
+  }
+
+  async closeSharedSourcePreview(): Promise<void> {
+    await this.sharedPreviewDialog
+      .getByRole("button", { name: "Close source preview" })
+      .click()
+    await expect(this.sharedPreviewDialog).toBeHidden({ timeout: 10_000 })
+  }
+
+  async askSharedWorkspace(query: string): Promise<void> {
+    await expect(this.sharedComposer).toBeVisible({ timeout: 10_000 })
+    await this.sharedComposer.fill(query)
+    await this.sharedChatPanel
+      .getByRole("button", { name: "Ask shared workspace" })
+      .click()
+  }
+
+  async loadOlderSharedMessages(): Promise<void> {
+    await this.sharedChatPanel
+      .getByRole("button", { name: "Load older messages" })
+      .click()
+  }
+
+  async openSharedCitation(sourceTitle: string): Promise<void> {
+    await this.sharedChatPanel
+      .getByRole("button", {
+        name: new RegExp(`open citation.*${sourceTitle}`, "i")
+      })
+      .click()
+    await expect(this.sharedPreviewDialog).toBeVisible({ timeout: 10_000 })
+  }
+
+  async activateSharedMobilePane(pane: "sources" | "chat"): Promise<void> {
+    const tab = this.page.locator(`#shared-workspace-${pane}-tab`)
+    await expect(tab).toHaveRole("tab")
+    await tab.click()
+    await expect(tab).toHaveAttribute("aria-selected", "true")
+  }
+
+  async gotoWithTiming(): Promise<ResearchWorkspaceRouteTiming> {
+    const startedAtMs = Date.now()
+    const startedAt = new Date(startedAtMs).toISOString()
+    await this.goto()
+    const completedAtMs = Date.now()
+    const browserTiming = await this.page
+      .evaluate(() => {
+        const navigationEntry = performance.getEntriesByType("navigation")[0] as
+          | PerformanceNavigationTiming
+          | undefined
+        if (!navigationEntry) {
+          return null
+        }
+        return {
+          navigationDurationMs: Math.round(navigationEntry.duration),
+          domContentLoadedMs: Math.round(navigationEntry.domContentLoadedEventEnd),
+          loadEventMs:
+            navigationEntry.loadEventEnd > 0
+              ? Math.round(navigationEntry.loadEventEnd)
+              : null
+        }
+      })
+      .catch(() => null)
+
+    return {
+      route: "/research-workspace",
+      url: this.page.url(),
+      startedAt,
+      completedAt: new Date(completedAtMs).toISOString(),
+      durationMs: completedAtMs - startedAtMs,
+      navigationDurationMs: browserTiming?.navigationDurationMs ?? null,
+      domContentLoadedMs: browserTiming?.domContentLoadedMs ?? null,
+      loadEventMs: browserTiming?.loadEventMs ?? null
+    }
+  }
+
+  async captureUatEvidence(
+    label: string,
+    testInfo: TestInfo,
+    options: {
+      persona: ResearchWorkspaceUatPersona
+      routeTiming: ResearchWorkspaceRouteTiming
+      warmRouteTiming?: ResearchWorkspaceRouteTiming
+      diagnostics: ResearchWorkspaceUatDiagnosticsSnapshot
+    }
+  ): Promise<ResearchWorkspaceUatEvidence> {
+    const safeLabel = sanitizeEvidenceLabel(label)
+    const evidence: ResearchWorkspaceUatEvidence = {
+      label,
+      persona: options.persona,
+      url: this.page.url(),
+      title: await this.page.title().catch(() => ""),
+      capturedAt: new Date().toISOString(),
+      routeTiming: options.routeTiming,
+      warmRouteTiming: options.warmRouteTiming,
+      diagnostics: options.diagnostics
+    }
+
+    await testInfo.attach(`research-workspace-${safeLabel}.png`, {
+      body: await this.page.screenshot({ fullPage: true }),
+      contentType: "image/png"
+    })
+    await testInfo.attach(`research-workspace-${safeLabel}.json`, {
+      body: JSON.stringify(evidence, null, 2),
+      contentType: "application/json"
+    })
+
+    return evidence
   }
 
   async setStudyMaterialsPolicy(policy: "general" | "workspace"): Promise<void> {

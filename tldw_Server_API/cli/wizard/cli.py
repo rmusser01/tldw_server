@@ -10,6 +10,7 @@ import socket
 import subprocess  # nosec B404
 import sys
 import time
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from . import profiles as profile_utils
 from .utils import detect as detect_utils
 from .utils import env as env_utils
 from .utils import files as files_utils
+from .utils import format as format_utils
 from .utils import git as git_utils
 
 app = typer.Typer(add_completion=False, no_args_is_help=True, help="tldw_server setup wizard CLI")
@@ -374,6 +376,62 @@ def _check_endpoints(base_url: str) -> dict[str, dict[str, Any]]:
     }
 
 
+def _mcp_tools_url(server_url: str) -> str:
+    """Return the HTTP tools endpoint corresponding to an MCP server URL."""
+    raw_url = server_url.strip()
+    parsed = urlsplit(raw_url)
+    known_schemes = {"http", "https", "ws", "wss"}
+    if not parsed.netloc and (not parsed.scheme or parsed.scheme not in known_schemes):
+        parsed = urlsplit(f"http://{raw_url}")
+    scheme = "https" if parsed.scheme in {"wss", "https"} else "http"
+    base_path = parsed.path.split("/api/v1/mcp", 1)[0]
+    return f"{scheme}://{parsed.netloc}{base_path}/api/v1/mcp/tools"
+
+
+def _verify_mcp_client_readiness(server_url: str, api_key: str | None) -> dict[str, str]:
+    """Verify that the configured MCP URL and credential can list tools."""
+    tools_url = _mcp_tools_url(server_url)
+    if not api_key or api_key == "YOUR_API_KEY" or api_key.startswith("${"):
+        return {
+            "status": "missing_credentials",
+            "message": "missing or invalid credential",
+            "url": tools_url,
+            "next_action": "Set SINGLE_USER_API_KEY or rerun with --api-key/--api-key-env.",
+        }
+
+    import httpx
+
+    try:
+        response = httpx.get(tools_url, headers={"X-API-KEY": api_key}, timeout=2.0)
+    except (httpx.HTTPError, OSError, TimeoutError, ValueError):
+        return {
+            "status": "server_unreachable",
+            "message": "server unreachable",
+            "url": tools_url,
+            "next_action": "Start TLDW Server and rerun --verify.",
+        }
+
+    if response.status_code in {401, 403}:
+        return {
+            "status": "invalid_credentials",
+            "message": "missing or invalid credential",
+            "url": tools_url,
+            "next_action": "Set SINGLE_USER_API_KEY or rerun with --api-key.",
+        }
+    if response.status_code >= 400:
+        return {
+            "status": "verification_failed",
+            "message": f"MCP tools endpoint returned HTTP {response.status_code}.",
+            "url": tools_url,
+            "next_action": "Check server logs and rerun --verify.",
+        }
+    return {
+        "status": "verified_usable",
+        "message": "verified usable",
+        "url": tools_url,
+    }
+
+
 def _start_ephemeral_server(port: int, env: dict[str, str]) -> subprocess.Popen:
     cmd = [
         sys.executable,
@@ -408,7 +466,7 @@ def _build_initializer_env(env_path: Path, updates: dict[str, str | None]) -> di
 @app.command()
 def init(
     default: bool = typer.Option(False, "--default", help="Apply safe defaults without prompting"),
-    install_dir: Path = typer.Option(Path.cwd(), "--install-dir", help="Installation directory (default: CWD)"),
+    install_dir: Path | None = typer.Option(None, "--install-dir", help="Installation directory (default: CWD)"),
     profile: str | None = typer.Option(None, "--profile", help="Public setup profile"),
     env_file: Path | None = typer.Option(None, "--env-file", help="Explicit env file path"),
     admin_username: str | None = typer.Option(None, "--admin-username", help="Initial multi-user admin username"),
@@ -428,7 +486,7 @@ def init(
         logger.remove()
         logger.add(lambda m: typer.echo(m, nl=False), level="DEBUG")
 
-    base = Path(install_dir).resolve()
+    base = (install_dir or Path.cwd()).resolve()
     facts = {
         "cwd": str(Path.cwd()),
         "install_dir": str(base),
@@ -1073,8 +1131,6 @@ def db(
     dry_run: bool = typer.Option(False, "--dry-run", help="Preview actions without writing"),
 ):
     """Initialize/validate databases (Stage 3)."""
-    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-
     env_path = Path.cwd() / ".env"
     notes: list[str] = []
     actions: list[dict[str, Any]] = []
@@ -1134,20 +1190,20 @@ def db(
             else:
                 actions.append({"authnz_db": {"path": str(auth_db_path), "status": "would_create"}})
 
-        user_id = DatabasePaths.get_single_user_id()
+        user_id = int(os.getenv("SINGLE_USER_FIXED_ID", "1"))
         base_dir = _resolve_user_db_base_dir_for_dry_run()
         user_dir = base_dir / str(user_id)
         sqlite_files = [
-            {"name": "media", "path": str(user_dir / DatabasePaths.MEDIA_DB_NAME), "status": "would_create"},
-            {"name": "chacha", "path": str(user_dir / DatabasePaths.CHACHA_DB_NAME), "status": "would_create"},
+            {"name": "media", "path": str(user_dir / "Media_DB_v2.db"), "status": "would_create"},
+            {"name": "chacha", "path": str(user_dir / "ChaChaNotes.db"), "status": "would_create"},
             {
                 "name": "evaluations",
-                "path": str(user_dir / DatabasePaths.EVALUATIONS_SUBDIR / DatabasePaths.EVALUATIONS_DB_NAME),
+                "path": str(user_dir / "evaluations" / "evaluations.db"),
                 "status": "would_create",
             },
             {
                 "name": "evaluations_shared",
-                "path": str((Path.cwd() / "Databases" / DatabasePaths.EVALUATIONS_DB_NAME).resolve()),
+                "path": str((Path.cwd() / "Databases" / "evaluations.db").resolve()),
                 "status": "would_create",
             },
         ]
@@ -1155,6 +1211,8 @@ def db(
         result = {"command": "db", "status": "ok", "actions": actions, "notes": notes, "dry_run": True}
         _emit(result, json_out)
         raise typer.Exit(0)
+
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
     if scheme in {"postgres", "postgresql"}:
         try:
@@ -1230,6 +1288,11 @@ def mcp(
     clients: list[str] = typer.Option(None, "--client", "-c", help="Client(s) to configure"),
     config_path: Path | None = typer.Option(None, "--config-path", help="Override config path (single client)"),
     server_url: str | None = typer.Option(None, "--server-url", help="MCP server URL"),
+    api_key: str | None = typer.Option(None, "--api-key", help="Write this API key into the MCP client config"),
+    api_key_env: str | None = typer.Option(
+        None, "--api-key-env", help="Write an environment-variable reference as the API key"
+    ),
+    verify: bool = typer.Option(False, "--verify", help="Verify MCP URL and credentials after writing config"),
     json_out: bool = typer.Option(False, "--json", help="Emit machine-readable JSON output"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Preview actions without writing"),
     yes: bool = typer.Option(False, "--yes", "--no-input", help="Assume 'yes' for prompts (non-interactive)"),
@@ -1253,12 +1316,33 @@ def mcp(
         typer.echo("--config-path requires a single --client selection.")
         raise typer.Exit(2)
 
+    api_key = api_key.strip() if isinstance(api_key, str) else None
+    api_key_env = api_key_env.strip() if isinstance(api_key_env, str) else None
+    if api_key and api_key_env:
+        typer.echo("Use either --api-key or --api-key-env, not both.")
+        raise typer.Exit(2)
+    if api_key_env and not api_key_env.replace("_", "").isalnum():
+        typer.echo("--api-key-env must be an environment variable name.")
+        raise typer.Exit(2)
+
     server_url = server_url or os.getenv("TLDW_MCP_URL") or _DEFAULT_MCP_URL
     transport = "websocket" if server_url.startswith("ws") else "http"
+    header_api_key = "YOUR_API_KEY"
+    verify_api_key: str | None = None
+    credential_source = "placeholder"
+    if api_key:
+        header_api_key = "<provided-api-key>" if dry_run else api_key
+        verify_api_key = api_key
+        credential_source = "api_key"
+    elif api_key_env:
+        header_api_key = f"${{{api_key_env}}}"
+        verify_api_key = os.getenv(api_key_env)
+        credential_source = "api_key_env"
+
     entry = {
         "url": server_url,
         "transport": transport,
-        "headers": {"X-API-KEY": "YOUR_API_KEY"},
+        "headers": {"X-API-KEY": header_api_key},
     }
 
     if action == "remove" and not yes:
@@ -1392,6 +1476,18 @@ def mcp(
             "path": str(candidate_path),
             "status": status,
         }
+        if action == "add":
+            client_action["credential_source"] = credential_source
+            if credential_source == "placeholder":
+                client_action["readiness"] = "configured_but_not_ready"
+                client_action["message"] = (
+                    f"{label} configured but not ready: add an API key in {candidate_path} "
+                    "or rerun with --api-key/--api-key-env."
+                )
+                client_action["next_action"] = "Provide SINGLE_USER_API_KEY or another valid MCP API key."
+            else:
+                client_action["readiness"] = "configured_pending_check"
+                client_action["message"] = "Configured; run --verify to check server and credential readiness."
         if changed:
             if dry_run:
                 client_action["diff"] = _render_unified_diff(raw or "{}", new_content, label=str(candidate_path))
@@ -1403,6 +1499,14 @@ def mcp(
                 files_utils.atomic_write(candidate_path, new_content)
                 if backup_path:
                     client_action["backup"] = str(backup_path)
+        if action == "add" and verify:
+            verification = _verify_mcp_client_readiness(server_url, verify_api_key)
+            client_action["verification"] = verification
+            client_action["readiness"] = verification.get("status", "verification_failed")
+            if verification.get("message"):
+                client_action["message"] = verification["message"]
+            if verification.get("next_action"):
+                client_action["next_action"] = verification["next_action"]
         actions.append({"mcp_client": client_action})
 
     result = {"command": "mcp", "status": "ok", "actions": actions, "dry_run": dry_run}
@@ -1414,24 +1518,35 @@ def format(
     json_out: bool = typer.Option(False, "--json", help="Emit machine-readable JSON output"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Preview actions without writing"),
 ):
-    """Format changed files with Black/Ruff when available (scaffold)."""
-    base = Path.cwd()
-    actions: dict[str, Any] = {"formatted": []}
-    if git_utils.is_git_repo(base):
-        changed = git_utils.changed_or_untracked_files(base)
-        if changed:
-            try:
-                if dry_run:
-                    actions["would_format"] = changed
-                else:
-                    from .utils import format as format_utils
+    """Run available Black and Ruff tools on changed Python files from the Git root.
 
-                    format_utils.maybe_format(changed)
-                    actions["formatted"] = changed
-            except _WIZARD_NONCRITICAL_EXCEPTIONS as e:
-                actions["error"] = str(e)
-    result = {"command": "format", "status": "ok", "actions": actions, "dry_run": dry_run}
+    Checked files passed all available tools. Formatted files changed on disk.
+    A dry run lists eligible files without running the tools.
+    """
+    base = Path.cwd()
+    summary = format_utils.FormatResult()
+    notes = []
+    if git_utils.is_git_repo(base):
+        try:
+            summary = format_utils.maybe_format(git_utils.changed_or_untracked_files(base), dry_run=dry_run)
+        except subprocess.CalledProcessError as exc:
+            detail = (exc.stderr or b"").decode("utf-8", errors="replace").strip()
+            summary.error = f"git status exited {exc.returncode}: {detail}".rstrip(": ")
+        except OSError as exc:
+            summary.error = str(exc)
+    else:
+        notes.append("Formatting skipped outside a Git root.")
+    failed = bool(summary.error or summary.failed)
+    result = {
+        "command": "format",
+        "status": "error" if failed else "ok",
+        "actions": asdict(summary),
+        "dry_run": dry_run,
+        "notes": notes,
+    }
     _emit(result, json_out)
+    if failed:
+        raise typer.Exit(1)
 
 
 @app.command()

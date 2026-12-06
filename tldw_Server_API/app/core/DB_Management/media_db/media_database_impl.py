@@ -2,30 +2,60 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager, nullcontext, suppress
-from datetime import timezone
-from email.utils import parsedate_to_datetime
 import json
 import logging
 import sqlite3
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-from tldw_Server_API.app.core.DB_Management.sqlite_policy import begin_immediate_if_needed
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.sqlite_bootstrap import (
-    apply_sqlite_connection_pragmas,
+from loguru import logger
+
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseBackend
+from tldw_Server_API.app.core.DB_Management.media_db.errors import ConflictError, DatabaseError
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.clone_snapshot_repository import (
+    confirm_operation_owned_clone_media,
+    delete_operation_owned_clone_media,
+    insert_operation_owned_clone_media,
+    list_operation_owned_clone_media,
+    read_media_clone_snapshots,
+    read_operation_owned_clone_media_publication_state,
+    read_operation_owned_clone_media_readiness,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.audio_preset_ops import (
+    count_audio_presets,
+    create_audio_preset,
+    get_audio_preset,
+    list_audio_presets,
+    soft_delete_audio_preset,
+    update_audio_preset,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.backend_prepare_ops import (
+    _normalise_params,
+    _prepare_backend_many_statement,
+    _prepare_backend_statement,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.backend_resolution import (
+    _resolve_backend,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.backup_ops import (
+    _backup_non_sqlite_database,
+    backup_database,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.bootstrap_lifecycle_ops import (
     _ensure_sqlite_backend,
     initialize_db,
     initialize_media_database,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.backup_ops import (
-    _backup_non_sqlite_database,
-    backup_database,
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.chatbook_scope_counts import (
+    count_chatbook_scope_category,
+    list_chatbook_scope_ids,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.backend_resolution import (
-    _resolve_backend,
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.chunk_fts_ops import (
+    ensure_chunk_fts,
+    maybe_rebuild_chunk_fts_if_empty,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.chunk_ops import (
     add_media_chunks_in_batches,
@@ -37,6 +67,139 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.chunk_ops import (
     process_chunks,
     process_unvectorized_chunks,
     update_chunking_template,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_analytics_export_ops import (
+    attach_claims_analytics_export_job,
+    cleanup_claims_analytics_exports,
+    count_claims_analytics_exports,
+    create_claims_analytics_export,
+    delete_claims_analytics_exports,
+    get_claims_analytics_export,
+    list_claims_analytics_exports,
+    list_claims_analytics_exports_for_maintenance,
+    mark_claims_analytics_export_ready,
+    transition_claims_analytics_export_status,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_cluster_aggregate_ops import (
+    get_claim_cluster_member_counts,
+    get_claim_clusters_by_ids,
+    update_claim_clusters_watchlist_counts,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_cluster_assignment_rebuild_ops import (
+    rebuild_claim_clusters_from_assignments,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_cluster_exact_rebuild_ops import (
+    rebuild_claim_clusters_exact,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_cluster_ops import (
+    add_claim_to_cluster,
+    create_claim_cluster,
+    create_claim_cluster_link,
+    delete_claim_cluster_link,
+    get_claim_cluster,
+    get_claim_cluster_link,
+    list_claim_cluster_ids_for_media,
+    list_claim_cluster_links,
+    list_claim_cluster_members,
+    list_claim_clusters,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_cluster_rebuild_publication import (
+    load_claim_cluster_publication,
+    publish_claim_cluster_rebuild,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_cluster_rebuild_snapshot import (
+    read_claim_cluster_source,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_fts_ops import (
+    rebuild_claims_fts,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_list_ops import (
+    list_claims,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_monitoring_alert_ops import (
+    create_claims_monitoring_alert,
+    delete_claims_monitoring_alert,
+    get_claims_monitoring_alert,
+    list_claims_monitoring_alerts,
+    update_claims_monitoring_alert,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_monitoring_config_ops import (
+    create_claims_monitoring_config,
+    delete_claims_monitoring_config,
+    delete_claims_monitoring_configs_by_user,
+    get_claims_monitoring_config,
+    list_claims_monitoring_configs,
+    list_claims_monitoring_user_ids,
+    update_claims_monitoring_config,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_monitoring_event_ops import (
+    count_claims_monitoring_export_candidates,
+    get_claims_monitoring_event,
+    get_claims_monitoring_event_export_data_bounded,
+    get_claims_monitoring_event_high_water,
+    get_claims_monitoring_event_payload_bounded,
+    get_latest_claims_monitoring_event_delivery,
+    has_successful_claims_monitoring_event_delivery,
+    insert_claims_monitoring_event,
+    list_claims_monitoring_events,
+    list_claims_monitoring_events_page,
+    list_undelivered_claims_monitoring_events,
+    mark_claims_monitoring_events_delivered,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_monitoring_health_ops import (
+    get_claims_monitoring_health,
+    upsert_claims_monitoring_health,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_monitoring_migration_ops import (
+    migrate_legacy_claims_monitoring_alerts,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_monitoring_settings_ops import (
+    get_claims_monitoring_settings,
+    upsert_claims_monitoring_settings,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_notification_ops import (
+    get_claim_notification,
+    get_claim_notifications_by_ids,
+    get_latest_claim_notification,
+    insert_claim_notification,
+    list_claim_notifications,
+    mark_claim_notifications_delivered,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_read_ops import (
+    get_claim_with_media,
+    get_claims_by_media,
+    get_claims_by_uuid,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_review_metrics_ops import (
+    count_claims_review_extractor_metrics_daily,
+    get_claims_review_extractor_metrics_daily,
+    get_claims_review_latency_stats,
+    get_claims_review_metrics_window_rows,
+    list_claims_review_extractor_metrics_daily,
+    list_claims_review_user_ids,
+    list_claims_review_user_ids_page,
+    lock_claims_review_metrics_owner,
+    upsert_claims_review_extractor_metrics_daily,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_review_read_ops import (
+    list_claim_review_history,
+    list_review_queue,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_review_rule_ops import (
+    create_claim_review_rule,
+    delete_claim_review_rule,
+    get_claim_review_rule,
+    list_claim_review_rules,
+    update_claim_review_rule,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_search_ops import (
+    search_claims,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_write_ops import (
+    soft_delete_claims_for_media,
+    update_claim,
+    update_claim_review,
+    upsert_claims,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.connection_lifecycle import (
     _dec_tx_depth,
@@ -51,131 +214,20 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.connection_lifecycl
     get_connection,
     release_context_connection,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.execution_ops import (
-    _execute_with_connection,
-    _executemany_with_connection,
-    _fetchall_with_connection,
-    _fetchone_with_connection,
-    execute_many,
-    execute_query,
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.data_table_child_ops import (
+    get_data_table_counts,
+    insert_data_table_columns,
+    insert_data_table_rows,
+    insert_data_table_sources,
+    list_data_table_columns,
+    list_data_table_rows,
+    list_data_table_sources,
+    soft_delete_data_table_columns,
+    soft_delete_data_table_rows,
+    soft_delete_data_table_sources,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.fts_ops import (
-    _delete_fts_keyword,
-    _delete_fts_media,
-    _update_fts_keyword,
-    _update_fts_media,
-    sync_refresh_fts_for_entity,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.chunk_fts_ops import (
-    ensure_chunk_fts,
-    maybe_rebuild_chunk_fts_if_empty,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.backend_prepare_ops import (
-    _normalise_params,
-    _prepare_backend_many_statement,
-    _prepare_backend_statement,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.sync_utility_ops import (
-    _generate_uuid,
-    _get_current_utc_timestamp_str,
-    _get_next_version,
-    _log_sync_event,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.scope_resolution_ops import (
-    _resolve_scope_ids,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.schema.bootstrap import (
-    ensure_media_schema,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.schema.backends.sqlite_helpers import (
-    bootstrap_sqlite_schema,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.schema.backends.postgres_helpers import (
-    bootstrap_postgres_schema,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.schema.migrations import (
-    get_postgres_migrations,
-    run_postgres_migrations,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.schema.features.postgres_rls import (
-    _ensure_postgres_rls,
-    _postgres_policy_exists,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.schema.features.core_media import (
-    apply_postgres_core_media_schema,
-    apply_sqlite_core_media_schema,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.sync_log_ops import (
-    delete_sync_log_entries,
-    delete_sync_log_entries_before,
-    get_sync_log_entries,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.structure_index_ops import (
-    _write_structure_index_records,
-    delete_document_structure_for_media,
-    write_document_structure_index,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.query_utility_ops import (
-    _append_case_insensitive_like,
-    _convert_sqlite_placeholders_to_postgres,
-    _keyword_order_expression,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.media_file_ops import (
-    get_media_file,
-    get_media_files,
-    has_original_file,
-    insert_media_file,
-    soft_delete_media_file,
-    soft_delete_media_files_for_media,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.visual_document_ops import (
-    insert_visual_document,
-    list_visual_documents_for_media,
-    soft_delete_visual_documents_for_media,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.tts_history_ops import (
-    _build_tts_history_filters,
-    count_tts_history,
-    create_tts_history_entry,
-    get_tts_history_entry,
-    list_tts_history,
-    list_tts_history_user_ids,
-    mark_tts_history_artifacts_deleted_for_file_id,
-    mark_tts_history_artifacts_deleted_for_output,
-    purge_tts_history_for_user,
-    soft_delete_tts_history_entry,
-    update_tts_history_favorite,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.audio_preset_ops import (
-    count_audio_presets,
-    create_audio_preset,
-    get_audio_preset,
-    list_audio_presets,
-    soft_delete_audio_preset,
-    update_audio_preset,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.document_keyword_ops import (
-    create_document_version,
-    get_all_document_versions,
-    soft_delete_document_version,
-    soft_delete_keyword,
-    update_keywords_for_media,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.keyword_access_ops import (
-    add_keyword,
-    fetch_media_for_keywords,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.media_lifecycle_ops import (
-    get_media_visibility,
-    mark_as_trash,
-    restore_from_trash,
-    share_media,
-    soft_delete_media,
-    unshare_media,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.media_entrypoint_ops import (
-    run_add_media_with_keywords,
-    run_search_media_db,
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.data_table_generation_ops import (
+    persist_data_table_generation,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.data_table_helper_ops import (
     _get_data_table_owner_client_id,
@@ -193,38 +245,26 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.data_table_metadata
     soft_delete_data_table,
     update_data_table,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.data_table_generation_ops import (
-    persist_data_table_generation,
-)
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.data_table_replace_ops import (
     replace_data_table_contents,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_search_ops import (
-    search_by_safe_metadata,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.synced_document_update_ops import (
-    apply_synced_document_content_update,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.media_item_update_ops import (
-    apply_media_item_update,
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.document_keyword_ops import (
+    create_document_version,
+    get_all_document_versions,
+    soft_delete_document_version,
+    soft_delete_keyword,
+    update_keywords_for_media,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.document_version_rollback_ops import (
     rollback_to_version,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
-    MEDIA_NONCRITICAL_EXCEPTIONS,
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_backfill_ops import (
+    run_email_legacy_backfill_batch,
+    run_email_legacy_backfill_worker,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_state_ops import (
-    _ensure_email_backfill_state_row,
-    _fetch_email_backfill_state_row,
-    _fetch_email_sync_state_row,
-    _resolve_email_sync_source_row_id,
-    _update_email_backfill_progress,
-    get_email_legacy_backfill_state,
-    get_email_sync_state,
-    mark_email_sync_run_failed,
-    mark_email_sync_run_started,
-    mark_email_sync_run_succeeded,
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_graph_persistence_ops import (
+    _resolve_email_tenant_id,
+    upsert_email_message_graph,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_message_mutation_ops import (
     _normalize_email_label_values,
@@ -243,152 +283,190 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_retention_ops
     enforce_email_retention_policy,
     hard_delete_email_tenant_data,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_backfill_ops import (
-    run_email_legacy_backfill_batch,
-    run_email_legacy_backfill_worker,
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_state_ops import (
+    _ensure_email_backfill_state_row,
+    _fetch_email_backfill_state_row,
+    _fetch_email_sync_state_row,
+    _resolve_email_sync_source_row_id,
+    _update_email_backfill_progress,
+    get_email_legacy_backfill_state,
+    get_email_sync_state,
+    mark_email_sync_run_failed,
+    mark_email_sync_run_started,
+    mark_email_sync_run_succeeded,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_graph_persistence_ops import (
-    _resolve_email_tenant_id,
-    upsert_email_message_graph,
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.execution_ops import (
+    _execute_with_connection,
+    _executemany_with_connection,
+    _fetchall_with_connection,
+    _fetchone_with_connection,
+    execute_many,
+    execute_query,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_analytics_export_ops import (
-    cleanup_claims_analytics_exports,
-    count_claims_analytics_exports,
-    create_claims_analytics_export,
-    get_claims_analytics_export,
-    list_claims_analytics_exports,
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.fts_ops import (
+    _delete_fts_keyword,
+    _delete_fts_media,
+    _update_fts_keyword,
+    _update_fts_media,
+    sync_get_media_fts_values,
+    sync_refresh_fts_for_entity,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_notification_ops import (
-    get_claim_notification,
-    get_claim_notifications_by_ids,
-    get_latest_claim_notification,
-    insert_claim_notification,
-    list_claim_notifications,
-    mark_claim_notifications_delivered,
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.keyword_access_ops import (
+    add_keyword,
+    fetch_media_for_keywords,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_review_rule_ops import (
-    create_claim_review_rule,
-    delete_claim_review_rule,
-    get_claim_review_rule,
-    list_claim_review_rules,
-    update_claim_review_rule,
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.media_entrypoint_ops import (
+    run_add_media_with_keywords,
+    run_search_media_db,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_review_read_ops import (
-    list_claim_review_history,
-    list_review_queue,
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.media_file_ops import (
+    get_media_file,
+    get_media_files,
+    has_original_file,
+    insert_media_file,
+    soft_delete_media_file,
+    soft_delete_media_files_for_media,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_read_ops import (
-    get_claim_with_media,
-    get_claims_by_media,
-    get_claims_by_uuid,
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.media_item_update_ops import (
+    apply_media_item_update,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_write_ops import (
-    soft_delete_claims_for_media,
-    update_claim,
-    update_claim_review,
-    upsert_claims,
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.media_lifecycle_ops import (
+    get_media_visibility,
+    mark_as_trash,
+    restore_from_trash,
+    share_media,
+    soft_delete_media,
+    unshare_media,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_list_ops import (
-    list_claims,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_search_ops import (
-    search_claims,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_review_metrics_ops import (
-    count_claims_review_extractor_metrics_daily,
-    get_claims_review_extractor_metrics_daily,
-    list_claims_review_extractor_metrics_daily,
-    list_claims_review_user_ids,
-    upsert_claims_review_extractor_metrics_daily,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_cluster_aggregate_ops import (
-    get_claim_cluster_member_counts,
-    get_claim_clusters_by_ids,
-    update_claim_clusters_watchlist_counts,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_cluster_ops import (
-    add_claim_to_cluster,
-    create_claim_cluster,
-    create_claim_cluster_link,
-    delete_claim_cluster_link,
-    get_claim_cluster,
-    get_claim_cluster_link,
-    list_claim_cluster_links,
-    list_claim_cluster_members,
-    list_claim_clusters,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_cluster_exact_rebuild_ops import (
-    rebuild_claim_clusters_exact,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_cluster_assignment_rebuild_ops import (
-    rebuild_claim_clusters_from_assignments,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_fts_ops import (
-    rebuild_claims_fts,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_monitoring_settings_ops import (
-    get_claims_monitoring_settings,
-    upsert_claims_monitoring_settings,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_monitoring_config_ops import (
-    create_claims_monitoring_config,
-    delete_claims_monitoring_config,
-    delete_claims_monitoring_configs_by_user,
-    get_claims_monitoring_config,
-    list_claims_monitoring_configs,
-    list_claims_monitoring_user_ids,
-    update_claims_monitoring_config,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_monitoring_migration_ops import (
-    migrate_legacy_claims_monitoring_alerts,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_monitoring_alert_ops import (
-    create_claims_monitoring_alert,
-    delete_claims_monitoring_alert,
-    get_claims_monitoring_alert,
-    list_claims_monitoring_alerts,
-    update_claims_monitoring_alert,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_monitoring_health_ops import (
-    get_claims_monitoring_health,
-    upsert_claims_monitoring_health,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_monitoring_event_ops import (
-    get_latest_claims_monitoring_event_delivery,
-    insert_claims_monitoring_event,
-    list_claims_monitoring_events,
-    list_undelivered_claims_monitoring_events,
-    mark_claims_monitoring_events_delivered,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.data_table_child_ops import (
-    get_data_table_counts,
-    insert_data_table_columns,
-    insert_data_table_rows,
-    insert_data_table_sources,
-    list_data_table_columns,
-    list_data_table_rows,
-    list_data_table_sources,
-    soft_delete_data_table_columns,
-    soft_delete_data_table_rows,
-    soft_delete_data_table_sources,
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
+    MEDIA_NONCRITICAL_EXCEPTIONS,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.query_ops import (
     fetch_all_keywords,
     get_distinct_media_types,
-    get_media_by_id,
     get_media_by_hash,
-    get_media_status_by_id,
+    get_media_by_id,
     get_media_by_title,
     get_media_by_url,
     get_media_by_uuid,
-    get_paginated_media_list,
+    get_media_status_by_id,
     get_paginated_files,
+    get_paginated_media_list,
     get_paginated_trash_list,
     has_unvectorized_chunks,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.query_utility_ops import (
+    _append_case_insensitive_like,
+    _convert_sqlite_placeholders_to_postgres,
+    _keyword_order_expression,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_search_ops import (
+    search_by_safe_metadata,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.scope_resolution_ops import (
+    _resolve_scope_ids,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.sqlite_bootstrap import (
+    apply_sqlite_connection_pragmas,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.state_ops import (
+    mark_embeddings_error,
+    update_media_reprocess_state,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.structure_index_ops import (
+    _write_structure_index_records,
+    delete_document_structure_for_media,
+    write_document_structure_index,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.sync_log_ops import (
+    delete_sync_log_entries,
+    delete_sync_log_entries_before,
+    get_sync_log_entries,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.sync_utility_ops import (
+    _generate_uuid,
+    _get_current_utc_timestamp_str,
+    _get_next_version,
+    _log_sync_event,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.synced_document_update_ops import (
+    apply_synced_document_content_update,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.template_structure_ops import (
+    list_chunking_templates,
+    lookup_section_by_heading,
+    lookup_section_for_offset,
+    seed_builtin_templates,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.tts_history_ops import (
+    _build_tts_history_filters,
+    count_tts_history,
+    create_tts_history_entry,
+    get_tts_history_entry,
+    list_tts_history,
+    list_tts_history_user_ids,
+    mark_tts_history_artifacts_deleted_for_file_id,
+    mark_tts_history_artifacts_deleted_for_output,
+    purge_tts_history_for_user,
+    soft_delete_tts_history_entry,
+    update_tts_history_favorite,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.unvectorized_chunk_reads import (
+    get_unvectorized_anchor_index_for_offset,
+    get_unvectorized_chunk_by_index,
+    get_unvectorized_chunk_count,
+    get_unvectorized_chunk_index_by_uuid,
+    get_unvectorized_chunks_in_range,
+    get_unvectorized_max_chunk_index,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.visual_document_ops import (
+    insert_visual_document,
+    list_visual_documents_for_media,
+    soft_delete_visual_documents_for_media,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.schema.backends.postgres_helpers import (
+    bootstrap_postgres_schema,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.schema.backends.sqlite_helpers import (
+    bootstrap_sqlite_schema,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.schema.bootstrap import (
+    ensure_media_schema,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.schema.email_schema_structures import (
+    ensure_postgres_email_schema,
+    ensure_sqlite_email_schema,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.schema.features.core_media import (
+    apply_postgres_core_media_schema,
+    apply_sqlite_core_media_schema,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.schema.features.postgres_rls import (
+    _ensure_postgres_rls,
+    _postgres_policy_exists,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.schema.fts_structures import (
+    ensure_fts_structures,
+    ensure_postgres_fts,
+    ensure_sqlite_fts,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_claims import (
+    run_postgres_migrate_to_v10,
+    run_postgres_migrate_to_v17,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_claims_analytics_export_jobs import (
+    run_postgres_migrate_to_v24,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_claims_cluster_rebuild_publication import (
+    run_postgres_migrate_to_v27,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_collections import (
     run_postgres_migrate_to_v12,
     run_postgres_migrate_to_v13,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_data_tables import (
+    run_postgres_migrate_to_v14,
+    run_postgres_migrate_to_v15,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_early_schema import (
     run_postgres_migrate_to_v5,
@@ -396,34 +474,29 @@ from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.pos
     run_postgres_migrate_to_v7,
     run_postgres_migrate_to_v8,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_visibility_owner import (
-    run_postgres_migrate_to_v9,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_claims import (
-    run_postgres_migrate_to_v10,
-    run_postgres_migrate_to_v17,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_mediafiles import (
-    run_postgres_migrate_to_v11,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_data_tables import (
-    run_postgres_migrate_to_v14,
-    run_postgres_migrate_to_v15,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_source_hash import (
-    run_postgres_migrate_to_v16,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_sequence_sync import (
-    run_postgres_migrate_to_v18,
+from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_email_schema import (
+    run_postgres_migrate_to_v22,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_fts_rls import (
     run_postgres_migrate_to_v19,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_mediafiles import (
+    run_postgres_migrate_to_v11,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_operation_owned_clone_media import (
+    run_postgres_migrate_to_v25,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_sequence_sync import (
+    run_postgres_migrate_to_v18,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_source_hash import (
+    run_postgres_migrate_to_v16,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_staged_clone_persistence import (
+    run_postgres_migrate_to_v26,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_structure_visual_indexes import (
     run_postgres_migrate_to_v21,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_email_schema import (
-    run_postgres_migrate_to_v22,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_transcript_run_history import (
     run_postgres_migrate_to_v23,
@@ -431,37 +504,12 @@ from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.pos
 from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_tts_history import (
     run_postgres_migrate_to_v20,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.schema.postgres_schema_version import (
-    update_schema_version_postgres,
+from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_visibility_owner import (
+    run_postgres_migrate_to_v9,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.schema.sqlite_schema_version import (
-    get_db_version,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.schema.fts_structures import (
-    ensure_fts_structures,
-    ensure_postgres_fts,
-    ensure_sqlite_fts,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.schema.email_schema_structures import (
-    ensure_postgres_email_schema,
-    ensure_sqlite_email_schema,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.schema.sqlite_post_core_structures import (
-    ensure_sqlite_data_tables,
-    ensure_sqlite_source_hash_column,
-    ensure_sqlite_visibility_columns,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.schema.sqlite_claims_extensions import (
-    ensure_sqlite_claims_extensions,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.schema.postgres_data_table_structures import (
-    ensure_postgres_columns,
-    ensure_postgres_data_tables,
-    ensure_postgres_data_tables_columns,
-)
-from tldw_Server_API.app.core.DB_Management.media_db.schema.postgres_tts_source_hash_structures import (
-    ensure_postgres_source_hash_column,
-    ensure_postgres_tts_history,
+from tldw_Server_API.app.core.DB_Management.media_db.schema.migrations import (
+    get_postgres_migrations,
+    run_postgres_migrations,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.schema.postgres_audio_preset_structures import (
     ensure_postgres_audio_presets,
@@ -471,6 +519,14 @@ from tldw_Server_API.app.core.DB_Management.media_db.schema.postgres_claims_coll
     ensure_postgres_claims_tables,
     ensure_postgres_collections_tables,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.schema.postgres_data_table_structures import (
+    ensure_postgres_columns,
+    ensure_postgres_data_tables,
+    ensure_postgres_data_tables_columns,
+)
+from tldw_Server_API.app.core.DB_Management.media_db.schema.postgres_schema_version import (
+    update_schema_version_postgres,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.schema.postgres_sequence_maintenance import (
     sync_postgres_sequences,
 )
@@ -478,28 +534,34 @@ from tldw_Server_API.app.core.DB_Management.media_db.schema.postgres_sqlite_conv
     _convert_sqlite_sql_to_postgres_statements,
     _transform_sqlite_statement_to_postgres,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.state_ops import (
-    mark_embeddings_error,
-    update_media_reprocess_state,
+from tldw_Server_API.app.core.DB_Management.media_db.schema.postgres_tts_source_hash_structures import (
+    ensure_postgres_source_hash_column,
+    ensure_postgres_tts_history,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.template_structure_ops import (
-    list_chunking_templates,
-    lookup_section_by_heading,
-    lookup_section_for_offset,
-    seed_builtin_templates,
+from tldw_Server_API.app.core.DB_Management.media_db.schema.sqlite_claims_extensions import (
+    ensure_sqlite_claims_extensions,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.runtime.unvectorized_chunk_reads import (
-    get_unvectorized_anchor_index_for_offset,
-    get_unvectorized_chunk_by_index,
-    get_unvectorized_chunk_count,
-    get_unvectorized_chunk_index_by_uuid,
-    get_unvectorized_chunks_in_range,
+from tldw_Server_API.app.core.DB_Management.media_db.schema.sqlite_post_core_structures import (
+    ensure_sqlite_data_tables,
+    ensure_sqlite_source_hash_column,
+    ensure_sqlite_visibility_columns,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.schema.sqlite_schema_version import (
+    get_db_version,
+)
+from tldw_Server_API.app.core.DB_Management.sqlite_policy import begin_immediate_if_needed
+from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import exception_type_for_log
+
 
 class MediaDatabase:
     """Canonical package-native Media DB runtime class."""
 
-    _CURRENT_SCHEMA_VERSION = 23  # Transcript run-history schema/bootstrap scaffolding
+    client_id: str
+    backend_type: BackendType
+    backend: DatabaseBackend
+    _persistent_conn: sqlite3.Connection | None
+
+    _CURRENT_SCHEMA_VERSION = 27  # Owner cluster publication fences and replay receipts
 
     # <<< Schema Definition (Version 1) >>>
 
@@ -542,7 +604,38 @@ class MediaDatabase:
         client_id TEXT NOT NULL,
         deleted BOOLEAN NOT NULL DEFAULT 0,
         prev_version INTEGER,
-        merge_parent_uuid TEXT
+        merge_parent_uuid TEXT,
+        system_operation_id TEXT,
+        system_operation_kind TEXT,
+        system_source_identity TEXT,
+        system_content_hash TEXT,
+        CONSTRAINT ck_media_system_operation_ownership CHECK (
+            (
+                system_operation_id IS NULL
+                AND system_operation_kind IS NULL
+                AND system_source_identity IS NULL
+                AND system_content_hash IS NULL
+            )
+            OR
+            (
+                system_operation_id IS NOT NULL
+                AND length(system_operation_id) BETWEEN 1 AND 255
+                AND system_operation_kind IS NOT NULL
+                AND system_operation_kind = 'shared_workspace_clone'
+                AND system_source_identity IS NOT NULL
+                AND length(system_source_identity) BETWEEN 1 AND 255
+                AND system_content_hash IS NOT NULL
+                AND length(system_content_hash) = 64
+                AND system_content_hash = lower(system_content_hash)
+                AND replace(replace(replace(replace(replace(replace(replace(replace(
+                    replace(replace(replace(replace(replace(replace(replace(replace(
+                        system_content_hash,
+                        '0', ''), '1', ''), '2', ''), '3', ''),
+                        '4', ''), '5', ''), '6', ''), '7', ''),
+                        '8', ''), '9', ''), 'a', ''), 'b', ''),
+                        'c', ''), 'd', ''), 'e', ''), 'f', '') = ''
+            )
+        )
     );
 
     -- Keywords Table --
@@ -566,6 +659,20 @@ class MediaDatabase:
         UNIQUE (media_id, keyword_id),
         FOREIGN KEY (media_id) REFERENCES Media(id) ON DELETE CASCADE,
         FOREIGN KEY (keyword_id) REFERENCES Keywords(id) ON DELETE CASCADE
+    );
+
+    -- Operation-owned clone pending Keyword values --
+    CREATE TABLE IF NOT EXISTS OperationOwnedCloneKeywords (
+        media_id INTEGER NOT NULL,
+        keyword TEXT NOT NULL CHECK (
+            length(keyword) BETWEEN 1 AND 255
+            AND keyword = lower(trim(keyword))
+        ),
+        operation_id TEXT NOT NULL CHECK (length(operation_id) BETWEEN 1 AND 255),
+        source_identity TEXT NOT NULL CHECK (length(source_identity) BETWEEN 1 AND 255),
+        client_id TEXT NOT NULL CHECK (length(client_id) BETWEEN 1 AND 255),
+        PRIMARY KEY (media_id, keyword),
+        FOREIGN KEY (media_id) REFERENCES Media(id) ON DELETE CASCADE
     );
 
     -- Transcripts Table --
@@ -768,6 +875,9 @@ class MediaDatabase:
     CREATE INDEX IF NOT EXISTS idx_media_owner_user_id ON Media(owner_user_id);
     CREATE INDEX IF NOT EXISTS idx_media_latest_transcription_run_id ON Media(latest_transcription_run_id);
     CREATE INDEX IF NOT EXISTS idx_media_next_transcription_run_id ON Media(next_transcription_run_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS ux_media_system_operation_source
+        ON Media(system_operation_kind, system_operation_id, system_source_identity)
+        WHERE system_operation_id IS NOT NULL;
 
     CREATE UNIQUE INDEX IF NOT EXISTS idx_keywords_uuid ON Keywords(uuid);
     CREATE INDEX IF NOT EXISTS idx_keywords_last_modified ON Keywords(last_modified);
@@ -777,6 +887,10 @@ class MediaDatabase:
 
     CREATE INDEX IF NOT EXISTS idx_mediakeywords_media_id ON MediaKeywords(media_id);
     CREATE INDEX IF NOT EXISTS idx_mediakeywords_keyword_id ON MediaKeywords(keyword_id);
+    CREATE INDEX IF NOT EXISTS idx_owned_clone_keywords_keyword
+        ON OperationOwnedCloneKeywords(keyword);
+    CREATE INDEX IF NOT EXISTS idx_owned_clone_keywords_operation
+        ON OperationOwnedCloneKeywords(operation_id, source_identity);
 
     CREATE INDEX IF NOT EXISTS idx_transcripts_media_id ON Transcripts(media_id);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_transcripts_uuid ON Transcripts(uuid);
@@ -1052,6 +1166,36 @@ class MediaDatabase:
     CREATE INDEX IF NOT EXISTS idx_claims_review_metrics_date ON claims_review_extractor_metrics_daily(report_date);
     CREATE INDEX IF NOT EXISTS idx_claims_review_metrics_extractor ON claims_review_extractor_metrics_daily(extractor);
 
+    CREATE TABLE IF NOT EXISTS claims_cluster_publication_heads (
+        owner_user_id TEXT PRIMARY KEY NOT NULL CHECK (length(owner_user_id) BETWEEN 1 AND 255),
+        authority_uuid TEXT,
+        generation BIGINT NOT NULL DEFAULT 0 CHECK (generation >= 0),
+        job_uuid TEXT,
+        CHECK ((generation = 0 AND authority_uuid IS NULL AND job_uuid IS NULL)
+            OR (generation > 0 AND authority_uuid IS NOT NULL AND length(authority_uuid) = 36
+                AND job_uuid IS NOT NULL AND length(job_uuid) = 36))
+    );
+    CREATE TABLE IF NOT EXISTS claims_cluster_publication_receipts (
+        owner_user_id TEXT NOT NULL CHECK (length(owner_user_id) BETWEEN 1 AND 255),
+        job_uuid TEXT NOT NULL CHECK (length(job_uuid) = 36),
+        authority_uuid TEXT NOT NULL CHECK (length(authority_uuid) = 36),
+        generation BIGINT NOT NULL CHECK (generation > 0),
+        settings_fingerprint TEXT NOT NULL CHECK (length(settings_fingerprint) = 64),
+        method TEXT NOT NULL CHECK (method IN ('exact', 'embeddings')),
+        similarity_threshold REAL,
+        clusters_created INTEGER NOT NULL CHECK (clusters_created BETWEEN 0 AND 50000),
+        claims_assigned INTEGER NOT NULL CHECK (claims_assigned BETWEEN 0 AND 50000),
+        claims_skipped INTEGER NOT NULL CHECK (claims_skipped BETWEEN 0 AND 50000),
+        outcome TEXT NOT NULL CHECK (outcome IN ('ok', 'skipped')),
+        reason TEXT CHECK (reason IS NULL OR length(reason) BETWEEN 1 AND 128),
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (owner_user_id, job_uuid),
+        UNIQUE (owner_user_id, authority_uuid, generation),
+        CHECK ((method = 'exact' AND similarity_threshold IS NULL)
+            OR (method = 'embeddings' AND similarity_threshold IS NOT NULL AND similarity_threshold BETWEEN 0 AND 1)),
+        CHECK ((outcome = 'ok' AND reason IS NULL) OR (outcome = 'skipped' AND reason IS NOT NULL))
+    );
+
     CREATE TABLE IF NOT EXISTS claims_review_rules (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id TEXT NOT NULL,
@@ -1076,6 +1220,8 @@ class MediaDatabase:
         delivered_at DATETIME
     );
     CREATE INDEX IF NOT EXISTS idx_claims_monitoring_events_user ON claims_monitoring_events(user_id);
+    CREATE INDEX IF NOT EXISTS idx_claims_monitoring_events_user_created_id ON claims_monitoring_events(user_id, created_at, id);
+    CREATE INDEX IF NOT EXISTS idx_claims_monitoring_events_user_id ON claims_monitoring_events(user_id, id);
     CREATE INDEX IF NOT EXISTS idx_claims_monitoring_events_type ON claims_monitoring_events(event_type);
     CREATE INDEX IF NOT EXISTS idx_claims_monitoring_events_delivered ON claims_monitoring_events(delivered_at);
 
@@ -1147,10 +1293,19 @@ class MediaDatabase:
         filters_json TEXT,
         pagination_json TEXT,
         error_message TEXT,
+        job_id INTEGER,
+        error_code TEXT,
+        snapshot_at TEXT,
+        snapshot_event_id INTEGER,
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     CREATE INDEX IF NOT EXISTS idx_claims_analytics_exports_user ON claims_analytics_exports(user_id);
+    CREATE INDEX IF NOT EXISTS idx_claims_analytics_exports_job_id ON claims_analytics_exports(job_id);
+    CREATE INDEX IF NOT EXISTS idx_claims_analytics_exports_user_status_export_id
+        ON claims_analytics_exports(user_id, status, export_id);
+    CREATE INDEX IF NOT EXISTS idx_claims_analytics_exports_user_status_updated_export_id
+        ON claims_analytics_exports(user_id, status, updated_at, export_id);
 
     CREATE TABLE IF NOT EXISTS claims_notifications (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1312,6 +1467,7 @@ class MediaDatabase:
         workspace_tag TEXT,
         prompt TEXT NOT NULL,
         column_hints_json TEXT,
+        generation_job_json TEXT,
         status TEXT NOT NULL DEFAULT 'queued',
         row_count INTEGER NOT NULL DEFAULT 0,
         generation_model TEXT,
@@ -1348,9 +1504,10 @@ class MediaDatabase:
         merge_parent_uuid TEXT,
         FOREIGN KEY (table_id) REFERENCES data_tables(id) ON DELETE CASCADE
     );
-    CREATE UNIQUE INDEX IF NOT EXISTS ux_data_table_columns_table_column ON data_table_columns(table_id, column_id);
+    CREATE INDEX IF NOT EXISTS idx_data_table_columns_table_column ON data_table_columns(table_id, column_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS ux_data_table_columns_table_column_live ON data_table_columns(table_id, column_id) WHERE deleted = 0;
     CREATE INDEX IF NOT EXISTS idx_data_table_columns_table_position ON data_table_columns(table_id, position);
-    CREATE UNIQUE INDEX IF NOT EXISTS ux_data_table_columns_table_position_active ON data_table_columns(table_id, position, deleted);
+    CREATE UNIQUE INDEX IF NOT EXISTS ux_data_table_columns_table_position_live ON data_table_columns(table_id, position) WHERE deleted = 0;
 
     CREATE TABLE IF NOT EXISTS data_table_rows (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1368,9 +1525,10 @@ class MediaDatabase:
         merge_parent_uuid TEXT,
         FOREIGN KEY (table_id) REFERENCES data_tables(id) ON DELETE CASCADE
     );
-    CREATE UNIQUE INDEX IF NOT EXISTS ux_data_table_rows_table_row ON data_table_rows(table_id, row_id);
+    CREATE INDEX IF NOT EXISTS idx_data_table_rows_table_row ON data_table_rows(table_id, row_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS ux_data_table_rows_table_row_live ON data_table_rows(table_id, row_id) WHERE deleted = 0;
     CREATE INDEX IF NOT EXISTS idx_data_table_rows_table_index ON data_table_rows(table_id, row_index);
-    CREATE UNIQUE INDEX IF NOT EXISTS ux_data_table_rows_table_index_active ON data_table_rows(table_id, row_index, deleted);
+    CREATE UNIQUE INDEX IF NOT EXISTS ux_data_table_rows_table_index_live ON data_table_rows(table_id, row_index) WHERE deleted = 0;
 
     CREATE TABLE IF NOT EXISTS data_table_sources (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1572,12 +1730,15 @@ class MediaDatabase:
         raw = str(value or "").strip()
         if not raw:
             return None
-        with suppress(MEDIA_NONCRITICAL_EXCEPTIONS):
-            dt = parsedate_to_datetime(raw)
-            if dt is not None:
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=timezone.utc)
-                return dt.astimezone(timezone.utc).isoformat()
+        for parser in (datetime.fromisoformat, parsedate_to_datetime):
+            try:
+                dt = parser(raw)
+                if dt is not None:
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    return dt.astimezone(timezone.utc).isoformat()
+            except (ValueError, TypeError, OverflowError):
+                continue
         return None
 
     @staticmethod
@@ -1705,15 +1866,95 @@ class MediaDatabase:
 
         return provider, source_key, source_message_id
 
+    def set_media_vector_embedding(
+        self,
+        media_id: int,
+        vector_embedding: bytes | bytearray | memoryview,
+    ) -> dict[str, int | str]:
+        """Attach a media vector with optimistic versioning and sync logging."""
+        if not isinstance(media_id, int) or media_id <= 0:
+            raise ValueError("media_id must be a positive integer")
+        if not isinstance(vector_embedding, (bytes, bytearray, memoryview)):
+            raise TypeError("vector_embedding must be bytes-like")
+        vector_bytes = bytes(vector_embedding)
+        if not vector_bytes:
+            raise ValueError("vector_embedding must not be empty")
+
+        try:
+            with self.transaction() as conn:
+                media_row = self._fetchone_with_connection(
+                    conn,
+                    "SELECT uuid, version FROM Media WHERE id = ? AND deleted = 0 "
+                    "AND system_operation_id IS NULL",
+                    (media_id,),
+                )
+                if not media_row:
+                    raise ValueError(f"Media {media_id} was not found")
+
+                media_uuid = str(media_row["uuid"])
+                current_version = int(media_row.get("version") or 1)
+                next_version = current_version + 1
+                now = self._get_current_utc_timestamp_str()
+                cursor = self._execute_with_connection(
+                    conn,
+                    """
+                    UPDATE Media
+                       SET vector_embedding = ?, last_modified = ?, version = ?, client_id = ?
+                     WHERE id = ? AND version = ? AND deleted = 0
+                       AND system_operation_id IS NULL
+                    """,
+                    (
+                        vector_bytes,
+                        now,
+                        next_version,
+                        self.client_id,
+                        media_id,
+                        current_version,
+                    ),
+                )
+                if getattr(cursor, "rowcount", 0) != 1:
+                    raise ConflictError(
+                        "Concurrent modification detected for media vector update.",
+                        entity="Media",
+                        identifier=media_id,
+                    )
+                updated_row = self._fetchone_with_connection(
+                    conn,
+                    "SELECT * FROM Media WHERE id = ? AND system_operation_id IS NULL",
+                    (media_id,),
+                ) or {}
+                self._log_sync_event(
+                    conn,
+                    "Media",
+                    media_uuid,
+                    "update",
+                    next_version,
+                    dict(updated_row),
+                )
+        except (ValueError, TypeError, ConflictError, DatabaseError):
+            raise
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Failed to update media vector embedding: {exc}") from exc
+
+        return {
+            "media_id": media_id,
+            "media_uuid": media_uuid,
+            "version": next_version,
+        }
+
+    def read_transaction(self) -> AbstractContextManager[Any]:
+        """Share the current transaction or take a deferred SQLite snapshot for pure reads."""
+        return self.transaction(immediate=False)
+
     @contextmanager
-    def transaction(self):
-        """Provide nested transaction handling across SQLite and PostgreSQL backends."""
+    def transaction(self, *, immediate: bool = True) -> Iterator[Any]:
+        """Share a nested transaction. SQLite reserves the writer slot by default."""
 
         if self.backend_type == BackendType.SQLITE:
             outermost = self._get_txn_conn() is None
             if outermost:
                 conn = self._persistent_conn or self.backend.connect()
-                with suppress(MEDIA_NONCRITICAL_EXCEPTIONS):
+                with suppress(*MEDIA_NONCRITICAL_EXCEPTIONS):
                     conn.row_factory = sqlite3.Row
                 try:
                     self._apply_sqlite_connection_pragmas(conn)
@@ -1722,19 +1963,24 @@ class MediaDatabase:
             else:
                 conn = self._get_txn_conn()
 
+            # A deferred reader can borrow an existing transaction opened through get_connection().
+            owns_transaction = outermost and (immediate or not conn.in_transaction)
             self._inc_tx_depth()
             try:
                 if outermost:
-                    begin_immediate_if_needed(conn)
+                    if immediate:
+                        begin_immediate_if_needed(conn)
+                    elif owns_transaction:
+                        conn.execute("BEGIN")
                     self._set_txn_conn(conn)
                     logging.debug("Started SQLite transaction.")
                 yield conn
-                if outermost:
+                if owns_transaction:
                     conn.commit()
                     logging.debug("Committed SQLite transaction.")
-            except MEDIA_NONCRITICAL_EXCEPTIONS:
-                logging.exception("SQLite transaction failed, rolling back")
-                if outermost:
+            except MEDIA_NONCRITICAL_EXCEPTIONS as exc:
+                logger.error("SQLite transaction rollback (error_type={})", exception_type_for_log(exc))
+                if owns_transaction:
                     with suppress(sqlite3.Error):
                         conn.rollback()
                 raise
@@ -1743,7 +1989,7 @@ class MediaDatabase:
                 if outermost:
                     self._set_txn_conn(None)
                     if self._persistent_conn is None:
-                        with suppress(MEDIA_NONCRITICAL_EXCEPTIONS):
+                        with suppress(*MEDIA_NONCRITICAL_EXCEPTIONS):
                             conn.close()
             return
 
@@ -1766,332 +2012,338 @@ class MediaDatabase:
             if depth == 0:
                 self._set_txn_conn(None)
             if manages_backend_conn:
-                with suppress(MEDIA_NONCRITICAL_EXCEPTIONS):
+                with suppress(*MEDIA_NONCRITICAL_EXCEPTIONS):
                     self.backend.get_pool().return_connection(conn)
 
-MediaDatabase.add_media_chunks_in_batches = add_media_chunks_in_batches
-MediaDatabase.batch_insert_chunks = batch_insert_chunks
-MediaDatabase.clear_unvectorized_chunks = clear_unvectorized_chunks
-MediaDatabase.create_chunking_template = create_chunking_template
-MediaDatabase.delete_chunking_template = delete_chunking_template
-MediaDatabase.create_document_version = create_document_version
-MediaDatabase.fetch_all_keywords = fetch_all_keywords
-MediaDatabase.get_all_document_versions = get_all_document_versions
-MediaDatabase.get_chunking_template = get_chunking_template
-MediaDatabase.get_distinct_media_types = get_distinct_media_types
-MediaDatabase.get_media_by_id = get_media_by_id
-MediaDatabase.get_media_by_hash = get_media_by_hash
-MediaDatabase.get_media_status_by_id = get_media_status_by_id
-MediaDatabase.get_media_by_title = get_media_by_title
-MediaDatabase.get_media_by_url = get_media_by_url
-MediaDatabase.get_media_by_uuid = get_media_by_uuid
-MediaDatabase.search_media_db = run_search_media_db
-MediaDatabase.get_paginated_media_list = get_paginated_media_list
-MediaDatabase.get_paginated_files = get_paginated_files
-MediaDatabase.get_paginated_trash_list = get_paginated_trash_list
-MediaDatabase.has_unvectorized_chunks = has_unvectorized_chunks
-MediaDatabase.get_unvectorized_anchor_index_for_offset = get_unvectorized_anchor_index_for_offset
-MediaDatabase.get_unvectorized_chunk_by_index = get_unvectorized_chunk_by_index
-MediaDatabase.get_unvectorized_chunk_count = get_unvectorized_chunk_count
-MediaDatabase.get_unvectorized_chunk_index_by_uuid = get_unvectorized_chunk_index_by_uuid
-MediaDatabase.get_unvectorized_chunks_in_range = get_unvectorized_chunks_in_range
-MediaDatabase._postgres_migrate_to_v5 = run_postgres_migrate_to_v5
-MediaDatabase._postgres_migrate_to_v6 = run_postgres_migrate_to_v6
-MediaDatabase._postgres_migrate_to_v7 = run_postgres_migrate_to_v7
-MediaDatabase._postgres_migrate_to_v8 = run_postgres_migrate_to_v8
-MediaDatabase._postgres_migrate_to_v9 = run_postgres_migrate_to_v9
-MediaDatabase._postgres_migrate_to_v10 = run_postgres_migrate_to_v10
-MediaDatabase._postgres_migrate_to_v11 = run_postgres_migrate_to_v11
-MediaDatabase._postgres_migrate_to_v12 = run_postgres_migrate_to_v12
-MediaDatabase._postgres_migrate_to_v13 = run_postgres_migrate_to_v13
-MediaDatabase._postgres_migrate_to_v14 = run_postgres_migrate_to_v14
-MediaDatabase._postgres_migrate_to_v15 = run_postgres_migrate_to_v15
-MediaDatabase._postgres_migrate_to_v16 = run_postgres_migrate_to_v16
-MediaDatabase._postgres_migrate_to_v17 = run_postgres_migrate_to_v17
-MediaDatabase._postgres_migrate_to_v18 = run_postgres_migrate_to_v18
-MediaDatabase._postgres_migrate_to_v19 = run_postgres_migrate_to_v19
-MediaDatabase._postgres_migrate_to_v20 = run_postgres_migrate_to_v20
-MediaDatabase._postgres_migrate_to_v21 = run_postgres_migrate_to_v21
-MediaDatabase._postgres_migrate_to_v22 = run_postgres_migrate_to_v22
-MediaDatabase._postgres_migrate_to_v23 = run_postgres_migrate_to_v23
-MediaDatabase._get_db_version = get_db_version
-MediaDatabase._update_schema_version_postgres = update_schema_version_postgres
-MediaDatabase._sync_postgres_sequences = sync_postgres_sequences
-MediaDatabase._convert_sqlite_sql_to_postgres_statements = _convert_sqlite_sql_to_postgres_statements
-MediaDatabase._transform_sqlite_statement_to_postgres = _transform_sqlite_statement_to_postgres
-MediaDatabase._ensure_fts_structures = ensure_fts_structures
-MediaDatabase._ensure_sqlite_fts = ensure_sqlite_fts
-MediaDatabase._ensure_postgres_fts = ensure_postgres_fts
-MediaDatabase._ensure_sqlite_email_schema = ensure_sqlite_email_schema
-MediaDatabase._ensure_postgres_email_schema = ensure_postgres_email_schema
-MediaDatabase._ensure_sqlite_visibility_columns = ensure_sqlite_visibility_columns
-MediaDatabase._ensure_sqlite_source_hash_column = ensure_sqlite_source_hash_column
-MediaDatabase._ensure_sqlite_data_tables = ensure_sqlite_data_tables
-MediaDatabase._ensure_sqlite_claims_extensions = ensure_sqlite_claims_extensions
-MediaDatabase._ensure_postgres_data_tables = ensure_postgres_data_tables
-MediaDatabase._ensure_postgres_columns = ensure_postgres_columns
-MediaDatabase._ensure_postgres_data_tables_columns = ensure_postgres_data_tables_columns
-MediaDatabase._ensure_postgres_tts_history = ensure_postgres_tts_history
-MediaDatabase._ensure_postgres_audio_presets = ensure_postgres_audio_presets
-MediaDatabase._ensure_postgres_source_hash_column = ensure_postgres_source_hash_column
-MediaDatabase._ensure_postgres_claims_tables = ensure_postgres_claims_tables
-MediaDatabase._ensure_postgres_collections_tables = ensure_postgres_collections_tables
-MediaDatabase._ensure_postgres_claims_extensions = ensure_postgres_claims_extensions
-MediaDatabase.list_chunking_templates = list_chunking_templates
-MediaDatabase.lookup_section_by_heading = lookup_section_by_heading
-MediaDatabase.lookup_section_for_offset = lookup_section_for_offset
-MediaDatabase.process_chunks = process_chunks
-MediaDatabase.process_unvectorized_chunks = process_unvectorized_chunks
-MediaDatabase.mark_embeddings_error = mark_embeddings_error
-MediaDatabase._get_txn_conn = _get_txn_conn
-MediaDatabase._set_txn_conn = _set_txn_conn
-MediaDatabase._get_tx_depth = _get_tx_depth
-MediaDatabase._set_tx_depth = _set_tx_depth
-MediaDatabase._inc_tx_depth = _inc_tx_depth
-MediaDatabase._dec_tx_depth = _dec_tx_depth
-MediaDatabase._get_persistent_conn = _get_persistent_conn
-MediaDatabase._set_persistent_conn = _set_persistent_conn
-MediaDatabase._prepare_backend_statement = _prepare_backend_statement
-MediaDatabase._prepare_backend_many_statement = _prepare_backend_many_statement
-MediaDatabase._normalise_params = _normalise_params
-MediaDatabase._resolve_scope_ids = _resolve_scope_ids
-MediaDatabase._initialize_schema = ensure_media_schema
-MediaDatabase._initialize_schema_sqlite = bootstrap_sqlite_schema
-MediaDatabase._initialize_schema_postgres = bootstrap_postgres_schema
-MediaDatabase._run_postgres_migrations = run_postgres_migrations
-MediaDatabase._get_postgres_migrations = get_postgres_migrations
-MediaDatabase._apply_schema_v1_sqlite = apply_sqlite_core_media_schema
-MediaDatabase._apply_schema_v1_postgres = apply_postgres_core_media_schema
-MediaDatabase._postgres_policy_exists = _postgres_policy_exists
-MediaDatabase._ensure_postgres_rls = _ensure_postgres_rls
-MediaDatabase._generate_uuid = _generate_uuid
-MediaDatabase._get_current_utc_timestamp_str = _get_current_utc_timestamp_str
-MediaDatabase._get_next_version = _get_next_version
-MediaDatabase._log_sync_event = _log_sync_event
-MediaDatabase.get_sync_log_entries = get_sync_log_entries
-MediaDatabase.delete_sync_log_entries = delete_sync_log_entries
-MediaDatabase.delete_sync_log_entries_before = delete_sync_log_entries_before
-MediaDatabase._write_structure_index_records = _write_structure_index_records
-MediaDatabase.write_document_structure_index = write_document_structure_index
-MediaDatabase.delete_document_structure_for_media = delete_document_structure_for_media
-MediaDatabase._keyword_order_expression = _keyword_order_expression
-MediaDatabase._append_case_insensitive_like = _append_case_insensitive_like
-MediaDatabase._convert_sqlite_placeholders_to_postgres = _convert_sqlite_placeholders_to_postgres
-MediaDatabase.insert_media_file = insert_media_file
-MediaDatabase.get_media_file = get_media_file
-MediaDatabase.get_media_files = get_media_files
-MediaDatabase.has_original_file = has_original_file
-MediaDatabase.soft_delete_media = soft_delete_media
-MediaDatabase.share_media = share_media
-MediaDatabase.unshare_media = unshare_media
-MediaDatabase.get_media_visibility = get_media_visibility
-MediaDatabase.mark_as_trash = mark_as_trash
-MediaDatabase.restore_from_trash = restore_from_trash
-MediaDatabase.add_media_with_keywords = run_add_media_with_keywords
-MediaDatabase._resolve_data_tables_owner = _resolve_data_tables_owner
-MediaDatabase._resolve_data_table_write_client_id = _resolve_data_table_write_client_id
-MediaDatabase._get_data_table_owner_client_id = _get_data_table_owner_client_id
-MediaDatabase._soft_delete_data_table_children = _soft_delete_data_table_children
-MediaDatabase._normalize_data_table_row_json = _normalize_data_table_row_json
-MediaDatabase.create_data_table = create_data_table
-MediaDatabase.get_data_table = get_data_table
-MediaDatabase.get_data_table_by_uuid = get_data_table_by_uuid
-MediaDatabase.list_data_tables = list_data_tables
-MediaDatabase.count_data_tables = count_data_tables
-MediaDatabase.update_data_table = update_data_table
-MediaDatabase.soft_delete_data_table = soft_delete_data_table
-MediaDatabase.persist_data_table_generation = persist_data_table_generation
-MediaDatabase.replace_data_table_contents = replace_data_table_contents
-MediaDatabase.search_by_safe_metadata = search_by_safe_metadata
-MediaDatabase.apply_media_item_update = apply_media_item_update
-MediaDatabase.apply_synced_document_content_update = (
-    apply_synced_document_content_update
-)
-MediaDatabase.rollback_to_version = rollback_to_version
-MediaDatabase._resolve_email_tenant_id = _resolve_email_tenant_id
-MediaDatabase.upsert_email_message_graph = upsert_email_message_graph
-MediaDatabase.create_claims_analytics_export = create_claims_analytics_export
-MediaDatabase.get_claims_analytics_export = get_claims_analytics_export
-MediaDatabase.list_claims_analytics_exports = list_claims_analytics_exports
-MediaDatabase.count_claims_analytics_exports = count_claims_analytics_exports
-MediaDatabase.cleanup_claims_analytics_exports = cleanup_claims_analytics_exports
-MediaDatabase.insert_claim_notification = insert_claim_notification
-MediaDatabase.get_claim_notification = get_claim_notification
-MediaDatabase.get_latest_claim_notification = get_latest_claim_notification
-MediaDatabase.list_claim_notifications = list_claim_notifications
-MediaDatabase.get_claim_notifications_by_ids = get_claim_notifications_by_ids
-MediaDatabase.mark_claim_notifications_delivered = mark_claim_notifications_delivered
-MediaDatabase.list_claim_review_rules = list_claim_review_rules
-MediaDatabase.create_claim_review_rule = create_claim_review_rule
-MediaDatabase.get_claim_review_rule = get_claim_review_rule
-MediaDatabase.update_claim_review_rule = update_claim_review_rule
-MediaDatabase.delete_claim_review_rule = delete_claim_review_rule
-MediaDatabase.list_claim_review_history = list_claim_review_history
-MediaDatabase.list_review_queue = list_review_queue
-MediaDatabase.get_claims_by_media = get_claims_by_media
-MediaDatabase.get_claim_with_media = get_claim_with_media
-MediaDatabase.get_claims_by_uuid = get_claims_by_uuid
-MediaDatabase.upsert_claims = upsert_claims
-MediaDatabase.update_claim = update_claim
-MediaDatabase.update_claim_review = update_claim_review
-MediaDatabase.soft_delete_claims_for_media = soft_delete_claims_for_media
-MediaDatabase.list_claims = list_claims
-MediaDatabase.search_claims = search_claims
-MediaDatabase.get_claims_review_extractor_metrics_daily = (
-    get_claims_review_extractor_metrics_daily
-)
-MediaDatabase.upsert_claims_review_extractor_metrics_daily = (
-    upsert_claims_review_extractor_metrics_daily
-)
-MediaDatabase.list_claims_review_extractor_metrics_daily = (
-    list_claims_review_extractor_metrics_daily
-)
-MediaDatabase.count_claims_review_extractor_metrics_daily = (
-    count_claims_review_extractor_metrics_daily
-)
-MediaDatabase.list_claims_review_user_ids = list_claims_review_user_ids
-MediaDatabase.get_claim_clusters_by_ids = get_claim_clusters_by_ids
-MediaDatabase.get_claim_cluster_member_counts = get_claim_cluster_member_counts
-MediaDatabase.update_claim_clusters_watchlist_counts = (
-    update_claim_clusters_watchlist_counts
-)
-MediaDatabase.list_claim_clusters = list_claim_clusters
-MediaDatabase.get_claim_cluster = get_claim_cluster
-MediaDatabase.get_claim_cluster_link = get_claim_cluster_link
-MediaDatabase.list_claim_cluster_links = list_claim_cluster_links
-MediaDatabase.create_claim_cluster_link = create_claim_cluster_link
-MediaDatabase.delete_claim_cluster_link = delete_claim_cluster_link
-MediaDatabase.list_claim_cluster_members = list_claim_cluster_members
-MediaDatabase.create_claim_cluster = create_claim_cluster
-MediaDatabase.add_claim_to_cluster = add_claim_to_cluster
-MediaDatabase.rebuild_claim_clusters_exact = rebuild_claim_clusters_exact
-MediaDatabase.rebuild_claim_clusters_from_assignments = (
-    rebuild_claim_clusters_from_assignments
-)
-MediaDatabase.rebuild_claims_fts = rebuild_claims_fts
-MediaDatabase.get_claims_monitoring_settings = get_claims_monitoring_settings
-MediaDatabase.upsert_claims_monitoring_settings = upsert_claims_monitoring_settings
-MediaDatabase.migrate_legacy_claims_monitoring_alerts = (
-    migrate_legacy_claims_monitoring_alerts
-)
-MediaDatabase.delete_claims_monitoring_configs_by_user = (
-    delete_claims_monitoring_configs_by_user
-)
-MediaDatabase.list_claims_monitoring_configs = list_claims_monitoring_configs
-MediaDatabase.create_claims_monitoring_config = create_claims_monitoring_config
-MediaDatabase.get_claims_monitoring_config = get_claims_monitoring_config
-MediaDatabase.update_claims_monitoring_config = update_claims_monitoring_config
-MediaDatabase.delete_claims_monitoring_config = delete_claims_monitoring_config
-MediaDatabase.list_claims_monitoring_user_ids = list_claims_monitoring_user_ids
-MediaDatabase.list_claims_monitoring_alerts = list_claims_monitoring_alerts
-MediaDatabase.get_claims_monitoring_alert = get_claims_monitoring_alert
-MediaDatabase.create_claims_monitoring_alert = create_claims_monitoring_alert
-MediaDatabase.update_claims_monitoring_alert = update_claims_monitoring_alert
-MediaDatabase.delete_claims_monitoring_alert = delete_claims_monitoring_alert
-MediaDatabase.get_claims_monitoring_health = get_claims_monitoring_health
-MediaDatabase.upsert_claims_monitoring_health = upsert_claims_monitoring_health
-MediaDatabase.insert_claims_monitoring_event = insert_claims_monitoring_event
-MediaDatabase.list_claims_monitoring_events = list_claims_monitoring_events
-MediaDatabase.list_undelivered_claims_monitoring_events = (
-    list_undelivered_claims_monitoring_events
-)
-MediaDatabase.mark_claims_monitoring_events_delivered = (
-    mark_claims_monitoring_events_delivered
-)
-MediaDatabase.get_latest_claims_monitoring_event_delivery = (
-    get_latest_claims_monitoring_event_delivery
-)
-MediaDatabase._resolve_email_sync_source_row_id = _resolve_email_sync_source_row_id
-MediaDatabase._fetch_email_sync_state_row = _fetch_email_sync_state_row
-MediaDatabase.get_email_sync_state = get_email_sync_state
-MediaDatabase.mark_email_sync_run_started = mark_email_sync_run_started
-MediaDatabase.mark_email_sync_run_succeeded = mark_email_sync_run_succeeded
-MediaDatabase.mark_email_sync_run_failed = mark_email_sync_run_failed
-MediaDatabase._normalize_email_label_values = staticmethod(_normalize_email_label_values)
-MediaDatabase._resolve_email_message_row_for_source_message = (
-    _resolve_email_message_row_for_source_message
-)
-MediaDatabase.apply_email_label_delta = apply_email_label_delta
-MediaDatabase.reconcile_email_message_state = reconcile_email_message_state
-MediaDatabase._parse_email_operator_query = _parse_email_operator_query
-MediaDatabase._email_like_clause = _email_like_clause
-MediaDatabase.search_email_messages = search_email_messages
-MediaDatabase.get_email_message_detail = get_email_message_detail
-MediaDatabase._cleanup_email_orphans_for_tenant = _cleanup_email_orphans_for_tenant
-MediaDatabase.enforce_email_retention_policy = enforce_email_retention_policy
-MediaDatabase.hard_delete_email_tenant_data = hard_delete_email_tenant_data
-MediaDatabase.run_email_legacy_backfill_batch = run_email_legacy_backfill_batch
-MediaDatabase.run_email_legacy_backfill_worker = run_email_legacy_backfill_worker
-MediaDatabase._fetch_email_backfill_state_row = _fetch_email_backfill_state_row
-MediaDatabase._ensure_email_backfill_state_row = _ensure_email_backfill_state_row
-MediaDatabase.get_email_legacy_backfill_state = get_email_legacy_backfill_state
-MediaDatabase._update_email_backfill_progress = _update_email_backfill_progress
-MediaDatabase.get_data_table_counts = get_data_table_counts
-MediaDatabase.insert_data_table_columns = insert_data_table_columns
-MediaDatabase.list_data_table_columns = list_data_table_columns
-MediaDatabase.soft_delete_data_table_columns = soft_delete_data_table_columns
-MediaDatabase.insert_data_table_rows = insert_data_table_rows
-MediaDatabase.list_data_table_rows = list_data_table_rows
-MediaDatabase.soft_delete_data_table_rows = soft_delete_data_table_rows
-MediaDatabase.insert_data_table_sources = insert_data_table_sources
-MediaDatabase.list_data_table_sources = list_data_table_sources
-MediaDatabase.soft_delete_data_table_sources = soft_delete_data_table_sources
-MediaDatabase.soft_delete_media_file = soft_delete_media_file
-MediaDatabase.soft_delete_media_files_for_media = soft_delete_media_files_for_media
-MediaDatabase.insert_visual_document = insert_visual_document
-MediaDatabase.list_visual_documents_for_media = list_visual_documents_for_media
-MediaDatabase.soft_delete_visual_documents_for_media = soft_delete_visual_documents_for_media
-MediaDatabase.create_tts_history_entry = create_tts_history_entry
-MediaDatabase._build_tts_history_filters = _build_tts_history_filters
-MediaDatabase.list_tts_history = list_tts_history
-MediaDatabase.count_tts_history = count_tts_history
-MediaDatabase.get_tts_history_entry = get_tts_history_entry
-MediaDatabase.update_tts_history_favorite = update_tts_history_favorite
-MediaDatabase.soft_delete_tts_history_entry = soft_delete_tts_history_entry
-MediaDatabase.mark_tts_history_artifacts_deleted_for_output = (
-    mark_tts_history_artifacts_deleted_for_output
-)
-MediaDatabase.mark_tts_history_artifacts_deleted_for_file_id = (
-    mark_tts_history_artifacts_deleted_for_file_id
-)
-MediaDatabase.purge_tts_history_for_user = purge_tts_history_for_user
-MediaDatabase.list_tts_history_user_ids = list_tts_history_user_ids
-MediaDatabase.create_audio_preset = create_audio_preset
-MediaDatabase.list_audio_presets = list_audio_presets
-MediaDatabase.count_audio_presets = count_audio_presets
-MediaDatabase.get_audio_preset = get_audio_preset
-MediaDatabase.update_audio_preset = update_audio_preset
-MediaDatabase.soft_delete_audio_preset = soft_delete_audio_preset
-MediaDatabase.get_connection = get_connection
-MediaDatabase.close_connection = close_connection
-MediaDatabase.release_context_connection = release_context_connection
-MediaDatabase._execute_with_connection = _execute_with_connection
-MediaDatabase._executemany_with_connection = _executemany_with_connection
-MediaDatabase._fetchone_with_connection = _fetchone_with_connection
-MediaDatabase._fetchall_with_connection = _fetchall_with_connection
-MediaDatabase.execute_query = execute_query
-MediaDatabase.execute_many = execute_many
-MediaDatabase._update_fts_media = _update_fts_media
-MediaDatabase._delete_fts_media = _delete_fts_media
-MediaDatabase._update_fts_keyword = _update_fts_keyword
-MediaDatabase._delete_fts_keyword = _delete_fts_keyword
-MediaDatabase.sync_refresh_fts_for_entity = sync_refresh_fts_for_entity
-MediaDatabase.ensure_chunk_fts = ensure_chunk_fts
-MediaDatabase.maybe_rebuild_chunk_fts_if_empty = maybe_rebuild_chunk_fts_if_empty
-MediaDatabase._apply_sqlite_connection_pragmas = apply_sqlite_connection_pragmas
-MediaDatabase.__init__ = initialize_media_database
-MediaDatabase.initialize_db = initialize_db
-MediaDatabase._ensure_sqlite_backend = _ensure_sqlite_backend
-MediaDatabase.backup_database = backup_database
-MediaDatabase._backup_non_sqlite_database = _backup_non_sqlite_database
-MediaDatabase._resolve_backend = _resolve_backend
-MediaDatabase.seed_builtin_templates = seed_builtin_templates
-MediaDatabase.add_keyword = add_keyword
-MediaDatabase.fetch_media_for_keywords = fetch_media_for_keywords
-MediaDatabase.soft_delete_document_version = soft_delete_document_version
-MediaDatabase.soft_delete_keyword = soft_delete_keyword
-MediaDatabase.update_media_reprocess_state = update_media_reprocess_state
-MediaDatabase.update_chunking_template = update_chunking_template
-MediaDatabase.update_keywords_for_media = update_keywords_for_media
+    add_media_chunks_in_batches = add_media_chunks_in_batches
+    batch_insert_chunks = batch_insert_chunks
+    clear_unvectorized_chunks = clear_unvectorized_chunks
+    create_chunking_template = create_chunking_template
+    delete_chunking_template = delete_chunking_template
+    create_document_version = create_document_version
+    fetch_all_keywords = fetch_all_keywords
+    get_all_document_versions = get_all_document_versions
+    get_chunking_template = get_chunking_template
+    get_distinct_media_types = get_distinct_media_types
+    get_media_by_id = get_media_by_id
+    get_media_by_hash = get_media_by_hash
+    get_media_status_by_id = get_media_status_by_id
+    get_media_by_title = get_media_by_title
+    get_media_by_url = get_media_by_url
+    get_media_by_uuid = get_media_by_uuid
+    count_chatbook_scope_category = count_chatbook_scope_category
+    list_chatbook_scope_ids = list_chatbook_scope_ids
+    search_media_db = run_search_media_db
+    get_paginated_media_list = get_paginated_media_list
+    get_paginated_files = get_paginated_files
+    get_paginated_trash_list = get_paginated_trash_list
+    has_unvectorized_chunks = has_unvectorized_chunks
+    get_unvectorized_anchor_index_for_offset = get_unvectorized_anchor_index_for_offset
+    get_unvectorized_chunk_by_index = get_unvectorized_chunk_by_index
+    get_unvectorized_chunk_count = get_unvectorized_chunk_count
+    get_unvectorized_chunk_index_by_uuid = get_unvectorized_chunk_index_by_uuid
+    get_unvectorized_chunks_in_range = get_unvectorized_chunks_in_range
+    get_unvectorized_max_chunk_index = get_unvectorized_max_chunk_index
+    _postgres_migrate_to_v5 = run_postgres_migrate_to_v5
+    _postgres_migrate_to_v6 = run_postgres_migrate_to_v6
+    _postgres_migrate_to_v7 = run_postgres_migrate_to_v7
+    _postgres_migrate_to_v8 = run_postgres_migrate_to_v8
+    _postgres_migrate_to_v9 = run_postgres_migrate_to_v9
+    _postgres_migrate_to_v10 = run_postgres_migrate_to_v10
+    _postgres_migrate_to_v11 = run_postgres_migrate_to_v11
+    _postgres_migrate_to_v12 = run_postgres_migrate_to_v12
+    _postgres_migrate_to_v13 = run_postgres_migrate_to_v13
+    _postgres_migrate_to_v14 = run_postgres_migrate_to_v14
+    _postgres_migrate_to_v15 = run_postgres_migrate_to_v15
+    _postgres_migrate_to_v16 = run_postgres_migrate_to_v16
+    _postgres_migrate_to_v17 = run_postgres_migrate_to_v17
+    _postgres_migrate_to_v18 = run_postgres_migrate_to_v18
+    _postgres_migrate_to_v19 = run_postgres_migrate_to_v19
+    _postgres_migrate_to_v20 = run_postgres_migrate_to_v20
+    _postgres_migrate_to_v21 = run_postgres_migrate_to_v21
+    _postgres_migrate_to_v22 = run_postgres_migrate_to_v22
+    _postgres_migrate_to_v23 = run_postgres_migrate_to_v23
+    _postgres_migrate_to_v24 = run_postgres_migrate_to_v24
+    _postgres_migrate_to_v25 = run_postgres_migrate_to_v25
+    _postgres_migrate_to_v26 = run_postgres_migrate_to_v26
+    _postgres_migrate_to_v27 = run_postgres_migrate_to_v27
+    _get_db_version = get_db_version
+    _update_schema_version_postgres = update_schema_version_postgres
+    _sync_postgres_sequences = sync_postgres_sequences
+    _convert_sqlite_sql_to_postgres_statements = _convert_sqlite_sql_to_postgres_statements
+    _transform_sqlite_statement_to_postgres = _transform_sqlite_statement_to_postgres
+    _ensure_fts_structures = ensure_fts_structures
+    _ensure_sqlite_fts = ensure_sqlite_fts
+    _ensure_postgres_fts = ensure_postgres_fts
+    _ensure_sqlite_email_schema = ensure_sqlite_email_schema
+    _ensure_postgres_email_schema = ensure_postgres_email_schema
+    _ensure_sqlite_visibility_columns = ensure_sqlite_visibility_columns
+    _ensure_sqlite_source_hash_column = ensure_sqlite_source_hash_column
+    _ensure_sqlite_data_tables = ensure_sqlite_data_tables
+    _ensure_sqlite_claims_extensions = ensure_sqlite_claims_extensions
+    _ensure_postgres_data_tables = ensure_postgres_data_tables
+    _ensure_postgres_columns = ensure_postgres_columns
+    _ensure_postgres_data_tables_columns = ensure_postgres_data_tables_columns
+    _ensure_postgres_tts_history = ensure_postgres_tts_history
+    _ensure_postgres_audio_presets = ensure_postgres_audio_presets
+    _ensure_postgres_source_hash_column = ensure_postgres_source_hash_column
+    _ensure_postgres_claims_tables = ensure_postgres_claims_tables
+    _ensure_postgres_collections_tables = ensure_postgres_collections_tables
+    _ensure_postgres_claims_extensions = ensure_postgres_claims_extensions
+    list_chunking_templates = list_chunking_templates
+    lookup_section_by_heading = lookup_section_by_heading
+    lookup_section_for_offset = lookup_section_for_offset
+    process_chunks = process_chunks
+    process_unvectorized_chunks = process_unvectorized_chunks
+    mark_embeddings_error = mark_embeddings_error
+    _get_txn_conn = _get_txn_conn
+    _set_txn_conn = _set_txn_conn
+    _get_tx_depth = _get_tx_depth
+    _set_tx_depth = _set_tx_depth
+    _inc_tx_depth = _inc_tx_depth
+    _dec_tx_depth = _dec_tx_depth
+    _get_persistent_conn = _get_persistent_conn
+    _set_persistent_conn = _set_persistent_conn
+    _prepare_backend_statement = _prepare_backend_statement
+    _prepare_backend_many_statement = _prepare_backend_many_statement
+    _normalise_params = _normalise_params
+    _resolve_scope_ids = _resolve_scope_ids
+    _initialize_schema = ensure_media_schema
+    _initialize_schema_sqlite = bootstrap_sqlite_schema
+    _initialize_schema_postgres = bootstrap_postgres_schema
+    _run_postgres_migrations = run_postgres_migrations
+    _get_postgres_migrations = get_postgres_migrations
+    _apply_schema_v1_sqlite = apply_sqlite_core_media_schema
+    _apply_schema_v1_postgres = apply_postgres_core_media_schema
+    _postgres_policy_exists = _postgres_policy_exists
+    _ensure_postgres_rls = _ensure_postgres_rls
+    _generate_uuid = _generate_uuid
+    _get_current_utc_timestamp_str = _get_current_utc_timestamp_str
+    _get_next_version = _get_next_version
+    _log_sync_event = _log_sync_event
+    get_sync_log_entries = get_sync_log_entries
+    delete_sync_log_entries = delete_sync_log_entries
+    delete_sync_log_entries_before = delete_sync_log_entries_before
+    _write_structure_index_records = _write_structure_index_records
+    write_document_structure_index = write_document_structure_index
+    delete_document_structure_for_media = delete_document_structure_for_media
+    _keyword_order_expression = _keyword_order_expression
+    _append_case_insensitive_like = _append_case_insensitive_like
+    _convert_sqlite_placeholders_to_postgres = _convert_sqlite_placeholders_to_postgres
+    insert_media_file = insert_media_file
+    get_media_file = get_media_file
+    get_media_files = get_media_files
+    has_original_file = has_original_file
+    soft_delete_media = soft_delete_media
+    share_media = share_media
+    unshare_media = unshare_media
+    get_media_visibility = get_media_visibility
+    mark_as_trash = mark_as_trash
+    restore_from_trash = restore_from_trash
+    add_media_with_keywords = run_add_media_with_keywords
+    _resolve_data_tables_owner = _resolve_data_tables_owner
+    _resolve_data_table_write_client_id = _resolve_data_table_write_client_id
+    _get_data_table_owner_client_id = _get_data_table_owner_client_id
+    _soft_delete_data_table_children = _soft_delete_data_table_children
+    _normalize_data_table_row_json = _normalize_data_table_row_json
+    create_data_table = create_data_table
+    get_data_table = get_data_table
+    get_data_table_by_uuid = get_data_table_by_uuid
+    list_data_tables = list_data_tables
+    count_data_tables = count_data_tables
+    update_data_table = update_data_table
+    soft_delete_data_table = soft_delete_data_table
+    persist_data_table_generation = persist_data_table_generation
+    replace_data_table_contents = replace_data_table_contents
+    search_by_safe_metadata = search_by_safe_metadata
+    apply_media_item_update = apply_media_item_update
+    apply_synced_document_content_update = apply_synced_document_content_update
+    rollback_to_version = rollback_to_version
+    _resolve_email_tenant_id = _resolve_email_tenant_id
+    upsert_email_message_graph = upsert_email_message_graph
+    create_claims_analytics_export = create_claims_analytics_export
+    get_claims_analytics_export = get_claims_analytics_export
+    attach_claims_analytics_export_job = attach_claims_analytics_export_job
+    transition_claims_analytics_export_status = transition_claims_analytics_export_status
+    mark_claims_analytics_export_ready = mark_claims_analytics_export_ready
+    list_claims_analytics_exports = list_claims_analytics_exports
+    list_claims_analytics_exports_for_maintenance = list_claims_analytics_exports_for_maintenance
+    count_claims_analytics_exports = count_claims_analytics_exports
+    cleanup_claims_analytics_exports = cleanup_claims_analytics_exports
+    delete_claims_analytics_exports = delete_claims_analytics_exports
+    insert_claim_notification = insert_claim_notification
+    get_claim_notification = get_claim_notification
+    get_latest_claim_notification = get_latest_claim_notification
+    list_claim_notifications = list_claim_notifications
+    get_claim_notifications_by_ids = get_claim_notifications_by_ids
+    mark_claim_notifications_delivered = mark_claim_notifications_delivered
+    list_claim_review_rules = list_claim_review_rules
+    create_claim_review_rule = create_claim_review_rule
+    get_claim_review_rule = get_claim_review_rule
+    update_claim_review_rule = update_claim_review_rule
+    delete_claim_review_rule = delete_claim_review_rule
+    list_claim_review_history = list_claim_review_history
+    list_review_queue = list_review_queue
+    get_claims_by_media = get_claims_by_media
+    get_claim_with_media = get_claim_with_media
+    get_claims_by_uuid = get_claims_by_uuid
+    upsert_claims = upsert_claims
+    update_claim = update_claim
+    update_claim_review = update_claim_review
+    soft_delete_claims_for_media = soft_delete_claims_for_media
+    list_claims = list_claims
+    search_claims = search_claims
+    get_claims_review_extractor_metrics_daily = get_claims_review_extractor_metrics_daily
+    upsert_claims_review_extractor_metrics_daily = upsert_claims_review_extractor_metrics_daily
+    list_claims_review_extractor_metrics_daily = list_claims_review_extractor_metrics_daily
+    count_claims_review_extractor_metrics_daily = count_claims_review_extractor_metrics_daily
+    list_claims_review_user_ids = list_claims_review_user_ids
+    list_claims_review_user_ids_page = list_claims_review_user_ids_page
+    get_claims_review_metrics_window_rows = get_claims_review_metrics_window_rows
+    lock_claims_review_metrics_owner = lock_claims_review_metrics_owner
+    read_claim_cluster_source = read_claim_cluster_source
+    load_claim_cluster_publication = load_claim_cluster_publication
+    publish_claim_cluster_rebuild = publish_claim_cluster_rebuild
+    get_claims_review_latency_stats = get_claims_review_latency_stats
+    get_claim_clusters_by_ids = get_claim_clusters_by_ids
+    get_claim_cluster_member_counts = get_claim_cluster_member_counts
+    update_claim_clusters_watchlist_counts = update_claim_clusters_watchlist_counts
+    list_claim_clusters = list_claim_clusters
+    get_claim_cluster = get_claim_cluster
+    get_claim_cluster_link = get_claim_cluster_link
+    list_claim_cluster_links = list_claim_cluster_links
+    create_claim_cluster_link = create_claim_cluster_link
+    delete_claim_cluster_link = delete_claim_cluster_link
+    list_claim_cluster_members = list_claim_cluster_members
+    list_claim_cluster_ids_for_media = list_claim_cluster_ids_for_media
+    create_claim_cluster = create_claim_cluster
+    add_claim_to_cluster = add_claim_to_cluster
+    rebuild_claim_clusters_exact = rebuild_claim_clusters_exact
+    rebuild_claim_clusters_from_assignments = rebuild_claim_clusters_from_assignments
+    rebuild_claims_fts = rebuild_claims_fts
+    get_claims_monitoring_settings = get_claims_monitoring_settings
+    upsert_claims_monitoring_settings = upsert_claims_monitoring_settings
+    migrate_legacy_claims_monitoring_alerts = migrate_legacy_claims_monitoring_alerts
+    delete_claims_monitoring_configs_by_user = delete_claims_monitoring_configs_by_user
+    list_claims_monitoring_configs = list_claims_monitoring_configs
+    create_claims_monitoring_config = create_claims_monitoring_config
+    get_claims_monitoring_config = get_claims_monitoring_config
+    update_claims_monitoring_config = update_claims_monitoring_config
+    delete_claims_monitoring_config = delete_claims_monitoring_config
+    list_claims_monitoring_user_ids = list_claims_monitoring_user_ids
+    list_claims_monitoring_alerts = list_claims_monitoring_alerts
+    get_claims_monitoring_alert = get_claims_monitoring_alert
+    create_claims_monitoring_alert = create_claims_monitoring_alert
+    update_claims_monitoring_alert = update_claims_monitoring_alert
+    delete_claims_monitoring_alert = delete_claims_monitoring_alert
+    get_claims_monitoring_health = get_claims_monitoring_health
+    upsert_claims_monitoring_health = upsert_claims_monitoring_health
+    insert_claims_monitoring_event = insert_claims_monitoring_event
+    get_claims_monitoring_event = get_claims_monitoring_event
+    count_claims_monitoring_export_candidates = count_claims_monitoring_export_candidates
+    get_claims_monitoring_event_high_water = get_claims_monitoring_event_high_water
+    get_claims_monitoring_event_export_data_bounded = get_claims_monitoring_event_export_data_bounded
+    get_claims_monitoring_event_payload_bounded = get_claims_monitoring_event_payload_bounded
+    list_claims_monitoring_events = list_claims_monitoring_events
+    list_claims_monitoring_events_page = list_claims_monitoring_events_page
+    list_undelivered_claims_monitoring_events = list_undelivered_claims_monitoring_events
+    mark_claims_monitoring_events_delivered = mark_claims_monitoring_events_delivered
+    get_latest_claims_monitoring_event_delivery = get_latest_claims_monitoring_event_delivery
+    has_successful_claims_monitoring_event_delivery = has_successful_claims_monitoring_event_delivery
+    _resolve_email_sync_source_row_id = _resolve_email_sync_source_row_id
+    _fetch_email_sync_state_row = _fetch_email_sync_state_row
+    get_email_sync_state = get_email_sync_state
+    mark_email_sync_run_started = mark_email_sync_run_started
+    mark_email_sync_run_succeeded = mark_email_sync_run_succeeded
+    mark_email_sync_run_failed = mark_email_sync_run_failed
+    _normalize_email_label_values = staticmethod(_normalize_email_label_values)
+    _resolve_email_message_row_for_source_message = _resolve_email_message_row_for_source_message
+    apply_email_label_delta = apply_email_label_delta
+    reconcile_email_message_state = reconcile_email_message_state
+    _parse_email_operator_query = _parse_email_operator_query
+    _email_like_clause = _email_like_clause
+    search_email_messages = search_email_messages
+    get_email_message_detail = get_email_message_detail
+    _cleanup_email_orphans_for_tenant = _cleanup_email_orphans_for_tenant
+    enforce_email_retention_policy = enforce_email_retention_policy
+    hard_delete_email_tenant_data = hard_delete_email_tenant_data
+    run_email_legacy_backfill_batch = run_email_legacy_backfill_batch
+    run_email_legacy_backfill_worker = run_email_legacy_backfill_worker
+    _fetch_email_backfill_state_row = _fetch_email_backfill_state_row
+    _ensure_email_backfill_state_row = _ensure_email_backfill_state_row
+    get_email_legacy_backfill_state = get_email_legacy_backfill_state
+    _update_email_backfill_progress = _update_email_backfill_progress
+    get_data_table_counts = get_data_table_counts
+    insert_data_table_columns = insert_data_table_columns
+    list_data_table_columns = list_data_table_columns
+    soft_delete_data_table_columns = soft_delete_data_table_columns
+    insert_data_table_rows = insert_data_table_rows
+    list_data_table_rows = list_data_table_rows
+    soft_delete_data_table_rows = soft_delete_data_table_rows
+    insert_data_table_sources = insert_data_table_sources
+    list_data_table_sources = list_data_table_sources
+    soft_delete_data_table_sources = soft_delete_data_table_sources
+    soft_delete_media_file = soft_delete_media_file
+    soft_delete_media_files_for_media = soft_delete_media_files_for_media
+    insert_visual_document = insert_visual_document
+    list_visual_documents_for_media = list_visual_documents_for_media
+    soft_delete_visual_documents_for_media = soft_delete_visual_documents_for_media
+    create_tts_history_entry = create_tts_history_entry
+    _build_tts_history_filters = _build_tts_history_filters
+    list_tts_history = list_tts_history
+    count_tts_history = count_tts_history
+    get_tts_history_entry = get_tts_history_entry
+    update_tts_history_favorite = update_tts_history_favorite
+    soft_delete_tts_history_entry = soft_delete_tts_history_entry
+    mark_tts_history_artifacts_deleted_for_output = mark_tts_history_artifacts_deleted_for_output
+    mark_tts_history_artifacts_deleted_for_file_id = mark_tts_history_artifacts_deleted_for_file_id
+    purge_tts_history_for_user = purge_tts_history_for_user
+    list_tts_history_user_ids = list_tts_history_user_ids
+    create_audio_preset = create_audio_preset
+    list_audio_presets = list_audio_presets
+    count_audio_presets = count_audio_presets
+    get_audio_preset = get_audio_preset
+    update_audio_preset = update_audio_preset
+    soft_delete_audio_preset = soft_delete_audio_preset
+    get_connection = get_connection
+    read_media_clone_snapshots = read_media_clone_snapshots
+    read_operation_owned_clone_media_readiness = read_operation_owned_clone_media_readiness
+    read_operation_owned_clone_media_publication_state = read_operation_owned_clone_media_publication_state
+    insert_operation_owned_clone_media = insert_operation_owned_clone_media
+    delete_operation_owned_clone_media = delete_operation_owned_clone_media
+    list_operation_owned_clone_media = list_operation_owned_clone_media
+    confirm_operation_owned_clone_media = confirm_operation_owned_clone_media
+    close_connection = close_connection
+    release_context_connection = release_context_connection
+    _execute_with_connection = _execute_with_connection
+    _executemany_with_connection = _executemany_with_connection
+    _fetchone_with_connection = _fetchone_with_connection
+    _fetchall_with_connection = _fetchall_with_connection
+    execute_query = execute_query
+    execute_many = execute_many
+    _update_fts_media = _update_fts_media
+    _delete_fts_media = _delete_fts_media
+    _update_fts_keyword = _update_fts_keyword
+    _delete_fts_keyword = _delete_fts_keyword
+    sync_get_media_fts_values = sync_get_media_fts_values
+    sync_refresh_fts_for_entity = sync_refresh_fts_for_entity
+    ensure_chunk_fts = ensure_chunk_fts
+    maybe_rebuild_chunk_fts_if_empty = maybe_rebuild_chunk_fts_if_empty
+    _apply_sqlite_connection_pragmas = apply_sqlite_connection_pragmas
+    __init__ = initialize_media_database
+    initialize_db = initialize_db
+    _ensure_sqlite_backend = _ensure_sqlite_backend
+    backup_database = backup_database
+    _backup_non_sqlite_database = _backup_non_sqlite_database
+    _resolve_backend = _resolve_backend
+    seed_builtin_templates = seed_builtin_templates
+    add_keyword = add_keyword
+    fetch_media_for_keywords = fetch_media_for_keywords
+    soft_delete_document_version = soft_delete_document_version
+    soft_delete_keyword = soft_delete_keyword
+    update_media_reprocess_state = update_media_reprocess_state
+    update_chunking_template = update_chunking_template
+    update_keywords_for_media = update_keywords_for_media
+
 
 __all__ = ["MediaDatabase"]

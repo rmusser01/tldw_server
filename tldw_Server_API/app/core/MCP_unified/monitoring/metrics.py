@@ -49,6 +49,23 @@ class MetricData:
     description: str = ""
 
 
+
+def _sanitize_label(value: str, *, max_len: int = 32) -> str:
+    """Bucket a free-form label value to bounded ASCII label syntax.
+
+    Lowercase, keep ASCII alphanumerics/underscore, collapse repeated
+    underscores, truncate; collapse empties to 'other'. Values like exception
+    messages never become metric keys verbatim.
+    """
+    cleaned = "".join(
+        ch if (ch.isascii() and (ch.isalnum() or ch == "_")) else "_"
+        for ch in str(value).lower()
+    )
+    while "__" in cleaned:
+        cleaned = cleaned.replace("__", "_")
+    cleaned = cleaned.strip("_")[:max_len].rstrip("_")
+    return cleaned or "other"
+
 class MetricsCollector:
     """
     Centralized metrics collection for MCP.
@@ -66,12 +83,40 @@ class MetricsCollector:
         {"allow", "warn", "require_approval", "deny", "error", "unknown"}
     )
     _ALLOWED_GOVERNANCE_ROLLOUT_MODES = frozenset({"off", "shadow", "enforce"})
+    _ALLOWED_IDEMPOTENCY_DEGRADED_STAGES = frozenset(
+        {
+            "serialization",
+            "result_size",
+            "local_commit",
+            "redis_connect",
+            "redis_binding",
+            "redis_result_read",
+            "redis_lock_acquire",
+            "redis_result_write",
+            "redis_release",
+            "finalize_timeout",
+            "finalizer_stuck",
+            "shutdown_execution_timeout",
+            "unknown",
+        }
+    )
+
+    _OVERFLOW_METRIC_KEYS = frozenset(
+        {"connection_error_other", "ws_session_closure_other"}
+    )
 
     def __init__(self, enable_prometheus: bool = True):
         self.enable_prometheus = enable_prometheus and PROMETHEUS_AVAILABLE
 
         # Internal metrics storage
         self._metrics: dict[str, deque] = defaultdict(lambda: deque(maxlen=1000))
+        # Label-value sanitization + key caps: free-form driver/WS strings become
+        # dict keys and Prometheus label sets below; overflow routes to a fixed
+        # 'other' bucket so neither self._metrics nor Prometheus cardinality can
+        # grow without bound.
+        self._MAX_METRIC_KEYS = 512
+        self._prom_connection_error_labels: set[tuple[str, str]] = set()
+        self._prom_ws_closure_labels: set[str] = set()
         self._metric_definitions: dict[str, MetricData] = {}
 
         # Prometheus metrics (if available)
@@ -220,6 +265,12 @@ class MetricsCollector:
             ['module', 'tool'],
             registry=self.registry
         )
+        self.idempotency_degraded = Counter(
+            'mcp_idempotency_degraded_total',
+            'Total degraded idempotency persistence events',
+            ['stage'],
+            registry=self.registry
+        )
 
         # Governance checks
         self.governance_checks = Counter(
@@ -326,35 +377,92 @@ class MetricsCollector:
         if self.enable_prometheus:
             self.active_connections.labels(type=connection_type).set(count)
 
+    def _bounded_metric_key(self, key: str, overflow_key: str) -> str:
+        """Return ``key`` when within ``_MAX_METRIC_KEYS``, otherwise ``overflow_key``."""
+        if key in self._metrics or key == overflow_key:
+            return key
+        missing_overflow = sum(
+            1 for k in self._OVERFLOW_METRIC_KEYS if k not in self._metrics
+        )
+        limit = max(1, self._MAX_METRIC_KEYS - missing_overflow)
+        if len(self._metrics) >= limit:
+            return overflow_key
+        return key
+
+    def _bounded_prom_label(
+        self,
+        seen: set[Any],
+        label_key: Any,
+        overflow_key: Any,
+    ) -> Any:
+        """Bound tracked Prometheus label combinations to ``_MAX_METRIC_KEYS``."""
+        if label_key in seen:
+            return label_key
+        if label_key == overflow_key:
+            seen.add(overflow_key)
+            return overflow_key
+        reserve = 0 if overflow_key in seen else 1
+        limit = max(1, self._MAX_METRIC_KEYS - reserve)
+        if len(seen) >= limit:
+            seen.add(overflow_key)
+            return overflow_key
+        seen.add(label_key)
+        return label_key
+
     def record_connection_error(self, connection_type: str, error: str):
         """Record a connection error"""
-        # Internal metrics
+        safe_type = _sanitize_label(connection_type)
+        safe_error = _sanitize_label(error, max_len=64)
+        overflow_key = "connection_error_other"
+        metric_key = self._bounded_metric_key(
+            f"connection_error_{safe_type}",
+            overflow_key,
+        )
+        metric_type = "other" if metric_key == overflow_key else safe_type
+        # Internal metrics (error text stays a label VALUE, never a key)
         metric = MetricData(
-            name=f"connection_error_{connection_type}",
+            name=metric_key,
             type=MetricType.COUNTER,
             value=1,
-            labels={"type": connection_type, "error": error}
+            labels={"type": metric_type, "error": safe_error}
         )
-        self._metrics[f"connection_error_{connection_type}"].append(metric)
+        self._metrics[metric_key].append(metric)
 
         # Prometheus metrics
         if self.enable_prometheus:
+            prom_type, prom_error = self._bounded_prom_label(
+                self._prom_connection_error_labels,
+                (safe_type, safe_error),
+                ("other", "other"),
+            )
             self.connection_errors.labels(
-                type=connection_type,
-                error=error
+                type=prom_type,
+                error=prom_error,
             ).inc()
 
     def record_ws_session_closure(self, reason: str):
         """Record a WS session closure (e.g., idle, session_rate)."""
+        safe_reason = _sanitize_label(reason)
+        overflow_key = "ws_session_closure_other"
+        metric_key = self._bounded_metric_key(
+            f"ws_session_closure_{safe_reason}",
+            overflow_key,
+        )
+        metric_reason = "other" if metric_key == overflow_key else safe_reason
         metric = MetricData(
-            name=f"ws_session_closure_{reason}",
+            name=metric_key,
             type=MetricType.COUNTER,
             value=1,
-            labels={"reason": reason}
+            labels={"reason": metric_reason}
         )
-        self._metrics[f"ws_session_closure_{reason}"].append(metric)
+        self._metrics[metric_key].append(metric)
         if self.enable_prometheus:
-            self.ws_session_closures.labels(reason=reason).inc()
+            prom_reason = self._bounded_prom_label(
+                self._prom_ws_closure_labels,
+                safe_reason,
+                "other",
+            )
+            self.ws_session_closures.labels(reason=prom_reason).inc()
 
     def record_ws_rejection(self, reason: str, ip_bucket: str = "unknown"):
         """Record a WebSocket rejection (e.g., per-IP cap)."""
@@ -418,6 +526,23 @@ class MetricsCollector:
         self._metrics["idempotency_miss"].append(metric)
         if self.enable_prometheus:
             self.idempotency_misses.labels(module=module, tool=tool).inc()
+
+    def record_idempotency_degraded(self, stage: str) -> None:
+        """Record a degradation using a bounded stage label."""
+        normalized_stage = (
+            stage
+            if stage in self._ALLOWED_IDEMPOTENCY_DEGRADED_STAGES
+            else "unknown"
+        )
+        metric = MetricData(
+            name="idempotency_degraded",
+            type=MetricType.COUNTER,
+            value=1,
+            labels={"stage": normalized_stage},
+        )
+        self._metrics["idempotency_degraded"].append(metric)
+        if self.enable_prometheus:
+            self.idempotency_degraded.labels(stage=normalized_stage).inc()
 
     @staticmethod
     def _normalize_governance_label(

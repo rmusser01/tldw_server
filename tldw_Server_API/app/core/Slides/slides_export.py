@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import os
@@ -19,10 +20,18 @@ from loguru import logger
 
 try:
     import bleach  # type: ignore
-    from bleach.css_sanitizer import CSSSanitizer  # type: ignore
-except Exception:  # pragma: no cover - bleach is a declared dependency
+except ImportError:  # pragma: no cover - bleach is a declared dependency
     bleach = None
+
+try:
+    from bleach.css_sanitizer import CSSSanitizer  # type: ignore
+except ImportError:  # pragma: no cover - CSS sanitizer depends on optional tinycss2
     CSSSanitizer = None  # type: ignore
+
+try:
+    import tinycss2  # type: ignore
+except ImportError:  # pragma: no cover - direct dependency is smoke tested elsewhere
+    tinycss2 = None  # type: ignore
 
 try:
     import markdown  # type: ignore
@@ -30,11 +39,11 @@ except Exception as exc:  # pragma: no cover - markdown is a declared dependency
     raise RuntimeError("markdown package is required for slides export") from exc
 
 try:
-    from playwright.sync_api import Error as PlaywrightError  # type: ignore
-    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError  # type: ignore
-    from playwright.sync_api import sync_playwright  # type: ignore
+    from playwright.async_api import Error as PlaywrightError  # type: ignore
+    from playwright.async_api import TimeoutError as PlaywrightTimeoutError  # type: ignore
+    from playwright.async_api import async_playwright  # type: ignore
 except Exception:  # pragma: no cover - playwright is an optional dependency
-    sync_playwright = None
+    async_playwright = None
     PlaywrightError = Exception  # type: ignore
     PlaywrightTimeoutError = TimeoutError  # type: ignore
 
@@ -45,6 +54,12 @@ from tldw_Server_API.app.core.Slides.slides_assets import (
     resolve_slide_asset,
 )
 from tldw_Server_API.app.core.Slides.slides_images import SlidesImageError, validate_images_payload
+from tldw_Server_API.app.core.Slides.visual_style_generation import (
+    compile_block_fallback,
+    slide_body_with_visuals,
+    stat_value_text,
+    visual_blocks,
+)
 from tldw_Server_API.app.core.Slides.visual_style_packs import render_pack_custom_css
 from tldw_Server_API.app.core.testing import is_truthy
 
@@ -183,6 +198,7 @@ _ALLOWED_CSS_PROPERTIES = [
     "left",
     "width",
 ]
+_CSS_FUNCTION_TYPE = "function"
 
 _PDF_FORMAT_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 _PDF_DIMENSION_RE = re.compile(r"^\d+(\.\d+)?(px|in|cm|mm)$")
@@ -398,14 +414,14 @@ def _render_image_html(image: dict[str, Any]) -> str:
     if isinstance(height, int):
         attrs += f' height="{height}"'
     src = f"data:{image['mime']};base64,{image['data_b64']}"
-    return f"<img src=\"{src}\"{attrs} />"
+    return f'<img src="{src}"{attrs} />'
 
 
 def _render_images_html(images: list[dict[str, Any]]) -> str:
     if not images:
         return ""
     rendered = "\n".join(_render_image_html(image) for image in images)
-    return f"<div class=\"slide-images\">\n{rendered}\n</div>"
+    return f'<div class="slide-images">\n{rendered}\n</div>'
 
 
 def _render_image_markdown(image: dict[str, Any]) -> str:
@@ -429,21 +445,87 @@ def _sanitize_markdown(markdown_text: str) -> str:
     )
 
 
+def _json_for_inline_script(value: Any) -> str:
+    return (
+        json.dumps(value, ensure_ascii=True)
+        .replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def _css_tokens_contain_url(tokens: Iterable[Any]) -> bool:
+    """Reject URL values after tinycss2 has normalized CSS escapes."""
+
+    for token in tokens:
+        token_type = getattr(token, "type", None)
+        if token_type in {"url", "bad-url"}:
+            return True
+        if token_type == _CSS_FUNCTION_TYPE:
+            name = getattr(token, "lower_name", None) or getattr(token, "name", None)
+            if isinstance(name, str) and name.casefold() == "url":
+                return True
+            arguments = getattr(token, "arguments", None)
+            if isinstance(arguments, list) and _css_tokens_contain_url(arguments):
+                return True
+        content = getattr(token, "content", None)
+        if isinstance(content, list) and _css_tokens_contain_url(content):
+            return True
+    return False
+
+
+def _parse_css_rules_without_urls(css_text: str) -> list[Any]:
+    """Parse a stylesheet and reject every normalized URL-bearing token."""
+
+    rules = tinycss2.parse_stylesheet(
+        css_text,
+        skip_comments=False,
+        skip_whitespace=False,
+    )
+    for rule in rules:
+        if getattr(rule, "type", None) == "error":
+            raise SlidesExportInputError("custom_css_rule_blocked")
+        prelude = getattr(rule, "prelude", None)
+        content = getattr(rule, "content", None)
+        if (isinstance(prelude, list) and _css_tokens_contain_url(prelude)) or (
+            isinstance(content, list) and _css_tokens_contain_url(content)
+        ):
+            raise SlidesExportInputError("custom_css_url_blocked")
+    return rules
+
+
 def _sanitize_custom_css(css_text: str | None) -> str | None:
     if not css_text:
+        return None
+    if CSSSanitizer is None or tinycss2 is None:
         return None
     if re.search(r"@import", css_text, flags=re.IGNORECASE):
         raise SlidesExportInputError("custom_css_import_blocked")
     if re.search(r"url\s*\(", css_text, flags=re.IGNORECASE):
         raise SlidesExportInputError("custom_css_url_blocked")
-    cleaned = css_text
-    if CSSSanitizer is not None:
-        try:
-            sanitizer = CSSSanitizer(allowed_css_properties=_ALLOWED_CSS_PROPERTIES)
-            cleaned = sanitizer.sanitize_css(css_text)
-        except Exception as exc:
-            logger.warning("slides export: css sanitizer failed: {}", exc)
-            cleaned = ""
+    cleaned = ""
+    try:
+        sanitizer = CSSSanitizer(allowed_css_properties=_ALLOWED_CSS_PROPERTIES)
+        rules = _parse_css_rules_without_urls(css_text)
+        sanitized_rules: list[str] = []
+        for rule in rules:
+            if rule.type in {"comment", "whitespace"}:
+                sanitized_rules.append(tinycss2.serialize([rule]))
+                continue
+            if rule.type != "qualified-rule":
+                raise SlidesExportInputError("custom_css_rule_blocked")
+            declarations = sanitizer.sanitize_css(tinycss2.serialize(rule.content)).strip()
+            if declarations:
+                sanitized_rules.append(f"{tinycss2.serialize(rule.prelude).strip()} {{{declarations}}}")
+        cleaned = "".join(sanitized_rules)
+        _parse_css_rules_without_urls(cleaned)
+    except SlidesExportInputError:
+        raise
+    except Exception:
+        logger.warning("slides export: css sanitizer failed")
+        cleaned = ""
     cleaned = cleaned.replace("\x00", "").strip()
     return cleaned or None
 
@@ -456,100 +538,6 @@ def _normalize_text_block(text: str | None) -> str:
     lines = [" ".join(line.split()) for line in str(text).splitlines()]
     normalized = "\n".join(line for line in lines if line)
     return normalized.strip()
-
-
-def _extract_visual_blocks(slide: Any) -> list[dict[str, Any]]:
-    """Extract normalized visual block metadata from a slide payload."""
-
-    metadata = _get_slide_value(slide, "metadata", {}) or {}
-    if not isinstance(metadata, dict):
-        return []
-    blocks = metadata.get("visual_blocks")
-    if not isinstance(blocks, list):
-        return []
-    normalized: list[dict[str, Any]] = []
-    for block in blocks:
-        if isinstance(block, dict):
-            normalized.append(dict(block))
-    return normalized
-
-
-def _compile_visual_block_fallback(block: dict[str, Any]) -> list[str]:
-    """Compile a visual block into plain-text fallback lines for markdown exports."""
-
-    block_type = str(block.get("type") or "").strip()
-    if block_type == "timeline":
-        items = block.get("items")
-        if not isinstance(items, list):
-            return []
-        lines: list[str] = []
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            label = str(item.get("label") or item.get("date") or item.get("year") or "").strip()
-            title = str(item.get("title") or item.get("name") or "").strip()
-            description = str(item.get("description") or item.get("summary") or "").strip()
-            headline = ": ".join(part for part in (label, title) if part)
-            if not headline:
-                headline = "Timeline event"
-            line = f"- {headline}"
-            if description:
-                line += f" - {description}"
-            lines.append(line)
-        return lines
-    if block_type == "comparison_matrix":
-        rows = block.get("rows")
-        if not isinstance(rows, list):
-            return []
-        lines = []
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            label = str(row.get("label") or row.get("name") or row.get("topic") or "").strip()
-            values = row.get("values")
-            summary = str(row.get("summary") or row.get("description") or "").strip()
-            value_text = ", ".join(str(item) for item in values) if isinstance(values, list) else ""
-            details = summary or value_text
-            headline = label or "Comparison"
-            line = f"- {headline}"
-            if details:
-                line += f": {details}"
-            lines.append(line)
-        return lines
-    if block_type == "process_flow":
-        steps = block.get("steps")
-        if not isinstance(steps, list):
-            return []
-        lines = []
-        for index, step in enumerate(steps, start=1):
-            if not isinstance(step, dict):
-                continue
-            title = str(step.get("title") or step.get("name") or f"Step {index}").strip()
-            description = str(step.get("description") or step.get("summary") or "").strip()
-            line = f"{index}. {title}"
-            if description:
-                line += f" - {description}"
-            lines.append(line)
-        return lines
-    if block_type == "stat_group":
-        items = block.get("items")
-        if not isinstance(items, list):
-            return []
-        lines = []
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            label = str(item.get("label") or item.get("name") or "Metric").strip()
-            value = str(item.get("value") or item.get("stat") or "").strip()
-            context = str(item.get("context") or item.get("description") or "").strip()
-            line = f"- {label}"
-            if value:
-                line += f": {value}"
-            if context:
-                line += f" - {context}"
-            lines.append(line)
-        return lines
-    return []
 
 
 def _render_timeline_block(block: dict[str, Any]) -> str:
@@ -580,9 +568,7 @@ def _render_timeline_block(block: dict[str, Any]) -> str:
         return ""
     return (
         '<div class="visual-block visual-block--timeline" data-visual-block-type="timeline">'
-        '<ol class="visual-block-list">'
-        + "".join(rendered_items)
-        + "</ol></div>"
+        '<ol class="visual-block-list">' + "".join(rendered_items) + "</ol></div>"
     )
 
 
@@ -612,9 +598,7 @@ def _render_comparison_matrix_block(block: dict[str, Any]) -> str:
         return ""
     return (
         '<div class="visual-block visual-block--comparison" data-visual-block-type="comparison_matrix">'
-        '<table class="visual-block-table"><tbody>'
-        + "".join(rendered_rows)
-        + "</tbody></table></div>"
+        '<table class="visual-block-table"><tbody>' + "".join(rendered_rows) + "</tbody></table></div>"
     )
 
 
@@ -639,9 +623,7 @@ def _render_process_flow_block(block: dict[str, Any]) -> str:
         return ""
     return (
         '<div class="visual-block visual-block--process" data-visual-block-type="process_flow">'
-        '<ol class="visual-block-list">'
-        + "".join(rendered_steps)
-        + "</ol></div>"
+        '<ol class="visual-block-list">' + "".join(rendered_steps) + "</ol></div>"
     )
 
 
@@ -656,7 +638,7 @@ def _render_stat_group_block(block: dict[str, Any]) -> str:
         if not isinstance(item, dict):
             continue
         label = escape(str(item.get("label") or item.get("name") or "Metric").strip())
-        value = escape(str(item.get("value") or item.get("stat") or "").strip())
+        value = escape(stat_value_text(item))
         context = escape(str(item.get("context") or item.get("description") or "").strip())
         if not (label or value or context):
             continue
@@ -673,9 +655,7 @@ def _render_stat_group_block(block: dict[str, Any]) -> str:
         return ""
     return (
         '<div class="visual-block visual-block--stats" data-visual-block-type="stat_group">'
-        '<dl class="visual-block-stats">'
-        + "".join(rendered_items)
-        + "</dl></div>"
+        '<dl class="visual-block-stats">' + "".join(rendered_items) + "</dl></div>"
     )
 
 
@@ -688,7 +668,6 @@ def _render_visual_blocks_html(blocks: list[dict[str, Any]]) -> tuple[str, bool,
     fallback_lines: list[str] = []
     rendered_count = 0
     for block in blocks:
-        fallback_lines.extend(_compile_visual_block_fallback(block))
         block_type = str(block.get("type") or "").strip()
         if block_type == "timeline":
             html = _render_timeline_block(block)
@@ -702,6 +681,7 @@ def _render_visual_blocks_html(blocks: list[dict[str, Any]]) -> tuple[str, bool,
             html = ""
         if html:
             rendered_html.append(html)
+            fallback_lines.extend(compile_block_fallback(block))
             rendered_count += 1
     return "\n".join(rendered_html), rendered_count == len(blocks) and bool(rendered_html), "\n".join(fallback_lines)
 
@@ -850,20 +830,20 @@ def _render_sections(
         content = _get_slide_value(slide, "content", "")
         notes = _get_slide_value(slide, "speaker_notes")
         images = _extract_images(slide, asset_resolver=asset_resolver)
-        visual_blocks = _extract_visual_blocks(slide)
+        blocks = visual_blocks(_get_slide_value(slide, "metadata", {}))
         images_html = _render_images_html(images)
-        visual_blocks_html, rendered_all_blocks, fallback_text = _render_visual_blocks_html(visual_blocks)
+        visual_blocks_html, rendered_all_blocks, fallback_text = _render_visual_blocks_html(blocks)
 
         title_html = f"<h2>{escape(str(title))}</h2>" if title else ""
         suppress_content = rendered_all_blocks and _content_is_structured_fallback(content, fallback_text)
         content_html = _sanitize_markdown(str(content or "")) if content and not suppress_content else ""
         body_html = "".join(part for part in (content_html, visual_blocks_html, images_html) if part)
-        notes_html = f"<aside class=\"notes\">{escape(str(notes))}</aside>" if notes else ""
+        notes_html = f'<aside class="notes">{escape(str(notes))}</aside>' if notes else ""
 
         section = (
-            f"      <section data-layout=\"{layout}\">\n"
+            f'      <section data-layout="{layout}">\n'
             f"        {title_html}\n"
-            f"        <div class=\"content\">{body_html}</div>\n"
+            f'        <div class="content">{body_html}</div>\n'
             f"        {notes_html}\n"
             f"      </section>"
         )
@@ -881,7 +861,7 @@ def _render_index_html(
     visual_style_snapshot: dict[str, Any] | None = None,
     asset_resolver: SlideAssetResolver | None = None,
 ) -> str:
-    css_link = "  <link rel=\"stylesheet\" href=\"assets/custom.css\">\n" if include_custom_css else ""
+    css_link = '  <link rel="stylesheet" href="assets/custom.css">\n' if include_custom_css else ""
     title_html = escape(title or "Presentation")
     sections_html = _render_sections(slides, asset_resolver=asset_resolver)
     reveal_attrs = _render_style_shell_attrs(visual_style_snapshot)
@@ -889,20 +869,20 @@ def _render_index_html(
         "<!DOCTYPE html>\n"
         "<html>\n"
         "<head>\n"
-        "  <meta charset=\"utf-8\">\n"
+        '  <meta charset="utf-8">\n'
         f"  <title>{title_html}</title>\n"
-        "  <link rel=\"stylesheet\" href=\"assets/reveal/reveal.css\">\n"
-        f"  <link rel=\"stylesheet\" href=\"assets/reveal/theme/{escape(theme)}.css\">\n"
+        '  <link rel="stylesheet" href="assets/reveal/reveal.css">\n'
+        f'  <link rel="stylesheet" href="assets/reveal/theme/{escape(theme)}.css">\n'
         f"{css_link}"
         "</head>\n"
         "<body>\n"
-        f"  <div class=\"reveal\"{reveal_attrs}>\n"
-        "    <div class=\"slides\">\n"
+        f'  <div class="reveal"{reveal_attrs}>\n'
+        '    <div class="slides">\n'
         f"{sections_html}\n"
         "    </div>\n"
         "  </div>\n"
-        "  <script src=\"assets/reveal/reveal.js\"></script>\n"
-        "  <script src=\"assets/reveal/plugin/notes/notes.js\"></script>\n"
+        '  <script src="assets/reveal/reveal.js"></script>\n'
+        '  <script src="assets/reveal/plugin/notes/notes.js"></script>\n'
         "  <script>\n"
         f"    const settings = {settings_json};\n"
         "    settings.plugins = [ RevealNotes ];\n"
@@ -926,7 +906,7 @@ def export_presentation_bundle(
 ) -> bytes:
     resolved_assets = _resolve_assets_dir(assets_dir)
     _validate_reveal_assets(resolved_assets, theme)
-    settings_json = json.dumps(settings or {}, ensure_ascii=True)
+    settings_json = _json_for_inline_script(settings or {})
     sanitized_css = _sanitize_custom_css(
         _compose_export_css(custom_css=custom_css, visual_style_snapshot=visual_style_snapshot)
     )
@@ -981,7 +961,9 @@ def export_presentation_markdown(
     for slide in _sorted_slides(slides):
         layout = str(_get_slide_value(slide, "layout", "content"))
         slide_title = _get_slide_value(slide, "title")
-        content = _get_slide_value(slide, "content", "")
+        content = slide_body_with_visuals(
+            str(_get_slide_value(slide, "content", "") or ""), visual_blocks(_get_slide_value(slide, "metadata", {}))
+        )
         notes = _get_slide_value(slide, "speaker_notes")
         images = _extract_images(slide, asset_resolver=asset_resolver)
         if layout in {"title", "section"} and slide_title:
@@ -1030,7 +1012,7 @@ def export_presentation_pdf(
 
     resolved_assets = _resolve_assets_dir(assets_dir)
     _validate_reveal_assets(resolved_assets, theme)
-    settings_json = json.dumps(settings or {}, ensure_ascii=True)
+    settings_json = _json_for_inline_script(settings or {})
     sanitized_css = _sanitize_custom_css(
         _compose_export_css(custom_css=custom_css, visual_style_snapshot=visual_style_snapshot)
     )
@@ -1046,7 +1028,7 @@ def export_presentation_pdf(
     if max_html_bytes and len(index_html.encode("utf-8")) > max_html_bytes:
         raise SlidesExportInputError("pdf_html_too_large")
 
-    if sync_playwright is None:
+    if async_playwright is None:
         raise SlidesExportError("playwright_unavailable")
 
     pdf_settings = _normalize_pdf_options(pdf_options)
@@ -1064,28 +1046,55 @@ def export_presentation_pdf(
 
         pdf_url = (base_dir / "index.html").resolve().as_uri() + "?print-pdf"
 
-        try:
-            with sync_playwright() as playwright:
-                browser = playwright.chromium.launch(headless=True)
+        async def render_pdf() -> bytes:
+            playwright = await async_playwright().start()
+            browser = None
+            primary_error = None
+            try:
+                browser = await playwright.chromium.launch(headless=True)
+                page = await browser.new_page()
+                page.set_default_timeout(timeout_ms)
+                # Reveal's general readiness precedes its asynchronous print layout.
+                await page.add_init_script(
+                    "document.addEventListener('pdf-ready', () => {"
+                    "window.__tldwSlidesPdfReady = true;"
+                    "}, {capture: true, once: true});"
+                )
+                await page.goto(pdf_url, wait_until="load", timeout=timeout_ms)
                 try:
-                    page = browser.new_page()
-                    page.set_default_timeout(timeout_ms)
-                    page.goto(pdf_url, wait_until="load", timeout=timeout_ms)
+                    await page.emulate_media(media="print")
+                except PlaywrightError:
+                    logger.debug("slides export: emulate_media not supported by playwright")
+                await page.wait_for_function(
+                    "window.__tldwSlidesPdfReady === true",
+                    timeout=timeout_ms,
+                )
+                # Page.pdf has no timeout option and ignores the page default.
+                async with asyncio.timeout(timeout_ms / 1000) as deadline:
+                    pdf_bytes = await page.pdf(**pdf_settings)
+                if deadline.expired():
+                    raise TimeoutError("PDF rendering exceeded its deadline")
+            except BaseException as exc:  # noqa: BLE001 -- retain the primary outcome while releasing both owned resources.
+                primary_error = exc
+            finally:
+                cleanups = [playwright.stop]
+                if browser is not None:
+                    cleanups.insert(0, browser.close)
+                for cleanup in cleanups:
                     try:
-                        page.emulate_media(media="print")
-                    except PlaywrightError:
-                        logger.debug("slides export: emulate_media not supported by playwright")
-                    try:
-                        page.wait_for_function(
-                            "window.Reveal && window.Reveal.isReady && window.Reveal.isReady()",
-                            timeout=timeout_ms,
-                        )
-                    except PlaywrightTimeoutError:
-                        logger.warning("slides export: reveal did not signal ready before timeout")
-                    pdf_bytes = page.pdf(timeout=timeout_ms, **pdf_settings)
-                finally:
-                    browser.close()
-        except PlaywrightTimeoutError as exc:
+                        await cleanup()
+                    except BaseException as exc:  # noqa: BLE001 -- a failed close cannot prevent the remaining owner from releasing.
+                        if primary_error is None:
+                            primary_error = exc
+                        else:
+                            primary_error.add_note(f"PDF cleanup failed: {type(exc).__name__}")
+            if primary_error is not None:
+                raise primary_error
+            return pdf_bytes
+
+        try:
+            pdf_bytes = asyncio.run(render_pdf())
+        except (PlaywrightTimeoutError, TimeoutError) as exc:
             raise SlidesExportError("pdf_timeout") from exc
         except PlaywrightError as exc:
             raise SlidesExportError("pdf_render_failed") from exc
@@ -1096,4 +1105,4 @@ def export_presentation_pdf(
 
 
 def export_presentation_json(payload: dict[str, Any]) -> str:
-    return json.dumps(payload, ensure_ascii=True, indent=2)
+    return json.dumps(payload, ensure_ascii=False, indent=2)

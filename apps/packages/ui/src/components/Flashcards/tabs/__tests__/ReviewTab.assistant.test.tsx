@@ -44,6 +44,19 @@ const speechRecognitionState = {
   resetTranscript: vi.fn()
 }
 
+const createDeferred = <T,>() => {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise
+  })
+  return { promise, resolve }
+}
+
+vi.mock("@/services/service-prompts", async importOriginal => ({
+  ...await importOriginal<typeof import("@/services/service-prompts")>(),
+  ...await import("./review-scope-fixture")
+}))
+
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (
@@ -90,7 +103,7 @@ vi.mock("../../hooks", () => ({
   useCramQueueQuery: vi.fn(),
   useReviewQuery: vi.fn(),
   useReviewFlashcardMutation: vi.fn(),
-  useEndFlashcardReviewSessionMutation: vi.fn(),
+  useEndFlashcardReviewSessionMutation: vi.fn(() => ({ mutateAsync: vi.fn().mockResolvedValue({ id: 77 }), isPending: false })),
   useRecentFlashcardReviewSessionsQuery: vi.fn(() => ({
     data: [],
     isLoading: false,
@@ -139,6 +152,7 @@ if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
 
 describe("ReviewTab study assistant panel", () => {
   let assistantQueryState: any
+  let activeReviewCard: any
 
   beforeEach(() => {
     vi.clearAllMocks()
@@ -152,30 +166,31 @@ describe("ReviewTab study assistant panel", () => {
       isLoading: false
     } as any)
     vi.mocked(useCramQueueQuery).mockReturnValue({ data: [] } as any)
-    vi.mocked(useReviewQuery).mockReturnValue({
-      data: {
-        uuid: "card-1",
-        deck_id: 1,
-        front: "What filters blood?",
-        back: "The glomerulus.",
-        notes: null,
-        extra: null,
-        is_cloze: false,
-        tags: ["renal"],
-        ef: 2.5,
-        interval_days: 2,
-        repetitions: 1,
-        lapses: 0,
-        due_at: null,
-        last_reviewed_at: null,
-        last_modified: null,
-        deleted: false,
-        client_id: "test",
-        version: 2,
-        model_type: "basic",
-        reverse: false
-      }
-    } as any)
+    activeReviewCard = {
+      uuid: "card-1",
+      deck_id: 1,
+      front: "What filters blood?",
+      back: "The glomerulus.",
+      notes: null,
+      extra: null,
+      is_cloze: false,
+      tags: ["renal"],
+      ef: 2.5,
+      interval_days: 2,
+      repetitions: 1,
+      lapses: 0,
+      due_at: null,
+      last_reviewed_at: null,
+      last_modified: null,
+      deleted: false,
+      client_id: "test",
+      version: 2,
+      model_type: "basic",
+      reverse: false
+    }
+    vi.mocked(useReviewQuery).mockImplementation(() => ({
+      data: activeReviewCard
+    } as any))
     vi.mocked(useReviewFlashcardMutation).mockReturnValue({
       mutateAsync: vi.fn(),
       isPending: false
@@ -310,8 +325,54 @@ describe("ReviewTab study assistant panel", () => {
       />
     )
 
+  const openReviewHelp = () => {
+    fireEvent.click(screen.getByTestId("flashcards-review-assistant-toggle"))
+  }
+
+  const openAssistantPanel = () => {
+    openReviewHelp()
+    fireEvent.click(screen.getByTestId("flashcards-study-assistant-toggle"))
+  }
+
+  it("keeps review recall first and resets explicit help when the active card changes", async () => {
+    const { rerender } = renderReviewTab()
+
+    expect(screen.getByRole("button", { name: "Show answer (Space)" })).toBeInTheDocument()
+    expect(screen.queryByTestId("flashcards-review-study-assistant")).not.toBeInTheDocument()
+    expect(screen.getByTestId("flashcards-review-assistant-toggle")).toHaveTextContent("Need help?")
+
+    openReviewHelp()
+
+    expect(screen.getByTestId("flashcards-review-study-assistant")).toBeInTheDocument()
+    expect(screen.getByTestId("flashcards-review-assistant-toggle")).toHaveTextContent("Hide help")
+
+    activeReviewCard = {
+      ...activeReviewCard,
+      uuid: "card-2",
+      front: "What reabsorbs glucose?",
+      back: "The proximal tubule."
+    }
+    rerender(
+      <ReviewTab
+        onNavigateToCreate={() => {}}
+        onNavigateToImport={() => {}}
+        reviewDeckId={1}
+        onReviewDeckChange={() => {}}
+        isActive
+      />
+    )
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("flashcards-review-study-assistant")).not.toBeInTheDocument()
+    })
+    expect(screen.getByTestId("flashcards-review-assistant-toggle")).toHaveTextContent("Need help?")
+    expect(screen.getByText("What reabsorbs glucose?")).toBeInTheDocument()
+  })
+
   it("keeps assistant actions collapsed before answer reveal and expands on demand", () => {
     renderReviewTab()
+
+    openReviewHelp()
 
     expect(screen.getByTestId("flashcards-review-study-assistant")).toBeInTheDocument()
     expect(screen.getByText("Need help understanding this card?")).toBeInTheDocument()
@@ -332,7 +393,7 @@ describe("ReviewTab study assistant panel", () => {
     })
     renderReviewTab()
 
-    fireEvent.click(screen.getByTestId("flashcards-study-assistant-toggle"))
+    openAssistantPanel()
     fireEvent.click(screen.getByRole("button", { name: "Explain" }))
 
     await waitFor(() => {
@@ -349,7 +410,7 @@ describe("ReviewTab study assistant panel", () => {
     })
     renderReviewTab()
 
-    fireEvent.click(screen.getByTestId("flashcards-study-assistant-toggle"))
+    openAssistantPanel()
     fireEvent.click(screen.getByRole("button", { name: "Fact-check me" }))
     expect(assistantMutateAsync).not.toHaveBeenCalled()
     expect(screen.getByText("Confirm transcript")).toBeInTheDocument()
@@ -374,7 +435,7 @@ describe("ReviewTab study assistant panel", () => {
   it("stops voice capture and clears the transcript when the assistant is collapsed", () => {
     const { rerender } = renderReviewTab()
 
-    fireEvent.click(screen.getByTestId("flashcards-study-assistant-toggle"))
+    openAssistantPanel()
     fireEvent.click(screen.getByRole("button", { name: "Fact-check me" }))
 
     expect(speechRecognitionState.start).toHaveBeenCalledTimes(1)
@@ -404,7 +465,7 @@ describe("ReviewTab study assistant panel", () => {
   it("plays back assistant replies on demand", async () => {
     renderReviewTab()
 
-    fireEvent.click(screen.getByTestId("flashcards-study-assistant-toggle"))
+    openAssistantPanel()
     fireEvent.click(screen.getByRole("button", { name: "Play reply" }))
 
     await waitFor(() => {
@@ -418,7 +479,7 @@ describe("ReviewTab study assistant panel", () => {
     assistantMutateAsync.mockRejectedValue(new Error("assistant failed"))
     renderReviewTab()
 
-    fireEvent.click(screen.getByTestId("flashcards-study-assistant-toggle"))
+    openAssistantPanel()
     fireEvent.click(screen.getByRole("button", { name: "Explain" }))
 
     await waitFor(() => {
@@ -436,15 +497,18 @@ describe("ReviewTab study assistant panel", () => {
     expect(screen.getByTestId("flashcards-review-show-answer")).toBeInTheDocument()
   })
 
-  it("reloads the latest thread and offers retry actions after a conflict", async () => {
+  it.each([
+    ["nested response", { response: { status: 409 } }],
+    ["transport status", { status: 409 }]
+  ])("reloads the latest thread and offers retry actions after a conflict (%s)", async (_shape, status) => {
     assistantMutateAsync
-      .mockRejectedValueOnce(Object.assign(new Error("Version mismatch"), { response: { status: 409 } }))
+      .mockRejectedValueOnce(Object.assign(new Error("Version mismatch"), status))
       .mockResolvedValueOnce({
         assistant_message: { content: "Retried explanation" }
       })
     renderReviewTab()
 
-    fireEvent.click(screen.getByTestId("flashcards-study-assistant-toggle"))
+    openAssistantPanel()
     fireEvent.click(screen.getByRole("button", { name: "Explain" }))
 
     await waitFor(() => {
@@ -468,18 +532,41 @@ describe("ReviewTab study assistant panel", () => {
     assistantMutateAsync.mockRejectedValueOnce(
       Object.assign(new Error("Version mismatch"), { response: { status: 409 } })
     )
+    const automaticReload = createDeferred<unknown>()
+    assistantRefetchMock.mockImplementationOnce(() => automaticReload.promise)
     renderReviewTab()
 
-    fireEvent.click(screen.getByTestId("flashcards-study-assistant-toggle"))
+    openAssistantPanel()
     fireEvent.click(screen.getByRole("button", { name: "Explain" }))
 
     await waitFor(() => {
+      expect(assistantRefetchMock).toHaveBeenCalledTimes(1)
       expect(screen.getByRole("button", { name: /Reload latest/i })).toBeInTheDocument()
       expect(screen.getByRole("button", { name: "Retry my message" })).toBeInTheDocument()
     })
 
-    fireEvent.click(screen.getByRole("button", { name: /Reload latest/i }))
+    const reloadButton = screen.getByRole("button", { name: /Reload latest/i })
+    expect(reloadButton).toHaveClass("ant-btn-loading")
+    fireEvent.click(reloadButton)
+    expect(assistantRefetchMock).toHaveBeenCalledTimes(1)
+    expect(
+      screen.getByRole("button", { name: "Retry my message" })
+    ).toBeInTheDocument()
 
+    automaticReload.resolve(assistantQueryState)
+    await waitFor(() => expect(reloadButton).not.toHaveClass("ant-btn-loading"))
+
+    const manualReload = createDeferred<unknown>()
+    assistantRefetchMock.mockImplementationOnce(() => manualReload.promise)
+    fireEvent.click(reloadButton)
+
+    await waitFor(() => expect(assistantRefetchMock).toHaveBeenCalledTimes(2))
+    expect(reloadButton).toHaveClass("ant-btn-loading")
+    expect(
+      screen.getByRole("button", { name: "Retry my message" })
+    ).toBeInTheDocument()
+
+    manualReload.resolve(assistantQueryState)
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "Retry my message" })).not.toBeInTheDocument()
     })
@@ -494,7 +581,7 @@ describe("ReviewTab study assistant panel", () => {
       })
     renderReviewTab()
 
-    fireEvent.click(screen.getByTestId("flashcards-study-assistant-toggle"))
+    openAssistantPanel()
     fireEvent.click(screen.getByRole("button", { name: "Fact-check me" }))
     fireEvent.change(screen.getByLabelText("Transcript"), {
       target: { value: "I think the glomerulus filters blood." }
@@ -592,7 +679,7 @@ describe("ReviewTab study assistant panel", () => {
     })
     renderReviewTab()
 
-    fireEvent.click(screen.getByTestId("flashcards-study-assistant-toggle"))
+    openAssistantPanel()
     fireEvent.click(screen.getByRole("button", { name: "Explain" }))
 
     await waitFor(() => {

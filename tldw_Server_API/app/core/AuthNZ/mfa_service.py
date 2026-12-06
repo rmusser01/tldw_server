@@ -31,7 +31,7 @@ else:
 # Local imports
 from tldw_Server_API.app.core.AuthNZ.crypto_utils import derive_hmac_key_candidates
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
-from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError, UserNotFoundError
 from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo
 from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
 
@@ -87,7 +87,7 @@ class MFAService:
             self.db_pool = await get_db_pool()
 
         self._initialized = True
-        logger.info("MFAService initialized")
+        logger.debug("MFAService initialized")
 
     def _ensure_db_pool(self) -> DatabasePool:
         """Ensure database pool is initialized, raising DatabaseError if not."""
@@ -316,7 +316,9 @@ class MFAService:
         self,
         user_id: int,
         secret: str,
-        backup_codes: list[str]
+        backup_codes: list[str],
+        *,
+        conn: Any | None = None,
     ) -> bool:
         """
         Enable MFA for a user
@@ -325,6 +327,9 @@ class MFAService:
             user_id: User's ID
             secret: TOTP secret
             backup_codes: List of backup codes
+            conn: A connection inside the caller's transaction. The write then joins that transaction, through a
+                repository on the current pool, so its backend matches the connection even when this instance
+                holds an older pool.
 
         Returns:
             True if successfully enabled
@@ -337,12 +342,13 @@ class MFAService:
             hashed_codes = [self._hash_backup_code(user_id, code) for code in backup_codes]
             backup_codes_json = json.dumps(hashed_codes)
 
-            repo = self._get_repo()
+            repo = self._get_repo() if conn is None else AuthnzMfaRepo(await get_db_pool())
             await repo.set_mfa_config(
                 user_id=user_id,
                 encrypted_secret=encrypted_secret,
                 backup_codes_json=backup_codes_json,
                 updated_at=datetime.now(timezone.utc),
+                conn=conn,
             )
 
             logger.info(f"MFA enabled for user {user_id}")
@@ -375,9 +381,16 @@ class MFAService:
             logger.info(f"MFA disabled for user {user_id}")
             return True
 
-        except Exception as e:
-            logger.error(f"Failed to disable MFA: {e}")
+        except UserNotFoundError:
             return False
+        except DatabaseError:
+            logger.error("Failed to disable MFA")
+            raise
+        except Exception as exc:
+            logger.bind(exception_type=type(exc).__name__).error(
+                "Failed to disable MFA"
+            )
+            raise DatabaseError("Failed to disable MFA") from None
 
     async def get_user_totp_secret(self, user_id: int) -> Optional[str]:
         """Return decrypted TOTP secret for a user if configured."""
@@ -397,7 +410,12 @@ class MFAService:
                 logger.error(f"Failed to load MFA secret for user {user_id}: {exc}")
             raise DatabaseError("Failed to load MFA secret") from exc
 
-    async def get_user_mfa_status(self, user_id: int) -> dict[str, Any]:
+    async def get_user_mfa_status(
+        self,
+        user_id: int,
+        *,
+        strict: bool = False,
+    ) -> dict[str, Any]:
         """
         Get MFA status for a user
 
@@ -426,8 +444,16 @@ class MFAService:
                     "method": "totp" if enabled else None,
                 }
 
-        except Exception as e:  # noqa: BLE001 - fail safe fallback for dashboard views
-            logger.error(f"Failed to get MFA status: {e}")
+        except DatabaseError:
+            logger.error("Failed to get MFA status")
+            if strict:
+                raise
+        except Exception as exc:  # noqa: BLE001 - fail safe fallback for dashboard views
+            logger.bind(exception_type=type(exc).__name__).error(
+                "Failed to get MFA status"
+            )
+            if strict:
+                raise DatabaseError("Failed to get MFA status") from None
             # This method is used for read-only status introspection. On
             # unexpected failures we intentionally fall back to a "MFA
             # disabled" snapshot instead of propagating the error, so that

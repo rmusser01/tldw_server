@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import os
-from loguru import logger as logging
 import sqlite3
 from typing import Any
+
+from loguru import logger as logging
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
     MEDIA_NONCRITICAL_EXCEPTIONS,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import exception_type_for_log
 
 _MEDIA_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = MEDIA_NONCRITICAL_EXCEPTIONS
 
@@ -22,6 +24,9 @@ def _update_fts_media(
     media_id: int,
     title: str,
     content: str | None,
+    *,
+    old_title: str | None = None,
+    old_content: str | None = None,
 ):
     if self.backend_type == BackendType.SQLITE:
         content = content or ""
@@ -35,36 +40,61 @@ def _update_fts_media(
         except _MEDIA_NONCRITICAL_EXCEPTIONS:
             syn_map = {}
 
-        expanded_terms: list[str] = []
-        if syn_map:
-            try:
-                import re as _re
+        def _build_fts_content(fts_title: str, fts_content: str) -> str:
+            expanded_terms: list[str] = []
+            if syn_map:
+                try:
+                    import re as _re
 
-                tokens = {t for t in _re.split(r"\W+", f"{title} {content}".lower()) if t}
-                for token in tokens:
-                    aliases = syn_map.get(token)
-                    if aliases:
-                        expanded_terms.extend(alias for alias in aliases if alias)
-                max_terms = int(os.getenv("FTS_SYNONYM_EXPANSION_LIMIT", "200") or 200)
-                if len(expanded_terms) > max_terms:
-                    expanded_terms = expanded_terms[:max_terms]
-            except _MEDIA_NONCRITICAL_EXCEPTIONS:
-                expanded_terms = []
+                    tokens = {
+                        t for t in _re.split(r"\W+", f"{fts_title} {fts_content}".lower()) if t
+                    }
+                    for token in tokens:
+                        aliases = syn_map.get(token)
+                        if aliases:
+                            expanded_terms.extend(alias for alias in aliases if alias)
+                    max_terms = int(os.getenv("FTS_SYNONYM_EXPANSION_LIMIT", "200") or 200)
+                    if len(expanded_terms) > max_terms:
+                        expanded_terms = expanded_terms[:max_terms]
+                except _MEDIA_NONCRITICAL_EXCEPTIONS:
+                    expanded_terms = []
 
-        expansion_suffix = (" " + " ".join(expanded_terms)) if expanded_terms else ""
+            expansion_suffix = (" " + " ".join(expanded_terms)) if expanded_terms else ""
+            return f"{fts_content}{expansion_suffix}"
+
+        fts_content = _build_fts_content(title, content)
         try:
+            if old_title is not None or old_content is not None:
+                delete_title = old_title
+                delete_content = old_content
+                has_delete_payload = delete_title is not None and delete_content is not None
+                if delete_title is None or delete_content is None:
+                    existing_fts = conn.execute(
+                        "SELECT title, content FROM media_fts WHERE rowid = ?",
+                        (media_id,),
+                    ).fetchone()
+                    if existing_fts:
+                        has_delete_payload = True
+                        if delete_title is None:
+                            delete_title = existing_fts[0] or ""
+                        if delete_content is None:
+                            delete_content = existing_fts[1] or ""
+                if has_delete_payload:
+                    conn.execute(
+                        "INSERT INTO media_fts (media_fts, rowid, title, content) VALUES ('delete', ?, ?, ?)",
+                        (
+                            media_id,
+                            delete_title or "",
+                            _build_fts_content(delete_title or "", delete_content or ""),
+                        ),
+                    )
             conn.execute(
                 "INSERT OR REPLACE INTO media_fts (rowid, title, content) VALUES (?, ?, ?)",
-                (media_id, title, f"{content}{expansion_suffix}"),
+                (media_id, title, fts_content),
             )
             logging.debug("Updated SQLite FTS entry for Media ID {}", media_id)
         except sqlite3.Error as exc:
-            logging.error(
-                "Failed to update media_fts for Media ID {}: {}",
-                media_id,
-                exc,
-                exc_info=True,
-            )
+            logging.error("Media FTS update failed (error_type={})", exception_type_for_log(exc))
             raise DatabaseError(f"Failed to update FTS for Media ID {media_id}: {exc}") from exc  # noqa: TRY003
         return
 
@@ -86,7 +116,7 @@ def _update_fts_media(
                     "WHEN deleted IS FALSE THEN "
                     " setweight(to_tsvector('english', synonyms_expand(coalesce(title, ''))),'A') || "
                     " setweight(to_tsvector('english', synonyms_expand(coalesce(content, ''))),'C') "
-                    "ELSE NULL END WHERE id = ?"
+                    "ELSE NULL END WHERE id = ? AND system_operation_id IS NULL"
                 )
             else:
                 sql = (
@@ -94,17 +124,12 @@ def _update_fts_media(
                     "WHEN deleted IS FALSE THEN "
                     " setweight(to_tsvector('english', coalesce(title, '')),'A') || "
                     " setweight(to_tsvector('english', coalesce(content, '')),'C') "
-                    "ELSE NULL END WHERE id = ?"
+                    "ELSE NULL END WHERE id = ? AND system_operation_id IS NULL"
                 )
             self._execute_with_connection(conn, sql, (media_id,))
             logging.debug("Updated PostgreSQL FTS vector for Media ID {}", media_id)
         except DatabaseError as exc:
-            logging.error(
-                "Failed to update PostgreSQL FTS for Media ID {}: {}",
-                media_id,
-                exc,
-                exc_info=True,
-            )
+            logging.error("Media FTS update failed (error_type={})", exception_type_for_log(exc))
             raise
         return
 
@@ -119,12 +144,7 @@ def _delete_fts_media(
             conn.execute("DELETE FROM media_fts WHERE rowid = ?", (media_id,))
             logging.debug("Deleted SQLite FTS entry for Media ID {}", media_id)
         except sqlite3.Error as exc:
-            logging.error(
-                "Failed to delete from media_fts for Media ID {}: {}",
-                media_id,
-                exc,
-                exc_info=True,
-            )
+            logging.error("Media FTS removal failed (error_type={})", exception_type_for_log(exc))
             raise DatabaseError(f"Failed to delete FTS for Media ID {media_id}: {exc}") from exc  # noqa: TRY003
         return
 
@@ -132,17 +152,13 @@ def _delete_fts_media(
         try:
             self._execute_with_connection(
                 conn,
-                "UPDATE media SET media_fts_tsv = NULL WHERE id = ?",
+                "UPDATE media SET media_fts_tsv = NULL "
+                "WHERE id = ? AND system_operation_id IS NULL",
                 (media_id,),
             )
             logging.debug("Cleared PostgreSQL FTS vector for Media ID {}", media_id)
         except DatabaseError as exc:
-            logging.error(
-                "Failed to clear PostgreSQL FTS for Media ID {}: {}",
-                media_id,
-                exc,
-                exc_info=True,
-            )
+            logging.error("Media FTS removal failed (error_type={})", exception_type_for_log(exc))
             raise
         return
 
@@ -161,12 +177,7 @@ def _update_fts_keyword(
             )
             logging.debug("Updated SQLite FTS entry for Keyword ID {}", keyword_id)
         except sqlite3.Error as exc:
-            logging.error(
-                "Failed to update keyword_fts for Keyword ID {}: {}",
-                keyword_id,
-                exc,
-                exc_info=True,
-            )
+            logging.error("Keyword FTS update failed (error_type={})", exception_type_for_log(exc))
             raise DatabaseError(f"Failed to update FTS for Keyword ID {keyword_id}: {exc}") from exc  # noqa: TRY003
         return
 
@@ -183,12 +194,7 @@ def _update_fts_keyword(
             )
             logging.debug("Updated PostgreSQL FTS vector for Keyword ID {}", keyword_id)
         except DatabaseError as exc:
-            logging.error(
-                "Failed to update PostgreSQL FTS for Keyword ID {}: {}",
-                keyword_id,
-                exc,
-                exc_info=True,
-            )
+            logging.error("Keyword FTS update failed (error_type={})", exception_type_for_log(exc))
             raise
         return
 
@@ -203,12 +209,7 @@ def _delete_fts_keyword(
             conn.execute("DELETE FROM keyword_fts WHERE rowid = ?", (keyword_id,))
             logging.debug("Deleted SQLite FTS entry for Keyword ID {}", keyword_id)
         except sqlite3.Error as exc:
-            logging.error(
-                "Failed to delete from keyword_fts for Keyword ID {}: {}",
-                keyword_id,
-                exc,
-                exc_info=True,
-            )
+            logging.error("Keyword FTS removal failed (error_type={})", exception_type_for_log(exc))
             raise DatabaseError(f"Failed to delete FTS for Keyword ID {keyword_id}: {exc}") from exc  # noqa: TRY003
         return
 
@@ -221,12 +222,7 @@ def _delete_fts_keyword(
             )
             logging.debug("Cleared PostgreSQL FTS vector for Keyword ID {}", keyword_id)
         except DatabaseError as exc:
-            logging.error(
-                "Failed to clear PostgreSQL FTS for Keyword ID {}: {}",
-                keyword_id,
-                exc,
-                exc_info=True,
-            )
+            logging.error("Keyword FTS removal failed (error_type={})", exception_type_for_log(exc))
             raise
         return
 
@@ -245,15 +241,12 @@ def sync_refresh_fts_for_entity(
     if entity == "Media":
         row = self._fetchone_with_connection(
             conn,
-            "SELECT id, title, content, deleted FROM Media WHERE uuid = ?",
+            "SELECT id, title, content, deleted FROM Media WHERE uuid = ? "
+            "AND system_operation_id IS NULL",
             (entity_uuid,),
         )
         if not row:
-            logging.warning(
-                "sync_refresh_fts_for_entity: Media row not found for uuid={} operation={}",
-                entity_uuid,
-                operation,
-            )
+            logging.warning("FTS refresh skipped: source row unavailable")
             return
 
         media_id = int(row["id"])
@@ -281,11 +274,7 @@ def sync_refresh_fts_for_entity(
             (entity_uuid,),
         )
         if not row:
-            logging.warning(
-                "sync_refresh_fts_for_entity: Keyword row not found for uuid={} operation={}",
-                entity_uuid,
-                operation,
-            )
+            logging.warning("FTS refresh skipped: source row unavailable")
             return
 
         keyword_id = int(row["id"])
@@ -302,10 +291,33 @@ def sync_refresh_fts_for_entity(
         return
 
 
+def sync_get_media_fts_values(
+    self: Any,
+    conn,
+    *,
+    entity_uuid: str,
+) -> dict[str, str]:
+    """Return current Media values needed for legacy sync FTS refreshes."""
+
+    row = self._fetchone_with_connection(
+        conn,
+        "SELECT title, content FROM Media WHERE uuid = ? "
+        "AND system_operation_id IS NULL",
+        (entity_uuid,),
+    )
+    if row is None:
+        return {}
+    return {
+        "title": str(row.get("title") or ""),
+        "content": str(row.get("content") or ""),
+    }
+
+
 __all__ = [
     "_delete_fts_keyword",
     "_delete_fts_media",
     "_update_fts_keyword",
     "_update_fts_media",
+    "sync_get_media_fts_values",
     "sync_refresh_fts_for_entity",
 ]

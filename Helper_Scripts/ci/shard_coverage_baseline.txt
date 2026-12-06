@@ -1,0 +1,39 @@
+# shard_coverage_baseline.txt — known-unshared test files at guard
+# introduction. The guard stays green on these but fails on a NEWLY
+# unshared test. Shrink this list by assigning files to ci.yml shards.
+# Regenerate with: python Helper_Scripts/ci/check_shard_coverage.py --write-baseline
+tldw_Server_API/tests/VN_Scripts/test_vn_script_authoring_catalog.py
+tldw_Server_API/tests/VN_Scripts/test_vn_script_authoring_graph.py
+tldw_Server_API/tests/VN_Scripts/test_vn_script_playtest.py
+tldw_Server_API/tests/VN_Scripts/test_vn_script_publish_snapshots.py
+tldw_Server_API/tests/VN_Scripts/test_vn_script_validator.py
+tldw_Server_API/tests/VN_Scripts/test_vn_scripts_api.py
+tldw_Server_API/tests/VN_Scripts/test_vn_scripts_db.py
+tldw_Server_API/tests/Workspaces/test_workspace_activity_index.py
+tldw_Server_API/tests/Workspaces/test_workspace_context_membership_summary.py
+tldw_Server_API/tests/Workspaces/test_workspace_core_context.py
+tldw_Server_API/tests/Workspaces/test_workspace_core_models.py
+tldw_Server_API/tests/Workspaces/test_workspace_eligibility.py
+tldw_Server_API/tests/Workspaces/test_workspace_eligibility_api.py
+tldw_Server_API/tests/Workspaces/test_workspace_file_inventory_api.py
+tldw_Server_API/tests/Workspaces/test_workspace_file_inventory_db.py
+tldw_Server_API/tests/Workspaces/test_workspace_file_inventory_ignore.py
+tldw_Server_API/tests/Workspaces/test_workspace_file_inventory_jobs.py
+tldw_Server_API/tests/Workspaces/test_workspace_file_inventory_models.py
+tldw_Server_API/tests/Workspaces/test_workspace_file_inventory_scanner.py
+tldw_Server_API/tests/Workspaces/test_workspace_file_inventory_worker.py
+tldw_Server_API/tests/Workspaces/test_workspace_membership_adapters.py
+tldw_Server_API/tests/Workspaces/test_workspace_memberships_api.py
+tldw_Server_API/tests/Workspaces/test_workspace_migration_api.py
+tldw_Server_API/tests/Workspaces/test_workspace_operations.py
+tldw_Server_API/tests/Workspaces/test_workspace_project_roots_db.py
+tldw_Server_API/tests/Workspaces/test_workspace_rate_limit_contract.py
+tldw_Server_API/tests/Workspaces/test_workspace_root_binding_service.py
+tldw_Server_API/tests/Workspaces/test_workspace_runtime_bindings.py
+tldw_Server_API/tests/Workspaces/test_workspace_runtime_bindings_api.py
+tldw_Server_API/tests/Workspaces/test_workspace_sandbox_root_provisioning.py
+tldw_Server_API/tests/Workspaces/test_workspace_service_capabilities.py
+tldw_Server_API/tests/Workspaces/test_workspace_source_preview_context_api.py
+tldw_Server_API/tests/Workspaces/test_workspace_source_status_api.py
+tldw_Server_API/tests/Workspaces/test_workspace_sub_resources_api.py
+tldw_Server_API/tests/Workspaces/test_workspaces_api.py

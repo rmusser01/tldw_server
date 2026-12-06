@@ -2,8 +2,10 @@ import {
   buildAuthHeaders,
   getApiBaseUrl,
   apiClient,
+  ApiError,
   hasExplicitAuthHeaders
 } from "@web/lib/api"
+import { getApiBearer, getEffectiveStoredTldwConfig } from "@web/lib/authStorage"
 import { streamStructuredSSE } from "@web/lib/sse"
 import {
   buildNotificationsQuery as buildNotificationsQueryShared,
@@ -11,8 +13,6 @@ import {
 } from "@/services/notifications"
 import type {
   NotificationCancelSnoozeResponse,
-  NotificationItem,
-  NotificationSeverity,
   NotificationSnoozeResponse,
   NotificationStreamEvent,
   NotificationsListResponse,
@@ -49,11 +49,33 @@ const shouldUseCookieCredentials = (headers: Record<string, string>): boolean =>
   return !headers.Authorization && !headers["X-API-KEY"]
 }
 
+/** The WebUI endpoint is fixed; a different configured target must never supply its credentials. */
+function assertNotificationTarget(): void {
+  const config = getEffectiveStoredTldwConfig()
+  if (config?.authMode === "multi-user" && config.authSource !== "cookie-session" && !getApiBearer()) {
+    throw new ApiError("Sign in to access notifications.", { status: 401 })
+  }
+  if (!config?.serverUrl || config.authSource === "cookie-session") return
+  try {
+    const target = new URL(config.serverUrl)
+    const base = new URL(getApiBaseUrl(), window.location.origin)
+    const serverPath = base.pathname.replace(/\/api\/[^/]+\/?$/, "").replace(/\/+$/, "")
+    if (target.origin === base.origin &&
+      target.pathname.replace(/\/+$/, "") === serverPath &&
+      !target.search && !target.hash) return
+  } catch {
+    // An invalid or changed target cannot authorize a request to this endpoint.
+  }
+  throw new ApiError("Notification access is unavailable for the selected server.", { status: 412 })
+}
+
 async function readNotificationsStream(
   signal: AbortSignal,
   after: number,
-  onEvent: (event: NotificationStreamEvent) => void
+  onEvent: (event: NotificationStreamEvent) => void,
+  onOpen: () => void
 ): Promise<number> {
+  assertNotificationTarget()
   const baseUrl = getApiBaseUrl().replace(/\/$/, "")
   const url = `${baseUrl}/notifications/stream${buildNotificationsQueryShared({ after })}`
   const headers = buildAuthHeaders("GET")
@@ -77,7 +99,9 @@ async function readNotificationsStream(
         if (typeof event.id === "number" && Number.isFinite(event.id) && event.id > cursor) {
           cursor = event.id
         }
-      }
+      },
+      undefined,
+      onOpen
     )
     return cursor
   } catch (error) {
@@ -100,31 +124,43 @@ export async function listNotifications(params?: {
   offset?: number
   include_archived?: boolean
   only_snoozed?: boolean
+  kind?: string
+  signal?: AbortSignal
 }): Promise<NotificationsListResponse> {
+  assertNotificationTarget()
   return apiClient.get<NotificationsListResponse>(
     `/notifications${buildNotificationsQueryShared({
       limit: params?.limit ?? 100,
       offset: params?.offset ?? 0,
       include_archived: params?.include_archived ?? false,
-      only_snoozed: params?.only_snoozed
+      only_snoozed: params?.only_snoozed,
+      kind: params?.kind
     })}`,
-    { withCredentials: !hasExplicitAuthHeaders() }
+    { signal: params?.signal, withCredentials: !hasExplicitAuthHeaders() }
   )
 }
 
-export async function getUnreadCount(): Promise<NotificationsUnreadCountResponse> {
+export async function getUnreadCount(options?: {
+  signal?: AbortSignal
+}): Promise<NotificationsUnreadCountResponse> {
+  assertNotificationTarget()
   return apiClient.get<NotificationsUnreadCountResponse>("/notifications/unread-count", {
+    signal: options?.signal,
     withCredentials: !hasExplicitAuthHeaders()
   })
 }
 
-export async function markNotificationsRead(ids: number[]): Promise<{ updated: number }> {
-  return apiClient.post<{ updated: number }>("/notifications/mark-read", { ids }, {
+export async function markNotificationsRead(
+  ids: number[]
+): Promise<{ updated: number; refused_ids?: number[] }> {
+  assertNotificationTarget()
+  return apiClient.post<{ updated: number; refused_ids?: number[] }>("/notifications/mark-read", { ids }, {
     withCredentials: !hasExplicitAuthHeaders()
   })
 }
 
 export async function dismissNotification(notificationId: number): Promise<{ dismissed: boolean }> {
+  assertNotificationTarget()
   return apiClient.post<{ dismissed: boolean }>(
     `/notifications/${notificationId}/dismiss`,
     undefined,
@@ -137,6 +173,7 @@ export async function dismissNotification(notificationId: number): Promise<{ dis
 export async function cancelNotificationSnooze(
   notificationId: number
 ): Promise<NotificationCancelSnoozeResponse> {
+  assertNotificationTarget()
   return apiClient.delete<NotificationCancelSnoozeResponse>(
     `/notifications/${notificationId}/snooze`,
     {
@@ -149,6 +186,7 @@ export async function snoozeNotification(
   notificationId: number,
   minutes: number
 ): Promise<NotificationSnoozeResponse> {
+  assertNotificationTarget()
   return apiClient.post<NotificationSnoozeResponse>(`/notifications/${notificationId}/snooze`, {
     minutes
   }, {
@@ -157,6 +195,7 @@ export async function snoozeNotification(
 }
 
 export async function getNotificationPreferences(): Promise<NotificationPreferences> {
+  assertNotificationTarget()
   const headers = buildAuthHeaders("GET")
   return apiClient.get<NotificationPreferences>("/notifications/preferences", {
     headers,
@@ -167,6 +206,7 @@ export async function getNotificationPreferences(): Promise<NotificationPreferen
 export async function updateNotificationPreferences(
   update: NotificationPreferencesUpdate
 ): Promise<NotificationPreferences> {
+  assertNotificationTarget()
   const headers = buildAuthHeaders("PATCH")
   return apiClient.patch<NotificationPreferences>("/notifications/preferences", update, {
     headers,

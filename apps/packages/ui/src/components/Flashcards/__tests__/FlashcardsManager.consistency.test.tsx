@@ -1,11 +1,12 @@
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { FlashcardsManager } from "../FlashcardsManager"
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
-  useDecksQuery: vi.fn(),
+  useReviewDeckCatalog: vi.fn(),
+  refreshDeckCatalog: vi.fn(),
   decks: [{ id: 1, name: "Biology" }],
   locationKey: "initial-location",
   translationKeys: [] as string[]
@@ -50,20 +51,35 @@ vi.mock("react-router-dom", async () => {
 })
 
 vi.mock("../hooks", () => ({
-  useDecksQuery: (...args: unknown[]) => mocks.useDecksQuery(...args)
+  useReviewDeckCatalog: (...args: unknown[]) => mocks.useReviewDeckCatalog(...args)
 }))
 
 vi.mock("../tabs", () => ({
   ReviewTab: (props: {
     onNavigateToCreate: () => void
+    onNavigateToImport: () => void
+    onNavigateToGenerate?: () => void
     reviewDeckId?: number | null
     onReviewDeckChange: (deckId: number | null | undefined) => void
     onNavigateToManageDeck?: (deckId: number) => void
     onNavigateToSchedulerDeck?: (deckId: number) => void
     onNavigateToExportDeck?: (deckId: number) => void
+    onSourceReviewGenerate?: (intent: {
+      activity_type: "flashcards" | "cloze"
+      text: string
+      source_items: Array<{ source_type: "note"; source_id: string }>
+    }) => void
+    onSourceReviewQuiz?: (intent: {
+      occurrence_id: number
+      plan_id: number
+      activity_type: "quiz"
+      source_bundle: { items: Array<{ source_type: "note"; source_id: string }> }
+    }) => void
   }) => (
     <div data-testid="mock-review-tab">
       <button onClick={props.onNavigateToCreate}>Route Create</button>
+      <button onClick={props.onNavigateToImport}>Route Import</button>
+      <button onClick={() => props.onNavigateToGenerate?.()}>Route Generate</button>
       <button onClick={() => props.onReviewDeckChange(12)}>Select Deck 12</button>
       <button onClick={() => props.onReviewDeckChange(21)}>Select Deck 21</button>
       <button onClick={() => props.onReviewDeckChange(undefined)}>Clear Deck</button>
@@ -72,11 +88,33 @@ vi.mock("../tabs", () => ({
       <button onClick={() => props.onNavigateToSchedulerDeck?.(12)}>Route Scheduler Deck 12</button>
       <button onClick={() => props.onNavigateToExportDeck?.(12)}>Route Export Deck 12</button>
       <button onClick={() => props.onNavigateToExportDeck?.(21)}>Route Export Deck 21</button>
+      <button
+        onClick={() => props.onSourceReviewGenerate?.({
+          activity_type: "cloze",
+          text: "Grounded source excerpt",
+          source_items: [{ source_type: "note", source_id: "note-42" }]
+        })}
+      >
+        Route Source Cloze
+      </button>
+      <button
+        onClick={() => props.onSourceReviewQuiz?.({
+          occurrence_id: 31,
+          plan_id: 7,
+          activity_type: "quiz",
+          source_bundle: {
+            items: [{ source_type: "note", source_id: "note-42" }]
+          }
+        })}
+      >
+        Route Source Quiz
+      </button>
       <span data-testid="mock-review-deck-id">{String(props.reviewDeckId ?? "")}</span>
     </div>
   ),
   ManageTab: (props: {
     onNavigateToImport: () => void
+    onNavigateToGenerate?: () => void
     onReviewCard: (card: { deck_id: number }) => void
     openCreateSignal?: number
     initialDeckId?: number
@@ -88,6 +126,7 @@ vi.mock("../tabs", () => ({
   }) => (
     <div data-testid="mock-manage-tab">
       <button onClick={props.onNavigateToImport}>Route Import</button>
+      <button onClick={() => props.onNavigateToGenerate?.()}>Route Generate</button>
       <button onClick={() => props.onReviewCard({ deck_id: 21 })}>Review Managed Card 21</button>
       <button onClick={() => props.onCreateHandoffConsumed?.()}>Consume Create Handoff</button>
       <span data-testid="mock-open-create-signal">{String(props.openCreateSignal ?? 0)}</span>
@@ -101,13 +140,27 @@ vi.mock("../tabs", () => ({
     </div>
   ),
   ImportExportTab: (props: {
+    initialTask?: "create" | "import" | "export" | null
+    initialTaskHandoffKey?: string | null
     initialExportDeckId?: number | null
     initialExportDeckHandoffKey?: string | null
+    sourceReviewIntent?: {
+      activity_type: "flashcards" | "cloze"
+      text: string
+    } | null
   }) => (
     <div data-testid="mock-transfer-tab">
       Import / Export panel
+      <span data-testid="mock-transfer-initial-task">{String(props.initialTask ?? "")}</span>
+      <span data-testid="mock-transfer-task-handoff-key">{String(props.initialTaskHandoffKey ?? "")}</span>
       <span data-testid="mock-export-initial-deck-id">{String(props.initialExportDeckId ?? "")}</span>
       <span data-testid="mock-export-handoff-key">{String(props.initialExportDeckHandoffKey ?? "")}</span>
+      <span data-testid="mock-source-review-activity">
+        {String(props.sourceReviewIntent?.activity_type ?? "")}
+      </span>
+      <span data-testid="mock-source-review-text">
+        {String(props.sourceReviewIntent?.text ?? "")}
+      </span>
     </div>
   ),
   TemplatesTab: () => <div data-testid="mock-templates-tab">Templates panel</div>,
@@ -170,21 +223,27 @@ if (!(globalThis as any).ResizeObserver) {
   }
 }
 
-describe("FlashcardsManager consistency standards", () => {
-  mocks.useDecksQuery.mockImplementation(() => ({
-    data: mocks.decks,
-    isLoading: false
-  }))
+const renderFlashcardsManager = ({
+  decks = mocks.decks
+}: {
+  decks?: Array<{ id: number; name: string }>
+} = {}) => {
+  mocks.decks = decks
+  window.history.replaceState({}, "", "/flashcards")
+  return render(<FlashcardsManager />)
+}
 
+describe("FlashcardsManager consistency standards", () => {
   beforeEach(() => {
     mocks.navigate.mockReset()
     mocks.decks = [{ id: 1, name: "Biology" }]
     mocks.locationKey = "initial-location"
     mocks.translationKeys = []
-    mocks.useDecksQuery.mockClear()
-    mocks.useDecksQuery.mockImplementation(() => ({
+    mocks.useReviewDeckCatalog.mockClear()
+    mocks.useReviewDeckCatalog.mockImplementation(() => ({
       data: mocks.decks,
-      isLoading: false
+      selectedDeckMissing: false,
+      refetch: mocks.refreshDeckCatalog
     }))
   })
 
@@ -408,7 +467,20 @@ describe("FlashcardsManager consistency standards", () => {
     expect(mocks.translationKeys).not.toContain("option:flashcards.tabImportExport")
   })
 
-  it("defaults empty accounts to Study and keeps import/export available without implying LLM-only import", () => {
+  it("keeps tab actions in a responsive wrapping container", () => {
+    window.history.replaceState({}, "", "/flashcards")
+    render(<FlashcardsManager />)
+
+    expect(screen.getByTestId("flashcards-tabs")).toHaveClass("flashcards-responsive-tabs")
+    expect(screen.getByTestId("flashcards-tab-actions")).toHaveClass(
+      "flex",
+      "flex-wrap",
+      "min-w-0",
+      "max-w-full"
+    )
+  })
+
+  it("defaults zero-deck users to Study and keeps Scheduler discoverable", () => {
     mocks.decks = []
     window.history.replaceState({}, "", "/flashcards")
 
@@ -418,8 +490,15 @@ describe("FlashcardsManager consistency standards", () => {
     expect(screen.getByText("Import / Export")).toBeInTheDocument()
     expect(screen.queryByText("LLM")).not.toBeInTheDocument()
     expect(screen.getByText("Templates")).toBeInTheDocument()
-    expect(screen.queryByText("Scheduler")).not.toBeInTheDocument()
+    expect(screen.getByRole("tab", { name: /scheduler/i })).toBeInTheDocument()
     expect(screen.queryByTestId("mock-scheduler-tab")).not.toBeInTheDocument()
+  })
+
+  it("documents zero-deck behavior after first-time IA remediation", async () => {
+    renderFlashcardsManager({ decks: [] })
+
+    expect(await screen.findByText("Import / Export")).toBeInTheDocument()
+    expect(screen.getByRole("tab", { name: /scheduler/i })).toBeInTheDocument()
   })
 
   it("still opens Import / Export first for explicit generate and study-pack intents", () => {
@@ -467,8 +546,8 @@ describe("FlashcardsManager consistency standards", () => {
 
     expect(screen.getByText("Templates")).toBeInTheDocument()
     expect(screen.getByTestId("mock-templates-tab")).toBeInTheDocument()
-    expect(screen.queryByRole("tab", { name: /scheduler/i })).not.toBeInTheDocument()
-    expect(screen.queryByText("Scheduler")).not.toBeInTheDocument()
+    expect(screen.getByRole("tab", { name: /scheduler/i })).toBeInTheDocument()
+    expect(screen.queryByTestId("mock-scheduler-tab")).not.toBeInTheDocument()
   })
 
   it("requests workspace decks when study links include workspace items", () => {
@@ -480,20 +559,26 @@ describe("FlashcardsManager consistency standards", () => {
 
     render(<FlashcardsManager />)
 
-    expect(mocks.useDecksQuery).toHaveBeenCalledWith(
+    expect(mocks.useReviewDeckCatalog).toHaveBeenCalledWith(
       expect.objectContaining({
         includeWorkspaceItems: true
-      })
+      }),
+      9
     )
   })
 
-  it("clamps scheduler deep-links to Study when Scheduler is hidden", () => {
+  it("opens a Scheduler preview for zero-deck Scheduler deep-links", () => {
     mocks.decks = []
     window.history.replaceState({}, "", "/flashcards?tab=scheduler&deck_id=9")
 
     render(<FlashcardsManager />)
 
-    expect(screen.getByTestId("mock-review-tab")).toBeInTheDocument()
+    expect(screen.getByRole("tab", { name: /scheduler/i })).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByTestId("flashcards-scheduler-empty-preview")).toHaveTextContent(
+      /create a deck/i
+    )
+    expect(screen.getByRole("button", { name: /create a deck/i })).toBeInTheDocument()
+    expect(screen.queryByTestId("mock-review-tab")).not.toBeInTheDocument()
     expect(screen.queryByTestId("mock-scheduler-tab")).not.toBeInTheDocument()
   })
 
@@ -504,6 +589,104 @@ describe("FlashcardsManager consistency standards", () => {
     fireEvent.click(screen.getByText("Route Create"))
     expect(screen.getByTestId("mock-manage-tab")).toBeInTheDocument()
     expect(screen.getByTestId("mock-open-create-signal")).toHaveTextContent("1")
+  })
+
+  it("routes Study import CTA to the Import file task", () => {
+    window.history.replaceState({}, "", "/flashcards")
+    render(<FlashcardsManager />)
+
+    fireEvent.click(within(screen.getByTestId("mock-review-tab")).getByText("Route Import"))
+
+    expect(screen.getByTestId("mock-transfer-tab")).toBeInTheDocument()
+    expect(screen.getByTestId("mock-transfer-initial-task")).toHaveTextContent("import")
+    expect(screen.getByTestId("mock-transfer-task-handoff-key")).toHaveTextContent("import:")
+  })
+
+  it("routes Study generate CTA to the Create and generate task", () => {
+    window.history.replaceState({}, "", "/flashcards")
+    render(<FlashcardsManager />)
+
+    fireEvent.click(within(screen.getByTestId("mock-review-tab")).getByText("Route Generate"))
+
+    expect(screen.getByTestId("mock-transfer-tab")).toBeInTheDocument()
+    expect(screen.getByTestId("mock-transfer-initial-task")).toHaveTextContent("create")
+    expect(screen.getByTestId("mock-transfer-task-handoff-key")).toHaveTextContent("create:")
+  })
+
+  it("routes source-review cloze text into the generation workspace", () => {
+    renderFlashcardsManager()
+
+    fireEvent.click(screen.getByText("Route Source Cloze"))
+
+    expect(screen.getByTestId("mock-transfer-tab")).toBeInTheDocument()
+    expect(screen.getByTestId("mock-transfer-initial-task")).toHaveTextContent("create")
+    expect(screen.getByTestId("mock-source-review-activity")).toHaveTextContent("cloze")
+    expect(screen.getByTestId("mock-source-review-text")).toHaveTextContent(
+      "Grounded source excerpt"
+    )
+  })
+
+  it("clears source-review provenance after leaving the generation workspace", () => {
+    renderFlashcardsManager()
+    fireEvent.click(screen.getByText("Route Source Cloze"))
+    expect(screen.getByTestId("mock-source-review-activity")).toHaveTextContent(
+      "cloze"
+    )
+
+    fireEvent.click(screen.getByRole("tab", { name: "Study" }))
+    fireEvent.click(screen.getByRole("tab", { name: "Import / Export" }))
+
+    expect(screen.getByTestId("mock-source-review-activity")).toBeEmptyDOMElement()
+  })
+
+  it("routes source-review quiz snapshots with a short session token", () => {
+    renderFlashcardsManager()
+
+    fireEvent.click(screen.getByText("Route Source Quiz"))
+
+    expect(mocks.navigate).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /^\/quiz\?tab=generate&source_review=1&source_review_token=[^&]+$/
+      )
+    )
+    expect(mocks.navigate.mock.calls[0][0]).not.toContain("note-42")
+  })
+
+  it("clears stale source-review context when a newer URL handoff arrives", async () => {
+    const rendered = renderFlashcardsManager()
+    fireEvent.click(screen.getByText("Route Source Cloze"))
+    expect(screen.getByTestId("mock-source-review-activity")).toHaveTextContent("cloze")
+
+    window.history.replaceState(
+      {},
+      "",
+      "/flashcards?generate=1&generate_text=New%20URL%20source"
+    )
+    mocks.locationKey = "url-generation-handoff"
+    rendered.rerender(<FlashcardsManager />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId("mock-source-review-activity")).toBeEmptyDOMElement()
+    })
+  })
+
+  it("routes Manage empty-state transfer CTAs to distinct transfer tasks", () => {
+    window.history.replaceState({}, "", "/flashcards")
+    render(<FlashcardsManager />)
+
+    fireEvent.click(screen.getByText("Manage"))
+    fireEvent.click(within(screen.getByTestId("mock-manage-tab")).getByText("Route Import"))
+
+    expect(screen.getByTestId("mock-transfer-tab")).toBeInTheDocument()
+    expect(screen.getByTestId("mock-transfer-initial-task")).toHaveTextContent("import")
+    expect(screen.getByTestId("mock-transfer-task-handoff-key")).toHaveTextContent("import:")
+
+    fireEvent.click(screen.getByText("Manage"))
+    fireEvent.click(within(screen.getByTestId("mock-manage-tab")).getByText("Route Generate"))
+
+    expect(screen.getByTestId("mock-transfer-tab")).toBeInTheDocument()
+    expect(screen.getByTestId("mock-transfer-initial-task")).toHaveTextContent("create")
+    expect(screen.getByTestId("mock-transfer-task-handoff-key")).toHaveTextContent("create:")
   })
 
   it("passes the selected Study deck to the Manage create drawer handoff", () => {
@@ -577,7 +760,22 @@ describe("FlashcardsManager consistency standards", () => {
     expect(mocks.navigate).not.toHaveBeenCalled()
   })
 
-  it("disables quiz CTA without a valid quiz handoff context", () => {
+  it("enables quiz CTA after selecting a review deck", () => {
+    window.history.replaceState({}, "", "/flashcards")
+    render(<FlashcardsManager />)
+
+    fireEvent.click(screen.getByText("Select Deck 12"))
+
+    const quizButton = screen.getByTestId("flashcards-to-quiz-cta")
+    expect(quizButton).not.toBeDisabled()
+    fireEvent.click(quizButton)
+
+    expect(mocks.navigate).toHaveBeenCalledWith(
+      expect.stringContaining("/quiz?tab=take&source=flashcards&deck_id=12")
+    )
+  })
+
+  it("disables quiz CTA without a valid quiz or deck context", () => {
     window.history.replaceState({}, "", "/flashcards")
     render(<FlashcardsManager />)
 
@@ -610,7 +808,8 @@ describe("FlashcardsManager consistency standards", () => {
     confirmSpy.mockRestore()
   })
 
-  it("discards scheduler draft state when Scheduler is auto-hidden", async () => {
+  it("discards scheduler draft state when Scheduler is replaced by the zero-deck preview", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm")
     window.history.replaceState({}, "", "/flashcards")
     const { rerender } = render(<FlashcardsManager />)
 
@@ -622,14 +821,14 @@ describe("FlashcardsManager consistency standards", () => {
     rerender(<FlashcardsManager />)
 
     await waitFor(() => {
-      expect(screen.queryByTestId("mock-scheduler-tab")).not.toBeInTheDocument()
+      expect(screen.getByTestId("flashcards-scheduler-empty-preview")).toBeInTheDocument()
     })
 
-    mocks.decks = [{ id: 1, name: "Biology" }]
-    rerender(<FlashcardsManager />)
-    fireEvent.click(screen.getByText("Scheduler"))
+    fireEvent.click(screen.getByText("Manage"))
 
-    expect(screen.getByTestId("mock-scheduler-discard-signal")).toHaveTextContent("1")
-    expect(screen.getByTestId("mock-scheduler-draft-state")).toHaveTextContent("clean")
+    expect(confirmSpy).not.toHaveBeenCalled()
+    expect(screen.getByTestId("mock-manage-tab")).toBeInTheDocument()
+
+    confirmSpy.mockRestore()
   })
 })

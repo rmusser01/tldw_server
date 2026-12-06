@@ -1,4 +1,5 @@
 import React from "react"
+import { smoothScrollBehavior } from "@/utils/reduced-motion"
 import { useTranslation } from "react-i18next"
 
 import { tldwClient } from "@/services/tldw/TldwApiClient"
@@ -228,7 +229,7 @@ export const ConnectionsPanel: React.FC<ConnectionsPanelProps> = ({
     const focusConnectionForm = () => {
       const formTarget = connectionNameInputRef.current
       if (!formTarget) return false
-      formTarget.scrollIntoView?.({ block: "nearest", behavior: "smooth" })
+      formTarget.scrollIntoView?.({ block: "nearest", behavior: smoothScrollBehavior() })
       formTarget.focus()
       consume()
       return true
@@ -252,7 +253,7 @@ export const ConnectionsPanel: React.FC<ConnectionsPanelProps> = ({
     if (matchedConnection) {
       const editButton = connectionEditButtonRefs.current[matchedConnection.id]
       if (!editButton) return
-      editButton.scrollIntoView?.({ block: "nearest", behavior: "smooth" })
+      editButton.scrollIntoView?.({ block: "nearest", behavior: smoothScrollBehavior() })
       editButton.focus()
       consume()
       return
@@ -636,7 +637,7 @@ export const ConnectionsPanel: React.FC<ConnectionsPanelProps> = ({
                 </div>
                 {loading ? (
                   <span className="text-xs text-text-muted">
-                    {t("common:loading", "Loading...")}
+                    {t("common:loading.title", "Loading...")}
                   </span>
                 ) : null}
               </div>
@@ -716,7 +717,7 @@ export const ConnectionsPanel: React.FC<ConnectionsPanelProps> = ({
                         }}
                       >
                         {testingConnectionId === connection.id
-                          ? t("common:loading", "Loading...")
+                          ? t("common:loading.title", "Loading...")
                           : t("sidepanel:personaGarden.connections.test", {
                               defaultValue: "Test"
                             })}
@@ -731,7 +732,7 @@ export const ConnectionsPanel: React.FC<ConnectionsPanelProps> = ({
                         }}
                       >
                         {deletingConnectionId === connection.id
-                          ? t("common:loading", "Loading...")
+                          ? t("common:loading.title", "Loading...")
                           : t("common:delete", "Delete")}
                       </button>
                     </div>

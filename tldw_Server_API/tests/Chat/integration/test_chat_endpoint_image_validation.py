@@ -23,7 +23,8 @@ from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_
 @pytest.mark.unit
 def test_chat_endpoint_large_data_image_accepted_by_size_and_flagged_by_image_validation(monkeypatch):
     # Configure strict request JSON size but allow endpoint to accept due to redaction
-    monkeypatch.setenv("CHAT_REQUEST_MAX_SIZE", "1000")  # tight cap
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("CHAT_REQUEST_MAX_SIZE", "5000")  # tight cap; the redacted body is ~1.4k chars
     monkeypatch.setenv("CHAT_IMAGE_MAX_MB", "1")  # small image limit to trigger validation failure
     # Explicitly disable base64 enforcement to preserve the redaction-only path
     monkeypatch.setenv("CHAT_ENFORCE_BASE64_IMAGE_LIMIT", "0")
@@ -107,7 +108,7 @@ def test_chat_endpoint_large_data_image_accepted_by_size_and_flagged_by_image_va
                 "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
             }
 
-            with patch("tldw_Server_API.app.api.v1.endpoints.chat.perform_chat_api_call", return_value=mock_response):
+            with patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", return_value=mock_response):
                 r = client.post("/api/v1/chat/completions", json=body, headers=headers)
                 assert r.status_code == 200, f"Unexpected status: {r.status_code}, {r.text}"
                 data = r.json()
@@ -218,8 +219,6 @@ def test_chat_endpoint_rejects_oversized_image_by_default(monkeypatch):
 @pytest.mark.unit
 def test_chat_endpoint_request_size_returns_413(monkeypatch):
     monkeypatch.setenv("CHAT_REQUEST_MAX_SIZE", "200")
-    from tldw_Server_API.app.api.v1.schemas import chat_validators
-    monkeypatch.setattr(chat_validators, "MAX_REQUEST_SIZE", 200)
 
     with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
         db_path = tmp.name
@@ -281,10 +280,11 @@ def test_chat_endpoint_request_size_returns_413(monkeypatch):
 
 
 @pytest.mark.unit
-def test_chat_endpoint_streaming_large_data_image_placeholder_in_db():
+def test_chat_endpoint_streaming_large_data_image_placeholder_in_db(monkeypatch):
     # Configure strict request JSON size but allow endpoint to accept due to redaction
-    os.environ["CHAT_REQUEST_MAX_SIZE"] = "1000"  # tight cap
-    os.environ["CHAT_IMAGE_MAX_MB"] = "1"  # small image limit to trigger validation failure
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("CHAT_REQUEST_MAX_SIZE", "5000")  # tight cap; the redacted body is ~1.4k chars
+    monkeypatch.setenv("CHAT_IMAGE_MAX_MB", "1")  # small image limit to trigger validation failure
 
     # Create temp DB
     with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
@@ -348,16 +348,54 @@ def test_chat_endpoint_streaming_large_data_image_placeholder_in_db():
             }
 
             # Upstream mock stream (OpenAI-like SSE) with two chunks and DONE
-            chunk1 = {"choices": [{"delta": {"content": "Hello"}}]}
-            chunk2 = {"choices": [{"delta": {"content": " world"}}]}
+            chunk1 = {
+                "id": "chatcmpl-image-stream",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "gpt-4o-mini",
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"role": "assistant", "content": "Hello"},
+                        "finish_reason": None,
+                    }
+                ],
+            }
+            chunk2 = {
+                "id": "chatcmpl-image-stream",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "gpt-4o-mini",
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"content": " world"},
+                        "finish_reason": None,
+                    }
+                ],
+            }
+            finish_chunk = {
+                "id": "chatcmpl-image-stream",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "gpt-4o-mini",
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {},
+                        "finish_reason": "stop",
+                    }
+                ],
+            }
 
             def upstream_stream():
                 yield f"data: {json.dumps(chunk1)}\n\n"
                 yield f"data: {json.dumps(chunk2)}\n\n"
+                yield f"data: {json.dumps(finish_chunk)}\n\n"
                 yield "data: [DONE]\n\n"
 
             with patch(
-                "tldw_Server_API.app.api.v1.endpoints.chat.perform_chat_api_call", return_value=upstream_stream()
+                "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", return_value=upstream_stream()
             ):
                 r = client.post("/api/v1/chat/completions", json=body, headers=headers)
                 assert r.status_code == 200, f"Unexpected status: {r.status_code}"
@@ -365,19 +403,21 @@ def test_chat_endpoint_streaming_large_data_image_placeholder_in_db():
                 assert "text/event-stream" in ctype
 
                 lines = r.text.splitlines()
-                # Find stream_start for conversation_id
+                # Find conversation_id in the normalized stream metadata.
                 conv_id = None
-                for i, line in enumerate(lines):
-                    if line.startswith("event: stream_start") and i + 1 < len(lines):
-                        data_line = lines[i + 1]
-                        if data_line.startswith("data: "):
-                            try:
-                                payload = json.loads(data_line[6:].strip())
-                                conv_id = payload.get("conversation_id")
-                            except Exception:
-                                _ = None
-                        break
-                assert conv_id, "Expected conversation_id in stream_start event"
+                for line in lines:
+                    if not line.startswith("data: "):
+                        continue
+                    payload = None
+                    try:
+                        payload = json.loads(line[6:].strip())
+                    except json.JSONDecodeError:
+                        payload = None
+                    if isinstance(payload, dict):
+                        conv_id = payload.get("conversation_id") or payload.get("tldw_conversation_id")
+                        if conv_id:
+                            break
+                assert conv_id, "Expected conversation_id in normalized stream metadata"
 
                 # Verify normalized chunks appear
                 normalized = []
@@ -386,10 +426,11 @@ def test_chat_endpoint_streaming_large_data_image_placeholder_in_db():
                         continue
                     data_s = line[6:].strip()
                     if data_s and data_s != "[DONE]":
+                        obj = None
                         try:
                             obj = json.loads(data_s)
-                        except Exception:
-                            continue
+                        except json.JSONDecodeError:
+                            obj = None
                         if isinstance(obj, dict) and obj.get("choices"):
                             delta = obj["choices"][0].get("delta", {})
                             text = delta.get("content")

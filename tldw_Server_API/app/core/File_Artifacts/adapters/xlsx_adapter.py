@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+import sys
 from io import BytesIO
 from typing import Any, ClassVar
 
@@ -10,6 +12,8 @@ from tldw_Server_API.app.core.File_Artifacts.adapters.base import ExportResult, 
 class XlsxAdapter:
     file_type = "xlsx"
     export_formats: ClassVar[set[str]] = {"xlsx"}
+    _INVALID_SHEET_NAME_CHARS: ClassVar[set[str]] = set(r":\/?*[]")
+    _INVALID_XML_TEXT = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
     def normalize(self, payload: dict[str, Any]) -> dict[str, Any]:
         if "sheets" not in payload and "columns" in payload and "rows" in payload:
@@ -60,6 +64,14 @@ class XlsxAdapter:
                 issues.append(ValidationIssue(code="sheet_name_required", message="sheet name is required", path=f"sheets[{s_idx}].name"))
             elif len(name) > 31:
                 issues.append(ValidationIssue(code="sheet_name_too_long", message="sheet name must be <= 31 characters", path=f"sheets[{s_idx}].name"))
+            elif not self._INVALID_SHEET_NAME_CHARS.isdisjoint(name) or self._INVALID_XML_TEXT.search(name):
+                issues.append(
+                    ValidationIssue(
+                        code="sheet_name_invalid",
+                        message="sheet name contains characters Excel does not allow",
+                        path=f"sheets[{s_idx}].name",
+                    )
+                )
             columns = sheet.get("columns")
             rows = sheet.get("rows")
             if not isinstance(columns, list) or not columns:
@@ -68,6 +80,7 @@ class XlsxAdapter:
             if not isinstance(rows, list):
                 issues.append(ValidationIssue(code="rows_required", message="rows must be a list", path=f"sheets[{s_idx}].rows"))
                 continue
+            issues.extend(self.table_cell_issues(columns, rows, prefix=f"sheets[{s_idx}]."))
             if self._has_duplicate_columns(columns):
                 issues.append(
                     ValidationIssue(
@@ -92,6 +105,32 @@ class XlsxAdapter:
                     )
         return issues
 
+    @classmethod
+    def table_cell_issues(cls, columns: list[Any], rows: list[Any], *, prefix: str = "") -> list[ValidationIssue]:
+        """Validate the JSON cells of a sheet or a flat data table at their field paths."""
+        issues: list[ValidationIssue] = []
+
+        def check_cells(cells: list[Any], path: str) -> None:
+            for idx, value in enumerate(cells):
+                if isinstance(value, (dict, list, tuple)):
+                    issues.append(ValidationIssue(
+                        "xlsx_cell_type_invalid", "XLSX cells require scalar values", f"{path}[{idx}]",
+                    ))
+                elif isinstance(value, str) and cls._INVALID_XML_TEXT.search(value):
+                    issues.append(ValidationIssue(
+                        "xlsx_text_invalid", "Text contains characters XLSX cannot store", f"{path}[{idx}]",
+                    ))
+                elif isinstance(value, (int, float)) and not -sys.float_info.max <= value <= sys.float_info.max:
+                    issues.append(ValidationIssue(
+                        "xlsx_number_invalid", "Number is outside the XLSX numeric range", f"{path}[{idx}]",
+                    ))
+
+        check_cells(columns, f"{prefix}columns")
+        for idx, row in enumerate(rows):
+            if isinstance(row, list):
+                check_cells(row, f"{prefix}rows[{idx}]")
+        return issues
+
     def export(self, structured: dict[str, Any], *, format: str) -> ExportResult:
         if format != "xlsx":
             raise FileArtifactsValidationError("unsupported_format")
@@ -101,6 +140,11 @@ class XlsxAdapter:
             raise FileArtifactsError("xlsx_export_unavailable", detail="xlsx export backend unavailable") from exc
 
         sheets = structured.get("sheets") or []
+        if sheets:
+            # Direct downloads and previously queued jobs also reach this writer.
+            error = next((issue for issue in self.validate(structured) if issue.level == "error"), None)
+            if error is not None:
+                raise FileArtifactsValidationError(error.code)
         wb = Workbook()
         default = wb.active
         if sheets:

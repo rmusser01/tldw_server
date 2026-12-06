@@ -13,12 +13,50 @@ vi.mock("@/services/background-proxy", () => ({
 import {
   exportWritingSnapshot,
   getWritingDefaults,
-  importWritingSnapshot
+  importWritingSnapshot,
+  listManuscriptAnalyses,
+  listManuscriptCharacters,
+  listManuscriptCitations,
+  listManuscriptPlotHoles,
+  listManuscriptPlotLines,
+  listManuscriptProjects,
+  listManuscriptRelationships,
+  listManuscriptWorldInfo,
+  listSceneCharacters
 } from "@/services/writing-playground"
 
 describe("writing-playground snapshot service wiring", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  it.each([
+    [listManuscriptCharacters, "characters", { id: "character-1", project_id: "project-1", name: "Ari", role: "hero" }],
+    [listManuscriptWorldInfo, "items", { id: "world-1", project_id: "project-1", name: "Harbor", kind: "location" }],
+    [listManuscriptRelationships, "relationships", { id: "r1", from_character_id: "c1", to_character_id: "c2", relationship_type: "sibling" }],
+    [listManuscriptPlotLines, "plot_lines", { id: "line-1", title: "The return", status: "active" }],
+    [listManuscriptPlotHoles, "plot_holes", { id: "hole-1", title: "Missing key", severity: "high" }]
+  ] as const)("normalizes manuscript list payloads for %s", async (list, key, item) => {
+    mocks.bgRequest.mockResolvedValueOnce([item])
+    expect(await list("project-1")).toEqual({ [key]: [item], total: 1 })
+    mocks.bgRequest.mockResolvedValueOnce([])
+    expect(await list("project-1")).toEqual({ [key]: [], total: 0 })
+    const wrapped = { [key]: [item], total: 4 }
+    mocks.bgRequest.mockResolvedValueOnce(wrapped)
+    expect(await list("project-1")).toEqual(wrapped)
+  })
+
+  it("keeps scene-link and citation arrays and the separate project and analysis envelopes", async () => {
+    const links = [{ scene_id: "s1", character_id: "c1" }]
+    const citations = [{ id: "ref1", scene_id: "s1" }]
+    const projects = { projects: [{ id: "p1", title: "My manuscript" }], total: 4 }
+    const analyses = { analyses: [{ id: "a1" }], total: 1 }
+    mocks.bgRequest.mockResolvedValueOnce(links).mockResolvedValueOnce(citations)
+      .mockResolvedValueOnce(projects).mockResolvedValueOnce(analyses)
+    expect(await listSceneCharacters("s1")).toEqual(links)
+    expect(await listManuscriptCitations("s1")).toEqual(citations)
+    expect(await listManuscriptProjects()).toEqual(projects)
+    expect(await listManuscriptAnalyses("p1")).toEqual(analyses)
   })
 
   it("calls snapshot export endpoint", async () => {

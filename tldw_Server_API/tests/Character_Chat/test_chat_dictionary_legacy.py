@@ -165,6 +165,20 @@ class TestChatDictionaryService:
         assert "test" in insert_call[0][1]
         assert "replaced" in insert_call[0][1]
 
+    def test_bulk_add_entries_rejects_invalid_explicit_regex(self, service):
+        """Explicit regex entries added in bulk should be validated before insert."""
+        with pytest.raises(re.error):
+            service.bulk_add_entries(
+                1,
+                [
+                    {
+                        "pattern": "(",
+                        "replacement": "broken",
+                        "type": "regex",
+                    }
+                ],
+            )
+
     def test_process_text_literal_replacement(self, service, mock_db):
         """Test processing text with literal string replacement."""
         # Setup mock connection to return entries
@@ -349,9 +363,13 @@ Description: Test import
     def test_update_entry(self, service, mock_db):
         """Test updating a dictionary entry."""
         # Setup mock connection
-        mock_conn = mock_db.get_connection().__enter__()
+        mock_conn = mock_db.transaction().__enter__()
         mock_cursor = mock_conn.execute.return_value
         mock_cursor.rowcount = 1  # Indicate successful update
+        mock_cursor.fetchone.side_effect = [
+            {"dictionary_id": 1, "key": "old_pattern", "is_regex": False},
+            None,
+        ]
 
         result = service.update_entry(entry_id=1, key="new_pattern", content="new_replacement", probability=50)
 

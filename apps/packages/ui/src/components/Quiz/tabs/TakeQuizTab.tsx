@@ -1,4 +1,5 @@
 import React from "react"
+import { smoothScrollBehavior } from "@/utils/reduced-motion"
 import { Link } from "react-router-dom"
 import {
   Button,
@@ -57,7 +58,7 @@ import type { TakeTabNavigationSource } from "../navigation"
 import { TAKE_QUIZ_LIST_PREFS_KEY } from "../stateKeys"
 import {
   buildShuffledOptionEntries,
-  drawDeterministicQuestionPool,
+  drawDeterministicGroupedQuestionPool,
   type ShuffledOptionEntry
 } from "../utils/optionShuffle"
 import {
@@ -73,12 +74,24 @@ import {
 import { summarizeQuizSources } from "../utils/sourceBundle"
 import { QuizMarkdown } from "../components/QuizMarkdown"
 import { SourceCitations } from "../components/SourceCitations"
+import {
+  selectMostRecentlyModifiedOsceAttempt,
+  useActiveOsceAttemptsQuery,
+  useAllOsceStationsQuery,
+  useStartOsceAttemptMutation
+} from "../hooks/useOsceQueries"
+import { OscePracticePanel } from "../osce/OscePracticePanel"
+import { tldwAuth } from "@/services/tldw/TldwAuth"
+import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { buildChatSurfaceScopeKeyFromConfig } from "@/services/chat-surface-scope"
+import type { OsceAttemptSummary } from "@/services/osce"
 
 interface TakeQuizTabProps {
   onNavigateToGenerate: () => void
   onNavigateToCreate: () => void
   startQuizId?: number | null
   highlightQuizId?: number | null
+  forceShowWorkspaceItems?: boolean
   navigationSource?: TakeTabNavigationSource | null
   assignmentMode?: "shared" | null
   assignmentDueAt?: string | null
@@ -97,6 +110,266 @@ type TakeSessionMode = "graded" | "practice" | "review"
 type StudyPoolSizePreference = "all" | number
 type PracticeQuestionTimerPreference = "off" | number
 const TOUCH_TARGET_CLASS = "min-h-11 px-4"
+const BEST_OF_FIVE_QUESTION_TAG = "best_of_five"
+const ASSERTION_REASONING_QUESTION_TAG = "assertion_reasoning"
+export const ASSERTION_REASONING_OPTIONS = [
+  "Both the assertion and reason are true, and the reason correctly explains the assertion.",
+  "Both the assertion and reason are true, but the reason does not explain the assertion.",
+  "The assertion is true, but the reason is false.",
+  "The assertion is false, but the reason is true.",
+  "Both the assertion and reason are false."
+] as const
+
+const createClientAttemptId = (): string => {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID()
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (character) => {
+    const random = Math.floor(Math.random() * 16)
+    const value = character === "x" ? random : (random & 0x3) | 0x8
+    return value.toString(16)
+  })
+}
+
+type OsceTakeWorkspaceProps = {
+  quiz: Quiz
+  onClose: () => void
+}
+
+const OsceTakeWorkspace: React.FC<OsceTakeWorkspaceProps> = ({ quiz, onClose }) => {
+  const { t } = useTranslation(["option", "common"])
+  const [userScope, setUserScope] = React.useState<string | null>(null)
+  const [selectedAttemptId, setSelectedAttemptId] = React.useState<number | null>(null)
+  const [selectedStationId, setSelectedStationId] = React.useState<number | null>(null)
+  const [choosingStation, setChoosingStation] = React.useState(false)
+  const [startError, setStartError] = React.useState<string | null>(null)
+  const activeAttemptsQuery = useActiveOsceAttemptsQuery(quiz.id)
+  const stationsQuery = useAllOsceStationsQuery(quiz.id)
+  const startMutation = useStartOsceAttemptMutation()
+  const activeAttempts = activeAttemptsQuery.data?.items ?? []
+  const stations = stationsQuery.data ?? []
+
+  React.useEffect(() => {
+    let cancelled = false
+    void Promise.all([tldwAuth.getCurrentUser(), tldwClient.getConfig()])
+      .then(([user, config]) => {
+        if (!cancelled) {
+          setUserScope(buildChatSurfaceScopeKeyFromConfig(config, { userId: user.id }))
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setStartError("Your user identity could not be resolved for private draft storage.")
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  React.useEffect(() => {
+    if (selectedAttemptId != null || choosingStation || activeAttemptsQuery.isLoading) return
+    const mostRecent = selectMostRecentlyModifiedOsceAttempt(activeAttempts)
+    if (mostRecent) {
+      setSelectedAttemptId(mostRecent.id)
+      return
+    }
+    setChoosingStation(true)
+  }, [activeAttempts, activeAttemptsQuery.isLoading, choosingStation, selectedAttemptId])
+
+  React.useEffect(() => {
+    if (selectedStationId != null || stations.length === 0) return
+    const ordered = [...stations].sort(
+      (left, right) => left.order_index - right.order_index || left.id - right.id
+    )
+    setSelectedStationId(ordered[0]?.id ?? null)
+  }, [selectedStationId, stations])
+
+  const startSelectedStation = async () => {
+    if (selectedStationId == null || userScope == null) return
+    setStartError(null)
+    try {
+      const attempt = await startMutation.mutateAsync({
+        stationId: selectedStationId,
+        clientAttemptId: createClientAttemptId()
+      })
+      setSelectedAttemptId(attempt.id)
+      setChoosingStation(false)
+    } catch {
+      setStartError("This practice attempt could not be started.")
+    }
+  }
+
+  const activeAttemptOptions = activeAttempts.map((attempt: OsceAttemptSummary) => ({
+    value: attempt.id,
+    label: `${attempt.station_title} · ${attempt.state === "self_assessment" ? "Self-assessment" : "In progress"}`
+  }))
+  const selectedStationHasActiveAttempt = activeAttempts.some(
+    (attempt: OsceAttemptSummary) => attempt.station_id === selectedStationId
+  )
+
+  if (activeAttemptsQuery.isLoading || stationsQuery.isLoading) {
+    return (
+      <div className="space-y-4 py-2" data-testid="osce-take-loading">
+        <Skeleton active paragraph={{ rows: 3 }} />
+        <Skeleton active paragraph={{ rows: 6 }} />
+      </div>
+    )
+  }
+
+  if (selectedAttemptId != null && !choosingStation) {
+    return (
+      <div className="space-y-4">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+          <label className="flex min-w-0 flex-1 flex-col gap-1 text-sm text-text-muted">
+            {t("option:quiz.osceActiveAttempts", { defaultValue: "Active OSCE attempts" })}
+            <Select
+              aria-label="Active OSCE attempts"
+              value={selectedAttemptId}
+              options={activeAttemptOptions}
+              onChange={setSelectedAttemptId}
+              className="w-full sm:max-w-lg"
+            />
+          </label>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            {stations.length > 0 && (
+              <Button className="min-h-11 whitespace-normal" onClick={() => setChoosingStation(true)}>
+                {t("option:quiz.osceStartAnother", { defaultValue: "Start another station" })}
+              </Button>
+            )}
+            <Button className="min-h-11 whitespace-normal" onClick={onClose}>
+              {t("option:quiz.backToList", { defaultValue: "Back to list" })}
+            </Button>
+          </div>
+        </div>
+        {userScope ? (
+          <OscePracticePanel
+            attemptId={selectedAttemptId}
+            userScope={userScope}
+            onClose={onClose}
+          />
+        ) : startError ? (
+          <DesignSystemAlert variant="error" title={startError} />
+        ) : (
+          <Skeleton active paragraph={{ rows: 4 }} />
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <Typography.Title level={4} className="!mb-1">{quiz.name}</Typography.Title>
+          <Typography.Text className="text-text-muted">
+            {t("option:quiz.osceChooseStation", { defaultValue: "Choose a station" })}
+          </Typography.Text>
+        </div>
+        <Button className="min-h-11 whitespace-normal" onClick={onClose}>
+          {t("option:quiz.backToList", { defaultValue: "Back to list" })}
+        </Button>
+      </div>
+
+      {activeAttempts.length > 0 && (
+        <label className="flex max-w-xl flex-col gap-1 text-sm text-text-muted">
+          {t("option:quiz.osceActiveAttempts", { defaultValue: "Active OSCE attempts" })}
+          <Select
+            aria-label="Active OSCE attempts"
+            placeholder="Resume an active attempt"
+            options={activeAttemptOptions}
+            onChange={(attemptId) => {
+              setSelectedAttemptId(attemptId)
+              setChoosingStation(false)
+            }}
+          />
+        </label>
+      )}
+
+      {stations.length === 0 ? (
+        <Empty description="No active stations are available. Existing attempts can still be resumed." />
+      ) : (
+        <div className="space-y-3">
+          {stations.length > 1 ? (
+            <label className="flex max-w-xl flex-col gap-1 text-sm text-text-muted">
+              {t("option:quiz.osceStationPicker", { defaultValue: "Choose a station" })}
+              <Select
+                aria-label="Choose a station"
+                value={selectedStationId}
+                options={[...stations]
+                  .sort((left, right) => left.order_index - right.order_index || left.id - right.id)
+                  .map((station) => ({ value: station.id, label: station.title }))}
+                onChange={setSelectedStationId}
+              />
+            </label>
+          ) : (
+            <Typography.Text strong>{stations[0]?.title}</Typography.Text>
+          )}
+          <Button
+            type={selectedStationHasActiveAttempt ? "default" : "primary"}
+            className="min-h-11 whitespace-normal"
+            loading={startMutation.isPending}
+            disabled={selectedStationId == null || userScope == null || startMutation.isPending}
+            onClick={() => void startSelectedStation()}
+          >
+            {t("option:quiz.osceStartNew", { defaultValue: "Start new practice" })}
+          </Button>
+        </div>
+      )}
+
+      {startError && <DesignSystemAlert variant="error" title={startError} />}
+    </div>
+  )
+}
+
+const normalizeQuestionTag = (tag: unknown): string =>
+  String(tag).trim().toLowerCase().replace(/[\s/-]+/g, "_")
+
+const hasQuestionTag = (question: QuestionPublic, reservedTag: string): boolean => {
+  if (!Array.isArray(question.tags)) return false
+  return question.tags.some((tag) => normalizeQuestionTag(tag) === reservedTag)
+}
+
+const hasBestOfFiveQuestionTag = (question: QuestionPublic): boolean =>
+  hasQuestionTag(question, BEST_OF_FIVE_QUESTION_TAG)
+
+const hasAssertionReasoningQuestionTag = (question: QuestionPublic): boolean =>
+  hasQuestionTag(question, ASSERTION_REASONING_QUESTION_TAG)
+
+const getQuestionGroupId = (question: QuestionPublic): string | null => {
+  if (typeof question.group_id !== "string") return null
+  const normalized = question.group_id.trim()
+  return normalized.length > 0 ? normalized : null
+}
+
+const hasLabeledAssertionReasoningBody = (question: QuestionPublic): boolean => {
+  const questionText = question.question_text
+  if (typeof questionText !== "string") return false
+  const assertionIndex = questionText.search(/^[ \t]*\*\*Assertion:\*\*[ \t]*\S/im)
+  const reasonIndex = questionText.search(/^[ \t]*\*\*Reason:\*\*[ \t]*\S/im)
+  return assertionIndex >= 0 && reasonIndex > assertionIndex
+}
+
+const hasCompatibleAssertionReasoningShape = (question: QuestionPublic): boolean =>
+  hasAssertionReasoningQuestionTag(question) &&
+  question.question_type === "multiple_choice" &&
+  getQuestionGroupId(question) == null &&
+  Array.isArray(question.options) &&
+  question.options.length === ASSERTION_REASONING_OPTIONS.length &&
+  question.options.every(
+    (option, index) => option === ASSERTION_REASONING_OPTIONS[index]
+  ) &&
+  hasLabeledAssertionReasoningBody(question)
+
+const getAssertionReasoningScaleOptions = (questions: QuestionPublic[]): string[] | null => {
+  const taggedQuestions = questions.filter(hasAssertionReasoningQuestionTag)
+  if (
+    taggedQuestions.length === 0 ||
+    !taggedQuestions.every(hasCompatibleAssertionReasoningShape)
+  ) {
+    return null
+  }
+
+  return [...ASSERTION_REASONING_OPTIONS]
+}
 
 const normalizeMultiSelectAnswer = (value: unknown): number[] => {
   if (Array.isArray(value)) {
@@ -130,6 +403,7 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
   onNavigateToCreate,
   startQuizId,
   highlightQuizId,
+  forceShowWorkspaceItems = false,
   navigationSource,
   assignmentMode,
   assignmentDueAt,
@@ -280,6 +554,7 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
   const [isRetryingQueuedSubmission, setIsRetryingQueuedSubmission] = React.useState(false)
   const [submissionQueueStorageUnavailable, setSubmissionQueueStorageUnavailable] = React.useState(false)
   const [highlightedQuizId, setHighlightedQuizId] = React.useState<number | null>(null)
+  const [activeOsceQuizId, setActiveOsceQuizId] = React.useState<number | null>(null)
   const lastAutoStartId = React.useRef<number | null>(null)
   const lastAutoHighlightId = React.useRef<number | null>(null)
   const lastExternalSearchToken = React.useRef<number | null>(null)
@@ -291,18 +566,33 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
   const wasOnlineRef = React.useRef(isOnline)
   const offset = (page - 1) * pageSize
 
+  const assertionReasoningScaleOptions = React.useMemo(
+    () => getAssertionReasoningScaleOptions(questions),
+    [questions]
+  )
+  const isAssertionReasoningQuestion = React.useCallback(
+    (question: QuestionPublic): boolean =>
+      assertionReasoningScaleOptions != null &&
+      hasCompatibleAssertionReasoningShape(question) &&
+      question.options?.every(
+        (option, index) => option === assertionReasoningScaleOptions[index]
+      ) === true,
+    [assertionReasoningScaleOptions]
+  )
+
   const normalizedSearchQuery = searchQuery.trim()
   const { data, isLoading } = useQuizzesQuery({
     limit: pageSize,
     offset,
-    q: normalizedSearchQuery.length > 0 ? normalizedSearchQuery : undefined
+    q: normalizedSearchQuery.length > 0 ? normalizedSearchQuery : undefined,
+    include_workspace_items: forceShowWorkspaceItems || undefined
   })
   const { data: attemptsData } = useAttemptsQuery({ limit: 200, offset: 0 })
   const detailQuizId = pendingQuizId ?? activeQuizId
   const { data: quizDetails } = useQuizQuery(detailQuizId, { enabled: detailQuizId != null })
   const directPreviewQuizId = startQuizId ?? highlightQuizId ?? null
   const { data: directPreviewQuiz } = useQuizQuery(directPreviewQuizId, {
-    enabled: directPreviewQuizId != null && detailQuizId == null
+    enabled: directPreviewQuizId != null && directPreviewQuizId !== detailQuizId
   })
   const startAttemptMutation = useStartAttemptMutation()
   const submitAttemptMutation = useSubmitAttemptMutation()
@@ -330,6 +620,10 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
     }
     return items
   }, [directPreviewQuiz, quizzes, sortBy])
+  const autoStartQuiz = startQuizId == null
+    ? null
+    : quizzes.find((quiz) => quiz.id === startQuizId) ??
+      (directPreviewQuiz?.id === startQuizId ? directPreviewQuiz : null)
 
   const {
     storageUnavailable,
@@ -338,6 +632,7 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
   } = useQuizAutoSave(attempt?.id ?? null, attempt?.quiz_id ?? activeQuizId, answers, setAnswers)
 
   const timerState = useQuizTimer({
+    attemptId: attempt?.id,
     timeLimitSeconds: quizDetails?.time_limit_seconds,
     startedAt: attempt?.started_at,
     enabled: attempt != null && result == null,
@@ -489,6 +784,7 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
     setStudySessionLoading(false)
     lastExpiredPracticeQuestionIdRef.current = null
     setActiveQuizId(null)
+    setActiveOsceQuizId(null)
     setPendingQuizId(null)
   }
 
@@ -580,10 +876,11 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
       const drawCount = studyPoolSizePreference === "all"
         ? loadedQuestions.length
         : studyPoolSizePreference
-      const pooledQuestions = drawDeterministicQuestionPool(
+      const pooledQuestions = drawDeterministicGroupedQuestionPool(
         loadedQuestions,
         drawCount,
-        nextSessionSeed
+        nextSessionSeed,
+        getQuestionGroupId
       )
       setStudySessionShuffleSeed(nextSessionSeed === 0 ? quizId : nextSessionSeed)
       setQuestions(pooledQuestions)
@@ -628,10 +925,17 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
     if (lastAutoStartId.current === startQuizId) {
       return
     }
+    if (autoStartQuiz == null) return
     lastAutoStartId.current = startQuizId
-    requestGradedStart(startQuizId)
+    if (autoStartQuiz.activity_type === "osce") {
+      if (Number.isInteger(autoStartQuiz.total_stations)) {
+        setActiveOsceQuizId(autoStartQuiz.id)
+      }
+    } else {
+      requestGradedStart(startQuizId)
+    }
     onStartHandled?.()
-  }, [onStartHandled, requestGradedStart, startQuizId])
+  }, [autoStartQuiz, onStartHandled, requestGradedStart, startQuizId])
 
   React.useEffect(() => {
     if (highlightQuizId == null) {
@@ -813,7 +1117,7 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
     setFocusedQuestionId(nextQuestion.id)
     window.requestAnimationFrame(() => {
       questionRefs.current.get(nextQuestion.id)?.scrollIntoView({
-        behavior: "smooth",
+        behavior: smoothScrollBehavior(),
         block: "center"
       })
     })
@@ -862,6 +1166,95 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
     const raw = (question as QuestionPublic & { source_citations?: unknown }).source_citations
     return Array.isArray(raw) ? raw : null
   }
+
+  const formatEmqOptionLabel = (label: string, index: number) => {
+    const optionLabel = label || `${t("option:quiz.option", { defaultValue: "Option" })} ${index + 1}`
+    return `${String.fromCharCode(65 + index)}. ${optionLabel}`
+  }
+
+  const renderEmqGroupBank = (question: QuestionPublic, index: number) => {
+    const groupId = getQuestionGroupId(question)
+    if (!groupId) return null
+    const firstGroupIndex = questions.findIndex((candidate) => getQuestionGroupId(candidate) === groupId)
+    if (firstGroupIndex !== index) return null
+
+    const groupPrompt = typeof question.group_prompt === "string" ? question.group_prompt.trim() : ""
+    const optionBank = question.options ?? []
+    return (
+      <section
+        aria-label={t("option:quiz.emqSharedBank", { defaultValue: "Shared option bank" })}
+        className="mb-3 space-y-2 rounded-md border border-border bg-surface2 p-3"
+        data-testid="emq-group-bank"
+        data-emq-group-id={groupId}
+      >
+        {groupPrompt && (
+          <QuizMarkdown content={groupPrompt} className="text-sm text-text [&>p]:my-1" />
+        )}
+        <Typography.Text className="block text-xs font-medium text-text-muted">
+          {t("option:quiz.emqSharedBank", { defaultValue: "Shared option bank" })}
+        </Typography.Text>
+        <ol className="space-y-1 text-sm text-text">
+          {optionBank.map((label, optionIndex) => (
+            <li key={optionIndex} className="break-words">
+              {formatEmqOptionLabel(label, optionIndex)}
+            </li>
+          ))}
+        </ol>
+      </section>
+    )
+  }
+
+  const renderAssertionReasoningScale = () => {
+    if (!assertionReasoningScaleOptions) return null
+
+    const scaleLabel = t("option:quiz.assertionReasoningScale", {
+      defaultValue: "Assertion / Reasoning answer scale"
+    })
+    return (
+      <section
+        aria-label={scaleLabel}
+        className="mb-3 space-y-2 rounded-md bg-surface2 p-3"
+        data-testid="assertion-reasoning-scale"
+      >
+        <Typography.Text className="block text-xs font-medium text-text-muted">
+          {scaleLabel}
+        </Typography.Text>
+        <ol className="space-y-1 text-sm text-text">
+          {assertionReasoningScaleOptions.map((label, optionIndex) => (
+            <li key={optionIndex} className="break-words">
+              {formatEmqOptionLabel(label, optionIndex)}
+            </li>
+          ))}
+        </ol>
+      </section>
+    )
+  }
+
+  const renderQuestionHeader = (question: QuestionPublic, index: number) => (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="text-xs text-text-muted">
+        {t("option:quiz.questionNumberLabel", {
+          defaultValue: "Question {{number}}",
+          number: index + 1
+        })}
+      </span>
+      {hasBestOfFiveQuestionTag(question) && (
+        <Tag color="blue" className="m-0">
+          {t("option:quiz.bestOfFiveTag", { defaultValue: "Best of Five" })}
+        </Tag>
+      )}
+      {isAssertionReasoningQuestion(question) && (
+        <Tag className="m-0">
+          {t("option:quiz.assertionReasoningTag", { defaultValue: "Assertion / Reasoning" })}
+        </Tag>
+      )}
+      {getQuestionGroupId(question) && (
+        <Tag className="m-0">
+          {t("option:quiz.emqTag", { defaultValue: "EMQ" })}
+        </Tag>
+      )}
+    </div>
+  )
 
   const isPracticeAnswerCorrect = (
     question: QuestionPublic,
@@ -946,11 +1339,15 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
   const getOptionEntriesForQuestion = React.useCallback((question: QuestionPublic): ShuffledOptionEntry[] => {
     if (question.question_type !== "multiple_choice" && question.question_type !== "multi_select") return []
     const options = question.options ?? []
-    if (optionShuffleSeed == null || options.length <= 1) {
+    if (
+      optionShuffleSeed == null ||
+      options.length <= 1 ||
+      (question.question_type === "multiple_choice" && isAssertionReasoningQuestion(question))
+    ) {
       return options.map((label, originalIndex) => ({ originalIndex, label }))
     }
     return buildShuffledOptionEntries(options, question.id, optionShuffleSeed)
-  }, [optionShuffleSeed])
+  }, [isAssertionReasoningQuestion, optionShuffleSeed])
 
   const formatQuestionAnswer = React.useCallback((question: QuestionPublic, value: AnswerValue | undefined) => {
     if (value == null) {
@@ -988,7 +1385,7 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
   const focusQuestion = React.useCallback((questionId: number) => {
     setFocusedQuestionId(questionId)
     questionRefs.current.get(questionId)?.scrollIntoView({
-      behavior: "smooth",
+      behavior: smoothScrollBehavior(),
       block: "center"
     })
   }, [])
@@ -1121,6 +1518,25 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
   }
 
   const renderAnswerInput = (question: QuestionPublic) => {
+    if (
+      question.question_type === "multiple_choice" &&
+      getQuestionGroupId(question)
+    ) {
+      const optionBank = question.options ?? []
+      return (
+        <Select
+          aria-label={question.question_text}
+          className="min-h-11 w-full max-w-xl [&_.ant-select-selector]:min-h-11"
+          onChange={(value) => updateAnswer(question.id, value)}
+          options={optionBank.map((label, index) => ({
+            label: formatEmqOptionLabel(label, index),
+            value: index
+          }))}
+          placeholder={t("option:quiz.selectOption", { defaultValue: "Select an option" })}
+          value={typeof answers[question.id] === "number" ? answers[question.id] : undefined}
+        />
+      )
+    }
     if (question.question_type === "multiple_choice") {
       const optionEntries = getOptionEntriesForQuestion(question)
       return (
@@ -1307,6 +1723,7 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
               })}
         </DesignSystemAlert>
 
+        {renderAssertionReasoningScale()}
         <List
           dataSource={questions}
           renderItem={(question, index) => {
@@ -1321,14 +1738,10 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
             return (
               <List.Item>
                 <div className="w-full space-y-2">
+                  {renderEmqGroupBank(question, index)}
                   <div className="flex items-start justify-between gap-3">
                     <div className="font-medium">
-                      <span className="block text-xs text-text-muted">
-                        {t("option:quiz.questionNumberLabel", {
-                          defaultValue: "Question {{number}}",
-                          number: index + 1
-                        })}
-                      </span>
+                      {renderQuestionHeader(question, index)}
                       <QuizMarkdown content={question.question_text} className="[&>p]:my-1" />
                     </div>
                     <DesignSystemBadge
@@ -1848,6 +2261,19 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
     )
   }
 
+  if (activeOsceQuizId != null) {
+    const activeOsceQuiz = sortedQuizzes.find((quiz) => quiz.id === activeOsceQuizId)
+    if (activeOsceQuiz?.activity_type === "osce") {
+      return (
+        <div className="space-y-4">
+          {contextHolder}
+          {renderAssignmentAlert()}
+          <OsceTakeWorkspace quiz={activeOsceQuiz} onClose={() => setActiveOsceQuizId(null)} />
+        </div>
+      )
+    }
+  }
+
   if (attempt && result) {
     return (
       <div className="space-y-4">
@@ -1906,6 +2332,7 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
                   })
                 : null}
             </DesignSystemAlert>
+            {renderAssertionReasoningScale()}
             <List
               dataSource={questions}
               renderItem={(question, index) => {
@@ -1913,13 +2340,9 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
                 return (
                   <List.Item>
                     <div className="w-full space-y-2">
+                      {renderEmqGroupBank(question, index)}
                       <div className="font-medium">
-                        <span className="block text-xs text-text-muted">
-                          {t("option:quiz.questionNumberLabel", {
-                            defaultValue: "Question {{number}}",
-                            number: index + 1
-                          })}
-                        </span>
+                        {renderQuestionHeader(question, index)}
                         <QuizMarkdown content={question.question_text} className="[&>p]:my-1" />
                       </div>
                       {renderHintSupport(question)}
@@ -2060,6 +2483,7 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
             >
               <Progress percent={progress} />
             </div>
+            {renderAssertionReasoningScale()}
             <List
               dataSource={questions}
               renderItem={(question, index) => {
@@ -2075,13 +2499,9 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
                         focusedQuestionId === question.id ? "border border-warning/60 bg-warning/10" : ""
                       }`}
                     >
+                      {renderEmqGroupBank(question, index)}
                       <div className="font-medium">
-                        <span className="block text-xs text-text-muted">
-                          {t("option:quiz.questionNumberLabel", {
-                            defaultValue: "Question {{number}}",
-                            number: index + 1
-                          })}
-                        </span>
+                        {renderQuestionHeader(question, index)}
                         <QuizMarkdown content={question.question_text} className="[&>p]:my-1" />
                       </div>
                       {renderAnswerInput(question)}
@@ -2093,13 +2513,15 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
                             ? t("option:quiz.correct", { defaultValue: "Correct" })
                             : t("option:quiz.incorrect", { defaultValue: "Incorrect" })}
                         >
-                          {!feedback && (
+                          {(!feedback || isAssertionReasoningQuestion(question)) && (
                             <div className="space-y-1">
-                              <Typography.Text className="block text-sm">
-                                {t("option:quiz.correctAnswerLabel", {
-                                  defaultValue: "Correct answer"
-                                })}: {formatQuestionAnswer(question, correctAnswer)}
-                              </Typography.Text>
+                              {!feedback && (
+                                <Typography.Text className="block text-sm">
+                                  {t("option:quiz.correctAnswerLabel", {
+                                    defaultValue: "Correct answer"
+                                  })}: {formatQuestionAnswer(question, correctAnswer)}
+                                </Typography.Text>
+                              )}
                               {(question as QuestionPublic & { explanation?: string | null }).explanation && (
                                 <QuizMarkdown
                                   content={(question as QuestionPublic & { explanation?: string | null }).explanation || ""}
@@ -2221,6 +2643,7 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
             >
               <Progress percent={progress} />
             </div>
+            {renderAssertionReasoningScale()}
             <List
               dataSource={questions}
               renderItem={(question, index) => (
@@ -2233,13 +2656,9 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
                       focusedQuestionId === question.id ? "border border-warning/60 bg-warning/10" : ""
                     }`}
                   >
+                    {renderEmqGroupBank(question, index)}
                     <div className="font-medium">
-                      <span className="block text-xs text-text-muted">
-                        {t("option:quiz.questionNumberLabel", {
-                          defaultValue: "Question {{number}}",
-                          number: index + 1
-                        })}
-                      </span>
+                      {renderQuestionHeader(question, index)}
                       <QuizMarkdown content={question.question_text} className="[&>p]:my-1" />
                     </div>
                     {renderAnswerInput(question)}
@@ -2471,7 +2890,20 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
                   : undefined}
                 data-testid={`take-quiz-card-${quiz.id}`}
                 data-highlighted={isHighlighted ? "true" : undefined}
-                actions={[
+                actions={quiz.activity_type === "osce" ? [
+                  <Button
+                    key="practice-osce"
+                    type="primary"
+                    icon={<PlayCircleOutlined />}
+                    className={TOUCH_TARGET_CLASS}
+                    onClick={() => {
+                      setHighlightedQuizId(null)
+                      setActiveOsceQuizId(quiz.id)
+                    }}
+                  >
+                    {t("option:quiz.oscePracticeStation", { defaultValue: "Practice station" })}
+                  </Button>
+                ] : [
                   <Button
                     key="start"
                     type="primary"
@@ -2498,16 +2930,22 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
                         </p>
                       )}
                       <div className="flex flex-wrap gap-2">
-                        <Tag icon={<QuestionCircleOutlined />}>
-                          {quiz.total_questions}{" "}
-                          {t("option:quiz.questions", { defaultValue: "questions" })}
-                        </Tag>
+                        {quiz.activity_type === "osce" ? (
+                          <Tag icon={<PlayCircleOutlined />}>
+                            {quiz.total_stations} {quiz.total_stations === 1 ? "station" : "stations"}
+                          </Tag>
+                        ) : (
+                          <Tag icon={<QuestionCircleOutlined />}>
+                            {quiz.total_questions}{" "}
+                            {t("option:quiz.questions", { defaultValue: "questions" })}
+                          </Tag>
+                        )}
                         {quiz.time_limit_seconds && (
                           <Tag icon={<ClockCircleOutlined />}>
                             {formatQuizTimeLimit(quiz.time_limit_seconds)}
                           </Tag>
                         )}
-                        {quiz.passing_score != null && (
+                        {quiz.activity_type !== "osce" && quiz.passing_score != null && (
                           <Tag color="blue">
                             {t("option:quiz.passingScoreLabel", { defaultValue: "Pass" })}: {quiz.passing_score}%
                           </Tag>
@@ -2548,7 +2986,7 @@ export const TakeQuizTab: React.FC<TakeQuizTabProps> = ({
                             </Typography.Link>
                           </Tag>
                         )}
-                        {lastScoreByQuizId.has(quiz.id) && (
+                        {quiz.activity_type !== "osce" && lastScoreByQuizId.has(quiz.id) && (
                           <Tag color="geekblue">
                             {t("option:quiz.lastScore", { defaultValue: "Last score: {{score}}%", score: lastScoreByQuizId.get(quiz.id) })}
                           </Tag>

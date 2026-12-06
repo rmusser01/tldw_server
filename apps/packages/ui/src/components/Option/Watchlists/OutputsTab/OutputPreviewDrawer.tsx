@@ -9,24 +9,30 @@ import {
   Tooltip,
   message
 } from "antd"
-import { Download, ExternalLink, MessageSquare } from "lucide-react"
+import { Download, ExternalLink, MessageSquare, X } from "lucide-react"
 import DOMPurify from "dompurify"
 import { useTranslation } from "react-i18next"
+import { useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { useNavigate } from "react-router-dom"
 import { setSetting } from "@/services/settings"
 import { DISCUSS_WATCHLIST_PROMPT_SETTING } from "@/services/settings/ui-settings"
 import type { WatchlistChatHandoffPayload } from "@/services/tldw/watchlist-chat-handoff"
 import {
   downloadWatchlistOutput,
-  downloadWatchlistOutputBinary,
   getWatchlistRunAudio
 } from "@/services/watchlists"
-import type { WatchlistOutput, WatchlistRunAudioStatus } from "@/types/watchlists"
+import {
+  createWatchlistArtifactObjectUrl,
+  fetchWatchlistArtifactBlob,
+  revokeWatchlistArtifactObjectUrl
+} from "@/services/watchlists-artifacts"
+import type { WatchlistOutput } from "@/types/watchlists"
 import { sanitizeServerErrorMessage } from "@/utils/server-error-message"
 import {
   getFocusableActiveElement,
   restoreFocusToElement
 } from "../shared/focus-management"
+import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
 import {
   type AudioArtifactSummary,
   getDeliveryStatusColor,
@@ -73,17 +79,30 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
   onClose
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
+  const tRef = useRef(t)
+  tRef.current = t
   const navigate = useSafeNavigate()
+  const { isConstrained } = useWatchlistsViewport()
 
-  const [loading, setLoading] = useState(false)
-  const [content, setContent] = useState<string | null>(null)
-  const [audioObjectUrl, setAudioObjectUrl] = useState<string | null>(null)
-  const audioObjectUrlRef = useRef<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
   const [viewMode, setViewMode] = useState<"rendered" | "source">("rendered")
-  const [liveAudioStatus, setLiveAudioStatus] = useState<WatchlistRunAudioStatus | null>(null)
   const outputIsAudio = useMemo(() => isAudioOutput(output), [output])
+  const outputId = open ? output?.id : undefined
+  const mimeType = output ? getOutputMimeType(output.format) : undefined
+  const previewQuery = useWatchlistsQuery<string | Blob>(
+    "output-preview",
+    { outputId, mimeType, audio: outputIsAudio },
+    ({ signal }) => outputIsAudio
+      ? fetchWatchlistArtifactBlob(`/api/v1/watchlists/outputs/${outputId}/download`, { mimeType, signal })
+      : downloadWatchlistOutput(outputId!, signal),
+    { enabled: outputId != null, gcTime: outputIsAudio ? 0 : undefined }
+  )
+  const content = typeof previewQuery.data === "string" ? previewQuery.data : null
+  const audioBlob = previewQuery.data instanceof Blob ? previewQuery.data : null
+  const [audioArtifact, setAudioArtifact] = useState<{ blob: Blob; url: string } | null>(null)
+  const audioObjectUrl = audioArtifact?.blob === audioBlob ? audioArtifact?.url : null
+  const loading = previewQuery.isLoading
   const restoreFocusTargetRef = useRef<HTMLElement | null>(null)
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null)
   const wasOpenRef = useRef(false)
 
   const navigateHome = useCallback(() => {
@@ -131,62 +150,40 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
     }
   }, [open])
 
-  const updateAudioObjectUrl = useCallback((nextUrl: string | null) => {
-    if (audioObjectUrlRef.current && audioObjectUrlRef.current !== nextUrl) {
-      URL.revokeObjectURL(audioObjectUrlRef.current)
+  const artifactErrorMessage = useCallback((artifactError: unknown) => {
+    const translate = tRef.current
+    const kind = (artifactError as { kind?: string } | null)?.kind
+    if (kind === "missing") {
+      return translate("watchlists:outputs.artifactMissing", "This artifact is no longer available")
     }
-    audioObjectUrlRef.current = nextUrl
-    setAudioObjectUrl(nextUrl)
+    if (kind === "auth") {
+      return translate("watchlists:outputs.artifactAuthError", "Artifact access was denied. Check your sign-in.")
+    }
+    return translate(
+      "watchlists:outputs.artifactAccessError",
+      "Artifact access failed. Check your sign-in and server connection."
+    )
   }, [])
 
-  // Fetch content when drawer opens
-  useEffect(() => {
-    if (open && output) {
-      setLoading(true)
-      setError(null)
-      if (outputIsAudio) {
-        setContent(null)
-        downloadWatchlistOutputBinary(output.id)
-          .then((result) => {
-            const blob = new Blob([result], { type: getOutputMimeType(output.format) })
-            const nextUrl = URL.createObjectURL(blob)
-            updateAudioObjectUrl(nextUrl)
-          })
-          .catch((err) => {
-            console.error("Failed to fetch audio output content:", err)
-            setError(err.message || "Failed to load content")
-          })
-          .finally(() => {
-            setLoading(false)
-          })
-      } else {
-        updateAudioObjectUrl(null)
-        downloadWatchlistOutput(output.id)
-          .then((result) => setContent(result))
-          .catch((err) => {
-            console.error("Failed to fetch output content:", err)
-            setError(err.message || "Failed to load content")
-          })
-          .finally(() => {
-            setLoading(false)
-          })
-      }
-    } else {
-      setContent(null)
-      setError(null)
-      updateAudioObjectUrl(null)
-      setViewMode("rendered")
-    }
-  }, [open, output, outputIsAudio, updateAudioObjectUrl])
+  const error = previewQuery.error
+    ? outputIsAudio
+      ? artifactErrorMessage(previewQuery.error)
+      : previewQuery.error.message || "Failed to load content"
+    : null
 
   useEffect(() => {
-    return () => {
-      if (audioObjectUrlRef.current) {
-        URL.revokeObjectURL(audioObjectUrlRef.current)
-      }
-      audioObjectUrlRef.current = null
+    if (!audioBlob) {
+      setAudioArtifact(null)
+      return
     }
-  }, [])
+    const url = createWatchlistArtifactObjectUrl(audioBlob)
+    setAudioArtifact({ blob: audioBlob, url })
+    return () => revokeWatchlistArtifactObjectUrl(url)
+  }, [audioBlob])
+
+  useEffect(() => {
+    if (!open || !outputId) setViewMode("rendered")
+  }, [open, outputId])
 
   // Handle download
   const handleDownload = async () => {
@@ -194,20 +191,24 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
     try {
       const mimeType = getOutputMimeType(output.format)
       const blob = outputIsAudio
-        ? new Blob([await downloadWatchlistOutputBinary(output.id)], { type: mimeType })
+        ? await fetchWatchlistArtifactBlob(`/api/v1/watchlists/outputs/${output.id}/download`, {
+            mimeType
+          })
         : new Blob([await downloadWatchlistOutput(output.id)], { type: mimeType })
-      const url = URL.createObjectURL(blob)
+      const url = createWatchlistArtifactObjectUrl(blob)
       const a = document.createElement("a")
       a.href = url
       a.download = `${output.title || `output-${output.id}`}.${getOutputFileExtension(output)}`
       document.body.appendChild(a)
       a.click()
       document.body.removeChild(a)
-      URL.revokeObjectURL(url)
+      revokeWatchlistArtifactObjectUrl(url)
       message.success(t("watchlists:outputs.downloaded", "Output downloaded"))
     } catch (err) {
       console.error("Failed to download output:", err)
-      message.error(t("watchlists:outputs.downloadError", "Failed to download output"))
+      message.error(outputIsAudio
+        ? artifactErrorMessage(err)
+        : t("watchlists:outputs.downloadError", "Failed to download output"))
     }
   }
 
@@ -223,79 +224,34 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
   const metadataAudioSummary = useMemo(() => {
     return getOutputAudioStatusSummary(output?.metadata)
   }, [output?.metadata])
+  const runId = output?.run_id
+  const isPollable = (status: string, taskId: unknown) => {
+    const normalized = status.toLowerCase()
+    return AUDIO_STATUS_POLLABLE.has(normalized) || (normalized === "unknown" && Boolean(taskId))
+  }
+  const fetchAudioStatus = open && !outputIsAudio && runId != null &&
+    metadataAudioSummary.requested && isPollable(metadataAudioSummary.status, metadataAudioSummary.taskId)
+
+  const liveAudioQuery = useWatchlistsQuery("run-audio", { runId, taskId: metadataAudioSummary.taskId }, ({ signal }) =>
+    getWatchlistRunAudio(runId!, signal), {
+      enabled: fetchAudioStatus,
+      refetchInterval: (query) => {
+        if (!fetchAudioStatus) return false
+        if (query.state.error) return AUDIO_STATUS_POLL_INTERVAL_MS
+        const status = query.state.data
+        return status && isPollable(status.status || "", status.task_id)
+          ? AUDIO_STATUS_POLL_INTERVAL_MS
+          : false
+      }
+    }
+  )
+  const liveAudioStatus = fetchAudioStatus ? liveAudioQuery.data : null
   const audioSummary = useMemo(() => {
     return getMergedOutputAudioStatusSummary(output?.metadata, liveAudioStatus)
   }, [liveAudioStatus, output?.metadata])
   const audioErrorMessage = useMemo(() => {
     return audioSummary.error ? sanitizeAudioErrorMessage(audioSummary.error) : null
   }, [audioSummary.error])
-
-  useEffect(() => {
-    let active = true
-    let timeoutId: ReturnType<typeof setTimeout> | null = null
-
-    const runId = output?.run_id
-    const metadataStatus = metadataAudioSummary.status.toLowerCase()
-    const metadataNeedsLiveStatus =
-      AUDIO_STATUS_POLLABLE.has(metadataStatus) ||
-      (metadataStatus === "unknown" && Boolean(metadataAudioSummary.taskId))
-    const shouldFetchLiveStatus =
-      open &&
-      !outputIsAudio &&
-      runId != null &&
-      metadataAudioSummary.requested &&
-      metadataNeedsLiveStatus
-
-    if (!shouldFetchLiveStatus) {
-      setLiveAudioStatus(null)
-      return () => {
-        active = false
-      }
-    }
-
-    setLiveAudioStatus(null)
-
-    const scheduleNextPoll = () => {
-      timeoutId = setTimeout(loadAudioStatus, AUDIO_STATUS_POLL_INTERVAL_MS)
-    }
-
-    const loadAudioStatus = async () => {
-      try {
-        const nextStatus = await getWatchlistRunAudio(runId)
-        if (!active) return
-        setLiveAudioStatus(nextStatus)
-        const normalizedStatus = (nextStatus.status || "").toLowerCase()
-        if (
-          AUDIO_STATUS_POLLABLE.has(normalizedStatus) ||
-          (normalizedStatus === "unknown" && Boolean(nextStatus.task_id))
-        ) {
-          scheduleNextPoll()
-        }
-      } catch (err) {
-        if (!active) return
-        console.warn("Failed to resolve output audio status:", err)
-        if (metadataNeedsLiveStatus) {
-          scheduleNextPoll()
-        }
-      }
-    }
-
-    void loadAudioStatus()
-
-    return () => {
-      active = false
-      if (timeoutId) {
-        clearTimeout(timeoutId)
-      }
-    }
-  }, [
-    metadataAudioSummary.requested,
-    metadataAudioSummary.status,
-    metadataAudioSummary.taskId,
-    open,
-    output?.run_id,
-    outputIsAudio
-  ])
 
   const templateName = useMemo(() => {
     return getOutputTemplateName(output?.metadata)
@@ -322,7 +278,10 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
   // Open in new tab (for HTML)
   const handleOpenInNewTab = () => {
     if (!content || output?.format !== "html") return
-    const safeHtml = sanitizedHtml || content
+    // Never fall back to raw `content`: when DOMPurify strips everything it
+    // returns "", and re-injecting unsanitized HTML into the same-origin
+    // blob: tab would reintroduce the XSS. Match the rendered view (:638).
+    const safeHtml = sanitizedHtml || ""
     const blob = new Blob([safeHtml], { type: "text/html" })
     const url = URL.createObjectURL(blob)
     window.open(url, "_blank")
@@ -333,22 +292,48 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
   const renderAudioArtifactGraph = () => {
     if (!audioSummary.requested) return null
 
-    const renderArtifact = (artifact: AudioArtifactSummary, key: string) => (
+    const downloadArtifact = async (
+      artifact: AudioArtifactSummary,
+      fallbackExtension: "md" | "mp3"
+    ) => {
+      if (!artifact.downloadUrl) return
+      try {
+        const blob = await fetchWatchlistArtifactBlob(artifact.downloadUrl, {})
+        const url = createWatchlistArtifactObjectUrl(blob)
+        const anchor = document.createElement("a")
+        anchor.href = url
+        const baseName = artifact.displayName || artifact.label
+        anchor.download = /\.[^./\\]+$/.test(baseName)
+          ? baseName
+          : `${baseName}.${fallbackExtension}`
+        document.body.appendChild(anchor)
+        anchor.click()
+        anchor.remove()
+        revokeWatchlistArtifactObjectUrl(url)
+      } catch (artifactError) {
+        message.error(artifactErrorMessage(artifactError))
+      }
+    }
+
+    const renderArtifact = (
+      artifact: AudioArtifactSummary,
+      key: string,
+      fallbackExtension: "md" | "mp3"
+    ) => (
       <div key={key}>
         <div className="font-medium text-text">{artifact.label}</div>
         {artifact.displayName ? <div>{artifact.displayName}</div> : null}
         {artifact.downloadUrl ? (
-          <a
-            href={artifact.downloadUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="text-primary hover:underline"
-            aria-label={t("watchlists:outputs.openAudioArtifactAria", "Open {{label}}", {
-              label: artifact.label
+          <Button
+            type="link"
+            className="min-h-11 p-0"
+            aria-label={t("watchlists:accessibilityHardening.output.download", "Download {{title}}", {
+              title: artifact.label
             })}
+            onClick={() => void downloadArtifact(artifact, fallbackExtension)}
           >
-            {t("watchlists:outputs.openAudioArtifact", "Open")}
-          </a>
+            {t("watchlists:outputs.download", "Download")}
+          </Button>
         ) : null}
       </div>
     )
@@ -399,15 +384,15 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
             })}
           </div>
         )}
-        <div className="grid gap-2 text-xs text-text-muted sm:grid-cols-2">
+        <div className={`grid grid-cols-1 gap-2 text-xs text-text-muted ${isConstrained ? "" : "sm:grid-cols-2"}`}>
           {audioSummary.scriptArtifact && (
-            renderArtifact(audioSummary.scriptArtifact, "script")
+            renderArtifact(audioSummary.scriptArtifact, "script", "md")
           )}
           {audioSummary.speakerArtifacts.map((artifact, index) => (
-            renderArtifact(artifact, `${artifact.speakerId || artifact.label}-${index}`)
+            renderArtifact(artifact, `${artifact.speakerId || artifact.label}-${index}`, "mp3")
           ))}
           {audioSummary.finalArtifact && (
-            renderArtifact(audioSummary.finalArtifact, "final")
+            renderArtifact(audioSummary.finalArtifact, "final", "mp3")
           )}
         </div>
       </div>
@@ -420,33 +405,61 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
       placement="right"
       onClose={onClose}
       open={open}
-      styles={{ wrapper: { width: 700 } }}
+      closable={false}
+      size={isConstrained ? "100%" : "min(100vw, 48rem)"}
+      afterOpenChange={(isOpen) => {
+        if (isOpen) closeButtonRef.current?.focus()
+      }}
       extra={
         <div className="flex items-center gap-2">
           {output?.format === "html" && (
             <Tooltip title={t("watchlists:outputs.openInNewTab", "Open in new tab")}>
               <Button
                 type="text"
-                icon={<ExternalLink className="h-4 w-4" />}
+                icon={<ExternalLink className="h-4 w-4" aria-hidden />}
                 onClick={handleOpenInNewTab}
                 disabled={!content}
+                className="min-h-11 min-w-11"
+                aria-label={t("watchlists:accessibilityHardening.output.openNewTab", "Open {{title}} in new tab", {
+                  title: output?.title || t("watchlists:outputs.preview", "Output Preview")
+                })}
               />
             </Tooltip>
           )}
           <Tooltip title={t("watchlists:outputs.chatAbout", "Chat about this")}>
             <Button
               type="text"
-              icon={<MessageSquare className="h-4 w-4" />}
+              icon={<MessageSquare className="h-4 w-4" aria-hidden />}
               onClick={handleChatAboutOutput}
               disabled={!content}
               data-testid="watchlists-output-chat-about"
+              className="min-h-11 min-w-11"
+              aria-label={t("watchlists:accessibilityHardening.output.chat", "Chat about {{title}}", {
+                title: output?.title || t("watchlists:outputs.preview", "Output Preview")
+              })}
             />
           </Tooltip>
           <Tooltip title={t("watchlists:outputs.download", "Download")}>
             <Button
               type="text"
-              icon={<Download className="h-4 w-4" />}
+              icon={<Download className="h-4 w-4" aria-hidden />}
               onClick={handleDownload}
+              className="min-h-11 min-w-11"
+              aria-label={t("watchlists:accessibilityHardening.output.download", "Download {{title}}", {
+                title: output?.title || t("watchlists:outputs.preview", "Output Preview")
+              })}
+            />
+          </Tooltip>
+          <Tooltip title={t("common:close", "Close")}>
+            <Button
+              ref={closeButtonRef}
+              type="text"
+              icon={<X className="h-4 w-4" aria-hidden />}
+              onClick={onClose}
+              className="min-h-11 min-w-11"
+              aria-label={t("watchlists:accessibilityHardening.output.close", "Close preview: {{title}}", {
+                title: output?.title || t("watchlists:outputs.preview", "Output Preview")
+              })}
             />
           </Tooltip>
         </div>

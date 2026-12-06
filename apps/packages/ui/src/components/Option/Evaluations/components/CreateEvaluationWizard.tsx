@@ -32,6 +32,7 @@ interface CreateEvaluationWizardProps {
   form: FormInstance
   datasets: DatasetOption[]
   datasetsLoading?: boolean
+  datasetPageAction?: { failed: boolean; loading: boolean; onClick: () => void }
   evalDefaults?: {
     defaultEvalType?: string
     defaultSpecByType?: Record<string, string>
@@ -56,6 +57,7 @@ export const CreateEvaluationWizard: React.FC<CreateEvaluationWizardProps> = ({
   form,
   datasets,
   datasetsLoading,
+  datasetPageAction,
   evalDefaults,
   editingEvalId,
   evalSpecText,
@@ -75,7 +77,7 @@ export const CreateEvaluationWizard: React.FC<CreateEvaluationWizardProps> = ({
   const { t } = useTranslation(["evaluations", "common"])
   const [currentStep, setCurrentStep] = useState(0)
 
-  const evalType = Form.useWatch("evalType", form) || "response_quality"
+  const evalType = Form.useWatch("evalType", { form, preserve: true }) || "response_quality"
   const evalMetadataValue = Form.useWatch("evalMetadataJson", form) || ""
   const evalTypeTooltips = useMemo(
     () => ({
@@ -274,21 +276,28 @@ export const CreateEvaluationWizard: React.FC<CreateEvaluationWizardProps> = ({
                               </span>
                             </Tooltip>
                           }
-                          name="idempotencyKey"
-                          initialValue={evalIdempotencyKey}
                         >
                           <Space.Compact className="w-full">
-                            <Input
-                              placeholder={
-                                t(
-                                  "evaluations:idempotencyKeyPlaceholder",
-                                  {
-                                    defaultValue:
-                                      "Prevents duplicate create on retry"
-                                  }
-                                ) as string
-                              }
-                            />
+                            <Form.Item
+                              name="idempotencyKey"
+                              initialValue={evalIdempotencyKey}
+                              noStyle
+                            >
+                              <Input
+                                aria-label={t("evaluations:idempotencyKeyLabel", {
+                                  defaultValue: "Idempotency key"
+                                })}
+                                placeholder={
+                                  t(
+                                    "evaluations:idempotencyKeyPlaceholder",
+                                    {
+                                      defaultValue:
+                                        "Prevents duplicate create on retry"
+                                    }
+                                  ) as string
+                                }
+                              />
+                            </Form.Item>
                             <Button
                               size="small"
                               onClick={() => {
@@ -321,6 +330,7 @@ export const CreateEvaluationWizard: React.FC<CreateEvaluationWizardProps> = ({
             >
               <Select
                 allowClear
+                showSearch={{ optionFilterProp: "label" }}
                 placeholder={t("evaluations:datasetPlaceholder", {
                   defaultValue: "Select dataset"
                 })}
@@ -331,6 +341,25 @@ export const CreateEvaluationWizard: React.FC<CreateEvaluationWizardProps> = ({
                 }))}
               />
             </Form.Item>
+            {datasetPageAction && (
+              <div>
+                {datasetPageAction.failed && (
+                  <DsAlert
+                    variant="error"
+                    title={t("evaluations:datasetChoicesError", { defaultValue: "Unable to load dataset choices." })}
+                  />
+                )}
+                <Button
+                  size="small"
+                  loading={datasetPageAction.loading}
+                  onClick={datasetPageAction.onClick}
+                >
+                  {datasetPageAction.failed
+                    ? t("common:retry", { defaultValue: "Retry" })
+                    : t("evaluations:loadMoreDatasets", { defaultValue: "Load more datasets" })}
+                </Button>
+              </div>
+            )}
             <Checkbox
               checked={inlineDatasetEnabled}
               onChange={(e) => onInlineDatasetEnabled(e.target.checked)}
@@ -361,7 +390,7 @@ export const CreateEvaluationWizard: React.FC<CreateEvaluationWizardProps> = ({
   return (
     <div className="space-y-4">
       <Steps current={currentStep} items={steps} size="small" />
-      <Form form={form} layout="vertical">
+      <Form name="evaluation-editor" form={form} layout="vertical">
         {renderStepContent()}
       </Form>
       <div className="flex items-center justify-between">

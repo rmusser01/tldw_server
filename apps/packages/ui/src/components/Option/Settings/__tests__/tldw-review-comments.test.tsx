@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import type { FormInstance } from "antd"
 import type { TFunction } from "i18next"
 
 const {
@@ -11,6 +12,10 @@ const {
 } = vi.hoisted(() => ({
   formItemSpy: vi.fn(),
   modalConfirmMock: vi.fn()
+}))
+
+vi.mock("@/hooks/useAntdModal", () => ({
+  useAntdModal: () => ({ confirm: modalConfirmMock })
 }))
 
 vi.mock("@heroicons/react/24/outline", () => ({
@@ -97,21 +102,51 @@ vi.mock("antd", () => {
         children,
         label,
         name,
-        rules
+        rules,
+        initialValue
       }: {
         children?: React.ReactNode
         label?: React.ReactNode
         name?: string
         rules?: unknown[]
+        initialValue?: unknown
       }) => {
-        formItemSpy({ label, name, rules })
+        formItemSpy({ label, name, rules, initialValue })
         const testId =
           typeof label === "string"
             ? `form-item-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`
             : "form-item"
-        return <div data-testid={testId}>{children}</div>
+        const controlledChild =
+          name === "rememberApiKey" && React.isValidElement(children)
+            ? React.cloneElement(children as React.ReactElement<{ checked?: boolean }>, {
+                // These tests render the child settings section without its
+                // owning Form. Mirror the parent's documented default here.
+                checked: initialValue === undefined ? true : Boolean(initialValue)
+              })
+            : children
+        return <div data-testid={testId}>{controlledChild}</div>
       }
     },
+    Checkbox: ({
+      children,
+      checked,
+      onChange
+    }: {
+      children?: React.ReactNode
+      checked?: boolean
+      onChange?: (event: { target: { checked: boolean } }) => void
+    }) => (
+      <label>
+        <input
+          type="checkbox"
+          checked={checked}
+          onChange={(event) =>
+            onChange?.({ target: { checked: event.currentTarget.checked } })
+          }
+        />
+        {children}
+      </label>
+    ),
     Input,
     Modal: {
       confirm: modalConfirmMock
@@ -164,7 +199,7 @@ vi.mock("antd", () => {
 })
 
 vi.mock("@/config/platform", () => ({
-  isFirefoxTarget: () => false
+  isFirefoxTarget: false
 }))
 
 import { TldwBillingSettings } from "../TldwBillingSettings"
@@ -183,11 +218,17 @@ const createConnectionProps = (
   t,
   form: {
     setFieldValue: vi.fn()
-  } as any,
+  } as unknown as FormInstance,
+  configuredServerUrl: "https://api.example.test/path",
+  authSource: "manual",
+  rememberApiKey: true,
+  setRememberApiKey: vi.fn(),
+  onManualServerOriginChange: vi.fn(),
   authMode: "single-user",
   setAuthMode: vi.fn(),
   isLoggedIn: false,
   setIsLoggedIn: vi.fn(),
+  refreshLoginStatus: vi.fn(async () => {}),
   loginMethod: "magic-link",
   setLoginMethod: vi.fn(),
   magicEmail: "persisted@example.com",
@@ -198,6 +239,7 @@ const createConnectionProps = (
   setMagicSent: vi.fn(),
   magicSending: false,
   testingConnection: false,
+  logoutLoading: false,
   connectionStatus: null,
   connectionDetail: "",
   coreStatus: "unknown",
@@ -250,6 +292,13 @@ const createBillingProps = (
 })
 
 describe("settings PR review fixes", () => {
+  it("offers a working Disconnect action for a configured manual single-user connection", () => {
+    const props = createConnectionProps()
+    render(<TldwConnectionSettings {...props} />)
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect" }))
+    expect(props.onLogout).toHaveBeenCalledTimes(1)
+  })
+
   beforeEach(() => {
     formItemSpy.mockClear()
     modalConfirmMock.mockReset()
@@ -260,6 +309,21 @@ describe("settings PR review fixes", () => {
 
   afterEach(() => {
     cleanup()
+  })
+
+  it("switches an empty connection form without confirming credential loss", () => {
+    const props = createConnectionProps({ magicEmail: "", magicToken: "", magicSent: false })
+    render(<TldwConnectionSettings {...props} />)
+    fireEvent.change(screen.getByRole("combobox", { name: "segmented" }), {
+      target: { value: "multi-user" }
+    })
+    expect(modalConfirmMock).not.toHaveBeenCalled()
+    expect(props.setAuthMode).toHaveBeenCalledWith("multi-user")
+  })
+
+  it("does not offer extension site permission controls in the WebUI", () => {
+    render(<TldwConnectionSettings {...createConnectionProps()} />)
+    expect(screen.queryByRole("button", { name: "Grant Site Access" })).not.toBeInTheDocument()
   })
 
   it("clears both password and magic-link credentials when auth mode changes", () => {
@@ -281,6 +345,93 @@ describe("settings PR review fixes", () => {
     expect(props.setMagicToken).toHaveBeenCalledWith("")
     expect(props.setMagicSent).toHaveBeenCalledWith(false)
     expect(props.setIsLoggedIn).toHaveBeenCalledWith(false)
+  })
+
+  it("clears the visible API key when the server changes to a different origin", () => {
+    const props = createConnectionProps()
+    render(<TldwConnectionSettings {...props} />)
+
+    fireEvent.change(
+      screen.getByPlaceholderText("http://127.0.0.1:8000"),
+      { target: { value: "https://other.example.test/path" } }
+    )
+
+    expect(props.form.setFieldValue).toHaveBeenCalledWith("apiKey", "")
+  })
+
+  it("preserves the visible API key for path-only changes on the same origin", () => {
+    const props = createConnectionProps()
+    render(<TldwConnectionSettings {...props} />)
+
+    fireEvent.change(
+      screen.getByPlaceholderText("http://127.0.0.1:8000"),
+      { target: { value: "https://api.example.test/other/" } }
+    )
+
+    expect(props.form.setFieldValue).not.toHaveBeenCalledWith("apiKey", "")
+  })
+
+  it("renders a default-on remember choice with live session-only copy", () => {
+    const Harness = () => {
+      const [rememberApiKey, setRememberApiKey] = React.useState(true)
+      return (
+        <TldwConnectionSettings
+          {...createConnectionProps()}
+          rememberApiKey={rememberApiKey}
+          setRememberApiKey={setRememberApiKey}
+        />
+      )
+    }
+
+    render(<Harness />)
+
+    const remember = screen.getByRole("checkbox", {
+      name: "Remember on this device"
+    })
+    expect(remember).toBeChecked()
+    expect(screen.getByText(/stores this api key in this browser/i)).toBeInTheDocument()
+
+    fireEvent.click(remember)
+
+    expect(screen.getByText("Keep signed in until this browser closes.")).toBeInTheDocument()
+  })
+
+  it("leaves rememberApiKey initialization to the owning Form", () => {
+    render(<TldwConnectionSettings {...createConnectionProps()} />)
+
+    const rememberField = formItemSpy.mock.calls
+      .map(([props]) => props)
+      .find((props) => props.name === "rememberApiKey")
+
+    expect(rememberField).toMatchObject({ initialValue: undefined })
+  })
+
+  it("reveals manual key controls when a cookie session changes to a remote origin", () => {
+    const Harness = () => {
+      const [authSource, setAuthSource] = React.useState<
+        "manual" | "cookie-session"
+      >("cookie-session")
+      return (
+        <TldwConnectionSettings
+          {...createConnectionProps()}
+          authSource={authSource}
+          onManualServerOriginChange={() => setAuthSource("manual")}
+        />
+      )
+    }
+
+    render(<Harness />)
+
+    expect(screen.queryByPlaceholderText("Enter your API key")).not.toBeInTheDocument()
+    fireEvent.change(
+      screen.getByPlaceholderText("http://127.0.0.1:8000"),
+      { target: { value: "https://remote.example.test" } }
+    )
+
+    expect(screen.getByPlaceholderText("Enter your API key")).toBeInTheDocument()
+    expect(
+      screen.getByRole("checkbox", { name: "Remember on this device" })
+    ).toBeChecked()
   })
 
   it("does not register magic-link inputs as named Form fields", () => {
@@ -330,7 +481,7 @@ describe("settings PR review fixes", () => {
   it("renders the logged-in notice through the design-system alert primitive and preserves logout", () => {
     const onLogout = vi.fn()
 
-    render(
+    const { rerender } = render(
       <TldwConnectionSettings
         {...createConnectionProps({
           authMode: "multi-user",
@@ -348,6 +499,102 @@ describe("settings PR review fixes", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Logout" }))
     expect(onLogout).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <TldwConnectionSettings
+        {...createConnectionProps({
+          authMode: "multi-user",
+          isLoggedIn: true,
+          logoutLoading: true,
+          onLogout
+        })}
+      />
+    )
+    expect(screen.getByRole("button", { name: "Logout" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Logout" })).toHaveAttribute(
+      "aria-busy",
+      "true"
+    )
+  })
+
+  it("updates the actual connection notices when the owner changes login status", () => {
+    const props = createConnectionProps({ authMode: "multi-user", isLoggedIn: false })
+    const { rerender } = render(<TldwConnectionSettings {...props} />)
+    expect(screen.getByText("Login Required")).toBeInTheDocument()
+    rerender(<TldwConnectionSettings {...props} isLoggedIn />)
+    expect(screen.queryByText("Login Required")).not.toBeInTheDocument()
+    expect(screen.getByText("Logged In")).toBeInTheDocument()
+    rerender(<TldwConnectionSettings {...props} isLoggedIn={false} />)
+    expect(screen.queryByText("Logged In")).not.toBeInTheDocument()
+    expect(screen.getByText("Login Required")).toBeInTheDocument()
+  })
+
+  it("offers cookie-session logout through the production auth handler", () => {
+    const onLogout = vi.fn()
+
+    const { rerender } = render(
+      <TldwConnectionSettings
+        {...createConnectionProps({
+          authMode: "single-user",
+          authSource: "cookie-session",
+          onLogout
+        })}
+      />
+    )
+
+    expect(
+      screen.getByText("Connected securely through this WebUI.")
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Logout" }))
+    expect(onLogout).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <TldwConnectionSettings
+        {...createConnectionProps({
+          authMode: "single-user",
+          authSource: "cookie-session",
+          logoutLoading: true,
+          onLogout
+        })}
+      />
+    )
+    expect(screen.getByRole("button", { name: "Logout" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Logout" })).toHaveAttribute(
+      "aria-busy",
+      "true"
+    )
+  })
+
+  it("explains the unkept sign-in cookie until the connection succeeds", async () => {
+    // Fresh modules keep this page-lifetime notice out of the other tests.
+    vi.resetModules()
+    const { TldwConnectionSettings: Settings } = await import("../TldwConnectionSettings")
+    const recovery = await import("@/services/tldw/runtime-bootstrap-recovery")
+    const { useConnectionStore } = await import("@/store/connection")
+    const title = "The sign-in cookie was not kept or not accepted"
+    render(
+      <Settings
+        {...createConnectionProps({ configuredServerUrl: "", authSource: undefined })}
+      />
+    )
+    expect(screen.queryByText(title)).toBeNull()
+
+    act(() => recovery.reportRuntimeAuthCookieNotKept())
+    expect(screen.getByText(title)).toBeInTheDocument()
+    expect(
+      screen.getByText(/Only if you reach tldw solely over http:\/\/localhost/)
+    ).toBeInTheDocument()
+
+    // Starting a save retires recovery but must not hide the advice before it succeeds.
+    act(() => recovery.cancelRuntimeAuthBootstrapRecovery())
+    expect(screen.getByText(title)).toBeInTheDocument()
+
+    act(() =>
+      useConnectionStore.setState((store) => ({
+        state: { ...store.state, isConnected: true }
+      }))
+    )
+    expect(screen.queryByText(title)).toBeNull()
   })
 
   it("formats invoice amounts using the invoice currency instead of a hardcoded dollar prefix", () => {

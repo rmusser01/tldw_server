@@ -22,7 +22,7 @@ Key Adaptations from Single-User:
 - Background job support for long generations
 """
 
-import base64
+import asyncio
 import json
 import time
 from datetime import datetime
@@ -34,9 +34,14 @@ from loguru import logger
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
 from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
 from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call as chat_api_call
+from tldw_Server_API.app.core.Chat.response_processor import extract_text_from_content
 
 # Local imports
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
+    ProviderCallCredentials,
+)
 
 _DOCGEN_NONCRITICAL_EXCEPTIONS = (
     OSError,
@@ -132,7 +137,8 @@ class DocumentGeneratorService:
         self.db = db
         # Load external overrides from Prompts/chat if available
         try:
-            from tldw_Server_API.app.core.Utils.prompt_loader import load_prompt  # local import to avoid cycles
+            # local import to avoid cycles
+            from tldw_Server_API.app.core.Context_Integrity.prompt_loader import load_prompt
             overrides = {
                 DocumentType.TIMELINE: (load_prompt("chat", "timeline_system"), load_prompt("chat", "timeline_user")),
                 DocumentType.STUDY_GUIDE: (load_prompt("chat", "study_guide_system"), load_prompt("chat", "study_guide_user")),
@@ -153,6 +159,7 @@ class DocumentGeneratorService:
 
         # Request-scoped cache for prompts
         self._prompt_cache: dict[DocumentType, dict[str, Any]] = {}
+        self.llm_config: dict[str, Any] = {}
 
         # No longer need provider mapping - using adapter registry
     @staticmethod
@@ -206,8 +213,21 @@ class DocumentGeneratorService:
                         max_tokens INTEGER DEFAULT 2000,
                         is_active BOOLEAN DEFAULT 1,
                         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )
+                """)
+                self._repair_user_prompts_schema(conn)
+
+                # Create legacy custom prompt table used by save_prompt_config/get_prompt_config.
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS user_prompt_configs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id TEXT NOT NULL,
+                        document_type TEXT NOT NULL,
+                        custom_prompt TEXT NOT NULL,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                        UNIQUE(document_type, is_active)
+                        UNIQUE(user_id, document_type)
                     )
                 """)
 
@@ -240,6 +260,90 @@ class DocumentGeneratorService:
             logger.error(f"Failed to initialize document generator tables: {e}")
             raise CharactersRAGDBError(f"Failed to initialize document generator tables: {e}") from e
 
+    def _repair_user_prompts_schema(self, conn) -> None:
+        """Migrate legacy prompt tables so inactive prompt history is not unique-limited."""
+        cursor = conn.execute(
+            """
+            SELECT sql
+            FROM sqlite_master
+            WHERE type = 'table' AND name = 'user_prompts'
+            """
+        )
+        row = cursor.fetchone()
+        table_sql = row[0] if row else ""
+        compact_sql = "".join(str(table_sql).lower().split())
+
+        if "unique(document_type,is_active)" in compact_sql:
+            logger.info("Repairing legacy user_prompts uniqueness constraint")
+            conn.execute("DROP TABLE IF EXISTS user_prompts_new")
+            conn.execute("""
+                CREATE TABLE user_prompts_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    document_type TEXT NOT NULL,
+                    system_prompt TEXT NOT NULL,
+                    user_prompt TEXT NOT NULL,
+                    temperature REAL DEFAULT 0.7,
+                    max_tokens INTEGER DEFAULT 2000,
+                    is_active BOOLEAN DEFAULT 1,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            conn.execute("""
+                INSERT INTO user_prompts_new (
+                    id,
+                    document_type,
+                    system_prompt,
+                    user_prompt,
+                    temperature,
+                    max_tokens,
+                    is_active,
+                    created_at,
+                    updated_at
+                )
+                SELECT
+                    id,
+                    document_type,
+                    system_prompt,
+                    user_prompt,
+                    temperature,
+                    max_tokens,
+                    is_active,
+                    created_at,
+                    updated_at
+                FROM user_prompts
+            """)
+            conn.execute("""
+                UPDATE user_prompts_new
+                SET is_active = 0
+                WHERE is_active = 1
+                  AND id NOT IN (
+                      SELECT MAX(id)
+                      FROM user_prompts_new
+                      WHERE is_active = 1
+                      GROUP BY document_type
+                  )
+            """)
+            conn.execute("DROP TABLE user_prompts")
+            conn.execute("ALTER TABLE user_prompts_new RENAME TO user_prompts")
+
+        conn.execute("""
+            UPDATE user_prompts
+            SET is_active = 0
+            WHERE is_active = 1
+              AND id NOT IN (
+                  SELECT MAX(id)
+                  FROM user_prompts
+                  WHERE is_active = 1
+                  GROUP BY document_type
+              )
+        """)
+        conn.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_user_prompts_active_document_type
+            ON user_prompts(document_type)
+            WHERE is_active = 1
+        """)
+
     def get_conversation_context(
         self,
         conversation_id: str,
@@ -258,12 +362,7 @@ class DocumentGeneratorService:
             List of message dictionaries suitable for prompt construction.
         """
         try:
-            raw_history = self.db.get_messages_for_conversation(
-                conversation_id,
-                limit,
-                0,
-                "DESC",
-            )
+            raw_history = self.db.message_store.get_recent_conversation_text(conversation_id, limit)
             raw_history = list(reversed(raw_history))
         except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
             logger.error(f"Failed to get conversation context: {exc}")
@@ -281,52 +380,10 @@ class DocumentGeneratorService:
             else:
                 role = "assistant"
 
-            msg_parts: list[dict[str, Any]] = []
-
-            text_content = db_msg.get("content") or ""
-            if text_content:
-                msg_parts.append({"type": "text", "text": text_content})
-
-            raw_images = db_msg.get("images") or []
-            if (not raw_images) and db_msg.get("image_data") and db_msg.get("image_mime_type"):
-                raw_images = [{
-                    "position": 0,
-                    "image_data": db_msg.get("image_data"),
-                    "image_mime_type": db_msg.get("image_mime_type"),
-                }]
-
-            for image_entry in raw_images:
-                try:
-                    img_bytes = image_entry.get("image_data")
-                    if isinstance(img_bytes, memoryview):
-                        img_bytes = img_bytes.tobytes()
-                    if not img_bytes:
-                        continue
-                    img_mime = (
-                        image_entry.get("image_mime_type")
-                        or db_msg.get("image_mime_type")
-                        or "image/png"
-                    )
-                    b64_img = base64.b64encode(img_bytes).decode("utf-8")
-                    msg_parts.append({
-                        "type": "image_url",
-                        "image_url": {"url": f"data:{img_mime};base64,{b64_img}"},
-                    })
-                except _DOCGEN_NONCRITICAL_EXCEPTIONS as img_err:
-                    logger.warning(
-                        'Error encoding image from history (msg_id {}): {}',
-                        db_msg.get("id"),
-                        img_err,
-                    )
-
-            if not msg_parts:
+            content = db_msg.get("content") or ("[Image attachment]" if db_msg["has_image"] else "")
+            if not content:
                 continue
-
-            message_entry: dict[str, Any] = {"role": role}
-            if len(msg_parts) == 1 and msg_parts[0].get("type") == "text":
-                message_entry["content"] = msg_parts[0].get("text", "")
-            else:
-                message_entry["content"] = msg_parts
+            message_entry = {"role": role, "content": content, "timestamp": db_msg["timestamp"]}
 
             if role == "assistant":
                 sender_name = (db_msg.get("sender") or "Assistant")
@@ -362,37 +419,59 @@ class DocumentGeneratorService:
         Returns:
             Formatted context string
         """
-        context_parts = []
+        if max_context_length <= 0:
+            return ""
 
-        # Add conversation history
+        rows = []
         for msg in messages:
-            role = msg.get('role', 'unknown')
-            content = msg.get('content', '')
-            timestamp = msg.get('timestamp', '')
+            role = msg.get("role", "unknown").upper()
+            timestamp = msg.get("timestamp")
+            if isinstance(timestamp, datetime):
+                timestamp = timestamp.isoformat()
+            prefix = f"[{timestamp}] {role}: " if timestamp else f"{role}: "
+            rows.append((prefix, extract_text_from_content(msg.get("content"))))
 
-            # Format timestamp if present
-            if timestamp:
-                try:
-                    dt = datetime.fromisoformat(timestamp)
-                    timestamp = dt.strftime("%Y-%m-%d %H:%M:%S")
-                except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-                    logger.debug(f"Timestamp parse failed in chat context: value={timestamp}, error={e}")
-
-            context_parts.append(f"[{timestamp}] {role.upper()}: {content}")
-
-        # Add specific message if provided
+        focus = ""
         if specific_message:
-            context_parts.append("\n--- SPECIFIC MESSAGE TO FOCUS ON ---")
-            context_parts.append(specific_message)
-            context_parts.append("--- END SPECIFIC MESSAGE ---\n")
+            # Preserve the latest event as well when a long focus could consume the budget.
+            focus_budget = max_context_length
+            if rows:
+                prefix, content = rows[-1]
+                focus_budget -= min(len(prefix) + len(content) + 1, max_context_length // 2)
+            label = "Focus: " if focus_budget > len("Focus: ") else ""
+            focus = label + specific_message[:focus_budget - len(label)]
 
-        # Join and truncate if necessary
-        context = "\n".join(context_parts)
-        if len(context) > max_context_length:
-            # Truncate from the beginning, keeping recent messages
-            context = "...[truncated]\n" + context[-max_context_length:]
+        remaining = max_context_length
+        if focus:
+            remaining -= len(focus) + 1  # Include the separator from history.
+        lines = []
+        for prefix, content in reversed(rows):
+            if remaining <= 0:
+                break
+            if len(prefix) + len(content) > remaining:
+                tail = remaining - len(prefix) - 1
+                if tail > 0:
+                    lines.append(prefix + "…" + content[-tail:])
+                elif not lines:
+                    lines.append(content[-remaining:])
+                break
+            line = prefix + content
+            lines.append(line)
+            remaining -= len(line) + 1
 
-        return context
+        lines.reverse()
+        if focus:
+            lines.append(focus)
+        return "\n".join(lines)
+
+    def has_custom_prompt(self, document_type: DocumentType) -> bool:
+        """Whether the user saved an active custom prompt for this document type."""
+        with self.db.get_connection() as conn:
+            cursor = conn.execute(
+                "SELECT 1 FROM user_prompts WHERE document_type = ? AND is_active = 1",
+                (document_type.value,),
+            )
+            return cursor.fetchone() is not None
 
     def get_user_prompt_config(self, document_type: DocumentType) -> dict[str, Any]:
         """
@@ -499,7 +578,9 @@ class DocumentGeneratorService:
         app_config: Optional[dict[str, Any]] = None,
         specific_message: Optional[str] = None,
         custom_prompt: Optional[str] = None,
-        stream: bool = False
+        stream: bool = False,
+        credentials_resolved: bool = False,
+        provider_credentials: Optional[ProviderCallCredentials] = None,
     ) -> Union[str, dict[str, Any]]:
         """
         Generate a document from conversation.
@@ -513,6 +594,8 @@ class DocumentGeneratorService:
             specific_message: Optional specific message to focus on
             custom_prompt: Optional custom prompt override
             stream: Whether to stream the response
+            credentials_resolved: Whether the supplied key/config snapshot is authoritative
+            provider_credentials: Opaque in-memory credential snapshot for this call
 
         Returns:
             Generated document content or job info for async generation
@@ -578,7 +661,9 @@ class DocumentGeneratorService:
                 user_prompt=user_prompt,
                 temperature=prompt_config.get('temperature', 0.7),
                 max_tokens=prompt_config.get('max_tokens', 2000),
-                stream=stream
+                stream=stream,
+                credentials_resolved=credentials_resolved,
+                provider_credentials=provider_credentials,
             )
 
             if not stream:
@@ -612,7 +697,9 @@ class DocumentGeneratorService:
         app_config: Optional[dict[str, Any]] = None,
         temperature: float = 0.7,
         max_tokens: int = 2000,
-        stream: bool = False
+        stream: bool = False,
+        credentials_resolved: bool = False,
+        provider_credentials: Optional[ProviderCallCredentials] = None,
     ) -> Union[str, Any]:
         """
         Call the appropriate LLM provider using the chat abstraction layer.
@@ -626,6 +713,8 @@ class DocumentGeneratorService:
             temperature: Generation temperature
             max_tokens: Maximum tokens
             stream: Whether to stream
+            credentials_resolved: Whether the supplied key/config snapshot is authoritative
+            provider_credentials: Opaque in-memory credential snapshot for this call
 
         Returns:
             Generated content or stream generator
@@ -644,7 +733,14 @@ class DocumentGeneratorService:
             temperature=temperature,
             max_tokens=max_tokens,
             stream=stream,
+            llm_surface="chat.document_generation",
             app_config=app_config,
+            credentials_resolved=credentials_resolved,
+            **(
+                {PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: provider_credentials}
+                if provider_credentials is not None
+                else {}
+            ),
         )
         if stream:
             return response
@@ -1274,8 +1370,12 @@ class DocumentGeneratorService:
     async def bulk_generate(
         self,
         conversation_id: str,
-        document_types: list[DocumentType]
-    ) -> list[dict[str, Any]]:
+        document_types: list[DocumentType],
+        provider: Optional[str] = None,
+        model: Optional[str] = None,
+        api_key: Optional[str] = None,
+        app_config: Optional[dict[str, Any]] = None,
+    ) -> list[Any]:
         """
         Generate multiple document types at once.
 
@@ -1286,13 +1386,26 @@ class DocumentGeneratorService:
         Returns:
             List of generation results
         """
+        config = getattr(self, "llm_config", {}) or {}
+        effective_provider = provider or config.get("provider") or config.get("api_provider")
+        effective_model = model or config.get("model")
+        effective_api_key = api_key if api_key is not None else config.get("api_key", "")
+        effective_app_config = app_config if app_config is not None else config.get("app_config")
+
+        if not effective_provider or not effective_model:
+            raise ValueError("provider and model are required for bulk document generation")
+
         results = []
         for doc_type in document_types:
-            result = self.generate_document(
+            normalized_doc_type = doc_type if isinstance(doc_type, DocumentType) else DocumentType(str(doc_type))
+            result = await asyncio.to_thread(
+                self.generate_document,
                 conversation_id,
-                doc_type,
-                self.llm_config['provider'],
-                self.llm_config['model']
+                normalized_doc_type,
+                str(effective_provider),
+                str(effective_model),
+                str(effective_api_key or ""),
+                app_config=effective_app_config,
             )
             results.append(result)
         return results

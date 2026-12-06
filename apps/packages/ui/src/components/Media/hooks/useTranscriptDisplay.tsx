@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
+import { smoothScrollBehavior } from '@/utils/reduced-motion'
 import type { MediaResultItem } from '../types'
 import { buildReadAlongSegments } from '../read-along/media-read-along-segments'
 import type { ReadAlongSegment } from '../read-along/types'
 import { parseLeadingTranscriptTiming } from '@/utils/media-transcript-display'
+import { isEditableTarget } from "@/utils/editable-target"
 
 export const LARGE_PLAIN_CONTENT_THRESHOLD_CHARS = 120_000
 export const LARGE_PLAIN_CONTENT_CHUNK_CHARS = 32_000
@@ -76,7 +78,7 @@ const scrollToCharOffset = (
   if (Number.isFinite(containerMaxScroll) && containerMaxScroll > 0) {
     const top = Math.round(containerMaxScroll * ratio)
     if (typeof container.scrollTo === 'function') {
-      container.scrollTo({ top, behavior: 'smooth' })
+      container.scrollTo({ top, behavior: smoothScrollBehavior() })
     } else {
       container.scrollTop = top
     }
@@ -97,9 +99,9 @@ const scrollToCharOffset = (
   const top = Math.round(docMaxScroll * ratio)
 
   if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
-    window.scrollTo({ top, behavior: 'smooth' })
+    window.scrollTo({ top, behavior: smoothScrollBehavior() })
   } else if (typeof docScroller.scrollTo === 'function') {
-    docScroller.scrollTo({ top, behavior: 'smooth' })
+    docScroller.scrollTo({ top, behavior: smoothScrollBehavior() })
   } else {
     docScroller.scrollTop = top
   }
@@ -564,7 +566,7 @@ export function useTranscriptDisplay(deps: UseTranscriptDisplayDeps) {
 
     const activeNode = findMatchElementRefs.current[activeFindMatchIndex]
     if (activeNode && typeof activeNode.scrollIntoView === 'function') {
-      activeNode.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      activeNode.scrollIntoView({ behavior: smoothScrollBehavior(), block: 'center' })
       return
     }
 
@@ -582,11 +584,7 @@ export function useTranscriptDisplay(deps: UseTranscriptDisplayDeps) {
       if (event.key.toLowerCase() !== 'f') return
 
       const target = event.target as HTMLElement | null
-      const isTypingTarget =
-        target instanceof HTMLInputElement ||
-        target instanceof HTMLTextAreaElement ||
-        Boolean(target?.isContentEditable)
-      if (isTypingTarget) return
+      if (isEditableTarget(target)) return
 
       const root = rootContainerRef.current
       if (

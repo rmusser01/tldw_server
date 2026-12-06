@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from tldw_Server_API.app.core.AuthNZ.profile_user_write_guard import _guard_sql
+from tldw_Server_API.app.core.Usage import quota_resolver
 from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
 
 
@@ -27,6 +29,11 @@ class _PoolStub:
         self._tx_conn = tx_conn
         self._acquire_conn = acquire_conn
 
+    async def fetchone(self, query: str, *args: Any) -> dict[str, int]:
+        """These backend-dispatch fixtures contain no native allocations."""
+        assert "native_chat_quota_reservations" in query
+        return {"bytes": 0, "count": 0}
+
     def transaction(self) -> _Ctx:
         assert self._tx_conn is not None
         return _Ctx(self._tx_conn)
@@ -43,10 +50,12 @@ class _CursorStub:
         row: Any = None,
         rows: list[Any] | None = None,
         description: list[tuple[Any, ...]] | None = None,
+        rowcount: int = 1,
     ) -> None:
         self._row = row
         self._rows = rows if rows is not None else ([] if row is None else [row])
         self.description = description
+        self.rowcount = rowcount
 
     async def fetchone(self) -> Any:
         return self._row
@@ -56,7 +65,10 @@ class _CursorStub:
 
 
 class _SQLiteUpdateConnWithFetchrowTrap:
+    _authnz_profile_user_backend = "sqlite"
+
     def __init__(self) -> None:
+        self._authnz_profile_user_guard_identity = self
         self.update_calls = 0
         self.select_calls = 0
         self.committed = False
@@ -64,15 +76,27 @@ class _SQLiteUpdateConnWithFetchrowTrap:
     async def fetchrow(self, *args, **kwargs):  # noqa: ANN001, ANN002, ARG002
         raise AssertionError("SQLite backend path should not call conn.fetchrow")
 
-    async def execute(self, query: str, params: Any) -> _CursorStub:
-        q = str(query).lower()
-        if "update users" in q and "set storage_used_mb" in q:
+    async def execute(self, query: object, params: Any) -> _CursorStub:
+        concrete = _guard_sql(
+            query,
+            backend="sqlite",
+            connection_identity=self,
+            operation="execute",
+        )
+        q = concrete.lower()
+        if "source_tag" in q:
+            return _CursorStub(
+                rows=[("user", 1, "2026-07-26T12:00:00.000000Z")]
+            )
+        if "update main.users" in q and "set storage_used_mb" in q:
             self.update_calls += 1
             return _CursorStub()
-        if "select storage_used_mb, storage_quota_mb from users" in q:
+        if "select storage_used_mb from users" in q:
             self.select_calls += 1
-            return _CursorStub(row=(5.5, 100))
-        raise AssertionError(f"Unexpected SQLite query: {query!r}")
+            return _CursorStub(row=(5.5,))
+        if "set profile_version" in q:
+            return _CursorStub()
+        raise AssertionError(f"Unexpected SQLite query: {concrete!r}")
 
     async def commit(self) -> None:
         self.committed = True
@@ -183,7 +207,7 @@ async def test_update_usage_sqlite_backend_selection_ignores_conn_fetchrow(tmp_p
     assert result["storage_used_mb"] == 5.5
     assert conn.update_calls == 1
     assert conn.select_calls == 1
-    assert conn.committed is True
+    assert conn.committed is False
 
 
 @pytest.mark.asyncio
@@ -217,9 +241,18 @@ async def test_recalculate_team_usage_sqlite_backend_selection_ignores_conn_fetc
 
 
 @pytest.mark.asyncio
-async def test_get_all_users_storage_postgres_backend_selection_uses_fetch(tmp_path: Path):
+async def test_get_all_users_storage_postgres_backend_selection_uses_fetch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The quota comes from the resolver now, not the row's legacy storage_quota_mb column."""
     conn = _PostgresUsersConnWithExecuteTrap()
     service = _make_service(_PoolStub(postgres=True, acquire_conn=conn), tmp_path)
+
+    async def _user_quota(user_id: int, _key: str):
+        """Both fixture users carry the same 10 MB limit the old column used to."""
+        return 10.0
+
+    monkeypatch.setattr(quota_resolver, "user_quota", _user_quota)
 
     result = await service.get_all_users_storage()
 

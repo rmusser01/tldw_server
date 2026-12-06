@@ -15,9 +15,12 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_rate_limiter_dep
 from tldw_Server_API.app.api.v1.endpoints import notes as notes_endpoint
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, InputError
+from tldw_Server_API.app.core.Notes_Tasks.models import TaskActor
 from tldw_Server_API.app.core.Notes_Tasks.service import NotesTaskService
 
 pytestmark = pytest.mark.integration
+
+LOCAL_UNBOUND = "local-unbound"
 
 
 class _NoopRateLimiter:
@@ -32,7 +35,7 @@ class _FailingRateLimiter:
 
 @pytest.fixture()
 def notes_tasks_api_client(tmp_path: Path) -> Generator[tuple[TestClient, CharactersRAGDB], None, None]:
-    db = CharactersRAGDB(str(tmp_path / "notes_tasks_rest_api.db"), client_id="notes_tasks_rest_user")
+    db = CharactersRAGDB(str(tmp_path / "notes_tasks_rest_api.db"), client_id="1")
 
     async def override_user() -> User:
         return User(id=1, username="tester", email="t@e.com", is_active=True, is_admin=True)
@@ -65,16 +68,18 @@ def _create_note(client: TestClient, *, content: str, title: str = "Tasks") -> d
 
 
 def _task_by_text(db: CharactersRAGDB, note_id: str, text: str) -> dict[str, Any]:
-    tasks = db.list_tasks(note_id=note_id, include_deleted=True, limit=100)
+    tasks = db.list_tasks(
+        owner_user_id=db.client_id, dataset_id=LOCAL_UNBOUND, note_id=note_id, include_deleted=True, limit=100
+    )
     matches = [task for task in tasks if task["text"] == text]
     assert len(matches) == 1
     return matches[0]
 
 
 def _task_with_projection(db: CharactersRAGDB, task_id: str) -> dict[str, Any]:
-    task = db.get_task(task_id)
+    task = db.get_task(owner_user_id=db.client_id, dataset_id=LOCAL_UNBOUND, task_id=task_id)
     assert task is not None
-    projection = db.get_task_projection(task_id)
+    projection = db.get_task_projection(owner_user_id=db.client_id, dataset_id=LOCAL_UNBOUND, task_id=task_id)
     assert projection is not None
     return {"task": task, "projection": projection}
 
@@ -216,7 +221,12 @@ def test_set_status_on_clean_note_rewrites_marker_and_records_event(
     assert saved["content"] == "- [x] Alpha\n"
     assert updated["status"] == "done"
     assert updated["version"] == task["version"] + 1
-    events = db.list_task_activity(task_id=task["id"], limit=20)
+    events = db.list_task_activity(
+        owner_user_id=db.client_id,
+        dataset_id=LOCAL_UNBOUND,
+        task_id=task["id"],
+        limit=20,
+    )
     assert any(event["event_type"] == "status_changed" for event in events)
 
 
@@ -323,9 +333,9 @@ def test_update_projected_task_refreshes_sibling_projection(
     assert alpha_response.status_code == 200, alpha_response.text
     saved = db.get_note_by_id(note["id"])
     assert saved is not None
-    beta_after_alpha = db.get_task(beta["id"])
+    beta_after_alpha = db.get_task(owner_user_id=db.client_id, dataset_id=LOCAL_UNBOUND, task_id=beta["id"])
     assert beta_after_alpha is not None
-    beta_projection = db.get_task_projection(beta["id"])
+    beta_projection = db.get_task_projection(owner_user_id=db.client_id, dataset_id=LOCAL_UNBOUND, task_id=beta["id"])
     assert beta_projection is not None
     assert beta_projection["note_version"] == saved["version"]
 
@@ -342,7 +352,14 @@ def test_update_projected_task_refreshes_sibling_projection(
     saved_after_beta = db.get_note_by_id(note["id"])
     assert saved_after_beta is not None
     assert saved_after_beta["content"] == "- [ ] Alpha updated\n- [ ] Beta updated\n"
-    assert len(db.list_tasks(note_id=note["id"], include_deleted=True, limit=20)) == 2
+    assert (
+        len(
+            db.list_tasks(
+                owner_user_id=db.client_id, dataset_id=LOCAL_UNBOUND, note_id=note["id"], include_deleted=True, limit=20
+            )
+        )
+        == 2
+    )
 
 
 def test_delete_projected_task_refreshes_sibling_projection(
@@ -361,9 +378,9 @@ def test_delete_projected_task_refreshes_sibling_projection(
     assert delete_response.status_code == 200, delete_response.text
     saved = db.get_note_by_id(note["id"])
     assert saved is not None
-    beta_after_delete = db.get_task(beta["id"])
+    beta_after_delete = db.get_task(owner_user_id=db.client_id, dataset_id=LOCAL_UNBOUND, task_id=beta["id"])
     assert beta_after_delete is not None
-    beta_projection = db.get_task_projection(beta["id"])
+    beta_projection = db.get_task_projection(owner_user_id=db.client_id, dataset_id=LOCAL_UNBOUND, task_id=beta["id"])
     assert beta_projection is not None
     assert beta_projection["note_version"] == saved["version"]
 
@@ -521,7 +538,9 @@ def test_delete_projected_task_removes_line_transactionally(
     saved = db.get_note_by_id(note["id"])
     assert saved is not None
     assert saved["content"] == "Before\nAfter\n"
-    deleted = db.get_task(task["id"], include_deleted=True)
+    deleted = db.get_task(
+        owner_user_id=db.client_id, dataset_id=LOCAL_UNBOUND, task_id=task["id"], include_deleted=True
+    )
     assert deleted is not None
     assert bool(deleted["deleted"])
 
@@ -543,7 +562,7 @@ def test_delete_with_nested_child_content_conflicts(
     saved = db.get_note_by_id(note["id"])
     assert saved is not None
     assert saved["content"] == "- [ ] Parent\n  child detail\n"
-    assert db.get_task(task["id"]) is not None
+    assert db.get_task(owner_user_id=db.client_id, dataset_id=LOCAL_UNBOUND, task_id=task["id"]) is not None
 
 
 def test_unlinked_task_record_only_delete_succeeds(
@@ -558,7 +577,7 @@ def test_unlinked_task_record_only_delete_succeeds(
         headers={"expected-version": str(note["version"])},
     )
     assert patched.status_code == 200, patched.text
-    unlinked = db.get_task(task["id"])
+    unlinked = db.get_task(owner_user_id=db.client_id, dataset_id=LOCAL_UNBOUND, task_id=task["id"])
     assert unlinked is not None
     assert unlinked["projection_status"] == "unlinked"
 
@@ -569,7 +588,9 @@ def test_unlinked_task_record_only_delete_succeeds(
     )
 
     assert response.status_code == 200, response.text
-    deleted = db.get_task(task["id"], include_deleted=True)
+    deleted = db.get_task(
+        owner_user_id=db.client_id, dataset_id=LOCAL_UNBOUND, task_id=task["id"], include_deleted=True
+    )
     assert deleted is not None
     assert bool(deleted["deleted"])
 
@@ -586,7 +607,7 @@ def test_unlinked_task_projection_updates_conflict_unless_record_only_metadata(
         headers={"expected-version": str(note["version"])},
     )
     assert patched.status_code == 200, patched.text
-    unlinked = db.get_task(task["id"])
+    unlinked = db.get_task(owner_user_id=db.client_id, dataset_id=LOCAL_UNBOUND, task_id=task["id"])
     assert unlinked is not None
 
     status_response = _status_update(client, task=unlinked, status="done", record_only=True)
@@ -622,7 +643,7 @@ def test_ambiguous_projected_mutations_conflict(
             "UPDATE task_note_projections SET projection_status = ? WHERE task_id = ?",
             ("ambiguous", task["id"]),
         )
-    ambiguous = db.get_task(task["id"])
+    ambiguous = db.get_task(owner_user_id=db.client_id, dataset_id=LOCAL_UNBOUND, task_id=task["id"])
     assert ambiguous is not None
 
     status_response = _status_update(client, task=ambiguous, status="done", expected_note_version=note["version"])
@@ -659,6 +680,8 @@ def test_recent_activity_returns_unread_agent_events_and_supports_dismissal(
     note = _create_note(client, content="- [ ] Alpha\n")
     task = _task_by_text(db, note["id"], "Alpha")
     db.record_task_event(
+        owner_user_id=db.client_id,
+        dataset_id=LOCAL_UNBOUND,
         task_id=task["id"],
         note_id=note["id"],
         event_type="updated",
@@ -670,6 +693,8 @@ def test_recent_activity_returns_unread_agent_events_and_supports_dismissal(
         new_value={"text": "Agent proposal"},
     )
     db.record_task_event(
+        owner_user_id=db.client_id,
+        dataset_id=LOCAL_UNBOUND,
         task_id=task["id"],
         note_id=note["id"],
         event_type="updated",
@@ -712,6 +737,8 @@ def test_recent_activity_includes_latest_agent_event_after_many_older_user_event
     task = _task_by_text(db, note["id"], "Alpha")
     for index in range(201):
         db.record_task_event(
+            owner_user_id=db.client_id,
+            dataset_id=LOCAL_UNBOUND,
             task_id=task["id"],
             note_id=note["id"],
             event_type="updated",
@@ -720,6 +747,8 @@ def test_recent_activity_includes_latest_agent_event_after_many_older_user_event
             new_value={"index": index},
         )
     latest_agent_event = db.record_task_event(
+        owner_user_id=db.client_id,
+        dataset_id=LOCAL_UNBOUND,
         task_id=task["id"],
         note_id=note["id"],
         event_type="updated",
@@ -742,6 +771,8 @@ def test_recent_activity_limit_skips_newer_dismissed_agent_event(
     note = _create_note(client, content="- [ ] Alpha\n")
     task = _task_by_text(db, note["id"], "Alpha")
     older_unread_event = db.record_task_event(
+        owner_user_id=db.client_id,
+        dataset_id=LOCAL_UNBOUND,
         task_id=task["id"],
         note_id=note["id"],
         event_type="updated",
@@ -750,6 +781,8 @@ def test_recent_activity_limit_skips_newer_dismissed_agent_event(
         new_value={"text": "older unread event"},
     )
     newer_dismissed_event = db.record_task_event(
+        owner_user_id=db.client_id,
+        dataset_id=LOCAL_UNBOUND,
         task_id=task["id"],
         note_id=note["id"],
         event_type="updated",
@@ -778,6 +811,8 @@ def test_recent_activity_can_be_scoped_to_note_before_limit(
     first_task = _task_by_text(db, first_note["id"], "Alpha")
     second_task = _task_by_text(db, second_note["id"], "Beta")
     scoped_event = db.record_task_event(
+        owner_user_id=db.client_id,
+        dataset_id=LOCAL_UNBOUND,
         task_id=first_task["id"],
         note_id=first_note["id"],
         event_type="updated",
@@ -786,6 +821,8 @@ def test_recent_activity_can_be_scoped_to_note_before_limit(
         new_value={"text": "scoped"},
     )
     db.record_task_event(
+        owner_user_id=db.client_id,
+        dataset_id=LOCAL_UNBOUND,
         task_id=second_task["id"],
         note_id=second_note["id"],
         event_type="updated",
@@ -821,3 +858,198 @@ def test_reconcile_note_endpoint_refreshes_state(
     assert payload["status"] == "clean"
     assert payload["note_version"] == note["version"] + 1
     assert _task_by_text(db, note["id"], "Alpha")["status"] == "done"
+
+def _checkbox_storage_head(
+    db: CharactersRAGDB, *, owner: str, dataset: str, note_id: str, task_id: str
+) -> dict[str, Any]:
+    """Read actual durable task/note/projection/activity state around an API call."""
+    return {
+        "note": db.get_note_by_id(note_id),
+        "task": db.get_task(owner_user_id=owner, dataset_id=dataset, task_id=task_id),
+        "projection": db.get_task_projection(owner_user_id=owner, dataset_id=dataset, task_id=task_id),
+        "activity": db.list_task_activity(owner_user_id=owner, dataset_id=dataset, task_id=task_id, limit=100),
+    }
+
+
+def _checkbox_request(
+    client: TestClient, *, route: str, note_id: str, task: dict[str, Any],
+    note_version: int, headers: dict[str, str], status: str = "done"
+) -> Any:
+    if route == "status":
+        return client.post(
+            "/api/v1/notes/tasks/status",
+            headers=headers,
+            json={"updates": [{
+                "task_id": task["id"], "status": status,
+                "expected_task_version": task["version"], "expected_note_version": note_version,
+            }]},
+        )
+    if route == "list":
+        return client.get("/api/v1/notes/", headers=headers)
+    if route == "search":
+        return client.get("/api/v1/notes/search/", params={"query": "Tasks", "title_only": True}, headers=headers)
+    path = f"/api/v1/notes/{note_id}/tasks" if route == "tasks" else "/api/v1/notes/tasks/activity"
+    return client.get(path, headers=headers)
+
+
+@pytest.mark.parametrize("route", ["status", "tasks", "activity", "list", "search"])
+@pytest.mark.parametrize("header", ["matching", "legacy", "wrong"])
+def test_checkbox_original_ownership_expected_user(
+    notes_tasks_api_client: tuple[TestClient, CharactersRAGDB], route: str, header: str
+) -> None:
+    client, db = notes_tasks_api_client
+    note = _create_note(client, content="- [ ] Alpha\n")
+    task = _task_by_text(db, note["id"], "Alpha")
+    before = _checkbox_storage_head(
+        db, owner=db.client_id, dataset=LOCAL_UNBOUND, note_id=note["id"], task_id=task["id"]
+    )
+    headers = {} if header == "legacy" else {"X-TLDW-Expected-User-ID": "1" if header == "matching" else "2"}
+    response = _checkbox_request(
+        client, route=route, note_id=note["id"], task=task, note_version=note["version"], headers=headers
+    )
+    assert response.status_code == (412 if header == "wrong" else 200), response.text  # nosec B101: pytest behavioral assertion, retained under normal test execution.
+    after = _checkbox_storage_head(
+        db, owner=db.client_id, dataset=LOCAL_UNBOUND, note_id=note["id"], task_id=task["id"]
+    )
+    if header == "wrong":
+        assert response.json()["detail"]["code"] == "request_config_scope_changed"  # nosec B101: pytest behavioral assertion, retained under normal test execution.
+        assert response.headers["Cache-Control"] == "no-store"  # nosec B101: pytest behavioral assertion, retained under normal test execution.
+        assert after == before  # nosec B101: pytest behavioral assertion, retained under normal test execution.
+    elif route == "status":
+        assert after["note"]["content"] == "- [x] Alpha\n"  # nosec B101: pytest behavioral assertion, retained under normal test execution.
+        assert after["note"]["version"] == note["version"] + 1  # nosec B101: pytest behavioral assertion, retained under normal test execution.
+        assert after["task"]["status"] == "done"  # nosec B101: pytest behavioral assertion, retained under normal test execution.
+        assert after["task"]["version"] == task["version"] + 1  # nosec B101: pytest behavioral assertion, retained under normal test execution.
+        assert after["projection"]["note_version"] == note["version"] + 1  # nosec B101: pytest behavioral assertion, retained under normal test execution.
+        assert len(after["activity"]) == len(before["activity"]) + 1  # nosec B101: pytest behavioral assertion, retained under normal test execution.
+    else:
+        assert after == before  # nosec B101: pytest behavioral assertion, retained under normal test execution.
+        if route == "tasks":
+            assert [item["id"] for item in response.json()["tasks"]] == [task["id"]]  # nosec B101: pytest behavioral assertion, retained under normal test execution.
+        elif route in {"list", "search"}:
+            assert [item["id"] for item in response.json()["notes"]] == [note["id"]]  # nosec B101: pytest behavioral assertion, retained under normal test execution.
+
+
+@pytest.mark.parametrize("stale", ["task", "note"])
+def test_checkbox_original_ownership_preserves_cas(
+    notes_tasks_api_client: tuple[TestClient, CharactersRAGDB], stale: str
+) -> None:
+    client, db = notes_tasks_api_client
+    note = _create_note(client, content="- [ ] Alpha\n")
+    task = _task_by_text(db, note["id"], "Alpha")
+    if stale == "task":
+        accepted = _checkbox_request(
+            client, route="status", note_id=note["id"], task=task, note_version=note["version"],
+            headers={"X-TLDW-Expected-User-ID": "1"},
+        )
+        assert accepted.status_code == 200, accepted.text  # nosec B101: pytest behavioral assertion, retained under normal test execution.
+        committed_note = db.get_note_by_id(note["id"])
+        committed_task = _task_by_text(db, note["id"], "Alpha")
+        assert committed_note is not None  # nosec B101: pytest behavioral assertion, retained under normal test execution.
+        assert committed_note["version"] == note["version"] + 1  # nosec B101: pytest behavioral assertion, retained under normal test execution.
+        assert committed_task["version"] == task["version"] + 1  # nosec B101: pytest behavioral assertion, retained under normal test execution.
+        note = committed_note
+    else:
+        db.update_note(note_id=note["id"], update_data={"content": "- [ ] Alpha\nNew server text\n"}, expected_version=note["version"])
+    before = _checkbox_storage_head(
+        db, owner=db.client_id, dataset=LOCAL_UNBOUND, note_id=note["id"], task_id=task["id"]
+    )
+    response = _checkbox_request(
+        client, route="status", note_id=note["id"], task=task, note_version=note["version"],
+        headers={"X-TLDW-Expected-User-ID": "1"}, status="open" if stale == "task" else "done",
+    )
+    assert response.status_code == 409, response.text  # nosec B101: pytest behavioral assertion, retained under normal test execution.
+    assert _checkbox_storage_head(
+        db, owner=db.client_id, dataset=LOCAL_UNBOUND, note_id=note["id"], task_id=task["id"]
+    ) == before  # nosec B101: pytest behavioral assertion, retained under normal test execution.
+
+
+@pytest.mark.parametrize("mutation", ["read", "dismissed"])
+@pytest.mark.parametrize("header", ["matching", "legacy", "wrong"])
+def test_activity_original_ownership_expected_user(
+    notes_tasks_api_client: tuple[TestClient, CharactersRAGDB], mutation: str, header: str
+) -> None:
+    client, db = notes_tasks_api_client
+    note = _create_note(client, content="- [ ] Alpha\n")
+    task = _task_by_text(db, note["id"], "Alpha")
+    event = db.record_task_event(
+        owner_user_id=db.client_id, dataset_id=LOCAL_UNBOUND, task_id=task["id"],
+        note_id=note["id"], event_type="updated", actor_type="agent", actor_id="assistant",
+    )
+    if mutation == "dismissed":
+        db.mark_task_activity_read(
+            owner_user_id=db.client_id, dataset_id=LOCAL_UNBOUND, event_id=event["id"], user_id=db.client_id,
+        )
+    before = _checkbox_storage_head(
+        db, owner=db.client_id, dataset=LOCAL_UNBOUND, note_id=note["id"], task_id=task["id"]
+    )
+    state_before = db.get_task_activity_read_state(
+        owner_user_id=db.client_id, dataset_id=LOCAL_UNBOUND, event_id=event["id"], user_id=db.client_id,
+    )
+    if mutation == "read":
+        assert state_before is None  # nosec B101: pytest behavioral assertion.
+    headers = {} if header == "legacy" else {"X-TLDW-Expected-User-ID": "1" if header == "matching" else "2"}
+    response = client.patch(f"/api/v1/notes/tasks/activity/{event['id']}", json={mutation: True}, headers=headers)
+    assert response.status_code == (412 if header == "wrong" else 200), response.text  # nosec B101: pytest behavioral assertion.
+    state_after = db.get_task_activity_read_state(
+        owner_user_id=db.client_id, dataset_id=LOCAL_UNBOUND, event_id=event["id"], user_id=db.client_id,
+    )
+    assert _checkbox_storage_head(
+        db, owner=db.client_id, dataset=LOCAL_UNBOUND, note_id=note["id"], task_id=task["id"]
+    ) == before  # nosec B101: pytest behavioral assertion.
+    if header == "wrong":
+        assert response.json()["detail"]["code"] == "request_config_scope_changed"  # nosec B101: pytest behavioral assertion.
+        assert response.headers["Cache-Control"] == "no-store"  # nosec B101: pytest behavioral assertion.
+        assert state_after == state_before  # nosec B101: pytest behavioral assertion.
+    else:
+        assert state_after is not None  # nosec B101: pytest behavioral assertion.
+        assert response.json()["event_id"] == event["id"]  # nosec B101: pytest behavioral assertion.
+        assert response.json()["user_id"] == db.client_id  # nosec B101: pytest behavioral assertion.
+        assert state_after["read_at"] is not None  # nosec B101: pytest behavioral assertion.
+        assert (state_after["dismissed_at"] is not None) == (mutation == "dismissed")  # nosec B101: pytest behavioral assertion.
+
+
+def test_activity_original_ownership_isolates_another_owners_event(
+    notes_tasks_api_client: tuple[TestClient, CharactersRAGDB],
+) -> None:
+    client, db = notes_tasks_api_client
+    own_note = _create_note(client, content="- [ ] Requester task\n")
+    own_task = _task_by_text(db, own_note["id"], "Requester task")
+    own_before = _checkbox_storage_head(
+        db, owner=db.client_id, dataset=LOCAL_UNBOUND, note_id=own_note["id"], task_id=own_task["id"]
+    )
+    foreign_db = CharactersRAGDB(db.db_path_str, client_id="2")
+    try:
+        note_id = "foreign-activity-note"
+        foreign_db.add_note("Foreign note", "- [ ] Foreign task\n", note_id=note_id)
+        NotesTaskService().reconcile_note_current(
+            db=foreign_db, note_id=note_id, owner_user_id="2", actor=TaskActor(actor_type="user", actor_id="2")
+        )
+        foreign_task = _task_by_text(foreign_db, note_id, "Foreign task")
+        event = foreign_db.record_task_event(
+            owner_user_id="2", dataset_id=LOCAL_UNBOUND, note_id=note_id, task_id=foreign_task["id"],
+            event_type="updated", actor_type="agent", actor_id="foreign-assistant",
+        )
+        before = _checkbox_storage_head(
+            foreign_db, owner="2", dataset=LOCAL_UNBOUND, note_id=note_id, task_id=foreign_task["id"]
+        )
+        for mutation in ["read", "dismissed"]:
+            response = client.patch(
+                f"/api/v1/notes/tasks/activity/{event['id']}", json={mutation: True},
+                headers={"X-TLDW-Expected-User-ID": db.client_id},
+            )
+            assert response.status_code == 409, response.text  # nosec B101: pytest behavioral assertion.
+            assert _checkbox_storage_head(
+                db, owner=db.client_id, dataset=LOCAL_UNBOUND, note_id=own_note["id"], task_id=own_task["id"]
+            ) == own_before  # nosec B101: pytest behavioral assertion.
+            assert _checkbox_storage_head(
+                foreign_db, owner="2", dataset=LOCAL_UNBOUND, note_id=note_id, task_id=foreign_task["id"]
+            ) == before  # nosec B101: pytest behavioral assertion.
+        assert foreign_db.get_task_activity_read_state(
+            owner_user_id="2", dataset_id=LOCAL_UNBOUND, event_id=event["id"], user_id="2",
+        ) is None  # nosec B101: pytest behavioral assertion.
+        assert db.get_task_activity_read_state(
+            owner_user_id=db.client_id, dataset_id=LOCAL_UNBOUND, event_id=event["id"], user_id=db.client_id,
+        ) is None  # nosec B101: pytest behavioral assertion.
+    finally:
+        foreign_db.close_connection()

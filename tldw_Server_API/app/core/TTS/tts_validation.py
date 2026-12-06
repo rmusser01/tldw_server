@@ -196,6 +196,10 @@ class ProviderLimits:
             "valid_formats": {"mp3", "opus", "aac", "flac", "wav", "pcm"},
             "min_speed": 0.25,
             "max_speed": 4.0,
+        },
+        "fish_s2": {
+            "max_text_length": 5000,
+            "valid_formats": {"wav", "mp3", "opus", "pcm"},
         }
     }
 
@@ -211,12 +215,6 @@ class ProviderLimits:
             "max_speed": 2.0
         }
         return cls.LIMITS.get(provider, default_limits)
-
-    @classmethod
-    def get_max_text_length(cls, provider: str) -> int:
-        """Get maximum text length for provider"""
-        limits = cls.get_limits(provider)
-        return limits.get("max_text_length", 5000)  # Default 5000
 
     @classmethod
     def is_valid_voice(cls, provider: str, voice: str) -> bool:
@@ -300,6 +298,7 @@ class TTSInputValidator:
         "lux_tts": 5000,
         "qwen3_tts": 5000,
         "omnivoice": 5000,
+        "fish_s2": 5000,
         "default": 5000,
     }
 
@@ -357,6 +356,7 @@ class TTSInputValidator:
         "lux_tts": {AudioFormat.MP3, AudioFormat.WAV, AudioFormat.FLAC, AudioFormat.OPUS, AudioFormat.AAC, AudioFormat.PCM},
         "qwen3_tts": {AudioFormat.MP3, AudioFormat.OPUS, AudioFormat.AAC, AudioFormat.WAV, AudioFormat.PCM},
         "omnivoice": {AudioFormat.MP3, AudioFormat.OPUS, AudioFormat.AAC, AudioFormat.FLAC, AudioFormat.WAV, AudioFormat.PCM},
+        "fish_s2": {AudioFormat.WAV, AudioFormat.MP3, AudioFormat.OPUS, AudioFormat.PCM},
     }
 
     # Voice reference file validation

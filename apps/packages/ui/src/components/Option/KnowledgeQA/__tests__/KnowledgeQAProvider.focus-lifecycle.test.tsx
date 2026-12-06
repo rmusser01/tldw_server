@@ -1,6 +1,9 @@
+import "./knowledgeQaAuthorityFixture"
 import React from "react"
 import { act, render, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+// Scripted scrolls honour the OS reduced-motion setting (AX-19).
+import { REDUCED_MOTION_QUERY, smoothScrollBehavior } from "@/utils/reduced-motion"
 import { KnowledgeQAProvider, useKnowledgeQA } from "../KnowledgeQAProvider"
 
 vi.mock("@plasmohq/storage/hook", () => ({
@@ -63,7 +66,7 @@ describe("KnowledgeQAProvider focused source lifecycle", () => {
     })
 
     expect(sourceElement.scrollIntoView).toHaveBeenCalledWith({
-      behavior: "smooth",
+      behavior: smoothScrollBehavior(),
       block: "center",
     })
     expect(latestContext!.focusedSourceIndex).toBe(0)
@@ -74,6 +77,48 @@ describe("KnowledgeQAProvider focused source lifecycle", () => {
     expect(latestContext!.focusedSourceIndex).toBeNull()
 
     document.body.removeChild(sourceElement)
+  })
+
+  it.each([
+    [true, "auto"],
+    [false, "smooth"],
+  ])("scrolls to the cited source with reduced motion %s as %s", async (reduceMotion, behavior) => {
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn((query: string) => ({
+      matches: query === REDUCED_MOTION_QUERY && reduceMotion,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia
+    const sourceElement = document.createElement("div")
+    sourceElement.id = "source-card-0"
+    sourceElement.scrollIntoView = vi.fn()
+    document.body.appendChild(sourceElement)
+
+    try {
+      render(
+        <KnowledgeQAProvider>
+          <ContextProbe />
+        </KnowledgeQAProvider>
+      )
+      await waitFor(() => expect(latestContext).not.toBeNull())
+
+      act(() => {
+        latestContext!.scrollToSource(0)
+      })
+
+      expect(sourceElement.scrollIntoView).toHaveBeenCalledWith({
+        behavior,
+        block: "center",
+      })
+    } finally {
+      document.body.removeChild(sourceElement)
+      window.matchMedia = originalMatchMedia
+    }
   })
 
   it("keeps manual clear behavior while timeout is active", async () => {
@@ -121,7 +166,7 @@ describe("KnowledgeQAProvider focused source lifecycle", () => {
     })
 
     expect(citationButton.scrollIntoView).toHaveBeenCalledWith({
-      behavior: "smooth",
+      behavior: smoothScrollBehavior(),
       block: "center",
     })
     expect(citationButton.focus).toHaveBeenCalled()
@@ -162,7 +207,7 @@ describe("KnowledgeQAProvider focused source lifecycle", () => {
     })
 
     expect(secondCitation.scrollIntoView).toHaveBeenCalledWith({
-      behavior: "smooth",
+      behavior: smoothScrollBehavior(),
       block: "center",
     })
     expect(secondCitation.focus).toHaveBeenCalled()

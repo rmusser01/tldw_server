@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from fastapi import Form, status
+from fastapi import Form, Request, status
 from loguru import logger
 from pydantic import ValidationError
 
@@ -23,6 +23,7 @@ from tldw_Server_API.app.core.exceptions import APIValidationError
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_provider_adapter import (
     resolve_default_transcription_model,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.media_request_models import media_analysis_requested
 
 try:
     HTTP_422_UNPROCESSABLE = status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -180,6 +181,7 @@ async def get_process_documents_form(
 
 
 async def get_process_videos_form(
+    request: Request,
     urls: list[str] | None = Form(None),
     title: str | None = Form(None),
     titles: str | None = Form(None),
@@ -221,7 +223,8 @@ async def get_process_videos_form(
     """
     Dependency that parses multipart/form-data into a ProcessVideosForm.
 
-    Used by /media/process-videos (no DB persistence).
+    Used by /media/process-videos (no DB persistence). Explicit empty prompts
+    remain distinct from omission; the canonical provider wins over its alias.
     """
     transcription_model = _resolve_transcription_model_or_default(
         transcription_model,
@@ -231,6 +234,11 @@ async def get_process_videos_form(
     try:
         urls_norm = _coerce_urls(urls)
         title_val = title or titles
+        raw_form = await request.form()
+        if system_prompt is None and raw_form.get("system_prompt") == "":
+            system_prompt = ""
+        if custom_prompt is None and raw_form.get("custom_prompt") == "":
+            custom_prompt = ""
         return ProcessVideosForm(
             urls=urls_norm,
             title=title_val,
@@ -251,7 +259,7 @@ async def get_process_videos_form(
             end_time=end_time,
             api_provider=api_provider,
             model_name=model_name,
-            api_name=api_name,
+            api_name=api_provider or api_name,
             use_cookies=use_cookies,
             cookies=cookies,
             chunk_method=chunk_method,
@@ -272,6 +280,7 @@ async def get_process_videos_form(
 
 
 async def get_process_audios_form(
+    request: Request,
     urls: list[str] | None = Form(None),
     title: str | None = Form(None),
     titles: str | None = Form(None),
@@ -314,6 +323,10 @@ async def get_process_audios_form(
     Dependency that parses multipart/form-data into a ProcessAudiosForm.
 
     Used by /media/process-audios (no DB persistence).
+
+    Explicit empty system/custom prompts remain empty instead of selecting defaults.
+    Canonical api_provider takes precedence over the legacy api_name alias.
+    Returns validated audio options; invalid fields raise HTTP 422.
     """
     transcription_model = _resolve_transcription_model_or_default(
         transcription_model,
@@ -323,6 +336,11 @@ async def get_process_audios_form(
     try:
         urls_norm = _coerce_urls(urls)
         title_val = title or titles
+        raw_form = await request.form()
+        if system_prompt is None and raw_form.get("system_prompt") == "":
+            system_prompt = ""
+        if custom_prompt is None and raw_form.get("custom_prompt") == "":
+            custom_prompt = ""
         return ProcessAudiosForm(
             urls=urls_norm,
             title=title_val,
@@ -343,7 +361,7 @@ async def get_process_audios_form(
             end_time=end_time,
             api_provider=api_provider,
             model_name=model_name,
-            api_name=api_name,
+            api_name=api_provider or api_name,
             use_cookies=use_cookies,
             cookies=cookies,
             chunk_method=chunk_method,
@@ -370,6 +388,8 @@ async def get_process_pdfs_form(
     keywords: str = Form(""),
     custom_prompt: str | None = Form(None),
     system_prompt: str | None = Form(None),
+    api_provider: str | None = Form(None),
+    api_name: str | None = Form(None),
     perform_analysis: bool = Form(True),
     perform_chunking: bool = Form(True),
     summarize_recursively: bool = Form(False),
@@ -414,6 +434,8 @@ async def get_process_pdfs_form(
             keywords=keywords,
             custom_prompt=custom_prompt,
             system_prompt=system_prompt,
+            api_provider=api_provider,
+            api_name=api_provider or api_name,
             perform_analysis=perform_analysis,
             perform_chunking=perform_chunking,
             summarize_recursively=summarize_recursively,
@@ -451,6 +473,7 @@ async def get_process_pdfs_form(
 
 
 async def get_process_ebooks_form(
+    request: Request,
     urls: list[str] | None = Form(None),
     title: str | None = Form(None),
     author: str | None = Form(None),
@@ -474,6 +497,7 @@ async def get_process_ebooks_form(
     hierarchical_chunking: bool = Form(False),
     hierarchical_template: str | dict[str, Any] | None = Form(None),
     extraction_method: str = Form("filtered"),
+    api_provider: str | None = Form(None),
     api_name: str | None = Form(None),
     api_key: str | None = Form(None),
 ) -> ProcessEbooksForm:
@@ -483,6 +507,10 @@ async def get_process_ebooks_form(
     Used by /media/process-ebooks (no DB persistence).
     """
     try:
+        # FastAPI normalizes empty optional fields to None. Restore explicit
+        # empty text before validation so downstream code uses only the model.
+        if system_prompt is None and (await request.form()).get("system_prompt") == "":
+            system_prompt = ""
         urls_norm = _coerce_urls(urls)
         keywords_value = keywords if keywords is not None else (keywords_str if keywords_str is not None else "")
         return ProcessEbooksForm(
@@ -510,7 +538,8 @@ async def get_process_ebooks_form(
                 hierarchical_template=hierarchical_template,
             ),
             extraction_method=extraction_method,
-            api_name=api_name,
+            api_provider=api_provider,
+            api_name=api_provider or api_name,
             api_key=api_key,
         )
     except ValidationError as exc:
@@ -518,6 +547,7 @@ async def get_process_ebooks_form(
 
 
 async def get_process_emails_form(
+    request: Request,
     urls: list[str] | None = Form(None),
     title: str | None = Form(None),
     author: str | None = Form(None),
@@ -548,14 +578,44 @@ async def get_process_emails_form(
     accept_mbox: bool = Form(False),
     accept_pst: bool = Form(False),
     ingest_attachments: bool = Form(False),
+    extract_attachments: bool | None = Form(None),
+    attachment_mime_allowlist: list[str] | None = Form(None),
+    attachment_mime_denylist: list[str] | None = Form(None),
     max_depth: int = Form(2),
+    api_provider: str | None = Form(None),
+    api_name: str | None = Form(None),
+    summarize_recursively: bool = Form(False),
 ) -> ProcessEmailsForm:
     """
     Dependency that parses multipart/form-data into a ProcessEmailsForm.
 
     Used by /media/process-emails (no DB persistence).
+
+    Args:
+        request: HTTP request used to distinguish an omitted system prompt from
+            an explicitly empty multipart field before model validation.
+        system_prompt: Explicit system instructions; empty text is preserved and
+            omission permits the endpoint to resolve saved instructions/defaults.
+        api_provider: Canonical analysis provider, taking precedence over api_name
+            when nonempty. Credentials remain the shared analyzer's responsibility.
+        api_name: Legacy provider alias used when api_provider is absent or empty.
+        summarize_recursively: Enable the analyzer's recursive summary passes;
+            this does not enable analysis itself or analyze nested attachments.
+
+    Remaining multipart fields supply source metadata, analysis/chunking options,
+    container acceptance flags and attachment-depth limits to ProcessEmailsForm.
+
+    Returns:
+        ProcessEmailsForm with validated options, normalized provider fields and
+        preserved explicit-system-prompt presence.
+
+    Raises:
+        HTTPException: HTTP 422 when the supplied options fail model validation.
     """
     try:
+        # Preserve explicit empty text before validation, as in EPUB parsing.
+        if system_prompt is None and (await request.form()).get("system_prompt") == "":
+            system_prompt = ""
         urls_norm = _coerce_urls(urls)
         return ProcessEmailsForm(
             urls=urls_norm,
@@ -590,13 +650,81 @@ async def get_process_emails_form(
             accept_mbox=accept_mbox,
             accept_pst=accept_pst,
             ingest_attachments=ingest_attachments,
+            extract_attachments=extract_attachments,
+            attachment_mime_allowlist=attachment_mime_allowlist,
+            attachment_mime_denylist=attachment_mime_denylist,
             max_depth=max_depth,
+            api_provider=api_provider,
+            api_name=api_provider or api_name,
+            summarize_recursively=summarize_recursively,
         )
     except ValidationError as exc:
         _raise_422(exc)
 
 
+def media_analysis_provider(form_data: Any) -> str | None:
+    """The provider of every LLM call a media request with analysis makes, or None when it turns on another
+    LLM stage the boundary cannot name (TASK-15426).
+
+    The other stages: claims extraction (requested or the server's default), contextual chunking, LLM chunk
+    boundaries or propositions, a chunking template, and the confabulation check.
+    """
+    from tldw_Server_API.app.core.Claims_Extraction.claims_utils import claims_extraction_enabled
+    from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
+
+    # ponytail: a denylist; a stage it misses is checked at its own call, so it is refused there, never counted.
+    other_stage = bool(
+        claims_extraction_enabled(form_data)
+        or any(
+            getattr(form_data, name, None)
+            for name in (
+                "enable_contextual_chunking",
+                "contextual_llm_model",
+                "context_window_size",
+                "auto_chunking_use_llm",
+                "auto_apply_template",
+                "chunking_template_name",
+                "perform_confabulation_check_of_analysis",
+            )
+        )
+        or str(getattr(form_data, "proposition_engine", None) or "").strip().lower() in {"llm", "auto"}
+    )
+    return None if other_stage else canonical_provider_name(str(form_data.api_name))
+
+
+async def media_analysis_credentials(user_id: Any, form_data: Any) -> Any:
+    """The handle for the user's own key for the analysis provider, ``api_name`` (``users_own_key_credentials``), or None.
+
+    Resolved whatever other LLM stage the request turns on, so the analysis runs on the user's key whenever they
+    stored one; ``media_analysis_provider`` still names no provider to the quota for such a request (TASK-15426).
+    """
+    from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import users_own_key_credentials
+    from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
+
+    return await users_own_key_credentials(user_id, canonical_provider_name(str(form_data.api_name)))
+
+
+async def admit_media_analysis(user_id: Any, form_data: Any) -> None:
+    """The LLM quota for a media request's analysis, which then runs on the user's own key when they stored one.
+
+    The analysis provider's handle (``media_analysis_credentials``) is bound to the call context for the rest
+    of the request, so every ``analyze`` call for that provider runs on it, under a limit whatever else the
+    request turns on. An over-limit user is let through, unmarked, only when the handle was issued and the
+    request turns on no other LLM stage: such a request names no provider, so it is refused (TASK-15426).
+    """
+    from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import enforce_llm_quota
+    from tldw_Server_API.app.core.Usage.llm_call_context import bind_provider_credentials
+
+    handle = await media_analysis_credentials(user_id, form_data)
+    await enforce_llm_quota(user_id, provider=media_analysis_provider(form_data), own_key=handle is not None)
+    bind_provider_credentials(handle)
+
+
 __all__ = [
+    "admit_media_analysis",
+    "media_analysis_credentials",
+    "media_analysis_provider",
+    "media_analysis_requested",
     "get_process_documents_form",
     "get_process_videos_form",
     "get_process_audios_form",

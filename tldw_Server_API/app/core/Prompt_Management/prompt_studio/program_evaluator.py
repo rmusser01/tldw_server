@@ -6,14 +6,21 @@ Executes extracted Python code in a restricted subprocess with resource limits
 and evaluates objective/constraints to produce a reward in [-1..10].
 
 Notes:
-- Network and filesystem access are blocked via static checks and isolated mode.
+- Network and filesystem access are blocked via static checks and isolated mode, but this is
+  not an OS-level sandbox.
+- Code execution is intended for trusted local/dev use unless a deployment provides its own
+  process isolation and explicitly acknowledges production unsafe-eval risk.
 - Per-project feature toggle is supported via project metadata or env var.
 """
 
+import ast
 import json
+import math
 import os
 import re
-import subprocess
+
+# The subprocess evaluator is gated by PROMPT_STUDIO_ALLOW_UNSAFE_CODE_EVAL.
+import subprocess  # nosec B404
 import sys
 import tempfile
 import textwrap
@@ -21,6 +28,8 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from loguru import logger
+
+from tldw_Server_API.app.core.testing import is_production_like_env
 
 _DEFAULT_IMPORT_WHITELIST = ("math", "statistics")
 _WRAPPER_ALLOWED_IMPORTS = {"json", "sys", "builtins", "resource", "math"}
@@ -50,7 +59,10 @@ class ProgramEvaluator:
     """Sandboxed evaluator for python code in Prompt Studio (Phase 2).
 
     Usage:
-      - feature toggle via env PROMPT_STUDIO_ENABLE_CODE_EVAL or project metadata
+      - feature toggle via env PROMPT_STUDIO_ENABLE_CODE_EVAL
+      - execution requires explicit PROMPT_STUDIO_ALLOW_UNSAFE_CODE_EVAL acknowledgement
+      - production-like environments also require
+        PROMPT_STUDIO_ALLOW_UNSAFE_CODE_EVAL_IN_PRODUCTION
       - extract code from LLM output (``` fences preferred)
       - execute under resource limits and isolated mode
       - evaluate objective/constraints from test case spec or stdout JSON
@@ -61,15 +73,36 @@ class ProgramEvaluator:
     WALL_TIME_SEC = 8
     MEMORY_MB = 256
     MAX_OUTPUT_CHARS = 4000
+    _TRUE_VALUES = {"1", "true", "yes", "on"}
+
+    @staticmethod
+    def _env_truthy(name: str, default: str = "false") -> bool:
+        return str(os.getenv(name, default)).strip().lower() in ProgramEvaluator._TRUE_VALUES
 
     @staticmethod
     def is_enabled_globally() -> bool:
-        return str(os.getenv("PROMPT_STUDIO_ENABLE_CODE_EVAL", "false")).strip().lower() in {"1", "true", "yes"}
+        return ProgramEvaluator._env_truthy("PROMPT_STUDIO_ENABLE_CODE_EVAL")
 
     @staticmethod
-    def is_enabled_for_project(db, project_id: Optional[int]) -> bool:
+    def is_unsafe_execution_acknowledged() -> bool:
+        return ProgramEvaluator._env_truthy("PROMPT_STUDIO_ALLOW_UNSAFE_CODE_EVAL")
+
+    @staticmethod
+    def is_unsafe_execution_acknowledged_for_production() -> bool:
+        return ProgramEvaluator._env_truthy("PROMPT_STUDIO_ALLOW_UNSAFE_CODE_EVAL_IN_PRODUCTION")
+
+    @staticmethod
+    def is_production_like_environment() -> bool:
+        return is_production_like_env()
+
+    @staticmethod
+    def is_project_metadata_enablement_allowed() -> bool:
+        return ProgramEvaluator._env_truthy("PROMPT_STUDIO_ALLOW_PROJECT_CODE_EVAL")
+
+    @staticmethod
+    def _project_metadata_flag(db, project_id: Optional[int]) -> Optional[bool]:
         if project_id is None:
-            return ProgramEvaluator.is_enabled_globally()
+            return None
         try:
             proj = db.get_project(project_id)
             md = proj.get("metadata") if isinstance(proj, dict) else None
@@ -84,7 +117,36 @@ class ProgramEvaluator:
                     return flag
         except Exception as metadata_error:
             logger.debug("Program evaluator failed to resolve project metadata flag", exc_info=metadata_error)
-        return ProgramEvaluator.is_enabled_globally()
+        return None
+
+    @staticmethod
+    def _resolve_enablement(db, project_id: Optional[int]) -> tuple[bool, str]:
+        project_flag = ProgramEvaluator._project_metadata_flag(db, project_id)
+        globally_enabled = ProgramEvaluator.is_enabled_globally()
+        project_metadata_allowed = ProgramEvaluator.is_project_metadata_enablement_allowed()
+
+        if project_flag is False:
+            requested = False
+        elif project_flag is True:
+            requested = globally_enabled or project_metadata_allowed
+        else:
+            requested = globally_enabled
+
+        if not requested:
+            return False, "code_eval_disabled"
+        if not ProgramEvaluator.is_unsafe_execution_acknowledged():
+            return False, "unsafe_code_eval_not_enabled"
+        if (
+            ProgramEvaluator.is_production_like_environment()
+            and not ProgramEvaluator.is_unsafe_execution_acknowledged_for_production()
+        ):
+            return False, "unsafe_code_eval_production_disabled"
+        return True, ""
+
+    @staticmethod
+    def is_enabled_for_project(db, project_id: Optional[int]) -> bool:
+        enabled, _reason = ProgramEvaluator._resolve_enablement(db, project_id)
+        return enabled
 
     # --------------------------------------------------------------------------------------------
     # Public API
@@ -123,12 +185,16 @@ class ProgramEvaluator:
         memory_mb = self._resolve_memory_mb()
         import_whitelist = self._resolve_import_whitelist()
 
-        if not self.is_enabled_for_project(db, project_id):
+        enabled, disabled_reason = self._resolve_enablement(db, project_id)
+        if not enabled:
             # Feature disabled → fallback heuristic
             return EvalResult(
                 success=True,
                 reward=self.evaluate_text_output(llm_output),
-                metrics={"mode": "heuristic"},
+                metrics={
+                    "mode": "heuristic",
+                    "code_eval_disabled_reason": disabled_reason,
+                },
                 return_code=0,
             )
 
@@ -190,20 +256,22 @@ class ProgramEvaluator:
         reward, metrics = self._score_from_outputs(exec_out, globals_dump, spec or {})
         metrics.setdefault("timeout_sec", timeout_sec)
         metrics.setdefault("memory_mb", memory_mb)
+        invalid_metric = metrics.get("failure_kind") == "invalid_metric"
         return EvalResult(
-            success=True,
+            success=not invalid_metric,
             reward=reward,
             metrics=metrics,
             return_code=0,
             stdout=out,
             stderr=err,
+            error="Requested metric must have a finite numeric value." if invalid_metric else None,
         )
 
     # --------------------------------------------------------------------------------------------
     # Internals
     # --------------------------------------------------------------------------------------------
     def _extract_code(self, text: str) -> Optional[str]:
-        """Extract python code from fenced blocks or heuristics."""
+        """Prefer a fenced block, otherwise require a complete Python program."""
         if not text:
             return None
         # Prefer python-fenced blocks while preserving indentation in code body.
@@ -214,14 +282,15 @@ class ProgramEvaluator:
             normalized = [textwrap.dedent(block).strip() for block in blocks if str(block).strip()]
             if normalized:
                 return max(normalized, key=len)
-        # Heuristic: find regions with many code-like lines
-        lines = text.splitlines()
-        buf: list[str] = []
-        for ln in lines:
-            if any(tok in ln for tok in ("def ", "import ", "class ", "return ", "for ", "while ")):
-                buf.append(ln)
-        code = "\n".join(buf).strip()
-        return code or None
+        candidate = textwrap.dedent(text).strip()
+        try:
+            tree = ast.parse(candidate)
+        except (SyntaxError, ValueError, RecursionError):
+            return None
+        # Standalone words and quoted prose can also parse as expression statements.
+        if all(isinstance(stmt, ast.Expr) and isinstance(stmt.value, (ast.Name, ast.Constant)) for stmt in tree.body):
+            return None
+        return candidate
 
     def _resolve_timeout_seconds(self) -> float:
         raw = os.getenv("PROMPT_STUDIO_CODE_EVAL_TIMEOUT_MS")
@@ -374,7 +443,9 @@ class ProgramEvaluator:
             # Run isolated Python: -I ignores env vars/user site; -B no pyc; no cwd files
             env = {"PYTHONHASHSEED": "0"}
             try:
-                proc = subprocess.run(
+                # This unsafe opt-in is still not an OS sandbox; production-like deployments
+                # require an additional acknowledgement gate before reaching this path.
+                proc = subprocess.run(  # nosec B603
                     [sys.executable, "-I", "-B", script_path],
                     cwd=td,
                     env=env,
@@ -387,15 +458,15 @@ class ProgramEvaluator:
             out, err = proc.stdout or "", proc.stderr or ""
             if proc.returncode != 0:
                 return False, int(proc.returncode), out, err, {}
-            # Extract globals JSON trailer
-            gjson = {}
-            if "__GLOBALS_JSON__" in out:
-                try:
-                    tail = out.split("__GLOBALS_JSON__", 1)[1]
-                    gjson = json.loads(tail.strip())
-                except Exception:
-                    gjson = {}
-            return True, 0, out, err, gjson
+            # The wrapper appends its own newline before the final metadata record.
+            stdout, separator, trailer = out.rpartition("\n__GLOBALS_JSON__\n")
+            if not separator:
+                return True, 0, out, err, {}
+            try:
+                globals_dump = json.loads(trailer)
+            except (ValueError, RecursionError):
+                globals_dump = {}
+            return True, 0, stdout, err, globals_dump
 
     def _score_from_outputs(self, stdout: str, globals_dump: dict[str, Any], spec: dict[str, Any]) -> tuple[float, dict[str, Any]]:
         """Map execution results to reward in [-1..10]."""
@@ -407,22 +478,22 @@ class ProgramEvaluator:
         constraints = (spec or {}).get("constraints") or []
 
         score_val: Optional[float] = None
-        if metric_var and isinstance(globals_dump, dict) and metric_var in globals_dump:
+        if metric_var:
             try:
                 score_val = float(globals_dump[metric_var])
-                metrics["metric_var_value"] = score_val
-            except Exception:
+            except (KeyError, TypeError, ValueError, OverflowError):
                 score_val = None
-
-        # If not found, try to parse last float from stdout
-        if score_val is None and stdout:
-            nums = re.findall(r"[-+]?[0-9]*\.?[0-9]+", stdout)
+            if score_val is None or not math.isfinite(score_val):
+                metrics["failure_kind"] = "invalid_metric"
+                return -1.0, metrics
+            metrics["metric_var_value"] = score_val
+        elif stdout:
+            nums = re.findall(r"[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?", stdout)
             if nums:
-                try:
-                    score_val = float(nums[-1])
+                printed_value = float(nums[-1])
+                if math.isfinite(printed_value):
+                    score_val = printed_value
                     metrics["parsed_metric_value"] = score_val
-                except Exception as metric_parse_error:
-                    logger.debug("Program evaluator failed to parse metric value from objective output", exc_info=metric_parse_error)
 
         # Evaluate simple constraints: expect expressions like "x >= 0" over globals_dump
         constraints_ok = True
@@ -454,7 +525,6 @@ class ProgramEvaluator:
     # --------------------------------------------------------------------------------------------
     # Safe constraint evaluation via AST
     def _safe_eval_constraint(self, expr: str, names: dict[str, Any]) -> bool:
-        import ast
         try:
             tree = ast.parse(str(expr), mode="eval")
         except Exception:
@@ -462,7 +532,7 @@ class ProgramEvaluator:
 
         allowed_nodes = (
             ast.Expression, ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.Compare,
-            ast.Name, ast.Load, ast.Constant, ast.Num,
+            ast.Name, ast.Load, ast.Constant,
             ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Mod, ast.Pow,
             ast.And, ast.Or, ast.Not,
             ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE,

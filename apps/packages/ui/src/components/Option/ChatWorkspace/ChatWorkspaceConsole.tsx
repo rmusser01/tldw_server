@@ -1,10 +1,14 @@
-import type { WorkspaceSource } from "@/types/workspace"
+import type {
+  EffectiveWorkspaceAssistantDefault,
+  WorkspaceSource
+} from "@/types/workspace"
 
 import { InspectorRail } from "./InspectorRail"
 import { WorkspaceChatPanel } from "./WorkspaceChatPanel"
 import { WorkspaceRail } from "./WorkspaceRail"
 import { WorkspaceStatusStrip } from "./WorkspaceStatusStrip"
 import type {
+  ChatWorkspaceAssistantSource,
   ChatWorkspaceRuntimeState,
   StagedWorkspaceSource
 } from "./types"
@@ -12,34 +16,54 @@ import { normalizeWorkspaceId } from "./workspaceIdentity"
 
 export type ChatWorkspaceConsoleProps = {
   workspaceId?: string | null
+  workspaceReady: boolean
   workspaceName: string
   sources: WorkspaceSource[]
+  sourcesLoading?: boolean
+  sourcesError?: string | null
   browsedSourceId: string | null
   stagedSources: StagedWorkspaceSource[]
   selectedModelLabel: string
+  hasModelSelected: boolean
   selectedPersonaLabel: string | null
+  assistantSource: ChatWorkspaceAssistantSource
+  workspaceAssistantDegradedReason?: ChatWorkspaceRuntimeState[
+    "workspaceAssistantDegradedReason"
+  ]
+  sendError?: string | null
+  effectiveAssistantDefault?: EffectiveWorkspaceAssistantDefault | null
   backendAvailable: boolean
   chatBackendAvailable: boolean
   streaming: boolean
   onBrowseSource: (sourceId: string) => void
   onStageSources: (sourceIds: string[]) => void
+  onUnstageSource: (sourceId: string) => void
   onClearStagedSources: () => void
   onRuntimeStateChange: (state: ChatWorkspaceRuntimeState) => void
 }
 
 export const ChatWorkspaceConsole = ({
   workspaceId,
+  workspaceReady,
   workspaceName,
   sources,
+  sourcesLoading,
+  sourcesError,
   browsedSourceId,
   stagedSources,
   selectedModelLabel,
+  hasModelSelected,
   selectedPersonaLabel,
+  assistantSource,
+  workspaceAssistantDegradedReason,
+  sendError,
+  effectiveAssistantDefault,
   backendAvailable,
   chatBackendAvailable,
   streaming,
   onBrowseSource,
   onStageSources,
+  onUnstageSource,
   onClearStagedSources,
   onRuntimeStateChange
 }: ChatWorkspaceConsoleProps) => {
@@ -60,10 +84,13 @@ export const ChatWorkspaceConsole = ({
           <WorkspaceRail
             workspaceName={workspaceName}
             sources={sources}
+            sourcesLoading={sourcesLoading}
+            sourcesError={sourcesError}
             browsedSourceId={browsedSourceId}
             stagedSourceIds={stagedSourceIds}
             onBrowseSource={onBrowseSource}
             onStageSources={onStageSources}
+            onUnstageSource={onUnstageSource}
           />
         </div>
 
@@ -75,14 +102,21 @@ export const ChatWorkspaceConsole = ({
               workspaceName={workspaceName}
               stagedSources={stagedSources}
               onClearStagedSources={onClearStagedSources}
+              onRemoveStagedSource={onUnstageSource}
               backendAvailable={chatBackendAvailable}
+              effectiveAssistantDefault={effectiveAssistantDefault}
               onRuntimeStateChange={onRuntimeStateChange}
             />
           </div>
           <WorkspaceStatusStrip
             backendAvailable={backendAvailable}
+            workspaceReady={workspaceReady}
             streaming={streaming}
+            sendError={sendError}
             stagedSourceCount={stagedSources.length}
+            hasModelSelected={hasModelSelected}
+            selectedPersonaLabel={selectedPersonaLabel}
+            assistantSource={assistantSource}
           />
         </main>
 
@@ -92,9 +126,14 @@ export const ChatWorkspaceConsole = ({
             stagedSourceCount={stagedSources.length}
             stagedSources={inspectorSources}
             selectedModelLabel={selectedModelLabel}
+            hasModelSelected={hasModelSelected}
             selectedPersonaLabel={selectedPersonaLabel}
+            assistantSource={assistantSource}
+            workspaceAssistantDegradedReason={workspaceAssistantDegradedReason}
             backendAvailable={backendAvailable}
+            workspaceReady={workspaceReady}
             streaming={streaming}
+            sendError={sendError}
           />
         </div>
       </div>

@@ -12,8 +12,14 @@ from datetime import datetime, timedelta, timezone
 from threading import RLock
 from typing import Any
 
+from tldw_Server_API.app.core.DB_Management.chacha.persona_transcript_limits import (
+    TURN_METADATA_DIAGNOSTIC_CHARS,
+)
+
 _VALID_PERSONA_PLAN_STEP_TYPES = frozenset({"mcp_tool", "skill", "rag_query", "final_answer"})
 _TRUNCATION_SUFFIX = "... [truncated]"
+_MAX_PENDING_PLAN_REVIEW_STEPS = 100
+_MAX_PENDING_PLAN_REVIEW_BYTES = 65_536
 
 
 def _truncate_text(value: Any, *, max_chars: int) -> tuple[str, bool, int]:
@@ -97,6 +103,7 @@ class PendingPlan:
     session_id: str
     created_at: datetime
     steps: list[PlanStep] = field(default_factory=list)
+    requires_persisted_session: bool = False
 
 
 @dataclass
@@ -109,6 +116,17 @@ class Session:
     preferences: dict[str, Any] = field(default_factory=dict)
     turns: list[dict] = field(default_factory=list)
     pending_plans: dict[str, PendingPlan] = field(default_factory=dict)
+    transcript_revision: int = 0
+    transcript_retired: bool = False
+    persisted: bool = False
+
+
+class PlanConfirmationError(ValueError):
+    """A pending plan cannot be admitted for confirmation."""
+
+    def __init__(self, reason_code: str, message: str) -> None:
+        super().__init__(message)
+        self.reason_code = reason_code
 
 
 class SessionManager:
@@ -152,11 +170,14 @@ class SessionManager:
     def _trim_pending_plans_locked(self, session: Session) -> None:
         if len(session.pending_plans) <= self._max_pending_plans_per_session:
             return
-        ordered_plan_ids = sorted(
-            session.pending_plans,
-            key=lambda pid: session.pending_plans[pid].created_at,
-            reverse=True,
-        )
+        ordered_plan_ids = [
+            plan_id
+            for _, plan_id in sorted(
+                enumerate(session.pending_plans),
+                key=lambda item: (session.pending_plans[item[1]].created_at, item[0]),
+                reverse=True,
+            )
+        ]
         keep_ids = set(ordered_plan_ids[: self._max_pending_plans_per_session])
         drop_ids = [plan_id for plan_id in session.pending_plans if plan_id not in keep_ids]
         for plan_id in drop_ids:
@@ -180,7 +201,9 @@ class SessionManager:
         for session_id in drop_ids:
             self._sessions.pop(session_id, None)
 
-    def create(self, user_id: str, persona_id: str, resume_session_id: str | None = None) -> Session:
+    def create(
+        self, user_id: str, persona_id: str, resume_session_id: str | None = None, *, persisted: bool = False
+    ) -> Session:
         with self._lock:
             self._prune_expired_sessions_locked()
             if resume_session_id and resume_session_id in self._sessions:
@@ -189,6 +212,7 @@ class SessionManager:
                     raise ValueError("session ownership mismatch")
                 if existing.persona_id != persona_id:
                     raise ValueError("session persona mismatch")
+                existing.persisted = existing.persisted or persisted
                 self._touch_session(existing)
                 return existing
             sid = resume_session_id or str(uuid.uuid4())
@@ -197,6 +221,7 @@ class SessionManager:
                 user_id=user_id,
                 persona_id=persona_id,
                 preferences={"use_memory_context": True},
+                persisted=persisted,
             )
             self._sessions[sid] = sess
             self._enforce_user_session_cap_locked(user_id)
@@ -215,6 +240,7 @@ class SessionManager:
         persona_id: str,
         plan_id: str,
         steps: list[dict[str, Any]],
+        requires_persisted_session: bool = False,
     ) -> PendingPlan:
         if not session_id:
             raise ValueError("session_id is required")
@@ -223,6 +249,7 @@ class SessionManager:
         with self._lock:
             self._prune_expired_sessions_locked()
             session = self.create(user_id=user_id, persona_id=persona_id, resume_session_id=session_id)
+            session.persisted = session.persisted or requires_persisted_session
             normalized_steps: list[PlanStep] = []
             for raw in steps:
                 if not isinstance(raw, dict):
@@ -262,6 +289,7 @@ class SessionManager:
                 session_id=session_id,
                 created_at=datetime.now(timezone.utc),
                 steps=normalized_steps,
+                requires_persisted_session=session.persisted,
             )
             session.pending_plans[plan_id] = pending
             self._trim_pending_plans_locked(session)
@@ -290,6 +318,136 @@ class SessionManager:
                 session.pending_plans.pop(plan_id, None)
                 self._touch_session(session)
             return pending
+
+    def consume_plan_for_confirmation(
+        self,
+        *,
+        session_id: str,
+        plan_id: str,
+        user_id: str,
+        session_exists: bool,
+        session_terminal: bool,
+    ) -> PendingPlan:
+        """Validate and consume a pending plan under the runtime lock.
+
+        Lifecycle flags must come from the server's owner-filtered persisted
+        lookup. This serializes runtime ownership/retention checks and removal,
+        not database lifecycle writes; the persisted flags are a read snapshot.
+        Rejection leaves an unexpired plan available. Execution must still check
+        current scopes and tool policy after admission.
+        """
+        with self._lock:
+            pending = self.get_plan(session_id=session_id, plan_id=plan_id, user_id=user_id)
+            if pending is None:
+                raise PlanConfirmationError("PLAN_NOT_FOUND", "Invalid plan_id/session_id")
+            session = self._sessions[session_id]
+            session.persisted = session.persisted or session_exists
+            if session_terminal:
+                raise PlanConfirmationError("SESSION_TERMINAL", "Persona session is stopped.")
+            if (pending.requires_persisted_session or session.persisted) and not session_exists:
+                raise PlanConfirmationError("SESSION_NOT_FOUND", "Persona session is unavailable.")
+            session.pending_plans.pop(plan_id)
+            self._touch_session(session)
+            return pending
+
+    def admit_tool_session(self, expected: Session, *, user_id: str, persona_id: str, persisted: bool) -> bool:
+        """Fence a completed storage preflight against runtime replacement or promotion."""
+        with self._lock:
+            current = self.get(expected.session_id)
+            if (
+                current is not expected
+                or current.user_id != user_id
+                or current.persona_id != persona_id
+                or (current.persisted and not persisted)
+            ):
+                return False
+            current.persisted = current.persisted or persisted
+            return True
+
+    def put_retry_approval(self, *, session_id: str, user_id: str, key: str, approval: dict[str, Any]) -> None:
+        """Retain one server-owned approval without reviving consumed entries."""
+        with self._lock:
+            session = self.get(session_id)
+            if session is None or session.user_id != user_id:
+                raise ValueError("Persona retry session is unavailable.")
+            raw = session.preferences.get("pending_retry_approvals")
+            retries = (
+                {k: dict(v) for k, v in raw.items() if isinstance(k, str) and isinstance(v, dict)}
+                if isinstance(raw, dict)
+                else {}
+            )
+            retries[key] = dict(approval)
+            session.preferences["pending_retry_approvals"] = retries
+            self._touch_session(session)
+
+    def consume_retry_approval(
+        self, *, session_id: str, user_id: str, key: str, session_exists: bool
+    ) -> dict[str, Any] | None:
+        """Consume exactly once and reject a promotion after the database preflight."""
+        with self._lock:
+            session = self.get(session_id)
+            if session is None or session.user_id != user_id:
+                return None
+            if session.persisted and not session_exists:
+                raise PlanConfirmationError("SESSION_NOT_FOUND", "Persona session is unavailable.")
+            raw = session.preferences.get("pending_retry_approvals")
+            retries = (
+                {k: dict(v) for k, v in raw.items() if isinstance(k, str) and isinstance(v, dict)}
+                if isinstance(raw, dict)
+                else {}
+            )
+            entry = retries.pop(key, None)
+            if entry is None:
+                return None
+            session.persisted = session.persisted or session_exists
+            session.preferences["pending_retry_approvals"] = retries
+            self._touch_session(session)
+            return entry
+
+    def get_latest_plan_snapshot(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        persona_id: str,
+    ) -> dict[str, Any] | None:
+        """Read the latest retained plan for review without consuming or renewing it.
+
+        The detached projection omits oversized plans entirely and contains no
+        authorization decisions. The caller must also check persisted lifecycle.
+        """
+        with self._lock:
+            self._prune_expired_sessions_locked()
+            session = self._sessions.get(session_id)
+            if session is None or session.user_id != user_id or session.persona_id != persona_id:
+                return None
+            if not session.pending_plans:
+                return None
+            # Prefer the most recently inserted plan when timestamps tie.
+            pending = max(reversed(session.pending_plans.values()), key=lambda plan: plan.created_at)
+            if len(pending.steps) > _MAX_PENDING_PLAN_REVIEW_STEPS:
+                return None
+            payload = {
+                "plan_id": pending.plan_id,
+                "steps": [
+                    {
+                        "idx": step.idx,
+                        "tool": step.tool,
+                        "step_type": step.step_type,
+                        "args": step.args,
+                        "description": step.description,
+                        "why": step.why,
+                    }
+                    for step in pending.steps
+                ],
+            }
+            try:
+                encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+            except (TypeError, ValueError):
+                return None
+            if len(encoded.encode("utf-8")) > _MAX_PENDING_PLAN_REVIEW_BYTES:
+                return None
+            return json.loads(encoded)
 
     def clear_plans(
         self,
@@ -320,10 +478,29 @@ class SessionManager:
         content: str,
         turn_type: str = "text",
         metadata: dict[str, Any] | None = None,
+        ephemeral_only: bool = False,
     ) -> dict[str, Any]:
+        turn = self.prepare_turn(role=role, content=content, turn_type=turn_type, metadata=metadata)
         with self._lock:
             self._prune_expired_sessions_locked()
             session = self.create(user_id=user_id, persona_id=persona_id, resume_session_id=session_id)
+            if ephemeral_only and session.persisted:
+                raise ValueError("Saved Persona sessions require durable turn storage.")
+            session.turns.append(turn)
+            self._trim_turns_locked(session)
+            self._touch_session(session)
+            return turn
+
+    def prepare_turn(
+        self,
+        *,
+        role: str,
+        content: str,
+        turn_type: str = "text",
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Prepare the actual bounded identity once, without publishing completion."""
+        with self._lock:
             bounded_content, content_truncated, original_content_length = _truncate_text(
                 content,
                 max_chars=self._max_turn_content_chars,
@@ -348,6 +525,16 @@ class SessionManager:
                     }
                 )
                 bounded_metadata["_retention"] = retention_meta
+            bounded_metadata = json.loads(json.dumps(bounded_metadata, ensure_ascii=True, sort_keys=True, default=str))
+            if (
+                len(json.dumps(bounded_metadata, ensure_ascii=True, sort_keys=True))
+                > self._max_turn_metadata_chars + TURN_METADATA_DIAGNOSTIC_CHARS
+            ):
+                bounded_metadata = {
+                    "_truncated": True,
+                    "original_char_count": original_metadata_length,
+                    "_retention": bounded_metadata.get("_retention", {}),
+                }
             turn: dict[str, Any] = {
                 "turn_id": uuid.uuid4().hex,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -356,10 +543,35 @@ class SessionManager:
                 "content": bounded_content,
                 "metadata": bounded_metadata,
             }
-            session.turns.append(turn)
-            self._trim_turns_locked(session)
-            self._touch_session(session)
             return turn
+
+    def publish_transcript(
+        self, *, user_id: str, snapshot: dict[str, Any], touch: bool = False, expected_turn: dict[str, Any] | None = None
+    ) -> bool:
+        """Publish only a current owned snapshot; retirement cannot recreate a session."""
+        with self._lock:
+            self._prune_expired_sessions_locked()
+            session = self._sessions.get(str(snapshot["session_id"]))
+            if session is None or session.user_id != user_id or session.persona_id != snapshot["persona_id"]:
+                return False
+            revision = int(snapshot["revision"])
+            if revision < session.transcript_revision:
+                # Another connection can publish a later commit which already contains this turn.
+                return expected_turn is not None and expected_turn in session.turns
+            turns = snapshot.get("turns") or []
+            retired = bool(snapshot.get("retired", not turns))
+            if revision == session.transcript_revision:
+                if session.transcript_retired and not retired:
+                    return False
+                if not retired and session.turns != turns:
+                    return False
+            session.persisted = True
+            session.transcript_revision = revision
+            session.transcript_retired = retired
+            session.turns = [] if retired else json.loads(json.dumps(turns))
+            if touch:
+                self._touch_session(session)
+            return True
 
     def list_turns(
         self,

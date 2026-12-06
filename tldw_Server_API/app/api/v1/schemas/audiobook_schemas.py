@@ -10,15 +10,22 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
 
+# Core-owned since TASK-13950.15; re-exported for the API layer.
+from tldw_Server_API.app.core.Audiobooks.audiobook_schemas import (  # noqa: F401 - re-exported (TASK-13950.15)
+    AlignmentEngine,
+    AlignmentPayload,
+    AlignmentWord,
+    ChapterPreview,
+    SubtitleFormat,
+    SubtitleMode,
+    SubtitleVariant,
+)
+
 SourceInputType = Literal["epub", "pdf", "txt", "md", "srt", "vtt", "ass"]
 AudioFormat = Literal["wav", "mp3", "flac", "opus", "m4b"]
-SubtitleFormat = Literal["srt", "vtt", "ass"]
-SubtitleMode = Literal["line", "sentence", "word_count", "highlight"]
-SubtitleVariant = Literal["wide", "narrow", "centered"]
 AudiobookJobStatus = Literal["queued", "processing", "completed", "failed", "canceled"]
 AudiobookArtifactType = Literal["audio", "subtitle", "package", "alignment"]
 AudiobookArtifactScope = Literal["chapter", "merged"]
-AlignmentEngine = Literal["kokoro"]
 
 
 def _default_offset_pagination_aliases(response):
@@ -27,6 +34,12 @@ def _default_offset_pagination_aliases(response):
     if response.next_offset is None:
         response.next_offset = response.pagination.next_offset
     return response
+
+
+def _validate_optional_tts_backend(value: str | None) -> str | None:
+    if value is not None and not value.strip():
+        raise ValueError("tts_backend must not be blank")
+    return value
 
 
 class SourceRef(BaseModel):
@@ -59,12 +72,22 @@ class ChapterSelection(BaseModel):
     chapter_id: str = Field(..., description="Chapter identifier")
     include: bool = Field(..., description="Include or exclude chapter")
     voice: str | None = Field(None, description="Voice override for this chapter")
+    tts_backend: str | None = Field(None, description="Explicit TTS gateway override")
+    tts_allow_fallback: bool | None = Field(
+        None,
+        description="Override gateway fallback permission for this chapter",
+    )
     speed: float | None = Field(
         None,
         ge=0.25,
         le=4.0,
         description="Speed override for this chapter",
     )
+
+    @field_validator("tts_backend")
+    @classmethod
+    def _validate_tts_backend(cls, value: str | None) -> str | None:
+        return _validate_optional_tts_backend(value)
 
 
 class ChapterVoiceOverride(BaseModel):
@@ -134,46 +157,18 @@ class AudiobookJobItem(BaseModel):
     source: SourceRef = Field(..., description="Source reference for this item")
     tts_provider: str | None = Field(None, description="TTS provider override")
     tts_model: str | None = Field(None, description="TTS model override")
+    tts_backend: str | None = Field(None, description="Explicit TTS gateway override")
+    tts_allow_fallback: bool | None = Field(None, description="Gateway fallback permission")
     voice_profile_id: str | None = Field(None, description="Voice profile id override")
     chapters: list[ChapterSelection] | None = Field(None, description="Per-item chapter selection")
     output: OutputOptions | None = Field(None, description="Per-item output options")
     subtitles: SubtitleOptions | None = Field(None, description="Per-item subtitle options")
     metadata: dict[str, Any] | None = Field(None, description="Additional metadata")
 
-
-class AlignmentWord(BaseModel):
-    """Alignment data for a single word."""
-
-    word: str = Field(..., description="Word text")
-    start_ms: int = Field(..., ge=0, description="Start time in milliseconds")
-    end_ms: int = Field(..., ge=0, description="End time in milliseconds")
-    char_start: int | None = Field(None, ge=0, description="Character offset start")
-    char_end: int | None = Field(None, ge=0, description="Character offset end")
-
-
-class AlignmentPayload(BaseModel):
-    """Alignment payload used for subtitle rendering."""
-
-    engine: AlignmentEngine = Field(..., description="Alignment engine")
-    sample_rate: int = Field(..., ge=8000, description="Sample rate used by the aligner")
-    words: list[AlignmentWord] = Field(..., description="Word alignment data")
-
-    @field_validator("words")
+    @field_validator("tts_backend")
     @classmethod
-    def _validate_words(cls, value: list[AlignmentWord]) -> list[AlignmentWord]:
-        if not value:
-            raise ValueError("alignment words must not be empty")
-        return value
-
-
-class ChapterPreview(BaseModel):
-    """Chapter preview from parse output."""
-
-    chapter_id: str = Field(..., description="Chapter identifier")
-    title: str | None = Field(None, description="Chapter title")
-    start_offset: int = Field(..., ge=0, description="Start offset in characters")
-    end_offset: int = Field(..., ge=0, description="End offset in characters")
-    word_count: int = Field(..., ge=0, description="Word count in chapter")
+    def _validate_tts_backend(cls, value: str | None) -> str | None:
+        return _validate_optional_tts_backend(value)
 
 
 class AudiobookParseRequest(BaseModel):
@@ -244,6 +239,8 @@ class AudiobookJobRequest(BaseModel):
     items: list[AudiobookJobItem] | None = Field(None, description="Batch items")
     tts_provider: str | None = Field(None, description="TTS provider override")
     tts_model: str | None = Field(None, description="TTS model override")
+    tts_backend: str | None = Field(None, description="Explicit TTS gateway")
+    tts_allow_fallback: bool | None = Field(None, description="Gateway fallback permission")
     voice_profile_id: str | None = Field(None, description="Voice profile id to apply")
     chapters: list[ChapterSelection] | None = Field(None, description="Chapter selection")
     output: OutputOptions | None = Field(None, description="Output options")
@@ -268,9 +265,20 @@ class AudiobookJobRequest(BaseModel):
         }
     }
 
+    @field_validator("tts_backend")
+    @classmethod
+    def _validate_tts_backend(cls, value: str | None) -> str | None:
+        return _validate_optional_tts_backend(value)
+
     @model_validator(mode="after")
     def _validate_shape(self) -> AudiobookJobRequest:
-        def _requires_subtitles(provider: str | None, model: str | None) -> bool:
+        def _requires_subtitles(
+            provider: str | None,
+            model: str | None,
+            backend: str | None = None,
+        ) -> bool:
+            if backend:
+                return False
             if provider:
                 return str(provider).strip().lower() == "kokoro"
             if model:
@@ -297,12 +305,14 @@ class AudiobookJobRequest(BaseModel):
                 for item in self.items:
                     provider = item.tts_provider or self.tts_provider
                     model = item.tts_model or self.tts_model
-                    if _requires_subtitles(provider, model) and item.subtitles is None:
+                    backend = item.tts_backend or self.tts_backend
+                    if _requires_subtitles(provider, model, backend) and item.subtitles is None:
                         raise ValueError("subtitles required for each item or at top level")
             for item in self.items:
                 provider = item.tts_provider or self.tts_provider
                 model = item.tts_model or self.tts_model
-                requires_subtitles = _requires_subtitles(provider, model)
+                backend = item.tts_backend or self.tts_backend
+                requires_subtitles = _requires_subtitles(provider, model, backend)
                 if requires_subtitles:
                     if "subtitles" in item.model_fields_set and item.subtitles is None:
                         raise ValueError("subtitles cannot be null for kokoro items")
@@ -316,9 +326,9 @@ class AudiobookJobRequest(BaseModel):
                 raise ValueError("chapters must be provided for single-source jobs")
             if self.output is None:
                 raise ValueError("output is required for single-source jobs")
-            if _requires_subtitles(self.tts_provider, self.tts_model) and self.subtitles is None:
+            if _requires_subtitles(self.tts_provider, self.tts_model, self.tts_backend) and self.subtitles is None:
                 raise ValueError("subtitles are required for single-source jobs")
-            if not _requires_subtitles(self.tts_provider, self.tts_model) and self.subtitles is not None:
+            if not _requires_subtitles(self.tts_provider, self.tts_model, self.tts_backend) and self.subtitles is not None:
                 raise ValueError("subtitles are only supported for kokoro providers")
         return self
 

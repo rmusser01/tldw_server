@@ -13,8 +13,8 @@ from loguru import logger
 from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import (
     get_or_create_audit_service_for_user_id,
 )
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    _authnz_busy_http_exception,
     get_auth_principal,
     get_db_transaction,
     get_registration_service_dep,
@@ -25,6 +25,7 @@ from tldw_Server_API.app.api.v1.API_Deps.org_deps import (
     require_org_membership,
     require_org_owner,
 )
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     OrgBudgetItem,
     OrgBudgetSelfUpdateRequest,
@@ -56,6 +57,9 @@ from tldw_Server_API.app.api.v1.schemas.org_team_schemas import (
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditContext, AuditEventType
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
+    ConnectionPoolExhaustedError,
+    DatabaseConcurrencyConflict,
+    DatabaseLockError,
     DuplicateOrganizationError,
     DuplicateTeamError,
     InvalidRegistrationCodeError,
@@ -63,18 +67,25 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import (
     RegistrationCodeExpiredError,
     RegistrationDisabledError,
 )
+from tldw_Server_API.app.core.AuthNZ.membership_writer import (
+    ActorMembershipWriteContext,
+    MembershipAuthority,
+    MembershipAuthorizationError,
+    MembershipParentRequired,
+    MembershipPreflightChanged,
+    MembershipScopeNotFound,
+    MembershipTargetNotFound,
+)
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
-from tldw_Server_API.app.core.Billing.subscription_service import get_subscription_service
 from tldw_Server_API.app.services.admin_budgets_service import (
     list_org_budgets as svc_list_org_budgets,
 )
-from tldw_Server_API.app.services.admin_budgets_service import (
-    upsert_org_budget as svc_upsert_org_budget,
-)
-from tldw_Server_API.app.services.budget_audit_service import emit_budget_audit_event
-from tldw_Server_API.app.services.org_invite_service import get_invite_service
 from tldw_Server_API.app.services.registration_service import RegistrationService
+import tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo as _orgs_teams_repo
+import tldw_Server_API.app.core.Billing.subscription_service as _subscription_service
+import tldw_Server_API.app.services.admin_budgets_service as _admin_budgets_service
+import tldw_Server_API.app.services.budget_audit_service as _budget_audit_service
+import tldw_Server_API.app.services.org_invite_service as _org_invite_service
 
 router = APIRouter(
     prefix="/orgs",
@@ -84,6 +95,74 @@ router = APIRouter(
         403: {"description": "Not authorized"},
     },
 )
+
+_MEMBERSHIP_CONTROL_ERRORS = (
+    ConnectionPoolExhaustedError,
+    DatabaseConcurrencyConflict,
+    DatabaseLockError,
+    MembershipAuthorizationError,
+    MembershipPreflightChanged,
+    MembershipScopeNotFound,
+    MembershipTargetNotFound,
+    TimeoutError,
+)
+
+
+def _membership_context(
+    principal: AuthPrincipal,
+    ctx: OrgContext | None = None,
+) -> ActorMembershipWriteContext:
+    if type(principal.user_id) is not int or principal.user_id <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to manage memberships",
+        )
+    return ActorMembershipWriteContext(
+        actor_user_id=principal.user_id,
+        required_authority=(
+            MembershipAuthority.PLATFORM_ADMIN
+            if ctx is not None and ctx.is_platform_admin
+            else MembershipAuthority.SCOPED_MEMBERSHIP
+        ),
+    )
+
+
+def _membership_control_http_exception(
+    exc: (
+        MembershipAuthorizationError
+        | ConnectionPoolExhaustedError
+        | DatabaseConcurrencyConflict
+        | DatabaseLockError
+        | MembershipPreflightChanged
+        | MembershipScopeNotFound
+        | MembershipTargetNotFound
+        | TimeoutError
+    ),
+) -> HTTPException:
+    if isinstance(
+        exc,
+        (
+            ConnectionPoolExhaustedError,
+            DatabaseConcurrencyConflict,
+            DatabaseLockError,
+            TimeoutError,
+        ),
+    ):
+        return _authnz_busy_http_exception()
+    if isinstance(exc, MembershipAuthorizationError):
+        return HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to manage memberships",
+        )
+    if isinstance(exc, (MembershipScopeNotFound, MembershipTargetNotFound)):
+        return HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Membership scope or target not found",
+        )
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="Membership write conflicted; retry the request",
+    )
 
 
 # =============================================================================
@@ -104,7 +183,7 @@ async def list_my_orgs(
 ):
     """List organizations the current user is a member of."""
     db_pool = await get_db_pool()
-    repo = AuthnzOrgsTeamsRepo(db_pool=db_pool)
+    repo = _orgs_teams_repo.AuthnzOrgsTeamsRepo(db_pool=db_pool)
 
     paginated, total = await repo.list_organizations_for_user(
         principal.user_id,
@@ -141,20 +220,14 @@ async def create_org(
 ):
     """Create a new organization with the current user as owner."""
     db_pool = await get_db_pool()
-    repo = AuthnzOrgsTeamsRepo(db_pool=db_pool)
+    repo = _orgs_teams_repo.AuthnzOrgsTeamsRepo(db_pool=db_pool)
 
     try:
-        org = await repo.create_organization(
+        org = await repo.create_organization_with_owner_membership(
             name=body.name,
             slug=body.slug,
             owner_user_id=principal.user_id,
-        )
-
-        # Add creator as owner member
-        await repo.add_org_member(
-            org_id=org["id"],
-            user_id=principal.user_id,
-            role="owner",
+            context=_membership_context(principal),
         )
 
         logger.info(f"User {principal.user_id} created org {org['id']} ({body.name})")
@@ -171,6 +244,8 @@ async def create_org(
             team_count=0,
             user_role="owner",
         )
+    except _MEMBERSHIP_CONTROL_ERRORS as exc:
+        raise _membership_control_http_exception(exc) from exc
     except DuplicateOrganizationError as e:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -189,40 +264,15 @@ async def get_org(
 ):
     """Get detailed information about an organization."""
     db_pool = await get_db_pool()
-    repo = AuthnzOrgsTeamsRepo(db_pool=db_pool)
+    repo = _orgs_teams_repo.AuthnzOrgsTeamsRepo(db_pool=db_pool)
 
-    # Get org
-    all_orgs, _ = await repo.list_organizations(limit=1000, offset=0)
-    org = next((o for o in all_orgs if o["id"] == ctx.org_id), None)
-
-    if not org:
+    org = await repo.get_organization_detail(ctx.org_id)
+    if org is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Organization not found",
         )
-
-    # Get member count
-    members = await repo.list_org_members(org_id=ctx.org_id, limit=1000)
-    member_count = len(members)
-
-    # Get team count (we need a method for this)
-    from tldw_Server_API.app.services.admin_orgs_service import list_teams_by_org as svc_list_teams
-
-    teams = await svc_list_teams(ctx.org_id)
-    team_count = len(teams) if teams else 0
-
-    return OrgDetailResponse(
-        id=org["id"],
-        name=org["name"],
-        slug=org.get("slug"),
-        owner_user_id=org.get("owner_user_id"),
-        is_active=org.get("is_active", True),
-        created_at=org.get("created_at"),
-        updated_at=org.get("updated_at"),
-        member_count=member_count,
-        team_count=team_count,
-        user_role=ctx.role,
-    )
+    return OrgDetailResponse(**org, user_role=ctx.role)
 
 
 @router.patch(
@@ -236,7 +286,7 @@ async def update_org(
 ):
     """Update organization details. Requires admin or owner role."""
     db_pool = await get_db_pool()
-    repo = AuthnzOrgsTeamsRepo(db_pool=db_pool)
+    repo = _orgs_teams_repo.AuthnzOrgsTeamsRepo(db_pool=db_pool)
 
     # Build update fields
     updates = {}
@@ -274,11 +324,12 @@ async def update_org(
 )
 async def delete_org(
     ctx: OrgContext = Depends(require_org_owner()),
+    principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> Response:
     """Delete an organization. Requires owner role."""
     # Check for active paid subscription before allowing deletion
     try:
-        subscription_service = await get_subscription_service()
+        subscription_service = await _subscription_service.get_subscription_service()
         sub_status = await subscription_service.get_subscription(ctx.org_id)
     except Exception:
         logger.warning("delete_org: failed to load subscription")
@@ -292,8 +343,14 @@ async def delete_org(
         )
 
     db_pool = await get_db_pool()
-    repo = AuthnzOrgsTeamsRepo(db_pool=db_pool)
-    await repo.delete_organization_with_provider_secrets(org_id=ctx.org_id)
+    repo = _orgs_teams_repo.AuthnzOrgsTeamsRepo(db_pool=db_pool)
+    try:
+        await repo.delete_organization_with_provider_secrets(
+            org_id=ctx.org_id,
+            context=_membership_context(principal, ctx),
+        )
+    except _MEMBERSHIP_CONTROL_ERRORS as exc:
+        raise _membership_control_http_exception(exc) from exc
 
     logger.info(f"Org {ctx.org_id} deleted by owner")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -311,7 +368,7 @@ async def transfer_ownership(
 ):
     """Transfer organization ownership to another member. Requires owner role."""
     db_pool = await get_db_pool()
-    repo = AuthnzOrgsTeamsRepo(db_pool=db_pool)
+    repo = _orgs_teams_repo.AuthnzOrgsTeamsRepo(db_pool=db_pool)
 
     # Prevent transferring ownership to the current owner (no-op that would demote them to admin)
     if principal.user_id is None:
@@ -320,11 +377,20 @@ async def transfer_ownership(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Ownership transfer requires an authenticated user",
         )
-    if body.new_owner_user_id == principal.user_id:
+    current_owner_user_id = principal.user_id
+    if ctx.is_platform_admin:
+        try:
+            current_owner_user_id = await repo.get_organization_owner_user_id(ctx.org_id)
+        except _MEMBERSHIP_CONTROL_ERRORS as exc:
+            raise _membership_control_http_exception(exc) from exc
+    if current_owner_user_id is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organization not found")
+    if body.new_owner_user_id == current_owner_user_id:
         logger.warning(
-            "User {} attempted to transfer ownership of org {} to themselves",
+            "User {} attempted a no-op transfer of org {} to current owner {}",
             principal.user_id,
             ctx.org_id,
+            current_owner_user_id,
         )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -339,11 +405,15 @@ async def transfer_ownership(
             detail="New owner must be an existing member of the organization",
         )
 
-    org = await repo.transfer_organization_ownership(
-        org_id=ctx.org_id,
-        new_owner_user_id=body.new_owner_user_id,
-        current_owner_user_id=principal.user_id,
-    )
+    try:
+        org = await repo.transfer_organization_ownership(
+            org_id=ctx.org_id,
+            new_owner_user_id=body.new_owner_user_id,
+            current_owner_user_id=current_owner_user_id,
+            context=_membership_context(principal, ctx),
+        )
+    except _MEMBERSHIP_CONTROL_ERRORS as exc:
+        raise _membership_control_http_exception(exc) from exc
 
     if not org:
         raise HTTPException(
@@ -351,7 +421,7 @@ async def transfer_ownership(
             detail="Organization not found",
         )
 
-    logger.info(f"Org {ctx.org_id} ownership transferred from {principal.user_id} to {body.new_owner_user_id}")
+    logger.info(f"Org {ctx.org_id} ownership transferred from {current_owner_user_id} to {body.new_owner_user_id}")
     return OrganizationResponse(**org)
 
 
@@ -372,7 +442,7 @@ async def list_org_members(
 ):
     """List members of an organization."""
     db_pool = await get_db_pool()
-    repo = AuthnzOrgsTeamsRepo(db_pool=db_pool)
+    repo = _orgs_teams_repo.AuthnzOrgsTeamsRepo(db_pool=db_pool)
 
     members = await repo.list_org_members(org_id=ctx.org_id, limit=limit, offset=offset)
     return [OrgMemberListItem(**m) for m in members]
@@ -387,10 +457,11 @@ async def list_org_members(
 async def add_org_member(
     body: OrgMemberAddRequest,
     ctx: OrgContext = Depends(require_org_admin()),
+    principal: AuthPrincipal = Depends(get_auth_principal),
 ):
     """Add a member to the organization. Requires admin or owner role."""
     db_pool = await get_db_pool()
-    repo = AuthnzOrgsTeamsRepo(db_pool=db_pool)
+    repo = _orgs_teams_repo.AuthnzOrgsTeamsRepo(db_pool=db_pool)
 
     # Cannot add owners via this endpoint
     if body.role and body.role.lower() == "owner":
@@ -399,11 +470,15 @@ async def add_org_member(
             detail="Use the transfer ownership endpoint to add an owner",
         )
 
-    result = await repo.add_org_member(
-        org_id=ctx.org_id,
-        user_id=body.user_id,
-        role=body.role or "member",
-    )
+    try:
+        result = await repo.add_org_member(
+            org_id=ctx.org_id,
+            user_id=body.user_id,
+            role=body.role or "member",
+            context=_membership_context(principal, ctx),
+        )
+    except _MEMBERSHIP_CONTROL_ERRORS as exc:
+        raise _membership_control_http_exception(exc) from exc
 
     logger.info(f"Added user {body.user_id} to org {ctx.org_id} as {body.role}")
     return OrgMemberResponse(**result)
@@ -418,10 +493,11 @@ async def update_member_role(
     user_id: int,
     body: OrgMemberRoleUpdateRequest,
     ctx: OrgContext = Depends(require_org_admin()),
+    principal: AuthPrincipal = Depends(get_auth_principal),
 ):
     """Update a member's role. Requires admin or owner role."""
     db_pool = await get_db_pool()
-    repo = AuthnzOrgsTeamsRepo(db_pool=db_pool)
+    repo = _orgs_teams_repo.AuthnzOrgsTeamsRepo(db_pool=db_pool)
 
     # Cannot assign owner role via this endpoint
     if body.role.lower() == "owner":
@@ -430,11 +506,15 @@ async def update_member_role(
             detail="Use the transfer ownership endpoint to assign owner role",
         )
 
-    result = await repo.update_org_member_role(
-        org_id=ctx.org_id,
-        user_id=user_id,
-        role=body.role,
-    )
+    try:
+        result = await repo.update_org_member_role(
+            org_id=ctx.org_id,
+            user_id=user_id,
+            role=body.role,
+            context=_membership_context(principal, ctx),
+        )
+    except _MEMBERSHIP_CONTROL_ERRORS as exc:
+        raise _membership_control_http_exception(exc) from exc
 
     if not result:
         raise HTTPException(
@@ -468,7 +548,7 @@ async def remove_org_member(
 ) -> Response:
     """Remove a member from the organization. Requires admin or owner role."""
     db_pool = await get_db_pool()
-    repo = AuthnzOrgsTeamsRepo(db_pool=db_pool)
+    repo = _orgs_teams_repo.AuthnzOrgsTeamsRepo(db_pool=db_pool)
 
     # Cannot remove yourself if you're the only owner
     if user_id == principal.user_id and ctx.role == "owner":
@@ -480,7 +560,14 @@ async def remove_org_member(
                 detail="Cannot remove the last owner. Transfer ownership first.",
             )
 
-    result = await repo.remove_org_member(org_id=ctx.org_id, user_id=user_id)
+    try:
+        result = await repo.remove_org_member(
+            org_id=ctx.org_id,
+            user_id=user_id,
+            context=_membership_context(principal, ctx),
+        )
+    except _MEMBERSHIP_CONTROL_ERRORS as exc:
+        raise _membership_control_http_exception(exc) from exc
 
     if result.get("error") == "owner_required":
         raise HTTPException(
@@ -533,7 +620,7 @@ async def create_team(
 ):
     """Create a new team in the organization. Requires admin or owner role."""
     db_pool = await get_db_pool()
-    repo = AuthnzOrgsTeamsRepo(db_pool=db_pool)
+    repo = _orgs_teams_repo.AuthnzOrgsTeamsRepo(db_pool=db_pool)
 
     try:
         team = await repo.create_team(
@@ -562,7 +649,7 @@ async def get_team(
 ):
     """Get team details."""
     db_pool = await get_db_pool()
-    repo = AuthnzOrgsTeamsRepo(db_pool=db_pool)
+    repo = _orgs_teams_repo.AuthnzOrgsTeamsRepo(db_pool=db_pool)
 
     team = await repo.get_team(team_id)
     if not team or team.get("org_id") != ctx.org_id:
@@ -586,7 +673,7 @@ async def update_team(
 ):
     """Update team details. Requires admin or owner role."""
     db_pool = await get_db_pool()
-    repo = AuthnzOrgsTeamsRepo(db_pool=db_pool)
+    repo = _orgs_teams_repo.AuthnzOrgsTeamsRepo(db_pool=db_pool)
 
     # Verify team belongs to org
     team = await repo.get_team(team_id)
@@ -628,10 +715,11 @@ async def update_team(
 async def delete_team(
     team_id: int,
     ctx: OrgContext = Depends(require_org_admin()),
+    principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> Response:
     """Delete a team. Requires admin or owner role."""
     db_pool = await get_db_pool()
-    repo = AuthnzOrgsTeamsRepo(db_pool=db_pool)
+    repo = _orgs_teams_repo.AuthnzOrgsTeamsRepo(db_pool=db_pool)
 
     # Verify team belongs to org
     team = await repo.get_team(team_id)
@@ -641,7 +729,13 @@ async def delete_team(
             detail="Team not found",
         )
 
-    await repo.delete_team_with_provider_secrets(team_id=team_id)
+    try:
+        await repo.delete_team_with_provider_secrets(
+            team_id=team_id,
+            context=_membership_context(principal, ctx),
+        )
+    except _MEMBERSHIP_CONTROL_ERRORS as exc:
+        raise _membership_control_http_exception(exc) from exc
 
     logger.info(f"Deleted team {team_id} from org {ctx.org_id}")
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -663,7 +757,7 @@ async def list_team_members(
 ):
     """List members of a team."""
     db_pool = await get_db_pool()
-    repo = AuthnzOrgsTeamsRepo(db_pool=db_pool)
+    repo = _orgs_teams_repo.AuthnzOrgsTeamsRepo(db_pool=db_pool)
 
     # Verify team belongs to org
     team = await repo.get_team(team_id)
@@ -698,10 +792,11 @@ async def add_team_member(
     team_id: int,
     body: TeamMemberAddRequest,
     ctx: OrgContext = Depends(require_org_admin()),
+    principal: AuthPrincipal = Depends(get_auth_principal),
 ):
     """Add a member to a team. Requires admin or owner role."""
     db_pool = await get_db_pool()
-    repo = AuthnzOrgsTeamsRepo(db_pool=db_pool)
+    repo = _orgs_teams_repo.AuthnzOrgsTeamsRepo(db_pool=db_pool)
 
     # Verify team belongs to org
     team = await repo.get_team(team_id)
@@ -719,11 +814,20 @@ async def add_team_member(
             detail="User must be an organization member first",
         )
 
-    result = await repo.add_team_member(
-        team_id=team_id,
-        user_id=body.user_id,
-        role=body.role or "member",
-    )
+    try:
+        result = await repo.add_team_member(
+            team_id=team_id,
+            user_id=body.user_id,
+            role=body.role or "member",
+            context=_membership_context(principal, ctx),
+        )
+    except _MEMBERSHIP_CONTROL_ERRORS as exc:
+        raise _membership_control_http_exception(exc) from exc
+    except MembershipParentRequired as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="User must be an organization member first",
+        ) from exc
 
     logger.info(f"Added user {body.user_id} to team {team_id}")
     return TeamMemberResponse(**result)
@@ -739,10 +843,11 @@ async def remove_team_member(
     team_id: int,
     user_id: int,
     ctx: OrgContext = Depends(require_org_admin()),
+    principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> Response:
     """Remove a member from a team. Requires admin or owner role."""
     db_pool = await get_db_pool()
-    repo = AuthnzOrgsTeamsRepo(db_pool=db_pool)
+    repo = _orgs_teams_repo.AuthnzOrgsTeamsRepo(db_pool=db_pool)
 
     # Verify team belongs to org
     team = await repo.get_team(team_id)
@@ -752,7 +857,14 @@ async def remove_team_member(
             detail="Team not found",
         )
 
-    result = await repo.remove_team_member(team_id=team_id, user_id=user_id)
+    try:
+        result = await repo.remove_team_member(
+            team_id=team_id,
+            user_id=user_id,
+            context=_membership_context(principal, ctx),
+        )
+    except _MEMBERSHIP_CONTROL_ERRORS as exc:
+        raise _membership_control_http_exception(exc) from exc
     if not result.get("removed"):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -781,7 +893,7 @@ async def list_invites(
     offset: int = Query(0, ge=0),
 ):
     """List invites for the organization. Requires admin or owner role."""
-    invite_service = await get_invite_service()
+    invite_service = await _org_invite_service.get_invite_service()
 
     invites, total = await invite_service.list_org_invites(
         ctx.org_id,
@@ -818,7 +930,7 @@ async def create_invite(
     principal: AuthPrincipal = Depends(get_auth_principal),
 ):
     """Create a new invite code. Requires admin or owner role."""
-    invite_service = await get_invite_service()
+    invite_service = await _org_invite_service.get_invite_service()
 
     try:
         invite = await invite_service.create_invite(
@@ -895,7 +1007,7 @@ async def revoke_invite(
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> Response:
     """Revoke an invite. Requires admin or owner role."""
-    invite_service = await get_invite_service()
+    invite_service = await _org_invite_service.get_invite_service()
 
     success = await invite_service.revoke_invite(invite_id, ctx.org_id)
     if not success:
@@ -981,6 +1093,18 @@ async def accept_org_invite(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc) or "Invalid invite code",
         ) from exc
+    except (MembershipScopeNotFound, MembershipParentRequired, MembershipTargetNotFound) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid invite code",
+        ) from exc
+    except (
+        ConnectionPoolExhaustedError,
+        DatabaseConcurrencyConflict,
+        DatabaseLockError,
+        TimeoutError,
+    ) as exc:
+        raise _membership_control_http_exception(exc) from exc
 
     async def _safe_audit_log_invite_accept() -> None:
         try:
@@ -1075,7 +1199,7 @@ async def update_org_budgets(
     if payload.budgets is not None:
         budget_updates = payload.budgets.model_dump(exclude_unset=True, by_alias=True)
     try:
-        item, audit_changes = await svc_upsert_org_budget(
+        item, audit_changes = await _admin_budgets_service.upsert_org_budget(
             db,
             org_id=ctx.org_id,
             budget_updates=budget_updates,
@@ -1095,7 +1219,7 @@ async def update_org_budgets(
         raise HTTPException(status_code=500, detail="Failed to upsert org budget") from exc
 
     try:
-        await emit_budget_audit_event(
+        await _budget_audit_service.emit_budget_audit_event(
             request,
             principal,
             org_id=ctx.org_id,

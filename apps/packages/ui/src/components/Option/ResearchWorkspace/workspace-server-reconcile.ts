@@ -36,6 +36,7 @@ export interface ResearchWorkspaceServerReconcileInput {
   workspaceName?: string | null
   sources: WorkspaceSource[]
   selectedSourceIds?: string[]
+  onWorkspaceReady?: () => void
 }
 
 const DEFAULT_RESEARCH_WORKSPACE_NAME = "Research Workspace"
@@ -91,7 +92,10 @@ const buildSourceCreateRequest = (
     source_type: source.type,
     url: source.url || null,
     position,
-    selected: selectedSourceIds ? selectedSourceIds.has(source.id) : true
+    selected: selectedSourceIds ? selectedSourceIds.has(source.id) : true,
+    ...(source.reviewState === "needs_review"
+      ? { review_state: "needs_review" as const }
+      : {})
   }
 }
 
@@ -116,7 +120,8 @@ export const reconcileResearchWorkspaceServerState = async ({
   workspaceId,
   workspaceName,
   sources,
-  selectedSourceIds
+  selectedSourceIds,
+  onWorkspaceReady
 }: ResearchWorkspaceServerReconcileInput): Promise<ResearchWorkspaceServerReconcileResult> => {
   const result: ResearchWorkspaceServerReconcileResult = {
     workspaceReady: false,
@@ -132,6 +137,7 @@ export const reconcileResearchWorkspaceServerState = async ({
       study_materials_policy: "workspace"
     })
     result.workspaceReady = true
+    onWorkspaceReady?.()
   } catch (error) {
     appendReconcileError(
       result,
@@ -152,12 +158,18 @@ export const reconcileResearchWorkspaceServerState = async ({
     return result
   }
 
-  const existingSourceIds = new Set(existingSources.map((source) => source.id))
-  const existingMediaIds = new Set(
-    existingSources
-      .map((source) => source.media_id)
-      .filter((mediaId): mediaId is number => isValidMediaId(mediaId))
+  const serverIdBySourceId = new Map(existingSources.map(({ id }) => [id, id]))
+  const serverIdByMediaId = new Map<number, string>()
+  const selectedServerIds = new Set(
+    existingSources.filter((source) => source.selected).map(({ id }) => id)
   )
+  for (const source of existingSources) {
+    if (!isValidMediaId(source.media_id)) continue
+    const previousId = serverIdByMediaId.get(source.media_id)
+    if (previousId === undefined || (source.selected && !selectedServerIds.has(previousId))) {
+      serverIdByMediaId.set(source.media_id, source.id)
+    }
+  }
   const selectedSourceIdSet = Array.isArray(selectedSourceIds)
     ? new Set(selectedSourceIds)
     : undefined
@@ -170,18 +182,20 @@ export const reconcileResearchWorkspaceServerState = async ({
     )
     if (
       sourceRequest === null ||
-      existingSourceIds.has(source.id) ||
-      existingMediaIds.has(source.mediaId)
+      serverIdBySourceId.has(source.id) ||
+      serverIdByMediaId.has(source.mediaId)
     ) {
       result.skippedSourceIds.push(source.id)
       continue
     }
 
     try {
-      await client.addWorkspaceSource(workspaceId, sourceRequest)
+      const created = await client.addWorkspaceSource(workspaceId, sourceRequest)
+      const serverId = created?.id || source.id
       result.addedSourceIds.push(source.id)
-      existingSourceIds.add(source.id)
-      existingMediaIds.add(source.mediaId)
+      serverIdBySourceId.set(source.id, serverId)
+      serverIdBySourceId.set(serverId, serverId)
+      serverIdByMediaId.set(source.mediaId, serverId)
     } catch (error) {
       appendReconcileError(
         result,
@@ -190,9 +204,25 @@ export const reconcileResearchWorkspaceServerState = async ({
     }
   }
 
-  if (Array.isArray(selectedSourceIds) && client.updateWorkspaceSourceSelection) {
+  if (!selectedSourceIdSet || !client.updateWorkspaceSourceSelection) return result
+
+  // A later successful addition can resolve an earlier local alias for the same media.
+  for (const source of sources) {
+    if (!selectedSourceIdSet.has(source.id) || serverIdBySourceId.has(source.id) || !source.id.trim()) {
+      continue
+    }
+    const serverId = serverIdByMediaId.get(source.mediaId)
+    if (serverId !== undefined) serverIdBySourceId.set(source.id, serverId)
+  }
+  const selectedIds = new Set(
+    Array.from(selectedSourceIdSet, (id) => serverIdBySourceId.get(id) ?? id)
+  )
+  const selectionChanged =
+    selectedServerIds.size !== selectedIds.size ||
+    Array.from(selectedServerIds).some((id) => !selectedIds.has(id))
+  if (result.addedSourceIds.length > 0 || selectionChanged) {
     try {
-      await client.updateWorkspaceSourceSelection(workspaceId, selectedSourceIds)
+      await client.updateWorkspaceSourceSelection(workspaceId, Array.from(selectedIds))
     } catch (error) {
       appendReconcileError(
         result,

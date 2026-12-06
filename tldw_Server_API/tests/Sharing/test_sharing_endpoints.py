@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import builtins
 import inspect
-from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -16,6 +15,10 @@ from pydantic import Field
 from tldw_Server_API.app.api.v1.endpoints import sharing as sharing_endpoints
 from tldw_Server_API.app.api.v1.endpoints.sharing import router
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.Sharing.shared_workspace_access_service import (
+    SharedWorkspaceAccessService,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -59,6 +62,39 @@ def test_app(test_user):
 @pytest.fixture
 def client(test_app):
     return TestClient(test_app)
+
+
+@pytest.fixture
+def clone_client(test_app, mock_repo, monkeypatch, tmp_path):
+    class _UsersRepo:
+        async def get_user_by_id(self, user_id: int):
+            assert user_id == 1
+            return {"id": user_id, "username": "alice"}
+
+    class _OwnerDb:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
+        def get_workspace(self, workspace_id: str):
+            return {"id": workspace_id, "name": workspace_id}
+
+    async def _owner_db(owner_user_id: int):
+        assert owner_user_id == 1
+        return _OwnerDb()
+
+    monkeypatch.setenv("JOBS_ALLOWED_QUEUES_SHARING", "workspace-clone")
+    monkeypatch.setenv("JOBS_METRICS_GAUGES_ENABLED", "false")
+    manager = JobManager(tmp_path / "sharing-clone-jobs.db")
+    access_service = SharedWorkspaceAccessService(
+        mock_repo,
+        _UsersRepo(),
+        _owner_db,
+    )
+    test_app.dependency_overrides[
+        sharing_endpoints.try_get_job_manager
+    ] = lambda: manager
+    test_app.dependency_overrides[
+        sharing_endpoints.get_shared_workspace_access_service
+    ] = lambda: access_service
+    return TestClient(test_app), manager
 
 
 @pytest.mark.asyncio
@@ -137,6 +173,131 @@ async def test_shared_with_me_workspace_name_preload_log_is_sanitized(
 
 
 @pytest.mark.asyncio
+async def test_shared_with_me_uses_authoritative_active_share_listing(
+    test_user,
+    monkeypatch,
+):
+    from tldw_Server_API.app.api.v1.API_Deps import ChaCha_Notes_DB_Deps as chacha_deps
+    from tldw_Server_API.app.api.v1.endpoints import sharing
+
+    events: list[str] = []
+
+    class _Repo:
+        async def list_active_shares_for_user(self, user_id: int):
+            events.append(f"list:{user_id}")
+            return [
+                {
+                    "id": 44,
+                    "workspace_id": "authoritative-workspace",
+                    "owner_user_id": 2,
+                    "access_level": "view_chat",
+                    "allow_clone": False,
+                    "created_at": "2026-08-20T18:00:00+00:00",
+                }
+            ]
+
+        async def list_shares_for_scope(self, *_args, **_kwargs):
+            raise AssertionError("claim-loop discovery must not be used")
+
+    class _OwnerDb:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
+        def get_workspace(self, workspace_id: str):
+            events.append(f"workspace:{workspace_id}")
+            return {"name": "Authoritative workspace"}
+
+    async def _owner_db(owner_user_id: int):
+        events.append(f"owner-db:{owner_user_id}")
+        return _OwnerDb()
+
+    monkeypatch.setattr(sharing, "_get_repo", lambda: _Repo())
+    monkeypatch.setattr(chacha_deps, "get_chacha_db_for_owner", _owner_db)
+
+    response = await sharing.shared_with_me(user=test_user)
+
+    assert response.model_dump(mode="json") == {
+        "items": [
+            {
+                "share_id": 44,
+                "workspace_id": "authoritative-workspace",
+                "workspace_name": "Authoritative workspace",
+                "owner_user_id": 2,
+                "owner_username": None,
+                "access_level": "view_chat",
+                "allow_clone": False,
+                "shared_at": "2026-08-20T18:00:00+00:00",
+            }
+        ],
+        "total": 1,
+    }
+    assert events == [
+        "list:1",
+        "owner-db:2",
+        "workspace:authoritative-workspace",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_verify_chatbook_ownership_uses_storage_user_id_for_numeric_users(monkeypatch):
+    from tldw_Server_API.app.api.v1.API_Deps import ChaCha_Notes_DB_Deps as chacha_deps
+    from tldw_Server_API.app.api.v1.endpoints import sharing
+
+    fake_db = object()
+    captured: dict[str, object] = {}
+
+    async def _get_chacha_db_for_user_id(user_id: int):
+        captured["db_user_id"] = user_id
+        return fake_db
+
+    def _owned_sync(
+        *,
+        normalized_id: str,
+        user_id: int | str,
+        user_id_int: int | None,
+        db: object | None,
+    ) -> bool:
+        captured["normalized_id"] = normalized_id
+        captured["helper_user_id"] = user_id
+        captured["helper_user_id_int"] = user_id_int
+        captured["helper_db"] = db
+        return True
+
+    monkeypatch.setattr(chacha_deps, "get_chacha_db_for_user_id", _get_chacha_db_for_user_id)
+    monkeypatch.setattr(sharing, "_chatbook_ownership_exists_sync", _owned_sync)
+
+    await sharing._verify_chatbook_ownership(
+        "export-123",
+        SimpleNamespace(id="1", id_int=1),
+    )
+
+    assert captured == {
+        "db_user_id": 1,
+        "normalized_id": "export-123",
+        "helper_user_id": 1,
+        "helper_user_id_int": 1,
+        "helper_db": fake_db,
+    }
+
+
+@pytest.mark.asyncio
+async def test_validate_share_target_scope_rejects_invalid_scope_id():
+    from tldw_Server_API.app.api.v1.endpoints import sharing
+
+    body = SimpleNamespace(
+        share_scope_id="not-an-int",
+        share_scope_type=SimpleNamespace(value="team"),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await sharing._validate_share_target_scope(
+            body,
+            SimpleNamespace(team_ids=[1], org_ids=[]),
+        )
+
+    assert exc_info.value.status_code == 422
+    assert exc_info.value.detail == "Invalid share scope ID."
+
+
+@pytest.mark.asyncio
 async def test_shared_with_me_workspace_name_resolution_log_is_sanitized(
     repo,
     test_user,
@@ -146,6 +307,7 @@ async def test_shared_with_me_workspace_name_resolution_log_is_sanitized(
     from tldw_Server_API.app.api.v1.endpoints import sharing
 
     class _FailingWorkspaceDb:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             assert workspace_id == "private-ws"
             raise RuntimeError("workspace lookup exploded at /private/owner-workspaces.db")
@@ -382,9 +544,20 @@ def mock_repo(repo, tmp_path):
 
     shared_audit_path = tmp_path / "audit_shared.db"
 
+    class _LiveWorkspaces:
+        @staticmethod
+        def get_workspace(workspace_id):
+            return {"id": workspace_id, "archived": False, "deleted": False}
+
+    _LiveWorkspaces.workspace_store = _LiveWorkspaces
+
+    async def _owner_db(_owner_user_id):
+        return _LiveWorkspaces
+
     with patch("tldw_Server_API.app.api.v1.endpoints.sharing._get_repo", return_value=repo), \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing.rbac_rate_limit", _no_rate_limit), \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing._verify_workspace_ownership", _noop_verify), \
+         patch("tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps.get_chacha_db_for_owner", _owner_db), \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing._validate_user_has_share_access", _noop_verify), \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing._get_token_service") as mock_ts, \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing._get_prototype_repo", return_value=_PrototypeRepoStub()), \
@@ -406,6 +579,66 @@ class TestWorkspaceSharing:
         data = resp.json()
         assert data["workspace_id"] == "ws-1"
         assert data["access_level"] == "view_chat"
+
+    def test_share_workspace_accepts_current_user_org_scope(self, client, mock_repo):
+        resp = client.post("/api/v1/sharing/workspaces/ws-org/share", json={
+            "share_scope_type": "org",
+            "share_scope_id": 5,
+            "access_level": "view_chat_add",
+            "allow_clone": False,
+        })
+
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["workspace_id"] == "ws-org"
+        assert data["share_scope_type"] == "org"
+        assert data["share_scope_id"] == 5
+        assert data["access_level"] == "view_chat_add"
+        assert data["allow_clone"] is False
+
+    def test_share_workspace_rejects_team_scope_outside_current_user_membership(self, client, mock_repo):
+        resp = client.post("/api/v1/sharing/workspaces/ws-unknown-team/share", json={
+            "share_scope_type": "team",
+            "share_scope_id": 999,
+        })
+
+        assert resp.status_code == 403
+        assert resp.json()["detail"] == "You can only share with teams you belong to."
+
+    def test_share_workspace_rejects_org_scope_outside_current_user_membership(self, client, mock_repo):
+        resp = client.post("/api/v1/sharing/workspaces/ws-unknown-org/share", json={
+            "share_scope_type": "org",
+            "share_scope_id": 999,
+        })
+
+        assert resp.status_code == 403
+        assert resp.json()["detail"] == "You can only share with organizations you belong to."
+
+    def test_share_workspace_succeeds_when_audit_write_fails(
+        self,
+        client,
+        mock_repo,
+        monkeypatch,
+    ):
+        class _FailingAuditService:
+            async def log(self, *args, **kwargs):
+                raise RuntimeError("audit backend unavailable")
+
+        monkeypatch.setattr(
+            sharing_endpoints,
+            "_get_audit_service",
+            lambda: _FailingAuditService(),
+        )
+
+        resp = client.post("/api/v1/sharing/workspaces/ws-audit/share", json={
+            "share_scope_type": "team",
+            "share_scope_id": 10,
+            "access_level": "view_chat",
+            "allow_clone": True,
+        })
+
+        assert resp.status_code == 200
+        assert resp.json()["workspace_id"] == "ws-audit"
 
     def test_share_workspace_duplicate(self, client, mock_repo):
         client.post("/api/v1/sharing/workspaces/ws-dup/share", json={
@@ -487,116 +720,157 @@ class TestSharedWithMe:
         assert resp.status_code == 200
         assert resp.json()["total"] == 0
 
-    def test_get_shared_workspace(self, client, mock_repo):
+    def test_get_shared_workspace(self, client, mock_repo, monkeypatch):
         create = client.post("/api/v1/sharing/workspaces/ws-view/share", json={
             "share_scope_type": "team",
             "share_scope_id": 10,
         })
         share_id = create.json()["id"]
+
+        class _AccessService:
+            async def resolve(self, *, share_id: int, recipient_user_id: int):
+                return SimpleNamespace(
+                    share_id=share_id,
+                    workspace_id="ws-view",
+                    owner_user_id=2,
+                    recipient_user_id=recipient_user_id,
+                    access_level="view_chat",
+                    allow_clone=False,
+                    owner_display_name="Workspace owner",
+                    shared_at="2026-08-21T12:00:00+00:00",
+                    workspace={"name": "Shared workspace", "description": ""},
+                    policy_actions={
+                        "inspect_sources": {"allowed": True, "reason_code": None},
+                        "ask_grounded_questions": {"allowed": True, "reason_code": None},
+                        "add_sources": {
+                            "allowed": False,
+                            "reason_code": "shared_write_not_available",
+                        },
+                        "edit_workspace": {
+                            "allowed": False,
+                            "reason_code": "shared_write_not_available",
+                        },
+                        "clone_workspace": {
+                            "allowed": False,
+                            "reason_code": "owner_disabled",
+                        },
+                    },
+                )
+
+        async def _sources(_context):
+            return []
+
+        async def _projection(_context, _sources):
+            return {
+                "sources": [],
+                "summary": {"total": 0, "queryable": 0, "processing": 0, "failed": 0},
+                "partial_errors": [],
+            }
+
+        async def _history(_context, *, before, limit):
+            assert before is None
+            assert limit == 30
+            raise RuntimeError("empty test history")
+
+        client.app.dependency_overrides[
+            sharing_endpoints.get_shared_workspace_access_service
+        ] = lambda: _AccessService()
+        monkeypatch.setattr(sharing_endpoints, "_load_recipient_workspace_sources", _sources)
+        monkeypatch.setattr(sharing_endpoints, "_project_recipient_source_status", _projection)
+        monkeypatch.setattr(sharing_endpoints, "_load_recipient_chat_history", _history)
         resp = client.get(f"/api/v1/sharing/shared-with-me/{share_id}/workspace")
-        assert resp.status_code == 200
-
-    def test_get_shared_workspace_media_releases_owner_session(self, client, mock_repo):
-        create = client.post("/api/v1/sharing/workspaces/ws-media/share", json={
-            "share_scope_type": "team",
-            "share_scope_id": 10,
-        })
-        share_id = create.json()["id"]
-        events: list[str] = []
-
-        class _FakeChaCha:
-            def list_workspace_sources(self, workspace_id: str):
-                assert workspace_id == "ws-media"
-                return [{"media_id": 123}]
-
-        class _FakeMediaDb:
-            def get_media_by_id(self, media_id: int):
-                assert media_id == 123
-                return {
-                    "id": 123,
-                    "title": "Shared Item",
-                    "url": "https://example.com/shared",
-                    "type": "article",
-                    "content": "shared content",
-                    "author": "author",
-                    "ingestion_date": "2025-01-01T00:00:00",
-                }
-
-        @contextmanager
-        def _managed_media_db_for_owner(owner_user_id: int):
-            assert owner_user_id == 1
-            events.append("enter")
-            try:
-                yield _FakeMediaDb()
-            finally:
-                events.append("exit")
-
-        with patch(
-            "tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps.get_chacha_db_for_owner",
-            return_value=_FakeChaCha(),
-        ), patch(
-            "tldw_Server_API.app.api.v1.API_Deps.DB_Deps.managed_media_db_for_owner",
-            _managed_media_db_for_owner,
-        ):
-            resp = client.get(f"/api/v1/sharing/shared-with-me/{share_id}/media/123")
 
         assert resp.status_code == 200
-        assert resp.json()["id"] == 123
-        assert events == ["enter", "exit"]
+        data = resp.json()
+        assert data["sources"]["items"] == []
+        assert data["allowed_actions"]["inspect_sources"]["allowed"] is True
+        assert "owner_user_id" not in str(data)
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/api/v1/sharing/shared-with-me/12/media",
+            "/api/v1/sharing/shared-with-me/12/media/99",
+            "/api/v1/sharing/shared-with-me/12/full-media",
+            "/api/v1/sharing/shared-with-me/12/full-media/99",
+        ],
+    )
+    def test_removed_recipient_media_routes_are_plain_404s(
+        self,
+        client,
+        mock_repo,
+        path,
+    ):
+        response = client.get(path, follow_redirects=False)
+
+        assert response.status_code == 404
+        assert "location" not in response.headers
+
+    def test_recipient_openapi_has_no_owner_media_operation(self, client, mock_repo):
+        schema = client.get("/openapi.json").json()
+        removed_paths = {
+            "/api/v1/sharing/shared-with-me/{share_id}/media",
+            "/api/v1/sharing/shared-with-me/{share_id}/media/{media_id}",
+            "/api/v1/sharing/shared-with-me/{share_id}/full-media",
+            "/api/v1/sharing/shared-with-me/{share_id}/full-media/{media_id}",
+        }
+
+        assert removed_paths.isdisjoint(schema["paths"])
+        assert all(
+            "SharedMediaResponse" not in operation.get("operationId", "")
+            for path_item in schema["paths"].values()
+            for method, operation in path_item.items()
+            if method in {"get", "post", "put", "patch", "delete"}
+        )
+        assert "SharedMediaResponse" not in schema["components"]["schemas"]
 
 
 class TestClone:
-    def test_clone_shared_workspace(self, client, mock_repo):
+    def test_clone_shared_workspace(self, clone_client, mock_repo):
+        client, manager = clone_client
         create = client.post("/api/v1/sharing/workspaces/ws-clone/share", json={
             "share_scope_type": "team",
             "share_scope_id": 10,
             "allow_clone": True,
         })
         share_id = create.json()["id"]
-        resp = client.post(f"/api/v1/sharing/shared-with-me/{share_id}/clone", json={
-            "new_name": "My Clone",
-        })
-        assert resp.status_code == 200
+        resp = client.post(
+            f"/api/v1/sharing/shared-with-me/{share_id}/clone",
+            headers={"Idempotency-Key": "sharing-clone-test-0001"},
+            json={"name": "My Clone"},
+        )
+        assert resp.status_code == 202
         data = resp.json()
-        assert data["status"] == "pending"
-        assert "job_id" in data
+        assert data["status"] == "queued"
+        assert data["command"] == "shared_workspace_clone"
+        assert data["share_id"] == share_id
+        assert len(manager.list_jobs(domain="sharing", owner_user_id="1")) == 1
 
-    def test_clone_not_allowed(self, client, mock_repo):
+    def test_clone_not_allowed(self, clone_client, mock_repo):
+        client, manager = clone_client
         create = client.post("/api/v1/sharing/workspaces/ws-noclone/share", json={
             "share_scope_type": "team",
             "share_scope_id": 10,
             "allow_clone": False,
         })
         share_id = create.json()["id"]
-        resp = client.post(f"/api/v1/sharing/shared-with-me/{share_id}/clone", json={})
+        resp = client.post(
+            f"/api/v1/sharing/shared-with-me/{share_id}/clone",
+            headers={"Idempotency-Key": "sharing-clone-test-0002"},
+            json={},
+        )
         assert resp.status_code == 403
+        assert manager.list_jobs(domain="sharing") == []
 
-    def test_clone_nonexistent_share(self, client, mock_repo):
-        resp = client.post("/api/v1/sharing/shared-with-me/9999/clone", json={})
+    def test_clone_nonexistent_share(self, clone_client, mock_repo):
+        client, manager = clone_client
+        resp = client.post(
+            "/api/v1/sharing/shared-with-me/9999/clone",
+            headers={"Idempotency-Key": "sharing-clone-test-0003"},
+            json={},
+        )
         assert resp.status_code == 404
-
-    def test_clone_task_failure_log_is_sanitized(self, monkeypatch):
-        from tldw_Server_API.app.api.v1.endpoints import sharing
-
-        async def _fail_get_chacha_db_for_owner(owner_user_id: int):
-            assert owner_user_id == 2
-            raise RuntimeError("clone backend exploded at /private/clone.db")
-
-        fake_logger = MagicMock()
-        monkeypatch.setattr(
-            "tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps.get_chacha_db_for_owner",
-            _fail_get_chacha_db_for_owner,
-        )
-        monkeypatch.setattr(sharing, "logger", fake_logger)
-
-        sharing._run_clone_task(
-            share={"owner_user_id": 2, "workspace_id": "private-ws"},
-            user_id=1,
-            new_name=None,
-            job_id="job-private-123",
-        )
-
-        fake_logger.error.assert_called_once_with("Clone job failed")
+        assert manager.list_jobs(domain="sharing") == []
 
 
 class TestShareTokens:
@@ -610,6 +884,55 @@ class TestShareTokens:
         assert "raw_token" in data
         assert data["resource_type"] == "workspace"
 
+    def test_create_workspace_token_requires_owned_workspace(
+        self,
+        client,
+        mock_repo,
+    ):
+        calls: list[tuple[str, int]] = []
+
+        async def _record_workspace_ownership(workspace_id: str, user: User):
+            calls.append((workspace_id, user.id))
+
+        with patch.object(
+            sharing_endpoints,
+            "_verify_workspace_ownership",
+            _record_workspace_ownership,
+        ):
+            resp = client.post("/api/v1/sharing/tokens", json={
+                "resource_type": "workspace",
+                "resource_id": "ws-owned",
+            })
+
+        assert resp.status_code == 200
+        assert calls == [("ws-owned", 1)]
+
+    def test_create_chatbook_token_requires_owned_chatbook(
+        self,
+        client,
+        mock_repo,
+        monkeypatch,
+    ):
+        calls: list[tuple[str, int]] = []
+
+        async def _record_chatbook_ownership(chatbook_id: str, user: User):
+            calls.append((chatbook_id, user.id))
+
+        monkeypatch.setattr(
+            sharing_endpoints,
+            "_verify_chatbook_ownership",
+            _record_chatbook_ownership,
+            raising=False,
+        )
+
+        resp = client.post("/api/v1/sharing/tokens", json={
+            "resource_type": "chatbook",
+            "resource_id": "chatbook-1",
+        })
+
+        assert resp.status_code == 200
+        assert calls == [("chatbook-1", 1)]
+
     def test_create_prototype_workspace_token(self, client, mock_repo):
         resp = client.post("/api/v1/sharing/tokens", json={
             "resource_type": "prototype_workspace",
@@ -621,17 +944,20 @@ class TestShareTokens:
         assert data["resource_type"] == "prototype_workspace"
         assert data["resource_id"] == "pws-1"
 
-    def test_create_prototype_workspace_token_requires_owner(self, client, mock_repo, monkeypatch):
+    def test_create_prototype_workspace_token_requires_owner(self, client, mock_repo):
         class _ForeignPrototypeRepo:
             async def get_workspace(self, prototype_workspace_id: str):
                 return {"id": prototype_workspace_id, "owner_user_id": 2}
 
-        monkeypatch.setattr(sharing_endpoints, "_get_prototype_repo", lambda: _ForeignPrototypeRepo())
-
-        resp = client.post("/api/v1/sharing/tokens", json={
-            "resource_type": "prototype_workspace",
-            "resource_id": "pws-foreign",
-        })
+        with patch.object(
+            sharing_endpoints,
+            "_get_prototype_repo",
+            return_value=_ForeignPrototypeRepo(),
+        ):
+            resp = client.post("/api/v1/sharing/tokens", json={
+                "resource_type": "prototype_workspace",
+                "resource_id": "pws-foreign",
+            })
 
         assert resp.status_code == 404
 
@@ -730,6 +1056,16 @@ class TestPublicEndpoints:
         assert resp.status_code == 200
         assert resp.json()["resource_id"] == "ws-1"
 
+    def test_public_import_accepts_empty_json_for_unprotected_token(self, client, mock_repo):
+        create = client.post("/api/v1/sharing/tokens", json={
+            "resource_type": "workspace",
+            "resource_id": "ws-empty-json",
+        })
+        raw_token = create.json()["raw_token"]
+        resp = client.post(f"/api/v1/sharing/public/{raw_token}/import", json={})
+        assert resp.status_code == 200
+        assert resp.json()["resource_id"] == "ws-empty-json"
+
     def test_public_import_blocked_when_password_protected(self, client, mock_repo):
         """Password-protected tokens cannot be imported without verification."""
         create = client.post("/api/v1/sharing/tokens", json={
@@ -741,6 +1077,42 @@ class TestPublicEndpoints:
         resp = client.post(f"/api/v1/sharing/public/{raw_token}/import")
         assert resp.status_code == 403
         assert "Password verification required" in resp.json()["detail"]
+
+    def test_public_import_accepts_password_for_protected_token(self, client, mock_repo):
+        create = client.post("/api/v1/sharing/tokens", json={
+            "resource_type": "workspace",
+            "resource_id": "ws-pw-ok",
+            "password": "secret123",
+        })
+        raw_token = create.json()["raw_token"]
+        resp = client.post(
+            f"/api/v1/sharing/public/{raw_token}/import",
+            json={"password": "secret123"},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["resource_id"] == "ws-pw-ok"
+
+    def test_public_import_uses_atomic_claim_for_use_limit(
+        self,
+        client,
+        mock_repo,
+        monkeypatch,
+    ):
+        create = client.post("/api/v1/sharing/tokens", json={
+            "resource_type": "workspace",
+            "resource_id": "ws-limit",
+            "max_uses": 1,
+        })
+        raw_token = create.json()["raw_token"]
+
+        async def _redemption_lost_race(token_id: int, recipient_user_id: int) -> None:
+            return None
+
+        monkeypatch.setattr(mock_repo, "redeem_library_token", _redemption_lost_race)
+
+        resp = client.post(f"/api/v1/sharing/public/{raw_token}/import")
+
+        assert resp.status_code == 404
 
     def test_public_import_rejects_prototype_workspace_token(self, client, mock_repo):
         create = client.post("/api/v1/sharing/tokens", json={

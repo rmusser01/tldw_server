@@ -1,46 +1,28 @@
 name: e2e-required
 
+# A lane of required-checks.yml (TASK-15788): the in-process critical E2E suite. The orchestrator
+# runs it on main PRs that change an E2E-relevant path and on dev PRs labelled `run-e2e`, never on
+# push (owner decision, 2026-11-30). Whenever it is called it runs in full, so its former
+# no-op step went, as did the license wait, change detection, refusal steps and queue-tick, which
+# live in the orchestrator. `verdict` is the job's result.
 on:
-  pull_request:
-    branches:
-      - main
-      - dev
-  workflow_dispatch:
+  workflow_call:
+    outputs:
+      verdict:
+        description: The e2e-required job's result, which the orchestrator's aggregate requires to be success.
+        value: ${{ jobs.e2e-required.result }}
 
 permissions:
   contents: read
 
-concurrency:
-  group: e2e-required-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  changes:
-    name: Detect Gate Changes
-    runs-on: ubuntu-latest
-    outputs:
-      backend_changed: ${{ steps.detect.outputs.backend_changed }}
-      frontend_changed: ${{ steps.detect.outputs.frontend_changed }}
-      e2e_changed: ${{ steps.detect.outputs.e2e_changed }}
-      security_relevant_changed: ${{ steps.detect.outputs.security_relevant_changed }}
-      coverage_required: ${{ steps.detect.outputs.coverage_required }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          fetch-depth: 0
-      - id: detect
-        name: Classify changed files
-        uses: ./.github/actions/detect-required-gate-changes
-
   e2e-required:
     name: e2e-required
     runs-on: ubuntu-latest
-    needs: [changes]
     timeout-minutes: 40
     services:
       redis:
-        image: redis:8-alpine
+        image: mirror.gcr.io/library/redis:8-alpine@sha256:9eb6a7ba3d344e1958c7e1589fa3dee90373a934e8159c634562a91d622759a0
         ports:
           - 6379:6379
         options: >-
@@ -55,37 +37,36 @@ jobs:
       PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION: python
       SINGLE_USER_API_KEY: test-api-key-for-e2e-testing-12345
       SINGLE_USER_TEST_API_KEY: test-api-key-for-e2e-testing-12345
+      # TEST_MODE returns a deterministic completion after credential resolution.
+      OPENAI_API_KEY: sk-test-e2e-required-not-a-real-key
       REDIS_URL: redis://127.0.0.1:6379/0
       EMBEDDINGS_REDIS_URL: redis://127.0.0.1:6379/0
       WORKFLOWS_EGRESS_ALLOWLIST: "93.184.216.34,does-not-resolve.invalid,example.com"
     steps:
-      - name: No-op pass (e2e unchanged)
-        if: needs.changes.outputs.e2e_changed != 'true'
-        run: echo "No e2e-triggering paths changed; e2e-required passed by policy."
-
       - name: Checkout
-        if: needs.changes.outputs.e2e_changed == 'true'
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
 
       - name: Install FFmpeg and PortAudio (Linux)
-        if: needs.changes.outputs.e2e_changed == 'true'
         uses: ./.github/actions/setup-ffmpeg
         with:
+          install-ffmpeg: 'false'
           install-portaudio: 'true'
 
       - name: Setup Python and dependencies
-        if: needs.changes.outputs.e2e_changed == 'true'
         uses: ./.github/actions/setup-python-deps
         with:
           python-version: "3.12"
           use-uv: "true"
+          enable-pip-cache: ${{ github.event_name != 'workflow_run' }}
           cache-dependency-path: |
             pyproject.toml
             uv.lock
           extras: dev
 
       - name: Run critical e2e suite (attempt 1)
-        if: needs.changes.outputs.e2e_changed == 'true'
         id: e2e_primary
         continue-on-error: true
         env:
@@ -101,7 +82,7 @@ jobs:
             tldw_Server_API/tests/e2e/ --critical-only -q
 
       - name: Run critical e2e suite (retry)
-        if: needs.changes.outputs.e2e_changed == 'true' && steps.e2e_primary.outcome == 'failure'
+        if: steps.e2e_primary.outcome == 'failure'
         id: e2e_retry
         continue-on-error: true
         env:
@@ -117,7 +98,7 @@ jobs:
             tldw_Server_API/tests/e2e/ --critical-only -q
 
       - name: Fail when both attempts fail
-        if: needs.changes.outputs.e2e_changed == 'true' && steps.e2e_primary.outcome == 'failure' && steps.e2e_retry.outcome == 'failure'
+        if: steps.e2e_primary.outcome == 'failure' && steps.e2e_retry.outcome == 'failure'
         run: |
           echo "e2e-required failed after retry."
           exit 1

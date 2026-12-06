@@ -5,7 +5,7 @@ import {
   coerceString,
   defineSetting
 } from "@/services/settings/registry"
-import { DEFAULT_SPLASH_CARD_NAMES } from "@/data/splash-cards"
+import { DEFAULT_SPLASH_CARD_NAMES } from "@/data/splash-card-names"
 import {
   normalizeMediaChatHandoffPayload,
   type MediaChatHandoffPayload
@@ -89,6 +89,46 @@ export const CHAT_BACKGROUND_IMAGE_SETTING = defineSetting(
 export const CHAT_BACKGROUND_IMAGE_MAX_SIZE_MB = 15
 export const CHAT_BACKGROUND_IMAGE_MAX_BASE64_LENGTH =
   CHAT_BACKGROUND_IMAGE_MAX_SIZE_MB * 1_000_000
+
+const coerceOpacityPercent = (value: unknown, fallback: number): number => {
+  const parsed = Math.round(coerceNumber(value, fallback))
+  if (!Number.isFinite(parsed)) return fallback
+  return Math.min(100, Math.max(0, parsed))
+}
+
+export const resolveOpacityAlpha = (
+  value: unknown,
+  fallback: number
+): number => coerceOpacityPercent(value, fallback) / 100
+
+export const CHAT_WINDOW_OPACITY_SETTING = defineSetting(
+  "chatWindowOpacity",
+  35,
+  (value) => coerceOpacityPercent(value, 35)
+)
+
+export const CHAT_MESSAGE_VIEWS = ["transcript", "conversation", "research"] as const
+export type ChatMessageView = (typeof CHAT_MESSAGE_VIEWS)[number]
+
+export const CHAT_MESSAGE_VIEW_SETTING = defineSetting(
+  "chatMessageView",
+  "transcript" as ChatMessageView,
+  value => CHAT_MESSAGE_VIEWS.includes(value as ChatMessageView)
+    ? value as ChatMessageView
+    : "transcript"
+)
+
+export const CHAT_MESSAGE_OPACITY_SETTING = defineSetting(
+  "chatMessageOpacity",
+  60,
+  (value) => coerceOpacityPercent(value, 60)
+)
+
+export const CHAT_CHARACTER_IMAGE_OPACITY_SETTING = defineSetting(
+  "chatCharacterImageOpacity",
+  100,
+  (value) => coerceOpacityPercent(value, 100)
+)
 
 const SPLASH_CARD_NAME_SET = new Set(DEFAULT_SPLASH_CARD_NAMES)
 
@@ -338,17 +378,17 @@ export const UI_MODE_SETTING = defineSetting(
   }
 )
 
-const SIDEBAR_TAB_VALUES = ["server", "folders"] as const
+const SIDEBAR_TAB_VALUES = ["all", "server", "local", "folders"] as const
 type SidebarTabValue = (typeof SIDEBAR_TAB_VALUES)[number]
 
 export const SIDEBAR_ACTIVE_TAB_SETTING = defineSetting(
   "tldw:sidebar:activeTab",
-  "server" as SidebarTabValue,
+  "all" as SidebarTabValue,
   (value) => {
     const normalized = String(value || "").toLowerCase()
     return SIDEBAR_TAB_VALUES.includes(normalized as SidebarTabValue)
       ? (normalized as SidebarTabValue)
-      : "server"
+      : "all"
   },
   {
     area: "local",
@@ -383,6 +423,13 @@ export const SIDEBAR_SERVER_CHAT_FILTER_SETTING = defineSetting(
   }
 )
 
+export const SIDEBAR_RECENT_COLLAPSED_SETTING = defineSetting(
+  "tldw:sidebar:recentCollapsed",
+  false,
+  (value) => coerceBoolean(value, false),
+  { area: "local" }
+)
+
 export const SIDEBAR_SHORTCUTS_COLLAPSED_SETTING = defineSetting(
   "tldw:sidebar:shortcutsCollapsed",
   false,
@@ -415,6 +462,7 @@ export const HEADER_SHORTCUT_IDS = [
   "chat-dictionaries",
   "world-books",
   "deep-research",
+  "explainer",
   "knowledge-qa",
   "media",
   "sources",
@@ -443,6 +491,7 @@ export const HEADER_SHORTCUT_IDS = [
   "presentation-studio",
   "acp-playground",
   "workflows",
+  "admin-overview",
   "admin-server",
   "admin-integrations",
   "documentation",
@@ -477,6 +526,9 @@ const HEADER_SHORTCUT_IDS_WITHOUT_SOURCES = HEADER_SHORTCUT_IDS.filter(
   (id) => id !== "sources"
 )
 
+const PRE_EXPLAINER_HEADER_SHORTCUT_IDS_WITHOUT_SOURCES =
+  HEADER_SHORTCUT_IDS_WITHOUT_SOURCES.filter((id) => id !== "explainer")
+
 const hasExactHeaderShortcutIds = (
   ids: Set<HeaderShortcutId>,
   expected: readonly HeaderShortcutId[]
@@ -505,7 +557,13 @@ const coerceHeaderShortcutSelection = (
   for (const requiredId of required) {
     unique.add(requiredId)
   }
-  if (hasExactHeaderShortcutIds(unique, HEADER_SHORTCUT_IDS_WITHOUT_SOURCES)) {
+  if (
+    hasExactHeaderShortcutIds(unique, HEADER_SHORTCUT_IDS_WITHOUT_SOURCES) ||
+    hasExactHeaderShortcutIds(
+      unique,
+      PRE_EXPLAINER_HEADER_SHORTCUT_IDS_WITHOUT_SOURCES
+    )
+  ) {
     unique.add("sources")
   }
   return HEADER_SHORTCUT_IDS.filter((id) => unique.has(id))
@@ -541,6 +599,22 @@ const LEGACY_DEFAULT_SIDEBAR_SHORTCUT_SELECTION: SidebarShortcutId[] = [
 ]
 
 export const DEFAULT_SIDEBAR_SHORTCUT_SELECTION: SidebarShortcutId[] = [
+  "quick-ingest",
+  "chat",
+  "prompts",
+  "characters",
+  "chat-dictionaries",
+  "world-books",
+  "notes",
+  "knowledge-qa",
+  "media",
+  "document-workspace",
+  "research-workspace",
+  "kanban-playground",
+  "watchlists"
+]
+
+const PREVIOUS_DEFAULT_SIDEBAR_SHORTCUT_SELECTION: SidebarShortcutId[] = [
   "quick-ingest",
   "chat",
   "chat-workspace",
@@ -584,12 +658,10 @@ const coerceSidebarShortcutSelection = (
       unique.add(mapped as SidebarShortcutId)
     }
   }
-  const normalized = SIDEBAR_SHORTCUT_IDS.filter((id) => unique.has(id)).slice(
-    0,
-    SIDEBAR_SHORTCUT_MAX_COUNT
-  )
+  const normalized = Array.from(unique).slice(0, SIDEBAR_SHORTCUT_MAX_COUNT)
   if (
-    areShortcutSelectionsEqual(normalized, LEGACY_DEFAULT_SIDEBAR_SHORTCUT_SELECTION)
+    areShortcutSelectionsEqual(normalized, LEGACY_DEFAULT_SIDEBAR_SHORTCUT_SELECTION) ||
+    areShortcutSelectionsEqual(normalized, PREVIOUS_DEFAULT_SIDEBAR_SHORTCUT_SELECTION)
   ) {
     return DEFAULT_SIDEBAR_SHORTCUT_SELECTION
   }
@@ -786,6 +858,25 @@ export const MEDIA_REVIEW_SELECTION_SETTING = defineSetting(
   {
     area: "local"
   }
+)
+
+export type MediaReviewSelectionSnapshot = {
+  version: 1
+  authorityKey: string
+  selectedIds: Array<string | number>
+}
+
+/** Authority and saved IDs are published together; raw selection IDs are only a mirror. */
+export const MEDIA_REVIEW_SELECTION_SNAPSHOT_SETTING = defineSetting(
+  "media-review-selection-snapshot",
+  null as MediaReviewSelectionSnapshot | null,
+  (value): MediaReviewSelectionSnapshot | null => {
+    if (!value || typeof value !== "object") return null
+    const snapshot = value as Partial<MediaReviewSelectionSnapshot>
+    if (snapshot.version !== 1 || typeof snapshot.authorityKey !== "string" || !snapshot.authorityKey.trim() || !Array.isArray(snapshot.selectedIds)) return null
+    return { version: 1, authorityKey: snapshot.authorityKey, selectedIds: coerceIdArray(snapshot.selectedIds) }
+  },
+  { area: "local" }
 )
 
 export const MEDIA_REVIEW_FOCUSED_ID_SETTING = defineSetting(

@@ -6,6 +6,14 @@ import type {
 
 import { getAssetsById, normalizeFrames } from "./personaVisualAssets"
 import { getPersonaVisualRenderer } from "./personaVisualRenderers"
+import type { PersonaVisualRenderError } from "./personaVisualTypes"
+
+export {
+  createPersonaCompanionDiagnostic,
+  type PersonaCompanionDiagnosticEvent,
+  type PersonaCompanionDiagnosticName,
+  type PersonaCompanionFailureClass
+} from "./personaCompanionDiagnostics"
 
 export type PersonaVisualDiagnosticCode =
   | "load_failed"
@@ -13,9 +21,7 @@ export type PersonaVisualDiagnosticCode =
   | "unsupported_renderer"
   | "missing_manifest"
   | "missing_assets"
-  | "missing_animation"
-  | "missing_asset"
-  | "unsupported_region"
+  | PersonaVisualRenderError
 
 export type PersonaVisualDiagnosticSeverity = "info" | "warning" | "error"
 
@@ -119,7 +125,7 @@ export const resolvePersonaVisualDiagnostics = ({
             "no_active_pack",
             "info",
             "No active visual pack",
-            "This persona is using the text Buddy fallback until a visual pack is activated."
+            "This persona is using the text avatar fallback until a visual pack is activated."
           )
         ]
       : []
@@ -131,7 +137,7 @@ export const resolvePersonaVisualDiagnostics = ({
         "unsupported_renderer",
         "warning",
         "Visual renderer is not supported here",
-        `The Buddy runtime cannot render ${pack.renderer_type} packs yet.`
+        `The avatar runtime cannot render ${pack.renderer_type} packs yet.`
       )
     ]
   }
@@ -142,7 +148,7 @@ export const resolvePersonaVisualDiagnostics = ({
         "missing_manifest",
         "error",
         "Visual pack manifest is missing",
-        "The active visual pack needs a manifest before Buddy can render it."
+        "The active visual pack needs a manifest before the avatar can render it."
       )
     ]
   }
@@ -182,7 +188,7 @@ export const resolvePersonaVisualDiagnostics = ({
         "Visual asset is missing",
         assetId
           ? `The ${resolved.animationId} animation references missing asset ${assetId}.`
-          : `The ${resolved.animationId} animation references an asset Buddy cannot load.`
+          : `The ${resolved.animationId} animation references an asset the avatar cannot load.`
       )
     ]
   }
@@ -193,7 +199,29 @@ export const resolvePersonaVisualDiagnostics = ({
         "unsupported_region",
         "warning",
         "Visual frame region is unsupported",
-        "Buddy fell back because this frame uses an unsupported sprite region."
+        "The avatar fell back because this frame uses an unsupported sprite region."
+      )
+    ]
+  }
+
+  if (renderError === "asset_load_failed") {
+    return [
+      createDiagnostic(
+        "asset_load_failed",
+        "error",
+        "Visual asset did not load",
+        "The protected visual asset could not be loaded. Open Visuals to review or replace it."
+      )
+    ]
+  }
+
+  if (renderError === "static_asset_unsupported") {
+    return [
+      createDiagnostic(
+        "static_asset_unsupported",
+        "error",
+        "Reduced-motion still is unavailable",
+        "This state needs a PNG still before it can render with reduced motion."
       )
     ]
   }

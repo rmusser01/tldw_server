@@ -75,6 +75,48 @@ def create_dummy_file(path: Path, content: str = "dummy content"):
             logger.error(f"Failed to create dummy file {path}: {e}")
             pytest.skip(f"Failed to create required test file: {path}")
 
+
+def create_valid_epub(path: Path):
+    if path.exists():
+        return
+    try:
+        container_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>"""
+        content_opf = """<?xml version="1.0" encoding="UTF-8"?>
+<package version="3.0" unique-identifier="bookid" xmlns="http://www.idpf.org/2007/opf">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">sample</dc:identifier>
+    <dc:title>Sample EPUB</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="chapter"/>
+  </spine>
+</package>"""
+        chapter = """<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <head><title>Sample EPUB</title></head>
+  <body><p>Sample EPUB content.</p></body>
+</html>"""
+        with zipfile.ZipFile(path, "w") as archive:
+            marker = zipfile.ZipInfo("mimetype")
+            marker.compress_type = zipfile.ZIP_STORED
+            archive.writestr(marker, "application/epub+zip")
+            archive.writestr("META-INF/container.xml", container_xml)
+            archive.writestr("content.opf", content_opf)
+            archive.writestr("chapter.xhtml", chapter)
+        logger.info(f"Created valid EPUB test file: {path}")
+    except Exception as e:
+        logger.error(f"Failed to create EPUB file {path}: {e}")
+        pytest.skip(f"Failed to create valid EPUB file: {path}")
+
 # Define paths
 SAMPLE_VIDEO_PATH = TEST_MEDIA_DIR / "sample.mp4"
 SAMPLE_AUDIO_PATH = TEST_MEDIA_DIR / "sample.wav"
@@ -110,7 +152,7 @@ def create_valid_wav(path: Path, duration_sec: float = 1.0, sample_rate: int = 1
 
 create_valid_wav(SAMPLE_AUDIO_PATH)
 create_dummy_file(SAMPLE_PDF_PATH, "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 0>>endobj\nxref\n0 3\n0000000000 65535 f \n0000000010 00000 n \n0000000059 00000 n \ntrailer<</Size 3/Root 1 0 R>>\nstartxref\n114\n%%EOF") # Minimal PDF
-create_dummy_file(SAMPLE_EPUB_PATH, "dummy epub data") # Content doesn't need to be valid epub
+create_valid_epub(SAMPLE_EPUB_PATH)
 create_dummy_file(SAMPLE_TXT_PATH, "Sample TXT content.")
 create_dummy_file(SAMPLE_MD_PATH, "# Sample MD\nContent.")
 create_dummy_file(SAMPLE_DOCX_PATH, "dummy docx data") # Content doesn't need to be valid docx
@@ -213,8 +255,9 @@ def override_get_media_db_for_user_dependency(db_fixture):
     return _override
 
 @pytest.fixture(scope="function")
-def test_api_client(client_user_only, db_session_scope):  # Depends on the FUNCTION-scoped DB fixture now
-    """Provides a shared authenticated TestClient with a per-test Media DB override."""
+def test_api_client(db_session_scope, request: pytest.FixtureRequest):
+    """Keep the temporary Media DB alive until the authenticated client stops."""
+    client_user_only = request.getfixturevalue("client_user_only")
     logger.debug(f"Setting up test_api_client fixture for FUNCTION (DB: {db_session_scope.db_path_str})...")
 
     # --- File Existence Checks (Keep these or adapt as needed) ---
@@ -241,6 +284,8 @@ def test_api_client(client_user_only, db_session_scope):  # Depends on the FUNCT
         else:
             app.dependency_overrides[get_media_db_for_user] = original_db_override
         logger.info("Restored dependency override for get_media_db_for_user (FUNCTION scope teardown)")
+        # Lifespan shutdown runs on the portal thread and cannot close this thread's handle.
+        db_session_scope.backend.get_pool().clear_thread_local_connection()
 
 @pytest.fixture
 def dummy_headers():
@@ -268,6 +313,7 @@ def create_upload_file(dummy_file_content):
             pytest.skip(f"Required test file missing: {filepath}")
         mime_map = {
             ".mp4": "video/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".pdf": "application/pdf",
+            ".epub": "application/epub+zip",
             # Add other types as needed
         }
         mime_type = mime_map.get(filepath.suffix.lower(), "application/octet-stream")
@@ -357,7 +403,7 @@ def _build_nested_eml_bytes():
     outer["To"] = "Bob <bob@example.com>"
     outer["Subject"] = "Outer Parent"
     outer.set_content("Outer body.")
-    outer.add_attachment(inner, maintype="message", subtype="rfc822", filename="child.eml")
+    outer.add_attachment(inner, subtype="rfc822", filename="child.eml")
     return outer.as_bytes()
 
 
@@ -460,6 +506,36 @@ def test_add_email_archive_persists_children(test_api_client, db_session, dummy_
         if isinstance(child, dict):
             kws = child.get('keywords') or []
             assert 'email_archive:emails' in kws, f"Archive keyword missing in child: {kws}"
+
+
+def test_add_email_pst_persists_fallback_date_and_body(test_api_client, db_session, dummy_headers, monkeypatch):
+    import sys
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_persisted_content import (
+        read_persisted_email_content,
+    )
+
+    message = SimpleNamespace(
+        subject="PST delivery", sender_email_address="sender@example.org", plain_text_body=b"Archived body",
+        delivery_time="invalid date", client_submit_time=datetime(2023, 2, 3, 4, 5, 6, tzinfo=timezone(timedelta(hours=-7))),
+    )
+    folder = SimpleNamespace(number_of_sub_folders=0, number_of_sub_messages=1, get_sub_message=lambda index: message)
+    pst = SimpleNamespace(open=lambda path: None, close=lambda: None, get_root_folder=lambda: folder)
+    monkeypatch.setitem(sys.modules, "pypff", SimpleNamespace(file=lambda: pst))
+    form = create_add_media_form_data(media_type="email", perform_chunking=False)
+    form["accept_pst"] = "true"
+    response = test_api_client.post(
+        ADD_MEDIA_ENDPOINT, data=form, files={"files": ("example.pst", b"pst fixture", "application/octet-stream")},
+        headers=dummy_headers,
+    )
+    parent, = check_batch_response(response, expected_status_code=200)["results"]
+    child, = parent["child_db_results"]
+    metadata, body = read_persisted_email_content(db_session, child["db_id"], tenant_id=str(db_session.client_id))
+    assert metadata["email"]["date"] == "Fri, 03 Feb 2023 04:05:06 -0700"
+    assert "sender@example.org" in metadata["email"]["from"]
+    assert "Archived body" in body
 
 
 def test_add_email_pst_feature_flag_behavior(test_api_client, db_session, dummy_headers):
@@ -998,14 +1074,29 @@ def test_add_media_single_file_upload_success(test_api_client, db_session, creat
             perform_chunking=False,
         )
     else:
-        form_data = create_add_media_form_data(media_type=media_type)
+        # No analysis provider is configured here; since 4e697b467c requesting
+        # analysis without one yields a "Warning" result, so keep this upload
+        # plumbing test on the analysis-free path.
+        form_data = create_add_media_form_data(media_type=media_type, perform_analysis=False)
 
     # --- CORRECTED TestClient Call ---
     # Pass form data via `data` and files via `files` in the same call
     if media_type == "audio":
-        # Avoid heavy dependencies by mocking conversion + transcription
+        # Avoid heavy dependencies by mocking conversion + transcription.
         with patch("tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib.convert_to_wav", side_effect=lambda p, **kw: p), \
         patch("tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib.speech_to_text", return_value=[{"Text": "test", "start_seconds": 0, "end_seconds": 1}]):
+            response = test_api_client.post(
+                ADD_MEDIA_ENDPOINT,
+                data=form_data,
+                files={"files": file_tuple}, # Key must match the File(..., alias="files") parameter name
+                headers=dummy_headers
+            )
+    elif media_type == "video":
+        # The sample MP4 is a dummy file; keep this test focused on endpoint plumbing.
+        with patch(
+            "tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib.perform_transcription",
+            return_value=("Mocked video transcript.", []),
+        ):
             response = test_api_client.post(
                 ADD_MEDIA_ENDPOINT,
                 data=form_data,
@@ -1025,11 +1116,17 @@ def test_add_media_single_file_upload_success(test_api_client, db_session, creat
     if response.status_code != expected_code:
         logger.error(f"File upload test ({sample_path.name}) failed. Status: {response.status_code}, Expected: {expected_code}, Text: {response.text}")
 
-    assert response.status_code in [status.HTTP_200_OK, status.HTTP_207_MULTI_STATUS]
+    if media_type == "video":
+        assert response.status_code in [status.HTTP_200_OK, status.HTTP_207_MULTI_STATUS]
+    else:
+        assert response.status_code == status.HTTP_200_OK
     data = check_batch_response(response, response.status_code, expected_processed=1, expected_errors=0, check_results_len=1)
 
     result = data["results"][0]
-    assert result["status"] in ["Success", "Warning"]
+    if media_type == "video":
+        assert result["status"] in ["Success", "Warning"]
+    else:
+        assert result["status"] == "Success"
     check_media_item_result(result, result["status"], expected_media_type=media_type)
     assert result["input_ref"] == sample_path.name
     # Processing source might be a temp path, check its name matches
@@ -1046,6 +1143,57 @@ def test_add_media_single_file_upload_success(test_api_client, db_session, creat
     # Check DB insertion
     assert isinstance(result.get("db_id"), int), f"Expected integer db_id for {media_type} upload, got {result.get('db_id')}"
     assert "added" in result.get("db_message", "").lower() or "updated" in result.get("db_message", "").lower()
+
+
+@patch("tldw_Server_API.app.core.Ingestion_Media_Processing.Plaintext.Plaintext_Files.analyze")
+def test_add_media_requested_analysis_without_provider_preserves_source(
+    mock_analyze: MagicMock,
+    test_api_client: Any,
+    db_session: MediaDatabase,
+    create_upload_file: Any,
+    dummy_headers: dict[str, str],
+) -> None:
+    """Missing provider selection warns without dropping the uploaded source."""
+    from tldw_Server_API.app.core.DB_Management.media_db.api import get_document_version
+
+    form_data = create_add_media_form_data(
+        media_type="document",
+        perform_analysis=True,
+        api_name=None,
+    )
+    response = test_api_client.post(
+        ADD_MEDIA_ENDPOINT,
+        data=form_data,
+        files={"files": create_upload_file(SAMPLE_TXT_PATH)},
+        headers=dummy_headers,
+    )
+    data = check_batch_response(
+        response,
+        status.HTTP_207_MULTI_STATUS,
+        expected_processed=0,
+        expected_errors=0,
+        expected_warnings=1,
+        check_results_len=1,
+    )
+    result = data["results"][0]
+    check_media_item_result(result, "Warning", expected_media_type="document")
+    assert result["warnings"] == ["Analysis was not run: choose an analysis provider."]
+    assert result["input_ref"] == SAMPLE_TXT_PATH.name
+    assert Path(result["processing_source"]).name == SAMPLE_TXT_PATH.name
+    assert result["source_format"] == "txt"
+    source_text = SAMPLE_TXT_PATH.read_text(encoding="utf-8").strip()
+    assert source_text in result["content"]
+    assert result["chunks"]
+    assert all(chunk["metadata"].get("analysis") is None for chunk in result["chunks"])
+    assert result["analysis"] is None
+    assert result["summary"] is None
+    assert isinstance(result["db_id"], int)
+    assert "added" in result["db_message"].lower()
+    stored = db_session.get_media_by_id(result["db_id"])
+    assert stored["content"] == result["content"]
+    version = get_document_version(db_session, result["db_id"])
+    assert version["analysis_content"] is None
+    mock_analyze.assert_not_called()
 
 
 # === Mixed Success/Failure Tests ===
@@ -1111,10 +1259,10 @@ def test_add_media_multiple_failures_and_success_pdf(
     if not SAMPLE_PDF_PATH.exists(): pytest.skip(f"Test file not found: {SAMPLE_PDF_PATH}")
 
     good_pdf_file_tuple = create_upload_file(SAMPLE_PDF_PATH)
-    # Create an invalid PDF (wrong content but .pdf extension) so it passes upload
+    # Create an invalid PDF with a PDF header so MIME validation passes and PDF parsing fails.
     invalid_pdf_path = TEST_MEDIA_DIR / "invalid.pdf"
     try:
-        invalid_pdf_path.write_bytes(b"not a pdf")
+        invalid_pdf_path.write_bytes(b"%PDF-1.4\n% invalid fixture\nnot a valid xref\n%%EOF\n")
     except Exception as e:
         pytest.skip(f"Failed to create invalid PDF for test: {e}")
     invalid_format_file_tuple = create_upload_file(invalid_pdf_path)
@@ -1236,6 +1384,7 @@ def test_add_media_multiple_failures_and_success_pdf(
     "failed to open file" in error_msg or \
     "invalid file" in error_msg or \
     "cannot parse" in error_msg or \
+    "validation failed" in error_msg or \
     "pymupdf" in error_msg, f"Expected PDF processing error for real invalid file, got: {error_msg}"
     assert results_map[invalid_pdf_path.name].get("db_id") is None
 
@@ -1294,7 +1443,7 @@ def test_add_media_file_save_error(mock_save_files, test_api_client, db_session,
 
 # Use the provided TempDirManager class in the endpoint now
 # @patch('tempfile.TemporaryDirectory') # No longer need to mock tempfile directly
-@patch("tldw_Server_API.app.api.v1.endpoints.media.TempDirManager")
+@patch("tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing.TempDirManager")
 def test_add_media_temp_dir_creation_error(mock_temp_dir_manager_class, test_api_client, db_session, create_upload_file, dummy_headers): # Added db_session
     """Test failure during temporary directory creation using TempDirManager."""
     if not SAMPLE_AUDIO_PATH.exists(): pytest.skip(f"Test file not found: {SAMPLE_AUDIO_PATH}")
@@ -1585,16 +1734,18 @@ def test_process_audio_with_analysis_mocked(mock_analyze, test_api_client, db_se
     check_processing_only_item_result_structure(result, "audio", mock_analysis_text, "mock_llm", check_content=False)
 
 
+@patch("tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib.perform_transcription")
 @patch("tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib.analyze")
 @pytest.mark.timeout(240)  # Video processing can be very slow
-def test_process_video_with_analysis_mocked(mock_analyze, test_api_client, db_session, create_upload_file,
+def test_process_video_with_analysis_mocked(mock_analyze, mock_transcription, test_api_client, db_session, create_upload_file,
                                             dummy_headers):
-    """Test Video analysis via /process-videos, mocking only the analyze call."""
+    """Test Video analysis via /process-videos without invoking local transcription models."""
     if not SAMPLE_VIDEO_PATH.exists():
         pytest.skip(f"Test file not found: {SAMPLE_VIDEO_PATH}")
 
     mock_analysis_text = "Mocked analysis for Video."
     mock_analyze.return_value = mock_analysis_text
+    mock_transcription.return_value = ("Mocked video transcript.", [])
 
     skip_if_transcription_model_unavailable(TEST_VIDEO_TRANSCRIPTION_MODEL)
     form_data_dict = create_add_media_form_data(
@@ -1677,3 +1828,72 @@ def test_process_document_with_analysis_mocked(mock_analyze, test_api_client, db
 # ##################################################################################################################
 # End of remodeled test_add_media_endpoint.py
 # ##################################################################################################################
+
+
+def test_media_add_fixtures_close_request_handles_before_temp_cleanup(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    create_upload_file: Any,
+    dummy_headers: dict[str, str],
+) -> None:
+    """A temporary Media DB must outlive its client and executor-backed writes."""
+    import sqlite3
+    import tempfile
+    import threading
+
+    from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteConnectionPool
+    from tldw_Server_API.app.core.Ingestion_Media_Processing import persistence
+
+    held_handles: list[tuple[str, int, sqlite3.Connection]] = []
+    worker_threads: set[int] = set()
+    closed_before_cleanup: list[bool] = []
+    db_path: Path | None = None
+    create_connection = SQLiteConnectionPool._create_connection
+    cleanup_directory = tempfile.TemporaryDirectory.cleanup
+    persist_in_worker = persistence._with_media_db_session
+
+    def hold_connection(pool: SQLiteConnectionPool) -> sqlite3.Connection:
+        connection = create_connection(pool)
+        held_handles.append((pool.db_path, threading.get_ident(), connection))
+        return connection
+
+    def observe_worker(**kwargs: Any) -> Any:
+        worker_threads.add(threading.get_ident())
+        return persist_in_worker(**kwargs)
+
+    def observe_cleanup(directory: tempfile.TemporaryDirectory) -> None:
+        if db_path is not None and Path(directory.name).resolve() == db_path.parent:
+            for path, _, connection in held_handles:
+                if Path(path).resolve() != db_path:
+                    continue
+                try:
+                    connection.execute("SELECT 1")
+                except sqlite3.ProgrammingError:
+                    closed_before_cleanup.append(True)
+                else:
+                    closed_before_cleanup.append(False)
+        cleanup_directory(directory)
+
+    def verify_released_handles() -> None:
+        assert len(closed_before_cleanup) >= 2
+        assert all(closed_before_cleanup), "Media DB handles remain open at temporary directory cleanup"
+
+    monkeypatch.setattr(SQLiteConnectionPool, "_create_connection", hold_connection)
+    monkeypatch.setattr(persistence, "_with_media_db_session", observe_worker)
+    monkeypatch.setattr(tempfile.TemporaryDirectory, "cleanup", observe_cleanup)
+    # Added before acquiring the fixtures so this check runs after their teardown.
+    request.addfinalizer(verify_released_handles)
+    client = request.getfixturevalue("test_api_client")
+    db = request.getfixturevalue("db_session_scope")
+    db_path = Path(db.db_path_str).resolve()
+    response = client.post(
+        ADD_MEDIA_ENDPOINT,
+        data=create_add_media_form_data(media_type="document", perform_analysis=False),
+        files={"files": create_upload_file(SAMPLE_TXT_PATH)},
+        headers=dummy_headers,
+    )
+    data = check_batch_response(response, 200, expected_processed=1, expected_errors=0, check_results_len=1)
+    assert data["results"][0]["status"] == "Success"
+    assert db.get_media_by_id(data["results"][0]["db_id"])["content"] == data["results"][0]["content"]
+    assert threading.get_ident() not in worker_threads
+    assert any(path == str(db_path) and thread in worker_threads for path, thread, _ in held_handles)

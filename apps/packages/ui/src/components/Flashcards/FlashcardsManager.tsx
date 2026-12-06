@@ -1,18 +1,33 @@
 import React from "react"
-import { Button, Space, Tabs, Tooltip } from "antd"
+import { Button, Card, Empty, Space, Tabs, Tooltip, Typography } from "antd"
 import { HelpCircle } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useLocation, useNavigate } from "react-router-dom"
-import { ReviewTab, ManageTab, ImportExportTab, SchedulerTab, TemplatesTab } from "./tabs"
+import {
+  ReviewTab,
+  ManageTab,
+  ImportExportTab,
+  SchedulerTab,
+  TemplatesTab,
+  type TransferTaskKey
+} from "./tabs"
 import { KeyboardShortcutsModal } from "./components"
-import { useDecksQuery, type UseFlashcardQueriesOptions } from "./hooks"
+import { useReviewDeckCatalog, type UseFlashcardQueriesOptions } from "./hooks"
 import type { Flashcard } from "@/services/flashcards"
-import { parseFlashcardsGenerateIntentFromLocation } from "@/services/tldw/flashcards-generate-handoff"
-import { parseStudyPackIntentFromLocation } from "@/services/tldw/study-pack-handoff"
+import { Alert } from "@/components/ui/primitives"
+import { useFlashcardsGenerateHandoff, useStudyPackHandoff } from "./hooks/useFlashcardsGenerateHandoff"
 import {
   buildQuizAssessmentRouteFromFlashcards,
   parseFlashcardsStudyIntentFromLocation
 } from "@/services/tldw/quiz-flashcards-handoff"
+import {
+  buildSourceReviewQuizRoute,
+  type SourceReviewFlashcardsIntent,
+  type SourceReviewHandoffPayload
+} from "@/services/tldw/source-review-handoff"
+import { isEditableTarget } from "@/utils/editable-target"
+
+const { Text } = Typography
 
 const parseInitialFlashcardsTab = (locationLike: { search?: string; hash?: string }): string | null => {
   const search = locationLike.search || ""
@@ -54,34 +69,32 @@ export const FlashcardsManager: React.FC = () => {
   const { t } = useTranslation(["option", "common"])
   const location = useLocation()
   const navigate = useNavigate()
-  const currentGenerateIntent = React.useMemo(
-    () => parseFlashcardsGenerateIntentFromLocation(location),
-    [location]
-  )
-  const currentStudyPackIntent = React.useMemo(
-    () => parseStudyPackIntentFromLocation(location),
-    [location]
-  )
+  const generateHandoff = useFlashcardsGenerateHandoff(location, navigate)
+  const currentGenerateIntent = generateHandoff.intent
+  const hasGenerateHandoff = generateHandoff.hasRoute || Boolean(currentGenerateIntent)
+  const studyPackHandoff = useStudyPackHandoff(location, navigate)
+  const currentStudyPackIntent = studyPackHandoff.intent
+  const hasStudyPackHandoff = studyPackHandoff.hasRoute || Boolean(currentStudyPackIntent)
   const currentStudyIntent = React.useMemo(
     () => parseFlashcardsStudyIntentFromLocation(location),
     [location]
   )
   const currentTab = React.useMemo(() => parseInitialFlashcardsTab(location), [location])
   const [activeTab, setActiveTab] = React.useState<string>(() =>
-    currentTab ?? (currentGenerateIntent || currentStudyPackIntent ? "importExport" : "review")
+    currentTab ?? (hasGenerateHandoff || hasStudyPackHandoff ? "importExport" : "review")
   )
   const deckVisibilityOptions = React.useMemo<UseFlashcardQueriesOptions>(() => ({
     includeWorkspaceItems: currentStudyIntent?.forceShowWorkspaceItems ?? false
   }), [currentStudyIntent?.forceShowWorkspaceItems])
-  const { data: initialDecks } = useDecksQuery(deckVisibilityOptions)
-  const showSchedulerTab = initialDecks === undefined || initialDecks.length > 0
-  const [reviewDeckId, setReviewDeckId] = React.useState<number | null | undefined>(
+  const [selectedDeckId, setReviewDeckId] = React.useState<number | null | undefined>(
     currentStudyIntent?.deckId ?? undefined
   )
-  const schedulerHandoffDeckId =
-    currentTab === "scheduler" && currentStudyIntent?.deckId != null
-      ? currentStudyIntent.deckId
-      : (reviewDeckId ?? null)
+  const { data: initialDecks, refetch: refreshDeckCatalog, selectedDeckMissing } =
+    useReviewDeckCatalog(deckVisibilityOptions, selectedDeckId)
+  const previousStudyDeck = React.useRef(currentStudyIntent?.deckId)
+  const hasNoInitialDecks = initialDecks !== undefined && initialDecks.length === 0
+  const reviewDeckId = selectedDeckMissing ? undefined : selectedDeckId
+  const schedulerHandoffDeckId = reviewDeckId ?? null
   const schedulerHandoffKey =
     currentTab === "scheduler" && currentStudyIntent?.deckId != null
       ? (location.key ?? `${location.pathname}:${location.search}:${location.hash}`)
@@ -110,10 +123,26 @@ export const FlashcardsManager: React.FC = () => {
     deckId: number
     key: string
   } | null>(null)
+  const [transferTaskHandoff, setTransferTaskHandoff] = React.useState<{
+    task: TransferTaskKey
+    key: string
+  } | null>(null)
+  const [sourceReviewGenerateIntent, setSourceReviewGenerateIntent] =
+    React.useState<SourceReviewFlashcardsIntent | null>(null)
+  const sourceReviewAuthorityRevision = React.useRef(generateHandoff.authorityRevision)
+  React.useEffect(() => { setSourceReviewGenerateIntent(null) }, [generateHandoff.authorityRevision])
+  const clearSourceReviewGenerateIntent = React.useCallback(() => {
+    setSourceReviewGenerateIntent(null)
+  }, [])
   const deckHandoffCounterRef = React.useRef(0)
+  const transferTaskHandoffCounterRef = React.useRef(0)
   const nextDeckHandoffKey = React.useCallback((prefix: string, deckId: number) => {
     deckHandoffCounterRef.current += 1
     return `${prefix}:${deckId}:${deckHandoffCounterRef.current}`
+  }, [])
+  const nextTransferTaskHandoffKey = React.useCallback((task: TransferTaskKey) => {
+    transferTaskHandoffCounterRef.current += 1
+    return `${task}:${transferTaskHandoffCounterRef.current}`
   }, [])
   const clearDeckHandoffs = React.useCallback(() => {
     setManageDeckHandoff(null)
@@ -140,12 +169,7 @@ export const FlashcardsManager: React.FC = () => {
   React.useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       // Don't trigger when typing in inputs
-      const target = e.target as HTMLElement
-      if (
-        target.tagName === "INPUT" ||
-        target.tagName === "TEXTAREA" ||
-        target.isContentEditable
-      ) {
+      if (isEditableTarget(e.target)) {
         return
       }
 
@@ -160,24 +184,47 @@ export const FlashcardsManager: React.FC = () => {
   }, [])
 
   React.useEffect(() => {
+    if (hasGenerateHandoff || hasStudyPackHandoff) {
+      setSourceReviewGenerateIntent(null)
+    }
     const nextTab =
-      currentTab ?? (currentGenerateIntent || currentStudyPackIntent ? "importExport" : null)
+      currentTab ?? (hasGenerateHandoff || hasStudyPackHandoff ? "importExport" : null)
     if (nextTab) {
+      if (
+        nextTab === "importExport" &&
+        (currentTab === "importExport" || hasGenerateHandoff || hasStudyPackHandoff)
+      ) {
+        setTransferTaskHandoff(null)
+      }
+      if (nextTab !== "importExport") {
+        clearSourceReviewGenerateIntent()
+      }
       setActiveTab(nextTab)
     }
-    if (currentStudyIntent?.deckId !== undefined) {
-      applyReviewDeckChange(currentStudyIntent.deckId ?? undefined)
+  }, [clearSourceReviewGenerateIntent, hasGenerateHandoff, hasStudyPackHandoff, currentTab])
+
+  // A tab-only route update must not replay the original deck handoff over a
+  // user's live selection. A genuinely new incoming study intent still applies.
+  React.useEffect(() => {
+    const deckId = currentStudyIntent?.deckId
+    if (deckId !== undefined) {
+      if (deckId !== previousStudyDeck.current) void refreshDeckCatalog()
+      applyReviewDeckChange(deckId)
     }
-  }, [applyReviewDeckChange, currentGenerateIntent, currentStudyIntent?.deckId, currentStudyPackIntent, currentTab])
+    previousStudyDeck.current = deckId
+  }, [applyReviewDeckChange, refreshDeckCatalog, currentStudyIntent?.deckId, currentStudyIntent?.quizId, currentStudyIntent?.attemptId])
 
   React.useEffect(() => {
-    if (!showSchedulerTab && activeTab === "scheduler") {
-      if (schedulerDirty) {
-        discardSchedulerChanges()
-      }
-      setActiveTab("review")
+    if (selectedDeckMissing) {
+      setReviewDeckId(current => current === selectedDeckId ? undefined : current)
     }
-  }, [activeTab, discardSchedulerChanges, schedulerDirty, showSchedulerTab])
+  }, [selectedDeckId, selectedDeckMissing])
+
+  React.useEffect(() => {
+    if (hasNoInitialDecks && activeTab === "scheduler" && schedulerDirty) {
+      discardSchedulerChanges()
+    }
+  }, [activeTab, discardSchedulerChanges, hasNoInitialDecks, schedulerDirty])
 
   const handleReviewCard = React.useCallback(
     (card: Flashcard) => {
@@ -221,16 +268,59 @@ export const FlashcardsManager: React.FC = () => {
     },
     [applyReviewDeckChange, nextDeckHandoffKey]
   )
+  const requestTransferTask = React.useCallback(
+    (task: TransferTaskKey) => {
+      setTransferTaskHandoff({
+        task,
+        key: nextTransferTaskHandoffKey(task)
+      })
+    },
+    [nextTransferTaskHandoffKey]
+  )
+  const navigateToTransferTask = React.useCallback(
+    (task: TransferTaskKey) => {
+      clearDeckHandoffs()
+      setSourceReviewGenerateIntent(null)
+      requestTransferTask(task)
+      setActiveTab("importExport")
+    },
+    [clearDeckHandoffs, requestTransferTask]
+  )
+  const navigateToImportTask = React.useCallback(() => {
+    navigateToTransferTask("import")
+  }, [navigateToTransferTask])
+  const navigateToGenerateTask = React.useCallback(() => {
+    navigateToTransferTask("create")
+  }, [navigateToTransferTask])
   const navigateToExportDeck = React.useCallback(
     (deckId: number) => {
       applyReviewDeckChange(deckId)
+      setSourceReviewGenerateIntent(null)
       setExportDeckHandoff({
         deckId,
         key: nextDeckHandoffKey("export", deckId)
       })
+      requestTransferTask("export")
       setActiveTab("importExport")
     },
-    [applyReviewDeckChange, nextDeckHandoffKey]
+    [applyReviewDeckChange, nextDeckHandoffKey, requestTransferTask]
+  )
+
+  const handleSourceReviewGenerate = React.useCallback(
+    (intent: SourceReviewFlashcardsIntent) => {
+      clearDeckHandoffs()
+      sourceReviewAuthorityRevision.current = generateHandoff.authorityRevision
+      setSourceReviewGenerateIntent(intent)
+      requestTransferTask("create")
+      setActiveTab("importExport")
+    },
+    [clearDeckHandoffs, requestTransferTask, generateHandoff.authorityRevision]
+  )
+  const handleSourceReviewQuiz = React.useCallback(
+    (payload: SourceReviewHandoffPayload) => {
+      navigate(buildSourceReviewQuizRoute(payload))
+    },
+    [navigate]
   )
 
   const quizCtaRoute = React.useMemo(() => {
@@ -238,22 +328,19 @@ export const FlashcardsManager: React.FC = () => {
     return buildQuizAssessmentRouteFromFlashcards({
       startQuizId,
       highlightQuizId: startQuizId,
-      deckId: reviewDeckId ?? currentStudyIntent?.deckId,
+      deckId: reviewDeckId ?? undefined,
       sourceAttemptId: currentStudyIntent?.attemptId,
       forceShowWorkspaceItems: currentStudyIntent?.forceShowWorkspaceItems ?? false
     })
-  }, [currentStudyIntent?.attemptId, currentStudyIntent?.deckId, currentStudyIntent?.forceShowWorkspaceItems, currentStudyIntent?.quizId, reviewDeckId])
-  const canOpenQuizCta = currentStudyIntent?.quizId !== undefined
-  const effectiveActiveTab =
-    !showSchedulerTab && activeTab === "scheduler" ? "review" : activeTab
+  }, [currentStudyIntent?.attemptId, currentStudyIntent?.forceShowWorkspaceItems, currentStudyIntent?.quizId, reviewDeckId])
+  const canOpenQuizCta = currentStudyIntent?.quizId !== undefined || reviewDeckId != null
+  const effectiveActiveTab = activeTab
   const effectiveSchedulerDeckId = schedulerDeckHandoff?.deckId ?? schedulerHandoffDeckId
   const effectiveSchedulerHandoffKey =
     schedulerDeckHandoff?.key ?? schedulerHandoffKey
 
   const handleTabChange = React.useCallback(
     (nextTab: string) => {
-      if (nextTab === "scheduler" && !showSchedulerTab) return
-
       if (activeTab === "scheduler" && nextTab !== "scheduler" && schedulerDirty) {
         const shouldDiscard = window.confirm(
           t("option:flashcards.schedulerDiscardChangesPrompt", {
@@ -264,25 +351,80 @@ export const FlashcardsManager: React.FC = () => {
         discardSchedulerChanges()
       }
 
+      if (nextTab === "importExport") {
+        setTransferTaskHandoff(null)
+      } else {
+        clearSourceReviewGenerateIntent()
+      }
+
       setActiveTab(nextTab)
+      const params = new URLSearchParams(location.search)
+      params.set("tab", nextTab)
+      navigate({
+        pathname: location.pathname,
+        search: `?${params.toString()}`,
+        hash: location.hash
+      }, { replace: true })
     },
-    [activeTab, discardSchedulerChanges, schedulerDirty, showSchedulerTab, t]
+    [activeTab, clearSourceReviewGenerateIntent, discardSchedulerChanges, location, navigate, schedulerDirty, t]
+  )
+
+  const schedulerEmptyPreview = (
+    <Card size="small" data-testid="flashcards-scheduler-empty-preview">
+      <Empty
+        image={Empty.PRESENTED_IMAGE_SIMPLE}
+        description={
+          <Space orientation="vertical" size={8} align="center">
+            <Text strong>
+              {t("option:flashcards.schedulerEmptyTitle", {
+                defaultValue: "Create a deck before tuning scheduler rules."
+              })}
+            </Text>
+            <Text type="secondary" className="max-w-xl text-center">
+              {t("option:flashcards.schedulerEmptyDescription", {
+                defaultValue:
+                  "Scheduler policies control review timing per deck. Start with a new deck, or import and generate cards first."
+              })}
+            </Text>
+          </Space>
+        }
+      >
+        <Space wrap>
+          <Button type="primary" onClick={routeToCreateEntryPoint}>
+            {t("option:flashcards.schedulerEmptyCreateDeck", {
+              defaultValue: "Create a deck"
+            })}
+          </Button>
+          <Button onClick={navigateToImportTask}>
+            {t("option:flashcards.schedulerEmptyImportGenerate", {
+              defaultValue: "Import or generate cards"
+            })}
+          </Button>
+        </Space>
+      </Empty>
+    </Card>
   )
 
   return (
     <div className="mx-auto max-w-6xl p-4">
+      {generateHandoff.error && <Alert variant="warning" title={generateHandoff.error} />}
+      {studyPackHandoff.error && <Alert variant="warning" title={studyPackHandoff.error} />}
       <Tabs
         data-testid="flashcards-tabs"
+        className="flashcards-responsive-tabs [&_.ant-tabs-extra-content]:min-w-0 [&_.ant-tabs-extra-content]:max-w-full [&_.ant-tabs-nav-list]:min-w-max [&_.ant-tabs-nav-wrap]:min-w-0 [&_.ant-tabs-nav-wrap]:overflow-x-auto"
         activeKey={effectiveActiveTab}
         onChange={handleTabChange}
         tabBarExtraContent={(
-          <Space size={4}>
+          <div
+            className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1 sm:flex-nowrap"
+            data-testid="flashcards-tab-actions"
+          >
             <Tooltip
               title={
                 canOpenQuizCta
                   ? undefined
                   : t("option:flashcards.quizCtaNeedsContext", {
-                      defaultValue: "Open a Quiz-linked flashcard session before testing with Quiz."
+                      defaultValue: "Select a review deck before testing with Quiz."
                     })
               }
             >
@@ -317,7 +459,7 @@ export const FlashcardsManager: React.FC = () => {
                 })}
               />
             </Tooltip>
-          </Space>
+          </div>
         )}
         items={[
           {
@@ -326,7 +468,8 @@ export const FlashcardsManager: React.FC = () => {
             children: (
               <ReviewTab
                 onNavigateToCreate={routeToCreateEntryPoint}
-                onNavigateToImport={() => setActiveTab("importExport")}
+                onNavigateToImport={navigateToImportTask}
+                onNavigateToGenerate={navigateToGenerateTask}
                 reviewDeckId={reviewDeckId}
                 onReviewDeckChange={applyReviewDeckChange}
                 reviewOverrideCard={reviewOverrideCard}
@@ -336,6 +479,8 @@ export const FlashcardsManager: React.FC = () => {
                 onNavigateToManageDeck={navigateToManageDeck}
                 onNavigateToSchedulerDeck={navigateToSchedulerDeck}
                 onNavigateToExportDeck={navigateToExportDeck}
+                onSourceReviewGenerate={handleSourceReviewGenerate}
+                onSourceReviewQuiz={handleSourceReviewQuiz}
               />
             )
           },
@@ -344,13 +489,15 @@ export const FlashcardsManager: React.FC = () => {
             label: t("option:flashcards.tabManage", { defaultValue: "Manage" }),
             children: (
               <ManageTab
-                onNavigateToImport={() => setActiveTab("importExport")}
+                scope={generateHandoff.scope}
+                onNavigateToImport={navigateToImportTask}
+                onNavigateToGenerate={navigateToGenerateTask}
                 onReviewCard={handleReviewCard}
                 openCreateSignal={openCreateSignal}
                 isActive={effectiveActiveTab === "cards"}
                 initialDeckId={
                   manageDeckHandoff?.deckId ??
-                  (currentTab === "cards" ? currentStudyIntent?.deckId : undefined)
+                  (currentTab === "cards" ? (reviewDeckId ?? undefined) : undefined)
                 }
                 initialDeckHandoffKey={manageDeckHandoff?.key ?? null}
                 initialShowWorkspaceDecks={
@@ -368,10 +515,16 @@ export const FlashcardsManager: React.FC = () => {
             label: t("option:flashcards.importExport", { defaultValue: "Import / Export" }),
             children: (
               <ImportExportTab
+                key={`${generateHandoff.generationKey}:${studyPackHandoff.generationKey}`}
                 generateIntent={currentGenerateIntent}
+                generationScope={generateHandoff.scope}
+                sourceReviewIntent={sourceReviewAuthorityRevision.current === generateHandoff.authorityRevision ? sourceReviewGenerateIntent : null}
                 studyPackIntent={currentStudyPackIntent}
+                initialTask={transferTaskHandoff?.task ?? null}
+                initialTaskHandoffKey={transferTaskHandoff?.key ?? null}
                 initialExportDeckId={exportDeckHandoff?.deckId ?? null}
                 initialExportDeckHandoffKey={exportDeckHandoff?.key ?? null}
+                onSourceReviewIntentExit={clearSourceReviewGenerateIntent}
               />
             )
           },
@@ -380,24 +533,22 @@ export const FlashcardsManager: React.FC = () => {
             label: t("option:flashcards.tabTemplates", { defaultValue: "Templates" }),
             children: <TemplatesTab />
           },
-          ...(showSchedulerTab
-            ? [
-                {
-                  key: "scheduler",
-                  label: t("option:flashcards.tabScheduler", { defaultValue: "Scheduler" }),
-                  children: (
-                    <SchedulerTab
-                      isActive={effectiveActiveTab === "scheduler"}
-                      initialDeckId={effectiveSchedulerDeckId}
-                      initialDeckHandoffKey={effectiveSchedulerHandoffKey}
-                      deckVisibilityOptions={deckVisibilityOptions}
-                      onDirtyChange={setSchedulerDirty}
-                      discardSignal={schedulerDiscardSignal}
-                    />
-                  )
-                }
-              ]
-            : [])
+          {
+            key: "scheduler",
+            label: t("option:flashcards.tabScheduler", { defaultValue: "Scheduler" }),
+            children: hasNoInitialDecks ? (
+              schedulerEmptyPreview
+            ) : (
+              <SchedulerTab
+                isActive={effectiveActiveTab === "scheduler"}
+                initialDeckId={effectiveSchedulerDeckId}
+                initialDeckHandoffKey={effectiveSchedulerHandoffKey}
+                deckVisibilityOptions={deckVisibilityOptions}
+                onDirtyChange={setSchedulerDirty}
+                discardSignal={schedulerDiscardSignal}
+              />
+            )
+          }
         ]}
       />
 

@@ -5,12 +5,12 @@ from pathlib import Path
 
 import pytest
 
-pytest_plugins = ("tldw_Server_API.tests.AuthNZ.conftest",)
+pytest_plugins = ("tldw_Server_API.tests._plugins.authnz_full_fixtures",)
 
 
 @pytest.mark.asyncio
-async def test_telegram_runtime_repo_persists_receipts_pairing_codes_and_links(tmp_path, monkeypatch) -> None:
-    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
+async def test_telegram_runtime_repo_persists_receipts_pairing_codes_and_links(tmp_path, monkeypatch, fresh_services) -> None:
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
     from tldw_Server_API.app.core.AuthNZ.repos.telegram_runtime_repo import TelegramRuntimeRepo
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
@@ -20,7 +20,6 @@ async def test_telegram_runtime_repo_persists_receipts_pairing_codes_and_links(t
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
 
     reset_settings()
-    await reset_db_pool()
 
     pool = await get_db_pool()
     ensure_authnz_tables(Path(str(db_path)))
@@ -67,8 +66,37 @@ async def test_telegram_runtime_repo_persists_receipts_pairing_codes_and_links(t
     )
     assert pairing["pairing_code"] == "ABCD1234"
 
-    consumed_pairing = await repo.consume_pairing_code("abcd1234", now=now + timedelta(minutes=1))
-    missing_pairing = await repo.consume_pairing_code("ABCD1234", now=now + timedelta(minutes=1))
+    stored_pairing = await pool.fetchone(
+        """
+        SELECT pairing_code
+        FROM telegram_pairing_codes
+        WHERE id = ?
+        """,
+        (pairing["id"],),
+    )
+    assert stored_pairing is not None
+    assert stored_pairing["pairing_code"] != "ABCD1234"
+    assert str(stored_pairing["pairing_code"]).startswith("hmac_sha256:")
+
+    wrong_scope_pairing = await repo.consume_pairing_code(
+        "abcd1234",
+        scope_type="team",
+        scope_id=23,
+        now=now + timedelta(minutes=1),
+    )
+    consumed_pairing = await repo.consume_pairing_code(
+        "abcd1234",
+        scope_type="team",
+        scope_id=22,
+        now=now + timedelta(minutes=1),
+    )
+    missing_pairing = await repo.consume_pairing_code(
+        "ABCD1234",
+        scope_type="team",
+        scope_id=22,
+        now=now + timedelta(minutes=1),
+    )
+    assert wrong_scope_pairing is None
     assert consumed_pairing is not None
     assert consumed_pairing["auth_user_id"] == 901
     assert missing_pairing is None

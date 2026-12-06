@@ -651,10 +651,15 @@ export function useMessageState(props: MessageStateProps) {
     })
   }, [props.moodConfidence, resolvedMoodLabel, showMoodConfidence, t])
   const baseCharacterAvatar = resolveCharacterBaseAvatarUrl(props.characterIdentity)
+  const visualCharacterAvatar =
+    shouldUseCharacterIdentity && typeof props.visualAssetUrl === "string"
+      ? props.visualAssetUrl.trim()
+      : ""
   const moodCharacterAvatar = shouldUseCharacterIdentity
     ? resolveCharacterMoodImageUrl(props.characterIdentity, resolvedMoodLabel)
     : ""
-  const characterAvatar = moodCharacterAvatar || baseCharacterAvatar
+  const characterAvatar =
+    visualCharacterAvatar || moodCharacterAvatar || baseCharacterAvatar
   const resolvedModelImage =
     shouldUseCharacterIdentity && characterAvatar
       ? characterAvatar
@@ -804,7 +809,8 @@ export function useMessageState(props: MessageStateProps) {
     messageId: props.serverMessageId ?? null,
     query: props.feedbackQuery ?? null,
     sources: props.sources ?? [],
-    enabled: feedbackImplicitAvailable
+    // Temporary mode reads saved chats without passive server writes.
+    enabled: feedbackImplicitAvailable && !props.temporaryChat
   })
 
   // ── Derived: feedback UI ──────────────────────────────────────────────────

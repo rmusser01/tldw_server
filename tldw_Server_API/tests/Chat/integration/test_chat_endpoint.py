@@ -39,6 +39,7 @@ from tldw_Server_API.app.api.v1.schemas.chat_request_schemas import (
     ToolChoiceOption,
     ToolChoiceFunction,
 )
+from tldw_Server_API.app.core import config_llm_providers
 from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatAuthenticationError,
     ChatRateLimitError,
@@ -53,6 +54,7 @@ from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user, DEFAULT_CHARACTER_NAME
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user, User
 from tldw_Server_API.app.core.Metrics.metrics_manager import get_metrics_registry
+from tldw_Server_API.tests.helpers.provider_keys import api_keys_source
 
 
 # Helper function to make requests with CSRF token
@@ -244,8 +246,8 @@ def mock_media_db():
 
 
 @pytest.mark.unit
-@patch.dict("tldw_Server_API.app.api.v1.endpoints.chat.API_KEYS", {"openai": "test_key"})
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.perform_chat_api_call")
+@patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
+@patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call")
 @patch("tldw_Server_API.app.core.Chat.chat_service.load_template")
 @patch(
     "tldw_Server_API.app.core.Chat.chat_service.apply_template_to_string"
@@ -325,8 +327,8 @@ def test_create_chat_completion_no_template(
 
 @pytest.mark.unit
 @pytest.mark.skip(reason="Streaming tests hang with TestClient - needs investigation")
-@patch.dict("tldw_Server_API.app.api.v1.endpoints.chat.API_KEYS", {"openai": "test_key"})
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.perform_chat_api_call")
+@patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
+@patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call")
 @patch("tldw_Server_API.app.core.Chat.chat_service.load_template")
 @patch("tldw_Server_API.app.core.Chat.chat_service.apply_template_to_string")
 def test_create_chat_completion_success_streaming(  # Added default_chat_request_data fixture
@@ -345,7 +347,7 @@ def test_create_chat_completion_success_streaming(  # Added default_chat_request
     )
 
     with patch(
-        "tldw_Server_API.app.api.v1.endpoints.chat.perform_chat_api_call"
+        "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call"
     ) as mock_chat_api_call_inner:  # Renamed for clarity
 
         def mock_stream_generator():  # This mock is for the return value of perform_chat_api_call
@@ -390,8 +392,8 @@ def test_create_chat_completion_success_streaming(  # Added default_chat_request
 
 
 @pytest.mark.unit
-@patch.dict("tldw_Server_API.app.api.v1.endpoints.chat.API_KEYS", {"openai": "test_key"})
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.perform_chat_api_call")
+@patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
+@patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call")
 @patch("tldw_Server_API.app.core.Chat.chat_service.load_template")
 @patch("tldw_Server_API.app.core.Chat.chat_service.apply_template_to_string")
 def test_system_message_extraction(
@@ -433,8 +435,8 @@ def test_system_message_extraction(
 
 
 @pytest.mark.unit
-@patch.dict("tldw_Server_API.app.api.v1.endpoints.chat.API_KEYS", {"openai": "test_key"})
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.perform_chat_api_call")
+@patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
+@patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call")
 @patch("tldw_Server_API.app.core.Chat.chat_service.load_template")
 @patch("tldw_Server_API.app.core.Chat.chat_service.apply_template_to_string")
 def test_no_system_message_in_payload(
@@ -500,13 +502,16 @@ VALID_ALTERNATIVE_PROVIDER_FOR_TEST = "groq"
 
 @pytest.mark.unit
 # Update the patch.dict to use this valid alternative provider name
-@patch.dict(
-    "tldw_Server_API.app.api.v1.schemas.chat_request_schemas.API_KEYS",
-    {
-        "openai": "key_from_config",
-        VALID_ALTERNATIVE_PROVIDER_FOR_TEST: "alternative_key_for_test",  # Use the valid name
-        "cohere": "cohere_test_key_if_needed_separately",  # If you still have a cohere specific part
-    },
+@patch.object(
+    config_llm_providers,
+    "get_api_keys",
+    api_keys_source(
+        {
+            "openai": "key_from_config",
+            VALID_ALTERNATIVE_PROVIDER_FOR_TEST: "alternative_key_for_test",  # Use the valid name
+            "cohere": "cohere_test_key_if_needed_separately",  # If you still have a cohere specific part
+        }
+    ),
 )
 @patch("tldw_Server_API.app.core.Chat.chat_service.load_template")
 @patch("tldw_Server_API.app.core.Chat.chat_service.apply_template_to_string")
@@ -528,7 +533,7 @@ def test_api_key_used_from_config(
     app.dependency_overrides[get_media_db_for_user] = lambda: mock_media_db
     app.dependency_overrides[get_chacha_db_for_user] = lambda: mock_chat_db
 
-    with patch("tldw_Server_API.app.api.v1.endpoints.chat.perform_chat_api_call") as mock_chat_api_call:
+    with patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as mock_chat_api_call:
         mock_chat_api_call.return_value = {"id": "res_openai"}
 
         # Test 1: Default provider (should pick up "openai" key from patched dict)
@@ -586,7 +591,7 @@ def test_api_key_used_from_config(
 
 
 @pytest.mark.unit
-@patch.dict("tldw_Server_API.app.api.v1.endpoints.chat.API_KEYS", {"openai": ""})  # Empty key for openai
+@patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": ""}))  # Empty key for openai
 @patch("tldw_Server_API.app.api.v1.endpoints.chat.load_template")
 @patch("tldw_Server_API.app.api.v1.endpoints.chat.apply_template_to_string")
 def test_missing_api_key_for_required_provider(
@@ -613,7 +618,7 @@ def test_missing_api_key_for_required_provider(
     # The key check happens quite early.
 
     # default_chat_request_data uses 'openai' as the default provider if api_provider is None.
-    # We've patched API_KEYS so "openai" has an empty string key.
+    # We've given "openai" an empty key.
     # The endpoint's providers_requiring_keys list includes "openai".
     request_data_openai = default_chat_request_data.model_copy(update={"api_provider": "openai"})
 
@@ -621,12 +626,12 @@ def test_missing_api_key_for_required_provider(
     labels = {"provider": "openai", "operation": "chat"}
     before = reg.get_metric_stats("byok_missing_credentials_total", labels=labels).get("count", 0)
 
-    # Ensure endpoint prefers module-level API_KEYS for this test to avoid env/interference
+    # Empty the endpoint's get_api_keys and the server credential snapshot (patched below) so no real key or env leaks in
     # Do NOT enable TEST_MODE here, since TEST_MODE enables auto-mock for some providers and bypasses 503.
     monkeypatch.delenv("TEST_MODE", raising=False)
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.AuthNZ.byok_runtime.resolve_server_default_key",
-        lambda _provider: None,
+        "tldw_Server_API.app.core.AuthNZ.provider_credential_runtime.load_server_config_snapshot",
+        lambda: {},
     )
     from unittest.mock import patch as _patch
 
@@ -672,18 +677,37 @@ def test_keyless_provider_proceeds_without_key(  # Added default_chat_request_da
     monkeypatch.delenv("CUSTOM_OPENAI_API_KEY_99", raising=False)
     monkeypatch.delenv("CUSTOM_OPENAI_API_KEY_1", raising=False)
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.AuthNZ.byok_runtime.resolve_server_default_key",
-        lambda _provider: None,
+        "tldw_Server_API.app.core.AuthNZ.provider_credential_runtime.load_server_config_snapshot",
+        lambda: {
+            "custom_openai_api": {
+                "api_ip": "http://custom-openai.test/v1",
+            },
+        },
     )
 
     with (
         bypass_api_limits(app),
-        patch.dict("tldw_Server_API.app.api.v1.endpoints.chat.API_KEYS", {}, clear=True),
-        patch.dict("tldw_Server_API.app.api.v1.schemas.chat_request_schemas.API_KEYS", {}, clear=True),
-        patch("tldw_Server_API.app.api.v1.schemas.chat_request_schemas.get_api_keys", return_value={}),
-        patch("tldw_Server_API.app.api.v1.endpoints.chat.perform_chat_api_call") as mock_chat_api_call,
+        patch.object(config_llm_providers, "get_api_keys", lambda: {}),
+        patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call") as mock_chat_api_call,
     ):
-        mock_chat_api_call.return_value = {"id": "res_custom_openai"}
+        mock_chat_api_call.return_value = {
+            "id": "res_custom_openai",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "test-model-unit",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "ok"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": 1,
+                "completion_tokens": 1,
+                "total_tokens": 2,
+            },
+        }
         request_data_keyless = default_chat_request_data.model_copy(update={"api_provider": "custom-openai-api"})
 
         response = client.post_with_csrf(
@@ -695,74 +719,84 @@ def test_keyless_provider_proceeds_without_key(  # Added default_chat_request_da
         mock_chat_api_call.assert_called_once()
         api_key = mock_chat_api_call.call_args[1].get("api_key")
         assert api_key is None, f"Expected None for custom-openai-api, got: {api_key!r}"
+        assert mock_chat_api_call.call_args[1]["app_config"]["custom_openai_api"]["api_ip"] == (
+            "http://custom-openai.test/v1"
+        )
     # Clean up only the overrides we added (not the auth override from fixture)
     app.dependency_overrides.pop(get_media_db_for_user, None)
     app.dependency_overrides.pop(get_chacha_db_for_user, None)
 
 
 @pytest.mark.unit
-@patch.dict("tldw_Server_API.app.api.v1.endpoints.chat.API_KEYS", {"openai": "test_key"})
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.perform_chat_api_call")  # Corrected patch target
+@patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
+@patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call")  # Corrected patch target
 @patch("tldw_Server_API.app.core.Chat.chat_service.load_template")
 @patch("tldw_Server_API.app.core.Chat.chat_service.apply_template_to_string")
 @pytest.mark.parametrize(
-    "error_type, expected_status, expected_detail_substring",
+    "error_type, expected_status, expected_detail_substring, expected_error_code",
     [
         (
             ChatAuthenticationError(provider="test", message="Auth failed detail from lib"),
             # Error from perform_chat_api_call
-            status.HTTP_401_UNAUTHORIZED,
-            "unauthorized",
+            status.HTTP_502_BAD_GATEWAY,
+            "could not be authenticated",
+            "provider_authentication_failed",
         ),
         (
             ChatRateLimitError(provider="test", message="Rate limit detail from lib"),
             status.HTTP_429_TOO_MANY_REQUESTS,
             "rate limit exceeded",
+            None,
         ),
         (
             ChatBadRequestError(provider="test", message="Bad request detail from lib"),
             status.HTTP_400_BAD_REQUEST,
             "invalid request",
+            None,
         ),
         (
             ChatConfigurationError(provider="test", message="Config error from lib"),  # This is a 5xx type error
             status.HTTP_503_SERVICE_UNAVAILABLE,  # Endpoint maps ChatConfigurationError to 503
-            "The chat service is temporarily unavailable.",
-        ),  # Endpoint masks 5xx details
+            "selected provider configuration is invalid",
+            "provider_configuration_invalid",
+        ),
         (
             ChatProviderError(
                 provider="test", message="Provider issue from lib", status_code=503
-            ),  # This is a 5xx type error
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "The chat service is temporarily unavailable.",
+            ),
+            status.HTTP_502_BAD_GATEWAY,
+            "The chat service provider is currently unavailable.",
+            None,
         ),
         (
             ChatProviderError(provider="test", message="Provider non-HTTP issue from lib", status_code=502),
             # This is a 5xx type error
             status.HTTP_502_BAD_GATEWAY,
             "The chat service provider is currently unavailable.",
+            None,
         ),
         (
             ChatAPIError(
                 provider="test", message="Generic API issue from lib", status_code=500
-            ),  # This is a 5xx type error
-            status.HTTP_500_INTERNAL_SERVER_ERROR,
-            "An internal server error occurred.",
+            ),
+            status.HTTP_502_BAD_GATEWAY,
+            "The chat service provider is currently unavailable.",
+            None,
         ),
-        # Case: A non-library, non-HTTPException error from perform_chat_api_call (e.g., a raw ValueError)
-        # The endpoint's final `except Exception` catches this.
+        # Untyped provider-boundary failures use the canonical bounded 502 contract.
         (
             ValueError("Value error from shim"),
-            status.HTTP_500_INTERNAL_SERVER_ERROR,  # Endpoint's generic catch-all
-            "An unexpected internal server error occurred.",
+            status.HTTP_502_BAD_GATEWAY,
+            "The chat service provider is currently unavailable.",
+            None,
         ),
-        # Case: An HTTPException raised directly by perform_chat_api_call
-        # The endpoint's general exception handler will catch this and return 500
+        # Untrusted provider HTTP details and status codes are bounded as well.
         (
             HTTPException(status_code=418, detail="I'm a teapot from shim"),
-            status.HTTP_500_INTERNAL_SERVER_ERROR,  # General exception handler catches this
-            "An unexpected internal server error occurred.",
-        ),  # Generic error message
+            status.HTTP_502_BAD_GATEWAY,
+            "The chat service provider is currently unavailable.",
+            None,
+        ),
     ],
 )
 def test_chat_api_call_exception_handling_unit(
@@ -777,6 +811,7 @@ def test_chat_api_call_exception_handling_unit(
     error_type,
     expected_status,
     expected_detail_substring,
+    expected_error_code,
 ):
     mock_load_template.return_value = DEFAULT_RAW_PASSTHROUGH_TEMPLATE
     mock_apply_template.side_effect = lambda template_str, data: data.get(
@@ -799,11 +834,16 @@ def test_chat_api_call_exception_handling_unit(
 
     response_json = response.json()
     assert "detail" in response_json, "Response JSON should contain a 'detail' field"
-    response_detail_text = response_json["detail"]
+    response_detail = response_json["detail"]
 
-    # For string details, check if the expected substring is present.
-    # For dict details (e.g. Pydantic validation errors), this check might need adjustment,
-    # but for these specific exception handlings, detail is expected to be a string.
+    if expected_error_code is not None:
+        assert isinstance(response_detail, dict)
+        assert set(response_detail) == {"error_code", "message"}
+        assert response_detail["error_code"] == expected_error_code
+        response_detail_text = response_detail["message"]
+    else:
+        response_detail_text = response_detail
+
     assert isinstance(
         response_detail_text, str
     ), f"Response detail should be a string, got {type(response_detail_text)}"
@@ -833,8 +873,8 @@ def test_chat_api_call_exception_handling_unit(
 
 
 @pytest.mark.unit
-@patch.dict("tldw_Server_API.app.api.v1.endpoints.chat.API_KEYS", {"openai": "test_key"})
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.perform_chat_api_call")
+@patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
+@patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call")
 @patch("tldw_Server_API.app.core.Chat.chat_service.load_template")
 @patch("tldw_Server_API.app.core.Chat.chat_service.apply_template_to_string")
 def test_non_iterable_stream_generator_from_shim(
@@ -874,8 +914,8 @@ def test_non_iterable_stream_generator_from_shim(
 
 @pytest.mark.skip(reason="Async generator error handling causes timeout - needs refactoring")
 @pytest.mark.unit
-@patch.dict("tldw_Server_API.app.api.v1.endpoints.chat.API_KEYS", {"openai": "test_key"})
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.perform_chat_api_call")  # Patches the alias used in chat.py
+@patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
+@patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call")  # Patches the alias used in chat.py
 @patch("tldw_Server_API.app.api.v1.endpoints.chat.load_template")
 @patch("tldw_Server_API.app.api.v1.endpoints.chat.apply_template_to_string")
 def test_error_within_stream_generator(
@@ -997,8 +1037,8 @@ def test_error_within_stream_generator(
 
 
 @pytest.mark.unit
-@patch.dict("tldw_Server_API.app.api.v1.endpoints.chat.API_KEYS", {"openai": "test_key"})
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.perform_chat_api_call")
+@patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
+@patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call")
 @patch("tldw_Server_API.app.api.v1.endpoints.chat.load_template")
 def test_create_chat_completion_with_optional_params(
     mock_load_template,
@@ -1067,8 +1107,8 @@ def test_create_chat_completion_with_optional_params(
 
 
 @pytest.mark.unit
-@patch.dict("tldw_Server_API.app.api.v1.endpoints.chat.API_KEYS", {"openai": "test_key"})
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.perform_chat_api_call")
+@patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
+@patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call")
 @patch("tldw_Server_API.app.api.v1.endpoints.chat.load_template")
 def test_non_stream_structured_json_schema_success_returns_metadata(
     mock_load_template,
@@ -1119,8 +1159,8 @@ def test_non_stream_structured_json_schema_success_returns_metadata(
 
 
 @pytest.mark.unit
-@patch.dict("tldw_Server_API.app.api.v1.endpoints.chat.API_KEYS", {"openai": "test_key"})
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.perform_chat_api_call")
+@patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
+@patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call")
 @patch("tldw_Server_API.app.api.v1.endpoints.chat.load_template")
 def test_non_stream_structured_json_schema_failure_returns_400(
     mock_load_template,
@@ -1168,8 +1208,8 @@ def test_non_stream_structured_json_schema_failure_returns_400(
 
 
 @pytest.mark.unit
-@patch.dict("tldw_Server_API.app.api.v1.endpoints.chat.API_KEYS", {"openai": "test_key"})
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.perform_chat_api_call")
+@patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
+@patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call")
 @patch("tldw_Server_API.app.api.v1.endpoints.chat.load_template")
 def test_create_chat_completion_with_tools_unit(
     mock_load_template,
@@ -1183,7 +1223,24 @@ def test_create_chat_completion_with_tools_unit(
     mock_load_template.return_value = DEFAULT_RAW_PASSTHROUGH_TEMPLATE
     mock_chat_api_call.return_value = {
         "id": "chatcmpl-tools",
-        "choices": [{"message": {"role": "assistant", "tool_calls": []}}],
+        "object": "chat.completion",
+        "created": 1,
+        "model": "test-model-unit",
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": "ok",
+                },
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {
+            "prompt_tokens": 1,
+            "completion_tokens": 1,
+            "total_tokens": 2,
+        },
     }
 
     app.dependency_overrides[get_media_db_for_user] = lambda: mock_media_db
@@ -1228,8 +1285,8 @@ def test_create_chat_completion_with_tools_unit(
 
 
 @pytest.mark.unit
-@patch.dict("tldw_Server_API.app.api.v1.endpoints.chat.API_KEYS", {"openai": "test_key"})
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.perform_chat_api_call")
+@patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
+@patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call")
 @patch("tldw_Server_API.app.api.v1.endpoints.chat.load_template")
 def test_save_to_db_not_passed_to_chat_api_call(
     mock_load_template,
@@ -1263,8 +1320,8 @@ def test_save_to_db_not_passed_to_chat_api_call(
 
 
 @pytest.mark.unit
-@patch.dict("tldw_Server_API.app.api.v1.endpoints.chat.API_KEYS", {"openai": "test_key"})
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.perform_chat_api_call")
+@patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
+@patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call")
 @patch("tldw_Server_API.app.core.Chat.chat_service.load_template")  # Mock this
 def test_create_chat_completion_character_not_found_uses_defaults(
     mock_load_template,
@@ -1277,6 +1334,18 @@ def test_create_chat_completion_character_not_found_uses_defaults(
 ):
     # Mock DB to return None for character
     mock_chat_db.get_character_card_by_id.return_value = None
+    default_character_card = {
+        "id": "mock_default_char_id_123",
+        "name": DEFAULT_CHARACTER_NAME,
+        "system_prompt": "Mock default system prompt",
+    }
+
+    def get_character_card_by_name(name):
+        if name == DEFAULT_CHARACTER_NAME:
+            return default_character_card
+        return None
+
+    mock_chat_db.get_character_card_by_name.side_effect = get_character_card_by_name
     mock_load_template.return_value = DEFAULT_RAW_PASSTHROUGH_TEMPLATE  # Or a specific test template
 
     app.dependency_overrides[get_media_db_for_user] = lambda: mock_media_db
@@ -1308,8 +1377,10 @@ def test_create_chat_completion_character_not_found_uses_defaults(
         called_args_to_shim.get("system_message") is not None
     )  # It will be at least "" if DEFAULT_RAW_PASSTHROUGH_TEMPLATE is used
 
-    # Verify DB was called
-    mock_chat_db.get_character_card_by_name.assert_called_once_with("non_existent_char_id")
+    # Verify the requested character was attempted and the default character was used as fallback.
+    name_lookups = [lookup_call.args[0] for lookup_call in mock_chat_db.get_character_card_by_name.call_args_list]
+    assert name_lookups.count("non_existent_char_id") == 1
+    assert DEFAULT_CHARACTER_NAME in name_lookups
     mock_chat_db.get_character_card_by_id.assert_not_called()
 
     # Clean up only the overrides we added (not the auth override from fixture)
@@ -1318,8 +1389,8 @@ def test_create_chat_completion_character_not_found_uses_defaults(
 
 
 @pytest.mark.unit
-@patch.dict("tldw_Server_API.app.api.v1.endpoints.chat.API_KEYS", {"openai": "test_key"})
-@patch("tldw_Server_API.app.api.v1.endpoints.chat.perform_chat_api_call")
+@patch.object(config_llm_providers, "get_api_keys", api_keys_source({"openai": "test_key"}))
+@patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call")
 @patch("tldw_Server_API.app.core.Chat.chat_service.load_template")
 def test_create_chat_completion_template_file_not_found(
     mock_load_template,

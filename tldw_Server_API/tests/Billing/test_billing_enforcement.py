@@ -27,28 +27,28 @@ All tests use mocking to isolate from database dependencies. For integration
 tests with real database, see test_billing_endpoints_integration.py.
 """
 import re
-import pytest
-from unittest.mock import AsyncMock, patch, MagicMock
+from unittest.mock import AsyncMock, patch
 
+import pytest
+
+from tldw_Server_API.app.core.Billing import enforcement as enforcement_module
 from tldw_Server_API.app.core.Billing.enforcement import (
     BillingEnforcer,
-    LimitCategory,
     EnforcementAction,
+    LimitCategory,
     LimitCheckResult,
     UsageSummary,
-    check_billing_with_rg,
-    get_billing_enforcer,
     billing_enabled,
+    check_billing_with_rg,
     enforcement_enabled,
+    get_billing_enforcer,
 )
 from tldw_Server_API.app.core.Billing.plan_limits import (
-    PlanTier,
-    PlanLimits,
     DEFAULT_LIMITS,
     VALID_PLAN_NAMES,
-    get_plan_limits,
+    PlanTier,
     check_limit,
-    SOFT_LIMIT_PERCENT,
+    get_plan_limits,
 )
 
 
@@ -383,10 +383,9 @@ class TestBillingEnforcer:
         await enforcer._get_llm_tokens_month(org_id=1)
 
         assert fake_conn.params is not None
-        assert len(fake_conn.params) == 3
-
-        ts_param = fake_conn.params[0]
-        assert isinstance(ts_param, str)
+        timestamp_params = [param for param in fake_conn.params if isinstance(param, str)]
+        assert len(timestamp_params) == 1
+        ts_param = timestamp_params[0]
         assert re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$", ts_param)
 
     @pytest.mark.asyncio
@@ -426,6 +425,49 @@ class TestBillingEnforcer:
         assert usage.api_calls_today == 2_147_483_647
         assert usage.llm_tokens_month == 2_147_483_647
         assert usage.rag_queries_today == 2_147_483_647
+
+    @pytest.mark.asyncio
+    async def test_get_org_usage_fail_closed_handles_helper_internal_source_errors(self, monkeypatch):
+        """Closed failure mode should not let source helpers turn backend errors into zero usage."""
+        leaked_secret = "sk-usage-secret"
+        leaked_path = "/private/billing/usage.db"
+        messages: list[str] = []
+
+        async def _raise_db_pool_error():
+            raise RuntimeError(f"usage backend unavailable token={leaked_secret} path={leaked_path}")
+
+        class _FailingLedger:
+            async def initialize(self):
+                raise RuntimeError(f"ledger unavailable token={leaked_secret} path={leaked_path}")
+
+        def _record_log_message(message, *args, **_kwargs):
+            messages.append(" ".join([str(message), *(str(arg) for arg in args)]))
+
+        monkeypatch.setenv("BILLING_ENFORCEMENT_FAILURE_MODE", "closed")
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.AuthNZ.database.get_db_pool",
+            _raise_db_pool_error,
+            raising=False,
+        )
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.DB_Management.Resource_Daily_Ledger.ResourceDailyLedger",
+            _FailingLedger,
+            raising=False,
+        )
+        monkeypatch.setattr(enforcement_module.logger, "debug", _record_log_message)
+        monkeypatch.setattr(enforcement_module.logger, "error", _record_log_message)
+        monkeypatch.setattr(enforcement_module.logger, "warning", _record_log_message)
+
+        from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import NativeQuotaUnavailableError
+
+        enforcer = BillingEnforcer()
+        with pytest.raises(NativeQuotaUnavailableError, match="Native retained storage usage is unavailable"):
+            await enforcer.get_org_usage(org_id=77)
+
+        joined = "\n".join(messages)
+        assert leaked_secret not in joined
+        assert leaked_path not in joined
+        assert "usage backend unavailable" not in joined
 
     @pytest.mark.asyncio
     async def test_check_feature_access_enabled(self, enforcer):
@@ -539,17 +581,20 @@ class TestModuleFunctions:
         monkeypatch.delenv("BILLING_ENABLED", raising=False)
         assert billing_enabled() is False
 
-    def test_billing_enabled_true(self, monkeypatch):
+    def test_billing_enabled_stays_false_in_oss(self, monkeypatch):
 
-        """billing_enabled should be True when env var is set."""
+        """OSS builds hard-disable billing: billing_enabled() is False even when
+        BILLING_ENABLED is set (see Billing.runtime_flags.is_billing_enabled)."""
         monkeypatch.setenv("BILLING_ENABLED", "true")
-        assert billing_enabled() is True
+        assert billing_enabled() is False
 
-    def test_enforcement_enabled_true_by_default(self, monkeypatch):
+    def test_enforcement_enabled_off_by_default(self, monkeypatch):
 
-        """enforcement_enabled should be True by default."""
+        """enforcement_enabled should be False by default (spec 2 §1: quotas off by default)."""
+        monkeypatch.delenv("USAGE_QUOTAS_ENABLED", raising=False)
         monkeypatch.delenv("LIMIT_ENFORCEMENT_ENABLED", raising=False)
-        assert enforcement_enabled() is True
+        monkeypatch.setattr("tldw_Server_API.app.core.config.load_comprehensive_config", lambda: None)
+        assert enforcement_enabled() is False
 
     def test_enforcement_enabled_false(self, monkeypatch):
 
@@ -574,13 +619,16 @@ class TestModuleFunctions:
 
         monkeypatch.setenv("BILLING_ENFORCEMENT_FAILURE_MODE", "open")
         monkeypatch.setattr(
-            "tldw_Server_API.app.core.Billing.enforcement.importlib.import_module",
-            lambda _: object(),
-            raising=False,
-        )
-        monkeypatch.setattr(
             "tldw_Server_API.app.core.Billing.enforcement.get_billing_enforcer",
             lambda: _ExplodingEnforcer(),
+            raising=False,
+        )
+        # Patch import_module LAST: enforcement.importlib is the shared stdlib
+        # module, so replacing import_module mutates it globally and would break
+        # pytest's own monkeypatch.setattr resolution for any subsequent target.
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.Billing.enforcement.importlib.import_module",
+            lambda _: object(),
             raising=False,
         )
 
@@ -608,11 +656,6 @@ class TestModuleFunctions:
 
         monkeypatch.setenv("BILLING_ENFORCEMENT_FAILURE_MODE", "open")
         monkeypatch.setattr(
-            "tldw_Server_API.app.core.Billing.enforcement.importlib.import_module",
-            lambda _: object(),
-            raising=False,
-        )
-        monkeypatch.setattr(
             "tldw_Server_API.app.core.Billing.enforcement.get_billing_enforcer",
             lambda: _ExplodingEnforcer(),
             raising=False,
@@ -620,6 +663,12 @@ class TestModuleFunctions:
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Billing.enforcement.logger.warning",
             _record_log_message,
+        )
+        # Patch import_module LAST (mutates shared stdlib importlib; see above).
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.Billing.enforcement.importlib.import_module",
+            lambda _: object(),
+            raising=False,
         )
 
         allowed = await check_billing_with_rg(
@@ -645,13 +694,14 @@ class TestModuleFunctions:
 
         monkeypatch.setenv("BILLING_ENFORCEMENT_FAILURE_MODE", "closed")
         monkeypatch.setattr(
-            "tldw_Server_API.app.core.Billing.enforcement.importlib.import_module",
-            lambda _: object(),
-            raising=False,
-        )
-        monkeypatch.setattr(
             "tldw_Server_API.app.core.Billing.enforcement.get_billing_enforcer",
             lambda: _ExplodingEnforcer(),
+            raising=False,
+        )
+        # Patch import_module LAST (mutates shared stdlib importlib; see above).
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.Billing.enforcement.importlib.import_module",
+            lambda _: object(),
             raising=False,
         )
 
@@ -679,11 +729,6 @@ class TestModuleFunctions:
 
         monkeypatch.setenv("BILLING_ENFORCEMENT_FAILURE_MODE", "closed")
         monkeypatch.setattr(
-            "tldw_Server_API.app.core.Billing.enforcement.importlib.import_module",
-            lambda _: object(),
-            raising=False,
-        )
-        monkeypatch.setattr(
             "tldw_Server_API.app.core.Billing.enforcement.get_billing_enforcer",
             lambda: _ExplodingEnforcer(),
             raising=False,
@@ -691,6 +736,12 @@ class TestModuleFunctions:
         monkeypatch.setattr(
             "tldw_Server_API.app.core.Billing.enforcement.logger.error",
             _record_log_message,
+        )
+        # Patch import_module LAST (mutates shared stdlib importlib; see above).
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.Billing.enforcement.importlib.import_module",
+            lambda _: object(),
+            raising=False,
         )
 
         allowed = await check_billing_with_rg(

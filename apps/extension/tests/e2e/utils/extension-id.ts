@@ -1,9 +1,11 @@
 import fs from 'node:fs'
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import type { BrowserContext } from '@playwright/test'
 
 type ResolveExtensionIdOptions = {
   userDataDir?: string
+  extensionPath?: string
 }
 
 function resolveExtensionIdFromUserDataDir(userDataDir?: string): string | null {
@@ -28,6 +30,35 @@ function resolveExtensionIdFromUserDataDir(userDataDir?: string): string | null 
   }
 }
 
+function resolveExtensionIdFromManifestKey(extensionPath?: string): string | null {
+  if (!extensionPath) {
+    return null
+  }
+
+  try {
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(extensionPath, 'manifest.json'), 'utf8')
+    ) as { key?: unknown }
+    const manifestKey = typeof manifest.key === 'string' ? manifest.key.trim() : ''
+    if (!manifestKey) {
+      return null
+    }
+
+    const keyBytes = Buffer.from(manifestKey, 'base64')
+    if (!keyBytes.length) {
+      return null
+    }
+
+    const hash = createHash('sha256').update(keyBytes).digest()
+    return Array.from(hash.subarray(0, 16))
+      .flatMap((byte) => [byte >> 4, byte & 15])
+      .map((nibble) => String.fromCharCode(97 + nibble))
+      .join('')
+  } catch {
+    return null
+  }
+}
+
 export async function resolveExtensionId(
   context: BrowserContext,
   options: ResolveExtensionIdOptions = {}
@@ -38,12 +69,13 @@ export async function resolveExtensionId(
     ''
 
   if (!targetUrl) {
+    let createdProbePage: Awaited<ReturnType<BrowserContext['newPage']>> | undefined
+    let session: Awaited<ReturnType<BrowserContext['newCDPSession']>> | undefined
     try {
-      const page =
-        context.backgroundPages()[0] ||
-        context.pages()[0] ||
-        (await context.newPage())
-      const session = await context.newCDPSession(page)
+      const existingPage = context.backgroundPages()[0] || context.pages()[0]
+      const page = existingPage || (await context.newPage())
+      createdProbePage = existingPage ? undefined : page
+      session = await context.newCDPSession(page)
       const { targetInfos } = await session.send('Target.getTargets')
       const extTarget =
         targetInfos.find(
@@ -64,6 +96,17 @@ export async function resolveExtensionId(
     } catch {
       // Best-effort only; fall through to error below if we still
       // cannot determine the extension id.
+    } finally {
+      try {
+        await session?.detach()
+      } catch {
+        // Best-effort probe cleanup must not hide id fallbacks.
+      }
+      try {
+        await createdProbePage?.close()
+      } catch {
+        // Best-effort probe cleanup must not hide id fallbacks.
+      }
     }
   }
 
@@ -77,6 +120,13 @@ export async function resolveExtensionId(
   )
   if (extensionIdFromProfile) {
     return extensionIdFromProfile
+  }
+
+  const extensionIdFromManifestKey = resolveExtensionIdFromManifestKey(
+    options.extensionPath
+  )
+  if (extensionIdFromManifestKey) {
+    return extensionIdFromManifestKey
   }
 
   const activeTargets = context

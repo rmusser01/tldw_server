@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import uuid
 from datetime import datetime, timezone
 
 import pytest
@@ -18,20 +17,13 @@ def _setup_env(tmp_path) -> None:
 
 async def _ensure_router_usage_seed_rows() -> int:
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.tests.helpers.authnz_seed import ensure_test_user
 
     pool = await get_db_pool()
-    await pool.execute(
-        """
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            uuid TEXT UNIQUE,
-            username TEXT UNIQUE,
-            email TEXT,
-            password_hash TEXT,
-            is_active INTEGER DEFAULT 1
-        )
-        """
-    )
+    # The users table is created by UsersDB inside ensure_test_user below.
+    # Hand-rolling a cut-down one here is rejected by
+    # profile_user_write_guard: a users table without the profile-version
+    # columns would silently break the machinery that depends on them.
     await pool.execute(
         """
         CREATE TABLE IF NOT EXISTS llm_usage_log (
@@ -94,15 +86,9 @@ async def _ensure_router_usage_seed_rows() -> int:
     if "llm_budget_month_usd" not in key_cols:
         await pool.execute("ALTER TABLE api_keys ADD COLUMN llm_budget_month_usd REAL")
 
-    user_uuid = str(uuid.uuid4())
-    await pool.execute(
-        "INSERT OR IGNORE INTO users (uuid, username, email, password_hash, is_active) VALUES (?,?,?,?,1)",
-        user_uuid,
-        "router_analytics_user",
-        "router_analytics_user@example.com",
-        "x",
+    user_id = await ensure_test_user(
+        pool, "router_analytics_user", "router_analytics_user@example.com"
     )
-    user_id = int(await pool.fetchval("SELECT id FROM users WHERE username = ?", "router_analytics_user"))
     await pool.execute(
         """
         INSERT OR REPLACE INTO api_keys (
@@ -309,15 +295,12 @@ def test_build_usage_where_clause_org_scope_uses_exists_predicate():
 
 
 @pytest.mark.asyncio
-async def test_router_analytics_status_and_breakdowns_sqlite(monkeypatch, tmp_path):
+async def test_router_analytics_status_and_breakdowns_sqlite(monkeypatch, tmp_path, fresh_services):
     _setup_env(tmp_path)
-    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
-    from tldw_Server_API.app.core.AuthNZ.session_manager import reset_session_manager
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 
-    await reset_db_pool()
     reset_settings()
-    await reset_session_manager()
     user_id = await _ensure_router_usage_seed_rows()
     pool = await get_db_pool()
     principal = _single_user_principal(user_id)
@@ -381,15 +364,12 @@ async def test_router_analytics_status_and_breakdowns_sqlite(monkeypatch, tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_router_analytics_status_honors_provider_and_token_filters(monkeypatch, tmp_path):
+async def test_router_analytics_status_honors_provider_and_token_filters(monkeypatch, tmp_path, fresh_services):
     _setup_env(tmp_path)
-    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
-    from tldw_Server_API.app.core.AuthNZ.session_manager import reset_session_manager
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 
-    await reset_db_pool()
     reset_settings()
-    await reset_session_manager()
     user_id = await _ensure_router_usage_seed_rows()
     pool = await get_db_pool()
     principal = _single_user_principal(user_id)
@@ -428,15 +408,12 @@ async def test_router_analytics_status_honors_provider_and_token_filters(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_router_analytics_quota_returns_key_budget_utilization(monkeypatch, tmp_path):
+async def test_router_analytics_quota_returns_key_budget_utilization(monkeypatch, tmp_path, fresh_services):
     _setup_env(tmp_path)
-    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
-    from tldw_Server_API.app.core.AuthNZ.session_manager import reset_session_manager
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 
-    await reset_db_pool()
     reset_settings()
-    await reset_session_manager()
     user_id = await _ensure_router_usage_seed_rows()
     pool = await get_db_pool()
     principal = _single_user_principal(user_id)
@@ -469,15 +446,12 @@ async def test_router_analytics_quota_returns_key_budget_utilization(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_router_analytics_providers_returns_provider_health_breakdown(monkeypatch, tmp_path):
+async def test_router_analytics_providers_returns_provider_health_breakdown(monkeypatch, tmp_path, fresh_services):
     _setup_env(tmp_path)
-    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
-    from tldw_Server_API.app.core.AuthNZ.session_manager import reset_session_manager
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 
-    await reset_db_pool()
     reset_settings()
-    await reset_session_manager()
     user_id = await _ensure_router_usage_seed_rows()
     pool = await get_db_pool()
     principal = _single_user_principal(user_id)
@@ -516,15 +490,12 @@ async def test_router_analytics_providers_returns_provider_health_breakdown(monk
 
 
 @pytest.mark.asyncio
-async def test_router_analytics_access_returns_token_ip_and_user_agent_breakdown(monkeypatch, tmp_path):
+async def test_router_analytics_access_returns_token_ip_and_user_agent_breakdown(monkeypatch, tmp_path, fresh_services):
     _setup_env(tmp_path)
-    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
-    from tldw_Server_API.app.core.AuthNZ.session_manager import reset_session_manager
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 
-    await reset_db_pool()
     reset_settings()
-    await reset_session_manager()
     user_id = await _ensure_router_usage_seed_rows()
     pool = await get_db_pool()
     principal = _single_user_principal(user_id)
@@ -565,15 +536,12 @@ async def test_router_analytics_access_returns_token_ip_and_user_agent_breakdown
 
 
 @pytest.mark.asyncio
-async def test_router_analytics_network_returns_ip_endpoint_and_operation_breakdown(monkeypatch, tmp_path):
+async def test_router_analytics_network_returns_ip_endpoint_and_operation_breakdown(monkeypatch, tmp_path, fresh_services):
     _setup_env(tmp_path)
-    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
-    from tldw_Server_API.app.core.AuthNZ.session_manager import reset_session_manager
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 
-    await reset_db_pool()
     reset_settings()
-    await reset_session_manager()
     user_id = await _ensure_router_usage_seed_rows()
     pool = await get_db_pool()
     principal = _single_user_principal(user_id)
@@ -612,15 +580,12 @@ async def test_router_analytics_network_returns_ip_endpoint_and_operation_breakd
 
 
 @pytest.mark.asyncio
-async def test_router_analytics_models_returns_model_health_breakdown(monkeypatch, tmp_path):
+async def test_router_analytics_models_returns_model_health_breakdown(monkeypatch, tmp_path, fresh_services):
     _setup_env(tmp_path)
-    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
-    from tldw_Server_API.app.core.AuthNZ.session_manager import reset_session_manager
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 
-    await reset_db_pool()
     reset_settings()
-    await reset_session_manager()
     user_id = await _ensure_router_usage_seed_rows()
     pool = await get_db_pool()
     principal = _single_user_principal(user_id)
@@ -655,15 +620,12 @@ async def test_router_analytics_models_returns_model_health_breakdown(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_router_analytics_conversations_returns_conversation_breakdown(monkeypatch, tmp_path):
+async def test_router_analytics_conversations_returns_conversation_breakdown(monkeypatch, tmp_path, fresh_services):
     _setup_env(tmp_path)
-    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
-    from tldw_Server_API.app.core.AuthNZ.session_manager import reset_session_manager
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 
-    await reset_db_pool()
     reset_settings()
-    await reset_session_manager()
     user_id = await _ensure_router_usage_seed_rows()
     pool = await get_db_pool()
     principal = _single_user_principal(user_id)
@@ -699,15 +661,12 @@ async def test_router_analytics_conversations_returns_conversation_breakdown(mon
 
 
 @pytest.mark.asyncio
-async def test_router_analytics_log_returns_recent_rows(monkeypatch, tmp_path):
+async def test_router_analytics_log_returns_recent_rows(monkeypatch, tmp_path, fresh_services):
     _setup_env(tmp_path)
-    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
-    from tldw_Server_API.app.core.AuthNZ.session_manager import reset_session_manager
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 
-    await reset_db_pool()
     reset_settings()
-    await reset_session_manager()
     user_id = await _ensure_router_usage_seed_rows()
     pool = await get_db_pool()
     principal = _single_user_principal(user_id)
@@ -741,15 +700,12 @@ async def test_router_analytics_log_returns_recent_rows(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_router_analytics_log_falls_back_for_legacy_schema(monkeypatch, tmp_path):
+async def test_router_analytics_log_falls_back_for_legacy_schema(monkeypatch, tmp_path, fresh_services):
     _setup_env(tmp_path)
-    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
-    from tldw_Server_API.app.core.AuthNZ.session_manager import reset_session_manager
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 
-    await reset_db_pool()
     reset_settings()
-    await reset_session_manager()
     user_id = await _ensure_router_usage_seed_rows()
     pool = await get_db_pool()
     principal = _single_user_principal(user_id)

@@ -1,12 +1,22 @@
 import React from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { Alert, Button, Card, Skeleton, Tag } from 'antd'
+import { useQuery, type UseQueryResult } from '@tanstack/react-query'
+import { Button, Card, Skeleton, Tag } from 'antd'
 import { useTranslation } from 'react-i18next'
 import { tldwClient } from '@/services/tldw/TldwApiClient'
 import { ProviderIcons } from '@/components/Common/ProviderIcon'
 import { getProviderDisplayName } from '@/utils/provider-registry'
+import { RecoveryCallout, buildCapabilityState } from '@/components/ui/state'
+import { sanitizeServerErrorMessage } from '@/utils/server-error-message'
 
-type ProviderMap = Record<string, Array<{ id: string, context_length?: number, capabilities?: string[] }>>
+type ProviderModel = {
+  id: string
+  context_length?: number
+  capabilities?: string[]
+}
+
+type ProviderMap = Record<string, ProviderModel[]>
+
+const MODELS_METADATA_PATH = '/api/v1/llm/models/metadata'
 
 const isAbortLikeError = (error: unknown): boolean => {
   if (!error || typeof error !== "object") return false
@@ -27,63 +37,92 @@ const isAbortLikeError = (error: unknown): boolean => {
 
 const getModelLoadErrorMessage = (error: unknown): string | null => {
   if (error instanceof Error && error.message.trim()) {
-    return error.message
+    return sanitizeServerErrorMessage(error, error.message)
   }
   if (typeof error === "string" && error.trim()) {
-    return error
+    return sanitizeServerErrorMessage(error, error)
   }
   if (error && typeof error === "object" && "message" in error) {
     const message = (error as { message?: unknown }).message
     if (typeof message === "string" && message.trim()) {
-      return message
+      return sanitizeServerErrorMessage(message, message)
     }
   }
   return null
 }
 
-export const AvailableModelsList: React.FC = () => {
-  const { t } = useTranslation(['settings', 'common'])
-  const { data, status, error, refetch, isFetching } = useQuery({
-    queryKey: ['tldw-providers-models'],
-    queryFn: async () => {
-      await tldwClient.initialize()
-      let modelList: unknown[] | null = null
-      try {
-        // Accept either the legacy flat array or the current { models, total } envelope.
-        const meta = await tldwClient.getModelsMetadata()
-        modelList = Array.isArray(meta)
-          ? meta
-          : meta && typeof meta === "object" && Array.isArray((meta as { models?: unknown[] }).models)
-            ? (meta as { models: unknown[] }).models
-            : null
-      } catch (requestError) {
-        if (isAbortLikeError(requestError)) {
-          return {}
-        }
-        throw requestError
+const getModelLoadErrorStatus = (error: unknown): number | null => {
+  if (!error || typeof error !== 'object') return null
+  const candidate = error as {
+    status?: unknown
+    statusCode?: unknown
+    response?: { status?: unknown }
+  }
+  const status = candidate.status ?? candidate.statusCode ?? candidate.response?.status
+  return typeof status === 'number' && Number.isFinite(status) ? status : null
+}
+
+export const modelsCatalogQueryOptions = {
+  queryKey: ['tldw-providers-models'],
+  queryFn: async () => {
+    await tldwClient.initialize()
+    let modelList: unknown[] | null = null
+    try {
+      // Accept either the legacy flat array or the current { models, total } envelope.
+      const meta = await tldwClient.getModelsMetadata()
+      modelList = Array.isArray(meta)
+        ? meta
+        : meta && typeof meta === "object" && Array.isArray((meta as { models?: unknown[] }).models)
+          ? (meta as { models: unknown[] }).models
+          : null
+    } catch (requestError) {
+      if (isAbortLikeError(requestError)) {
+        return {}
       }
-      if (!Array.isArray(modelList)) {
-        throw new Error("Unexpected models metadata response")
-      }
-      const normalized: ProviderMap = {}
-      for (const item of modelList as any[]) {
-        const provider = String(item.provider || 'unknown')
-        const id = String(item.id || item.model || item.name)
-        const context_length = typeof item.context_length === 'number' ? item.context_length : (typeof item.contextLength === 'number' ? item.contextLength : undefined)
-        const capabilities = Array.isArray(item.capabilities) ? item.capabilities : (Array.isArray(item.features) ? item.features : undefined)
-        if (!normalized[provider]) normalized[provider] = []
-        // Avoid duplicates
-        if (!normalized[provider].some((m) => m.id === id)) {
-          normalized[provider].push({ id, context_length, capabilities })
-        }
-      }
-      // Sort each provider list and providers alphabetically
-      for (const p of Object.keys(normalized)) {
-        normalized[p] = normalized[p].sort((a, b) => a.id.localeCompare(b.id))
-      }
-      return normalized
+      throw requestError
     }
-  })
+    if (!Array.isArray(modelList)) {
+      throw new Error("Unexpected models metadata response")
+    }
+    const normalized: ProviderMap = {}
+    for (const item of modelList) {
+      const record =
+        item && typeof item === 'object' ? (item as Record<string, unknown>) : {}
+      const provider = String(record.provider || 'unknown')
+      const id = String(record.id || record.model || record.name)
+      const context_length =
+        typeof record.context_length === 'number'
+          ? record.context_length
+          : typeof record.contextLength === 'number'
+            ? record.contextLength
+            : undefined
+      const capabilities = Array.isArray(record.capabilities)
+        ? record.capabilities.map(String)
+        : Array.isArray(record.features)
+          ? record.features.map(String)
+          : undefined
+      if (!normalized[provider]) normalized[provider] = []
+      // Avoid duplicates
+      if (!normalized[provider].some((m) => m.id === id)) {
+        normalized[provider].push({ id, context_length, capabilities })
+      }
+    }
+    // Sort each provider list and providers alphabetically
+    for (const p of Object.keys(normalized)) {
+      normalized[p] = normalized[p].sort((a, b) => a.id.localeCompare(b.id))
+    }
+    return normalized
+  }
+}
+
+export const AvailableModelsList: React.FC = () => {
+  const catalog = useQuery(modelsCatalogQueryOptions)
+  return <ModelsCatalog catalog={catalog} />
+}
+
+export const ModelsCatalog = ({ catalog }: { catalog: UseQueryResult<ProviderMap> }) => {
+  const { t } = useTranslation(['settings', 'common'])
+  const { data, status, error, refetch, isFetching } = catalog
 
   if (status === 'pending' && !data) {
     return <Skeleton paragraph={{ rows: 6 }} />
@@ -91,34 +130,36 @@ export const AvailableModelsList: React.FC = () => {
 
   if (status === 'error') {
     const errorMessage = getModelLoadErrorMessage(error)
+    const errorStatus = getModelLoadErrorStatus(error)
+    const title = errorStatus === 401
+      ? t('settings:models.authRequiredTitle', 'Sign in to load models')
+      : t('settings:models.loadErrorTitle', 'Unable to load models from server')
+    const recoveryState = buildCapabilityState({
+      featureName: 'Models',
+      capabilityName: 'model metadata catalog',
+      endpoint: MODELS_METADATA_PATH,
+      method: 'GET',
+      status: errorStatus,
+      rawMessage: errorMessage ?? 'Model metadata request failed',
+      title,
+      message: errorStatus === 401
+        ? t('settings:models.authRequiredBody', 'Sign in again or check your connection credentials, then retry.')
+        : t('settings:models.catalogLoadErrorBody', 'The model catalog could not be loaded. Check the server connection, then retry.')
+    })
     return (
-      <Alert
-        type="error"
-        showIcon
-        title={t('settings:models.loadErrorTitle', 'Unable to load models from server')}
-        description={
-          <div className="flex flex-col gap-2 text-xs">
-            <span>
-              {t(
-                'settings:models.loadErrorBody',
-                'The models endpoint returned an error. Check your server URL and API key, then try again.'
-              )}
-            </span>
-            {errorMessage ? (
-              <details>
-                <summary className="cursor-pointer font-medium">
-                  {t('settings:models.requestDetails', 'Request details')}
-                </summary>
-                <code className="mt-1 block whitespace-pre-wrap break-words rounded border border-border bg-surface2 px-2 py-1">
-                  {errorMessage}
-                </code>
-              </details>
-            ) : null}
-            <Button size="small" onClick={() => refetch()} loading={isFetching}>
-              {t('common:retry', 'Retry')}
-            </Button>
-          </div>
-        }
+      <RecoveryCallout
+        state={recoveryState.state}
+        title={title}
+        message={recoveryState.message}
+        diagnostics={recoveryState.diagnostics}
+        primaryAction={{
+          label: t('common:retry', 'Retry'),
+          onClick: () => {
+            void refetch()
+          },
+          loading: isFetching
+        }}
+        data-testid="models-catalog-load-recovery"
       />
     )
   }
@@ -134,12 +175,12 @@ export const AvailableModelsList: React.FC = () => {
             <div className="flex items-center gap-2">
               <ProviderIcons provider={provider} className="h-4 w-4" />
               <span>{getProviderDisplayName(provider)}</span>
-              <Tag>{(models as any[]).length}</Tag>
+              <Tag>{models.length}</Tag>
             </div>
           }
         >
           <div className="flex flex-col gap-2">
-            {(models as any[]).map((m: any) => (
+            {models.map((m) => (
               <div key={m.id} className="flex items-center gap-2 text-xs flex-wrap">
                 <Tag bordered>{m.id}</Tag>
                 {typeof m.context_length === 'number' && (
@@ -163,12 +204,12 @@ export const AvailableModelsList: React.FC = () => {
       {isEmpty && (
         <div className="text-sm text-text-muted">
           <div className="mb-1 font-medium">
-            {t('settings:models.noProvidersTitle', 'No providers available.')}
+            {t('settings:models.catalogEmptyTitle', 'No models in the catalog.')}
           </div>
           <div className="text-xs">
             {t(
-              'settings:models.noProvidersBody',
-              'The extension could not load providers from your tldw_server. Check your server URL and API key in Settings, ensure the server is running, then use Retry (or Refresh) to try again.'
+              'settings:models.catalogEmptyBody',
+              'Retry after configuring a provider on the server.'
             )}
           </div>
           <Button

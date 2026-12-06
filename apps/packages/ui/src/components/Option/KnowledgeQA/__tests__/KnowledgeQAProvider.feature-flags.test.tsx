@@ -1,3 +1,4 @@
+import "./knowledgeQaAuthorityFixture"
 import React from "react"
 import { act, render, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -28,6 +29,8 @@ vi.mock("@/utils/knowledge-qa-search-metrics", () => ({
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
     initialize: vi.fn().mockResolvedValue(undefined),
+    listMedia: vi.fn().mockResolvedValue({ pagination: { total: 0 } }),
+    listNotes: vi.fn().mockResolvedValue({ total: 0 }),
     fetchWithAuth: vi.fn().mockResolvedValue({
       ok: false,
       json: async () => [],
@@ -42,7 +45,10 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
 let latestContext: ReturnType<typeof useKnowledgeQA> | null = null
 
 function ContextProbe() {
-  latestContext = useKnowledgeQA()
+  const context = useKnowledgeQA();
+  React.useEffect(() => {
+    latestContext = context;
+  }, [context]);
   return null
 }
 

@@ -3,6 +3,8 @@
 import React from "react"
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+// Scripted scrolls honour the OS reduced-motion setting (AX-19).
+import { smoothScrollBehavior } from "@/utils/reduced-motion"
 
 import { TldwSettingsTabs } from "../tldw-settings-tabs"
 
@@ -129,10 +131,15 @@ describe("TldwSettingsTabs", () => {
   })
 
   it("keeps the navigation sticky and shows billing only for logged-in multi-user mode", () => {
-    render(<TldwSettingsTabs authMode="multi-user" isLoggedIn />)
+    render(<TldwSettingsTabs authMode="multi-user" isLoggedIn billingAvailable />)
 
     expect(screen.getByTestId("tabs-root")).toHaveClass("sticky", "top-0")
     expect(screen.getByTestId("tab-billing")).toBeInTheDocument()
+  })
+
+  it("hides billing when a logged-in server does not advertise billing", () => {
+    render(<TldwSettingsTabs authMode="multi-user" isLoggedIn />)
+    expect(screen.queryByTestId("tab-billing")).not.toBeInTheDocument()
   })
 
   it("scrolls to the target section every time a tab is clicked, even if it is already active", () => {
@@ -154,7 +161,7 @@ describe("TldwSettingsTabs", () => {
 
     expect(scrollIntoView).toHaveBeenCalledTimes(2)
     expect(scrollIntoView).toHaveBeenCalledWith({
-      behavior: "smooth",
+      behavior: smoothScrollBehavior(),
       block: "start"
     })
   })

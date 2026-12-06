@@ -8,7 +8,31 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 from tldw_Server_API.app.core.Sandbox.models import RunPhase, RunStatus, RuntimeType
+
+
+def _force_docker_preflight_available(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tldw_Server_API.app.core.Sandbox.runtime_capabilities import RuntimePreflightResult
+    from tldw_Server_API.app.core.Sandbox.service import SandboxService
+
+    def _preflights(
+        self: SandboxService,
+        *,
+        network_policy: str | None,
+    ) -> dict[RuntimeType, RuntimePreflightResult]:
+        del self, network_policy
+        return {
+            RuntimeType.docker: RuntimePreflightResult(
+                runtime=RuntimeType.docker,
+                available=True,
+                reasons=[],
+                execution_mode="mocked",
+                enforcement_ready={"deny_all": True, "allowlist": False},
+            )
+        }
+
+    monkeypatch.setattr(SandboxService, "_collect_runtime_preflights", _preflights)
 
 
 def _user_dep(user_id: int = 1, *, is_admin: bool = False):
@@ -47,6 +71,7 @@ def _sandbox_api_client(monkeypatch, *, user_id: int = 1, is_admin: bool = False
     monkeypatch.setenv("AUTH_MODE", "multi_user")
     monkeypatch.setenv("SANDBOX_ENABLE_EXECUTION", "0")
     monkeypatch.setenv("SANDBOX_BACKGROUND_EXECUTION", "0")
+    _force_docker_preflight_available(monkeypatch)
     with contextlib.suppress(Exception):
         from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 
@@ -74,7 +99,7 @@ def _seed_run(
     scope_snapshot_id: str | None = None,
     phase: str = "completed",
 ) -> None:
-    from tldw_Server_API.app.api.v1.endpoints import sandbox_workspace_diagnostics as sb
+    from tldw_Server_API.app.core.Sandbox import default_service
 
     st = RunStatus(
         id=run_id,
@@ -92,7 +117,7 @@ def _seed_run(
         workspace_group_id=workspace_group_id,
         scope_snapshot_id=scope_snapshot_id,
     )
-    sb._service._orch._store.put_run(user_id, st)  # type: ignore[attr-defined]
+    default_service.sandbox_service._orch._store.put_run(user_id, st)  # type: ignore[attr-defined]
 
 
 @pytest.mark.unit
@@ -117,7 +142,7 @@ def test_workspace_diagnostics_route_survives_disabled_sandbox_admin_policy(
     register_router_specs(app, selected_specs)
 
     assert "/api/v1/sandbox/workspaces/{workspace_id}/diagnostics" in {
-        getattr(route, "path", "") for route in app.routes
+        getattr(route, "path", "") for route in iter_served_routes(app.routes)
     }
 
 
@@ -126,10 +151,10 @@ def test_workspace_diagnostics_route_survives_disabled_sandbox_admin_policy(
 def test_workspace_diagnostics_filters_runs_to_authenticated_user_and_workspace(
     monkeypatch,
 ) -> None:
-    from tldw_Server_API.app.api.v1.endpoints import sandbox_workspace_diagnostics as sb
+    from tldw_Server_API.app.core.Sandbox import default_service
 
     monkeypatch.setattr(
-        sb._service,
+        default_service.sandbox_service,
         "runtime_diagnostics_summary",
         lambda: {
             "source": "feature_discovery",
@@ -182,9 +207,10 @@ def test_workspace_diagnostics_rejects_unknown_source_label(monkeypatch) -> None
 @pytest.mark.sandbox_no_auth
 def test_workspace_diagnostics_uses_thread_for_blocking_run_queries(monkeypatch) -> None:
     from tldw_Server_API.app.api.v1.endpoints import sandbox_workspace_diagnostics as sb
+    from tldw_Server_API.app.core.Sandbox import default_service
 
     monkeypatch.setattr(
-        sb._service,
+        default_service.sandbox_service,
         "runtime_diagnostics_summary",
         lambda: {
             "source": "feature_discovery",
@@ -211,11 +237,12 @@ def test_workspace_diagnostics_uses_thread_for_blocking_run_queries(monkeypatch)
 @pytest.mark.unit
 def test_workspace_diagnostics_does_not_suppress_cancelled_error(monkeypatch) -> None:
     from tldw_Server_API.app.api.v1.endpoints import sandbox_workspace_diagnostics as sb
+    from tldw_Server_API.app.core.Sandbox import default_service
 
     def raise_cancelled():
         raise sb.asyncio.CancelledError()
 
-    monkeypatch.setattr(sb._service, "runtime_diagnostics_summary", raise_cancelled)
+    monkeypatch.setattr(default_service.sandbox_service, "runtime_diagnostics_summary", raise_cancelled)
 
     with pytest.raises(sb.asyncio.CancelledError):
         sb._sandbox_workspace_runtime_state()
@@ -291,10 +318,10 @@ def test_workspace_diagnostics_includes_run_created_through_sandbox_api(
 @pytest.mark.unit
 @pytest.mark.sandbox_no_auth
 def test_workspace_diagnostics_reports_unavailable_runtime(monkeypatch) -> None:
-    from tldw_Server_API.app.api.v1.endpoints import sandbox_workspace_diagnostics as sb
+    from tldw_Server_API.app.core.Sandbox import default_service
 
     monkeypatch.setattr(
-        sb._service,
+        default_service.sandbox_service,
         "runtime_diagnostics_summary",
         lambda: {
             "source": "feature_discovery",
@@ -332,10 +359,10 @@ def test_workspace_diagnostics_reports_unavailable_runtime(monkeypatch) -> None:
 def test_workspace_diagnostics_blocks_admission_when_sandbox_route_disabled(
     monkeypatch,
 ) -> None:
-    from tldw_Server_API.app.api.v1.endpoints import sandbox_workspace_diagnostics as sb
+    from tldw_Server_API.app.core.Sandbox import default_service
 
     monkeypatch.setattr(
-        sb._service,
+        default_service.sandbox_service,
         "runtime_diagnostics_summary",
         lambda: {
             "source": "feature_discovery",
@@ -378,11 +405,11 @@ def test_workspace_diagnostics_blocks_admission_when_sandbox_route_disabled(
 def test_workspace_diagnostics_blocks_admission_when_execution_disabled(
     monkeypatch,
 ) -> None:
-    from tldw_Server_API.app.api.v1.endpoints import sandbox_workspace_diagnostics as sb
+    from tldw_Server_API.app.core.Sandbox import default_service
 
     monkeypatch.setenv("SANDBOX_ENABLE_EXECUTION", "0")
     monkeypatch.setattr(
-        sb._service,
+        default_service.sandbox_service,
         "runtime_diagnostics_summary",
         lambda: {
             "source": "feature_discovery",

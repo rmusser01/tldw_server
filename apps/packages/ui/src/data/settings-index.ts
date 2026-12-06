@@ -30,9 +30,9 @@ export const SETTINGS_INDEX: SettingDefinition[] = [
   {
     id: "setting-persona-buddy-shell",
     labelKey: "settings:uiCustomization.personaBuddyShell.label",
-    defaultLabel: "Enable persona buddy shell",
+    defaultLabel: "Enable persona avatar",
     defaultDescription:
-      "Show the floating buddy shell on supported persona-aware surfaces",
+      "Show the floating avatar on supported persona-aware surfaces",
     route: "/settings/ui",
     section: "UI",
     keywords: ["persona", "buddy", "shell", "floating", "clippy", "assistant"],
@@ -465,7 +465,7 @@ export const SETTINGS_INDEX: SettingDefinition[] = [
     labelKey: "settings:promptsNav",
     defaultLabel: "Prompt Library",
     defaultDescription: "Manage system prompts and templates",
-    route: "/settings/prompt",
+    route: "/prompts",
     section: "Workspace",
     keywords: ["prompts", "template", "system", "instruction", "preset"],
     controlType: "button",

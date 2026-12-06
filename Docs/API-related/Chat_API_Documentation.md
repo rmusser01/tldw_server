@@ -27,13 +27,21 @@ Note:
 - Alias: `/api/v1/chats/conversations` maps to the conversation list/update/tree endpoints above.
 
 Parameter glossary:
-- `query`: full-text search term applied to conversation title.
+- `query`: full-text search term, matched against the fields named by `search_in`.
+- `search_in`: comma-separated fields that `query` is matched against: `title` (default) and/or `content` (the text of live messages). With `content`, title matches rank first, then content-only matches by the chosen ordering, and each item reports `matched_in`, `match_snippet` (a plain-text excerpt of the earliest matching message) and `match_message_id`. Deleted messages and trashed conversations never match; with `include_deleted` or `deleted_only` the search stays on title, topic and state.
 - `state`: conversation lifecycle state (`in-progress`, `resolved`, `backlog`, `non-viable`).
 - `topic_label`: exact topic label match; append `*` for prefix search.
 - `keywords`: repeatable query parameter; all values must match (AND).
 - `order_by`: `bm25` (text relevance), `recency` (last_modified), `hybrid` (weighted blend), `topic` (alphabetical topic).
 - `start_date`/`end_date`: ISO-8601 range bounds for analytics.
 - `bucket_granularity`: `day` or `week` for analytics buckets.
+
+Knowledge-save accepts `conversation_id`, an optional `message_id`, and a nonempty
+`snippet`. Model reasoning blocks are excluded from saved content. With
+`make_flashcard=true`, supply both `flashcard_front` (the reviewed question) and
+`flashcard_back` (the reviewed answer); missing or blank sides return `422` before
+any note or card is created. Notes and cards retain the conversation/message
+backlinks. The Chat UI opens a question/answer editor before saving a flashcard.
 
 ## Auth + Rate Limits
 - Single-user: `X-API-KEY: <key>`
@@ -264,6 +272,8 @@ When continuation is active, stream metadata payloads include `tldw_continuation
 
 Note: Stream chunks follow OpenAI-style `choices[].delta.content` for maximum client compatibility.
 
+A stream's usage (the provider's token counts for the whole request) arrives on a usage chunk, and the usage record is costed from it whether or not the client receives it. OpenAI sends it only when asked, as a last chunk whose `choices` array is empty. The server asks OpenAI for it on every `/chat/completions` stream to `api.openai.com` and OpenAI's data-residency hosts (such as `eu.api.openai.com`), but forwards it only to a client that asked for it itself with `"stream_options": {"include_usage": true}`, at the top level of the request (as the OpenAI SDKs send it) or in `extra_body`. A client that asks must not assume `choices[0]` exists on that chunk. Every other OpenAI chunk carries `"usage": null`, as in OpenAI's own streams. OpenRouter always sends usage, on a last chunk with one content-free choice, and that chunk is forwarded unchanged. Other providers send usage only if they do so unasked or `extra_body` asks for it.
+
 ### Streaming Event Format
 
 | Event/Line     | Shape/Fields                                                                 | Notes                                         |
@@ -271,6 +281,7 @@ Note: Stream chunks follow OpenAI-style `choices[].delta.content` for maximum cl
 | `event: stream_start` | `data: { conversation_id, model, timestamp }`                                | Emitted once at start                         |
 | Heartbeat      | `: heartbeat <ISO-8601>`                                                      | Comment line; no `data:` payload              |
 | Delta chunk    | `data: {"choices":[{"delta":{"content":"..."}}]}`                           | Repeats for each text delta                   |
+| Usage chunk    | `data: {"choices":[],"usage":{"prompt_tokens":...,"completion_tokens":...}}` | Last provider chunk; sent only to a client that set `stream_options.include_usage` |
 | Error          | `data: {"error": {"message": "..."}}`                                       | Emitted and stream terminates                 |
 | `event: stream_end` | `data: { conversation_id, success, timestamp }`                                 | Emitted on graceful completion                |
 
@@ -340,7 +351,9 @@ Image message example:
 - `503` Service/configuration issue (e.g., missing API key, busy queue)
 
 ### Streaming (`stream = true`)
+
 - HTTP status is usually `200` for successful connection establishment.
+- If the provider rate-limits the request before the stream opens, the endpoint returns HTTP `429` with `detail.error_code` set to `provider_rate_limited`. Once the stream is open, the same code appears in an SSE `error.code` before the final `[DONE]`. The code also covers an exhausted provider quota.
 - Provider or validation errors are surfaced as SSE frames:
   - `data: {"error": {"message": "...", "type": "<ErrorClass>"}}`
   - followed by `data: [DONE]`
@@ -404,7 +417,7 @@ Supporting endpoints for discovering providers and models:
 
 Quick key sanity check (no secrets printed):
 ```python
-from tldw_Server_API.app.api.v1.schemas.chat_request_schemas import get_api_keys
+from tldw_Server_API.app.core.config_llm_providers import get_api_keys
 keys = get_api_keys()
 k = keys.get('openai') or ''
 print({'openai_present': bool(k), 'length': len(k), 'masked': (k[:4]+'...'+k[-4:]) if k else None})
@@ -437,7 +450,7 @@ Notes:
   - The loader reads `.env`/`.ENV` from project root and `tldw_Server_API/Config_Files/`, plus `[API]` keys in `config.txt`.
 - Quick Python sanity check (no secrets printed):
   ```python
-  from tldw_Server_API.app.api.v1.schemas.chat_request_schemas import get_api_keys
+  from tldw_Server_API.app.core.config_llm_providers import get_api_keys
   keys = get_api_keys()
   k = keys.get('openai') or ''
   print({

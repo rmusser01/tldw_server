@@ -1,5 +1,7 @@
 # MCP Unified Module - Production Ready
 
+> **Current state:** Unified MCP is embedded in TLDW Server today. The standalone package/gateway is planned but not shipped in this tree yet. Use the TLDW Server launch path unless a future release explicitly says the standalone gateway is available.
+
 ## 1. Descriptive of Current Feature Set
 
 - Purpose: Secure, production-ready Model Context Protocol (MCP) server with HTTP + WebSocket transport, JWT/RBAC, rate limiting, idempotency, module system, and Prometheus metrics.
@@ -57,6 +59,174 @@
 ## Overview
 A secure, production-ready Model Context Protocol implementation that consolidates MCP v1 and v2 with enterprise-grade features.
 
+## Tool Execution Failure And Replay Contract
+
+Expected tool failures use the MCP `tools/call` result envelope. The result sets
+`isError: true` and contains a server-selected reason code and public message;
+it is not a JSON-RPC request failure. JSON-RPC errors remain reserved for
+request/protocol failures such as malformed requests, authorization failures,
+and invalid parameters.
+
+`rate_limit_fail_closed` is trusted, server-authored tool metadata, not a caller
+option. When it is the JSON boolean `true`, only a failure of the rate-admission
+backend changes behavior: the call returns the sanitized
+`rate_limit_unavailable` tool error before module dispatch. Actual rate-limit
+denials keep their existing response, and tools without the flag keep their
+compatibility behavior.
+
+When a module's LLM call is refused because the calling user is over an LLM
+quota, the call returns the `llm_quota_exceeded` tool error. It is one user's
+limit, not a module fault, so the module circuit breaker does not count it. A moderation refusal
+(`llm_policy_refused`) is handled the same way: one user's blocked text must not open the breaker.
+
+### Idempotency Partitioning And Retention
+
+For an effectful call with an idempotency key, replay ownership is partitioned
+by all of these dimensions:
+
+- owner identity (authenticated user, with the existing client/anonymous fallback);
+- module and tool;
+- normalized idempotency key;
+- canonical public-argument fingerprint; and
+- optional explicit, server-authenticated active organization/team scope.
+
+Generic request metadata does not select the active scope. Personal calls
+without an active scope retain the legacy key shape:
+
+```text
+<owner>|module:<module>|tool:<tool>|key:<key>
+```
+
+An authenticated active scope inserts
+`|scope:sha256:<64-lowercase-hex>|` before the key segment. The scope component
+contains only the SHA-256 digest in owner, argument-binding, and result keys;
+raw organization and team IDs are never included. The same owner, key, and
+arguments in a different authenticated active scope therefore use a different
+replay domain.
+
+A successful normalized response may be retained in the bounded local cache or
+Redis for the configured TTL. The cached object is the complete tool success
+payload and may contain sensitive model or tool output, including content
+derived from sensitive input. Operators must secure both local process memory
+and Redis accordingly. Failed executions are not result-cached, but the
+argument fingerprint remains bound for the same TTL after failure. A retry with
+the same key and arguments may execute again; using the key with different
+arguments remains a conflict.
+
+Replay intentionally returns the original cached response until TTL expiry.
+Mutable downstream content, provider settings, model configuration, and tool
+definition changes completed before the current call was prepared can replay
+prior cached output. Tool-definition drift after the current preparation fails
+closed as `stale_prepared_call` instead of replaying. Use a new idempotency key
+when fresh downstream state is required.
+
+After a valid success, serialization, Redis persistence, or lock-release
+degradation does not replace the caller's result. The manager keeps a bounded
+process-local replay copy when possible and reports degraded persistence. This
+preserves the success but weakens cross-process replay guarantees; it is not a
+durable exactly-once claim.
+
+### Idempotency Bounds
+
+These names and bounds come directly from `MCPConfig`:
+
+| Environment variable | Default | Accepted range | Purpose |
+|---|---:|---:|---|
+| `MCP_IDEMPOTENCY_TTL_SECONDS` | 300 | 1-604800 seconds | Result and argument-binding retention |
+| `MCP_IDEMPOTENCY_CACHE_SIZE` | 512 | 1-100000 entries | Bounded local cache/binding capacity |
+| `MCP_IDEMPOTENCY_WAIT_SECONDS` | 5 | 1-30 seconds | Local/Redis pre-owner contention wait |
+| `MCP_IDEMPOTENCY_FINALIZE_SECONDS` | 5 | 1-15 seconds | Cancellation-shielded Redis success finalization bound |
+| `MCP_IDEMPOTENCY_RESULT_MAX_BYTES` | 256000 | 1-1000000 bytes | Strict canonical success-payload limit |
+
+The contention bound applies only before ownership. Expiry returns the stable
+`idempotency_in_progress` tool error without dispatch; it never times out module
+execution after the owner callback starts. Strict serialization and the local
+replay copy commit before remote finalization. Redis result storage and
+ownership-token-checked lock release then run in a manager-owned task for the
+finalization bound; a timed-out task is cancelled and receives a second bounded
+drain. There is no separate idempotency lock-TTL environment variable. Lock TTL
+is derived as the greater of the replay TTL and twice the module timeout plus
+the finalization bound, with a hard maximum of 604800 seconds.
+
+## Internal Bounded Model Completion
+
+The default runtime dependency bundle supplies a lazy
+`model_completion_port_factory`. It is an internal composition contract, not a
+tool, endpoint, or execution switch. Constructing the bundle does not construct
+a port or perform completion configuration, database, or provider I/O. Skills
+execution remains disabled and is owned by the later runner task.
+
+The factory accepts frozen operator `ModelCompletionPortSettings`: canonical
+`openai`, one fixed model, run timeout 1-120 seconds, and cancellation cleanup
+1-15 seconds. It returns a managed port with health, shutdown, and complete
+ownership draining. Unsupported providers, malformed policies, or uncertified
+paths return an unhealthy port with a static shared-infrastructure failure.
+Health checks never call a provider.
+
+Host configuration uses `[MCP-Model-Completion]` in `config.txt` with one
+`policy_json` value. It must be a JSON object of at most 65,536 UTF-8 bytes,
+with no duplicate or unknown fields. The required object shape is:
+
+```json
+{
+  "accounting": {
+    "input_cost_units_per_token": 0,
+    "output_cost_units_per_token": 0,
+    "monthly_token_limit": 1000000,
+    "monthly_cost_limit": 1000000000,
+    "governor_policy_id": "mcp.completion",
+    "input_token_overhead": 32,
+    "governor_tokens_per_cost_unit": 1000
+  },
+  "governor": {
+    "requests": {"rpm": 60, "burst": 1},
+    "tokens": {"per_min": 500000, "burst": 1},
+    "jobs": {"max_concurrent": 2, "ttl_sec": 135},
+    "scopes": ["user"],
+    "fail_mode": "fail_closed"
+  },
+  "output_token_field": "max_completion_tokens"
+}
+```
+
+This example is structural, not provider pricing. Set the two per-token weights
+explicitly in integer nanodollars; zero means an explicitly zero-priced model.
+Accounting counts and prices are nonnegative signed-64-bit integers, and the
+tokens-per-governor-unit divisor is positive. The monthly limits must be
+explicit integers or `null` for no additional operator ceiling. Active hosted
+Billing limits still apply; canonical usage recording is required even when
+hosted Billing is inactive. Governor cost-unit estimates are separate from
+nanodollars; the in-process governor does not enforce a cost-per-minute bucket.
+Such a bucket is rejected, not accepted as an ignored control. Monetary limits
+are enforced by the durable monthly scope accounting boundary.
+
+Governor rates, bursts, concurrency, and lease duration must be positive
+non-boolean integers. Bucket capacities must be at most `2**53 - 1`; token
+capacity must cover the largest hard-bounded request, so the
+ordinary governor cannot silently clamp its reservation. Lease duration must
+cover run plus cleanup, with a maximum of 3,600 seconds. Scopes must include
+`user`, may additionally include `global`, and may not repeat. Only
+`fail_closed` is accepted, and policy ID `default` is rejected. The output token
+field must be `max_completion_tokens` or `max_tokens`, explicitly selected for
+the fixed model's native contract.
+
+The first production composition certifies a dedicated in-process memory
+governor. `RG_BACKEND` must be absent or exactly `memory`; selecting Redis or
+another backend makes this port unavailable, without substituting memory.
+Concurrency and rate buckets are therefore per port/process, while durable
+monthly scope reservations remain shared through AuthNZ. Multi-process
+concurrency requires a separately certified shared governor; the factory's
+trusted injection seams do not certify one automatically.
+
+The factory captures server provider configuration and policy once per port.
+The endpoint comes only from the captured `openai_api` base URL fields; it never
+falls back to a request endpoint or discovers a provider. Scoped credentials
+cannot override it. Missing explicit endpoint configuration is unavailable.
+Provider/model/pricing changes require construction of a replacement port and
+complete shutdown draining of its predecessor. Internal test seams can inject
+repositories, billing, governor, clock, and certified transport; none is
+accepted from request metadata.
+
 ## Managed External Credential Brokering
 
 Managed external MCP servers now follow a brokered runtime model instead of static secret hydration.
@@ -92,6 +262,8 @@ Current enterprise support matrix for this path:
 - **Graceful Degradation** - Circuit breaker pattern for resilience
 
 ## 🚀 Quick Start
+
+For an end-to-end first success, use the Golden Path Quickstart in `Docs/MCP/Unified/User_Guide.md`. The commands below are contributor-oriented runtime checks, not a standalone gateway install flow.
 
 ### 1. Set Required Environment Variables
 
@@ -608,6 +780,9 @@ Notes
 See also: Ops tuning guide at Docs/Deployment/Operations/MCP_Rate_Limits_Tuning.md
 
 ### Docker Deployment
+
+> **Experimental:** This MCP-specific Dockerfile is not the supported standalone gateway. Unified MCP is embedded in TLDW Server today; use the repository-level TLDW Server Docker or local server launch path for supported MCP usage.
+
 ```bash
 docker build -f docker/Dockerfile -t mcp-unified .
 docker run -d \

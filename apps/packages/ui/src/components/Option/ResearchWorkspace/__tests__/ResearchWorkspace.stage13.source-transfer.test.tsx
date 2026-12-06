@@ -277,6 +277,20 @@ vi.mock("@/hooks/useFeatureFlags", () => ({
   useFeatureFlag: () => [true]
 }))
 
+// Launcher ownership is qualified separately with the real router/store/library.
+vi.mock("@/hooks/useStartTutorial", async () => {
+  const { useTutorialStore } = await import("@/store/tutorials")
+  return {
+    useStartTutorial: () => {
+      const start = useTutorialStore((state) => state.startTutorial)
+      return (id: string) => {
+        start(id)
+        return true
+      }
+    }
+  }
+})
+
 vi.mock("@/store/tutorials", () => ({
   useTutorialStore: (selector: (state: { startTutorial: () => void }) => unknown) =>
     selector({ startTutorial: vi.fn() })
@@ -288,9 +302,15 @@ vi.mock("@/store/workspace", () => ({
   createWorkspaceStorage: () => workspaceStorage
 }))
 
-vi.mock("@/utils/research-workspace-prefill", () => ({
-  consumeResearchWorkspacePrefill: vi.fn().mockResolvedValue(null),
-  buildKnowledgeQaSeedNote: vi.fn().mockReturnValue("")
+vi.mock("@/utils/use-research-workspace-prefill", () => ({
+  useResearchWorkspacePrefill: () => ({
+    attached: 0,
+    pending: 0,
+    failed: 0,
+    importing: false,
+    error: null,
+    retry: vi.fn(),
+  }),
 }))
 
 vi.mock("@/services/background-proxy", () => ({
@@ -685,18 +705,14 @@ describe("ResearchWorkspace stage 13 source transfer", () => {
     expect(mockMessageApi.open).toHaveBeenCalledTimes(1)
 
     const undoMessageConfig = mockMessageApi.open.mock.calls[0]?.[0] as
-      | { btn?: React.ReactElement; key?: string; type?: string }
+      | { content?: React.ReactNode; key?: string; type?: string }
       | undefined
     expect(undoMessageConfig?.type).toBe("warning")
-    expect(undoMessageConfig?.btn).toBeTruthy()
 
-    if (React.isValidElement(undoMessageConfig?.btn)) {
-      act(() => {
-        undoMessageConfig.btn?.props?.onClick?.()
-      })
-    } else {
-      throw new Error("Expected the transfer undo button to be rendered")
-    }
+    const undoToast = render(<>{undoMessageConfig?.content}</>)
+    act(() => {
+      fireEvent.click(undoToast.getByRole("button", { name: "Undo" }))
+    })
 
     expect(mockRestoreUndoSnapshot).toHaveBeenCalledWith(mockUndoSnapshot)
     expect(mockMessageApi.success).toHaveBeenCalledWith("Transfer undone.")

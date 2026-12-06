@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+import pytest
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.main import app
@@ -59,6 +60,22 @@ def test_user_profile_effective_config(auth_headers) -> None:
     assert not payload.get("section_errors", {}).get("effective_config")
 
 
+@pytest.mark.integration
+def test_user_profile_preferences_section_returns_success(auth_headers) -> None:
+    """Verify the preferences section loads without section-level errors."""
+    with TestClient(app) as client:
+        resp = client.get(
+            "/api/v1/users/me/profile",
+            params={"sections": "preferences"},
+            headers=auth_headers,
+        )
+        assert resp.status_code == 200  # nosec B101 - pytest assertion
+        payload = resp.json()
+
+    assert isinstance(payload.get("preferences"), dict)  # nosec B101 - pytest assertion
+    assert "preferences" not in payload.get("section_errors", {})  # nosec B101 - pytest assertion
+
+
 def test_admin_user_profile_default(auth_headers) -> None:
     with TestClient(app) as client:
         user_id = _get_user_id(client, auth_headers)
@@ -100,7 +117,9 @@ def test_user_profile_quota_extensions(auth_headers) -> None:
         payload = resp.json()
 
     quotas = payload.get("quotas", {})
-    assert "storage_quota_mb" in quotas
+    # No limits.storage_quota_mb override is set, so it resolves to null; /me/profile is
+    # response_model_exclude_none=True, so a null field is an absent key, not {"...": null}.
+    assert quotas.get("storage_quota_mb") is None
     assert "audio" in quotas
     assert "evaluations" in quotas
     assert "prompt_studio" in quotas

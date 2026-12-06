@@ -7,6 +7,7 @@ tailored for production use cases and business requirements.
 
 import asyncio
 import os
+import re
 import statistics
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -14,21 +15,18 @@ from enum import Enum
 from typing import Any, Optional
 
 import numpy as np
-from loguru import logger
 from sklearn.metrics.pairwise import cosine_similarity
-
-from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 
 # Safe import of embeddings helpers to avoid heavy deps during app import
 try:
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (
-        create_embedding,
+        create_embeddings_batch,
         get_embedding_config,
     )
     _RAG_METRICS_EMBEDDINGS_AVAILABLE = True
 except Exception:
     _RAG_METRICS_EMBEDDINGS_AVAILABLE = False
-    def create_embedding(*args, **kwargs):  # type: ignore[misc]
+    def create_embeddings_batch(*args, **kwargs):  # type: ignore[misc]
         raise RuntimeError("Embeddings backend unavailable; install required dependencies")
     def get_embedding_config():  # type: ignore[misc]
         return {"embedding_config": {"default_model_id": ""}}
@@ -92,31 +90,31 @@ class RAGCustomMetrics:
 
         Measures whether all aspects of the query are addressed by retrieved content.
         """
-        # Extract key concepts from query
+        # Use spaces for token boundaries and newlines for document boundaries.
+        context_text = "\n".join(
+            " " + " ".join(re.findall(r"\w+", context.casefold())) + " " for context in retrieved_contexts
+        )
+
+        def covered(concept: str) -> bool:
+            phrase = " ".join(re.findall(r"\w+", concept.casefold()))
+            return bool(phrase) and f" {phrase} " in context_text
+
         query_concepts = await self._extract_concepts(query)
+        covered_concepts = [concept for concept in query_concepts if covered(concept)]
+        coverage_score = len(covered_concepts) / len(query_concepts) if query_concepts else 0.0
 
-        # Check coverage in retrieved contexts
-        covered_concepts = set()
-        context_text = " ".join(retrieved_contexts)
-
-        for concept in query_concepts:
-            if concept.lower() in context_text.lower():
-                covered_concepts.add(concept)
-
-        coverage_score = len(covered_concepts) / len(query_concepts) if query_concepts else 0
-
-        # Additional check with reference answer if provided
         confidence = 0.8
         if reference_answer:
             ref_concepts = await self._extract_concepts(reference_answer)
-            ref_coverage = len(covered_concepts.intersection(ref_concepts)) / len(ref_concepts) if ref_concepts else 0
+            ref_coverage = sum(covered(concept) for concept in ref_concepts) / len(ref_concepts) if ref_concepts else 0.0
             coverage_score = (coverage_score + ref_coverage) / 2
             confidence = 0.9
 
         suggestions = []
         if coverage_score < 0.7:
-            uncovered = set(query_concepts) - covered_concepts
-            suggestions.append(f"Missing coverage for: {', '.join(uncovered)}")
+            uncovered = [concept for concept in query_concepts if concept not in covered_concepts]
+            if uncovered:
+                suggestions.append(f"Missing coverage for: {', '.join(uncovered)}")
             suggestions.append("Consider expanding search parameters or databases")
 
         return CustomMetricResult(
@@ -125,7 +123,7 @@ class RAGCustomMetrics:
             confidence=confidence,
             details={
                 "query_concepts": query_concepts,
-                "covered_concepts": list(covered_concepts),
+                "covered_concepts": covered_concepts,
                 "coverage_percentage": coverage_score * 100
             },
             suggestions=suggestions
@@ -149,27 +147,14 @@ class RAGCustomMetrics:
                 details={"reason": "No contexts retrieved"}
             )
 
-        # Calculate pairwise similarities
-        embeddings = []
-        # Offload embedding calls to a thread so callers can timebox with asyncio.wait_for
-        for context in retrieved_contexts[:10]:  # Limit for performance
-            embedding = await asyncio.to_thread(create_embedding, context, self.embedding_config)
-            embeddings.append(embedding)
-
-        # Convert to numpy array
-        embeddings_array = np.array(embeddings)
-
-        # Calculate diversity as inverse of average similarity
-        similarities = []
-        for i in range(len(embeddings)):
-            for j in range(i + 1, len(embeddings)):
-                sim = cosine_similarity(
-                    embeddings_array[i:i+1],
-                    embeddings_array[j:j+1]
-                )[0][0]
-                similarities.append(sim)
-
-        avg_similarity = np.mean(similarities) if similarities else 0
+        sample = retrieved_contexts[:10]
+        embeddings = await asyncio.to_thread(create_embeddings_batch, sample, self.embedding_config)
+        if len(embeddings) != len(sample):
+            raise ValueError("Embedding batch size does not match the number of sampled contexts.")
+        # sklearn handles zero-norm vectors consistently with pairwise cosine calls.
+        matrix = cosine_similarity(embeddings)
+        pairs = matrix[np.triu_indices(len(sample), k=1)]
+        avg_similarity = float(pairs.mean()) if pairs.size else 0.0
         diversity_score = 1 - avg_similarity
 
         # Source diversity bonus
@@ -196,86 +181,6 @@ class RAGCustomMetrics:
             },
             suggestions=suggestions
         )
-
-    async def evaluate_response_completeness(
-        self,
-        query: str,
-        response: str,
-        expected_elements: Optional[list[str]] = None
-    ) -> CustomMetricResult:
-        """
-        Evaluate completeness of the generated response.
-
-        Checks if the response addresses all aspects of the query.
-        """
-        # Use LLM to evaluate completeness
-        prompt = f"""
-        Evaluate the completeness of this response to the given query.
-
-        Query: {query}
-
-        Response: {response}
-
-        Rate the completeness on a scale of 0-10 where:
-        - 0-3: Response is incomplete, missing major elements
-        - 4-6: Response covers basics but lacks depth
-        - 7-8: Response is mostly complete with minor gaps
-        - 9-10: Response is comprehensive and complete
-
-        Also identify any missing elements.
-
-        Format your response as:
-        Score: [0-10]
-        Missing: [list any missing elements or "None"]
-        """
-
-        try:
-            llm_response = await analyze(prompt, "You are an expert at evaluating response completeness")
-
-            # Parse score
-            score_line = [l for l in llm_response.split('\n') if 'Score:' in l]
-            score = float(score_line[0].split(':')[1].strip()) / 10 if score_line else 0.5
-
-            # Parse missing elements
-            missing_line = [l for l in llm_response.split('\n') if 'Missing:' in l]
-            missing = missing_line[0].split(':')[1].strip() if missing_line else ""
-
-            # Check expected elements if provided
-            if expected_elements:
-                found_elements = [e for e in expected_elements if e.lower() in response.lower()]
-                element_score = len(found_elements) / len(expected_elements)
-                score = (score + element_score) / 2
-
-            suggestions = []
-            if score < 0.7:
-                suggestions.append("Response lacks completeness")
-                if missing and missing != "None":
-                    suggestions.append(f"Consider adding: {missing}")
-
-            return CustomMetricResult(
-                metric_type=MetricType.RESPONSE_COMPLETENESS,
-                score=score,
-                confidence=0.75,
-                details={
-                    "missing_elements": missing,
-                    "expected_elements_found": found_elements if expected_elements else None
-                },
-                suggestions=suggestions
-            )
-
-        except Exception:
-            logger.error("Failed to evaluate completeness; using heuristic fallback")
-            # Fallback to simple heuristic
-            word_count = len(response.split())
-            score = min(1.0, word_count / 200)  # Assume 200 words is complete
-
-            return CustomMetricResult(
-                metric_type=MetricType.RESPONSE_COMPLETENESS,
-                score=score,
-                confidence=0.5,
-                details={"word_count": word_count, "method": "heuristic"},
-                suggestions=["Could not perform deep evaluation"]
-            )
 
     async def evaluate_source_attribution(
         self,
@@ -429,91 +334,19 @@ class RAGCustomMetrics:
             suggestions=suggestions
         )
 
-    async def evaluate_all_metrics(
-        self,
-        query: str,
-        retrieved_contexts: list[str],
-        response: str,
-        sources: Optional[list[dict[str, Any]]] = None,
-        tokens_used: Optional[int] = None,
-        estimated_cost: Optional[float] = None,
-        response_time_ms: Optional[float] = None
-    ) -> dict[str, CustomMetricResult]:
-        """
-        Evaluate all applicable custom metrics.
-        """
-        results = {}
-
-        # Retrieval metrics
-        coverage_task = self.evaluate_retrieval_coverage(query, retrieved_contexts)
-        diversity_task = self.evaluate_retrieval_diversity(retrieved_contexts,
-                                                          [s.get('source') for s in sources] if sources else None)
-
-        # Response metrics
-        completeness_task = self.evaluate_response_completeness(query, response)
-        coherence_task = self.evaluate_response_coherence(response)
-
-        # Attribution metric
-        attribution_task = None
-        if sources:
-            attribution_task = self.evaluate_source_attribution(response, sources)
-
-        # Cost metric
-        cost_task = None
-        if tokens_used and estimated_cost:
-            # Estimate quality from other metrics (simplified)
-            cost_task = self.evaluate_cost_efficiency(tokens_used, 0.75, estimated_cost)
-
-        # Gather all results
-        tasks = [
-            ("coverage", coverage_task),
-            ("diversity", diversity_task),
-            ("completeness", completeness_task),
-            ("coherence", coherence_task)
-        ]
-
-        if attribution_task:
-            tasks.append(("attribution", attribution_task))
-        if cost_task:
-            tasks.append(("cost", cost_task))
-
-        # Execute all evaluations in parallel
-        for name, task in tasks:
-            try:
-                result = await task
-                results[name] = result
-            except Exception:
-                logger.error(f"Failed to evaluate {name}; skipping metric")
-
-        # Add response time metric if provided
-        if response_time_ms:
-            time_score = 1.0 if response_time_ms < 1000 else 0.5 if response_time_ms < 5000 else 0.2
-            results["response_time"] = CustomMetricResult(
-                metric_type=MetricType.RESPONSE_TIME,
-                score=time_score,
-                confidence=1.0,
-                details={"response_time_ms": response_time_ms},
-                suggestions=["Optimize query processing"] if time_score < 0.5 else []
-            )
-
-        return results
-
     async def _extract_concepts(self, text: str) -> list[str]:
-        """Extract key concepts from text."""
-        # Simple implementation - extract noun phrases and important words
-        # In production, use NLP libraries like spaCy
-        import re
+        """Return the first ten distinct content words in reading order."""
 
         # Remove common words
         stop_words = {'the', 'a', 'an', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for',
                      'of', 'with', 'by', 'from', 'as', 'is', 'was', 'are', 'were'}
 
         # Extract words
-        words = re.findall(r'\b\w+\b', text.lower())
+        words = re.findall(r'\b\w+\b', text.casefold())
         concepts = [w for w in words if w not in stop_words and len(w) > 3]
 
         # Return unique concepts
-        return list(set(concepts))[:10]  # Limit to top 10
+        return list(dict.fromkeys(concepts))[:10]  # Limit to top 10
 
     def aggregate_metrics(self, metrics: dict[str, CustomMetricResult]) -> dict[str, Any]:
         """

@@ -4,10 +4,12 @@ import {
   fetchWatchlistJobs,
   fetchWatchlistOutputs,
   fetchWatchlistRuns,
-  fetchWatchlistSources
+  fetchWatchlistSources,
+  getLatestWatchlistBriefing
 } from "@/services/watchlists"
 import type {
   PaginatedResponse,
+  WatchlistBriefingProjection,
   WatchlistJob,
   WatchlistOutput,
   WatchlistRun,
@@ -71,6 +73,7 @@ export interface WatchlistsOverviewHealthModel {
 
 export interface WatchlistsOverviewData {
   fetchedAt: string
+  latestBriefing: WatchlistBriefingProjection | null
   sources: {
     total: number
     healthy: number
@@ -82,6 +85,11 @@ export interface WatchlistsOverviewData {
     total: number
     active: number
     nextRunAt: string | null
+    nextActiveJob: {
+      id: number
+      nextRunAt: string | null
+      timezone: string
+    } | null
     attention: number
   }
   items: {
@@ -260,10 +268,13 @@ const fetchAllPages = async <T>(
 }
 
 export const classifySourceHealth = (source: WatchlistSource): SourceHealthBucket => {
-  if (!source.active) return "inactive"
   const normalized = normalizeStatus(source.status)
+  // The server pauses a feed after repeated failures; that needs the user, unlike one they switched off.
+  if (normalized.startsWith("paused")) return "degraded"
+  if (!source.active) return "inactive"
   if (!normalized) return "unknown"
-  if (normalized.startsWith("error")) return "degraded"
+  if (normalized.startsWith("error") || normalized.startsWith("partial")) return "degraded"
+  if (normalized.startsWith("not modified")) return "healthy"
   if (HEALTHY_SOURCE_STATUSES.has(normalized)) return "healthy"
   if (DEGRADED_SOURCE_STATUSES.has(normalized)) return "degraded"
   return "unknown"
@@ -286,6 +297,21 @@ export const getEarliestNextRunAt = (
   })
 
   return earliestIso
+}
+
+const getEarliestActiveJob = (jobs: WatchlistJob[]): WatchlistsOverviewData["jobs"]["nextActiveJob"] => {
+  const active = jobs.filter((job) => job.active)
+  if (!active.length) return null
+  const scheduled = active
+    .map((job) => ({ job, epochMs: parseEpochMs(job.next_run_at) }))
+    .filter((entry): entry is { job: WatchlistJob; epochMs: number } => entry.epochMs !== null)
+    .sort((left, right) => left.epochMs - right.epochMs)
+  const job = scheduled[0]?.job || active[0]
+  return {
+    id: job.id,
+    nextRunAt: job.next_run_at || null,
+    timezone: job.timezone || "UTC"
+  }
 }
 
 const classifyOutputsAttention = (
@@ -409,13 +435,14 @@ export const getOverviewTabBadges = (
 }
 
 export const fetchWatchlistsOverviewData = async (
-  params: FetchWatchlistsOverviewParams = {}
+  params: FetchWatchlistsOverviewParams = {},
+  signal?: AbortSignal
 ): Promise<WatchlistsOverviewData> => {
   const scopedParams = params.watchlist_id != null
     ? { watchlist_id: params.watchlist_id }
     : {}
   const unreadAlertsRequest = params.watchlist_id != null
-    ? fetchWatchlistContentAlerts(params.watchlist_id, { status: "unread", page: 1, size: 1 })
+    ? fetchWatchlistContentAlerts(params.watchlist_id, { status: "unread", page: 1, size: 1 }, signal)
     : Promise.resolve({ items: [], total: 0 })
   const [
     sourcesResult,
@@ -426,17 +453,19 @@ export const fetchWatchlistsOverviewData = async (
     pendingResult,
     failedResult,
     recentRunsResult,
-    outputsResult
+    outputsResult,
+    latestBriefing
   ] = await Promise.all([
-    fetchAllPages((pageParams) => fetchWatchlistSources({ ...scopedParams, ...pageParams })),
-    fetchAllPages((pageParams) => fetchWatchlistJobs({ ...scopedParams, ...pageParams })),
-    fetchScrapedItems({ ...scopedParams, reviewed: false, page: 1, size: 1 }),
+    fetchAllPages((pageParams) => fetchWatchlistSources({ ...scopedParams, ...pageParams }, signal)),
+    fetchAllPages((pageParams) => fetchWatchlistJobs({ ...scopedParams, ...pageParams }, signal)),
+    fetchScrapedItems({ ...scopedParams, reviewed: false, page: 1, size: 1 }, signal),
     unreadAlertsRequest,
-    fetchWatchlistRuns({ ...scopedParams, q: "running", page: 1, size: 1 }),
-    fetchWatchlistRuns({ ...scopedParams, q: "pending", page: 1, size: 1 }),
-    fetchWatchlistRuns({ ...scopedParams, q: "failed", page: 1, size: 5 }),
-    fetchWatchlistRuns({ ...scopedParams, page: 1, size: 10 }),
-    fetchWatchlistOutputs({ ...scopedParams, page: 1, size: 100 })
+    fetchWatchlistRuns({ ...scopedParams, q: "running", page: 1, size: 1 }, signal),
+    fetchWatchlistRuns({ ...scopedParams, q: "pending", page: 1, size: 1 }, signal),
+    fetchWatchlistRuns({ ...scopedParams, q: "failed", page: 1, size: 5 }, signal),
+    fetchWatchlistRuns({ ...scopedParams, page: 1, size: 10 }, signal),
+    fetchWatchlistOutputs({ ...scopedParams, page: 1, size: 100 }, signal),
+    getLatestWatchlistBriefing(scopedParams, signal)
   ])
 
   let healthy = 0
@@ -458,7 +487,10 @@ export const fetchWatchlistsOverviewData = async (
   )
   const activeJobs = jobs.filter((job) => job.active).length
   const jobsWithoutSchedule = jobs.filter(
-    (job) => job.active && parseEpochMs(job.next_run_at) == null
+    (job) =>
+      job.active &&
+      Boolean(job.schedule_expr?.trim() || job.wf_schedule_id?.trim()) &&
+      parseEpochMs(job.next_run_at) == null
   ).length
   const recentFailed = (Array.isArray(failedResult.items) ? failedResult.items : [])
     .slice(0, 5)
@@ -510,6 +542,7 @@ export const fetchWatchlistsOverviewData = async (
 
   return {
     fetchedAt: new Date().toISOString(),
+    latestBriefing,
     sources: {
       total: asFiniteNumber(sourcesResult.total, sourcesResult.items.length),
       healthy,
@@ -521,6 +554,7 @@ export const fetchWatchlistsOverviewData = async (
       total: asFiniteNumber(jobsResult.total, jobs.length),
       active: activeJobs,
       nextRunAt: getEarliestNextRunAt(jobs),
+      nextActiveJob: getEarliestActiveJob(jobs),
       attention: jobsWithoutSchedule
     },
     items: {

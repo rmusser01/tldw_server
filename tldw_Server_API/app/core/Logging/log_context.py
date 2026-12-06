@@ -16,13 +16,13 @@ the fields) and returns a bound logger for convenience.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import re
+import uuid
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
 from loguru import logger
-
-from tldw_Server_API.app.core.Security.request_id_middleware import _clean_request_id
 
 try:
     # Optional import for FastAPI Request type annotation
@@ -30,12 +30,45 @@ try:
 except ImportError:  # pragma: no cover - typing aid only
     Request = None  # type: ignore
 
+SAFE_REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+MAX_REQUEST_ID_LENGTH = 128
+
+
+def _generate_request_id() -> str:
+    return str(uuid.uuid4())
+
+
+def _clean_id(value: str | None, generator: Callable[[], str]) -> str:
+    if not value:
+        return generator()
+
+    candidate = value.strip()
+    if not candidate:
+        return generator()
+
+    if len(candidate) > MAX_REQUEST_ID_LENGTH or not SAFE_REQUEST_ID_PATTERN.fullmatch(candidate):
+        return generator()
+
+    return candidate
+
+
+def _clean_request_id(value: str | None) -> str:
+    return _clean_id(value, _generate_request_id)
+
+
 _LOG_CONTEXT_NONCRITICAL_EXCEPTIONS = (
     AttributeError,
     KeyError,
     RuntimeError,
     TypeError,
     ValueError,
+)
+
+_TRACEPARENT_RE = re.compile(
+    r"^00-"
+    r"(?P<trace_id>[0-9a-fA-F]{32})-"
+    r"(?P<span_id>[0-9a-fA-F]{16})-"
+    r"(?P<trace_flags>[0-9a-fA-F]{2})$"
 )
 
 
@@ -95,6 +128,7 @@ def ensure_traceparent(request: Any) -> str:
             or headers.get("TRACEPARENT")
             or ""
         )
+        tp = _clean_traceparent(tp)
         if tp:
             try:
                 request.state.traceparent = tp  # type: ignore[attr-defined]
@@ -103,6 +137,21 @@ def ensure_traceparent(request: Any) -> str:
         return tp
     except _LOG_CONTEXT_NONCRITICAL_EXCEPTIONS:
         return ""
+
+
+def _clean_traceparent(value: Any) -> str:
+    """Validate and normalize an inbound W3C traceparent header value."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    match = _TRACEPARENT_RE.fullmatch(raw)
+    if not match:
+        return ""
+    trace_id = match.group("trace_id")
+    span_id = match.group("span_id")
+    if int(trace_id, 16) == 0 or int(span_id, 16) == 0:
+        return ""
+    return raw.lower()
 
 
 def get_ps_logger(

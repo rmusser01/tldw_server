@@ -13,7 +13,15 @@ vi.mock("@/services/background-proxy", () => ({
 
 vi.mock("@/utils/safe-storage", () => ({
   createSafeStorage: () => ({
-    get: vi.fn(async () => null),
+    get: vi.fn(async (key: string) => key === "tldwConfig" ? {
+      serverUrl: "https://characters.test",
+      authMode: "single-user",
+      authSource: "manual",
+      apiKey: "character-test-api-key",
+      credentialSource: "manual",
+      apiKeyPersistence: "device",
+      apiKeyServerOrigin: "https://characters.test"
+    } : null),
     set: vi.fn(async () => undefined),
     remove: vi.fn(async () => undefined)
   }),
@@ -99,5 +107,26 @@ describe("TldwApiClient character delete", () => {
     expect(
       calls.some((request) => request.method === "DELETE" && request.path?.includes("/api/v1/characters/123"))
     ).toBe(false)
+  })
+
+  it("adds expected_version to updates only when the caller supplies the loaded version", async () => {
+    mocks.bgRequest.mockResolvedValue({ id: "123" })
+
+    const client = new TldwApiClient()
+    await client.updateCharacter("123", { name: "Saved from editor" }, 0)
+    await client.updateCharacter("124", { name: "No loaded version" })
+
+    expect(mocks.bgRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: "/api/v1/characters/123?expected_version=0",
+        method: "PUT"
+      })
+    )
+    expect(mocks.bgRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: "/api/v1/characters/124",
+        method: "PUT"
+      })
+    )
   })
 })

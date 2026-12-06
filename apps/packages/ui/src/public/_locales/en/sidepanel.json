@@ -1,4 +1,7 @@
 {
+  "chat_restoreFailed": {
+    "message": "Could not restore your saved chat. Retry to load it."
+  },
   "tooltip_embed": {
     "message": "It may take a few minutes to embed the page. Please wait..."
   },
@@ -65,6 +68,9 @@
   "header_openSettingsAria": {
     "message": "Open settings"
   },
+  "header_openFlashcards": {
+    "message": "Flashcards"
+  },
   "header_tempPill": {
     "message": "Temp"
   },
@@ -108,13 +114,13 @@
     "message": "Search & Vision"
   },
   "controlRow_webSearch": {
-    "message": "Web Search"
+    "message": "Web search"
   },
   "controlRow_vision": {
     "message": "Vision"
   },
   "controlRow_visionDisabledKnowledge": {
-    "message": "Disable Knowledge Search to use Vision"
+    "message": "Turn off Search & Context to use Vision"
   },
   "controlRow_visionTooltip": {
     "message": "Enable Vision to analyze images"
@@ -153,7 +159,7 @@
     "message": "More tools"
   },
   "toolbar_knowledgeSearch": {
-    "message": "Knowledge Search"
+    "message": "Search & Context"
   },
   "composer_connectHint": {
     "message": "Connect to your tldw server in Settings to send messages."
@@ -168,13 +174,13 @@
     "message": "Enable temporary mode?"
   },
   "composer_tempChatConfirmContent": {
-    "message": "This will clear your current conversation. Messages won't be saved."
+    "message": "This will clear your current conversation. New Temporary messages can remain on this device across reloads until you close or clear the chat. They will not be added to server history."
   },
   "composer_tempChatDisableConfirmTitle": {
     "message": "Disable temporary mode?"
   },
   "composer_tempChatDisableConfirmContent": {
-    "message": "This will clear your current conversation. Messages will start saving again."
+    "message": "This will clear your current Temporary conversation. New messages can be stored in chat history."
   },
   "composer_tempChatDisabledClearedMessages": {
     "message": "Temporary chat disabled. Previous messages cleared."
@@ -187,6 +193,15 @@
   },
   "composer_clearQueueConfirmContent": {
     "message": "This will delete {{count}} queued message(s) that haven't been sent yet."
+  },
+  "composer_documentHandoffFailedTitle": {
+    "message": "Could not open documents in chat"
+  },
+  "composer_documentHandoffFailedDescription": {
+    "message": "Try again, or remove the files and open chat without them."
+  },
+  "composer_documentPreflightFailed": {
+    "message": "Document preflight failed. Try again or remove the file."
   },
   "notification_ingestSent": {
     "message": "Sent to tldw server"
@@ -339,10 +354,10 @@
     "message": "Search"
   },
   "rag_show": {
-    "message": "Show Knowledge Search"
+    "message": "Show Search & Context"
   },
   "rag_hide": {
-    "message": "Hide Knowledge Search"
+    "message": "Hide Search & Context"
   },
   "rag_addTagPlaceholder": {
     "message": "Add tag (Enter)"
@@ -387,7 +402,7 @@
     "message": "Dismiss"
   },
   "errors_privateModeTitle": {
-    "message": "tldw Assistant can't save data"
+    "message": "tldw can't save data"
   },
   "errors_privateModeDescription": {
     "message": "Firefox Private Mode does not support saving chat history. Temporary chat is enabled by default. More fixes coming soon."
@@ -482,6 +497,12 @@
   "controlRow_mcpToolsEmpty": {
     "message": "No MCP tools available"
   },
+  "contextMenu_movedChatToTrash": {
+    "message": "Moved \"{{title}}\" to Trash."
+  },
+  "contextMenu_moveToTrash": {
+    "message": "Move to Trash"
+  },
   "contextMenu_status": {
     "message": "Status"
   },
@@ -575,6 +596,9 @@
   "multiSelect_deleteSuccess": {
     "message": "Chats moved to trash."
   },
+  "multiSelect_restoreSuccess": {
+    "message": "Chats restored."
+  },
   "multiSelect_localOnlyClosed": {
     "message": "{{count}} local chat(s) were closed."
   },
@@ -585,7 +609,7 @@
     "message": "Search all settings"
   },
   "knowledge_title": {
-    "message": "Knowledge Search"
+    "message": "Search & Context"
   },
   "knowledge_tabs_search": {
     "message": "Search"
@@ -627,10 +651,10 @@
     "message": "Notes"
   },
   "rag_sources_characters": {
-    "message": "Story Characters"
+    "message": "Characters"
   },
   "rag_sources_chats": {
-    "message": "Conversations"
+    "message": "Chats"
   },
   "rag_sources_kanban": {
     "message": "Task Boards"
@@ -744,7 +768,7 @@
     "message": "Enable generation"
   },
   "rag_enableGenerationHelper": {
-    "message": "Generate answers from retrieved context"
+    "message": "Chat answers from your sources. QA search writes one only when you click Generate answer."
   },
   "rag_strictExtractive": {
     "message": "Strict extractive"
@@ -1236,7 +1260,7 @@
     "message": "File Search"
   },
   "knowledge_tabs_label": {
-    "message": "Knowledge panel sections"
+    "message": "Search & Context sections"
   },
   "knowledge_tabs_contextBadge": {
     "message": "{{count}} items attached"
@@ -1261,6 +1285,21 @@
   },
   "qaSearch_insertAnswer": {
     "message": "Insert answer"
+  },
+  "qaSearch_generateAnswer": {
+    "message": "Generate answer"
+  },
+  "qaSearch_generatingAnswer": {
+    "message": "Generating answer…"
+  },
+  "qaSearch_noAnswerGenerated": {
+    "message": "No answer was generated from these sources."
+  },
+  "qaSearch_generateAnswerFailed": {
+    "message": "Couldn't generate an answer. Try again, or check the model in Settings."
+  },
+  "qaSearch_answerReady": {
+    "message": "Answer ready."
   },
   "qaSearch_copyChunk": {
     "message": "Copy chunk"
@@ -1371,7 +1410,7 @@
     "message": "Choose a Persona Visual or Codex/Petdex archive with a supported zip media type."
   },
   "personaGarden_visuals_builder_heading": {
-    "message": "Buddy builder"
+    "message": "Choose an avatar"
   },
   "personaGarden_visuals_builder_sourceStep": {
     "message": "Choose a source"
@@ -1389,7 +1428,7 @@
     "message": "Activate"
   },
   "personaGarden_visuals_builder_bundledSource": {
-    "message": "Bundled Buddy"
+    "message": "Browse ready-made avatars"
   },
   "personaGarden_visuals_builder_codexImportSource": {
     "message": "Import Codex/Petdex pet"
@@ -1443,12 +1482,7 @@
     "message": "No core states available."
   },
   "personaGarden_visuals_builder_configure_animationLabel": {
-    "message": "$state$ animation",
-    "placeholders": {
-      "state": {
-        "content": "$1"
-      }
-    }
+    "message": "{{state}} animation"
   },
   "personaGarden_visuals_builder_configure_requiredTag": {
     "message": "required"
@@ -1500,5 +1534,724 @@
   },
   "personaGarden_visuals_builder_configure_advancedHint": {
     "message": "Use the advanced manifest controls below for inline edits to animations, fallbacks, and trigger rows."
+  },
+  "header_openFullChatWebui": {
+    "message": "Open full chat in WebUI"
+  },
+  "header_openFullChatWebuiDescription": {
+    "message": "Opens /chat in a new tab. Use Continue in WebUI from the composer tools to carry a draft or page context."
+  },
+  "header_openFullChatWebuiRouteOnlyDescription": {
+    "message": "Opens /chat in a new tab without transferring the current draft or page context."
+  },
+  "flashcards_opening": {
+    "message": "Opening Flashcards"
+  },
+  "flashcards_openedInTab": {
+    "message": "Flashcards opens in the full extension workspace so review, import, and deck management have enough room."
+  },
+  "flashcards_openAgain": {
+    "message": "Open Flashcards"
+  },
+  "controlRow_openCharacterChatInFullUI": {
+    "message": "Open Character Chat in full app"
+  },
+  "controlRow_openFullAppDescription": {
+    "message": "Opens /chat in a new tab. Use Continue in WebUI to carry a draft or page context."
+  },
+  "controlRow_openRolePlayFullAppDescription": {
+    "message": "Opens /chat in a new tab with the active role-play route. Use Continue in WebUI to carry a draft or page context."
+  },
+  "clipper_enrichmentFailed": {
+    "message": "The clip was saved, but clip analysis could not be stored."
+  },
+  "clipper_analyzeNowLabel": {
+    "message": "Analyze now"
+  },
+  "knowledge_scopeNote": {
+    "message": "Search and insert context for this chat. Open /knowledge for the full QA workspace."
+  },
+  "personaGarden_visuals_importPreviewUnsupportedExtension": {
+    "message": "Choose a {{extension}} archive exported from Persona Visual Packs."
+  },
+  "personaGarden_visuals_importPreviewUnsupportedMimeType": {
+    "message": "Choose a Persona Visual pack archive with a supported zip media type."
+  },
+  "personaGarden_visuals_builder_eyebrow": {
+    "message": "Persona visuals"
+  },
+  "personaGarden_visuals_builder_description": {
+    "message": "Choose artwork for {{persona}}. You can review each draft before activating it."
+  },
+  "personaGarden_visuals_builder_stepperAria": {
+    "message": "Avatar builder steps"
+  },
+  "personaGarden_visuals_builder_bundledSourceHelp": {
+    "message": "Start from one of the reviewed Basic defaults."
+  },
+  "personaGarden_visuals_builder_codexImportHelp": {
+    "message": "Reuse a Codex-compatible pet archive."
+  },
+  "personaGarden_visuals_builder_codexImportDetail": {
+    "message": "Use a Codex/Petdex .zip with pet.json or petjson.json and a compatible spritesheet."
+  },
+  "personaGarden_visuals_builder_nativeImportHelp": {
+    "message": "Restore or move a native Persona Visual archive."
+  },
+  "personaGarden_visuals_builder_nativeImportDetail": {
+    "message": "Use a .tldw-persona-vpack archive exported from Persona Visual Packs."
+  },
+  "personaGarden_visuals_builder_librarySource": {
+    "message": "Use library pack"
+  },
+  "personaGarden_visuals_builder_librarySourceHelp": {
+    "message": "Attach a saved visual pack already in your library."
+  },
+  "personaGarden_visuals_builder_duplicateSource": {
+    "message": "Duplicate from persona"
+  },
+  "personaGarden_visuals_builder_duplicateSourceHelp": {
+    "message": "Copy a pack from another persona into this one."
+  },
+  "personaGarden_visuals_builder_blankSource": {
+    "message": "Start blank"
+  },
+  "personaGarden_visuals_builder_blankSourceHelp": {
+    "message": "Create a draft when the avatar needs custom states."
+  },
+  "personaGarden_visuals_builder_blankHelp": {
+    "message": "Blank drafts use the existing title and create-draft controls below."
+  },
+  "personaGarden_visuals_builder_libraryHelp": {
+    "message": "Use the existing library panel below to attach or duplicate saved packs."
+  },
+  "personaGarden_visuals_builder_duplicateHelp": {
+    "message": "Use the existing duplicate controls below to copy a pack from another persona."
+  },
+  "personaGarden_visuals_builder_defaultCatalog": {
+    "message": "Choose a bundled default"
+  },
+  "personaGarden_visuals_builder_basicTier": {
+    "message": "Basic defaults"
+  },
+  "personaGarden_visuals_builder_intermediateTier": {
+    "message": "Intermediate production packets"
+  },
+  "personaGarden_visuals_builder_intricateTier": {
+    "message": "Intricate production packets"
+  },
+  "personaGarden_visuals_builder_recommendedTag": {
+    "message": "recommended"
+  },
+  "personaGarden_visuals_builder_recommendedStarter": {
+    "message": "Recommended"
+  },
+  "personaGarden_visuals_builder_productionPacket": {
+    "message": "Production packet"
+  },
+  "personaGarden_visuals_builder_copyRecommended": {
+    "message": "Copy as draft"
+  },
+  "personaGarden_visuals_builder_copyPacket": {
+    "message": "Copy production packet"
+  },
+  "personaGarden_visuals_builder_activePackFallback": {
+    "message": "Active avatar"
+  },
+  "personaGarden_visuals_builder_packCount": {
+    "message": "{{count}} packs"
+  },
+  "personaGarden_visuals_builder_review_needsReviewTag": {
+    "message": "needs review"
+  },
+  "personaGarden_visuals_builder_review_previewHeading": {
+    "message": "Draft preview"
+  },
+  "personaGarden_visuals_builder_review_previewFallback": {
+    "message": "Avatar preview"
+  },
+  "personaGarden_visuals_builder_review_atlasHeading": {
+    "message": "Atlas metadata"
+  },
+  "personaGarden_visuals_builder_review_requiredStates": {
+    "message": "Required states"
+  },
+  "personaGarden_visuals_builder_review_movementStates": {
+    "message": "Movement states"
+  },
+  "personaGarden_visuals_builder_review_customStates": {
+    "message": "Custom states"
+  },
+  "personaGarden_visuals_builder_review_warnings": {
+    "message": "Warnings"
+  },
+  "personaGarden_visuals_builder_review_blockers": {
+    "message": "Activation blockers"
+  },
+  "personaGarden_visuals_importPreviewTerminalStatus": {
+    "message": "Import preview {{status}} during {{stage}}."
+  },
+  "personaGarden_visuals_importPreviewBlocked": {
+    "message": "Import preview completed with blockers. Review diagnostics before committing."
+  },
+  "personaGarden_visuals_importPreviewCompleted": {
+    "message": "Import preview completed. Review the draft plan before committing."
+  },
+  "personaGarden_visuals_importPreviewQueued": {
+    "message": "Import preview queued. Refresh to check validation status."
+  },
+  "personaGarden_visuals_importPreviewProcessing": {
+    "message": "Import preview is processing{{stageSuffix}}"
+  },
+  "personaGarden_visuals_importPreviewStatus": {
+    "message": "Import preview {{status}}: {{stage}}"
+  },
+  "personaGarden_visuals_importPreviewQueuedStatus": {
+    "message": "Import preview queued."
+  },
+  "personaGarden_visuals_importCommitTerminalStatus": {
+    "message": "Import commit {{status}} during {{stage}}."
+  },
+  "personaGarden_visuals_importCommitCompleted": {
+    "message": "Import commit completed. Review and activate the new draft when ready."
+  },
+  "personaGarden_visuals_importCommitQueued": {
+    "message": "Import commit queued. Refresh to check draft creation status."
+  },
+  "personaGarden_visuals_importCommitProcessing": {
+    "message": "Import commit is processing{{stageSuffix}}"
+  },
+  "personaGarden_visuals_importCommitStatus": {
+    "message": "Import commit {{status}}: {{stage}}"
+  },
+  "personaGarden_visuals_importCommitQueuedStatus": {
+    "message": "Import commit queued. Imported packs remain drafts until activated."
+  },
+  "personaGarden_visuals_starterHeading": {
+    "message": "Default starter pack"
+  },
+  "personaGarden_visuals_starterDescription": {
+    "message": "Copy a bundled sprite-frame pack as a draft, then review and activate it."
+  },
+  "personaGarden_visuals_starterCopiedDraft": {
+    "message": "Starter pack copied as a draft. Review and activate it when ready."
+  },
+  "personaGarden_visuals_starterCopyError": {
+    "message": "Failed to copy bundled starter pack."
+  },
+  "personaGarden_visuals_starterSelectLabel": {
+    "message": "Starter"
+  },
+  "personaGarden_visuals_starterDraftTitleLabel": {
+    "message": "Draft title"
+  },
+  "personaGarden_visuals_starterCopyAsDraft": {
+    "message": "Copy as draft"
+  },
+  "personaGarden_visuals_starterAssetUnit": {
+    "message": "assets"
+  },
+  "personaGarden_visuals_starterBytesUnit": {
+    "message": "bytes"
+  },
+  "personaGarden_visuals_setup_activeDescription": {
+    "message": "An avatar is active for this persona."
+  },
+  "personaGarden_visuals_setup_activeTag": {
+    "message": "active"
+  },
+  "personaGarden_visuals_setup_blankDescription": {
+    "message": "Start blank when this persona needs custom states, poses, or assets instead of a bundled starter."
+  },
+  "personaGarden_visuals_setup_blankTag": {
+    "message": "blank"
+  },
+  "personaGarden_visuals_setup_bundledDefault": {
+    "message": "Bundled default"
+  },
+  "personaGarden_visuals_setup_catalogUnavailable": {
+    "message": "Starter catalog unavailable."
+  },
+  "personaGarden_visuals_setup_checkingDefaults": {
+    "message": "Checking bundled defaults."
+  },
+  "personaGarden_visuals_setup_chooseAnotherDefault": {
+    "message": "Choose another default"
+  },
+  "personaGarden_visuals_setup_compactEyebrow": {
+    "message": "Avatar"
+  },
+  "personaGarden_visuals_setup_compactHelp": {
+    "message": "Open the avatar builder in Persona Garden to choose, import, review, and activate visuals."
+  },
+  "personaGarden_visuals_setup_copyTag": {
+    "message": "copy"
+  },
+  "personaGarden_visuals_setup_defaultCountMany": {
+    "message": "{{count}} bundled defaults available."
+  },
+  "personaGarden_visuals_setup_defaultCountOne": {
+    "message": "1 bundled default available."
+  },
+  "personaGarden_visuals_setup_defaultCountUnknown": {
+    "message": "Bundled default count unavailable."
+  },
+  "personaGarden_visuals_setup_defaultCountZero": {
+    "message": "No bundled defaults available."
+  },
+  "personaGarden_visuals_setup_defaultFallbackDescription": {
+    "message": "Copy the recommended starter as a draft."
+  },
+  "personaGarden_visuals_setup_draftsDescription": {
+    "message": "Draft visual packs are ready to review. Activate one when it matches this persona."
+  },
+  "personaGarden_visuals_setup_emptyDescription": {
+    "message": "No avatar is active for this persona. Choose a starter path to create an inactive pack for review."
+  },
+  "personaGarden_visuals_setup_emptyPack": {
+    "message": "Empty pack"
+  },
+  "personaGarden_visuals_setup_firstRunTag": {
+    "message": "first run"
+  },
+  "personaGarden_visuals_setup_heading": {
+    "message": "Avatar setup"
+  },
+  "personaGarden_visuals_setup_importDescription": {
+    "message": "Import a visual pack through the existing preview flow, then review and enable it when ready."
+  },
+  "personaGarden_visuals_setup_importPack": {
+    "message": "Import pack"
+  },
+  "personaGarden_visuals_setup_loadingDefaults": {
+    "message": "Loading bundled defaults."
+  },
+  "personaGarden_visuals_setup_openVisuals": {
+    "message": "Open avatar builder"
+  },
+  "personaGarden_visuals_setup_optionalTag": {
+    "message": "optional"
+  },
+  "personaGarden_visuals_setup_portableArchive": {
+    "message": "Portable archive"
+  },
+  "personaGarden_visuals_setup_previewTag": {
+    "message": "preview"
+  },
+  "personaGarden_visuals_setup_recommendedDefault": {
+    "message": "Recommended default"
+  },
+  "personaGarden_visuals_setup_reviewTag": {
+    "message": "review"
+  },
+  "personaGarden_visuals_setup_startBlank": {
+    "message": "Start blank"
+  },
+  "personaGarden_visuals_setup_useDefault": {
+    "message": "Use default"
+  },
+  "persona_setupLiveDetourNotice": {
+    "message": "Finish this live test, then return to setup."
+  },
+  "persona_setupVisualDetourNotice": {
+    "message": "Review visual setup, then return to assistant setup."
+  },
+  "persona_returnToSetup": {
+    "message": "Return to setup"
+  },
+  "personaGarden": {
+    "visuals": {
+      "builder": {
+        "heading": "Choose an avatar",
+        "description": "Choose artwork for {{persona}}. You can review each draft before activating it.",
+        "defaultCatalog": "Choose a ready-made avatar",
+        "bundledSource": "Browse ready-made avatars",
+        "bundledSourceHelp": "Return to the artwork gallery.",
+        "otherSources": "Import or customize an avatar",
+        "galleryHelp": "Preview the artwork, then copy an avatar to review and activate it.",
+        "loading": "Loading avatars…",
+        "previewUnavailable": "Preview unavailable. Retry to view this avatar.",
+        "retryPreview": "Retry preview",
+        "loadingPreview": "Loading artwork…",
+        "previewLabel": "preview",
+        "needsArtwork": "Template only. Add artwork before activation.",
+        "readyArtwork": "Artwork included",
+        "template": "Custom template",
+        "copyTemplate": "Copy template as draft",
+        "customTemplates": "Custom artwork templates",
+        "catalogEmpty": "No ready-made avatars are available on this server. Import a pack or create your own below.",
+        "active": "Active",
+        "blankHelp": "Name your custom draft in the advanced creation section below.",
+        "libraryHelp": "Choose a saved pack in the library section below.",
+        "duplicateHelp": "Choose a persona and pack in the duplicate section below.",
+        "choicesFor": "Avatar choices for {{persona}}"
+      },
+      "advancedCreation": "Manage packs and advanced creation",
+      "identityArtwork": "Identity artwork"
+    },
+    "profile": {
+      "description": "Edit this persona’s voice, behavior, and setup. Your connected conversation keeps its current persona."
+    },
+    "setup": {
+      "steps": {
+        "archetype": "Choose an archetype",
+        "persona": "Choose persona",
+        "voice": "Configure voice",
+        "commands": "Add commands",
+        "safety": "Review safety",
+        "test": "Run a test"
+      },
+      "complete": "Complete",
+      "inProgress": "In progress",
+      "notStarted": "Not started",
+      "newPersonaName": "New persona name"
+    }
+  },
+  "persona": {
+    "editingPersona": "Editing persona",
+    "unnamedPersona": "Unnamed persona",
+    "connectedWith": "Connected with",
+    "startWith": "Start with",
+    "selectedSession": "Selected conversation",
+    "conversation": "Conversation",
+    "sessionConnected": "Connected",
+    "sessionDisconnected": "Disconnected",
+    "messageLabel": "Message persona",
+    "liveSessionContinues": "Your live conversation continues with",
+    "currentConversation": "Current conversation"
+  },
+  "buddyManagement": {
+    "defaultSaved": "Workspace default saved. Avatar attachment was not confirmed: ",
+    "saveFailed": "Could not apply. Your selection is retained; refresh and retry.",
+    "title": "Avatar settings",
+    "cancel": "Cancel",
+    "apply": "Apply",
+    "intro": "Choose an avatar and where it belongs. The avatar’s artwork doesn’t change the conversation’s Persona.",
+    "currentPersona": "Conversation Persona",
+    "personaUnavailable": "Persona unavailable",
+    "none": "None",
+    "finishSelection": "Apply or cancel your avatar changes before editing conversation settings.",
+    "editConversation": "Edit conversation Persona & behavior",
+    "retry": "Retry",
+    "loading": "Loading available choices…",
+    "searchBuddies": "Find an avatar",
+    "yourBuddies": "Your avatars",
+    "use": "Use",
+    "loadMoreBuddies": "Load more avatars",
+    "gallery": "Choose a ready-made avatar",
+    "importAvatarPack": "Import an avatar pack",
+    "chooseAvatarPack": "Choose avatar pack",
+    "importAvatarHelp": "Choose a .tldw-persona-vpack file, review it, then select Apply.",
+    "reviewingArchive": "Checking avatar pack…",
+    "reviewFailed": "Could not review the avatar pack.",
+    "importAvatarContents": "{{assets}} artwork files · {{states}} states",
+    "artworkCreator": "Creator",
+    "artworkLicense": "Licence",
+    "artworkSource": "Source",
+    "artworkNotices": "Artwork notices",
+    "clearAvatarPack": "Remove pack selection",
+    "artworkSavedRetry": "Avatar saved to Your avatars. Refresh and try attaching it again. ",
+    "attachment": "Attach to",
+    "scope": "Scope",
+    "oneConversation": "One conversation",
+    "workspace": "Workspace",
+    "location": "Conversation location",
+    "global": "Outside a workspace",
+    "conversation": "Conversation",
+    "chooseConversation": "Choose a conversation",
+    "moreConversations": "Load more conversations",
+    "noConversations": "Start a conversation in Console, then return here to attach your avatar. Workspace attachments can be selected before conversations exist.",
+    "conversationPersona": "The conversation keeps its current Persona. Use conversation settings to change its identity or behavior.",
+    "chooseWorkspace": "Choose a workspace",
+    "defaultPersona": "Default Persona for new conversations",
+    "unavailablePersona": "Saved Persona unavailable",
+    "newOnly": "Applies to new conversations only. Existing conversations and explicit choices keep their identity. Changed defaults use read-only memory; advanced memory settings remain in workspace settings.",
+    "workspaceVoice": "Workspace mode names each conversation and can read responses aloud. Microphone input is available only for a single conversation.",
+    "selected": "Selected",
+    "useBuddy": "Use this avatar",
+    "licenceInfo": "Artwork licence",
+    "entry": "Avatar",
+    "dictationFailed": "Dictation unavailable. Check audio settings or type your reply.",
+    "changedTarget": "Attachment changed. Refresh before replying.",
+    "sendFailed": "Reply could not be confirmed. Your draft is retained. Retry uses the same request identity.",
+    "interaction": "Avatar conversation",
+    "queued": "Queued",
+    "working": "Working",
+    "stop": "Stop",
+    "newResults": "New conversation results",
+    "newResult": "New response",
+    "markRead": "Mark read",
+    "turnFailed": "The reply did not complete. Check the conversation before retrying; earlier effects may already be saved.",
+    "olderTurns": "Load older reply status",
+    "transcript": "Conversation history",
+    "you": "You",
+    "assistant": "Assistant",
+    "emptyTranscript": "No messages loaded yet.",
+    "replyTo": "Reply to",
+    "stopDictation": "Finish dictation",
+    "dictate": "Dictate a reply",
+    "send": "Send",
+    "replySettings": "Reply model settings",
+    "modelOverride": "Model override (optional)",
+    "savedModel": "Use conversation setting",
+    "providerOverride": "Provider override (optional)",
+    "savedProvider": "Use conversation setting",
+    "selectToReply": "Choose a conversation above to read context or reply.",
+    "readResponses": "Read new responses aloud",
+    "resumeSpeech": "Resume speech",
+    "pauseSpeech": "Pause speech",
+    "skipSpeech": "Skip",
+    "speechQueued": "queued",
+    "targetUnavailable": "Target unavailable",
+    "open": "Open",
+    "newResponses": "new responses",
+    "move": "Move avatar with arrow keys",
+    "moveHint": "Drag to move, or focus and use arrow keys. Home resets position.",
+    "repair": "Avatar attachment needs attention",
+    "workspaceScope": "Attached to workspace",
+    "conversationScope": "Attached to conversation",
+    "replyTarget": "Reply to conversation",
+    "options": "Avatar options",
+    "expressions": "Expressions",
+    "dynamic": "Dynamic",
+    "static": "Static",
+    "reducedMotion": "Reduced motion is on; expressions remain static.",
+    "resetPosition": "Reset position",
+    "manage": "Manage avatar",
+    "detach": "Detach avatar"
+  },
+  "multiSelect_organizationLoadError": {
+    "message": "Unable to load folders and tags for this account."
+  },
+  "multiSelect_organizationRefreshRequired": {
+    "message": "Refresh folders and tags for this account."
+  },
+  "multiSelect_tagsApplyPartialError": {
+    "message": "Some tags could not be created or applied. Your selection is kept so you can try again."
+  },
+  "multiSelect_folderApplyPartialError": {
+    "message": "Some chats could not be added to folders. Your selection is kept so you can try again."
+  },
+  "folderPicker_createError": {
+    "message": "Unable to create the folder. Try again."
+  },
+  "greetingPicker_opening": {
+    "message": "{{name}} opening"
+  },
+  "greetingPicker_character": {
+    "message": "AI character"
+  },
+  "greetingPicker_previewHelp": {
+    "message": "Choose who begins. Previewing an opening does not add a message."
+  },
+  "greetingPicker_start": {
+    "message": "Start with this greeting"
+  },
+  "greetingPicker_starting": {
+    "message": "Saving opening…"
+  },
+  "greetingPicker_ownMessage": {
+    "message": "Start with your message"
+  },
+  "greetingPicker_firstMessage": {
+    "message": "Write the first message"
+  },
+  "greetingPicker_loading": {
+    "message": "Loading character opening…"
+  },
+  "greetingPicker_retry": {
+    "message": "Retry loading opening"
+  },
+  "greetingPicker_unavailable": {
+    "message": "Could not refresh this card. Review the connection before saving an opening."
+  },
+  "greetingPicker_unsupported": {
+    "message": "This opening cannot be saved with the server’s greeting options. Write your message or review the character card."
+  },
+  "greetingPicker_alternates": {
+    "message": "Alternate greetings"
+  },
+  "greetingPicker_choose": {
+    "message": "Choose greeting"
+  },
+  "greetingPicker_reroll": {
+    "message": "Reroll"
+  },
+  "greetingPicker_startingHelp": {
+    "message": "Saving the character’s opening. Your message has not been sent."
+  },
+  "greetingPicker_startFailed": {
+    "message": "Could not save the opening. Your draft is still here. Review the connection and retained drafts before starting again."
+  },
+  "greetingPicker_changed": {
+    "message": "The character opening changed"
+  },
+  "greetingPicker_changedHelp": {
+    "message": "The saved opening differs from the preview. Review the opening shown in this chat before sending your message."
+  },
+  "greetingPicker_reviewCreation": {
+    "message": "Review the previous save in Recover drafts before saving another opening."
+  },
+  "header_openFullChatExtension": {
+    "message": "Open full extension chat"
+  },
+  "header_openFullChatExtensionDescription": {
+    "message": "Opens /chat in the extension full page. Use Copy draft & page references in composer tools to carry a bounded copy."
+  },
+  "header_openFullChatWebuiHandoffDescription": {
+    "message": "Opens the configured WebUI with a draft and selected chat options. Device-local history may be unavailable there."
+  },
+  "controlRow_openCharacterChatInFullExtension": {
+    "message": "Open Character Chat in full extension"
+  },
+  "controlRow_openCharacterChatExtensionDescription": {
+    "message": "Opens the character route in the extension full page. Use Copy draft & page references to carry a bounded copy; history and chat settings are not included."
+  },
+  "controlRow_copyDraftContext": {
+    "message": "Copy draft & page references"
+  },
+  "controlRow_copyDraftContextExtensionDescription": {
+    "message": "Opens the extension full page with a short-lived copy of your draft and page titles and URLs. Page content, character choices, history, and chat settings are not included. Choose a character there if needed. Review the copy in the destination."
+  },
+  "controlRow_copyDraftContextWebuiDescription": {
+    "message": "Opens /chat in this WebUI with a short-lived copy of your draft and page titles and URLs. Page content, character choices, history, and chat settings are not included. Choose a character there if needed. Review the copy in the destination."
+  },
+  "controlRow_copyDraftNothingToSend": {
+    "message": "No draft or page references to copy"
+  },
+  "controlRow_copyDraftFailed": {
+    "message": "Could not open the full chat page. Your source draft remains here."
+  },
+  "controlRow_copyDraftOpened": {
+    "message": "Full chat page opened. Review the copy there. Your source draft remains here."
+  },
+  "controlRow_copyDraftOpenedPartial": {
+    "message": "Opened with a partial copy: some draft or page references were shortened or unavailable. Review the copy there. Your source draft remains here."
+  },
+  "controlRow_copyDraftPageReferencesUnavailable": {
+    "message": "Page references could not be read. Try again. Your source draft remains here."
+  },
+  "multiSelect_deleteAndCloseConfirmBody": {
+    "message": "Saved chats go to Trash. Selected tabs close on this device. Closing a Temporary tab discards its messages."
+  },
+  "notification_webClipAnalyzeNewChatRequired": {
+    "message": "Start a new chat to analyze this clip. Your current conversation and saved clip are kept."
+  },
+  "characterSelect_charactersLoadFailed": {
+    "message": "Characters could not be loaded. Check your connection, then retry."
+  },
+  "characterSelect_personasLoadFailed": {
+    "message": "Personas could not be loaded. Check your connection, then retry."
+  },
+  "firstRun_headline": {
+    "message": "Finish setup to start chatting"
+  },
+  "firstRun_description": {
+    "message": "Finish setup in Options to connect to your tldw server, then return here to chat."
+  },
+  "chatWithPage_on": {
+    "message": "Chat with current page is on"
+  },
+  "chatWithPage_off": {
+    "message": "Chat with current page is off"
+  },
+  "chatWithPage_onDescription": {
+    "message": "Your next messages are answered using the page open in this tab."
+  },
+  "contextMenu_export": {
+    "message": "Export"
+  },
+  "contextMenu_openMenu": {
+    "message": "Chat actions: {{title}}"
+  },
+  "contextMenu_exportUnsaved": {
+    "message": "This chat isn't saved yet, so there is nothing to export."
+  },
+  "composer_commandsLabel": {
+    "message": "Commands"
+  },
+  "composer_commandCount": {
+    "message": "{{count}} commands"
+  },
+  "composer_commandCount_one": {
+    "message": "{{count}} command"
+  },
+  "composer_commandCount_other": {
+    "message": "{{count}} commands"
+  },
+  "composer_mentionCount": {
+    "message": "{{count}} matches"
+  },
+  "composer_mentionCount_one": {
+    "message": "{{count}} match"
+  },
+  "composer_mentionCount_other": {
+    "message": "{{count}} matches"
+  },
+  "folderPicker_saveError": {
+    "message": "Some folder changes couldn't be saved. Try again."
+  },
+  "qaSearch_relevance_best": {
+    "message": "Best match"
+  },
+  "qaSearch_relevance_good": {
+    "message": "Good match"
+  },
+  "qaSearch_relevance_weaker": {
+    "message": "Weaker match"
+  },
+  "qaSearch_relevance_tooltip": {
+    "message": "Compared with the other results. Score {{score}}"
+  },
+  "openFullPage_label": {
+    "message": "Open in full page"
+  },
+  "openFullPage_extensionDescription": {
+    "message": "Opens this chat in a new tab, with your draft and page references. Your draft also stays here."
+  },
+  "openFullPage_webuiDescription": {
+    "message": "Opens the WebUI with your draft. You can bring this chat's settings along there. This chat and its attachments stay here."
+  },
+  "openFullPage_failed": {
+    "message": "Could not open the full page. Your draft stays here."
+  },
+  "openFullPage_partial": {
+    "message": "Opened with a partial copy: some of the draft or page references were shortened or could not be read. Review it there. Your draft stays here."
+  },
+  "openFullPage_characterDraftStays": {
+    "message": "A new Character chat opens without your draft. It stays here."
+  },
+  "runtimeChip_defaults": {
+    "message": "Defaults"
+  },
+  "runtimeChip_title": {
+    "message": "Model parameters for this chat"
+  },
+  "openFullPage_routeOnlyDescription": {
+    "message": "Opens the chat page in a new tab. Drafts and page references stay here."
+  },
+  "openFullPage_webHostedDescription": {
+    "message": "Opens the full page with your draft. You can bring this chat's settings along there. This chat and its attachments stay here."
+  },
+  "openFullPage_newChatDescription": {
+    "message": "Opens the chat page in a new tab, with your draft and page references. Your draft also stays here."
+  },
+  "openFullPage_webuiLabel": {
+    "message": "Open in WebUI"
+  },
+  "openFullPage_personaDraftStays": {
+    "message": "A new Persona chat opens without your draft. It stays here."
+  },
+  "openFullPage_attachmentsStay": {
+    "message": "Attachments stay in the side panel. Add them again on the full page."
+  },
+  "openFullPage_checkingDraft": {
+    "message": "Checking which account this draft belongs to…"
+  },
+  "openFullPage_draftCheckFailed": {
+    "message": "This draft's account couldn't be checked. Retry from the draft notice."
+  },
+  "composer_imageProviderMissing": {
+    "message": "Name the image provider: /generate-image:<provider> <prompt>."
   }
 }

@@ -5,6 +5,7 @@ Defines custom markers and test configuration for end-to-end testing
 that simulates real user interactions with the application.
 """
 
+import tldw_Server_API.tests._thread_env  # noqa: F401  (before anything that could load numpy/joblib)
 import pytest
 import os
 import asyncio
@@ -14,17 +15,22 @@ from typing import Dict, Any, Optional
 # Disable rate limiting for all e2e tests
 @pytest.fixture(autouse=True, scope="session")
 def disable_rate_limiting():
-    """Disable rate limiting for all tests in e2e suite"""
-    os.environ["TESTING"] = "true"  # For embeddings endpoint
-    os.environ["TEST_MODE"] = "true"  # For regular limiter
-    os.environ.setdefault("ENABLE_REGISTRATION", "true")
-    os.environ.setdefault("REQUIRE_REGISTRATION_CODE", "false")
-    yield
-    # Clean up after tests
-    if "TESTING" in os.environ:
-        del os.environ["TESTING"]
-    if "TEST_MODE" in os.environ:
-        del os.environ["TEST_MODE"]
+    """Disable rate limiting for all tests in e2e suite.
+
+    Session scope on purpose: the session fixtures below start the server once
+    and read these. Every value is put back at the end (TASK-15497); a variable
+    the caller already had is no longer deleted.
+    """
+    mp = pytest.MonkeyPatch()
+    mp.setenv("TESTING", "true")  # For embeddings endpoint
+    mp.setenv("TEST_MODE", "true")  # For regular limiter
+    for key, value in (("ENABLE_REGISTRATION", "true"), ("REQUIRE_REGISTRATION_CODE", "false")):
+        if key not in os.environ:
+            mp.setenv(key, value)
+    try:
+        yield
+    finally:
+        mp.undo()
 
 # Custom markers for conditional test execution
 pytest_markers = [
@@ -90,6 +96,9 @@ def pytest_collection_modifyitems(config, items):
 
 def _detect_auth_mode() -> str:
     """Detect auth mode from running API server."""
+    if _env_truthy("E2E_INPROCESS"):
+        return os.getenv("AUTH_MODE", "single_user").strip().lower().replace("-", "_")
+
     try:
         import httpx
         base_url = os.getenv("E2E_TEST_BASE_URL", "http://localhost:8000")
@@ -196,17 +205,18 @@ def _ensure_inprocess_admin_bearer(disable_rate_limiting, _ensure_inprocess_sing
         yield
         return
 
-    from tldw_Server_API.tests.e2e.fixtures import APIClient
     from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
+    from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
+    from tldw_Server_API.app.core.AuthNZ.username_utils import (
+        InvalidUsernameError,
+        normalize_admin_username,
+    )
     from tldw_Server_API.app.core.DB_Management.Users_DB import (
-        get_users_db,
         DuplicateUserError,
         ensure_user_directories,
+        get_users_db,
     )
-    from tldw_Server_API.app.core.AuthNZ.username_utils import (
-        normalize_admin_username,
-        InvalidUsernameError,
-    )
+    from tldw_Server_API.tests.e2e.fixtures import APIClient
 
     admin_username_raw = os.getenv("E2E_ADMIN_USERNAME", "e2e_admin")
     try:
@@ -220,10 +230,13 @@ def _ensure_inprocess_admin_bearer(disable_rate_limiting, _ensure_inprocess_sing
     api_client = APIClient()
     try:
         try:
-            health = api_client.health_check()
+            liveness = api_client.client.get("/health")
+            liveness.raise_for_status()
+            if liveness.json() != {"status": "ok"}:
+                raise RuntimeError("public liveness response did not match the minimal contract")
         except Exception as exc:
             pytest.fail(f"❌ Failed to initialize in-process API for admin token minting: {exc}")
-        auth_mode = str(health.get("auth_mode") or os.getenv("AUTH_MODE", "")).lower()
+        auth_mode = str(os.getenv("AUTH_MODE", "")).lower()
         if auth_mode not in {"multi_user", "multi-user", "multiuser"}:
             yield
             return
@@ -233,7 +246,7 @@ def _ensure_inprocess_admin_bearer(disable_rate_limiting, _ensure_inprocess_sing
             password_hash = PasswordService().hash_password(admin_password)
             existing = await users_db.get_user_by_username(admin_username)
             if existing:
-                updated = await users_db.update_user(
+                admin_user = await users_db.update_user(
                     int(existing["id"]),
                     password_hash=password_hash,
                     role="admin",
@@ -241,29 +254,36 @@ def _ensure_inprocess_admin_bearer(disable_rate_limiting, _ensure_inprocess_sing
                     is_active=True,
                     is_verified=True,
                 )
-                await ensure_user_directories(int(updated["id"]))
-                return updated
+            else:
+                admin_user = None
+                for email_candidate in (
+                    admin_email,
+                    f"{admin_username}+{uuid.uuid4().hex[:6]}@example.com",
+                ):
+                    try:
+                        admin_user = await users_db.create_user(
+                            username=admin_username,
+                            email=email_candidate,
+                            password_hash=password_hash,
+                            role="admin",
+                            is_active=True,
+                            is_verified=True,
+                            is_superuser=True,
+                        )
+                        break
+                    except DuplicateUserError:
+                        continue
 
-            for email_candidate in (
-                admin_email,
-                f"{admin_username}+{uuid.uuid4().hex[:6]}@example.com",
-            ):
-                try:
-                    created = await users_db.create_user(
-                        username=admin_username,
-                        email=email_candidate,
-                        password_hash=password_hash,
-                        role="admin",
-                        is_active=True,
-                        is_verified=True,
-                        is_superuser=True,
-                    )
-                    await ensure_user_directories(int(created["id"]))
-                    return created
-                except DuplicateUserError:
-                    continue
+                if admin_user is None:
+                    raise RuntimeError("Unable to create in-process admin user for E2E tests.")
 
-            raise RuntimeError("Unable to create or update in-process admin user for E2E tests.")
+            admin_user_id = int(admin_user["id"])
+            users_repo = await AuthnzUsersRepo.from_pool()
+            await users_repo.assign_role_if_missing(user_id=admin_user_id, role_name="admin")
+            if not await users_repo.has_role_assignment(user_id=admin_user_id, role_name="admin"):
+                raise RuntimeError("Canonical admin role membership is unavailable for E2E tests.")
+            await ensure_user_directories(admin_user_id)
+            return admin_user
 
         asyncio.run(_ensure_admin_user())
         api_client.login(admin_username, admin_password)

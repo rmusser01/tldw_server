@@ -1,5 +1,6 @@
 import base64
 import json
+
 import pytest
 
 from tldw_Server_API.app.core.Jobs.manager import JobManager
@@ -7,12 +8,13 @@ from tldw_Server_API.app.core.Jobs.manager import JobManager
 
 class FakePGCursor:
     def __init__(self, jobs):
-             # jobs: dict id -> dict(row)
+        # jobs: dict id -> dict(row)
         self.jobs = jobs
         self._last = None
         self.rowcount = 0
         self._fetch_buffer = None
         self.job_event_inserts = []
+        self._fetch_rows = []
 
     def __enter__(self):
 
@@ -27,9 +29,14 @@ class FakePGCursor:
         s = str(sql)
         self.rowcount = 0
         self._fetch_buffer = None
+        self._fetch_rows = []
+        if s.startswith("SELECT * FROM jobs WHERE") and "ORDER BY id" in s:
+            ids = params[0]
+            self._fetch_rows = [dict(row) for job_id, row in self.jobs.items() if job_id in ids]
+            return self
         # Idempotent insert returning * (first insert returns a row, later returns None)
         if "ON CONFLICT (domain, queue, job_type, idempotency_key) DO NOTHING RETURNING *" in s:
-            # params: (uuid, domain, queue, job_type, owner, project, batch_group, idem_key, payload_json, priority, max_retries, available_at, request_id, trace_id)
+            # params: uuid, identity, payload, immutable execution controls, scheduling, trace context
             domain = params[1]
             queue = params[2]
             job_type = params[3]
@@ -52,7 +59,9 @@ class FakePGCursor:
                 "idempotency_key": idem,
                 "status": "queued",
                 "priority": int(params[9]),
-                "available_at": params[11],
+                "expired_lease_policy": params[11],
+                "quarantine_threshold": params[12],
+                "available_at": params[13],
             }
             self.jobs[new_id] = row
             self._fetch_buffer = row
@@ -114,8 +123,8 @@ class FakePGCursor:
         return val
 
     def fetchall(self):
-
-        return []
+        rows, self._fetch_rows = self._fetch_rows, []
+        return rows
 
 
 class FailingJobEventsPGCursor(FakePGCursor):
@@ -146,7 +155,9 @@ class FakePGConn:
 @pytest.fixture(autouse=True)
 def _stub_pg_bootstrap(monkeypatch):
     import tldw_Server_API.app.core.Jobs.manager as mgr
+    from tldw_Server_API.app.core.Jobs import pg_util
 
+    monkeypatch.setattr(pg_util, "negotiate_pg_dsn", lambda dsn: dsn)
     monkeypatch.setattr(mgr, "ensure_jobs_tables_pg", lambda dsn: dsn)
     monkeypatch.setattr(mgr, "ensure_job_counters_pg", lambda dsn: dsn, raising=False)
 
@@ -253,6 +264,8 @@ def test_pg_idempotent_create_uses_current_request_context_for_job_created_event
             "request_id": "old-request",
             "trace_id": "old-trace",
             "retry_count": 0,
+            "expired_lease_policy": "consume_retry",
+            "quarantine_threshold": None,
         }
     }
     cursor = FakePGCursor(jobs)
@@ -278,8 +291,101 @@ def test_pg_idempotent_create_uses_current_request_context_for_job_created_event
 
 
 @pytest.mark.unit
+def test_pg_idempotent_replay_side_effects_use_current_event_context(monkeypatch, tmp_path):
+    import tldw_Server_API.app.core.Jobs.manager as mgr
+
+    monkeypatch.setenv("JOBS_DB_URL", "postgresql://fake")
+    monkeypatch.setenv("JOBS_EVENTS_OUTBOX", "false")
+    emitted: list[dict] = []
+    audited: list[dict] = []
+
+    def _audit(_event_type, **kwargs):
+        audited.append(dict(kwargs))
+
+    def _emit(event_type, **kwargs):
+        emitted.append(dict(kwargs))
+        _audit(event_type, **kwargs)
+
+    monkeypatch.setattr(mgr, "emit_job_event", _emit)
+    monkeypatch.setattr(mgr, "submit_job_audit_event", _audit)
+
+    jm = JobManager(db_path=tmp_path / "dummy.db")
+    jm.backend = "postgres"
+
+    jobs = {
+        1: {
+            "id": 1,
+            "domain": "pg",
+            "queue": "default",
+            "job_type": "x",
+            "idempotency_key": "K",
+            "status": "queued",
+            "priority": 5,
+            "available_at": None,
+            "owner_user_id": "owner-1",
+            "request_id": "old-request",
+            "trace_id": "old-trace",
+            "retry_count": 0,
+            "expired_lease_policy": "consume_retry",
+            "quarantine_threshold": None,
+        }
+    }
+    cursor = FakePGCursor(jobs)
+    monkeypatch.setattr(jm, "_connect", lambda: FakePGConn())
+    monkeypatch.setattr(jm, "_pg_cursor", lambda conn: cursor)
+
+    row = jm.create_job(
+        domain="pg",
+        queue="default",
+        job_type="x",
+        payload={},
+        owner_user_id=None,
+        idempotency_key="K",
+        request_id="new-request",
+        trace_id="new-trace",
+    )
+
+    assert row["request_id"] == "old-request"
+    assert row["trace_id"] == "old-trace"
+    assert len(emitted) == 1
+    assert emitted[-1]["job"]["request_id"] == "new-request"
+    assert emitted[-1]["job"]["trace_id"] == "new-trace"
+    assert len(audited) == 1
+    assert audited[-1]["job"]["request_id"] == "new-request"
+    assert audited[-1]["job"]["trace_id"] == "new-trace"
+
+
+@pytest.mark.unit
+def test_pg_non_idempotent_create_uses_command_context_for_job_created_event(monkeypatch, tmp_path):
+    monkeypatch.setenv("JOBS_DB_URL", "postgresql://fake")
+    jm = JobManager(db_path=tmp_path / "dummy.db")
+    jm.backend = "postgres"
+
+    jobs = {}
+    cursor = FakePGCursor(jobs)
+    monkeypatch.setattr(jm, "_connect", lambda: FakePGConn())
+    monkeypatch.setattr(jm, "_pg_cursor", lambda conn: cursor)
+
+    row = jm.create_job(
+        domain="pg",
+        queue="default",
+        job_type="x",
+        payload={},
+        owner_user_id=None,
+        request_id="request-current",
+        trace_id="trace-current",
+    )
+
+    assert row["status"] == "queued"
+    assert cursor.job_event_inserts
+    event_params = cursor.job_event_inserts[-1]
+    assert event_params[7] == "request-current"
+    assert event_params[8] == "trace-current"
+
+
+@pytest.mark.unit
 def test_pg_batch_complete_encrypts_results(monkeypatch, tmp_path):
-     # Enable encryption for domain SECURE and provide AES key
+    # Enable encryption for domain SECURE and provide AES key
     monkeypatch.setenv("JOBS_ENCRYPT_SECURE", "true")
     monkeypatch.setenv("WORKFLOWS_ARTIFACT_ENC_KEY", base64.b64encode(b"1" * 32).decode("ascii"))
 
@@ -287,8 +393,21 @@ def test_pg_batch_complete_encrypts_results(monkeypatch, tmp_path):
     jm.backend = "postgres"
     # Fake jobs store: two processing jobs in domain 'secure'
     jobs = {
-        1: {"id": 1, "domain": "secure", "status": "processing"},
-        2: {"id": 2, "domain": "secure", "status": "processing"},
+        job_id: {
+            "id": job_id,
+            "uuid": f"00000000-0000-0000-0000-{job_id:012d}",
+            "domain": "secure",
+            "queue": "default",
+            "job_type": "work",
+            "owner_user_id": None,
+            "status": "processing",
+            "resource": None,
+            "resource_authority_uuid": None,
+            "resource_generation": None,
+            "resource_settings_json": None,
+            "resource_settings_fingerprint": None,
+        }
+        for job_id in (1, 2)
     }
     monkeypatch.setattr(jm, "_connect", lambda: FakePGConn())
     monkeypatch.setattr(jm, "_pg_cursor", lambda conn: FakePGCursor(jobs))

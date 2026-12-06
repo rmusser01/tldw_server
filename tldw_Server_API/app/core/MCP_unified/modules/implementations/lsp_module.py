@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any
 
@@ -14,6 +15,7 @@ from mcp_unified.lsp import (
     LspPosition,
     LspRange,
     LspRuntimeConfig,
+    LspSessionManager,
     LspToolError,
     PylspLspBackend,
     RuffLspBackend,
@@ -52,6 +54,7 @@ _FILE_SCOPED_TOOLS = frozenset(
 )
 _POSITION_TOOLS = frozenset({LSP_DEFINITION_TOOL, LSP_REFERENCES_TOOL, LSP_HOVER_TOOL, LSP_SIGNATURE_HELP_TOOL})
 _WORKSPACE_SCOPED_TOOLS = frozenset({LSP_STATUS_TOOL, LSP_WORKSPACE_SYMBOLS_TOOL})
+_PREVIEW_TOOLS = frozenset({LSP_FORMAT_PREVIEW_TOOL, LSP_CODE_ACTIONS_TOOL})
 _ANALYSIS_TOOLS = frozenset({LSP_DIAGNOSTICS_TOOL, LSP_FORMAT_PREVIEW_TOOL, LSP_CODE_ACTIONS_TOOL})
 _ALL_TOOLS = (
     LSP_STATUS_TOOL,
@@ -93,16 +96,21 @@ class LSPModule(BaseModule):
         self._service = service
         self._workspace_root_resolver = workspace_root_resolver or McpHubWorkspaceRootResolver()
         self._runtime_config = LspRuntimeConfig.from_mapping(_runtime_settings(config.settings))
+        self._sessions = LspSessionManager(
+            config=self._runtime_config,
+            backend_factory=self._create_backend,
+        )
 
     async def on_initialize(self) -> None:
         logger.info(f"Initializing LSP module: {self.name}")
 
     async def on_shutdown(self) -> None:
         logger.info(f"Shutting down LSP module: {self.name}")
+        await self._sessions.stop_all()
         close = getattr(self._service, "close", None)
         if close is not None:
             result = close()
-            if hasattr(result, "__await__"):
+            if inspect.isawaitable(result):
                 await result
 
     async def check_health(self) -> dict[str, bool]:
@@ -162,13 +170,19 @@ class LSPModule(BaseModule):
     async def execute_tool(self, tool_name: str, arguments: dict[str, Any], context: Any | None = None) -> Any:
         self.validate_tool_arguments(tool_name, arguments)
         workspace_root = await self._resolve_workspace_root(context)
-        service = self._service or self._build_service(workspace_root)
+        service = self._service or await self._service_for_workspace(workspace_root)
 
         try:
             result = await self._dispatch(service, tool_name, arguments, workspace_root=workspace_root)
             if isinstance(result, LspToolError):
                 raise result
-            return self._filter_and_serialize(tool_name, arguments, result, context=context)
+            return self._filter_and_serialize(
+                tool_name,
+                arguments,
+                result,
+                context=context,
+                workspace_root=workspace_root,
+            )
         except LspToolError as exc:
             _raise_safe_module_error(exc)  # noqa: B904
 
@@ -229,21 +243,33 @@ class LSPModule(BaseModule):
             raise PermissionError("workspace_root_unresolved")
         return Path(workspace_root).resolve(strict=False)
 
-    def _build_service(self, workspace_root: Path) -> LspCodeIntelligenceService:
+    def _create_backend(
+        self,
+        backend_id: str,
+        workspace_root: Path,
+        config: LspRuntimeConfig,
+    ) -> RuffLspBackend | PylspLspBackend | None:
         explicit_commands = _explicit_lsp_commands(self.config.settings)
         resolver = LspExecutableResolver(workspace_root=workspace_root, explicit_commands=explicit_commands)
-        ruff_resolution = resolver.resolve("ruff")
-        pylsp_resolution = resolver.resolve("pylsp")
-        ruff = (
-            RuffLspBackend(workspace_root=workspace_root, argv=ruff_resolution.argv, config=self._runtime_config)
-            if ruff_resolution.available
-            else None
-        )
-        pylsp = (
-            PylspLspBackend(workspace_root=workspace_root, argv=pylsp_resolution.argv, config=self._runtime_config)
-            if pylsp_resolution.available
-            else None
-        )
+        resolution = resolver.resolve(backend_id)
+        if not resolution.available:
+            return None
+        if backend_id == "ruff":
+            return RuffLspBackend(workspace_root=workspace_root, argv=resolution.argv, config=config)
+        if backend_id == "pylsp":
+            return PylspLspBackend(workspace_root=workspace_root, argv=resolution.argv, config=config)
+        raise LspToolError("config_error", f"unsupported LSP backend: {backend_id}")
+
+    async def _service_for_workspace(self, workspace_root: Path) -> LspCodeIntelligenceService:
+        await self._sessions.evict_idle_sessions()
+        explicit_commands = _explicit_lsp_commands(self.config.settings)
+        resolver = LspExecutableResolver(workspace_root=workspace_root, explicit_commands=explicit_commands)
+        ruff = None
+        if resolver.resolve("ruff").available:
+            ruff = (await self._sessions.get_session("ruff", workspace_root=workspace_root)).backend
+        pylsp = None
+        if resolver.resolve("pylsp").available:
+            pylsp = (await self._sessions.get_session("pylsp", workspace_root=workspace_root)).backend
         return LspCodeIntelligenceService.from_backends(ruff=ruff, pylsp=pylsp)
 
     def _filter_and_serialize(
@@ -253,10 +279,11 @@ class LSPModule(BaseModule):
         result: object,
         *,
         context: Any | None,
+        workspace_root: Path,
     ) -> Any:
         if tool_name == LSP_STATUS_TOOL:
             return _serialize_result(result)
-        predicate = _path_allow_predicate(tool_name, arguments, context)
+        predicate = _path_allow_predicate(tool_name, arguments, context, workspace_root=workspace_root)
         filtered = filter_lsp_result_paths(result, is_path_allowed=predicate)
         if filtered is not result or hasattr(filtered, "to_dict"):
             return _serialize_result(filtered)
@@ -448,26 +475,80 @@ def _validate_limit(arguments: dict[str, Any]) -> None:
         raise ValueError(f"limit exceeds maximum ({_MAX_LIMIT})")
 
 
-def _path_allow_predicate(tool_name: str, arguments: dict[str, Any], context: Any | None):
+def _path_allow_predicate(
+    tool_name: str,
+    arguments: dict[str, Any],
+    context: Any | None,
+    *,
+    workspace_root: Path,
+):
     metadata = getattr(context, "metadata", {}) if context is not None else {}
-    extra_allowed = _metadata_allowed_paths(metadata if isinstance(metadata, dict) else {})
-    if tool_name in _FILE_SCOPED_TOOLS:
-        request_path = str(arguments.get("path") or "").strip()
-        allowed_paths = {request_path, *extra_allowed}
-        return lambda path: path in allowed_paths
-    if "." in extra_allowed:
-        return lambda _path: True
-    return lambda path: path in extra_allowed or tool_name in _WORKSPACE_SCOPED_TOOLS
+    explicit_allowed = _metadata_allowed_paths(metadata if isinstance(metadata, dict) else {})
+    root = workspace_root.resolve(strict=False)
+    request_path = _normalize_relative_path(str(arguments.get("path") or "")) if tool_name in _FILE_SCOPED_TOOLS else ""
+
+    def _matches_explicit(cleaned: str) -> bool:
+        if explicit_allowed is None or "." in explicit_allowed:
+            return True
+        if cleaned in explicit_allowed:
+            return True
+        return any(grant.endswith("/") and cleaned.startswith(grant) for grant in explicit_allowed)
+
+    def _is_allowed(path: str) -> bool:
+        cleaned = _normalize_relative_path(path)
+        if not cleaned or not _is_workspace_contained_path(cleaned, root):
+            return False
+        if tool_name in _PREVIEW_TOOLS and cleaned != request_path:
+            return False
+        return _matches_explicit(cleaned)
+
+    return _is_allowed
 
 
-def _metadata_allowed_paths(metadata: dict[str, Any]) -> set[str]:
-    raw = metadata.get("lsp_allowed_paths") or metadata.get("path_scope_allowed_paths")
-    if raw is None:
-        return set()
+def _normalize_relative_path(path: str) -> str:
+    if not isinstance(path, str):
+        return ""
+    cleaned = path.strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned
+
+
+def _is_workspace_contained_path(cleaned: str, root: Path) -> bool:
+    windows_path = PureWindowsPath(cleaned)
+    if PurePath(cleaned).is_absolute() or windows_path.is_absolute() or windows_path.drive:
+        return False
+    if cleaned == ".":
+        return True
+    if cleaned.endswith("/") or "/../" in f"/{cleaned}/":
+        return False
+    candidate = (root / cleaned).resolve(strict=False)
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        return False
+    return True
+
+
+def _metadata_allowed_paths(metadata: dict[str, Any]) -> set[str] | None:
+    if "lsp_allowed_paths" in metadata and metadata["lsp_allowed_paths"] is not None:
+        raw = metadata["lsp_allowed_paths"]
+    elif "path_scope_allowed_paths" in metadata and metadata["path_scope_allowed_paths"] is not None:
+        raw = metadata["path_scope_allowed_paths"]
+    else:
+        return None
     if isinstance(raw, str):
-        return {raw}
-    if isinstance(raw, list):
-        return {item for item in raw if isinstance(item, str) and item}
+        cleaned = _normalize_relative_path(raw)
+        return {cleaned} if cleaned else set()
+    if isinstance(raw, (list, tuple, set, frozenset)):
+        result: set[str] = set()
+        for item in raw:
+            if not isinstance(item, str):
+                continue
+            cleaned = _normalize_relative_path(item)
+            if cleaned:
+                result.add(cleaned)
+        return result
     return set()
 
 

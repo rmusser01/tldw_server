@@ -8,15 +8,18 @@ This module includes adapters for application-specific integrations:
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import os
 from pathlib import Path
 from typing import Any
 
+from fastapi import HTTPException
 from loguru import logger
 
-from tldw_Server_API.app.core.Chat.prompt_template_manager import apply_template_to_string
+from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Kanban_DB import (
     ConflictError,
@@ -25,7 +28,9 @@ from tldw_Server_API.app.core.DB_Management.Kanban_DB import (
     KanbanDBError,
     NotFoundError,
 )
+from tldw_Server_API.app.core.Kanban.vector_search import create_kanban_vector_search
 from tldw_Server_API.app.core.exceptions import AdapterError
+from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
 from tldw_Server_API.app.core.testing import is_test_mode, is_truthy
 from tldw_Server_API.app.core.Workflows.adapters._common import resolve_context_user_id
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
@@ -54,6 +59,50 @@ def _safe_kanban_error_detail(exc: Exception) -> str:
     if isinstance(exc, ConflictError):
         return "Kanban conflict"
     return "Kanban operation failed"
+
+
+def _extract_character_chat_response_text(response: Any) -> str:
+    """Extract assistant text from common chat adapter response shapes."""
+    if response is None:
+        return ""
+    if isinstance(response, str):
+        return response
+    if isinstance(response, dict):
+        choices = response.get("choices")
+        if isinstance(choices, list) and choices:
+            first_choice = choices[0]
+            if isinstance(first_choice, dict):
+                message = first_choice.get("message")
+                if isinstance(message, dict):
+                    content = message.get("content")
+                    if content is not None:
+                        return str(content)
+                text = first_choice.get("text")
+                if text is not None:
+                    return str(text)
+        for key in ("response", "content", "text"):
+            value = response.get(key)
+            if value is not None:
+                return str(value)
+    return str(response)
+
+
+def _coerce_optional_positive_int(value: Any, field: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return None
+    if isinstance(value, bool):
+        raise AdapterError(f"invalid_{field}")
+    try:
+        coerced = int(value)
+    except (TypeError, ValueError) as exc:
+        raise AdapterError(f"invalid_{field}") from exc
+    if coerced <= 0:
+        raise AdapterError(f"invalid_{field}")
+    return coerced
 
 
 @registry.register(
@@ -176,7 +225,7 @@ async def run_kanban_adapter(config: dict[str, Any], context: dict[str, Any]) ->
         user_id_int = user_id
 
     db_path = DatabasePaths.get_kanban_db_path(user_id_int)
-    db = KanbanDB(db_path=str(db_path), user_id=user_id)
+    db = KanbanDB(db_path=str(db_path), user_id=user_id, vector_search_factory=create_kanban_vector_search)
 
     try:
         if action == "board.list":
@@ -557,6 +606,9 @@ async def run_kanban_adapter(config: dict[str, Any], context: dict[str, Any]) ->
     tags=["integration", "chatbooks"],
     config_model=ChatbooksConfig,
 )
+# Independent: a request's detached task (engine.continue_run) can run this after the
+# request has closed its operation.
+@owns_chacha_checkouts(independent=True)
 async def run_chatbooks_adapter(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     """Export and import chatbooks within a workflow step.
 
@@ -765,12 +817,20 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
         return {"error": f"unknown_action:{action}", "simulated": True}
 
     try:
+        from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call_async
+        from tldw_Server_API.app.core.Character_Chat.character_limits import check_message_limit
         from tldw_Server_API.app.core.Character_Chat.modules.character_chat import (
             load_chat_and_character,
             post_message_to_conversation,
             start_new_chat_session,
         )
-        from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+        from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
+        from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
+            CharactersRAGDB,
+            CharactersRAGDBError as CharacterDBError,
+            ConflictError as CharacterConflictError,
+            InputError as CharacterInputError,
+        )
 
         # Initialize user's character DB
         try:
@@ -779,7 +839,12 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
         except (OverflowError, TypeError, ValueError):
             db_path = Path("Databases") / "user_databases" / user_id / "ChaChaNotes.db"
 
-        db = CharactersRAGDB(db_path=db_path, client_id="workflow_engine")
+        # Each ChaCha call owns its checkout in an independent operation. A step can run in a
+        # detached engine task that inherited a caller's closed operation, and the "message"
+        # action makes an LLM call between its reads and writes.
+        db = await asyncio.to_thread(
+            chacha_operation(independent=True)(CharactersRAGDB), db_path=db_path, client_id="workflow_engine"
+        )
 
         if action == "start":
             character_id = config.get("character_id")
@@ -788,7 +853,8 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
 
             custom_title = _render(config.get("title")) if config.get("title") else None
 
-            conversation_id, char_data, initial_history, _ = start_new_chat_session(
+            conversation_id, char_data, initial_history, _ = await asyncio.to_thread(
+                chacha_operation(independent=True)(start_new_chat_session),
                 db=db,
                 character_id=int(character_id),
                 user_name=user_name,
@@ -796,7 +862,7 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
             )
 
             if not conversation_id:
-                return {"error": "failed_to_start_chat_session"}
+                return {"error": "failed_to_start_chat_session", "character_id": character_id}
 
             char_name = char_data.get("name", "Character") if char_data else "Character"
             greeting = ""
@@ -816,7 +882,8 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
             if not conversation_id:
                 return {"error": "missing_conversation_id"}
 
-            char_data, history, _ = load_chat_and_character(
+            char_data, history, _ = await asyncio.to_thread(
+                chacha_operation(independent=True)(load_chat_and_character),
                 db=db,
                 conversation_id_str=str(conversation_id),
                 user_name=user_name,
@@ -852,35 +919,130 @@ async def run_character_chat_adapter(config: dict[str, Any], context: dict[str, 
             if not message:
                 return {"error": "missing_message"}
 
-            api_name = _render(config.get("api_name") or config.get("api_provider") or "openai")
+            api_name = _render(config.get("api_name") or config.get("api_provider") or config.get("provider") or "openai")
             temperature = float(config.get("temperature") or 0.8)
-
-            # Post message and get response
-            result = await post_message_to_conversation(
-                db=db,
-                conversation_id=str(conversation_id),
-                user_message=message,
-                user_name=user_name,
-                api_name=api_name,
-                temperature=temperature,
+            model = _render(config.get("model")) if config.get("model") else None
+            max_tokens = _coerce_optional_positive_int(
+                _render(config.get("max_tokens")) if config.get("max_tokens") is not None else None,
+                "max_tokens",
             )
+            system_prompt = _render(config.get("system_prompt")) if config.get("system_prompt") else None
 
-            if result is None:
-                return {"error": "failed_to_post_message"}
+            char_data, history, _ = await asyncio.to_thread(
+                chacha_operation(independent=True)(load_chat_and_character),
+                db=db,
+                conversation_id_str=str(conversation_id),
+                user_name=user_name,
+            )
+            if char_data is None:
+                return {"error": "conversation_not_found", "conversation_id": conversation_id}
 
-            response_text = result.get("response") or result.get("content") or ""
-            char_name = result.get("character_name") or "Character"
+            char_name = char_data.get("name", "Character") if char_data else "Character"
+            messages_payload: list[dict[str, str]] = []
+            for user_msg, char_msg in history:
+                if user_msg:
+                    messages_payload.append({"role": "user", "content": str(user_msg)})
+                if char_msg:
+                    messages_payload.append({"role": "assistant", "content": str(char_msg)})
+            messages_payload.append({"role": "user", "content": message})
+
+            try:
+                current_message_count = await asyncio.to_thread(
+                    chacha_operation(independent=True)(db.count_messages_for_conversation),
+                    str(conversation_id),
+                )
+                check_message_limit(str(conversation_id), current_message_count + 1)
+            except HTTPException as exc:
+                return {
+                    "error": "message_limit_exceeded",
+                    "conversation_id": conversation_id,
+                    "detail": str(exc.detail),
+                }
+            except (CharacterDBError, CharacterConflictError, CharacterInputError, AttributeError, RuntimeError, TypeError, ValueError) as exc:
+                logger.error(
+                    "Failed to check message limit before workflow character chat call for conversation {}: {}",
+                    conversation_id,
+                    exc,
+                )
+                return {"error": "failed_to_check_message_limit", "conversation_id": conversation_id}
+
+            effective_system_prompt = system_prompt or (char_data.get("system_prompt") if char_data else None)
+            llm_response = await perform_chat_api_call_async(
+                llm_surface="workflows.step",
+                api_endpoint=api_name,
+                messages_payload=messages_payload,
+                system_message=effective_system_prompt,
+                model=model,
+                temp=temperature,
+                max_tokens=max_tokens,
+            )
+            raise_if_content_filtered(llm_response)  # a refusal fails the step: never saved as the character's reply
+            response_text = _extract_character_chat_response_text(llm_response).strip()
+
+            try:
+                user_message_id = await asyncio.to_thread(
+                    chacha_operation(independent=True)(post_message_to_conversation),
+                    db=db,
+                    conversation_id=str(conversation_id),
+                    character_name=char_name,
+                    message_content=message,
+                    is_user_message=True,
+                )
+            except HTTPException as exc:
+                if exc.status_code == 403:
+                    return {
+                        "error": "message_limit_exceeded",
+                        "conversation_id": conversation_id,
+                        "detail": str(exc.detail),
+                    }
+                logger.error(
+                    "Failed to post workflow user message for conversation {}: {}",
+                    conversation_id,
+                    exc,
+                )
+                return {"error": "failed_to_post_message", "conversation_id": conversation_id, "message_role": "user"}
+            except (CharacterDBError, CharacterConflictError, CharacterInputError, RuntimeError, TypeError, ValueError) as exc:
+                logger.error(
+                    "Failed to post workflow user message for conversation {}: {}",
+                    conversation_id,
+                    exc,
+                )
+                return {"error": "failed_to_post_message", "conversation_id": conversation_id, "message_role": "user"}
+            if not user_message_id:
+                return {"error": "failed_to_post_message", "conversation_id": conversation_id, "message_role": "user"}
+
+            try:
+                assistant_message_id = await asyncio.to_thread(
+                    chacha_operation(independent=True)(post_message_to_conversation),
+                    db=db,
+                    conversation_id=str(conversation_id),
+                    character_name=char_name,
+                    message_content=response_text or " ",
+                    is_user_message=False,
+                    parent_message_id=user_message_id,
+                )
+            except (CharacterDBError, CharacterConflictError, CharacterInputError, HTTPException, RuntimeError, TypeError, ValueError) as exc:
+                logger.error(
+                    "Failed to post workflow assistant message for conversation {}: {}",
+                    conversation_id,
+                    exc,
+                )
+                return {"error": "failed_to_post_message", "conversation_id": conversation_id, "message_role": "assistant"}
+            if not assistant_message_id:
+                return {"error": "failed_to_post_message", "conversation_id": conversation_id, "message_role": "assistant"}
 
             return {
                 "response": response_text,
                 "text": response_text,  # Alias for downstream steps
                 "conversation_id": conversation_id,
                 "character_name": char_name,
-                "turn_count": result.get("turn_count", 0),
+                "turn_count": len(messages_payload) + 1,
             }
 
         return {"error": f"unknown_action:{action}"}
 
+    except AdapterError as exc:
+        return {"error": _safe_adapter_error_message(exc)}
     except (AttributeError, ImportError, ModuleNotFoundError, OSError, RuntimeError, TypeError, ValueError):
         logger.exception("Character chat adapter error")
         return {"error": "character_chat_error"}

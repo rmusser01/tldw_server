@@ -1,0 +1,50 @@
+name: License First Await
+
+# The license gate must pass before any other gate runs. The `workflow_run`
+# path enforces that via license-first-admission.yml, but its check runs attach
+# to the default branch's SHA and so cannot satisfy a required status check on
+# a pull request. The `pull_request` path is the one that reports to the PR, and
+# it had no ordering at all -- every gate started immediately, in parallel with
+# the audit it was supposed to wait for.
+#
+# This waits for the audit's commit status on the PR head and reports whether it
+# passed, so the pull_request path can honour the same ordering while keeping the
+# reporting that branch protection depends on.
+#
+# The wait itself is .github/actions/license-first-gate, which the six workflows
+# that run it inside their first job also use (TASK-15735); this workflow is that
+# action as a job, for the gate workflows that still wait in a job of their own.
+
+on:
+  workflow_call:
+    outputs:
+      license_passed:
+        description: Whether the license audit succeeded for this PR head.
+        value: ${{ jobs.await.outputs.license_passed }}
+
+permissions:
+  contents: read
+  statuses: read
+
+jobs:
+  await:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      license_passed: ${{ steps.wait.outputs.license_passed }}
+    steps:
+      # A local action is read from the workspace. Only the action is checked out, from the
+      # commit this workflow was read from.
+      - name: Checkout the license gate
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github/actions/license-first-gate
+          persist-credentials: false
+
+      - id: wait
+        name: Wait for the license audit on this PR head
+        uses: ./.github/actions/license-first-gate
+        with:
+          # Callers run this job on the pull_request path only.
+          enforce: ${{ vars.LICENSE_FIRST_CI_ENABLED == 'true' }}

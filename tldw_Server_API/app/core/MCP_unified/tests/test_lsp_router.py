@@ -117,9 +117,46 @@ async def test_service_status_reports_partial_availability_and_redacts_paths(tmp
 
     status = await service.status(workspace_root=tmp_path)
 
+    assert status["status"] == "degraded"
     assert status["supported_languages"] == ["python"]
     assert status["backends"]["ruff"]["healthy"] is True
     assert status["backends"]["ruff"]["version"] == "0.14.0"
     assert status["backends"]["pylsp"]["reason_code"] == "backend_missing"
     assert "pip install" in status["backends"]["pylsp"]["install_hint"]
     assert str(tmp_path) not in str(status)
+
+
+async def test_service_status_reports_healthy_when_all_capabilities_available(tmp_path: Path):
+    service = LspCodeIntelligenceService.from_backends(
+        ruff=FakeLspBackend("ruff"),
+        pylsp=FakeLspBackend("pylsp"),
+    )
+
+    status = await service.status(workspace_root=tmp_path)
+
+    assert status["status"] == "healthy"
+    assert status["capabilities"]["missing"] == []
+
+
+async def test_service_close_closes_all_backends_and_collects_errors():
+    closed: list[str] = []
+
+    class _ClosableBackend(FakeLspBackend):
+        def __init__(self, name: str, *, fail_close: bool = False):
+            super().__init__(name)
+            self._fail_close = fail_close
+
+        async def close(self) -> None:
+            if self._fail_close:
+                raise RuntimeError("close failed")
+            closed.append(self.name)
+
+    service = LspCodeIntelligenceService.from_backends(
+        ruff=_ClosableBackend("ruff", fail_close=True),
+        pylsp=_ClosableBackend("pylsp"),
+    )
+
+    errors = await service.close()
+
+    assert errors == {"ruff": "RuntimeError"}
+    assert closed == ["pylsp"]

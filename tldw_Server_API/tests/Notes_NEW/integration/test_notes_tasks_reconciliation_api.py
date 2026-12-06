@@ -11,10 +11,17 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_rate_limiter_dep
 from tldw_Server_API.app.api.v1.endpoints import notes as notes_endpoint
+from tldw_Server_API.app.api.v1.endpoints.notes_tasks import router as tasks_router
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.Notes_Tasks.models import TaskActor
+from tldw_Server_API.app.core.Notes_Tasks.service import NotesTaskService
 
 pytestmark = pytest.mark.integration
+
+TASK_OWNER_USER_ID = "1"
+TASK_DATASET_ID = "local-unbound"
 
 
 class _NoopRateLimiter:
@@ -29,7 +36,7 @@ class _FailingNotesTaskService:
 
 @pytest.fixture()
 def notes_tasks_client(tmp_path: Path) -> Generator[tuple[TestClient, CharactersRAGDB], None, None]:
-    db = CharactersRAGDB(str(tmp_path / "notes_tasks_api.db"), client_id="notes_tasks_api_user")
+    db = CharactersRAGDB(str(tmp_path / "notes_tasks_api.db"), client_id=TASK_OWNER_USER_ID)
 
     async def override_user():
         return User(id=1, username="tester", email="t@e.com", is_active=True, is_admin=True)
@@ -40,6 +47,7 @@ def notes_tasks_client(tmp_path: Path) -> Generator[tuple[TestClient, Characters
         return db
 
     fastapi_app = FastAPI()
+    fastapi_app.include_router(tasks_router, prefix="/api/v1/notes")
     fastapi_app.include_router(notes_endpoint.router, prefix="/api/v1/notes")
     fastapi_app.dependency_overrides[get_request_user] = override_user
     fastapi_app.dependency_overrides[get_chacha_db_for_user] = override_db_dep
@@ -54,7 +62,16 @@ def notes_tasks_client(tmp_path: Path) -> Generator[tuple[TestClient, Characters
 
 
 def _tasks_by_text(db: CharactersRAGDB, note_id: str) -> dict[str, dict]:
-    return {task["text"]: task for task in db.list_tasks(note_id=note_id, include_deleted=True, limit=100)}
+    return {
+        task["text"]: task
+        for task in db.list_tasks(
+            note_id=note_id,
+            include_deleted=True,
+            limit=100,
+            owner_user_id=TASK_OWNER_USER_ID,
+            dataset_id=TASK_DATASET_ID,
+        )
+    }
 
 
 def _single_note_by_title(db: CharactersRAGDB, title: str) -> dict:
@@ -79,8 +96,18 @@ def test_note_create_returns_saved_note_when_reconciliation_raises(
     saved_note = db.get_note_by_id(created["id"])
     assert saved_note is not None
     assert saved_note["content"] == "- [ ] Alpha\n"
-    assert db.get_reconciliation_state(created["id"]) is None
-    assert db.list_tasks(note_id=created["id"], include_deleted=True, limit=100) == []
+    assert db.get_reconciliation_state(
+        owner_user_id=TASK_OWNER_USER_ID,
+        dataset_id=TASK_DATASET_ID,
+        note_id=created["id"],
+    ) is None
+    assert db.list_tasks(
+        note_id=created["id"],
+        include_deleted=True,
+        limit=100,
+        owner_user_id=TASK_OWNER_USER_ID,
+        dataset_id=TASK_DATASET_ID,
+    ) == []
 
 
 def test_note_patch_returns_saved_note_when_reconciliation_raises(
@@ -94,7 +121,11 @@ def test_note_patch_returns_saved_note_when_reconciliation_raises(
     )
     assert create_response.status_code == 201, create_response.text
     created = create_response.json()
-    original_state = db.get_reconciliation_state(created["id"])
+    original_state = db.get_reconciliation_state(
+        owner_user_id=TASK_OWNER_USER_ID,
+        dataset_id=TASK_DATASET_ID,
+        note_id=created["id"],
+    )
     assert original_state is not None
     client.app.dependency_overrides[notes_endpoint.get_notes_task_service] = lambda: _FailingNotesTaskService()
 
@@ -110,7 +141,11 @@ def test_note_patch_returns_saved_note_when_reconciliation_raises(
     assert patched["content"] == "- [x] Alpha\n"
     assert saved_note is not None
     assert saved_note["content"] == "- [x] Alpha\n"
-    assert db.get_reconciliation_state(created["id"]) == original_state
+    assert db.get_reconciliation_state(
+        owner_user_id=TASK_OWNER_USER_ID,
+        dataset_id=TASK_DATASET_ID,
+        note_id=created["id"],
+    ) == original_state
 
 
 def test_note_create_ignores_empty_checklist_placeholder_with_warning_state(
@@ -125,8 +160,18 @@ def test_note_create_ignores_empty_checklist_placeholder_with_warning_state(
 
     assert create_response.status_code == 201, create_response.text
     created = create_response.json()
-    state = db.get_reconciliation_state(created["id"])
-    tasks = db.list_tasks(note_id=created["id"], include_deleted=True, limit=100)
+    state = db.get_reconciliation_state(
+        owner_user_id=TASK_OWNER_USER_ID,
+        dataset_id=TASK_DATASET_ID,
+        note_id=created["id"],
+    )
+    tasks = db.list_tasks(
+        note_id=created["id"],
+        include_deleted=True,
+        limit=100,
+        owner_user_id=TASK_OWNER_USER_ID,
+        dataset_id=TASK_DATASET_ID,
+    )
     assert [task["text"] for task in tasks] == ["Alpha"]
     assert state is not None
     assert state["status"] == "warnings"
@@ -155,7 +200,11 @@ def test_title_only_put_advances_reconciliation_state_without_changing_tasks(
 
     assert update_response.status_code == 200, update_response.text
     updated = update_response.json()
-    updated_state = db.get_reconciliation_state(note_id)
+    updated_state = db.get_reconciliation_state(
+        owner_user_id=TASK_OWNER_USER_ID,
+        dataset_id=TASK_DATASET_ID,
+        note_id=note_id,
+    )
     updated_tasks = _tasks_by_text(db, note_id)
     assert updated["version"] == created["version"] + 1
     assert updated_state is not None
@@ -188,7 +237,11 @@ def test_title_only_patch_advances_reconciliation_state_without_changing_tasks(
 
     assert patch_response.status_code == 200, patch_response.text
     patched = patch_response.json()
-    patched_state = db.get_reconciliation_state(note_id)
+    patched_state = db.get_reconciliation_state(
+        owner_user_id=TASK_OWNER_USER_ID,
+        dataset_id=TASK_DATASET_ID,
+        note_id=note_id,
+    )
     patched_tasks = _tasks_by_text(db, note_id)
     assert patched["version"] == created["version"] + 1
     assert patched_state is not None
@@ -222,7 +275,11 @@ def test_bulk_create_reconciles_checklist_tasks_for_created_note(
     assert payload["failed_count"] == 0
     created_note = payload["results"][0]["note"]
     note_id = created_note["id"]
-    state = db.get_reconciliation_state(note_id)
+    state = db.get_reconciliation_state(
+        owner_user_id=TASK_OWNER_USER_ID,
+        dataset_id=TASK_DATASET_ID,
+        note_id=note_id,
+    )
     tasks = _tasks_by_text(db, note_id)
 
     assert state is not None
@@ -259,7 +316,11 @@ def test_markdown_import_reconciles_checklist_tasks_for_created_note(
     assert payload["created_count"] == 1
     assert payload["failed_count"] == 0
     imported_note = _single_note_by_title(db, "Import Tasks")
-    state = db.get_reconciliation_state(imported_note["id"])
+    state = db.get_reconciliation_state(
+        owner_user_id=TASK_OWNER_USER_ID,
+        dataset_id=TASK_DATASET_ID,
+        note_id=imported_note["id"],
+    )
     tasks = _tasks_by_text(db, imported_note["id"])
 
     assert state is not None
@@ -284,7 +345,11 @@ def test_note_create_update_and_conflict_reconcile_tasks_after_successful_saves(
     created = create_response.json()
     note_id = created["id"]
 
-    created_state = db.get_reconciliation_state(note_id)
+    created_state = db.get_reconciliation_state(
+        owner_user_id=TASK_OWNER_USER_ID,
+        dataset_id=TASK_DATASET_ID,
+        note_id=note_id,
+    )
     created_tasks = _tasks_by_text(db, note_id)
     assert created_state is not None
     assert created_state["note_version"] == created["version"]
@@ -302,7 +367,11 @@ def test_note_create_update_and_conflict_reconcile_tasks_after_successful_saves(
     assert update_response.status_code == 200, update_response.text
     updated = update_response.json()
     updated_tasks = _tasks_by_text(db, note_id)
-    updated_state = db.get_reconciliation_state(note_id)
+    updated_state = db.get_reconciliation_state(
+        owner_user_id=TASK_OWNER_USER_ID,
+        dataset_id=TASK_DATASET_ID,
+        note_id=note_id,
+    )
 
     assert updated["version"] == created["version"] + 1
     assert updated_state is not None
@@ -318,7 +387,81 @@ def test_note_create_update_and_conflict_reconcile_tasks_after_successful_saves(
     )
     assert conflict_response.status_code == 409, conflict_response.text
 
-    assert db.get_reconciliation_state(note_id) == updated_state
+    assert db.get_reconciliation_state(
+        owner_user_id=TASK_OWNER_USER_ID,
+        dataset_id=TASK_DATASET_ID,
+        note_id=note_id,
+    ) == updated_state
     tasks_after_conflict = _tasks_by_text(db, note_id)
     assert tasks_after_conflict["Alpha"]["status"] == "done"
     assert tasks_after_conflict["Beta"]["status"] == "open"
+
+
+def test_bounded_sweeps_unlink_removed_checklists_after_out_of_band_edits(
+    notes_tasks_client: tuple[TestClient, CharactersRAGDB],
+) -> None:
+    client, db = notes_tasks_client
+    task_ids = set()
+    note_ids = set()
+    for name in ("Alpha", "Beta"):
+        created = client.post("/api/v1/notes/", json={"title": name, "content": f"* [ ] {name}"})
+        assert created.status_code == 201, created.text  # nosec B101
+        note = created.json()
+        note_ids.add(note["id"])
+        task_ids.add(_tasks_by_text(db, note["id"])[name]["id"])
+        db.update_note(note["id"], {"content": "Checklist removed"}, expected_version=note["version"])
+
+    def list_live() -> dict:
+        response = client.get("/api/v1/notes/tasks", params={"projection_status": "live"})
+        assert response.status_code == 200, response.text  # nosec B101
+        return response.json()
+
+    before = list_live()
+    assert before["reconciliation"]["status"] == "incomplete"  # nosec B101
+    assert before["reconciliation"]["remaining_stale_notes"] == 2  # nosec B101
+    assert {task["id"] for task in before["tasks"]} == task_ids  # nosec B101
+    scope = {"owner_user_id": TASK_OWNER_USER_ID, "dataset_id": TASK_DATASET_ID}
+    assert {row["id"] for row in db.candidate_notes_for_task_discovery(**scope)} == note_ids  # nosec B101
+    service = NotesTaskService()
+    actor = TaskActor(actor_type="system", actor_id="sweep")
+    for remaining in (1, 0):
+        result = service.reconcile_stale_notes(db=db, owner_user_id=TASK_OWNER_USER_ID, limit=1, actor=actor)
+        assert (result.processed_notes, result.remaining_stale_notes) == (1, remaining)  # nosec B101
+        assert result.results[0].unlinked_count == 1  # nosec B101
+        assert result.results[0].note_id in note_ids  # nosec B101
+        reported = list_live()
+        assert reported["reconciliation"]["remaining_stale_notes"] == remaining  # nosec B101
+        assert len(reported["tasks"]) == remaining  # nosec B101
+
+    assert reported["reconciliation"]["status"] == "clean"  # nosec B101
+    repeat = service.reconcile_stale_notes(db=db, owner_user_id=TASK_OWNER_USER_ID, limit=1, actor=actor)
+    assert repeat.processed_notes == repeat.remaining_stale_notes == 0  # nosec B101
+    detached = db.list_tasks(**scope, projection_status="unlinked")
+    assert {task["id"] for task in detached} == task_ids  # nosec B101
+
+
+def test_postgres_removed_checklist_is_discovered_only_in_its_bound_dataset(pg_database_config: DatabaseConfig) -> None:
+    from tldw_Server_API.tests.Notes_NEW.integration.test_notes_tasks_postgres_compatibility import _bound_task_graph
+
+    owner = "960009"
+    backend, db, service, note, task, target = _bound_task_graph(pg_database_config, owner=owner)
+    try:
+        scope = {"owner_user_id": owner, "dataset_id": target}
+        task_id = task["id"]
+        assert db.task_store.list_live_projected_tasks(**scope, note_id=note) == [{  # nosec B101
+            "task": db.get_task(**scope, task_id=task_id),
+            "projection": db.get_task_projection(**scope, task_id=task_id),
+        }]
+        version = int(db.get_note_by_id(note)["version"])
+        db.update_note(note, {"content": "Checklist removed"}, expected_version=version)
+        assert db.count_candidate_notes_for_task_discovery(**scope, note_id=note) == 1  # nosec B101
+        assert db.count_candidate_notes_for_task_discovery(  # nosec B101
+            owner_user_id=owner, dataset_id=TASK_DATASET_ID, note_id=note,
+        ) == 0
+        result = service.reconcile_stale_notes(db=db, owner_user_id=owner, limit=1, actor=TaskActor(actor_type="system"))
+        assert (result.processed_notes, result.remaining_stale_notes) == (1, 0)  # nosec B101
+        assert result.results[0].unlinked_task_ids == [task_id]  # nosec B101
+        assert db.get_task(**scope, task_id=task_id)["projection_status"] == "unlinked"  # nosec B101
+    finally:
+        db.close_all_connections()
+        backend.get_pool().close_all()

@@ -4,19 +4,31 @@
 -- Users table for authentication
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    uuid TEXT UNIQUE,
+    uuid TEXT UNIQUE NOT NULL DEFAULT (lower(hex(randomblob(16)))),
     username TEXT UNIQUE NOT NULL,
     email TEXT UNIQUE NOT NULL,
     password_hash TEXT NOT NULL,
+    metadata TEXT DEFAULT '{}',
+    role TEXT NOT NULL DEFAULT 'user',
     is_active BOOLEAN NOT NULL DEFAULT 1,
+    is_superuser BOOLEAN NOT NULL DEFAULT 0,
+    email_verified BOOLEAN NOT NULL DEFAULT 0,
     is_verified BOOLEAN NOT NULL DEFAULT 0,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    last_login DATETIME,
+    two_factor_enabled BOOLEAN NOT NULL DEFAULT 0,
     failed_login_attempts INTEGER NOT NULL DEFAULT 0,
     locked_until DATETIME,
-    role TEXT NOT NULL DEFAULT 'user',
-    metadata TEXT -- JSON field for additional user metadata
+    storage_quota_mb INTEGER NOT NULL DEFAULT 5120,
+    storage_used_mb REAL NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    profile_version TEXT NOT NULL DEFAULT (STRFTIME('%Y-%m-%dT%H:%M:%f000Z', 'now')),
+    last_login DATETIME,
+    email_verified_at DATETIME,
+    two_factor_secret TEXT,
+    totp_secret TEXT,
+    backup_codes TEXT,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    password_changed_at DATETIME
 );
 
 -- Sessions table for session management
@@ -70,7 +82,7 @@ CREATE TABLE IF NOT EXISTS user_provider_secrets (
     revoked_by INTEGER,
     revoked_at DATETIME,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     last_used_at DATETIME,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     UNIQUE (user_id, provider)
@@ -105,7 +117,7 @@ CREATE TABLE IF NOT EXISTS organizations (
     is_active INTEGER DEFAULT 1,
     metadata TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE SET NULL
 );
 
@@ -115,7 +127,7 @@ CREATE TABLE IF NOT EXISTS org_members (
     user_id INTEGER NOT NULL,
     role TEXT DEFAULT 'member',
     status TEXT DEFAULT 'active',
-    added_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    added_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (org_id, user_id),
     FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -131,7 +143,7 @@ CREATE TABLE IF NOT EXISTS teams (
     is_active INTEGER DEFAULT 1,
     metadata TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (org_id, name),
     FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE
 );
@@ -142,10 +154,46 @@ CREATE TABLE IF NOT EXISTS team_members (
     user_id INTEGER NOT NULL,
     role TEXT DEFAULT 'member',
     status TEXT DEFAULT 'active',
-    added_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    added_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (team_id, user_id),
     FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS user_config_overrides (
+    user_id INTEGER NOT NULL,
+    key TEXT NOT NULL,
+    value_json TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_by INTEGER,
+    updated_by INTEGER,
+    PRIMARY KEY (user_id, key),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS org_config_overrides (
+    org_id INTEGER NOT NULL,
+    key TEXT NOT NULL,
+    value_json TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_by INTEGER,
+    updated_by INTEGER,
+    PRIMARY KEY (org_id, key),
+    FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS team_config_overrides (
+    team_id INTEGER NOT NULL,
+    key TEXT NOT NULL,
+    value_json TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_by INTEGER,
+    updated_by INTEGER,
+    PRIMARY KEY (team_id, key),
+    FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
 );
 
 -- Team invites table
@@ -166,10 +214,11 @@ CREATE TABLE IF NOT EXISTS team_invites (
 CREATE TABLE IF NOT EXISTS password_reset_tokens (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,
-    token TEXT NOT NULL UNIQUE,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    expires_at DATETIME NOT NULL,
-    used_at DATETIME,
+    token_hash TEXT UNIQUE,
+    expires_at TIMESTAMP NOT NULL,
+    used_at TIMESTAMP,
+    ip_address TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
@@ -182,6 +231,22 @@ CREATE TABLE IF NOT EXISTS email_verification_tokens (
     expires_at DATETIME NOT NULL,
     used_at DATETIME,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+-- Audio Studio scoped media tickets
+CREATE TABLE IF NOT EXISTS audio_studio_media_tickets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_hash TEXT UNIQUE NOT NULL,
+    user_id INTEGER NOT NULL,
+    project_id TEXT NOT NULL,
+    artifact_id TEXT NOT NULL,
+    purpose TEXT NOT NULL CHECK (purpose IN ('playback', 'download')),
+    expires_at TEXT NOT NULL,
+    consumed_at TEXT,
+    revoked_at TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_by_auth_mode TEXT,
+    last_redeemed_at TEXT
 );
 
 -- Indexes for better performance
@@ -205,10 +270,14 @@ CREATE INDEX IF NOT EXISTS idx_user_provider_secrets_user_id ON user_provider_se
 CREATE INDEX IF NOT EXISTS idx_user_provider_secrets_provider ON user_provider_secrets(provider);
 CREATE INDEX IF NOT EXISTS idx_org_provider_secrets_scope ON org_provider_secrets(scope_type, scope_id);
 CREATE INDEX IF NOT EXISTS idx_org_provider_secrets_provider ON org_provider_secrets(provider);
-CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_token ON password_reset_tokens(token);
+CREATE INDEX IF NOT EXISTS idx_reset_tokens_hash ON password_reset_tokens(token_hash);
+CREATE INDEX IF NOT EXISTS idx_reset_tokens_user ON password_reset_tokens(user_id);
 CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_expires_at ON password_reset_tokens(expires_at);
 CREATE INDEX IF NOT EXISTS idx_email_verification_tokens_token ON email_verification_tokens(token);
 CREATE INDEX IF NOT EXISTS idx_email_verification_tokens_expires_at ON email_verification_tokens(expires_at);
+CREATE INDEX IF NOT EXISTS idx_audio_studio_media_tickets_hash ON audio_studio_media_tickets(token_hash);
+CREATE INDEX IF NOT EXISTS idx_audio_studio_media_tickets_expiry ON audio_studio_media_tickets(expires_at);
+CREATE INDEX IF NOT EXISTS idx_audio_studio_media_tickets_artifact ON audio_studio_media_tickets(user_id, project_id, artifact_id);
 
 -- Update trigger for users table
 CREATE TRIGGER IF NOT EXISTS update_users_timestamp
@@ -257,3 +326,23 @@ CREATE TRIGGER IF NOT EXISTS update_session_activity
 BEGIN
     UPDATE user_sessions SET last_activity = CURRENT_TIMESTAMP WHERE id = NEW.id;
 END;
+
+-- Native retained chat accounting; released keys remain terminal.
+CREATE TABLE IF NOT EXISTS native_chat_quota_reservations (
+            user_id INTEGER NOT NULL,
+            user_uuid TEXT NOT NULL,
+            owner_key TEXT NOT NULL,
+            candidate_key TEXT NOT NULL,
+            scope_type TEXT NOT NULL CHECK (scope_type IN ('global', 'workspace')),
+            workspace_id TEXT,
+            org_id INTEGER,
+            team_id INTEGER,
+            size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+            state TEXT NOT NULL CHECK (state IN ('active', 'released')),
+            PRIMARY KEY (user_id, candidate_key),
+            CHECK (team_id IS NULL OR org_id IS NOT NULL),
+            CHECK ((scope_type = 'global' AND workspace_id IS NULL) OR (scope_type = 'workspace' AND workspace_id IS NOT NULL))
+        );
+CREATE INDEX IF NOT EXISTS native_chat_quota_user ON native_chat_quota_reservations(user_id, user_uuid, state);
+CREATE INDEX IF NOT EXISTS native_chat_quota_org ON native_chat_quota_reservations(org_id, state);
+CREATE INDEX IF NOT EXISTS native_chat_quota_team ON native_chat_quota_reservations(team_id, state);

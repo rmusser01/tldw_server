@@ -3,7 +3,10 @@ from __future__ import annotations
 import importlib
 from collections.abc import Mapping
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.AuthNZ.jwt_service import JWTService
 
 import pytest
 from fastapi import Depends, FastAPI, Request
@@ -22,7 +25,6 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
-
 
 pytestmark = pytest.mark.unit
 
@@ -172,31 +174,43 @@ def _build_real_principal_app() -> FastAPI:
     return app
 
 
-class _FakeJwtService:
-    def __init__(self, payload: dict[str, Any]) -> None:
-        self.payload = payload
+def _real_jwt_service() -> JWTService:
+    """A real JWTService (real HS256 signing/verification), no DB required.
 
-    def decode_access_token(self, token: str) -> dict[str, Any]:
-        assert token == "jwt.header.signature"
-        return dict(self.payload)
+    Replaces the former _FakeJwtService whose decode asserted its own
+    hardcoded token — real signature/expiry validation was never exercised
+    (Docs/Audit/2026-07-04-test-suite-audit-round2.md, RA2).
+    """
+    from tldw_Server_API.app.core.AuthNZ.jwt_service import JWTService
+    from tldw_Server_API.app.core.AuthNZ.settings import Settings
+
+    settings = Settings(
+        AUTH_MODE="multi_user",
+        JWT_SECRET_KEY="test-secret-key-for-testing-only-needs-32-chars-minimum",
+        JWT_ALGORITHM="HS256",
+        ACCESS_TOKEN_EXPIRE_MINUTES=30,
+    )
+    return JWTService(settings=settings)
 
 
-class _FakeSessionManager:
+class _NullBlacklistSessionManager:
+    """Session manager stub: nothing is blacklisted (blacklisting is DB-backed
+    and out of scope here; token validation itself is real)."""
+
     async def is_token_blacklisted(self, token: str, jti: str | None = None) -> bool:
-        assert token == "jwt.header.signature"
         return False
 
 
-def _build_token_scope_app(payload: dict[str, Any]) -> FastAPI:
+def _build_token_scope_app(jwt_service: JWTService) -> FastAPI:
     app = FastAPI()
 
-    async def fake_jwt_service() -> _FakeJwtService:
-        return _FakeJwtService(payload)
+    async def real_jwt_service_dep() -> JWTService:
+        return jwt_service
 
     async def fake_db_pool() -> object:
         return object()
 
-    app.dependency_overrides[auth_deps.get_jwt_service_dep] = fake_jwt_service
+    app.dependency_overrides[auth_deps.get_jwt_service_dep] = real_jwt_service_dep
     app.dependency_overrides[auth_deps.get_db_pool] = fake_db_pool
 
     @app.get("/token-scope")
@@ -540,8 +554,6 @@ def test_tools_router_uses_standard_permission_factory_alias() -> None:
     [
         "add",
         "listing",
-        "process_web_scraping",
-        "process_videos",
         "reprocess",
         "ingest_jobs",
         "item",
@@ -554,6 +566,57 @@ def test_media_leaf_routers_use_standard_permission_factory_alias(module_name: s
 
     assert module.RequirePermission is auth_deps.RequirePermission
     assert not hasattr(module, "require_permissions")
+
+
+@pytest.mark.parametrize("module_name", ["process_web_scraping", "process_videos"])
+def test_media_processing_routers_use_shared_media_create_dependencies(module_name: str) -> None:
+    """e751293efe moved these guards into media_route_deps.media_create_dependencies."""
+    from tldw_Server_API.app.api.v1.API_Deps import media_route_deps
+
+    module = importlib.import_module(
+        f"tldw_Server_API.app.api.v1.endpoints.media.{module_name}",
+    )
+
+    assert module.media_create_dependencies is media_route_deps.media_create_dependencies
+    assert media_route_deps.RequirePermission is auth_deps.RequirePermission
+    assert media_route_deps.rbac_rate_limit is auth_deps.rbac_rate_limit
+    assert not hasattr(module, "require_permissions")
+    guarded_routes = [
+        route for route in module.router.routes if getattr(route, "dependant", None) is not None
+    ]
+    assert guarded_routes
+    for route in guarded_routes:
+        dependency_names = {
+            getattr(dependency.call, "__qualname__", "") for dependency in route.dependant.dependencies
+        }
+        assert any("RequirePermission" in name or "require_permissions" in name for name in dependency_names), (
+            route.path,
+            dependency_names,
+        )
+
+
+@pytest.mark.parametrize(
+    ("module_name", "path"),
+    [
+        ("process_web_scraping", "/process-web-scraping"),
+        ("process_videos", "/process-videos"),
+    ],
+)
+def test_media_processing_routes_deny_missing_create_permission(
+    module_name: str,
+    path: str,
+) -> None:
+    module = importlib.import_module(
+        f"tldw_Server_API.app.api.v1.endpoints.media.{module_name}",
+    )
+    app = _build_app(_principal(permissions=[]))
+    app.include_router(module.router)
+
+    with TestClient(app) as client:
+        response = client.post(path, json={})
+
+    assert response.status_code == 403
+    assert "media.create" in response.json()["detail"]
 
 
 def test_media_ingest_web_content_router_uses_standard_token_scope_alias() -> None:
@@ -695,26 +758,35 @@ def test_token_scope_guard_alias_preserves_scoped_jwt_success_and_failures(
 ) -> None:
     from tldw_Server_API.app.core.AuthNZ import session_manager
 
-    async def fake_session_manager() -> _FakeSessionManager:
-        return _FakeSessionManager()
+    async def null_blacklist_session_manager() -> _NullBlacklistSessionManager:
+        return _NullBlacklistSessionManager()
 
-    monkeypatch.setattr(session_manager, "get_session_manager", fake_session_manager)
+    monkeypatch.setattr(session_manager, "get_session_manager", null_blacklist_session_manager)
 
-    scoped_response = TestClient(
-        _build_token_scope_app({"scope": "skills.run", "jti": "token-1"}),
-    ).get(
-        "/token-scope",
-        headers={"Authorization": "Bearer jwt.header.signature"},
+    jwt_service = _real_jwt_service()
+    app = _build_token_scope_app(jwt_service)
+    scoped_token = jwt_service.create_access_token(
+        user_id=1, username="scoped", role="user", additional_claims={"scope": "skills.run"}
     )
-    invalid_scope_response = TestClient(
-        _build_token_scope_app({"scope": "wrong.scope", "jti": "token-2"}),
-    ).get(
-        "/token-scope",
-        headers={"Authorization": "Bearer jwt.header.signature"},
+    wrong_scope_token = jwt_service.create_access_token(
+        user_id=2, username="wrong", role="user", additional_claims={"scope": "wrong.scope"}
     )
-    missing_credentials_response = TestClient(
-        _build_token_scope_app({"scope": "skills.run", "jti": "token-3"}),
-    ).get("/token-scope")
+
+    scoped_response = TestClient(app).get(
+        "/token-scope",
+        headers={"Authorization": f"Bearer {scoped_token}"},
+    )
+    invalid_scope_response = TestClient(app).get(
+        "/token-scope",
+        headers={"Authorization": f"Bearer {wrong_scope_token}"},
+    )
+    missing_credentials_response = TestClient(app).get("/token-scope")
+    # real signature verification: flip the last signature character
+    tampered = scoped_token[:-2] + ("AA" if not scoped_token.endswith("AA") else "BB")
+    tampered_response = TestClient(app).get(
+        "/token-scope",
+        headers={"Authorization": f"Bearer {tampered}"},
+    )
 
     assert scoped_response.status_code == 200
     assert scoped_response.json() == {
@@ -725,8 +797,9 @@ def test_token_scope_guard_alias_preserves_scoped_jwt_success_and_failures(
     assert invalid_scope_response.status_code == 403
     assert invalid_scope_response.json()["detail"] == "Forbidden: invalid token scope"
     assert missing_credentials_response.status_code == 401
-    assert missing_credentials_response.json()["detail"] == "Authentication required"
+    assert missing_credentials_response.json()["detail"] == "Not authenticated (provide Bearer token or X-API-KEY)"
     assert missing_credentials_response.headers.get("WWW-Authenticate") == "Bearer"
+    assert tampered_response.status_code == 401, "tampered signature must not authenticate"
 
 
 def test_current_principal_alias_preserves_missing_credentials_401() -> None:
@@ -805,7 +878,7 @@ def test_current_principal_alias_populates_state_for_multi_user_jwt(
     assert payload["kind"] == "user"
     assert payload["user_id"] == 17
     assert payload["api_key_id"] is None
-    assert set(payload["roles"]) == {"editor", "user"}
+    assert set(payload["roles"]) == {"editor"}
     assert payload["permissions"] == ["skills.read"]
     assert payload["principal_id"] == payload["state_principal_id"]
     assert payload["cached_user_id"] == 17
@@ -849,7 +922,7 @@ def test_current_principal_alias_populates_state_for_api_key(
     assert payload["kind"] == "api_key"
     assert payload["user_id"] == 33
     assert payload["api_key_id"] == 123
-    assert set(payload["roles"]) == {"automation", "user"}
+    assert set(payload["roles"]) == {"automation"}
     assert payload["permissions"] == ["skills.read", "skills.write"]
     assert payload["principal_id"] == payload["state_principal_id"]
     assert payload["cached_user_id"] == 33

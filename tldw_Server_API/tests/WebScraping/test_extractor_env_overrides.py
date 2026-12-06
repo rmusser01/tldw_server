@@ -1,4 +1,6 @@
 from tldw_Server_API.app.core.Web_Scraping import Article_Extractor_Lib as extractor_lib
+from tldw_Server_API.app.core.Web_Scraping import extraction
+from tldw_Server_API.app.core.Web_Scraping.extraction import pipeline
 
 
 def test_cluster_env_overrides(monkeypatch):
@@ -27,49 +29,30 @@ def test_cluster_env_overrides(monkeypatch):
 
 
 def test_extractor_max_workers_env(monkeypatch):
+    from tldw_Server_API.app.core.Web_Scraping.orchestration.executor import _load_worker_count
+
     monkeypatch.setenv("EXTRACTOR_MAX_WORKERS", "3")
 
-    async def _fake_recursive(*_args, **_kwargs):
+    async def recursive(*args, **kwargs):
         return ["ok"]
 
-    monkeypatch.setattr(extractor_lib, "recursive_scrape", _fake_recursive)
-
-    captured: dict[str, int | None] = {}
-
-    class _DummyFuture:
-        def __init__(self, fn):
-            self._fn = fn
-
-        def result(self):
-            return self._fn()
-
-    class _DummyExecutor:
-        def __init__(self, max_workers=None):
-            captured["max_workers"] = max_workers
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, tb):
-            return False
-
-        def submit(self, fn):
-            return _DummyFuture(fn)
-
-    monkeypatch.setattr(extractor_lib, "ThreadPoolExecutor", _DummyExecutor)
-
-    result = extractor_lib.sync_recursive_scrape("https://example.com", 1, 1)
-
-    assert captured["max_workers"] == 3
-    assert result == ["ok"]
+    monkeypatch.setattr(extractor_lib, "recursive_scrape", recursive)
+    assert extractor_lib._extractor_max_workers() == 3
+    assert _load_worker_count() == "3"
+    assert extractor_lib.sync_recursive_scrape("https://example.com", 1, 1) == ["ok"]
 
 
 def test_regex_pii_mask_flag_accepts_y(monkeypatch):
     monkeypatch.setenv("REGEX_PII_MASK", "y")
-    assert extractor_lib._regex_pii_mask_enabled() is True
+    result = extraction.extract_regex_entities(
+        "Contact demo@example.com",
+        "https://example.com/contact",
+    )
+    email = next(match for match in result["regex_matches"] if match["label"] == "email")
+
+    assert email["value"] == "d***o@example.com"
 
 
-def test_clear_caches_flag_accepts_y_end_only(monkeypatch):
+def test_clear_caches_flag_does_not_restore_per_request_global_resets(monkeypatch):
     monkeypatch.setenv("EXTRACTOR_CLEAR_CACHES", "y")
-    assert extractor_lib._should_clear_caches("start") is False
-    assert extractor_lib._should_clear_caches("end") is True
+    assert not hasattr(pipeline, "_should_clear_caches")

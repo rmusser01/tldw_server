@@ -15,6 +15,9 @@ _FAILED_JOB_STATUSES = frozenset({"failed", "cancelled", "quarantined"})
 _PROCESSING_STATES = frozenset({"queued", "ingesting", "extracting", "chunking", "indexing", "retrying"})
 _PENDING_REASONS = frozenset({"vector_index_pending", "chunking_pending", "extraction_pending"})
 _WORKSPACE_SOURCE_JOB_TYPE = "workspace_source_ingest"
+_ERROR_CODE_ALLOWED_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
+)
 
 
 def build_source_status_projection(
@@ -76,7 +79,9 @@ def build_workspace_capability_projection(
 ) -> dict[str, Any]:
     """Build conservative capability gates for Research Workspace clients."""
     summary = dict(status_projection.get("summary") or {})
-    has_queryable_sources = _has_queryable_selected_sources(status_projection)
+    has_retrieval_capable_sources = _has_retrieval_capable_selected_sources(
+        status_projection
+    )
     workspace_services = {
         "migration": {
             "state": "available",
@@ -128,7 +133,7 @@ def build_workspace_capability_projection(
                 if isinstance(value, dict)
             }
     ask_action = _grounded_question_action(
-        has_queryable_sources=has_queryable_sources,
+        has_queryable_sources=has_retrieval_capable_sources,
         provider_service=workspace_services.get("provider") or {},
     )
     allowed_actions = {
@@ -174,19 +179,28 @@ def build_workspace_capability_projection(
     }
 
 
-def _has_queryable_selected_sources(status_projection: dict[str, Any]) -> bool:
-    """Return whether the user's selected source scope contains queryable sources."""
+def _has_retrieval_capable_selected_sources(status_projection: dict[str, Any]) -> bool:
+    """Return whether selected sources can support a grounded retrieval path."""
     statuses = status_projection.get("sources")
     if isinstance(statuses, list):
         return any(
             isinstance(status, dict)
             and bool(status.get("selected"))
-            and str(status.get("state") or "").strip().lower() == "queryable"
+            and (
+                str(status.get("state") or "").strip().lower() == "queryable"
+                or _supports_text_search(status)
+            )
             for status in statuses
         )
 
     summary = dict(status_projection.get("summary") or {})
-    return int(summary.get("queryable") or 0) > 0
+    # Summary-only payloads cannot express the text_extracted/FTS/tool gates.
+    # Treat partial queryability as a conservative fallback only when per-source
+    # records are unavailable.
+    return (
+        int(summary.get("queryable") or 0) > 0
+        or int(summary.get("partially_queryable") or 0) > 0
+    )
 
 
 def _build_source_status(
@@ -204,6 +218,8 @@ def _build_source_status(
         else None
     )
     if media_status is not None and _should_prefer_media_status_over_job(matched_job, media_status):
+        if matched_job and _is_active_job(matched_job):
+            return _attach_stale_job(media_status, matched_job)
         return media_status
 
     if matched_job and _is_active_job(matched_job):
@@ -279,11 +295,11 @@ def _status_from_media(
     if chunking_status and chunking_status not in {"completed", "complete", "done"} and not vector_failed:
         return _base_status(
             source,
-            state="chunking",
+            state="partially_queryable",
             reason="chunking_pending",
             readiness=readiness,
             progress_percent=65.0,
-            progress_message="Text is available while chunking continues.",
+            progress_message="Text search is available; chunking has not completed.",
         )
 
     if vector_failed:
@@ -322,7 +338,7 @@ def _status_from_failed_job(source: dict[str, Any], job: dict[str, Any]) -> dict
     return _base_status(
         source,
         state="failed",
-        reason="job_failed",
+        reason=_failed_job_reason(job),
         progress_percent=_coerce_float(job.get("progress_percent")),
         progress_message=job.get("error_message") or _job_result_error(job) or "Ingestion job failed.",
         job=_job_payload(job),
@@ -339,6 +355,7 @@ def _base_status(
     progress_message: str | None = None,
     job: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    resolved_readiness = readiness or _empty_readiness()
     return {
         "id": source["id"],
         "workspace_id": source["workspace_id"],
@@ -347,12 +364,23 @@ def _base_status(
         "source_type": source.get("source_type") or "",
         "url": source.get("url"),
         "selected": bool(source.get("selected", True)),
+        "review_state": source.get("review_state") or "unset",
+        "review_state_updated_at": source.get("review_state_updated_at"),
+        "reviewed_at": source.get("reviewed_at"),
+        "reviewed_by_user_id": source.get("reviewed_by_user_id"),
         "state": state,
         "status_reason": reason,
-        "readiness": readiness or _empty_readiness(),
+        "readiness": resolved_readiness,
         "progress_percent": progress_percent,
         "progress_message": progress_message,
         "job": job,
+        "next_action": _next_action_for_status(
+            state=state,
+            reason=reason,
+            readiness=resolved_readiness,
+        ),
+        "retry_eligible": _retry_eligible_for_status(state=state, reason=reason),
+        "stale": False,
         "updated_at": str(source.get("added_at", "")),
     }
 
@@ -367,6 +395,60 @@ def _empty_readiness() -> dict[str, bool]:
         "summary_ready": False,
         "tool_accessible": False,
     }
+
+
+def _supports_text_search(status: dict[str, Any]) -> bool:
+    """Return whether a partial source still has enough text readiness for FTS."""
+    readiness = status.get("readiness") or {}
+    return (
+        str(status.get("state") or "").strip().lower() == "partially_queryable"
+        and bool(readiness.get("text_extracted"))
+        and bool(readiness.get("fts_ready"))
+        and bool(readiness.get("tool_accessible"))
+    )
+
+
+def _next_action_for_status(
+    *,
+    state: str,
+    reason: str,
+    readiness: dict[str, bool],
+) -> str:
+    """Map source state and readiness into the next user-facing recovery action."""
+    if state == "queryable":
+        return "ask_grounded_questions"
+    if state == "partially_queryable":
+        if reason == "vector_index_failed":
+            return "retry_vector_indexing"
+        if _supports_text_search({"state": state, "readiness": readiness}):
+            return "vector_indexing_pending"
+        return "refresh_source_status"
+    if state == "queued":
+        return "wait_for_ingestion_start"
+    if state == "ingesting":
+        return "wait_for_ingestion"
+    if state == "extracting":
+        return "wait_for_text_extraction"
+    if state == "chunking":
+        return "wait_for_chunking"
+    if state == "indexing":
+        return "wait_for_indexing"
+    if state == "retrying":
+        return "wait_for_retry"
+    if state == "failed":
+        return "retry_ingestion_or_readd_source"
+    if state == "missing_media":
+        return "restore_or_readd_media"
+    if state == "blocked_by_permissions":
+        return "check_source_permissions"
+    return "refresh_source_status"
+
+
+def _retry_eligible_for_status(*, state: str, reason: str) -> bool:
+    """Return whether the UI should expose retry for a projected source status."""
+    if state in {"failed", "missing_media", "blocked_by_permissions"}:
+        return True
+    return state == "partially_queryable" and reason == "vector_index_failed"
 
 
 def _summarize_sources(statuses: list[dict[str, Any]]) -> dict[str, int]:
@@ -574,7 +656,7 @@ def _state_from_job(job: dict[str, Any]) -> str:
 
 
 def _job_payload(job: dict[str, Any]) -> dict[str, Any]:
-    return {
+    payload = {
         "id": job.get("id"),
         "uuid": job.get("uuid"),
         "status": job.get("status"),
@@ -583,12 +665,52 @@ def _job_payload(job: dict[str, Any]) -> dict[str, Any]:
         "progress_message": job.get("progress_message"),
         "error_message": job.get("error_message") or _job_result_error(job),
     }
+    error_code = _job_error_code(job)
+    if error_code is not None:
+        payload["error_code"] = error_code
+    return payload
+
+
+def _attach_stale_job(
+    status: dict[str, Any],
+    job: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        **status,
+        "job": _job_payload(job),
+        "stale": True,
+    }
 
 
 def _job_result_error(job: dict[str, Any]) -> str | None:
     result = _normalize_mapping(job.get("result"))
     raw = result.get("error") or result.get("message")
     return str(raw) if raw else None
+
+
+def _failed_job_reason(job: dict[str, Any]) -> str:
+    """Return the public source-status reason for a failed Jobs row.
+
+    Workspace-source jobs can expose their sanitized persisted error code.
+    Other job types stay collapsed to the generic `job_failed` reason.
+    """
+    if _is_workspace_source_job(job):
+        return _job_error_code(job) or "job_failed"
+    return "job_failed"
+
+
+def _job_error_code(job: dict[str, Any]) -> str | None:
+    """Return a safe, identifier-like Jobs error code for API projection.
+
+    Only non-empty `[A-Za-z0-9_.-]` values are exposed, capped to 128
+    characters, so free-form worker errors cannot become public reason codes.
+    """
+    raw = str(job.get("error_code") or "").strip()
+    if not raw:
+        return None
+    if any(char not in _ERROR_CODE_ALLOWED_CHARS for char in raw):
+        return None
+    return raw[:128]
 
 
 def _job_sort_value(job: dict[str, Any]) -> tuple[str, int]:

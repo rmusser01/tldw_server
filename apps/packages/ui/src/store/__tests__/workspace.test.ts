@@ -14,7 +14,8 @@ import {
   generateWorkspaceId,
   WORKSPACE_STORAGE_INDEXEDDB_FLAG_STORAGE_KEY,
   WORKSPACE_STORAGE_SPLIT_KEY_FLAG_STORAGE_KEY,
-  useWorkspaceStore
+  useWorkspaceStore,
+  workspacePersistWriterInternals
 } from "../workspace"
 import {
   LEGACY_WORKSPACE_EXPORT_BUNDLE_FORMAT,
@@ -32,7 +33,39 @@ const snapshotKey = (workspaceId: string) =>
 const chatKey = (workspaceId: string) =>
   `${STORAGE_KEY}:workspace:${encodeURIComponent(workspaceId)}:chat`
 
+const ensureLocalStorage = () => {
+  if (
+    typeof localStorage?.removeItem === "function" &&
+    typeof localStorage?.clear === "function"
+  ) {
+    return
+  }
+
+  const storage = new Map<string, string>()
+  Object.defineProperty(window, "localStorage", {
+    configurable: true,
+    value: {
+      clear: () => storage.clear(),
+      getItem: (key: string) => storage.get(key) ?? null,
+      key: (index: number) => Array.from(storage.keys())[index] ?? null,
+      removeItem: (key: string) => {
+        storage.delete(key)
+      },
+      setItem: (key: string, value: string) => {
+        storage.set(key, String(value))
+      },
+      get length() {
+        return storage.size
+      }
+    }
+  })
+}
+
 const resetWorkspaceStore = () => {
+  ensureLocalStorage()
+  // WP-16: persist writes are coalesced off the set() path; drop any pending
+  // write so it cannot land in the next test's freshly cleared storage.
+  workspacePersistWriterInternals.cancelPendingWrite()
   localStorage.removeItem(STORAGE_KEY)
   localStorage.removeItem(STORAGE_SPLIT_FLAG_KEY)
   localStorage.removeItem(STORAGE_INDEXEDDB_FLAG_KEY)
@@ -49,6 +82,8 @@ const resetWorkspaceStore = () => {
     workspaceTag: "",
     workspaceCreatedAt: null,
     workspaceChatReferenceId: "",
+    assistantDefaults: null,
+    effectiveAssistantDefault: null,
     sources: [],
     selectedSourceIds: [],
     sourceFolders: [],
@@ -267,6 +302,75 @@ describe("workspace store snapshot persistence", () => {
     expect(Object.keys(state.workspaceSnapshots)).toEqual(
       expect.arrayContaining([alphaId, betaId, gammaId])
     )
+  })
+
+  it("keeps saved workspace labels and snapshots in sync when the active workspace is renamed", () => {
+    useWorkspaceStore.getState().initializeWorkspace("Draft Research")
+    const workspaceId = useWorkspaceStore.getState().workspaceId
+
+    useWorkspaceStore.getState().setWorkspaceName("Renamed Research")
+
+    const state = useWorkspaceStore.getState()
+    const savedWorkspace = state.savedWorkspaces.find(
+      (workspace) => workspace.id === workspaceId
+    )
+
+    expect(savedWorkspace).toEqual(
+      expect.objectContaining({
+        name: "Renamed Research",
+        tag: "workspace:renamed-research"
+      })
+    )
+    expect(state.workspaceSnapshots[workspaceId]).toEqual(
+      expect.objectContaining({
+        workspaceName: "Renamed Research",
+        workspaceTag: "workspace:renamed-research"
+      })
+    )
+  })
+
+  it("persists workspace assistant defaults without resolved effective labels", async () => {
+    useWorkspaceStore.getState().initializeWorkspace("Assistant Workspace")
+    const workspaceId = useWorkspaceStore.getState().workspaceId
+
+    useWorkspaceStore.setState({
+      assistantDefaults: {
+        assistantKind: "persona",
+        assistantId: "persona-1",
+        personaMemoryMode: "read_only",
+        voice: null,
+        style: null,
+        toolPolicyProfileId: null
+      },
+      effectiveAssistantDefault: {
+        status: "available",
+        source: "workspace",
+        assistantKind: "persona",
+        assistantId: "persona-1",
+        label: "Resolved Persona Label",
+        personaMemoryMode: "read_only",
+        degradedReason: null
+      }
+    })
+    useWorkspaceStore.getState().saveCurrentWorkspace()
+
+    await Promise.resolve()
+
+    const persistedRaw = localStorage.getItem(STORAGE_KEY)
+    expect(persistedRaw).toBeTruthy()
+    const persisted = persistedRaw ? JSON.parse(persistedRaw) : null
+    const snapshot = persisted?.state?.workspaceSnapshots?.[workspaceId]
+
+    expect(snapshot?.assistantDefaults).toEqual({
+      assistantKind: "persona",
+      assistantId: "persona-1",
+      personaMemoryMode: "read_only",
+      voice: null,
+      style: null,
+      toolPolicyProfileId: null
+    })
+    expect(snapshot?.effectiveAssistantDefault).toBeUndefined()
+    expect(JSON.stringify(snapshot)).not.toContain("Resolved Persona Label")
   })
 
   it("creates isolated snapshots for new workspaces", () => {
@@ -492,6 +596,8 @@ describe("workspace store snapshot persistence", () => {
             rightPaneCollapsed: true,
             audioSettings: {
               ...DEFAULT_AUDIO_SETTINGS,
+              backend: "gateway:Research",
+              allowFallback: false,
               speed: 1.25
             }
           }
@@ -528,6 +634,8 @@ describe("workspace store snapshot persistence", () => {
     expect(state.generatedArtifacts[0]?.createdAt).toBeInstanceOf(Date)
     expect(state.leftPaneCollapsed).toBe(true)
     expect(state.rightPaneCollapsed).toBe(true)
+    expect(state.audioSettings.backend).toBe("gateway:Research")
+    expect(state.audioSettings.allowFallback).toBe(false)
     expect(state.sources).toHaveLength(1)
     expect(state.sources[0]?.title).toBe("Snapshot Source")
     expect(state.generatedArtifacts).toHaveLength(1)
@@ -540,6 +648,84 @@ describe("workspace store snapshot persistence", () => {
       "history-123"
     )
     expect(state.storeHydrated).toBe(true)
+  })
+
+  it("publishes post-processed hydrated state through set so subscribers are notified", async () => {
+    resetWorkspaceStore()
+
+    const persistedState = {
+      state: {
+        workspaceId: "workspace-h8",
+        workspaceName: "H8 Name",
+        workspaceTag: "workspace:h8",
+        workspaceCreatedAt: "2026-02-01T00:00:00.000Z",
+        workspaceChatReferenceId: "h8-chat-ref",
+        // Top-level sources are intentionally empty; the canonical data lives in
+        // the active snapshot and is only applied inside onRehydrateStorage.
+        sources: [],
+        selectedSourceIds: [],
+        generatedArtifacts: [],
+        notes: "",
+        currentNote: { ...DEFAULT_WORKSPACE_NOTE },
+        leftPaneCollapsed: false,
+        rightPaneCollapsed: false,
+        audioSettings: { ...DEFAULT_AUDIO_SETTINGS },
+        savedWorkspaces: [],
+        archivedWorkspaces: [],
+        workspaceSnapshots: {
+          "workspace-h8": {
+            workspaceId: "workspace-h8",
+            workspaceName: "H8 Snapshot",
+            workspaceTag: "workspace:h8-snapshot",
+            workspaceCreatedAt: "2026-02-02T00:00:00.000Z",
+            workspaceChatReferenceId: "h8-snapshot-chat-ref",
+            sources: [
+              {
+                id: "source-h8-1",
+                mediaId: 8001,
+                title: "H8 Source",
+                type: "pdf",
+                addedAt: "2026-02-03T00:00:00.000Z"
+              }
+            ],
+            selectedSourceIds: [],
+            generatedArtifacts: [],
+            notes: "",
+            currentNote: { ...DEFAULT_WORKSPACE_NOTE },
+            leftPaneCollapsed: false,
+            rightPaneCollapsed: false,
+            audioSettings: { ...DEFAULT_AUDIO_SETTINGS }
+          }
+        },
+        workspaceChatSessions: {}
+      },
+      version: 0
+    }
+
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(persistedState))
+
+    const notified: Array<{ storeHydrated: boolean; sourcesLen: number }> = []
+    const unsubscribe = useWorkspaceStore.subscribe((current) => {
+      notified.push({
+        storeHydrated: current.storeHydrated,
+        sourcesLen: current.sources.length
+      })
+    })
+
+    await useWorkspaceStore.persist.rehydrate()
+    unsubscribe()
+
+    // A subscriber notification must carry the fully post-processed state:
+    // `storeHydrated` flipped to true AND the active snapshot's sources applied.
+    // With the previous in-place mutation this was never published (subscribers
+    // only ever saw the raw persisted merge with storeHydrated:false).
+    expect(
+      notified.some(
+        (entry) => entry.storeHydrated === true && entry.sourcesLen === 1
+      )
+    ).toBe(true)
+    expect(useWorkspaceStore.getState().storeHydrated).toBe(true)
+    expect(useWorkspaceStore.getState().sources).toHaveLength(1)
   })
 
   it("marks interrupted generating artifacts as failed during rehydration", async () => {
@@ -933,6 +1119,40 @@ describe("workspace store snapshot persistence", () => {
     expect(diagnostics?.updatedAt ?? 0).toBeGreaterThan(0)
   })
 
+  it("retains a Quick Notes pending operation reference through actual workspace rehydrate", async () => {
+    resetWorkspaceStore();
+    const pendingNoteWriteKey =
+      'surface:quick-notes:["workspace-retry","workspace:retry"]:7f8d6e98-7358-4cb0-8c42-dcc08e7b5a60';
+    const persisted = {
+      state: {
+        workspaceId: "workspace-retry",
+        workspaceTag: "workspace:retry",
+        workspaceName: "Retry",
+        sources: [],
+        selectedSourceIds: [],
+        generatedArtifacts: [],
+        savedWorkspaces: [],
+        archivedWorkspaces: [],
+        workspaceSnapshots: {},
+        workspaceChatSessions: {},
+        currentNote: {
+          title: "Original",
+          content: "Body",
+          keywords: [],
+          version: undefined,
+          isDirty: true,
+          pendingNoteWriteKey,
+        },
+      },
+      version: 0,
+    };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(persisted));
+    await useWorkspaceStore.persist.rehydrate();
+    expect(useWorkspaceStore.getState().currentNote.pendingNoteWriteKey).toBe(
+      pendingNoteWriteKey,
+    );
+  });
+
   it("rehydrates array-shaped legacy snapshots and chat sessions safely", async () => {
     resetWorkspaceStore()
 
@@ -1073,6 +1293,8 @@ describe("workspace store snapshot persistence", () => {
       serverChatId: "canonical-chat"
     })
 
+    // WP-16: drain the coalesced persist write before reading storage directly.
+    workspacePersistWriterInternals.flush()
     const splitIndexRaw = localStorage.getItem(STORAGE_KEY)
     expect(splitIndexRaw).toBeTruthy()
 
@@ -1274,18 +1496,25 @@ describe("workspace store snapshot persistence", () => {
       )
     }
 
-    const setItemSpy = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
-      throw quotaError
-    })
+    const setItemSpy = vi
+      .spyOn(Object.getPrototypeOf(localStorage), "setItem")
+      .mockImplementation(() => {
+        throw quotaError
+      })
     window.addEventListener(
       WORKSPACE_STORAGE_QUOTA_EVENT,
       onQuotaExceeded as EventListener
     )
 
     await expect(
-      storage.setItem(STORAGE_KEY, '{"state":{"workspaceName":"Overflow"}}')
+      storage.setItem(
+        STORAGE_KEY,
+        '{"state":{"workspaceId":"workspace-overflow","workspaceName":"Overflow"}}'
+      )
     ).resolves.toBeUndefined()
 
+    expect(setItemSpy).toHaveBeenCalled()
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
     expect(quotaEvents).toHaveLength(1)
     expect(quotaEvents[0]?.detail.key).toBe(STORAGE_KEY)
 
@@ -1846,6 +2075,8 @@ describe("workspace store snapshot persistence", () => {
       useWorkspaceStore.getState().getWorkspaceChatSession(workspaceId)?.messages
     ).toHaveLength(300)
 
+    // WP-16: drain the coalesced persist write before reading storage directly.
+    workspacePersistWriterInternals.flush()
     const persistedRaw = await Promise.resolve(
       createWorkspaceStorage().getItem(STORAGE_KEY)
     )
@@ -1876,6 +2107,8 @@ describe("workspace store snapshot persistence", () => {
       data: oversizedData
     })
 
+    // WP-16: drain the coalesced persist write before reading storage directly.
+    workspacePersistWriterInternals.flush()
     const persistedRaw = await Promise.resolve(
       createWorkspaceStorage().getItem(STORAGE_KEY)
     )
@@ -2012,6 +2245,62 @@ describe("workspace store snapshot persistence", () => {
     useWorkspaceStore.getState().selectAllSources()
     state = useWorkspaceStore.getState()
     expect(state.selectedSourceIds).toEqual([readySource.id])
+  })
+
+  it("allows text-search-ready partial sources in selected source scope", () => {
+    useWorkspaceStore.getState().initializeWorkspace("Partial Source Workspace")
+
+    const partialSource = useWorkspaceStore
+      .getState()
+      .addSource({
+        mediaId: 223,
+        title: "Text Search Ready Source",
+        type: "text",
+        status: "processing"
+      })
+    const processingSource = useWorkspaceStore
+      .getState()
+      .addSource({
+        mediaId: 224,
+        title: "Still Extracting Source",
+        type: "pdf",
+        status: "processing"
+      })
+
+    useWorkspaceStore.getState().setSourceStatusByMediaId(
+      223,
+      "processing",
+      "Text search is available while vector indexing continues.",
+      {
+        metadata_ready: true,
+        text_extracted: true,
+        fts_ready: true,
+        vector_ready: false,
+        citation_ready: false,
+        summary_ready: false,
+        tool_accessible: true
+      },
+      {
+        lifecycleState: "partially_queryable",
+        statusReason: "vector_index_pending",
+        sourceOfTruth: "workspace-status-projection",
+        retryEligible: false,
+        stale: false
+      }
+    )
+
+    useWorkspaceStore
+      .getState()
+      .setSelectedSourceIds([partialSource.id, processingSource.id])
+
+    let state = useWorkspaceStore.getState()
+    expect(state.selectedSourceIds).toEqual([partialSource.id])
+    expect(state.getSelectedMediaIds()).toEqual([223])
+    expect(state.getEffectiveSelectedMediaIds()).toEqual([223])
+
+    useWorkspaceStore.getState().selectAllSources()
+    state = useWorkspaceStore.getState()
+    expect(state.selectedSourceIds).toEqual([partialSource.id])
   })
 
   it("preserves selected source intent while a selected source is processing", () => {
@@ -2214,6 +2503,8 @@ describe("workspace store snapshot persistence", () => {
       "Source A"
     ])
 
+    // WP-16: drain the coalesced persist write before reading storage directly.
+    workspacePersistWriterInternals.flush()
     const persisted = localStorage.getItem(STORAGE_KEY)
     expect(persisted).toBeTruthy()
 
@@ -2349,6 +2640,8 @@ describe("workspace store snapshot persistence", () => {
         provider: "openai",
         model: "tts-1",
         voice: "alloy",
+        backend: "gateway:Company",
+        allowFallback: false,
         speed: 1.2,
         format: "wav"
       }
@@ -2431,6 +2724,8 @@ describe("workspace store snapshot persistence", () => {
     expect(importedState.leftPaneCollapsed).toBe(true)
     expect(importedState.rightPaneCollapsed).toBe(true)
     expect(importedState.audioSettings.model).toBe("tts-1")
+    expect(importedState.audioSettings.backend).toBe("gateway:Company")
+    expect(importedState.audioSettings.allowFallback).toBe(false)
 
     const importedSession = useWorkspaceStore
       .getState()

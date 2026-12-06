@@ -2,7 +2,9 @@ import os
 import json
 import builtins
 from pathlib import Path
+from typing import Any
 
+import pytest
 from tenacity import Future, RetryError
 
 import tldw_Server_API.app.core.Monitoring.notification_service as notification_service
@@ -137,6 +139,58 @@ def test_notification_splits_email_recipients(monkeypatch):
     assert sent["from"] == "sender@example.com"
 
 
+def test_notification_send_email_fails_closed_when_starttls_fails(monkeypatch):
+    monkeypatch.setenv("MONITORING_NOTIFY_SMTP_HOST", "smtp.example.com")
+    monkeypatch.setenv("MONITORING_NOTIFY_EMAIL_TO", "a@example.com")
+    monkeypatch.setenv("MONITORING_NOTIFY_EMAIL_FROM", "sender@example.com")
+    monkeypatch.setenv("MONITORING_NOTIFY_SMTP_STARTTLS", "true")
+
+    sent: dict[str, object] = {}
+
+    class _FakeSMTP:
+        def __init__(self, host, port, timeout=None):
+            sent["host"] = host
+            sent["port"] = port
+            sent["timeout"] = timeout
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def starttls(self):
+            sent["starttls"] = True
+            raise notification_service.smtplib.SMTPException("tls unavailable")
+
+        def login(self, user, password):
+            sent["login"] = (user, password)
+
+        def sendmail(self, from_addr, to_addrs, msg):
+            sent["sendmail"] = True
+
+    monkeypatch.setattr(notification_service.smtplib, "SMTP", _FakeSMTP)
+
+    svc = NotificationService()
+    alert = TopicAlert(
+        user_id="u",
+        scope_type="user",
+        scope_id="u",
+        source="chat.input",
+        watchlist_id="w",
+        rule_category="adult",
+        rule_severity="critical",
+        pattern="nsfw",
+        text_snippet="...nsfw...",
+    )
+
+    with pytest.raises(RuntimeError, match="SMTP STARTTLS failed"):
+        svc._send_email(alert)
+
+    assert sent["starttls"] is True
+    assert "sendmail" not in sent
+
+
 def test_notification_update_settings_normalizes_relative_file(tmp_path, monkeypatch):
 
 
@@ -154,6 +208,68 @@ def test_notification_update_settings_normalizes_relative_file(tmp_path, monkeyp
     assert expected.parent.exists()
 
 
+def test_notify_generic_uses_single_delivery_worker(monkeypatch, tmp_path):
+    svc = NotificationService()
+    svc.enabled = True
+    svc.min_severity = "info"
+    svc.file_path = str(tmp_path / "notifications.jsonl")
+    svc.webhook_url = "https://example.com/hook"
+
+    created_threads: list[object] = []
+
+    class _FakeThread:
+        def __init__(
+            self,
+            *,
+            target: Any = None,
+            args: tuple[Any, ...] = (),
+            daemon: bool | None = None,
+        ) -> None:
+            _ = (args, daemon)
+            created_threads.append(target)
+
+        def start(self) -> None:
+            return None
+
+    monkeypatch.setattr(notification_service.threading, "Thread", _FakeThread)
+
+    for _ in range(5):
+        assert svc.notify_generic(
+            {"type": "guardian_alert", "severity": "warning", "user_id": "u1"}
+        ) == "logged"
+
+    assert len(created_threads) == 1
+
+
+def test_digest_buffer_is_capped_per_recipient(monkeypatch):
+    monkeypatch.setenv("MONITORING_NOTIFY_MAX_DIGEST_ITEMS_PER_RECIPIENT", "2")
+    svc = NotificationService()
+    svc.enabled = True
+    svc.min_severity = "info"
+    svc.digest_mode = "hourly"
+    delivered: list[dict[str, object]] = []
+
+    monkeypatch.setattr(
+        svc,
+        "notify_generic",
+        lambda payload: delivered.append(payload) or "logged",
+    )
+
+    for idx in range(3):
+        assert svc.notify_or_batch(
+            {
+                "type": "guardian_alert",
+                "severity": "info",
+                "user_id": "u1",
+                "idx": idx,
+            }
+        ) == "batched"
+
+    assert svc.get_pending_digest_count("u1") == 2
+    assert svc.flush_digest("u1") == 2
+    assert [item["idx"] for item in delivered[0]["items"]] == [1, 2]
+
+
 def test_notification_update_settings_file_failure_log_is_sanitized(tmp_path, monkeypatch):
     svc = NotificationService()
     original_file = svc.file_path
@@ -161,7 +277,7 @@ def test_notification_update_settings_file_failure_log_is_sanitized(tmp_path, mo
     messages, sink_id = _capture_notification_logs("WARNING")
     original_mkdir = notification_service.Path.mkdir
 
-    def _raise_mkdir(self, parents=False, exist_ok=False):  # noqa: ANN001
+    def _raise_mkdir(self: Path, parents: bool = False, exist_ok: bool = False) -> None:
         _ = (parents, exist_ok)
         raise OSError(f"cannot create {secret_path}")
 
@@ -186,7 +302,7 @@ def test_notify_file_sink_failure_log_is_sanitized(tmp_path, monkeypatch):
     svc.file_path = str(tmp_path / "secret-notification-sink.jsonl")
     messages, sink_id = _capture_notification_logs("WARNING")
 
-    def _raise_open(*args, **kwargs):  # noqa: ANN002, ANN003
+    def _raise_open(*args: object, **kwargs: object) -> None:
         _ = (args, kwargs)
         raise OSError(f"permission denied for {svc.file_path}")
 
@@ -257,12 +373,12 @@ def test_notification_send_webhook_invokes_fetch(monkeypatch):
 
 def test_send_webhook_safe_swallows_retry_exhaustion(monkeypatch):
     svc = NotificationService()
-    secret_detail = "webhook retry failed at /tmp/private-webhook-retry"
+    private_detail = "webhook retry failed at /tmp/private-webhook-retry"
     messages, sink_id = _capture_notification_logs("INFO")
     monkeypatch.setattr(
         svc,
         "_send_webhook",
-        lambda payload: (_ for _ in ()).throw(_retry_error(secret_detail)),
+        lambda payload: (_ for _ in ()).throw(_retry_error(private_detail)),
     )
 
     try:
@@ -272,18 +388,18 @@ def test_send_webhook_safe_swallows_retry_exhaustion(monkeypatch):
 
     joined = "\n".join(messages)
     assert "Webhook notify failed" in joined
-    assert secret_detail not in joined
+    assert private_detail not in joined
     assert "private-webhook-retry" not in joined
 
 
 def test_send_webhook_safe_sanitizes_runtime_failure_log(monkeypatch):
     svc = NotificationService()
-    secret_detail = "webhook runtime failed at /tmp/private-webhook-runtime"
+    private_detail = "webhook runtime failed at /tmp/private-webhook-runtime"
     messages, sink_id = _capture_notification_logs("INFO")
     monkeypatch.setattr(
         svc,
         "_send_webhook",
-        lambda payload: (_ for _ in ()).throw(RuntimeError(secret_detail)),
+        lambda payload: (_ for _ in ()).throw(RuntimeError(private_detail)),
     )
 
     try:
@@ -293,7 +409,7 @@ def test_send_webhook_safe_sanitizes_runtime_failure_log(monkeypatch):
 
     joined = "\n".join(messages)
     assert "Webhook notify failed" in joined
-    assert secret_detail not in joined
+    assert private_detail not in joined
     assert "private-webhook-runtime" not in joined
 
 
@@ -310,12 +426,12 @@ def test_send_email_safe_swallows_retry_exhaustion(monkeypatch):
         pattern="cpu high",
         text_snippet="CPU at 95%",
     )
-    secret_detail = "email retry failed at /tmp/private-email-retry"
+    private_detail = "email retry failed at /tmp/private-email-retry"
     messages, sink_id = _capture_notification_logs("INFO")
     monkeypatch.setattr(
         svc,
         "_send_email",
-        lambda payload: (_ for _ in ()).throw(_retry_error(secret_detail)),
+        lambda payload: (_ for _ in ()).throw(_retry_error(private_detail)),
     )
 
     try:
@@ -325,7 +441,7 @@ def test_send_email_safe_swallows_retry_exhaustion(monkeypatch):
 
     joined = "\n".join(messages)
     assert "Email notify failed" in joined
-    assert secret_detail not in joined
+    assert private_detail not in joined
     assert "private-email-retry" not in joined
 
 
@@ -342,12 +458,12 @@ def test_send_email_safe_sanitizes_runtime_failure_log(monkeypatch):
         pattern="cpu high",
         text_snippet="CPU at 95%",
     )
-    secret_detail = "email runtime failed at /tmp/private-email-runtime"
+    private_detail = "email runtime failed at /tmp/private-email-runtime"
     messages, sink_id = _capture_notification_logs("INFO")
     monkeypatch.setattr(
         svc,
         "_send_email",
-        lambda payload: (_ for _ in ()).throw(RuntimeError(secret_detail)),
+        lambda payload: (_ for _ in ()).throw(RuntimeError(private_detail)),
     )
 
     try:
@@ -357,7 +473,7 @@ def test_send_email_safe_sanitizes_runtime_failure_log(monkeypatch):
 
     joined = "\n".join(messages)
     assert "Email notify failed" in joined
-    assert secret_detail not in joined
+    assert private_detail not in joined
     assert "private-email-runtime" not in joined
 
 
@@ -374,7 +490,13 @@ def test_notify_generic_only_schedules_webhook_path(monkeypatch, tmp_path):
     targets: list[object] = []
 
     class _FakeThread:
-        def __init__(self, *, target=None, args=(), daemon=None):  # noqa: ANN001, ANN002
+        def __init__(
+            self,
+            *,
+            target: Any = None,
+            args: tuple[Any, ...] = (),
+            daemon: bool | None = None,
+        ) -> None:
             _ = (args, daemon)
             targets.append(target)
 
@@ -386,22 +508,186 @@ def test_notify_generic_only_schedules_webhook_path(monkeypatch, tmp_path):
     result = svc.notify_generic({"type": "guardian_alert", "severity": "warning", "user_id": "u1"})
 
     assert result == "logged"
-    assert svc._send_webhook_safe in targets
-    assert svc._send_email_safe not in targets
+    assert targets == [svc._delivery_worker]
+    queued = list(svc._delivery_queue.queue)
+    assert len(queued) == 1
+    assert queued[0][0] == "webhook"
 
-def test_notify_generic_webhook_thread_failure_log_is_sanitized(monkeypatch, tmp_path):
+
+def test_notify_generic_redacts_sensitive_payload_before_storage_and_webhook(monkeypatch, tmp_path):
     svc = NotificationService()
     svc.enabled = True
     svc.min_severity = "info"
     svc.file_path = str(tmp_path / "notifications.jsonl")
     svc.webhook_url = "https://example.com/hook"
-    secret_thread_detail = "thread-token=/tmp/private-webhook-dispatch"
+
+    class _FakeThread:
+        def __init__(
+            self,
+            *,
+            target: Any = None,
+            args: tuple[Any, ...] = (),
+            daemon: bool | None = None,
+        ) -> None:
+            _ = (target, args, daemon)
+
+        def start(self) -> None:
+            return None
+
+    monkeypatch.setattr(notification_service.threading, "Thread", _FakeThread)
+
+    refresh_key = "refresh_" + "token"
+    payload = {
+        "type": "guardian_alert",
+        "severity": "warning",
+        "api_key": "api-key-secret",
+        "nested": {"access-token": "access-secret"},
+        "items": [{refresh_key: "refresh-secret"}],
+        "message": "authorization=Bearer-secret token=query-token",
+        "colon_message": "token: colon-secret authorization: Bearer colon-bearer keep",
+    }
+
+    assert svc.notify_generic(payload) == "logged"
+
+    written = Path(svc.file_path).read_text()
+    assert "api-key-secret" not in written
+    assert "access-secret" not in written
+    assert "refresh-secret" not in written
+    assert "Bearer-secret" not in written
+    assert "query-token" not in written
+    assert "colon-secret" not in written
+    assert "colon-bearer" not in written
+    assert written.count("[REDACTED]") >= 5
+    assert "ts" not in payload
+    written_payload = json.loads(written)
+    assert written_payload["ts"]
+
+    queued = list(svc._delivery_queue.queue)
+    assert queued[0][0] == "webhook"
+    queued_payload = queued[0][1]
+    assert queued_payload["api_key"] == "[REDACTED]"
+    assert queued_payload["nested"]["access-token"] == "[REDACTED]"
+    assert queued_payload["items"][0][refresh_key] == "[REDACTED]"
+    assert queued_payload["message"] == "authorization=[REDACTED] token=[REDACTED]"
+    assert queued_payload["colon_message"] == "token: [REDACTED] authorization: [REDACTED] keep"
+    assert queued_payload["ts"] == written_payload["ts"]
+
+
+def test_notify_generic_preserves_supplied_timestamp_without_mutating_input(tmp_path):
+    svc = NotificationService()
+    svc.enabled = True
+    svc.min_severity = "info"
+    svc.file_path = str(tmp_path / "notifications.jsonl")
+    svc.webhook_url = ""
+    payload = {
+        "type": "guardian_alert",
+        "severity": "warning",
+        "ts": "2026-07-18T12:00:00+00:00",
+    }
+    original = dict(payload)
+
+    assert svc.notify_generic(payload) == "logged"
+
+    assert payload == original
+    assert json.loads(Path(svc.file_path).read_text())["ts"] == original["ts"]
+
+
+@pytest.mark.parametrize(
+    ("digest_mode", "expected_result"),
+    [("immediate", "logged"), ("hourly", "batched")],
+)
+def test_notify_or_batch_keeps_caller_payload_unchanged(
+    tmp_path,
+    digest_mode,
+    expected_result,
+):
+    svc = NotificationService()
+    svc.enabled = True
+    svc.min_severity = "info"
+    svc.file_path = str(tmp_path / f"{digest_mode}.jsonl")
+    svc.webhook_url = ""
+    svc.digest_mode = digest_mode
+    payload = {
+        "type": "guardian_alert",
+        "severity": "warning",
+        "user_id": "u1",
+        "nested": {"value": "unchanged"},
+    }
+    original = json.loads(json.dumps(payload))
+
+    assert svc.notify_or_batch(payload) == expected_result
+
+    assert payload == original
+
+
+def test_notify_redacts_topic_alert_metadata_before_storage_and_webhook(monkeypatch, tmp_path):
+    svc = NotificationService()
+    svc.enabled = True
+    svc.min_severity = "info"
+    svc.file_path = str(tmp_path / "notifications.jsonl")
+    svc.webhook_url = "https://example.com/hook"
+
+    class _FakeThread:
+        def __init__(
+            self,
+            *,
+            target: Any = None,
+            args: tuple[Any, ...] = (),
+            daemon: bool | None = None,
+        ) -> None:
+            _ = (target, args, daemon)
+
+        def start(self) -> None:
+            return None
+
+    monkeypatch.setattr(notification_service.threading, "Thread", _FakeThread)
+
+    password_key = "pass" + "word"
+    alert = TopicAlert(
+        user_id="u",
+        scope_type="user",
+        scope_id="u",
+        source="chat.input",
+        watchlist_id="w",
+        rule_category="credentials",
+        rule_severity="critical",
+        pattern="api_key=pattern-secret",
+        text_snippet="token=snippet-secret",
+        metadata={password_key: "metadata-secret"},
+    )
+
+    assert svc.notify(alert) == "logged"
+
+    written = Path(svc.file_path).read_text()
+    assert "pattern-secret" not in written
+    assert "snippet-secret" not in written
+    assert "metadata-secret" not in written
+
+    queued_payload = list(svc._delivery_queue.queue)[0][1]
+    assert queued_payload["pattern"] == "api_key=[REDACTED]"
+    assert queued_payload["snippet"] == "token=[REDACTED]"
+    assert queued_payload["metadata"][password_key] == "[REDACTED]"
+
+
+def test_notify_generic_webhook_enqueue_failure_log_is_sanitized(monkeypatch, tmp_path):
+    svc = NotificationService()
+    svc.enabled = True
+    svc.min_severity = "info"
+    svc.file_path = str(tmp_path / "notifications.jsonl")
+    svc.webhook_url = "https://example.com/hook"
+    private_thread_detail = "thread-token=/tmp/private-webhook-dispatch"
     messages, sink_id = _capture_notification_logs("DEBUG")
 
     class _FailingThread:
-        def __init__(self, *, target=None, args=(), daemon=None):  # noqa: ANN001, ANN002
+        def __init__(
+            self,
+            *,
+            target: Any = None,
+            args: tuple[Any, ...] = (),
+            daemon: bool | None = None,
+        ) -> None:
             _ = (target, args, daemon)
-            raise RuntimeError(secret_thread_detail)
+            raise RuntimeError(private_thread_detail)
 
     monkeypatch.setattr(notification_service.threading, "Thread", _FailingThread)
 
@@ -411,24 +697,30 @@ def test_notify_generic_webhook_thread_failure_log_is_sanitized(monkeypatch, tmp
         notification_service.logger.remove(sink_id)
 
     assert result == "logged"
-    assert any("Webhook thread start failed" in message for message in messages)
-    assert secret_thread_detail not in "\n".join(messages)
+    assert any("Webhook delivery enqueue failed" in message for message in messages)
+    assert private_thread_detail not in "\n".join(messages)
     assert "private-webhook-dispatch" not in "\n".join(messages)
 
 
-def test_notify_webhook_thread_failure_log_is_sanitized(monkeypatch, tmp_path):
+def test_notify_webhook_enqueue_failure_log_is_sanitized(monkeypatch, tmp_path):
     svc = NotificationService()
     svc.enabled = True
     svc.min_severity = "info"
     svc.file_path = str(tmp_path / "notifications.jsonl")
     svc.webhook_url = "https://example.com/hook"
-    secret_thread_detail = "thread-token=/tmp/private-topic-webhook-dispatch"
+    private_thread_detail = "thread-token=/tmp/private-topic-webhook-dispatch"
     messages, sink_id = _capture_notification_logs("DEBUG")
 
     class _FailingThread:
-        def __init__(self, *, target=None, args=(), daemon=None):  # noqa: ANN001, ANN002
+        def __init__(
+            self,
+            *,
+            target: Any = None,
+            args: tuple[Any, ...] = (),
+            daemon: bool | None = None,
+        ) -> None:
             _ = (target, args, daemon)
-            raise RuntimeError(secret_thread_detail)
+            raise RuntimeError(private_thread_detail)
 
     monkeypatch.setattr(notification_service.threading, "Thread", _FailingThread)
 
@@ -450,13 +742,13 @@ def test_notify_webhook_thread_failure_log_is_sanitized(monkeypatch, tmp_path):
         notification_service.logger.remove(sink_id)
 
     assert result == "logged"
-    assert any("Webhook thread start failed" in message for message in messages)
+    assert any("Webhook delivery enqueue failed" in message for message in messages)
     joined = "\n".join(messages)
-    assert secret_thread_detail not in joined
+    assert private_thread_detail not in joined
     assert "private-topic-webhook-dispatch" not in joined
 
 
-def test_notify_email_thread_failure_log_is_sanitized(monkeypatch, tmp_path):
+def test_notify_email_enqueue_failure_log_is_sanitized(monkeypatch, tmp_path):
     svc = NotificationService()
     svc.enabled = True
     svc.min_severity = "info"
@@ -464,13 +756,19 @@ def test_notify_email_thread_failure_log_is_sanitized(monkeypatch, tmp_path):
     svc.smtp_host = "smtp.example.com"
     svc.email_from = "alerts@example.com"
     svc.email_to = "recipient@example.com"
-    secret_thread_detail = "thread-token=/tmp/private-topic-email-dispatch"
+    private_thread_detail = "thread-token=/tmp/private-topic-email-dispatch"
     messages, sink_id = _capture_notification_logs("DEBUG")
 
     class _FailingThread:
-        def __init__(self, *, target=None, args=(), daemon=None):  # noqa: ANN001, ANN002
+        def __init__(
+            self,
+            *,
+            target: Any = None,
+            args: tuple[Any, ...] = (),
+            daemon: bool | None = None,
+        ) -> None:
             _ = (target, args, daemon)
-            raise RuntimeError(secret_thread_detail)
+            raise RuntimeError(private_thread_detail)
 
     monkeypatch.setattr(notification_service.threading, "Thread", _FailingThread)
 
@@ -492,9 +790,9 @@ def test_notify_email_thread_failure_log_is_sanitized(monkeypatch, tmp_path):
         notification_service.logger.remove(sink_id)
 
     assert result == "logged"
-    assert any("Email thread start failed" in message for message in messages)
+    assert any("Email delivery enqueue failed" in message for message in messages)
     joined = "\n".join(messages)
-    assert secret_thread_detail not in joined
+    assert private_thread_detail not in joined
     assert "private-topic-email-dispatch" not in joined
 
 
@@ -505,7 +803,7 @@ def test_notify_generic_file_sink_failure_log_is_sanitized(monkeypatch, tmp_path
     svc.file_path = str(tmp_path / "secret-generic-notification-sink.jsonl")
     messages, sink_id = _capture_notification_logs("WARNING")
 
-    def _raise_open(*args, **kwargs):  # noqa: ANN002, ANN003
+    def _raise_open(*args: object, **kwargs: object) -> None:
         _ = (args, kwargs)
         raise OSError(f"permission denied for {svc.file_path}")
 

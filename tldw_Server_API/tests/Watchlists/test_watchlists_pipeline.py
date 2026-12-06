@@ -1,3 +1,4 @@
+import asyncio
 import json
 import time
 from contextlib import contextmanager
@@ -5,14 +6,14 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from tldw_Server_API.app.core.Watchlists import pipeline
-from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
-from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.Watchlists.audio_briefing_workflow import AudioBriefingTriggerResult
+from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
+from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+from tldw_Server_API.app.core.Watchlists import fetchers, pipeline
+from tldw_Server_API.app.core.Watchlists.briefing_fulfillment import FulfillmentResult
 from tldw_Server_API.app.core.Watchlists.pipeline import run_watchlist_job
-
 
 pytestmark = pytest.mark.unit
 
@@ -91,6 +92,159 @@ async def test_pipeline_happy_path_test_mode():
     assert run.status == "succeeded"
     stats = json.loads(run.stats_json or "{}") if run.stats_json else {}
     assert stats.get("items_found", 0) >= 3
+
+
+def test_watchlists_recoverable_exceptions_do_not_include_cancelled_error():
+    assert asyncio.CancelledError not in pipeline._WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS
+    assert asyncio.CancelledError not in fetchers._WATCHLISTS_FETCHERS_NONCRITICAL_EXCEPTIONS
+
+
+@pytest.mark.asyncio
+async def test_run_watchlist_job_passes_tenant_id_to_rss_history_fetcher(monkeypatch):
+    user_id = 901
+    db = WatchlistsDatabase.for_user(user_id)
+    source = db.create_source(
+        name="Tenant Feed",
+        url="https://example.com/tenant-feed.xml",
+        source_type="rss",
+        active=True,
+        settings_json=json.dumps({"limit": 1}),
+        tags=[],
+        group_ids=[],
+    )
+    job = db.create_job(
+        name="Tenant Feed Job",
+        description=None,
+        scope_json=json.dumps({"sources": [int(source.id)]}),
+        schedule_expr=None,
+        schedule_timezone="UTC",
+        active=True,
+        max_concurrency=None,
+        per_host_delay_ms=None,
+        retry_policy_json=None,
+        output_prefs_json=None,
+    )
+    captured: dict[str, object] = {}
+    monkeypatch.setenv("TEST_MODE", "0")
+
+    async def fake_fetch_rss_feed_history(*args, tenant_id="default", **kwargs):
+        captured["tenant_id"] = tenant_id
+        return {"status": 304, "items": [], "etag": None, "last_modified": None}
+
+    monkeypatch.setattr(pipeline, "fetch_rss_feed_history", fake_fetch_rss_feed_history)
+
+    result = await run_watchlist_job(user_id, int(job.id), tenant_id="tenant-acme")
+
+    assert result["run_id"] > 0
+    assert captured["tenant_id"] == "tenant-acme"
+
+
+@pytest.mark.asyncio
+async def test_run_watchlist_job_passes_tenant_id_to_site_scrape_rules_fetcher(monkeypatch):
+    user_id = 902
+    db = WatchlistsDatabase.for_user(user_id)
+    source = db.create_source(
+        name="Tenant Site",
+        url="https://example.com/blog",
+        source_type="site",
+        active=True,
+        settings_json=json.dumps(
+            {
+                "scrape_rules": {
+                    "list_url": "https://example.com/blog",
+                    "limit": 1,
+                    "skip_article_fetch": True,
+                }
+            }
+        ),
+        tags=[],
+        group_ids=[],
+    )
+    job = db.create_job(
+        name="Tenant Site Job",
+        description=None,
+        scope_json=json.dumps({"sources": [int(source.id)]}),
+        schedule_expr=None,
+        schedule_timezone="UTC",
+        active=True,
+        max_concurrency=None,
+        per_host_delay_ms=None,
+        retry_policy_json=None,
+        output_prefs_json=None,
+    )
+    captured: dict[str, object] = {}
+    monkeypatch.setenv("TEST_MODE", "0")
+
+    async def fake_fetch_site_items_with_rules(*args, tenant_id="default", **kwargs):
+        captured["tenant_id"] = tenant_id
+        return [
+            {
+                "title": "Stub",
+                "url": "https://example.com/blog/stub",
+                "summary": "Stub summary",
+                "content": "Stub content",
+            }
+        ]
+
+    monkeypatch.setattr(pipeline, "fetch_site_items_with_rules", fake_fetch_site_items_with_rules)
+
+    result = await run_watchlist_job(user_id, int(job.id), tenant_id="tenant-site")
+
+    assert result["run_id"] > 0
+    assert captured["tenant_id"] == "tenant-site"
+
+
+@pytest.mark.asyncio
+async def test_run_watchlist_job_skips_malformed_source_scope_ids():
+    user_id = 903
+    db = WatchlistsDatabase.for_user(user_id)
+    job = db.create_job(
+        name="Malformed Scope Job",
+        description=None,
+        scope_json=json.dumps({"sources": ["not-an-int"]}),
+        schedule_expr=None,
+        schedule_timezone="UTC",
+        active=True,
+        max_concurrency=None,
+        per_host_delay_ms=None,
+        retry_policy_json=None,
+        output_prefs_json=None,
+    )
+
+    result = await run_watchlist_job(user_id, int(job.id))
+
+    assert result["items_found"] == 0
+    runs, _ = db.list_runs_for_job(int(job.id), limit=1, offset=0)
+    assert runs[0].status == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_run_watchlist_job_marks_run_failed_when_scope_resolution_raises(monkeypatch):
+    user_id = 904
+    db = WatchlistsDatabase.for_user(user_id)
+    job = db.create_job(
+        name="Scope Failure Job",
+        description=None,
+        scope_json=json.dumps({}),
+        schedule_expr=None,
+        schedule_timezone="UTC",
+        active=True,
+        max_concurrency=None,
+        per_host_delay_ms=None,
+        retry_policy_json=None,
+        output_prefs_json=None,
+    )
+
+    def fail_select_sources(*args, **kwargs):
+        raise RuntimeError("scope boom")
+
+    monkeypatch.setattr(pipeline, "_select_sources_for_scope", fail_select_sources)
+
+    with pytest.raises(RuntimeError, match="scope boom"):
+        await run_watchlist_job(user_id, int(job.id))
+
+    runs, _ = db.list_runs_for_job(int(job.id), limit=1, offset=0)
+    assert runs[0].status == "failed"
 
 
 @pytest.mark.asyncio
@@ -617,39 +771,51 @@ async def test_pipeline_persists_post_run_audio_and_output_stats():
         ),
     )
 
-    def create_auto_output_artifact(**kwargs):
-        return kwargs["collections_db"].create_output_artifact(
-            type_="briefing_markdown",
-            title="Auto Output",
-            format_="md",
-            storage_path="auto-output.md",
-            metadata_json=json.dumps(
-                {
-                    "origin": "watchlists",
-                    "generation_mode": "auto_output",
-                    "run_id": kwargs["run"].id,
-                    "job_id": kwargs["job"].id,
-                }
-            ),
-            job_id=kwargs["job"].id,
-            run_id=kwargs["run"].id,
-        ).id
+    async def fulfill_briefing(**kwargs):
+        output_id = (
+            kwargs["collections_db"]
+            .create_output_artifact(
+                type_="briefing_markdown",
+                title="Auto Output",
+                format_="md",
+                storage_path="auto-output.md",
+                metadata_json=json.dumps(
+                    {
+                        "origin": "watchlists",
+                        "generation_mode": "auto_output",
+                        "run_id": kwargs["run"].id,
+                        "job_id": kwargs["job"].id,
+                        "audio_briefing_requested": True,
+                        "audio_briefing_status": "queued",
+                        "audio_briefing_task_id": "task_stage2",
+                    }
+                ),
+                job_id=kwargs["job"].id,
+                run_id=kwargs["run"].id,
+            )
+            .id
+        )
+        return FulfillmentResult(
+            occurrence_id=91,
+            output_id=output_id,
+            audio_task_id="task_stage2",
+            artifact_status="running",
+            delivery_status="waiting_for_artifacts",
+            selected_count=1,
+            omitted_count=0,
+            stages={"compose_audio_script": {"status": "queued"}},
+        )
 
-    with (
-        patch(
-            "tldw_Server_API.app.core.Watchlists.pipeline._maybe_auto_generate_output",
-            new=AsyncMock(side_effect=create_auto_output_artifact),
-        ),
-        patch(
-            "tldw_Server_API.app.core.Watchlists.audio_briefing_workflow.trigger_audio_briefing",
-            new=AsyncMock(return_value=AudioBriefingTriggerResult(status="submitted", task_id="task_stage2")),
-        ),
+    with patch(
+        "tldw_Server_API.app.core.Watchlists.briefing_fulfillment.fulfill_watchlist_briefing",
+        new=AsyncMock(side_effect=fulfill_briefing),
     ):
         result = await run_watchlist_job(user_id, job.id)
 
     auto_output_id = int(result["auto_output_id"])
     assert result.get("audio_briefing_task_id") == "task_stage2"
     assert result.get("audio_briefing_status") == "queued"
+    assert result["briefing_occurrence"]["id"] == 91
 
     persisted_run = db.get_run(int(result["run_id"]))
     persisted_stats = json.loads(persisted_run.stats_json or "{}")
@@ -664,3 +830,63 @@ async def test_pipeline_persists_post_run_audio_and_output_stats():
     assert output_metadata["audio_briefing_requested"] is True
     assert output_metadata["audio_briefing_status"] == "queued"
     assert output_metadata["audio_briefing_task_id"] == "task_stage2"
+
+
+def _create_fulfillment_boundary_job(db: WatchlistsDatabase, suffix: int):
+    source = db.create_source(
+        name="Boundary Feed",
+        url=f"https://example.com/boundary-{suffix}.xml",
+        source_type="rss",
+        active=True,
+        settings_json=json.dumps({"limit": 1}),
+        tags=["boundary"],
+        group_ids=[],
+    )
+    return db.create_job(
+        name="Boundary Job",
+        description=None,
+        scope_json=json.dumps({"sources": [source.id]}),
+        schedule_expr=None,
+        schedule_timezone="UTC",
+        active=True,
+        max_concurrency=None,
+        per_host_delay_ms=None,
+        retry_policy_json=None,
+        output_prefs_json=json.dumps({"auto_output": {"enabled": True, "type": "briefing_markdown"}}),
+    )
+
+
+@pytest.mark.asyncio
+async def test_fulfillment_database_error_cannot_rewrite_succeeded_collection_run():
+    user_id = 883
+    db = WatchlistsDatabase.for_user(user_id)
+    job = _create_fulfillment_boundary_job(db, time.time_ns())
+
+    with patch(
+        "tldw_Server_API.app.core.Watchlists.briefing_fulfillment.fulfill_watchlist_briefing",
+        new=AsyncMock(side_effect=DatabaseError("occurrence write failed")),
+    ):
+        result = await run_watchlist_job(user_id, job.id)
+
+    persisted = db.get_run(int(result["run_id"]))
+    stats = json.loads(persisted.stats_json or "{}")
+    assert persisted.status == "succeeded"
+    assert result["briefing_fulfillment_error"] == "occurrence_persistence_failed"
+    assert stats["briefing_fulfillment_error"] == "occurrence_persistence_failed"
+
+
+@pytest.mark.asyncio
+async def test_fulfillment_cancellation_propagates_without_rewriting_succeeded_collection_run():
+    user_id = 884
+    db = WatchlistsDatabase.for_user(user_id)
+    job = _create_fulfillment_boundary_job(db, time.time_ns())
+
+    with patch(
+        "tldw_Server_API.app.core.Watchlists.briefing_fulfillment.fulfill_watchlist_briefing",
+        new=AsyncMock(side_effect=asyncio.CancelledError),
+    ):
+        with pytest.raises(asyncio.CancelledError):
+            await run_watchlist_job(user_id, job.id)
+
+    runs, _total = db.list_runs_for_job(job.id, limit=1, offset=0)
+    assert runs[0].status == "succeeded"

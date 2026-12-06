@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import hashlib
 import json
 from collections import defaultdict
 from collections.abc import Iterable
@@ -17,7 +18,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import aiosqlite
 from loguru import logger
@@ -198,6 +199,8 @@ def discover_audit_sources(
 
 
 async def _ensure_checkpoint_table(db: aiosqlite.Connection) -> None:
+    if not db.in_transaction:
+        await db.execute("BEGIN IMMEDIATE")
     await db.execute(
         """
         CREATE TABLE IF NOT EXISTS audit_migration_checkpoints (
@@ -209,49 +212,100 @@ async def _ensure_checkpoint_table(db: aiosqlite.Connection) -> None:
         )
         """
     )
-    # Back-compat: add last_timestamp if it doesn't exist yet.
-    try:
-        await db.execute(
-            "ALTER TABLE audit_migration_checkpoints ADD COLUMN last_timestamp TEXT"
-        )
-    except Exception as exc:
-        msg = str(exc).lower()
-        if "duplicate column" in msg:
-            logger.debug("audit_migration_checkpoints already has last_timestamp column")
-        else:
-            logger.exception("Failed adding last_timestamp column: {}", exc)
-            raise
+    async with db.execute("PRAGMA table_info(audit_migration_checkpoints)") as cur:
+        columns = {row[1] for row in await cur.fetchall()}
+    if "last_rowid" not in columns:
+        await db.execute("ALTER TABLE audit_migration_checkpoints ADD COLUMN last_rowid INTEGER")
+    if "last_event_id" not in columns:
+        await db.execute("ALTER TABLE audit_migration_checkpoints ADD COLUMN last_event_id TEXT")
+    if "last_timestamp" not in columns:
+        await db.execute("ALTER TABLE audit_migration_checkpoints ADD COLUMN last_timestamp TEXT")
+    if "updated_at" not in columns:
+        await db.execute("ALTER TABLE audit_migration_checkpoints ADD COLUMN updated_at TEXT")
+    await db.execute(
+        "CREATE TABLE IF NOT EXISTS audit_migration_receipts "
+        "(event_id_hash BLOB PRIMARY KEY) WITHOUT ROWID"
+    )
 
 
-async def _load_checkpoint(
-    db: aiosqlite.Connection, source_path: Path
-) -> tuple[int, str | None, str | None]:
-    try:
-        async with db.execute(
-            "SELECT last_rowid, last_event_id, last_timestamp FROM audit_migration_checkpoints WHERE source_path = ?",
-            (str(source_path),),
-        ) as cur:
+def _receipt_key(event_id: str) -> bytes:
+    return hashlib.sha256(event_id.encode("utf-8")).digest()
+
+
+async def _recorded_ids(db: aiosqlite.Connection, event_ids: list[str]) -> set[str]:
+    """Return delivered identities even after destination retention removes their payloads."""
+    known = set()
+    for offset in range(0, len(event_ids), 500):
+        keys = {_receipt_key(value): value for value in event_ids[offset : offset + 500]}
+        placeholders = ",".join("?" for _ in keys)
+        query = f"SELECT event_id_hash FROM audit_migration_receipts WHERE event_id_hash IN ({placeholders})"  # nosec B608
+        async with db.execute(query, tuple(keys)) as cur:
+            known.update(keys[row[0]] for row in await cur.fetchall())
+    return known
+
+
+async def _remember_ids(db: aiosqlite.Connection, event_ids: Iterable[str]) -> None:
+    await db.executemany(
+        "INSERT OR IGNORE INTO audit_migration_receipts (event_id_hash) VALUES (?)",
+        ((_receipt_key(value),) for value in event_ids),
+    )
+
+
+async def _anonymous_event_id(source_db: aiosqlite.Connection, source_path: Path, row: aiosqlite.Row) -> str:
+    """Number indistinguishable observations without depending on their physical SQLite rowids."""
+    # The leading field is a physical cursor. SQLite values are scalar except for BLOBs.
+    fields = {name: value for name, value in zip(row.keys()[1:], tuple(row)[1:]) if value is not None}
+    content = json.dumps(fields, sort_keys=True, default=lambda blob: {"bytes": blob.hex()})
+    key = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    async with source_db.execute(
+        "INSERT INTO anonymous_occurrences VALUES (?, 1) "
+        "ON CONFLICT(content_hash) DO UPDATE SET count = count + 1 RETURNING count",
+        (key,),
+    ) as cur:
+        occurrence = (await cur.fetchone())[0]
+    return str(uuid5(NAMESPACE_URL, f"{source_path}/{key}/{occurrence}"))
+
+
+async def _resume_after(
+    shared_db: aiosqlite.Connection,
+    source_db: aiosqlite.Connection,
+    source_path: Path,
+    chunk_size: int,
+) -> tuple[int | None, str | None]:
+    """Only exclude source rows whose event identities have a durable delivery receipt."""
+    async with shared_db.execute(
+        "SELECT last_rowid, last_event_id, last_timestamp FROM audit_migration_checkpoints WHERE source_path = ?",
+        (str(source_path),),
+    ) as cur:
+        checkpoint = await cur.fetchone()
+    if checkpoint is None:
+        return None, None
+    last_rowid, anchor, timestamp = checkpoint
+    if last_rowid is None or not anchor:
+        return None, timestamp
+    async with source_db.execute("PRAGMA table_info(audit_events)") as cur:
+        if not any(row[1] == "event_id" for row in await cur.fetchall()):
+            return None, timestamp
+
+    if anchor not in await _recorded_ids(shared_db, [anchor]):
+        # An old checkpoint attests to its named event, including an expired one.
+        async with source_db.execute("SELECT event_id FROM audit_events WHERE rowid = ?", (last_rowid,)) as cur:
             row = await cur.fetchone()
-    except Exception as exc:
-        if "no such column" not in str(exc).lower():
-            raise
-        # Older schema without last_timestamp
-        async with db.execute(
-            "SELECT last_rowid, last_event_id FROM audit_migration_checkpoints WHERE source_path = ?",
-            (str(source_path),),
-        ) as cur:
-            row = await cur.fetchone()
-        if not row:
-            return 0, None, None
-        last_rowid = int(row[0]) if row[0] is not None else 0
-        last_event_id = str(row[1]) if row[1] else None
-        return last_rowid, last_event_id, None
-    if not row:
-        return 0, None, None
-    last_rowid = int(row[0]) if row[0] is not None else 0
-    last_event_id = str(row[1]) if row[1] else None
-    last_timestamp = str(row[2]) if row[2] else None
-    return last_rowid, last_event_id, last_timestamp
+        if row and row[0] == anchor:
+            await _remember_ids(shared_db, [anchor])
+            await shared_db.commit()
+
+    previous = None
+    async with source_db.execute(
+        "SELECT rowid, event_id FROM audit_events WHERE rowid <= ? ORDER BY rowid", (last_rowid,),
+    ) as cur:
+        while rows := await cur.fetchmany(chunk_size):
+            known = await _recorded_ids(shared_db, [str(row[1]) for row in rows if row[1]])
+            for rowid, event_id in rows:
+                if not event_id or str(event_id) not in known:
+                    return previous, timestamp
+                previous = rowid
+    return last_rowid, timestamp
 
 
 async def _save_checkpoint(
@@ -367,15 +421,13 @@ def _coerce_timestamp(value: Any) -> str:
 
 
 def _checkpoint_timestamp(value: Any, previous: str | None) -> str | None:
-    """Return a safe checkpoint timestamp while preserving source text ordering."""
+    """Preserve source timestamp text for older checkpoint readers."""
     try:
         if value is None:
             return previous
         s = str(value).strip()
         if not s:
             return previous
-        # Preserve source-side timestamp text so resume comparisons match
-        # ORDER BY timestamp,event_id semantics in the source database.
         return s
     except _AUDIT_COERCE_EXCEPTIONS:
         return previous
@@ -703,56 +755,19 @@ async def _migrate_source(
             if not await _table_exists(source_db, "audit_events"):
                 return counts
 
-            last_rowid, last_event_id, last_timestamp = await _load_checkpoint(shared_db, source_key)
-            # Existing checkpoints may contain normalized UTC timestamps from older
-            # builds. Refresh from the source event_id to keep resume comparisons
-            # aligned with source timestamp text.
-            if last_timestamp is not None and last_event_id:
-                try:
-                    async with source_db.execute(
-                        "SELECT timestamp FROM audit_events WHERE event_id = ? LIMIT 1",
-                        (last_event_id,),
-                    ) as cur:
-                        checkpoint_row = await cur.fetchone()
-                    if checkpoint_row:
-                        refreshed = _checkpoint_timestamp(checkpoint_row["timestamp"], last_timestamp)
-                        if refreshed is not None:
-                            last_timestamp = refreshed
-                except _AUDIT_DB_EXCEPTIONS:
-                    pass
-            if last_timestamp is None and last_rowid > 0:
-                # Attempt to upgrade legacy rowid checkpoint to timestamp+event_id.
-                async with source_db.execute(
-                    "SELECT timestamp, event_id FROM audit_events WHERE rowid = ?",
-                    (last_rowid,),
-                ) as cur:
-                    row = await cur.fetchone()
-                if row:
-                    try:
-                        last_timestamp = str(row["timestamp"]) if row["timestamp"] else None
-                    except (KeyError, TypeError):
-                        last_timestamp = None
-                    if last_event_id is None:
-                        try:
-                            last_event_id = str(row["event_id"]) if row["event_id"] else None
-                        except (KeyError, TypeError):
-                            last_event_id = None
-                else:
-                    # If the rowid no longer exists, reset to full scan; dedupe by event_id protects us.
-                    last_rowid = 0
-                    last_event_id = None
-                    last_timestamp = None
-
-            if last_timestamp:
-                query = (
-                    "SELECT rowid, * FROM audit_events "
-                    "WHERE (timestamp > ? OR (timestamp = ? AND event_id > ?)) "
-                    "ORDER BY timestamp, event_id"
-                )
-                params = (last_timestamp, last_timestamp, last_event_id or "")
-            else:
-                query = "SELECT rowid, * FROM audit_events ORDER BY timestamp, event_id"
+            # Number anonymous observations in connection-local scratch space.
+            await source_db.execute(
+                "CREATE TEMP TABLE anonymous_occurrences (content_hash TEXT PRIMARY KEY, count INTEGER)"
+            )
+            # Hold one source snapshot across prefix verification and every chunk.
+            await source_db.execute("BEGIN")
+            last_rowid, last_timestamp = await _resume_after(shared_db, source_db, source_key, chunk_size)
+            if last_rowid is None:
+                query = "SELECT rowid AS _migration_rowid, * FROM audit_events ORDER BY rowid"
                 params = ()
+            else:
+                query = "SELECT rowid AS _migration_rowid, * FROM audit_events WHERE rowid > ? ORDER BY rowid"
+                params = (last_rowid,)
 
             async with source_db.execute(query, params) as cur:
                 while True:
@@ -766,24 +781,33 @@ async def _migrate_source(
                     seen: set[str] = set()
                     duplicates_in_chunk: list[str] = []
                     for row in rows:
-                        record = _build_event_record(
-                            dict(row),
-                            columns,
-                            tenant_override=source.tenant_id,
-                            system_tenant_id=system_tenant_id,
-                            unidentified_tenant_id=unidentified_tenant_id,
+                        raw = dict(row)
+                        event_id = raw.get("event_id")
+                        if event_id:
+                            event_id = str(event_id)
+                        else:
+                            event_id = await _anonymous_event_id(source_db, source_key, row)
+                        if event_id in seen:
+                            duplicates_in_chunk.append(event_id)
+                            continue
+                        seen.add(event_id)
+                        raw["event_id"] = event_id
+                        records.append(
+                            _build_event_record(
+                                raw,
+                                columns,
+                                tenant_override=source.tenant_id,
+                                system_tenant_id=system_tenant_id,
+                                unidentified_tenant_id=unidentified_tenant_id,
+                            )
                         )
-                        ev_id = record.get("event_id")
-                        if ev_id:
-                            if ev_id in seen:
-                                duplicates_in_chunk.append(ev_id)
-                                continue
-                            seen.add(ev_id)
-                        records.append(record)
 
-                    existing = await _fetch_existing_event_ids(
-                        shared_db, [r["event_id"] for r in records if r.get("event_id")]
-                    )
+                    # Serialize the deduplication read with the inserts and aggregate update.
+                    if not shared_db.in_transaction:
+                        await shared_db.execute("BEGIN IMMEDIATE")
+                    recorded = await _recorded_ids(shared_db, list(seen))
+                    unrecorded = seen - recorded
+                    existing = recorded | await _fetch_existing_event_ids(shared_db, list(unrecorded))
                     filtered = [r for r in records if r.get("event_id") not in existing]
                     duplicates_existing = [r["event_id"] for r in records if r.get("event_id") in existing]
                     duplicates_total = len(duplicates_in_chunk) + len(duplicates_existing)
@@ -820,20 +844,10 @@ async def _migrate_source(
                         chunk_stats_inserted = stats_result.events_contributed
                         chunk_stats_skipped += stats_result.events_skipped
 
-                    last_row = rows[-1]
-                    with contextlib.suppress(_AUDIT_COERCE_EXCEPTIONS):
-                        last_rowid = int(last_row["rowid"])
-                    try:
-                        last_event = last_row["event_id"]
-                    except (KeyError, TypeError, IndexError):
-                        last_event = None
-                    if last_event:
-                        last_event_id = str(last_event)
-                    try:
-                        last_timestamp = _checkpoint_timestamp(last_row["timestamp"], last_timestamp)
-                    except _AUDIT_NONCRITICAL_EXCEPTIONS:
-                        last_timestamp = last_timestamp
-                    await _save_checkpoint(shared_db, source_key, last_rowid, last_event_id, last_timestamp)
+                    last = rows[-1]
+                    await _remember_ids(shared_db, unrecorded)
+                    last_timestamp = _checkpoint_timestamp(dict(last).get("timestamp"), last_timestamp)
+                    await _save_checkpoint(shared_db, source_key, last[0], event_id, last_timestamp)
                     await shared_db.commit()
                     counts.events_inserted += chunk_events_inserted
                     counts.events_skipped += chunk_events_skipped

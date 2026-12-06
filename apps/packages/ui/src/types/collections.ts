@@ -204,6 +204,20 @@ export interface UpdateHighlightRequest {
 
 export type HighlightsListResponse = Highlight[]
 
+export interface HighlightPageParams {
+  page: number
+  size: number
+  q?: string
+  color?: HighlightColor
+}
+
+export interface HighlightPage {
+  items: Highlight[]
+  total: number
+  page: number
+  size: number
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Output Templates Types
 // ─────────────────────────────────────────────────────────────────────────────

@@ -1,5 +1,5 @@
 import React from "react"
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => {
@@ -224,6 +224,16 @@ vi.mock("@/utils/characters-route", () => ({
 import CharacterSelect from "../CharacterSelect"
 
 describe("CharacterSelect persona avatar", () => {
+  it.each(["character", "persona"] as const)("shows a catalog failure with retry instead of an empty %s library", async tab => {
+    const retry = vi.fn();
+    mocks.useQuery.mockImplementation(() => ({ data: [], isLoading: false, isError: true, refetch: retry }));
+    render(<CharacterSelect selectedCharacterId={null} setSelectedCharacterId={vi.fn()} openRequest={{ id: 1, tab }} />);
+    const alert = await screen.findByRole("alert");
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(retry).toHaveBeenCalledOnce();
+    expect(screen.queryByText(/No (characters|personas) available/)).not.toBeInTheDocument();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.setCapabilities({
@@ -266,6 +276,40 @@ describe("CharacterSelect persona avatar", () => {
       "data-avatar-src",
       "https://example.com/guide.png"
     )
+  })
+
+  it("does not render an unsafe persona avatar", () => {
+    mocks.useQuery.mockImplementation(({ queryKey }: { queryKey: string[] }) => {
+      if (queryKey[0] === "persona-profiles") {
+        return {
+          data: [
+            {
+              id: "persona-1",
+              name: "Guide Persona",
+              avatar_url: "javascript:alert(1)"
+            }
+          ]
+        }
+      }
+
+      return {
+        data: [],
+        isLoading: false,
+        refetch: vi.fn()
+      }
+    })
+
+    render(
+      <CharacterSelect
+        selectedCharacterId={null}
+        setSelectedCharacterId={vi.fn()}
+      />
+    )
+
+    const trigger = screen.getByTestId("chat-character-select")
+    expect(
+      within(trigger).queryByTestId("persona-avatar")
+    ).not.toBeInTheDocument()
   })
 
   it("does not replay the same open request when capabilities update", async () => {

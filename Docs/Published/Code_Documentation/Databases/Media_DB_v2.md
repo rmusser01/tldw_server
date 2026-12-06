@@ -1,8 +1,8 @@
-# MediaDatabase (Media_DB_v2)
+# MediaDatabase
 
 ## Overview
 
-The `Media_DB_v2` module provides a robust content database tailored for media content and related metadata. It is designed with a focus on multi-instance database management, where each `MediaDatabase` object corresponds to a distinct database (SQLite by default; PostgreSQL is supported via a backend abstraction). A key feature is its internal handling of synchronization metadata and Full-Text Search (FTS) updates, simplifying client-side logic.
+The package-native `media_db` layer provides a robust content database tailored for media content and related metadata. It is designed with a focus on multi-instance database management, where each `MediaDatabase` object corresponds to a distinct database (SQLite by default; PostgreSQL is supported via a backend abstraction). A key feature is its internal handling of synchronization metadata and Full-Text Search (FTS) updates, simplifying client-side logic.
 
 Each `MediaDatabase` instance requires a `client_id` upon initialization, which is used to attribute all changes made through that instance. The library automatically logs create, update, delete, link, and unlink operations to an internal `sync_log` table. This log is intended for consumption by external synchronization mechanisms to keep multiple database instances consistent.
 
@@ -90,7 +90,7 @@ export TLDW_CONTENT_PG_SSLMODE=prefer
 
 Then instantiate normally (backend is auto-resolved):
 ```python
-from tldw_Server_API.app.core.DB_Management.Media_DB_v2 import MediaDatabase
+from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 db = MediaDatabase(db_path=str(DatabasePaths.get_media_db_path(DatabasePaths.get_single_user_id())), client_id="pg_client")
 ```
@@ -99,7 +99,7 @@ db = MediaDatabase(db_path=str(DatabasePaths.get_media_db_path(DatabasePaths.get
 ```python
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
-from tldw_Server_API.app.core.DB_Management.Media_DB_v2 import MediaDatabase
+from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 
 cfg = DatabaseConfig(
     backend_type=BackendType.POSTGRESQL,
@@ -208,7 +208,7 @@ These methods support the public API:
 These methods modify the database content. They typically operate within a transaction, update `last_modified` and `version` columns, log events to `sync_log`, and update FTS tables where appropriate.
 
 *   **`add_keyword(self, keyword: str) -> Tuple[Optional[int], Optional[str]]`**:
-    Adds a new keyword (case-insensitive, stored lowercase) or undeletes an existing one. Updates `keyword_fts`. Logs 'create' or 'update' to `sync_log`.
+    Adds a new keyword or undeletes an existing one. Keywords are case-insensitive and keep their first-seen display casing; lookups compare `normalize_keyword_identity` values (NFC plus casefold). Updates `keyword_fts`. Logs 'create' or 'update' to `sync_log`.
     *   **Returns**: `(keyword_id, keyword_uuid)`.
     *   **Raises**: `InputError`, `ConflictError`, `DatabaseError`.
 
@@ -361,7 +361,7 @@ The `Claims` subsystem stores ingestion-time factual statements associated with 
 
 Example (Claims):
 ```python
-from tldw_Server_API.app.core.DB_Management.Media_DB_v2 import MediaDatabase
+from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 db = MediaDatabase(db_path=str(DatabasePaths.get_media_db_path(DatabasePaths.get_single_user_id())), client_id="example")
@@ -416,7 +416,7 @@ Manage reusable chunking templates stored in the `ChunkingTemplates` table. Buil
 
 Example (Chunking Templates):
 ```python
-from tldw_Server_API.app.core.DB_Management.Media_DB_v2 import MediaDatabase
+from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 db = MediaDatabase(db_path=str(DatabasePaths.get_media_db_path(DatabasePaths.get_single_user_id())), client_id="example")
@@ -466,9 +466,6 @@ These functions require a `MediaDatabase` instance to be passed as the `db_insta
     Permanently removes items from trash older than `days_threshold` by calling `db_instance.soft_delete_media()` for each.
     *   **Returns**: `(processed_count, remaining_in_trash_count)`.
     *   **Raises**: `TypeError`, `ValueError`, `DatabaseError` (can be from `soft_delete_media`).
-
-*   **`check_media_and_whisper_model(*args, **kwargs)`**:
-    Deprecated function, logs a warning.
 
 *   **`get_unprocessed_media(db_instance: MediaDatabase) -> List[Dict]`**:
     Retrieves active, non-trashed media items with `vector_processing = 0`.
@@ -556,7 +553,7 @@ The current database schema consists of the following main tables:
 
 *   **`schema_version`**: Stores the current schema version of the database.
 *   **`Media`**: Core table for media items (articles, videos, notes, etc.). Includes metadata like URL, title, content, author, timestamps, content hash, UUID, and flags for `is_trash`, `deleted`. Also tracks `chunking_status` and `vector_processing` states.
-*   **`Keywords`**: Stores unique keywords (normalized to lowercase). Includes UUID and sync metadata.
+*   **`Keywords`**: Stores unique keywords, case-insensitive with display casing preserved (SQLite `COLLATE NOCASE`; on PostgreSQL a unique `LOWER(keyword)` index over active rows). On PostgreSQL the keyword vocabulary is shared, so the first-seen casing is every user's display casing. Includes UUID and sync metadata.
 *   **`MediaKeywords`**: Junction table linking `Media` and `Keywords` (many-to-many).
 *   **`Transcripts`**: Stores transcriptions for media items, potentially from different models. Includes UUID and sync metadata.
 *   **`MediaChunks`**: Stores processed, smaller segments (chunks) of media content, often used for vectorization or focused analysis. Includes UUID and sync metadata.
@@ -585,7 +582,8 @@ Database triggers validate updates on major tables (`version` must increment by 
 
 ```python
 from pathlib import Path
-from tldw_Server_API.app.core.DB_Management.Media_DB_v2 import MediaDatabase, InputError, ConflictError
+from tldw_Server_API.app.core.DB_Management.media_db.errors import ConflictError, InputError
+from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 
 # Initialize a MediaDatabase instance for a specific user/DB file
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths

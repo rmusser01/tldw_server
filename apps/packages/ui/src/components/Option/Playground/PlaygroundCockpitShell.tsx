@@ -1,19 +1,26 @@
 import React from "react";
 import {
-  Maximize2,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
+  X,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+
+import { COCKPIT_LEFT_RESTORE_WRAPPER_CLASS } from "@/components/Layouts/chat-rail-positioning";
+import { useCockpitRails } from "./playground-cockpit-rail-layout";
+import {
+  SHORT_VIEWPORT_OVERLAY_PANEL,
+  useIsShortViewport,
+} from "./composer-short-viewport";
 
 export type PlaygroundCockpitMode = "cockpit" | "focus";
 export type PlaygroundCockpitMobilePanel = "context" | "runtime" | null;
 
 export type PlaygroundCockpitShellProps = {
   mode: PlaygroundCockpitMode;
-  onModeChange: (mode: PlaygroundCockpitMode) => void;
+  themedBackdrop?: boolean;
   leftRailVisible?: boolean;
   rightRailVisible?: boolean;
   onLeftRailVisibleChange?: (visible: boolean) => void;
@@ -22,7 +29,8 @@ export type PlaygroundCockpitShellProps = {
   onMobilePanelChange?: (panel: PlaygroundCockpitMobilePanel) => void;
   leftRail: React.ReactNode;
   rightRail: React.ReactNode;
-  statusStrip: React.ReactNode;
+  /** The composer dock's height: an overlay rail stops above it. */
+  overlayBottomInset?: number;
   children: React.ReactNode;
 };
 
@@ -90,6 +98,7 @@ const resolveVisibleMobilePanel = (
   leftRailVisible: boolean,
   rightRailVisible: boolean,
 ): PlaygroundCockpitMobilePanel => {
+  if (resolvedMobilePanel === null) return null;
   if (resolvedMobilePanel === "runtime" && rightRailVisible) return "runtime";
   if (resolvedMobilePanel === "context" && leftRailVisible) return "context";
   if (leftRailVisible) return "context";
@@ -116,7 +125,7 @@ const buildModeSummaryKey = (
 
 export const PlaygroundCockpitShell = ({
   mode,
-  onModeChange,
+  themedBackdrop = false,
   leftRailVisible = true,
   rightRailVisible = true,
   onLeftRailVisibleChange,
@@ -125,33 +134,51 @@ export const PlaygroundCockpitShell = ({
   onMobilePanelChange,
   leftRail,
   rightRail,
-  statusStrip,
+  overlayBottomInset,
   children,
 }: PlaygroundCockpitShellProps) => {
   const { t } = useTranslation("playground");
   const [uncontrolledMobilePanel, setUncontrolledMobilePanel] =
     React.useState<PlaygroundCockpitMobilePanel>("context");
-  const mobilePanelIdPrefix = React.useId();
   const focusMode = mode === "focus";
-  const nextMode: PlaygroundCockpitMode = focusMode ? "cockpit" : "focus";
-  const toggleLabel = focusMode
-    ? t("cockpit.showPanels", "Show cockpit panels")
-    : t("cockpit.enterFocus", "Enter focus chat");
-  const mobileReturnToFocusLabel = t(
-    "cockpit.mobileReturnToFocus",
-    "Return to focus chat",
-  );
-  const mobileContextTabId = `${mobilePanelIdPrefix}-mobile-context-tab`;
-  const mobileRuntimeTabId = `${mobilePanelIdPrefix}-mobile-runtime-tab`;
-  const mobileContextPanelId = `${mobilePanelIdPrefix}-mobile-context-panel`;
-  const mobileRuntimePanelId = `${mobilePanelIdPrefix}-mobile-runtime-panel`;
-  const mobilePanelSummaryId = `${mobilePanelIdPrefix}-mobile-panel-summary`;
-  const showLeftRail = !focusMode && leftRailVisible;
-  const showRightRail = !focusMode && rightRailVisible;
+  // Width-aware rails (CO-04): measure the body, and when only one rail
+  // fits, show the one opened last. The saved preferences stay as they are.
+  const bodyRef = React.useRef<HTMLDivElement | null>(null);
+  const {
+    layout: railLayout,
+    openRail,
+    closeRail,
+    overlayKeyDown,
+  } = useCockpitRails({
+    bodyRef,
+    contextVisible: leftRailVisible,
+    runtimeVisible: rightRailVisible,
+    onContextVisibleChange: onLeftRailVisibleChange,
+    onRuntimeVisibleChange: onRightRailVisibleChange,
+  });
+  const overlayStyle =
+    overlayBottomInset && overlayBottomInset > 0
+      ? { bottom: overlayBottomInset }
+      : undefined;
+  const mobileContextButtonId = "playground-cockpit-mobile-context-tab";
+  const mobileRuntimeButtonId = "playground-cockpit-mobile-runtime-tab";
+  const mobileContextPanelId = "playground-cockpit-mobile-context-panel";
+  const mobileRuntimePanelId = "playground-cockpit-mobile-runtime-panel";
+  const mobilePanelSummaryId = "playground-cockpit-mobile-panel-summary";
+  const showLeftRail = !focusMode && railLayout.context !== "hidden";
+  const showRightRail = !focusMode && railLayout.runtime !== "hidden";
+  const leftRailInline = showLeftRail && railLayout.context === "inline";
+  const rightRailInline = showRightRail && railLayout.runtime === "inline";
   const resolvedMobilePanel =
     mobilePanel !== undefined ? mobilePanel : uncontrolledMobilePanel;
+  // Short viewports (AX-04 review): a saved open panel would push the composer
+  // out of the window, so it is not restored on load; a panel the user opens
+  // this session overlays the chat. The saved preference is left as it was.
+  const shortViewport = useIsShortViewport();
+  const [mobilePanelChosen, setMobilePanelChosen] = React.useState(false);
   const setMobilePanel = React.useCallback(
     (panel: PlaygroundCockpitMobilePanel) => {
+      setMobilePanelChosen(true);
       if (onMobilePanelChange) {
         onMobilePanelChange(panel);
         return;
@@ -160,11 +187,14 @@ export const PlaygroundCockpitShell = ({
     },
     [onMobilePanelChange],
   );
-  const visibleMobilePanel = resolveVisibleMobilePanel(
-    resolvedMobilePanel,
-    leftRailVisible,
-    rightRailVisible,
-  );
+  const visibleMobilePanel =
+    shortViewport && !mobilePanelChosen
+      ? null
+      : resolveVisibleMobilePanel(
+          resolvedMobilePanel,
+          leftRailVisible,
+          rightRailVisible,
+        );
   const mobilePanelSummary =
     visibleMobilePanel === "context"
       ? t(
@@ -180,34 +210,28 @@ export const PlaygroundCockpitShell = ({
             "cockpit.mobilePanelsHiddenSummary",
             "Cockpit panels hidden. Composer draft remains available below.",
           );
-  const leftRailLabel = leftRailVisible
-    ? t("cockpit.hideContextRail", "Hide context rail")
-    : t("cockpit.showContextRail", "Show context rail");
-  const rightRailLabel = rightRailVisible
-    ? t("cockpit.hideRuntimeRail", "Hide runtime rail")
-    : t("cockpit.showRuntimeRail", "Show runtime rail");
   const collapseContextSidechannelLabel = t(
     "cockpit.collapseContextSidechannel",
-    "Collapse context sidechannel",
+    "Hide context",
   );
   const collapseRuntimeSidechannelLabel = t(
     "cockpit.collapseRuntimeSidechannel",
-    "Collapse runtime sidechannel",
+    "Hide runtime",
   );
   const restoreContextSidechannelLabel = t(
     "cockpit.restoreContextSidechannel",
-    "Restore context sidechannel",
+    "Show context",
   );
   const restoreRuntimeSidechannelLabel = t(
     "cockpit.restoreRuntimeSidechannel",
-    "Restore runtime sidechannel",
+    "Show runtime",
   );
-  const contextRailTabLabel = t("cockpit.contextRailTab", "Context rail");
-  const runtimeRailTabLabel = t("cockpit.runtimeRailTab", "Runtime rail");
+  const contextRailTabLabel = t("cockpit.contextRailTab", "Context");
+  const runtimeRailTabLabel = t("cockpit.runtimeRailTab", "Runtime");
   const modeSummaryKey = buildModeSummaryKey(
     focusMode,
-    leftRailVisible,
-    rightRailVisible,
+    showLeftRail,
+    showRightRail,
   );
   const modeSummary =
     modeSummaryKey === "focus"
@@ -218,30 +242,30 @@ export const PlaygroundCockpitShell = ({
       : modeSummaryKey === "both-visible"
         ? t(
             "cockpit.cockpitRailsVisibleSummary",
-            "Context and runtime rails visible.",
+            "Context and runtime visible.",
           )
         : modeSummaryKey === "context-hidden"
           ? t(
               "cockpit.contextRailHiddenSummary",
-              "Context rail hidden. Runtime rail visible.",
+              "Context hidden. Runtime visible.",
             )
           : modeSummaryKey === "runtime-hidden"
             ? t(
                 "cockpit.runtimeRailHiddenSummary",
-                "Runtime rail hidden. Context rail visible.",
+                "Runtime hidden. Context visible.",
               )
             : t(
                 "cockpit.cockpitRailsHiddenSummary",
-                "Cockpit rails hidden. Status remains visible.",
+                "Cockpit rails hidden. Chat and composer remain active.",
               );
   const bodyClassName = focusMode
     ? "flex min-h-0 w-full min-w-0 flex-1 justify-center overflow-hidden"
     : "grid min-h-0 w-full min-w-0 flex-1 grid-cols-1 overflow-hidden lg:[grid-template-columns:var(--cockpit-grid-columns)]";
-  const cockpitGridColumns = showLeftRail
-    ? showRightRail
+  const cockpitGridColumns = leftRailInline
+    ? rightRailInline
       ? "minmax(220px,280px) minmax(0,1fr) minmax(240px,300px)"
       : "minmax(220px,280px) minmax(0,1fr)"
-    : showRightRail
+    : rightRailInline
       ? "minmax(0,1fr) minmax(240px,300px)"
       : "minmax(0,1fr)";
   const cockpitGridStyle = focusMode
@@ -249,6 +273,14 @@ export const PlaygroundCockpitShell = ({
     : ({
         "--cockpit-grid-columns": cockpitGridColumns,
       } as React.CSSProperties);
+  const showLeftRestore = !focusMode && !showLeftRail;
+  const showRightRestore = !focusMode && !showRightRail;
+  const leftRestoreWrapperClassName = showLeftRestore
+    ? COCKPIT_LEFT_RESTORE_WRAPPER_CLASS
+    : "absolute left-0 top-[clamp(18rem,36vh,24rem)] z-50 hidden";
+  const rightRestoreWrapperClassName = showRightRestore
+    ? "absolute right-0 top-1/2 z-50 hidden -translate-y-1/2 lg:inline-flex"
+    : "absolute right-0 top-1/2 z-50 hidden -translate-y-1/2";
 
   return (
     <div
@@ -256,148 +288,101 @@ export const PlaygroundCockpitShell = ({
       data-mode={mode}
       data-left-rail={showLeftRail ? "visible" : "hidden"}
       data-right-rail={showRightRail ? "visible" : "hidden"}
-      className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden bg-bg text-text"
+      className={`flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden text-text ${
+        themedBackdrop ? "backdrop-blur-[1px]" : "bg-bg"
+      }`}
     >
-      <header
-        aria-label={t("cockpit.layoutControls", "Chat layout controls")}
-        className="flex min-h-[42px] shrink-0 items-center justify-between gap-3 border-b border-border bg-surface/80 px-3 py-2 text-xs text-text-muted"
-      >
-        <div className="min-w-0">
-          <p className="truncate font-semibold text-text">
-            {focusMode
-              ? t("cockpit.focusChat", "Focus chat")
-              : t("cockpit.chatCockpit", "Chat cockpit")}
-          </p>
-          <p
-            data-testid="playground-cockpit-mode-summary"
-            className="mt-0.5 max-w-[44rem] truncate text-[11px] text-text-muted"
-          >
-            {modeSummary}
-          </p>
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {!focusMode && (
-            <div
-              aria-label={t("cockpit.railVisibility", "Rail visibility")}
-              className="flex items-center gap-1"
-            >
-              <button
-                type="button"
-                aria-label={leftRailLabel}
-                aria-pressed={leftRailVisible}
-                title={leftRailLabel}
-                onClick={() => onLeftRailVisibleChange?.(!leftRailVisible)}
-                className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-border bg-surface2 px-2 py-1 text-xs font-medium text-text hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-              >
-                {leftRailVisible ? (
-                  <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
-                ) : (
-                  <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-                <span className="hidden sm:inline">
-                  {t("cockpit.context", "Context")}
-                </span>
-              </button>
-              <button
-                type="button"
-                aria-label={rightRailLabel}
-                aria-pressed={rightRailVisible}
-                title={rightRailLabel}
-                onClick={() => onRightRailVisibleChange?.(!rightRailVisible)}
-                className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-border bg-surface2 px-2 py-1 text-xs font-medium text-text hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-              >
-                {rightRailVisible ? (
-                  <PanelRightClose className="h-3.5 w-3.5" aria-hidden="true" />
-                ) : (
-                  <PanelRightOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-                <span className="hidden sm:inline">
-                  {t("cockpit.runtime", "Runtime")}
-                </span>
-              </button>
-            </div>
-          )}
-          <button
-            type="button"
-            aria-label={toggleLabel}
-            aria-pressed={focusMode}
-            title={toggleLabel}
-            onClick={() => onModeChange(nextMode)}
-            className="inline-flex min-h-[30px] items-center gap-1.5 rounded-md border border-border bg-surface2 px-2.5 py-1 text-xs font-medium text-text hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-          >
-            {focusMode ? (
-              <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden="true" />
-            ) : (
-              <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            <span>
-              {focusMode
-                ? t("cockpit.cockpit", "Cockpit")
-                : t("cockpit.focus", "Focus")}
-            </span>
-          </button>
-        </div>
-      </header>
+      <p data-testid="playground-cockpit-mode-summary" className="sr-only">
+        {modeSummary}
+      </p>
 
-      {!focusMode && (leftRailVisible || rightRailVisible) && (
+      {!focusMode && (
         <div
+          key="mobile-rails"
           data-testid="playground-cockpit-mobile-rails"
           data-mobile-panel={visibleMobilePanel ?? "none"}
-          className="grid shrink-0 grid-cols-1 gap-2 border-b border-border bg-surface2/40 p-2 text-xs lg:hidden"
+          className="relative grid shrink-0 grid-cols-1 gap-2 border-b border-border bg-surface2/40 p-2 text-xs lg:hidden"
         >
-          <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-surface px-2.5 py-2">
-            <span className="font-semibold text-text">
-              {t("cockpit.cockpit", "Cockpit")}
-            </span>
-            <button
-              type="button"
-              aria-label={mobileReturnToFocusLabel}
-              onClick={() => onModeChange("focus")}
-              className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-border bg-surface2 px-2 py-1 text-xs font-medium text-text hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          <div className="flex items-center gap-1">
+            <div
+              role="group"
+              aria-label={t("cockpit.mobilePanelTabs", "Mobile cockpit panels")}
+              className="grid flex-1 grid-cols-2 gap-1 rounded-md border border-border bg-surface p-1"
             >
-              <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{t("cockpit.focus", "Focus")}</span>
-            </button>
-          </div>
-          <div
-            role="tablist"
-            aria-label={t("cockpit.mobilePanelTabs", "Mobile cockpit panels")}
-            className="grid grid-cols-2 gap-1 rounded-md border border-border bg-surface p-1"
-          >
-            {leftRailVisible ? (
               <button
-                id={mobileContextTabId}
+                id={mobileContextButtonId}
                 type="button"
-                role="tab"
-                aria-selected={visibleMobilePanel === "context"}
                 aria-controls={mobileContextPanelId}
-                onClick={() => setMobilePanel("context")}
+                aria-expanded={
+                  leftRailVisible && visibleMobilePanel === "context"
+                }
+                onClick={() => {
+                  if (visibleMobilePanel === "context") {
+                    setMobilePanel(null);
+                    return;
+                  }
+                  if (!leftRailVisible) {
+                    onLeftRailVisibleChange?.(true);
+                  }
+                  setMobilePanel("context");
+                }}
                 className={`min-h-[44px] rounded px-3 py-2 text-xs font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
-                  visibleMobilePanel === "context"
+                  leftRailVisible && visibleMobilePanel === "context"
                     ? "bg-bg text-text shadow-sm"
                     : "text-text-muted hover:bg-bg"
                 }`}
               >
                 {t("cockpit.context", "Context")}
               </button>
-            ) : null}
-            {rightRailVisible ? (
               <button
-                id={mobileRuntimeTabId}
+                id={mobileRuntimeButtonId}
                 type="button"
-                role="tab"
-                aria-selected={visibleMobilePanel === "runtime"}
                 aria-controls={mobileRuntimePanelId}
-                onClick={() => setMobilePanel("runtime")}
+                aria-expanded={
+                  rightRailVisible && visibleMobilePanel === "runtime"
+                }
+                onClick={() => {
+                  if (visibleMobilePanel === "runtime") {
+                    setMobilePanel(null);
+                    return;
+                  }
+                  if (!rightRailVisible) {
+                    onRightRailVisibleChange?.(true);
+                  }
+                  setMobilePanel("runtime");
+                }}
                 className={`min-h-[44px] rounded px-3 py-2 text-xs font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
-                  visibleMobilePanel === "runtime"
+                  rightRailVisible && visibleMobilePanel === "runtime"
                     ? "bg-bg text-text shadow-sm"
                     : "text-text-muted hover:bg-bg"
                 }`}
               >
                 {t("cockpit.runtime", "Runtime")}
               </button>
-            ) : null}
+            </div>
+            {visibleMobilePanel && (
+              <button
+                type="button"
+                aria-label={
+                  visibleMobilePanel === "context"
+                    ? t("cockpit.closeContextPanel", "Close Context panel")
+                    : t("cockpit.closeRuntimePanel", "Close Runtime panel")
+                }
+                onClick={() => {
+                  document
+                    .getElementById(
+                      visibleMobilePanel === "context"
+                        ? mobileContextButtonId
+                        : mobileRuntimeButtonId,
+                    )
+                    ?.focus();
+                  setMobilePanel(null);
+                }}
+                className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-text-muted hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
           </div>
           <p
             id={mobilePanelSummaryId}
@@ -406,48 +391,58 @@ export const PlaygroundCockpitShell = ({
           >
             {mobilePanelSummary}
           </p>
-          {leftRailVisible ? (
-            <section
-              id={mobileContextPanelId}
-              role="tabpanel"
-              aria-labelledby={mobileContextTabId}
-              aria-describedby={mobilePanelSummaryId}
-              hidden={visibleMobilePanel !== "context"}
-              aria-hidden={visibleMobilePanel !== "context"}
-              className={`max-h-[30vh] overflow-y-auto rounded-md border border-border bg-surface p-2 ${
-                visibleMobilePanel !== "context" ? "hidden" : ""
-              }`}
-            >
-              {leftRail}
-            </section>
-          ) : null}
-          {rightRailVisible ? (
-            <section
-              id={mobileRuntimePanelId}
-              role="tabpanel"
-              aria-labelledby={mobileRuntimeTabId}
-              aria-describedby={mobilePanelSummaryId}
-              hidden={visibleMobilePanel !== "runtime"}
-              aria-hidden={visibleMobilePanel !== "runtime"}
-              className={`max-h-[30vh] overflow-y-auto rounded-md border border-border bg-surface p-2 ${
-                visibleMobilePanel !== "runtime" ? "hidden" : ""
-              }`}
-            >
-              {rightRail}
-            </section>
-          ) : null}
+          <section
+            id={mobileContextPanelId}
+            aria-labelledby={mobileContextButtonId}
+            aria-describedby={mobilePanelSummaryId}
+            hidden={!leftRailVisible || visibleMobilePanel !== "context"}
+            aria-hidden={!leftRailVisible || visibleMobilePanel !== "context"}
+            className={`max-h-[30vh] overflow-y-auto border-t border-border bg-surface px-3 ${SHORT_VIEWPORT_OVERLAY_PANEL} ${
+              !leftRailVisible || visibleMobilePanel !== "context"
+                ? "hidden"
+                : ""
+            }`}
+          >
+            {leftRail}
+          </section>
+          <section
+            id={mobileRuntimePanelId}
+            aria-labelledby={mobileRuntimeButtonId}
+            aria-describedby={mobilePanelSummaryId}
+            hidden={!rightRailVisible || visibleMobilePanel !== "runtime"}
+            aria-hidden={!rightRailVisible || visibleMobilePanel !== "runtime"}
+            className={`max-h-[30vh] overflow-y-auto border-t border-border bg-surface px-3 ${SHORT_VIEWPORT_OVERLAY_PANEL} ${
+              !rightRailVisible || visibleMobilePanel !== "runtime"
+                ? "hidden"
+                : ""
+            }`}
+          >
+            {rightRail}
+          </section>
         </div>
       )}
 
-      <div className={`${bodyClassName} relative`} style={cockpitGridStyle}>
+      <div
+        ref={bodyRef}
+        className={`${bodyClassName} relative`}
+        style={cockpitGridStyle}
+      >
         {showLeftRail && (
           <aside
+            key="left-rail"
             id="playground-cockpit-left-rail"
             data-testid="playground-cockpit-left-rail"
+            data-placement={railLayout.context}
             aria-label={t("cockpit.contextLandmark", "Chat cockpit context")}
-            className="hidden min-h-0 overflow-y-auto border-r border-border bg-surface2/30 p-2 lg:block"
+            onKeyDown={leftRailInline ? undefined : overlayKeyDown("context")}
+            style={leftRailInline ? undefined : overlayStyle}
+            className={`hidden min-h-0 overflow-y-auto border-r border-border bg-surface px-4 py-2 lg:block ${
+              leftRailInline
+                ? ""
+                : "absolute inset-y-0 left-0 z-40 w-[280px] max-w-[85%] shadow-xl"
+            }`}
           >
-            <div className="mb-2 flex min-h-[32px] items-center justify-between gap-2 rounded-md border border-border/70 bg-bg px-2 py-1 text-xs text-text-muted">
+            <div className="sticky top-0 z-10 mb-1 flex min-h-12 items-center justify-between gap-2 border-b border-border bg-surface py-2 text-sm text-text-muted">
               <span className="font-semibold text-text">
                 {t("cockpit.context", "Context")}
               </span>
@@ -456,7 +451,7 @@ export const PlaygroundCockpitShell = ({
                 aria-label={collapseContextSidechannelLabel}
                 aria-controls="playground-cockpit-left-rail"
                 aria-expanded="true"
-                onClick={() => onLeftRailVisibleChange?.(false)}
+                onClick={() => closeRail("context")}
                 tooltip={collapseContextSidechannelLabel}
                 tooltipPlacement="left"
                 className="inline-flex min-h-[28px] min-w-[28px] items-center justify-center rounded-md border border-border bg-surface2 text-text hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
@@ -468,27 +463,40 @@ export const PlaygroundCockpitShell = ({
           </aside>
         )}
 
-        <main
+        <div
+          key="main"
           data-testid="playground-cockpit-main"
-          className={`min-h-0 min-w-0 overflow-hidden bg-bg ${
+          className={`min-h-0 min-w-0 overflow-hidden ${
+            themedBackdrop ? "bg-transparent" : "bg-bg"
+          } ${
             focusMode
               ? "w-full max-w-[72rem]"
               : !showLeftRail && !showRightRail
                 ? "w-full"
                 : ""
+          } ${showLeftRestore ? "lg:pl-8" : ""} ${
+            showRightRestore ? "lg:pr-9" : ""
           }`}
         >
           {children}
-        </main>
+        </div>
 
         {showRightRail && (
           <aside
+            key="right-rail"
             id="playground-cockpit-right-rail"
             data-testid="playground-cockpit-right-rail"
+            data-placement={railLayout.runtime}
             aria-label={t("cockpit.runtimeLandmark", "Chat cockpit runtime")}
-            className="hidden min-h-0 overflow-y-auto border-l border-border bg-surface2/30 p-2 lg:block"
+            onKeyDown={rightRailInline ? undefined : overlayKeyDown("runtime")}
+            style={rightRailInline ? undefined : overlayStyle}
+            className={`hidden min-h-0 overflow-y-auto border-l border-border bg-surface px-4 py-2 lg:block ${
+              rightRailInline
+                ? ""
+                : "absolute inset-y-0 right-0 z-40 w-[300px] max-w-[85%] shadow-xl"
+            }`}
           >
-            <div className="mb-2 flex min-h-[32px] items-center justify-between gap-2 rounded-md border border-border/70 bg-bg px-2 py-1 text-xs text-text-muted">
+            <div className="sticky top-0 z-10 mb-1 flex min-h-12 items-center justify-between gap-2 border-b border-border bg-surface py-2 text-sm text-text-muted">
               <span className="font-semibold text-text">
                 {t("cockpit.runtime", "Runtime")}
               </span>
@@ -497,7 +505,7 @@ export const PlaygroundCockpitShell = ({
                 aria-label={collapseRuntimeSidechannelLabel}
                 aria-controls="playground-cockpit-right-rail"
                 aria-expanded="true"
-                onClick={() => onRightRailVisibleChange?.(false)}
+                onClick={() => closeRail("runtime")}
                 tooltip={collapseRuntimeSidechannelLabel}
                 tooltipPlacement="left"
                 className="inline-flex min-h-[28px] min-w-[28px] items-center justify-center rounded-md border border-border bg-surface2 text-text hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
@@ -509,48 +517,46 @@ export const PlaygroundCockpitShell = ({
           </aside>
         )}
 
-        {!focusMode && !leftRailVisible ? (
-          <CockpitTooltipButton
-            type="button"
-            data-testid="playground-cockpit-left-rail-restore"
-            aria-label={restoreContextSidechannelLabel}
-            aria-controls="playground-cockpit-left-rail"
-            aria-expanded="false"
-            onClick={() => onLeftRailVisibleChange?.(true)}
-            tooltip={restoreContextSidechannelLabel}
-            tooltipPlacement="right"
-            wrapperClassName="absolute left-10 top-1/2 z-50 hidden -translate-y-1/2 lg:inline-flex"
-            className="inline-flex h-32 w-9 flex-col items-center justify-center gap-2 rounded-r-md border-y border-r border-border bg-surface2/95 py-2 text-[11px] font-semibold text-text shadow-md backdrop-blur-sm hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-          >
-            <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="rotate-180 whitespace-nowrap leading-none [writing-mode:vertical-rl]">
-              {contextRailTabLabel}
-            </span>
-          </CockpitTooltipButton>
-        ) : null}
+        <CockpitTooltipButton
+          key="left-restore"
+          type="button"
+          data-testid="playground-cockpit-left-rail-restore"
+          aria-label={restoreContextSidechannelLabel}
+          aria-controls="playground-cockpit-left-rail"
+          aria-expanded="false"
+          onClick={() => openRail("context")}
+          tooltip={restoreContextSidechannelLabel}
+          tooltipId="playground-cockpit-left-rail-restore-tooltip"
+          tooltipPlacement="right"
+          wrapperClassName={leftRestoreWrapperClassName}
+          className="inline-flex h-24 w-8 flex-col items-center justify-center gap-1.5 rounded-r-md border-y border-r border-border bg-surface2/95 py-1.5 text-[10px] font-semibold text-text shadow-md backdrop-blur-sm hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+        >
+          <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden="true" />
+          <span className="rotate-180 whitespace-nowrap leading-none [writing-mode:vertical-rl]">
+            {contextRailTabLabel}
+          </span>
+        </CockpitTooltipButton>
 
-        {!focusMode && !rightRailVisible ? (
-          <CockpitTooltipButton
-            type="button"
-            data-testid="playground-cockpit-right-rail-restore"
-            aria-label={restoreRuntimeSidechannelLabel}
-            aria-controls="playground-cockpit-right-rail"
-            aria-expanded="false"
-            onClick={() => onRightRailVisibleChange?.(true)}
-            tooltip={restoreRuntimeSidechannelLabel}
-            tooltipPlacement="left"
-            wrapperClassName="absolute right-0 top-1/2 z-50 hidden -translate-y-1/2 lg:inline-flex"
-            className="inline-flex h-32 w-9 flex-col items-center justify-center gap-2 rounded-l-md border-y border-l border-border bg-surface2/95 py-2 text-[11px] font-semibold text-text shadow-md backdrop-blur-sm hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-          >
-            <span className="whitespace-nowrap leading-none [writing-mode:vertical-rl]">
-              {runtimeRailTabLabel}
-            </span>
-            <PanelRightOpen className="h-3.5 w-3.5" aria-hidden="true" />
-          </CockpitTooltipButton>
-        ) : null}
+        <CockpitTooltipButton
+          key="right-restore"
+          type="button"
+          data-testid="playground-cockpit-right-rail-restore"
+          aria-label={restoreRuntimeSidechannelLabel}
+          aria-controls="playground-cockpit-right-rail"
+          aria-expanded="false"
+          onClick={() => openRail("runtime")}
+          tooltip={restoreRuntimeSidechannelLabel}
+          tooltipId="playground-cockpit-right-rail-restore-tooltip"
+          tooltipPlacement="left"
+          wrapperClassName={rightRestoreWrapperClassName}
+          className="inline-flex h-32 w-9 flex-col items-center justify-center gap-2 rounded-l-md border-y border-l border-border bg-surface2/95 py-2 text-[11px] font-semibold text-text shadow-md backdrop-blur-sm hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+        >
+          <span className="whitespace-nowrap leading-none [writing-mode:vertical-rl]">
+            {runtimeRailTabLabel}
+          </span>
+          <PanelRightOpen className="h-3.5 w-3.5" aria-hidden="true" />
+        </CockpitTooltipButton>
       </div>
-
-      <div data-testid="playground-cockpit-status-strip">{statusStrip}</div>
     </div>
   );
 };

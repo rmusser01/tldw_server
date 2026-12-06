@@ -1,3 +1,4 @@
+import type { ReactNode } from "react"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { Modal } from "antd"
@@ -7,6 +8,9 @@ import {
   getWorkspaceUndoPendingCount
 } from "../undo-manager"
 import { WorkspaceHeader } from "../WorkspaceHeader"
+import { workspaceArtifactDraftPayload } from "@/store/workspace-artifact-codec"
+import type { WorkspaceArtifactApiResponse, WorkspaceArtifactCreateRequest } from "@/services/tldw/domains/workspace-api"
+import type { ServicePromptSnapshot } from "@/services/service-prompts"
 import { ConnectionPhase, type ConnectionState } from "@/types/connection"
 import {
   FEATURE_ROLLOUT_PERCENTAGE_STORAGE_KEYS,
@@ -40,12 +44,76 @@ const mockNormalizeWorkspaceBannerImage = vi.fn()
 const mockTrackResearchWorkspaceTelemetry = vi.fn()
 const mockGetResearchWorkspaceTelemetryState = vi.fn()
 const mockResetResearchWorkspaceTelemetryState = vi.fn()
+const mockAddArtifact = vi.fn()
 const workspaceContextMocks = vi.hoisted(() => ({
   useActiveWorkspaceContext: vi.fn()
 }))
 const translationMock = vi.hoisted(() => ({
   keys: [] as string[]
 }))
+const {
+  mockStartTutorial,
+  mockMessageApi,
+  mockListPersonaProfiles,
+  mockGetWorkspace,
+  mockPatchWorkspace
+} = vi.hoisted(() => ({
+  mockStartTutorial: vi.fn(),
+  mockMessageApi: {
+    success: vi.fn(),
+    error: vi.fn(),
+    info: vi.fn(),
+    warning: vi.fn(),
+    open: vi.fn(),
+    destroy: vi.fn()
+  },
+  mockListPersonaProfiles: vi.fn(),
+  mockGetWorkspace: vi.fn(),
+  mockPatchWorkspace: vi.fn()
+}))
+
+const acpPersistence = vi.hoisted(() => ({
+  loadScope: vi.fn(), request: vi.fn(), rows: [] as WorkspaceArtifactApiResponse[],
+  scope: null as unknown as ServicePromptSnapshot, heldSave: null as null | (() => Promise<void>),
+  failSave: false
+}))
+vi.mock("@/services/service-prompts", () => ({
+  loadServicePromptSnapshot: (...args: unknown[]) => acpPersistence.loadScope(...args)
+}))
+vi.mock("@/services/background-proxy", () => ({
+  bgRequest: (...args: unknown[]) => acpPersistence.request(...args)
+}))
+
+const canonicalAcpRow = (payload: WorkspaceArtifactCreateRequest): WorkspaceArtifactApiResponse => ({
+  ...payload, status: payload.status ?? "completed", content: payload.content ?? null,
+  total_tokens: null, total_cost_usd: null, created_at: new Date().toISOString(),
+  completed_at: null, workspace_id: "workspace-alpha", version: 1
+})
+const seedCanonicalAcpVersions = () => {
+  acpPersistence.rows = mockStoreState.generatedArtifacts.map(artifact =>
+    canonicalAcpRow(workspaceArtifactDraftPayload(artifact)))
+}
+
+const installAcpHistory = (resultPreview = "Retained owned result.") => {
+  fetchMockState.fetch.mockImplementation(async (input: RequestInfo | URL) => {
+    const path = new URL(String(input)).pathname
+    const payload = path.endsWith("/acp/sessions") ? { sessions: [] }
+      : path.endsWith("/projects") ? [{ id: 66, name: "Owned history", canonical_workspace: { canonical_workspace_id: "workspace-alpha" } }]
+      : path.endsWith("/projects/66/tasks") ? [{ id: 77, project_id: 66, title: "Owned task", status: "complete" }]
+      : path.endsWith("/tasks/77") ? { id: 77, project_id: 66, title: "Owned task", status: "complete", runs: [{ id: 99, task_id: 77, status: "completed", result_summary: resultPreview }] }
+      : null
+    if (payload === null) throw new Error("Unexpected history route")
+    return { ok: true, json: async () => payload } as Response
+  })
+}
+const openAcpHistory = async () => {
+  fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+  fireEvent.click(await screen.findByRole("menuitem", { name: "ACP run history" }))
+  const modal = await screen.findByRole("dialog", { name: "ACP run history" })
+  await within(modal).findByText("Owned history")
+  return modal
+}
+const renderAcpHeader = () => render(<WorkspaceHeader leftPaneOpen rightPaneOpen onToggleLeftPane={vi.fn()} onToggleRightPane={vi.fn()} />)
 
 const now = new Date("2026-02-18T12:00:00.000Z")
 
@@ -75,6 +143,9 @@ const mockStoreState = {
       url: "https://example.com/alpha-whitepaper"
     }
   ],
+  generatedArtifacts: [] as Array<any>,
+  assistantDefaults: null,
+  effectiveAssistantDefault: null,
   setWorkspaceName: mockSetWorkspaceName,
   setWorkspaceBanner: mockSetWorkspaceBanner,
   clearWorkspaceBannerImage: mockClearWorkspaceBannerImage,
@@ -131,6 +202,8 @@ const mockStoreState = {
   restoreArchivedWorkspace: mockRestoreArchivedWorkspace,
   deleteWorkspace: mockDeleteWorkspace,
   saveCurrentWorkspace: mockSaveCurrentWorkspace,
+  addArtifact: mockAddArtifact,
+  restoreArtifact: mockAddArtifact,
   captureUndoSnapshot: mockCaptureUndoSnapshot,
   restoreUndoSnapshot: mockRestoreUndoSnapshot
 }
@@ -163,7 +236,7 @@ const connectionConfigState: {
   loading: boolean
   config: {
     serverUrl: string
-    authMode: "single-user"
+    authMode: "single-user" | "multi-user"
     apiKey: string
     accessToken: string
   } | null
@@ -229,6 +302,38 @@ const makeActiveWorkspaceContext = (
   ...overrides
 })
 
+const createWorkspaceApiResponse = (
+  overrides: Record<string, unknown> = {}
+) => ({
+  id: "workspace-alpha",
+  name: "Alpha Research",
+  archived: false,
+  studyMaterialsPolicy: "workspace",
+  workspaceProfile: "research",
+  deleted: false,
+  bannerTitle: "Alpha Banner",
+  bannerSubtitle: "Alpha subtitle",
+  bannerColor: null,
+  audioProvider: null,
+  audioModel: null,
+  audioVoice: null,
+  audioSpeed: null,
+  createdAt: "2026-02-10T10:00:00.000Z",
+  lastModified: "2026-02-18T12:00:00.000Z",
+  version: 7,
+  assistantDefaults: null,
+  effectiveAssistantDefault: {
+    status: "none",
+    source: "none",
+    assistantKind: null,
+    assistantId: null,
+    label: null,
+    personaMemoryMode: null,
+    degradedReason: null
+  },
+  ...overrides
+})
+
 const makeActiveWorkspaceHookResult = (
   contextOverrides: Record<string, unknown> = {}
 ) => ({
@@ -238,6 +343,16 @@ const makeActiveWorkspaceHookResult = (
   refresh: vi.fn()
 })
 
+const interpolateTranslation = (
+  value: string,
+  interpolationValues?: Record<string, unknown>
+) =>
+  Object.entries(interpolationValues ?? {}).reduce(
+    (text, [name, replacement]) =>
+      text.split(`{{${name}}}`).join(String(replacement)),
+    value
+  )
+
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (
@@ -246,10 +361,13 @@ vi.mock("react-i18next", () => ({
         | string
         | {
             defaultValue?: string
-          }
+          },
+      interpolationValues?: Record<string, unknown>
     ) => {
       translationMock.keys.push(key)
-      if (typeof defaultValueOrOptions === "string") return defaultValueOrOptions
+      if (typeof defaultValueOrOptions === "string") {
+        return interpolateTranslation(defaultValueOrOptions, interpolationValues)
+      }
       if (defaultValueOrOptions?.defaultValue) return defaultValueOrOptions.defaultValue
       return key
     }
@@ -260,10 +378,58 @@ vi.mock("react-router-dom", () => ({
   useNavigate: () => mockNavigate
 }))
 
-vi.mock("@/store/workspace", () => ({
-  useWorkspaceStore: (
+vi.mock("antd", async () => {
+  const actual = await vi.importActual<typeof import("antd")>("antd")
+  return {
+    ...actual,
+    message: {
+      ...actual.message,
+      useMessage: () => [mockMessageApi, null] as const
+    }
+  }
+})
+
+vi.mock("@/store/workspace", () => {
+  const useWorkspaceStore = ((
     selector: (state: typeof mockStoreState) => unknown
-  ) => selector(mockStoreState)
+  ) => selector(mockStoreState)) as ((
+    selector: (state: typeof mockStoreState) => unknown
+  ) => unknown) & {
+    getState: () => typeof mockStoreState
+    setState: (
+      update:
+        | Partial<typeof mockStoreState>
+        | ((state: typeof mockStoreState) => Partial<typeof mockStoreState>)
+    ) => void
+  }
+
+  useWorkspaceStore.getState = () => mockStoreState
+  useWorkspaceStore.setState = (update) => {
+    const next = typeof update === "function" ? update(mockStoreState) : update
+    Object.assign(mockStoreState, next)
+  }
+
+  return { useWorkspaceStore, generateWorkspaceId: () => crypto.randomUUID(), hasResearchWorkspaceMigrationTombstone: () => true }
+})
+
+// Launcher ownership is qualified separately with the real router/store/library.
+vi.mock("@/hooks/useStartTutorial", async () => {
+  const { useTutorialStore } = await import("@/store/tutorials")
+  return {
+    useStartTutorial: () => {
+      const start = useTutorialStore((state) => state.startTutorial)
+      return (id: string) => {
+        start(id)
+        return true
+      }
+    }
+  }
+})
+
+vi.mock("@/store/tutorials", () => ({
+  useTutorialStore: (
+    selector: (state: { startTutorial: typeof mockStartTutorial }) => unknown
+  ) => selector({ startTutorial: mockStartTutorial })
 }))
 
 vi.mock("@/store/connection", () => ({
@@ -291,12 +457,14 @@ vi.mock("@/design-system", async (importActual) => {
           >
         }
         const state = actual.getDesignSystemState(key)
+        const labels: Partial<Record<typeof key, string>> = {
+          degraded: registryStateOverrides.degradedLabel,
+          permission_denied: "Permission denied via registry",
+          unavailable: "Unavailable via registry"
+        }
         return {
           ...state,
-          label:
-            key === "degraded"
-              ? registryStateOverrides.degradedLabel
-              : state.label
+          label: labels[key] ?? state.label
         }
       }
     )
@@ -356,6 +524,14 @@ vi.mock("@/utils/research-workspace-telemetry", async () => {
   }
 })
 
+vi.mock("@/services/tldw/TldwApiClient", () => ({
+  tldwClient: {
+    listPersonaProfiles: (...args: unknown[]) => mockListPersonaProfiles(...args),
+    getWorkspace: (...args: unknown[]) => mockGetWorkspace(...args),
+    patchWorkspace: (...args: unknown[]) => mockPatchWorkspace(...args)
+  }
+}))
+
 if (!(globalThis as unknown as { ResizeObserver?: unknown }).ResizeObserver) {
   ;(globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = class {
     observe() {}
@@ -364,17 +540,82 @@ if (!(globalThis as unknown as { ResizeObserver?: unknown }).ResizeObserver) {
   }
 }
 
+const ensureLocalStorage = () => {
+  if (window.localStorage && typeof window.localStorage.clear === "function") {
+    return
+  }
+
+  const storage = new Map<string, string>()
+  Object.defineProperty(window, "localStorage", {
+    configurable: true,
+    value: {
+      clear: () => storage.clear(),
+      getItem: (key: string) => storage.get(key) ?? null,
+      key: (index: number) => Array.from(storage.keys())[index] ?? null,
+      removeItem: (key: string) => {
+        storage.delete(key)
+      },
+      setItem: (key: string, value: string) => {
+        storage.set(key, String(value))
+      },
+      get length() {
+        return storage.size
+      }
+    }
+  })
+}
+
 describe("WorkspaceHeader workspace browser modal", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockAddArtifact.mockReset()
+    const scopeController = new AbortController()
+    acpPersistence.scope = {
+      scopeKey: "test-alpha-user", capability: "unchecked", definitions: {},
+      requestScope: { config: { serverUrl: "http://127.0.0.1:8000", authMode: "single-user" }, userId: 1 },
+      scopeSignal: scopeController.signal,
+      scopeInvalidatedSignal: scopeController.signal, release: vi.fn()
+    }
+    acpPersistence.rows = []
+    acpPersistence.heldSave = null
+    acpPersistence.failSave = false
+    acpPersistence.loadScope.mockImplementation(async () => acpPersistence.scope)
+    acpPersistence.request.mockImplementation(async (request) => {
+      if (request.path.startsWith("/api/v1/agent-orchestration/") || request.path.startsWith("/api/v1/acp/")) {
+        const response = await fetchMockState.fetch("http://127.0.0.1:8000" + request.path, {
+          headers: { "X-API-KEY": "test-api-key", ...request.headers }, signal: request.abortSignal
+        })
+        if (!response.ok) {
+          const payload = await response.json().catch(() => null)
+          const detail = payload?.detail
+          const message = typeof detail === "string" ? detail : detail?.message || detail?.code || "HTTP " + response.status
+          throw Object.assign(new Error(message + " (GET " + request.path + ")"), { status: response.status, details: payload })
+        }
+        return response.json()
+      }
+      if (request.method === "GET") return structuredClone(acpPersistence.rows)
+      if (acpPersistence.failSave) throw new Error("Save unavailable; retry saving.")
+      if (acpPersistence.heldSave) await acpPersistence.heldSave()
+      const row = canonicalAcpRow(request.body)
+      acpPersistence.rows.push(row)
+      return row
+    })
+
     translationMock.keys = []
     workspaceContextMocks.useActiveWorkspaceContext.mockReturnValue(
       makeActiveWorkspaceHookResult()
     )
+    ensureLocalStorage()
     window.localStorage.clear()
     clearWorkspaceUndoActionsForTests()
     registryStateOverrides.missingDegraded = false
     registryStateOverrides.degradedLabel = "Degraded"
+    mockStoreState.workspaceId = "workspace-alpha"
+    mockStoreState.workspaceName = "Alpha Research"
+    mockStoreState.workspaceTag = "workspace:alpha-research"
+    mockStoreState.generatedArtifacts = []
+    mockStoreState.assistantDefaults = null
+    mockStoreState.effectiveAssistantDefault = null
     connectionConfigState.loading = false
     connectionConfigState.config = {
       serverUrl: "http://127.0.0.1:8000",
@@ -564,6 +805,33 @@ describe("WorkspaceHeader workspace browser modal", () => {
       bytes: 16000,
       updatedAt: new Date("2026-02-25T10:00:00.000Z")
     })
+    mockListPersonaProfiles.mockResolvedValue([
+      {
+        id: "persona-lit-reviewer",
+        name: "Literature Reviewer",
+        character_card_id: null,
+        origin_character_id: null,
+        buddy_summary: null,
+        metadata: null
+      },
+      {
+        id: "persona-methods",
+        name: "Methods Auditor",
+        character_card_id: null,
+        origin_character_id: null,
+        buddy_summary: null,
+        metadata: null
+      }
+    ])
+    mockGetWorkspace.mockResolvedValue(createWorkspaceApiResponse())
+    mockPatchWorkspace.mockImplementation(
+      async (_workspaceId: string, payload: Record<string, unknown>) =>
+        createWorkspaceApiResponse({
+          version: 8,
+          assistantDefaults:
+            "assistantDefaults" in payload ? payload.assistantDefaults : null
+        })
+    )
     connectionConfigState.config = {
       serverUrl: "http://127.0.0.1:8000",
       authMode: "single-user",
@@ -576,7 +844,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
     vi.stubGlobal("fetch", fetchMockState.fetch)
   })
 
-  it("keeps mobile header actions within a shrinkable wrapping row", () => {
+  it("stacks compact context and actions into bounded mobile rows", () => {
     render(
       <WorkspaceHeader
         leftPaneOpen={true}
@@ -594,15 +862,89 @@ describe("WorkspaceHeader workspace browser modal", () => {
     expect(screen.getByRole("heading", { name: "Alpha Research" })).toHaveClass(
       "truncate"
     )
+    const serverContext = screen.getByTestId(
+      "workspace-server-context-indicator"
+    )
+    expect(serverContext).toHaveClass(
+      "order-last",
+      "basis-full",
+      "lg:order-none",
+      "lg:basis-auto"
+    )
+    expect(within(serverContext).getByText("Server Workspace")).toHaveClass(
+      "sr-only",
+      "lg:not-sr-only",
+      "lg:inline"
+    )
+    expect(within(serverContext).getByText("Canonical Alpha")).toHaveClass(
+      "sr-only",
+      "lg:not-sr-only",
+      "lg:inline"
+    )
     expect(screen.getByTestId("workspace-header-actions")).toHaveClass(
       "min-w-0",
-      "flex-wrap",
+      "basis-full",
+      "flex-none",
+      "flex-nowrap",
+      "lg:basis-auto",
+      "lg:flex-1",
+      "lg:flex-wrap",
       "overflow-hidden"
     )
     expect(screen.getByTestId("workspace-workspaces-button")).toHaveClass(
       "min-w-0",
       "max-w-full"
     )
+  })
+
+  it("shows feedback when replaying the workspace tour from the header", () => {
+    render(
+      <WorkspaceHeader
+        leftPaneOpen={true}
+        rightPaneOpen={true}
+        onToggleLeftPane={vi.fn()}
+        onToggleRightPane={vi.fn()}
+      />
+    )
+
+    fireEvent.click(screen.getByTestId("workspace-help-tour-button"))
+
+    expect(mockStartTutorial).toHaveBeenCalledWith("research-workspace-basics")
+    expect(mockMessageApi.info).toHaveBeenCalledWith(
+      "Tour started. Follow the highlighted steps."
+    )
+  })
+
+  it("exposes workspace search as a first-class header action without credentials", () => {
+    const onOpenSearch = vi.fn()
+    connectionConfigState.config = {
+      serverUrl: "http://127.0.0.1:8000",
+      authMode: "single-user",
+      apiKey: "",
+      accessToken: ""
+    }
+
+    render(
+      <WorkspaceHeader
+        leftPaneOpen={true}
+        rightPaneOpen={true}
+        onToggleLeftPane={vi.fn()}
+        onToggleRightPane={vi.fn()}
+        onOpenSearch={onOpenSearch}
+        hideToggles
+      />
+    )
+
+    const searchButton = screen.getByRole("button", {
+      name: /search workspace/i
+    })
+
+    expect(searchButton).toBeVisible()
+    expect(searchButton).toHaveTextContent(/K/)
+
+    fireEvent.click(searchButton)
+
+    expect(onOpenSearch).toHaveBeenCalledTimes(1)
   })
 
   it("renders server-authoritative workspace context", async () => {
@@ -631,6 +973,28 @@ describe("WorkspaceHeader workspace browser modal", () => {
     )
   })
 
+  it("passes the server context refresh version into the workspace context hook", async () => {
+    render(
+      <WorkspaceHeader
+        leftPaneOpen={true}
+        rightPaneOpen={true}
+        onToggleLeftPane={vi.fn()}
+        onToggleRightPane={vi.fn()}
+        serverContextRefreshVersion={7}
+      />
+    )
+
+    expect(
+      await screen.findByText("Server Workspace")
+    ).toBeInTheDocument()
+    expect(workspaceContextMocks.useActiveWorkspaceContext).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceId: "workspace-alpha",
+        refreshKey: 7
+      })
+    )
+  })
+
   it("renders shared recovery copy when server workspace context fails", async () => {
     workspaceContextMocks.useActiveWorkspaceContext.mockReturnValue(
       makeActiveWorkspaceHookResult({
@@ -656,9 +1020,14 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    expect(
-      await screen.findByText("Server Workspace context is unavailable right now.")
-    ).toBeInTheDocument()
+    const recoveryMessage = await screen.findByText(
+      "Server Workspace context is unavailable right now."
+    )
+    expect(recoveryMessage).toHaveClass(
+      "sr-only",
+      "lg:not-sr-only",
+      "lg:inline"
+    )
     expect(
       screen.getByRole("link", { name: "Open Workspaces" })
     ).toHaveAttribute("href", "#/workspaces")
@@ -749,9 +1118,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
     expect(within(modal).getByText("Beta Deep Dive")).toBeInTheDocument()
     expect(within(modal).getByText("Gamma Notes")).toBeInTheDocument()
 
-    const searchInput = within(modal).getByPlaceholderText(
-      "Search workspaces by name or tag"
-    )
+    const searchInput = within(modal).getByLabelText("Search workspaces")
     fireEvent.change(searchInput, { target: { value: "gamma" } })
 
     await waitFor(() => {
@@ -853,7 +1220,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
     })
 
     fireEvent.change(
-      within(modal).getByPlaceholderText("New collection name"),
+      within(modal).getByLabelText("New collection name"),
       { target: { value: "Topic B" } }
     )
     fireEvent.click(within(modal).getByRole("button", { name: "Add collection" }))
@@ -868,6 +1235,16 @@ describe("WorkspaceHeader workspace browser modal", () => {
   })
 
   it("exports workspace bundle from the settings menu", async () => {
+    const createObjectUrlSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:workspace-export-zip")
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => undefined)
+    const revokeObjectUrlSpy = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => undefined)
+
     render(
       <WorkspaceHeader
         leftPaneOpen={true}
@@ -884,7 +1261,13 @@ describe("WorkspaceHeader workspace browser modal", () => {
       expect(mockExportWorkspaceBundle).toHaveBeenCalledWith("workspace-alpha")
       expect(mockCreateWorkspaceExportZipBlob).toHaveBeenCalledTimes(1)
       expect(mockCreateWorkspaceExportZipFilename).toHaveBeenCalledTimes(1)
+      expect(createObjectUrlSpy).toHaveBeenCalled()
     })
+    expect(anchorClickSpy).toHaveBeenCalledTimes(1)
+    expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:workspace-export-zip")
+    expect(mockMessageApi.success).toHaveBeenCalledWith(
+      "Workspace exported: alpha.workspace.zip"
+    )
   })
 
   it("opens the canonical Workspaces manager from the settings menu", async () => {
@@ -904,6 +1287,351 @@ describe("WorkspaceHeader workspace browser modal", () => {
     expect(mockNavigate).toHaveBeenCalledWith("/workspaces")
   })
 
+  it("opens default assistant settings and saves a read-only Persona default", async () => {
+    render(
+      <WorkspaceHeader
+        leftPaneOpen={true}
+        rightPaneOpen={true}
+        onToggleLeftPane={vi.fn()}
+        onToggleRightPane={vi.fn()}
+      />
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    fireEvent.click(await screen.findByText("Default assistant"))
+
+    const modal = await screen.findByTestId("workspace-default-assistant-modal")
+    expect(within(modal).getByText("No default assistant")).toBeInTheDocument()
+    expect(mockGetWorkspace).toHaveBeenCalledWith("workspace-alpha")
+    expect(mockListPersonaProfiles).toHaveBeenCalledTimes(1)
+
+    fireEvent.change(
+      within(modal).getByTestId("workspace-default-assistant-select"),
+      { target: { value: "persona-lit-reviewer" } }
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Save default" }))
+
+    await waitFor(() => {
+      expect(mockPatchWorkspace).toHaveBeenCalledWith(
+        "workspace-alpha",
+        expect.objectContaining({
+          version: 7,
+          assistantDefaults: {
+            assistantKind: "persona",
+            assistantId: "persona-lit-reviewer",
+            personaMemoryMode: "read_only",
+            voice: null,
+            style: null,
+            toolPolicyProfileId: null
+          }
+        })
+      )
+    })
+    await waitFor(() => {
+      expect(mockStoreState.assistantDefaults).toEqual(
+        expect.objectContaining({
+          assistantKind: "persona",
+          assistantId: "persona-lit-reviewer",
+          personaMemoryMode: "read_only"
+        })
+      )
+      expect(mockSaveCurrentWorkspace).toHaveBeenCalled()
+    })
+  })
+
+  it("saves default assistant settings against the workspace loaded into the modal", async () => {
+    const header = (
+      <WorkspaceHeader
+        leftPaneOpen={true}
+        rightPaneOpen={true}
+        onToggleLeftPane={vi.fn()}
+        onToggleRightPane={vi.fn()}
+      />
+    )
+    const { rerender } = render(header)
+
+    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    fireEvent.click(await screen.findByText("Default assistant"))
+    const modal = await screen.findByTestId("workspace-default-assistant-modal")
+
+    mockStoreState.workspaceId = "workspace-beta"
+    mockStoreState.workspaceName = "Beta Deep Dive"
+    mockStoreState.workspaceTag = "workspace:beta-deep-dive"
+    rerender(header)
+
+    fireEvent.change(
+      within(modal).getByTestId("workspace-default-assistant-select"),
+      { target: { value: "persona-lit-reviewer" } }
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Save default" }))
+
+    await waitFor(() => {
+      expect(mockPatchWorkspace).toHaveBeenCalledWith(
+        "workspace-alpha",
+        expect.objectContaining({
+          version: 7,
+          assistantDefaults: expect.objectContaining({
+            assistantId: "persona-lit-reviewer"
+          })
+        })
+      )
+    })
+    expect(mockPatchWorkspace).not.toHaveBeenCalledWith(
+      "workspace-beta",
+      expect.anything()
+    )
+  })
+
+  it("clears default assistant modal state before failed reloads can reuse stale values", async () => {
+    mockGetWorkspace.mockResolvedValueOnce(
+      createWorkspaceApiResponse({
+        version: 11,
+        assistantDefaults: {
+          assistantKind: "persona",
+          assistantId: "persona-lit-reviewer",
+          personaMemoryMode: "read_only",
+          voice: null,
+          style: null,
+          toolPolicyProfileId: null
+        },
+        effectiveAssistantDefault: {
+          status: "available",
+          source: "workspace",
+          assistantKind: "persona",
+          assistantId: "persona-lit-reviewer",
+          label: "Literature Reviewer",
+          personaMemoryMode: "read_only",
+          degradedReason: null
+        }
+      })
+    )
+    mockGetWorkspace.mockRejectedValueOnce(new Error("temporary failure"))
+
+    render(
+      <WorkspaceHeader
+        leftPaneOpen={true}
+        rightPaneOpen={true}
+        onToggleLeftPane={vi.fn()}
+        onToggleRightPane={vi.fn()}
+      />
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    fireEvent.click(await screen.findByText("Default assistant"))
+
+    const modal = await screen.findByTestId("workspace-default-assistant-modal")
+    await waitFor(() => {
+      expect(
+        within(modal).getByTestId("workspace-default-assistant-select")
+      ).toHaveValue("persona-lit-reviewer")
+    })
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    const defaultAssistantItems = await screen.findAllByText("Default assistant")
+    const reopenedDefaultAssistantItem =
+      defaultAssistantItems.find((item) =>
+        item.closest(".ant-dropdown-menu")
+      ) ?? defaultAssistantItems[0]
+    fireEvent.click(reopenedDefaultAssistantItem)
+
+    const reopenedModal = await screen.findByTestId(
+      "workspace-default-assistant-modal"
+    )
+    await waitFor(() => {
+      expect(
+        within(reopenedModal).getByText(
+          "Could not load default assistant settings."
+        )
+      ).toBeInTheDocument()
+    })
+    expect(
+      within(reopenedModal).getByTestId("workspace-default-assistant-select")
+    ).toHaveValue("")
+    expect(screen.getByRole("button", { name: "Save default" })).toBeDisabled()
+    expect(mockPatchWorkspace).not.toHaveBeenCalled()
+  })
+
+  it("requires confirmation before saving a read-write Persona default", async () => {
+    render(
+      <WorkspaceHeader
+        leftPaneOpen={true}
+        rightPaneOpen={true}
+        onToggleLeftPane={vi.fn()}
+        onToggleRightPane={vi.fn()}
+      />
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    fireEvent.click(await screen.findByText("Default assistant"))
+
+    const modal = await screen.findByTestId("workspace-default-assistant-modal")
+    await waitFor(() => {
+      expect(
+        within(modal).getByTestId("workspace-default-assistant-select")
+      ).toBeEnabled()
+    })
+    fireEvent.change(
+      within(modal).getByTestId("workspace-default-assistant-select"),
+      { target: { value: "persona-methods" } }
+    )
+    fireEvent.change(
+      within(modal).getByTestId("workspace-default-assistant-memory-mode"),
+      { target: { value: "read_write" } }
+    )
+
+    expect(
+      within(modal).getByTestId("workspace-default-assistant-read-write-confirm")
+    ).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Save default" })).toBeDisabled()
+
+    fireEvent.click(
+      within(modal).getByTestId("workspace-default-assistant-read-write-confirm")
+    )
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Save default" })).toBeEnabled()
+    })
+
+    fireEvent.click(screen.getByRole("button", { name: "Save default" }))
+
+    await waitFor(() => {
+      expect(mockPatchWorkspace).toHaveBeenCalledWith(
+        "workspace-alpha",
+        expect.objectContaining({
+          version: 7,
+          assistantDefaults: expect.objectContaining({
+            assistantKind: "persona",
+            assistantId: "persona-methods",
+            personaMemoryMode: "read_write"
+          }),
+          confirmReadWriteAssistantDefault: true
+        })
+      )
+    })
+  })
+
+  it("clears the Workspace default assistant", async () => {
+    mockGetWorkspace.mockResolvedValueOnce(
+      createWorkspaceApiResponse({
+        version: 11,
+        assistantDefaults: {
+          assistantKind: "persona",
+          assistantId: "persona-lit-reviewer",
+          personaMemoryMode: "read_only",
+          voice: null,
+          style: null,
+          toolPolicyProfileId: null
+        },
+        effectiveAssistantDefault: {
+          status: "available",
+          source: "workspace",
+          assistantKind: "persona",
+          assistantId: "persona-lit-reviewer",
+          label: "Literature Reviewer",
+          personaMemoryMode: "read_only",
+          degradedReason: null
+        }
+      })
+    )
+
+    render(
+      <WorkspaceHeader
+        leftPaneOpen={true}
+        rightPaneOpen={true}
+        onToggleLeftPane={vi.fn()}
+        onToggleRightPane={vi.fn()}
+      />
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    fireEvent.click(await screen.findByText("Default assistant"))
+
+    await screen.findByTestId("workspace-default-assistant-modal")
+    fireEvent.click(screen.getByRole("button", { name: "Clear default" }))
+
+    await waitFor(() => {
+      expect(mockPatchWorkspace).toHaveBeenCalledWith("workspace-alpha", {
+        version: 11,
+        assistantDefaults: null
+      })
+    })
+    await waitFor(() => {
+      expect(mockStoreState.assistantDefaults).toBeNull()
+      expect(mockSaveCurrentWorkspace).toHaveBeenCalled()
+    })
+  })
+
+  it.each([
+    {
+      reason: "permission_denied",
+      translationKey: "permissionDenied",
+      label: "Permission denied via registry"
+    },
+    {
+      reason: null,
+      translationKey: "unavailable",
+      label: "Unavailable via registry"
+    }
+  ] as const)("redacts unavailable default assistant labels for $translationKey", async ({ reason, translationKey, label }) => {
+    mockListPersonaProfiles.mockResolvedValueOnce([
+      {
+        id: "persona-hidden",
+        name: "Hidden Persona",
+        character_card_id: null,
+        origin_character_id: null,
+        buddy_summary: null,
+        metadata: null
+      }
+    ])
+    mockGetWorkspace.mockResolvedValueOnce(
+      createWorkspaceApiResponse({
+        assistantDefaults: {
+          assistantKind: "persona",
+          assistantId: "persona-hidden",
+          personaMemoryMode: "read_only",
+          voice: null,
+          style: null,
+          toolPolicyProfileId: null
+        },
+        effectiveAssistantDefault: {
+          status: "unavailable",
+          source: "workspace",
+          assistantKind: "persona",
+          assistantId: "persona-hidden",
+          label: null,
+          personaMemoryMode: "read_only",
+          degradedReason: reason
+        }
+      })
+    )
+
+    render(
+      <WorkspaceHeader
+        leftPaneOpen={true}
+        rightPaneOpen={true}
+        onToggleLeftPane={vi.fn()}
+        onToggleRightPane={vi.fn()}
+      />
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    fireEvent.click(await screen.findByText("Default assistant"))
+
+    const modal = await screen.findByTestId("workspace-default-assistant-modal")
+    expect(within(modal).getByText("Default unavailable")).toBeInTheDocument()
+    expect(await within(modal).findByText(label)).toBeInTheDocument()
+    expect(translationMock.keys).toContain(
+      `playground:workspace.defaultAssistantDegraded.${translationKey}`
+    )
+    expect(within(modal).queryByText("Hidden Persona")).not.toBeInTheDocument()
+
+    fireEvent.change(
+      within(modal).getByTestId("workspace-default-assistant-select"),
+      { target: { value: "" } }
+    )
+    expect(within(modal).queryByText("Hidden Persona")).not.toBeInTheDocument()
+  })
+
   it("raises split workspace intent from the settings menu", async () => {
     const onOpenSplitWorkspace = vi.fn()
 
@@ -921,6 +1649,66 @@ describe("WorkspaceHeader workspace browser modal", () => {
     fireEvent.click(await screen.findByText("Split workspace"))
 
     expect(onOpenSplitWorkspace).toHaveBeenCalledTimes(1)
+  })
+
+  it("reports duplicate workspace identity and offers a path back to the original", async () => {
+    mockDuplicateWorkspace.mockReturnValue("workspace-alpha-copy")
+
+    render(
+      <WorkspaceHeader
+        leftPaneOpen={true}
+        rightPaneOpen={true}
+        onToggleLeftPane={vi.fn()}
+        onToggleRightPane={vi.fn()}
+      />
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    fireEvent.click(await screen.findByText("Duplicate Current Workspace"))
+
+    expect(mockDuplicateWorkspace).toHaveBeenCalledWith("workspace-alpha")
+    expect(mockMessageApi.open).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "success"
+      })
+    )
+
+    const openConfig = mockMessageApi.open.mock.calls.at(-1)?.[0] as {
+      content: ReactNode
+    }
+    const duplicateToast = render(<>{openConfig.content}</>)
+    expect(
+      duplicateToast.getByText("Duplicated Alpha Research. You are editing the new copy.")
+    ).toBeInTheDocument()
+    fireEvent.click(
+      duplicateToast.getByRole("button", { name: "Open original" })
+    )
+
+    expect(mockSwitchWorkspace).toHaveBeenCalledWith("workspace-alpha")
+  })
+
+  it("dismisses the workspaces menu when opening workspace settings", async () => {
+    render(
+      <WorkspaceHeader
+        leftPaneOpen={true}
+        rightPaneOpen={true}
+        onToggleLeftPane={vi.fn()}
+        onToggleRightPane={vi.fn()}
+      />
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Workspaces" }))
+    expect(await screen.findByText("View all workspaces")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    expect(await screen.findByText("Import Workspace")).toBeInTheDocument()
+
+    await waitFor(() => {
+      const viewAllWorkspaces = screen.queryByText("View all workspaces")
+      if (viewAllWorkspaces) {
+        expect(viewAllWorkspaces).not.toBeVisible()
+      }
+    })
   })
 
   it("hides the split workspace menu item when no split callback is provided", async () => {
@@ -992,6 +1780,11 @@ describe("WorkspaceHeader workspace browser modal", () => {
 
     expect(createObjectUrlSpy).toHaveBeenCalledTimes(1)
     expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:workspace-bibtex")
+    expect(mockMessageApi.success).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /^Citations exported: alpha-research-citations-\d{8}\.bib$/
+      )
+    )
   })
 
   it("creates a workspace from a template and seeds starter note content", async () => {
@@ -1018,6 +1811,121 @@ describe("WorkspaceHeader workspace browser modal", () => {
     )
   })
 
+  it.each([
+    {
+      label: "Literature Review",
+      workspaceName: "Literature Review Workspace",
+      noteTitle: "Literature Review Plan",
+      keyword: "literature",
+      prompt: "Compare the strongest and weakest evidence across selected sources.",
+      studioPreset: "Literature matrix"
+    },
+    {
+      label: "Interview Analysis",
+      workspaceName: "Interview Analysis Workspace",
+      noteTitle: "Interview Findings",
+      keyword: "interviews",
+      prompt: "Summarize recurring themes and unresolved follow-ups.",
+      studioPreset: "Theme synthesis"
+    },
+    {
+      label: "Product Brief",
+      workspaceName: "Product Brief Workspace",
+      noteTitle: "Product Brief Draft",
+      keyword: "product",
+      prompt: "Draft a decision-ready product brief from the selected sources.",
+      studioPreset: "Executive brief"
+    }
+  ])(
+    "applies a documented scaffold for $label templates",
+    async ({ label, workspaceName, noteTitle, keyword, prompt, studioPreset }) => {
+      render(
+        <WorkspaceHeader
+          leftPaneOpen={true}
+          rightPaneOpen={true}
+          onToggleLeftPane={vi.fn()}
+          onToggleRightPane={vi.fn()}
+        />
+      )
+
+      fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+      fireEvent.click(await screen.findByText(label))
+
+      expect(mockCreateNewWorkspace).toHaveBeenCalledWith(workspaceName)
+      expect(mockSetCurrentNote).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: noteTitle,
+          keywords: expect.arrayContaining([keyword, "template"]),
+          isDirty: true,
+          content: expect.stringContaining("## Source checklist")
+        })
+      )
+
+      const scaffoldNote = mockSetCurrentNote.mock.calls.at(-1)?.[0] as {
+        content: string
+      }
+      expect(scaffoldNote.content).toContain("## Suggested prompts")
+      expect(scaffoldNote.content).toContain(prompt)
+      expect(scaffoldNote.content).toContain("## Studio recommendations")
+      expect(scaffoldNote.content).toContain(studioPreset)
+      expect(scaffoldNote.content).toContain("## Next steps")
+
+      expect(mockMessageApi.open).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "success"
+        })
+      )
+
+      const openConfig = mockMessageApi.open.mock.calls.at(-1)?.[0] as {
+        content: ReactNode
+      }
+      const templateToast = render(<>{openConfig.content}</>)
+      expect(
+        templateToast.getByText(
+          `${label} template applied. Added outline, source checklist, suggested prompts, and Studio recommendations.`
+        )
+      ).toBeInTheDocument()
+      fireEvent.click(
+        templateToast.getByRole("button", { name: "Start over" })
+      )
+
+      expect(mockCreateNewWorkspace).toHaveBeenLastCalledWith()
+    }
+  )
+
+  it("replays a different template by replacing the scaffold note state", async () => {
+    render(
+      <WorkspaceHeader
+        leftPaneOpen={true}
+        rightPaneOpen={true}
+        onToggleLeftPane={vi.fn()}
+        onToggleRightPane={vi.fn()}
+      />
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    fireEvent.click(await screen.findByText("Literature Review"))
+    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    fireEvent.click(await screen.findByText("Product Brief"))
+
+    expect(mockCreateNewWorkspace).toHaveBeenNthCalledWith(
+      1,
+      "Literature Review Workspace"
+    )
+    expect(mockCreateNewWorkspace).toHaveBeenNthCalledWith(
+      2,
+      "Product Brief Workspace"
+    )
+    const latestNote = mockSetCurrentNote.mock.calls.at(-1)?.[0] as {
+      title: string
+      content: string
+    }
+    expect(latestNote.title).toBe("Product Brief Draft")
+    expect(latestNote.content).toContain("## Studio recommendations")
+    expect(latestNote.content).toContain("Executive brief")
+    expect(latestNote.content).not.toContain("Literature matrix")
+  })
+
   it("imports workspace bundle file from the workspace menu", async () => {
     render(
       <WorkspaceHeader
@@ -1041,6 +1949,52 @@ describe("WorkspaceHeader workspace browser modal", () => {
     })
   })
 
+  it("opens a visible import dialog, rejects unsafe files, and names imported workspaces", async () => {
+    render(
+      <WorkspaceHeader
+        leftPaneOpen={true}
+        rightPaneOpen={true}
+        onToggleLeftPane={vi.fn()}
+        onToggleRightPane={vi.fn()}
+      />
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    fireEvent.click(await screen.findByText("Import Workspace"))
+
+    const modal = await screen.findByRole("dialog", {
+      name: "Import Workspace"
+    })
+    const fileInput = within(modal).getByLabelText("Workspace bundle file")
+    expect(fileInput).toHaveAttribute(
+      "accept",
+      ".json,.workspace.json,.zip,.workspace.zip"
+    )
+
+    const unsafeFile = new File(["plain"], "notes.txt", {
+      type: "text/plain"
+    })
+    fireEvent.change(fileInput, { target: { files: [unsafeFile] } })
+
+    expect(mockMessageApi.error).toHaveBeenCalledWith(
+      "Choose a .workspace.zip or workspace JSON export."
+    )
+    expect(mockParseWorkspaceImportFile).not.toHaveBeenCalled()
+
+    const validFile = new File(["{}"], "workspace.workspace.json", {
+      type: "application/json"
+    })
+    fireEvent.change(fileInput, { target: { files: [validFile] } })
+
+    await waitFor(() => {
+      expect(mockParseWorkspaceImportFile).toHaveBeenCalledWith(validFile)
+      expect(mockImportWorkspaceBundle).toHaveBeenCalledTimes(1)
+    })
+    expect(mockMessageApi.success).toHaveBeenCalledWith(
+      "Workspace imported: Imported"
+    )
+  })
+
   it("opens Customize banner modal from settings menu", async () => {
     render(
       <WorkspaceHeader
@@ -1058,11 +2012,9 @@ describe("WorkspaceHeader workspace browser modal", () => {
       name: "Customize banner"
     })
     expect(modal).toBeInTheDocument()
-    expect(within(modal).getByTestId("workspace-banner-title-input")).toHaveValue(
-      "Alpha Banner"
-    )
+    expect(within(modal).getByLabelText("Banner title")).toHaveValue("Alpha Banner")
     expect(
-      within(modal).getByTestId("workspace-banner-subtitle-input")
+      within(modal).getByLabelText("Banner subtitle")
     ).toHaveValue("Alpha subtitle")
   })
 
@@ -1092,11 +2044,11 @@ describe("WorkspaceHeader workspace browser modal", () => {
     const modal = await screen.findByRole("dialog", {
       name: "Customize banner"
     })
-    fireEvent.change(within(modal).getByTestId("workspace-banner-title-input"), {
+    fireEvent.change(within(modal).getByLabelText("Banner title"), {
       target: { value: "Updated Banner" }
     })
     fireEvent.change(
-      within(modal).getByTestId("workspace-banner-subtitle-input"),
+      within(modal).getByLabelText("Banner subtitle"),
       {
         target: { value: "Updated subtitle" }
       }
@@ -1178,6 +2130,18 @@ describe("WorkspaceHeader workspace browser modal", () => {
     expect(confirmSpy).toHaveBeenCalled()
     expect(mockArchiveWorkspace).toHaveBeenCalledWith("workspace-alpha")
     expect(getWorkspaceUndoPendingCount()).toBeGreaterThan(0)
+
+    const openConfig = mockMessageApi.open.mock.calls.at(-1)?.[0] as
+      | { content: ReactNode; btn?: unknown; type?: string }
+      | undefined
+    expect(openConfig?.type).toBe("warning")
+
+    const undoToast = render(<>{openConfig?.content}</>)
+    expect(undoToast.getByText("Workspace archived.")).toBeInTheDocument()
+    expect(
+      undoToast.getByRole("button", { name: "Undo" })
+    ).toBeInTheDocument()
+    expect(openConfig).not.toHaveProperty("btn")
   })
 
   it("accepts ZIP workspace imports via the hidden file input", async () => {
@@ -1617,6 +2581,132 @@ describe("WorkspaceHeader workspace browser modal", () => {
     expect(mockNavigate).toHaveBeenCalledWith("/agent-tasks?workspace=workspace-alpha")
   })
 
+  it("stores workspace task context metadata on created agent tasks", async () => {
+    fetchMockState.fetch.mockImplementation(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const body =
+          typeof init?.body === "string" ? JSON.parse(init.body) : undefined
+
+        if (
+          url ===
+          "http://127.0.0.1:8000/api/v1/agent-orchestration/workspaces/canonical-bridge"
+        ) {
+          return {
+            ok: true,
+            json: async () => ({
+              id: 33,
+              canonical_workspace: {
+                acp_workspace_id: 33
+              }
+            })
+          } as Response
+        }
+
+        if (
+          url ===
+          "http://127.0.0.1:8000/api/v1/agent-orchestration/projects"
+        ) {
+          expect(body).toMatchObject({
+            metadata: {
+              created_from: "research_workspace",
+              canonical_workspace_id: "workspace-alpha",
+              acp_workspace_id: 33,
+              research_workspace_task_context: {
+                entrypoint: "chat",
+                selectedSourceIds: ["source-1"]
+              }
+            }
+          })
+          return {
+            ok: true,
+            json: async () => ({
+              id: 44,
+              workspace_id: 33
+            })
+          } as Response
+        }
+
+        if (
+          url ===
+          "http://127.0.0.1:8000/api/v1/agent-orchestration/projects/44/tasks"
+        ) {
+          expect(body).toMatchObject({
+            title: "Investigate chat thread",
+            description: "Use selected sources.",
+            metadata: {
+              research_workspace_task_context: {
+                entrypoint: "chat",
+                selectedSourceIds: ["source-1"]
+              }
+            }
+          })
+          return {
+            ok: true,
+            json: async () => ({
+              id: 55
+            })
+          } as Response
+        }
+
+        throw new Error(`unexpected fetch: ${url}`)
+      }
+    )
+
+    render(
+      <WorkspaceHeader
+        leftPaneOpen={true}
+        rightPaneOpen={true}
+        onToggleLeftPane={vi.fn()}
+        onToggleRightPane={vi.fn()}
+        agentTaskHandoffOpenSignal={1}
+        agentTaskPrefill={{
+          title: "Investigate chat thread",
+          description: "Use selected sources.",
+          metadata: {
+            entrypoint: "chat",
+            selectedSourceIds: ["source-1"]
+          }
+        }}
+      />
+    )
+
+    const modal = await screen.findByRole("dialog", {
+      name: "Create agent task"
+    })
+    fireEvent.change(within(modal).getByLabelText("Execution root path"), {
+      target: { value: "/Users/macbook-dev/src/alpha" }
+    })
+    fireEvent.click(within(modal).getByRole("button", { name: "Create task" }))
+
+    await waitFor(() => {
+      expect(fetchMockState.fetch).toHaveBeenCalledTimes(3)
+      expect(within(modal).getByText("Agent task created")).toBeInTheDocument()
+    })
+  })
+
+  it("explains agent tasks are governed by ACP sandbox and approvals", async () => {
+    render(
+      <WorkspaceHeader
+        leftPaneOpen={true}
+        rightPaneOpen={true}
+        onToggleLeftPane={vi.fn()}
+        onToggleRightPane={vi.fn()}
+        agentTaskHandoffOpenSignal={1}
+      />
+    )
+
+    const modal = await screen.findByRole("dialog", {
+      name: "Create agent task"
+    })
+    expect(
+      within(modal).getByText(/ACP capabilities, sandbox checks, and approvals/i)
+    ).toBeInTheDocument()
+    expect(
+      within(modal).getByText(/observable events, artifacts, diagnostics, and results/i)
+    ).toBeInTheDocument()
+  })
+
   it("shows recent ACP run history for the current workspace and opens diagnostics", async () => {
     fetchMockState.fetch.mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input)
@@ -1740,9 +2830,11 @@ describe("WorkspaceHeader workspace browser modal", () => {
     expect(
       within(modal).getByText("Summarize workspace blockers")
     ).toBeInTheDocument()
-    expect(within(modal).getByText("sess-alpha")).toBeInTheDocument()
-    expect(within(modal).getByText("1 artifacts")).toBeInTheDocument()
-    expect(within(modal).getByText("3 diagnostics")).toBeInTheDocument()
+    // WP-44: run details load lazily — expand the task row first.
+    fireEvent.click(within(modal).getByText("Summarize workspace blockers"))
+    expect(await within(modal).findByText("sess-alpha")).toBeInTheDocument()
+    expect(within(modal).getByText("1 artifacts/files")).toBeInTheDocument()
+    expect(within(modal).getByText("3 diagnostics/warnings")).toBeInTheDocument()
     expect(
       within(modal).getByText("Identified two release blockers.")
     ).toBeInTheDocument()
@@ -1759,6 +2851,711 @@ describe("WorkspaceHeader workspace browser modal", () => {
       "/agent-tasks?workspace=workspace-alpha"
     )
     expect(mockNavigate).toHaveBeenCalledTimes(2)
+  })
+
+  it("saves ACP run results as traceable Studio artifacts", async () => {
+    mockStoreState.generatedArtifacts = [
+      {
+        id: "artifact-prior",
+        type: "report",
+        title: "Agent result: Synthesize the workspace",
+        status: "completed",
+        version: 1,
+        artifactVersionId: "acp-run-99-v1",
+        rootArtifactId: "acp-run-99",
+        content: "Prior saved result.",
+        createdAt: new Date("2026-05-13T13:05:00.000Z")
+      }
+    ]
+    fetchMockState.fetch.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+
+      if (url === ACP_SESSIONS_FOR_ALPHA_URL) {
+        return {
+          ok: true,
+          json: async () => ({ sessions: [], total: 0 })
+        } as Response
+      }
+
+      if (url === ACP_PROJECTS_FOR_ALPHA_URL) {
+        return {
+          ok: true,
+          json: async () => [
+            {
+              id: 66,
+              name: "Alpha agent work",
+              canonical_workspace: {
+                canonical_workspace_id: "workspace-alpha",
+                link_status: "linked"
+              }
+            }
+          ]
+        } as Response
+      }
+
+      if (
+        url ===
+        "http://127.0.0.1:8000/api/v1/agent-orchestration/projects/66/tasks"
+      ) {
+        return {
+          ok: true,
+          json: async () => [
+            {
+              id: 77,
+              project_id: 66,
+              title: "Synthesize the workspace",
+              status: "complete",
+              canonical_workspace: {
+                canonical_workspace_id: "workspace-alpha"
+              }
+            }
+          ]
+        } as Response
+      }
+
+      if (
+        url ===
+        "http://127.0.0.1:8000/api/v1/agent-orchestration/tasks/77"
+      ) {
+        return {
+          ok: true,
+          json: async () => ({
+            id: 77,
+            project_id: 66,
+            title: "Synthesize the workspace",
+            status: "complete",
+            runs: [
+              {
+                id: 99,
+                task_id: 77,
+                status: "completed",
+                agent_type: "codex",
+                result_summary: "Completed synthesis with two follow-up actions.",
+                started_at: "2026-05-13T13:00:00.000Z",
+                completed_at: "2026-05-13T13:05:00.000Z",
+                session: {
+                  session_id: "sess-99",
+                  available: true,
+                  links: {
+                    diagnostics: "/api/v1/acp/sessions/sess-99/diagnostics",
+                    artifacts: "/api/v1/acp/sessions/sess-99/artifacts",
+                    audit: "/api/v1/acp/sessions/sess-99/audit"
+                  }
+                },
+                history: {
+                  audit_event_count: 2,
+                  artifact_count: 1,
+                  diagnostic_count: 3,
+                  event_count: 4,
+                  result: {
+                    preview: "Completed synthesis from result preview."
+                  }
+                }
+              }
+            ]
+          })
+        } as Response
+      }
+
+      throw new Error(`unexpected fetch: ${url}`)
+    })
+
+    seedCanonicalAcpVersions()
+    render(
+      <WorkspaceHeader
+        leftPaneOpen={true}
+        rightPaneOpen={true}
+        onToggleLeftPane={vi.fn()}
+        onToggleRightPane={vi.fn()}
+      />
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    fireEvent.click(await screen.findByText("ACP run history"))
+
+    const modal = await screen.findByRole("dialog", {
+      name: "ACP run history"
+    })
+    expect(await within(modal).findByText("Alpha agent work")).toBeInTheDocument()
+    // WP-44: run details load lazily — expand the task row first.
+    fireEvent.click(within(modal).getByText("Synthesize the workspace"))
+    expect(
+      await within(modal).findByLabelText(
+        /Observable activity: 1 artifacts\/files, 3 diagnostics\/warnings, 2 audit\/approvals, 4 events\/tool activity/i
+      )
+    ).toBeInTheDocument()
+
+    fireEvent.click(within(modal).getByRole("button", { name: "Save to Studio" }))
+
+    await waitFor(() => expect(mockAddArtifact).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "report",
+        status: "completed",
+        title: "Agent result: Synthesize the workspace",
+        content: expect.stringContaining("Completed synthesis"),
+        version: 2,
+        artifactVersionId: "acp-run-99-v2",
+        rootArtifactId: "acp-run-99",
+        previousVersionId: "acp-run-99-v1",
+        projectId: "66",
+        taskId: "77",
+        ownerScope: "research_workspace",
+        ownerId: "workspace-alpha",
+        producerMetadata: expect.objectContaining({
+          producerType: "acp_agent_task",
+          runId: "99",
+          sessionId: "sess-99",
+          taskId: "77",
+          projectId: "66",
+          producerId: "77",
+          links: expect.objectContaining({
+            diagnostics: "/api/v1/acp/sessions/sess-99/diagnostics",
+            artifacts: "/api/v1/acp/sessions/sess-99/artifacts",
+            audit: "/api/v1/acp/sessions/sess-99/audit"
+          })
+        }),
+        versionMetadata: expect.objectContaining({
+          revisionReason: "Saved from ACP run history"
+        }),
+        data: expect.objectContaining({
+          acpRun: expect.objectContaining({
+            artifactCount: 1,
+            diagnosticCount: 3,
+            auditEventCount: 2,
+            eventCount: 4
+          })
+        })
+      })
+    , { index: 0 }))
+    expect(acpPersistence.request).toHaveBeenCalledWith(expect.objectContaining({ method: "POST", body: expect.objectContaining({ content: expect.stringContaining("Completed synthesis") }) }))
+    expect(mockSaveCurrentWorkspace).toHaveBeenCalled()
+    expect(mockMessageApi.success).toHaveBeenCalledWith(
+      "Agent result saved to Studio outputs."
+    )
+  })
+
+  it("creates distinct ACP artifact versions when a completed run is saved repeatedly", async () => {
+    mockStoreState.generatedArtifacts = [
+      {
+        id: "artifact-prior-v3",
+        type: "report",
+        title: "Agent result: Versioned synthesis",
+        status: "completed",
+        artifactVersionId: "acp-run-101-v3",
+        rootArtifactId: "acp-run-101",
+        content: "Earlier saved result.",
+        createdAt: new Date("2026-05-13T13:20:00.000Z")
+      }
+    ]
+    fetchMockState.fetch.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+
+      if (url === ACP_SESSIONS_FOR_ALPHA_URL) {
+        return {
+          ok: true,
+          json: async () => ({ sessions: [], total: 0 })
+        } as Response
+      }
+
+      if (url === ACP_PROJECTS_FOR_ALPHA_URL) {
+        return {
+          ok: true,
+          json: async () => [
+            {
+              id: 68,
+              name: "Alpha versioned results",
+              canonical_workspace: {
+                canonical_workspace_id: "workspace-alpha",
+                link_status: "linked"
+              }
+            }
+          ]
+        } as Response
+      }
+
+      if (
+        url ===
+        "http://127.0.0.1:8000/api/v1/agent-orchestration/projects/68/tasks"
+      ) {
+        return {
+          ok: true,
+          json: async () => [
+            {
+              id: 79,
+              project_id: 68,
+              title: "Versioned synthesis",
+              status: "complete",
+              canonical_workspace: {
+                canonical_workspace_id: "workspace-alpha"
+              }
+            }
+          ]
+        } as Response
+      }
+
+      if (
+        url ===
+        "http://127.0.0.1:8000/api/v1/agent-orchestration/tasks/79"
+      ) {
+        return {
+          ok: true,
+          json: async () => ({
+            id: 79,
+            project_id: 68,
+            title: "Versioned synthesis",
+            status: "complete",
+            runs: [
+              {
+                id: 101,
+                task_id: 79,
+                status: "completed",
+                result_summary: "Completed versioned synthesis.",
+                completed_at: "2026-05-13T13:25:00.000Z",
+                session: {
+                  session_id: "sess-101",
+                  available: true
+                },
+                history: {
+                  event_count: 2
+                }
+              }
+            ]
+          })
+        } as Response
+      }
+
+      throw new Error(`unexpected fetch: ${url}`)
+    })
+    mockAddArtifact.mockImplementation((artifact) => {
+      const savedArtifact = {
+        ...artifact,
+        id: `artifact-${mockAddArtifact.mock.calls.length}`,
+        createdAt: new Date()
+      }
+      mockStoreState.generatedArtifacts = [
+        savedArtifact,
+        ...mockStoreState.generatedArtifacts
+      ]
+      return savedArtifact
+    })
+
+    seedCanonicalAcpVersions()
+    render(
+      <WorkspaceHeader
+        leftPaneOpen={true}
+        rightPaneOpen={true}
+        onToggleLeftPane={vi.fn()}
+        onToggleRightPane={vi.fn()}
+      />
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    fireEvent.click(await screen.findByText("ACP run history"))
+
+    const modal = await screen.findByRole("dialog", {
+      name: "ACP run history"
+    })
+    // WP-44: run details load lazily — expand the task row before saving.
+    fireEvent.click(await within(modal).findByText("Versioned synthesis"))
+    const saveButton = await within(modal).findByRole("button", {
+      name: "Save to Studio"
+    })
+
+    fireEvent.click(saveButton)
+    await waitFor(() => expect(mockAddArtifact).toHaveBeenCalledTimes(1))
+    fireEvent.click(saveButton)
+    await waitFor(() => expect(mockAddArtifact).toHaveBeenCalledTimes(2))
+    expect(mockAddArtifact.mock.calls[0]?.[0]).toEqual(
+      expect.objectContaining({
+        artifactVersionId: "acp-run-101-v4",
+        previousVersionId: "acp-run-101-v3"
+      })
+    )
+    expect(mockAddArtifact.mock.calls[1]?.[0]).toEqual(
+      expect.objectContaining({
+        artifactVersionId: "acp-run-101-v5",
+        previousVersionId: "acp-run-101-v4"
+      })
+    )
+  })
+
+  it("saves completed ACP run results even when the session is no longer retained", async () => {
+    mockStoreState.generatedArtifacts = undefined as any
+    fetchMockState.fetch.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+
+      if (url === ACP_SESSIONS_FOR_ALPHA_URL) {
+        return {
+          ok: true,
+          json: async () => ({ sessions: [], total: 0 })
+        } as Response
+      }
+
+      if (url === ACP_PROJECTS_FOR_ALPHA_URL) {
+        return {
+          ok: true,
+          json: async () => [
+            {
+              id: 67,
+              name: "Alpha retained results",
+              canonical_workspace: {
+                canonical_workspace_id: "workspace-alpha",
+                link_status: "linked"
+              }
+            }
+          ]
+        } as Response
+      }
+
+      if (
+        url ===
+        "http://127.0.0.1:8000/api/v1/agent-orchestration/projects/67/tasks"
+      ) {
+        return {
+          ok: true,
+          json: async () => [
+            {
+              id: 78,
+              project_id: 67,
+              title: "Write retained summary",
+              status: "complete",
+              canonical_workspace: {
+                canonical_workspace_id: "workspace-alpha"
+              }
+            }
+          ]
+        } as Response
+      }
+
+      if (
+        url ===
+        "http://127.0.0.1:8000/api/v1/agent-orchestration/tasks/78"
+      ) {
+        return {
+          ok: true,
+          json: async () => ({
+            id: 78,
+            project_id: 67,
+            title: "Write retained summary",
+            status: "complete",
+            runs: [
+              {
+                id: 100,
+                task_id: 78,
+                session_id: null,
+                status: "completed",
+                result_summary: "Completed retained summary.",
+                completed_at: "not-a-date",
+                session: null,
+                history: {
+                  audit_event_count: 0,
+                  artifact_count: 0,
+                  diagnostic_count: 0,
+                  event_count: 2
+                }
+              }
+            ]
+          })
+        } as Response
+      }
+
+      throw new Error(`unexpected fetch: ${url}`)
+    })
+
+    render(
+      <WorkspaceHeader
+        leftPaneOpen={true}
+        rightPaneOpen={true}
+        onToggleLeftPane={vi.fn()}
+        onToggleRightPane={vi.fn()}
+      />
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    fireEvent.click(await screen.findByText("ACP run history"))
+
+    const modal = await screen.findByRole("dialog", {
+      name: "ACP run history"
+    })
+    expect(await within(modal).findByText("Alpha retained results")).toBeInTheDocument()
+
+    // WP-44: run details load lazily — expand the task row before saving.
+    fireEvent.click(within(modal).getByText("Write retained summary"))
+    fireEvent.click(
+      await within(modal).findByRole("button", { name: "Save to Studio" })
+    )
+
+    await waitFor(() => expect(mockAddArtifact).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Agent result: Write retained summary",
+        content: "Completed retained summary.",
+        artifactVersionId: "acp-run-100-v1",
+        rootArtifactId: "acp-run-100",
+        producerMetadata: expect.objectContaining({
+          producerType: "acp_agent_task",
+          runId: "100",
+          sessionId: undefined
+        })
+      })
+    , { index: 0 }))
+    const savedArtifact = mockAddArtifact.mock.calls[0]?.[0]
+    expect(savedArtifact.completedAt).toBeInstanceOf(Date)
+    expect(Number.isNaN(savedArtifact.completedAt.getTime())).toBe(false)
+  })
+
+  it("keeps ACP results pending until canonical acknowledgement and uses owned versions", async () => {
+    installAcpHistory()
+    mockStoreState.generatedArtifacts = [{ id: "foreign-cache", type: "report", rootArtifactId: "acp-run-99", version: 500 }]
+    let release!: () => void
+    acpPersistence.heldSave = () => new Promise<void>(resolve => { release = resolve })
+    renderAcpHeader()
+    const modal = await openAcpHistory()
+    // WP-44: run details load lazily — expand the task row before saving.
+    fireEvent.click(within(modal).getByText("Owned task"))
+    await within(modal).findByRole("button", { name: "Save to Studio" })
+    fireEvent.click(within(modal).getByRole("button", { name: "Save to Studio" }))
+    await waitFor(() => expect(release).toBeTypeOf("function"))
+    expect(mockAddArtifact).not.toHaveBeenCalled()
+    expect(mockMessageApi.success).not.toHaveBeenCalled()
+    expect(within(modal).getByRole("button", { name: /Save to Studio/ })).toBeDisabled()
+    release()
+    await waitFor(() => expect(mockAddArtifact).toHaveBeenCalledTimes(1))
+    expect(mockAddArtifact.mock.calls[0][0]).toMatchObject({ version: 1, artifactVersionId: "acp-run-99-v1", workspaceArtifactId: acpPersistence.rows[0].id })
+    expect(acpPersistence.rows[0]).not.toHaveProperty("scope")
+    expect(acpPersistence.rows[0].version_metadata?.workspaceClient).not.toHaveProperty("scope")
+  })
+
+  it("reconciles a late ACP save receipt without posting a new version", async () => {
+    installAcpHistory()
+    acpPersistence.failSave = true
+    renderAcpHeader()
+    const modal = await openAcpHistory()
+    // WP-44: run details load lazily — expand the task row before saving.
+    fireEvent.click(within(modal).getByText("Owned task"))
+    await within(modal).findByRole("button", { name: "Save to Studio" })
+    fireEvent.click(within(modal).getByRole("button", { name: "Save to Studio" }))
+    await within(modal).findByText("Save unavailable; retry saving.")
+    expect(mockAddArtifact).not.toHaveBeenCalled()
+    const post = acpPersistence.request.mock.calls.find(([request]) => request.method === "POST")![0]
+    acpPersistence.rows.push({ ...post.body, workspace_id: "workspace-alpha", version: 1 })
+    acpPersistence.failSave = false
+    const retryButton = within(modal).getByRole("button", { name: "Save to Studio" }) as HTMLButtonElement
+    // Ant Design can still suppress clicks after the native button is enabled.
+    await waitFor(() => {
+      expect(retryButton).toBeEnabled()
+      expect(retryButton).not.toHaveClass("ant-btn-loading")
+    })
+    const retryState = () => ({
+      disabled: retryButton.disabled,
+      loading: retryButton.classList.contains("ant-btn-loading"),
+      artifactGets: acpPersistence.request.mock.calls.filter(([r]) => r.method === "GET" && r.path.endsWith("/artifacts")).length,
+      posts: acpPersistence.request.mock.calls.filter(([r]) => r.method === "POST").length
+    })
+    const beforeRetry = retryState()
+    fireEvent.click(retryButton)
+    try {
+      // The receipt reconcile settles asynchronously (up to one status-poll
+      // cycle); CI's contended runners exceed waitFor's 1s default (2/2 CI
+      // failures, 0/15 locally), so give the deadline real headroom.
+      await waitFor(() => expect(mockAddArtifact).toHaveBeenCalledTimes(1), { timeout: 10000 })
+    } catch (error) {
+      const afterRetry = retryState()
+      console.error("[WorkspaceHeader ACP receipt retry diagnostic]", {
+        disabledBefore: beforeRetry.disabled, disabledAfter: afterRetry.disabled,
+        loadingBefore: beforeRetry.loading, loadingAfter: afterRetry.loading,
+        artifactGetsBefore: beforeRetry.artifactGets, artifactGetsAfter: afterRetry.artifactGets,
+        postsBefore: beforeRetry.posts, postsAfter: afterRetry.posts
+      })
+      throw error
+    }
+    expect(acpPersistence.request.mock.calls.filter(([request]) => request.method === "POST")).toHaveLength(1)
+    expect(mockAddArtifact.mock.calls[0][0].workspaceArtifactId).toBe(post.body.id)
+    expect(mockAddArtifact.mock.calls[0][0].artifactVersionId).toBe("acp-run-99-v1")
+  })
+
+  it("retires ACP history before an old-account response can publish", async () => {
+    installAcpHistory()
+    let release!: (value: unknown) => void
+    const delayed = new Promise(resolve => { release = resolve })
+    const controller = new AbortController()
+    acpPersistence.scope = { ...acpPersistence.scope, scopeSignal: controller.signal, scopeInvalidatedSignal: controller.signal }
+    acpPersistence.loadScope.mockImplementation(async () => delayed)
+    renderAcpHeader()
+    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    fireEvent.click(await screen.findByText("ACP run history"))
+    await screen.findByRole("dialog", { name: "ACP run history" })
+    controller.abort()
+    release(acpPersistence.scope)
+    await waitFor(() => expect(screen.queryByText("Owned history")).not.toBeInTheDocument())
+    expect(fetchMockState.fetch).not.toHaveBeenCalled()
+    expect(acpPersistence.request).not.toHaveBeenCalled()
+  })
+
+  it("does not publish a held ACP acknowledgement after workspace retirement", async () => {
+    installAcpHistory()
+    let release!: () => void
+    acpPersistence.heldSave = () => new Promise<void>(resolve => { release = resolve })
+    const view = renderAcpHeader()
+    const modal = await openAcpHistory()
+    // WP-44: run details load lazily — expand the task row before saving.
+    fireEvent.click(within(modal).getByText("Owned task"))
+    await within(modal).findByRole("button", { name: "Save to Studio" })
+    fireEvent.click(within(modal).getByRole("button", { name: "Save to Studio" }))
+    await waitFor(() => expect(release).toBeTypeOf("function"))
+    mockStoreState.workspaceId = "workspace-beta"
+    view.rerender(<WorkspaceHeader leftPaneOpen rightPaneOpen onToggleLeftPane={vi.fn()} onToggleRightPane={vi.fn()} />)
+    release()
+    await waitFor(() => expect(acpPersistence.rows).toHaveLength(1))
+    expect(mockAddArtifact).not.toHaveBeenCalled()
+    expect(mockMessageApi.success).not.toHaveBeenCalled()
+  })
+
+  it("dispatches ACP history with the verified principal rather than stale connection credentials", async () => {
+    installAcpHistory()
+    connectionConfigState.config = { ...connectionConfigState.config, authMode: "multi-user", accessToken: "stale-alice-token" }
+    acpPersistence.scope = { ...acpPersistence.scope, requestScope: { config: { serverUrl: "http://127.0.0.1:8000", authMode: "multi-user" }, userId: "bob" } }
+    renderAcpHeader()
+    await openAcpHistory()
+    const reads = acpPersistence.request.mock.calls.map(([request]) => request).filter(request => request.path.startsWith("/api/v1/agent-orchestration/"))
+    expect(reads.length).toBeGreaterThan(0)
+    for (const read of reads) {
+      expect(read.servicePromptConfig).toMatchObject({ expectedUserId: "bob", authMode: "multi-user" })
+      expect(read.headers).toEqual({ "X-TLDW-Expected-User-ID": "bob" })
+      expect(JSON.stringify(read)).not.toContain("stale-alice-token")
+    }
+  })
+
+  it("blocks an ACP POST after a workspace switch during the adapter read", async () => {
+    installAcpHistory()
+    const request = acpPersistence.request.getMockImplementation()!
+    let release!: (rows: unknown[]) => void
+    let artifactReads = 0
+    acpPersistence.request.mockImplementation(async input => {
+      if (input.path.endsWith("/artifacts") && input.method === "GET" && ++artifactReads === 2)
+        return new Promise(resolve => { release = resolve })
+      return request(input)
+    })
+    renderAcpHeader()
+    const modal = await openAcpHistory()
+    // WP-44: run details load lazily — expand the task row before saving.
+    fireEvent.click(within(modal).getByText("Owned task"))
+    await within(modal).findByRole("button", { name: "Save to Studio" })
+    fireEvent.click(within(modal).getByRole("button", { name: "Save to Studio" }))
+    await waitFor(() => expect(release).toBeTypeOf("function"))
+    mockStoreState.workspaceId = "workspace-beta"
+    release([])
+    await waitFor(() => expect(within(modal).getByRole("button", { name: "Save to Studio" })).toBeEnabled())
+    expect(acpPersistence.request.mock.calls.filter(([input]) => input.method === "POST")).toHaveLength(0)
+    expect(mockAddArtifact).not.toHaveBeenCalled()
+  })
+
+  it("preserves a competing ACP version and requires another explicit save", async () => {
+    installAcpHistory()
+    const request = acpPersistence.request.getMockImplementation()!
+    let competed = false
+    acpPersistence.request.mockImplementation(async input => {
+      if (input.method === "POST" && !competed) {
+        competed = true
+        acpPersistence.rows.push({ ...input.body, title: "Other tab result", workspace_id: "workspace-alpha", version: 1 })
+        throw Object.assign(new Error("Another writer saved this version. Save again for the next version."), { status: 409 })
+      }
+      return request(input)
+    })
+    renderAcpHeader()
+    const modal = await openAcpHistory()
+    // WP-44: run details load lazily — expand the task row before saving.
+    fireEvent.click(within(modal).getByText("Owned task"))
+    await within(modal).findByRole("button", { name: "Save to Studio" })
+    fireEvent.click(within(modal).getByRole("button", { name: "Save to Studio" }))
+    await within(modal).findByText("Another writer saved this version. Save again for the next version.")
+    expect(mockAddArtifact).not.toHaveBeenCalled()
+    await waitFor(() => expect(within(modal).getByRole("button", { name: "Save to Studio" })).toBeEnabled())
+    fireEvent.click(within(modal).getByRole("button", { name: "Save to Studio" }))
+    await waitFor(() => expect(mockAddArtifact).toHaveBeenCalledTimes(1))
+    expect(acpPersistence.rows.map(row => row.id)).toEqual(["acp-run-99-v1", "acp-run-99-v2"])
+    expect(acpPersistence.rows[0].title).toBe("Other tab result")
+    expect(mockAddArtifact.mock.calls[0][0]).toMatchObject({ artifactVersionId: "acp-run-99-v2", previousVersionId: "acp-run-99-v1" })
+  })
+
+  it("refuses an unresolved ACP retry when the visible run result has changed", async () => {
+    installAcpHistory()
+    acpPersistence.failSave = true
+    renderAcpHeader()
+    const modal = await openAcpHistory()
+    // WP-44: run details load lazily — expand the task row before saving.
+    fireEvent.click(within(modal).getByText("Owned task"))
+    await within(modal).findByRole("button", { name: "Save to Studio" })
+    fireEvent.click(within(modal).getByRole("button", { name: "Save to Studio" }))
+    await within(modal).findByText("Save unavailable; retry saving.")
+    fireEvent.click(within(modal).getAllByRole("button", { name: "Close" }).at(-1)!)
+    installAcpHistory("Newly revised visible result.")
+    const reopened = await openAcpHistory()
+    // WP-44: run details load lazily — expand the task row before saving.
+    fireEvent.click(within(reopened).getByText("Owned task"))
+    await within(reopened).findByRole("button", { name: "Save to Studio" })
+    fireEvent.click(within(reopened).getByRole("button", { name: "Save to Studio" }))
+    await within(reopened).findByText("The run result changed. Save again to save the currently displayed result as a new version.")
+    expect(acpPersistence.request.mock.calls.filter(([input]) => input.method === "POST")).toHaveLength(1)
+    expect(mockAddArtifact).not.toHaveBeenCalled()
+    acpPersistence.failSave = false
+    await waitFor(() => expect(within(reopened).getByRole("button", { name: "Save to Studio" })).toBeEnabled())
+    fireEvent.click(within(reopened).getByRole("button", { name: "Save to Studio" }))
+    await waitFor(() => expect(mockAddArtifact).toHaveBeenCalledTimes(1))
+    expect(mockAddArtifact.mock.calls[0][0].content).toBe("Newly revised visible result.")
+  })
+
+  it("does not publish a retired ACP history error after its response finishes", async () => {
+    installAcpHistory()
+    const request = acpPersistence.request.getMockImplementation()!
+    let reject!: (error: Error) => void
+    const held = new Promise((_resolve, rejectPromise) => { reject = rejectPromise })
+    const controller = new AbortController()
+    acpPersistence.scope = { ...acpPersistence.scope, scopeSignal: controller.signal, scopeInvalidatedSignal: controller.signal }
+    acpPersistence.request.mockImplementation(async input => {
+      if (input.path.includes("/agent-orchestration/projects?")) return held
+      return request(input)
+    })
+    renderAcpHeader()
+    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    fireEvent.click(await screen.findByText("ACP run history"))
+    const modal = await screen.findByRole("dialog", { name: "ACP run history" })
+    await waitFor(() => expect(acpPersistence.request).toHaveBeenCalled())
+    controller.abort()
+    reject(new Error("Old account private failure"))
+    await within(modal).findByText("The account or server changed. Reopen history before saving.")
+    expect(within(modal).queryByText("Old account private failure")).not.toBeInTheDocument()
+    expect(within(modal).queryByRole("button", { name: "Save to Studio" })).not.toBeInTheDocument()
+  })
+
+  it("reports ACP timeout when task history succeeded but sessions did not finish", async () => {
+    installAcpHistory()
+    const request = acpPersistence.request.getMockImplementation()!
+    const schedule = globalThis.setTimeout
+    let expire!: () => void
+    const timer = vi.spyOn(globalThis, "setTimeout").mockImplementation(((callback: () => void, delay?: number) => {
+      if (delay === 15000) {
+        expire = callback
+        return schedule(() => {}, 60000)
+      }
+      return schedule(callback, delay)
+    }) as typeof setTimeout)
+    try {
+      acpPersistence.request.mockImplementation(async input => {
+        if (input.path.startsWith("/api/v1/acp/sessions"))
+          return new Promise((_resolve, reject) => input.abortSignal.addEventListener("abort", () => reject(new DOMException("Timed out", "AbortError")), { once: true }))
+        return request(input)
+      })
+      renderAcpHeader()
+      fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+      fireEvent.click(await screen.findByText("ACP run history"))
+      const modal = await screen.findByRole("dialog", { name: "ACP run history" })
+      // WP-44: task details load lazily, so "task history succeeded" means
+      // the task-list read finished while the sessions read still hangs.
+      await waitFor(() => expect(acpPersistence.request.mock.calls.some(([input]) => input.path.endsWith("/projects/66/tasks"))).toBe(true))
+      expire()
+      await within(modal).findByText("Loading history exceeded 15 seconds. Reopen history to retry.")
+      expect(within(modal).queryByText("No ACP runs linked to this workspace yet")).not.toBeInTheDocument()
+    } finally { timer.mockRestore() }
   })
 
   it("shows direct workspace ACP sessions when Agent Tasks history has no runs", async () => {
@@ -2069,6 +3866,14 @@ describe("WorkspaceHeader workspace browser modal", () => {
     const modal = await screen.findByRole("dialog", {
       name: "ACP run history"
     })
+    // WP-44: opening the modal lists the newest tasks first (capped at 12
+    // rows) without eagerly fetching any task-detail layer.
+    expect(await within(modal).findByText("Task 13")).toBeInTheDocument()
+    expect(within(modal).getByText("Task 2")).toBeInTheDocument()
+    expect(within(modal).queryByText("Task 1")).not.toBeInTheDocument()
+    expect(detailRequests).toEqual([])
+    // Run details load lazily when the newest task row is expanded.
+    fireEvent.click(within(modal).getByText("Task 13"))
     expect(await within(modal).findByText("Newest task run")).toBeInTheDocument()
     expect(detailRequests).toContain(
       "http://127.0.0.1:8000/api/v1/agent-orchestration/tasks/13"
@@ -2222,6 +4027,9 @@ describe("WorkspaceHeader workspace browser modal", () => {
     const modal = await screen.findByRole("dialog", {
       name: "ACP run history"
     })
+    // WP-44: the missing-task detail error surfaces on the expanded row,
+    // not as an unsupported-orchestration modal error.
+    fireEvent.click(await within(modal).findByText("Deleted task"))
     expect(await within(modal).findByText("Task not found")).toBeInTheDocument()
     expect(
       within(modal).queryByText("Agent orchestration is not available on this server.")
@@ -2522,5 +4330,58 @@ describe("WorkspaceHeader workspace browser modal", () => {
     await waitFor(() => {
       expect(within(modal).getByText("Agent task created")).toBeInTheDocument()
     })
+  })
+
+  it("does not reuse web-clip agent-task prefill for later manual task creation", async () => {
+    render(
+      <WorkspaceHeader
+        leftPaneOpen={true}
+        rightPaneOpen={true}
+        onToggleLeftPane={vi.fn()}
+        onToggleRightPane={vi.fn()}
+        agentTaskHandoffOpenSignal={1}
+        agentTaskPrefill={{
+          title: "Review captured page: Example Story",
+          description: "Captured excerpt:\nAlpha body copy"
+        }}
+      />
+    )
+
+    const handoffModal = await screen.findByRole("dialog", {
+      name: "Create agent task"
+    })
+    expect(within(handoffModal).getByLabelText("Task title")).toHaveValue(
+      "Review captured page: Example Story"
+    )
+    expect(within(handoffModal).getByLabelText("Task description")).toHaveValue(
+      "Captured excerpt:\nAlpha body copy"
+    )
+
+    fireEvent.click(within(handoffModal).getByRole("button", { name: "Cancel" }))
+    await waitFor(() => {
+      const dialog = screen.queryByRole("dialog", { name: "Create agent task" })
+      if (!dialog) {
+        expect(dialog).not.toBeInTheDocument()
+        return
+      }
+      expect(dialog).toHaveClass("ant-zoom-leave")
+    })
+
+    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Create agent task" })
+    )
+
+    const manualModal = await waitFor(() => {
+      const activeDialog = screen
+        .getAllByRole("dialog", { name: "Create agent task" })
+        .find((dialog) => !dialog.classList.contains("ant-zoom-leave"))
+      expect(activeDialog).toBeDefined()
+      return activeDialog as HTMLElement
+    })
+    expect(within(manualModal).getByLabelText("Task title")).not.toHaveValue(
+      "Review captured page: Example Story"
+    )
+    expect(within(manualModal).getByLabelText("Task description")).toHaveValue("")
   })
 })

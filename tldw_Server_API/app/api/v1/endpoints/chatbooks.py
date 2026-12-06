@@ -14,7 +14,7 @@ import os
 import re
 import shutil
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Optional
 from uuid import uuid4
 
@@ -34,20 +34,21 @@ from tldw_Server_API.app.core.Chatbooks.openwebui_hydration_jobs import (
 )
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent, get_ps_logger
-from tldw_Server_API.app.core.Metrics.metrics_manager import increment_counter
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal, get_request_user, rbac_rate_limit, User
 
-from ....core.Chatbooks.chatbook_models import ContentType, ExportJob, ExportStatus
+from ....core.Chatbooks.chatbook_models import ContentType, ExportJob, ExportStatus, ImportJob
 from ....core.Chatbooks.chatbook_service import ChatbookService
 from ....core.Chatbooks.chatbook_validators import ChatbookValidator
-from ....core.Chatbooks.exceptions import JobError
+from ....core.Chatbooks.exceptions import ExportError, JobError, QuotaExceededError
 from ....core.Chatbooks.quota_manager import QuotaManager
 from ....core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from ....core.DB_Management.db_path_utils import DatabasePaths
-from ._pagination_utils import build_offset_pagination_meta
+from ....core.Utils.path_utils import safe_join
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from ..API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user as get_chacha_db
 from ..schemas.chatbook_schemas import (
     CancelJobResponse,
+    ChatbookAccountScopeResponse,
     ChatbookManifestResponse,
     ChatbookImportSourceFormat,
     CleanupExpiredExportsResponse,
@@ -61,16 +62,20 @@ from ..schemas.chatbook_schemas import (
     ImportJobResponse,
     ListExportJobsResponse,
     ListImportJobsResponse,
+    OpenWebUIImportScopesResponse,
     OpenWebUIHydrationJobRequest,
     OpenWebUIHydrationJobResponse,
     OpenWebUIHydrationPreviewRequest,
     OpenWebUIHydrationPreviewResponse,
     PreviewChatbookResponse,
+    RemoveFinishedJobsResponse,
     RemoveJobResponse,
 )
 from ..schemas.chatbook_schemas import (
     ChatbookVersion as SchemaChatbookVersion,
 )
+from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
+import tldw_Server_API.app.core.Metrics.metrics_manager as _metrics_manager
 
 _CHATBOOKS_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -95,16 +100,125 @@ router = APIRouter(prefix="/chatbooks", tags=["chatbooks"])
 
 # Use central limiter instance
 
-_ADMIN_CLAIM_PERMISSIONS = {"*", "system.configure"}
-_ABSOLUTE_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])/(?:[^\s,;:)\"']+/?)+")
+_ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platform_admin.py
+_IMPORT_UPLOAD_PREFIX_RE = re.compile(r"^import_[0-9a-fA-F]{32}_(.+)$")
+_QUOTED_ABSOLUTE_PATH_RE = re.compile(
+    r"([\"'])((?:[A-Za-z]:\\|\\\\|/)[^\"'\r\n]+)\1"
+)
+_CONTEXTUAL_ABSOLUTE_PATH_RE = re.compile(
+    r"(?P<prefix>\b(?:at|from|path|file)\s+)"
+    r"(?P<path>(?:[A-Za-z]:\\|\\\\|/).+?)"
+    r"(?=\s+(?:and|because|but|failed|was|is|for|with|from)\b|[,;:)\"']|$)",
+    re.IGNORECASE,
+)
+_UNC_ABSOLUTE_PATH_RE = re.compile(r"\\\\[^\r\n,;:)\"']+")
+_WINDOWS_ABSOLUTE_PATH_RE = re.compile(r"\b[A-Za-z]:\\[^\r\n,;:)\"']+")
+_ABSOLUTE_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])/[^\r\n,;:)\"']+")
+
+
+def _redact_server_paths(value: object) -> str:
+    """Replace absolute server paths before returning text to API clients."""
+    text = str(value)
+    if Path(text).is_absolute() or PureWindowsPath(text).is_absolute():
+        return "[redacted-path]"
+    redacted = _QUOTED_ABSOLUTE_PATH_RE.sub("[redacted-path]", text)
+    redacted = _CONTEXTUAL_ABSOLUTE_PATH_RE.sub(
+        lambda match: f"{match.group('prefix')}[redacted-path]",
+        redacted,
+    )
+    redacted = _UNC_ABSOLUTE_PATH_RE.sub("[redacted-path]", redacted)
+    redacted = _ABSOLUTE_PATH_RE.sub("[redacted-path]", redacted)
+    return _WINDOWS_ABSOLUTE_PATH_RE.sub("[redacted-path]", redacted)
+
+
+def _redact_server_path_values(value: object) -> object:
+    """Recursively redact absolute paths from an API response value."""
+    if isinstance(value, str):
+        return _redact_server_paths(value)
+    if isinstance(value, list):
+        return [_redact_server_path_values(item) for item in value]
+    if isinstance(value, tuple):
+        return [_redact_server_path_values(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            (
+                _redact_server_paths(key)
+                if isinstance(key, str)
+                else str(key)
+            ): _redact_server_path_values(item)
+            for key, item in value.items()
+        }
+    return value
+
+
+def _safe_import_source_filename(job: ImportJob, metadata: dict) -> str | None:
+    """Return a display-safe archive filename without exposing server paths."""
+    raw_value = metadata.get("source_filename") or getattr(job, "chatbook_path", "")
+    filename = Path(str(raw_value).replace("\\", "/")).name
+    prefix_match = _IMPORT_UPLOAD_PREFIX_RE.match(filename)
+    if prefix_match:
+        filename = prefix_match.group(1)
+    filename = re.sub(r"[\x00-\x1f\x7f]", "", filename).strip()
+    return filename if filename and filename not in {".", ".."} else None
+
+
+def _safe_import_chatbook_name(metadata: dict) -> str | None:
+    """Return a bounded, control-character-free manifest name for display."""
+    value = metadata.get("chatbook_name")
+    if not isinstance(value, str):
+        return None
+    value = re.sub(r"[\x00-\x1f\x7f]", "", value).strip()
+    value = _redact_server_paths(value)
+    return value[:200] or None
 
 
 def _safe_increment_metric(metric_name: str, labels: dict, error_context: str = "") -> None:
     """Safely increment a metric, logging failures without raising."""
     try:
-        increment_counter(metric_name, labels=labels)
+        _metrics_manager.increment_counter(metric_name, labels=labels)
     except _CHATBOOKS_NONCRITICAL_EXCEPTIONS:
         logger.debug("metrics increment failed")
+
+
+def _import_job_response(job: ImportJob) -> ImportJobResponse:
+    """Build an API import job response including structured async result metadata."""
+    metadata = job.metadata if isinstance(getattr(job, "metadata", None), dict) else {}
+    source_filename = _safe_import_source_filename(job, metadata)
+    chatbook_name = _safe_import_chatbook_name(metadata)
+    safe_metadata = _redact_server_path_values(metadata)
+    if not isinstance(safe_metadata, dict):
+        safe_metadata = {}
+    if source_filename:
+        safe_metadata["source_filename"] = source_filename
+    if chatbook_name:
+        safe_metadata["chatbook_name"] = chatbook_name
+    return ImportJobResponse(
+        job_id=job.job_id,
+        status=job.status,
+        chatbook_path=source_filename or "",
+        source_filename=source_filename,
+        chatbook_name=chatbook_name,
+        created_at=job.created_at,
+        started_at=job.started_at,
+        completed_at=job.completed_at,
+        error_message=(
+            _redact_server_paths(job.error_message)
+            if job.error_message is not None
+            else None
+        ),
+        progress_percentage=job.progress_percentage,
+        total_items=job.total_items,
+        processed_items=job.processed_items,
+        successful_items=job.successful_items,
+        failed_items=job.failed_items,
+        skipped_items=job.skipped_items,
+        conflicts=_redact_server_path_values(job.conflicts),
+        warnings=_redact_server_path_values(job.warnings),
+        imported_items=safe_metadata.get("imported_items"),
+        inventory_summary=safe_metadata.get("inventory_summary"),
+        skipped_non_restorable=safe_metadata.get("skipped_non_restorable"),
+        metadata=safe_metadata,
+    )
 
 
 def _principal_has_admin_claims(principal: AuthPrincipal | None) -> bool:
@@ -137,20 +251,12 @@ def _require_openwebui_hydration_access(principal: AuthPrincipal) -> None:
 
 def _redact_hydration_warning(value: object) -> str:
     """Redact absolute filesystem paths from hydration warning strings."""
-    return _ABSOLUTE_PATH_RE.sub("[redacted-path]", str(value))
+    return _redact_server_paths(value)
 
 
 def _redact_hydration_value(value: object) -> object:
     """Redact absolute filesystem paths in nested hydration response values."""
-    if isinstance(value, str):
-        return _redact_hydration_warning(value)
-    if isinstance(value, list):
-        return [_redact_hydration_value(item) for item in value]
-    if isinstance(value, tuple):
-        return [_redact_hydration_value(item) for item in value]
-    if isinstance(value, dict):
-        return {str(key): _redact_hydration_value(item) for key, item in value.items()}
-    return value
+    return _redact_server_path_values(value)
 
 
 def _hydration_preview_response(
@@ -216,6 +322,18 @@ def _setup_secure_temp_directory(user_id: str) -> Path:
     return temp_dir
 
 
+def _resolve_chatbook_temp_file(temp_dir: Path, safe_filename: str, *, prefix: str) -> Path:
+    """Resolve a sanitized upload filename under the checked chatbooks temp directory."""
+    # lgtm[py/path-injection]: temp_dir is normalized by _setup_secure_temp_directory.
+    temp_dir_resolved = temp_dir.resolve(strict=True)
+    joined = safe_join(
+        str(temp_dir_resolved),
+        f"{prefix}_{uuid4().hex}_{safe_filename}",
+        error_factory=lambda _exc: HTTPException(status_code=400, detail="Invalid file path"),
+    )
+    return Path(joined)
+
+
 def _coerce_content_type_key(value: object) -> ContentType:
     """Convert a raw API content type key into the core enum."""
     raw_value = value.value if hasattr(value, "value") else value
@@ -270,6 +388,10 @@ def _persist_completed_sync_export_job(
     output_path: str | Path,
 ) -> tuple[str, str, Path, int]:
     """Persist a sync export result as a completed job for job-backed downloads."""
+    service_user_id = str(getattr(service, "user_id", user_id))
+    if service_user_id != str(user_id):
+        logger.warning("Rejected sync export job persistence with mismatched user ownership")
+        raise HTTPException(status_code=500, detail="Export job ownership validation failed")
     job_id = str(uuid4())
     file_path = Path(output_path).resolve()
     expected_base = Path(service.export_dir).resolve()
@@ -291,10 +413,12 @@ def _persist_completed_sync_export_job(
     expires_at = service._get_export_expiry(now_utc)
     download_expires_at = service._get_download_expiry(now_utc, expires_at)
     download_url = service._build_download_url(job_id, download_expires_at)
+    metadata_builder = getattr(service, "build_export_job_metadata", None)
+    metadata = metadata_builder(file_path) if callable(metadata_builder) else {}
 
     job = ExportJob(
         job_id=job_id,
-        user_id=user_id,
+        user_id=service_user_id,
         status=ExportStatus.COMPLETED,
         chatbook_name=chatbook_name,
         output_path=str(file_path),
@@ -308,6 +432,7 @@ def _persist_completed_sync_export_job(
         file_size_bytes=file_size,
         download_url=download_url,
         expires_at=expires_at,
+        metadata=metadata,
     )
     try:
         service._save_export_job(job)  # noqa: SLF001 (internal helper is appropriate here)
@@ -331,7 +456,7 @@ def get_chatbook_service(
 ) -> ChatbookService:
     """Get chatbook service for the current user."""
     user_int = user.id_int if hasattr(user, "id_int") else None
-    return ChatbookService(user.id, db, user_id_int=user_int)
+    return ChatbookService(user.id, db, user_id_int=user_int, user_tier=getattr(user, "tier", "free"))
 
 
 @router.get("/health", summary="Chatbooks service health")
@@ -377,6 +502,23 @@ async def chatbooks_health():
     return health
 
 
+@router.get(
+    "/export/scope",
+    response_model=ChatbookAccountScopeResponse,
+    dependencies=[Depends(rbac_rate_limit("chatbooks.export"))],
+)
+async def get_chatbook_export_scope(
+    service: ChatbookService = Depends(get_chatbook_service),
+) -> ChatbookAccountScopeResponse:
+    """Return a redacted full-account export scope summary."""
+    try:
+        scope = await asyncio.to_thread(service.get_full_account_export_scope)
+        return ChatbookAccountScopeResponse(**scope)
+    except _CHATBOOKS_NONCRITICAL_EXCEPTIONS:
+        logger.exception("Failed to build chatbook export scope")
+        raise HTTPException(status_code=500, detail="An error occurred while building the export scope") from None
+
+
 @router.post(
     "/export",
     response_model=CreateChatbookResponse,
@@ -413,25 +555,14 @@ async def create_chatbook(
         if not valid:
             raise HTTPException(status_code=400, detail=error)
 
-        # Initialize quota manager (DB-backed)
-        quota_manager = QuotaManager(str(user.id), getattr(user, "tier", "free"), db=service.db)
-
-        # Check export quota
-        allowed, message = await quota_manager.check_export_quota()
-        if not allowed:
-            raise HTTPException(status_code=429, detail=message)
-
-        # Check concurrent jobs quota
-        allowed, message = await quota_manager.check_concurrent_jobs()
-        if not allowed:
-            raise HTTPException(status_code=429, detail=message)
-
-        # Convert content selections to use core ContentType enums
-        content_selections = {}
-        for content_type, ids in request_data.content_selections.items():
-            # Handle both schema enums and strings robustly
-            ct_val = content_type.value if hasattr(content_type, "value") else str(content_type)
-            content_selections[ContentType(ct_val)] = ids
+        # Convert explicit allowlists to core ContentType enums. None/{} is full-account mode.
+        content_selections = None
+        if request_data.content_selections:
+            content_selections = {}
+            for content_type, ids in request_data.content_selections.items():
+                # Handle both schema enums and strings robustly
+                ct_val = content_type.value if hasattr(content_type, "value") else str(content_type)
+                content_selections[ContentType(ct_val)] = ids
 
         # Create chatbook
         rid = ensure_request_id(request)
@@ -514,6 +645,16 @@ async def create_chatbook(
 
     except HTTPException:
         raise
+    except QuotaExceededError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from None
+    except ExportError:
+        get_ps_logger(
+            request_id=ensure_request_id(request),
+            ps_component="endpoint",
+            ps_job_kind="chatbooks",
+            traceparent=ensure_traceparent(request),
+        ).exception("Chatbook export failed")
+        raise HTTPException(status_code=500, detail="An error occurred while creating the chatbook") from None
     except _CHATBOOKS_NONCRITICAL_EXCEPTIONS:
         # Log full traceback to aid debugging intermittent 500s in CI
         get_ps_logger(
@@ -597,6 +738,14 @@ async def continue_chatbook_export(
 
     except HTTPException:
         raise
+    except ExportError:
+        get_ps_logger(
+            request_id=ensure_request_id(request),
+            ps_component="endpoint",
+            ps_job_kind="chatbooks",
+            traceparent=ensure_traceparent(request),
+        ).exception("Chatbook continuation export failed")
+        raise HTTPException(status_code=500, detail="An error occurred while continuing the chatbook export") from None
     except _CHATBOOKS_NONCRITICAL_EXCEPTIONS:
         get_ps_logger(
             request_id=ensure_request_id(request),
@@ -623,7 +772,10 @@ async def import_chatbook(
     import_media: bool | None = Form(None),
     import_embeddings: bool | None = Form(None),
     async_mode: bool | None = Form(None),
-    content_selections: str | None = Form(None),
+    async_mode_query: bool | None = Query(None, alias="async_mode"),
+    content_selections: str | None = Form(
+        None, description="JSON object of content IDs by type. Omit for all manifest items or send {} for none."
+    ),
     selected_openwebui_user_id: str | None = Form(None),
     service: ChatbookService = Depends(get_chatbook_service),
     user: User = Depends(get_request_user),
@@ -658,8 +810,9 @@ async def import_chatbook(
             import_request.import_media = import_media
         if import_embeddings is not None:
             import_request.import_embeddings = import_embeddings
-        if async_mode is not None:
-            import_request.async_mode = async_mode
+        resolved_async_mode = async_mode if async_mode is not None else async_mode_query
+        if resolved_async_mode is not None:
+            import_request.async_mode = resolved_async_mode
         if selected_openwebui_user_id is not None:
             import_request.selected_openwebui_user_id = selected_openwebui_user_id
         parsed_content_selections = _parse_import_content_selections_field(content_selections)
@@ -667,6 +820,24 @@ async def import_chatbook(
             import_request.content_selections = parsed_content_selections
         elif import_request.content_selections is not None:
             import_request.content_selections = _coerce_import_content_selections(import_request.content_selections)
+
+        source_format_text = (
+            source_format_value.value
+            if hasattr(source_format_value, "value")
+            else str(source_format_value or ChatbookImportSourceFormat.CHATBOOK.value)
+        )
+        effective_import_media = (
+            import_request.import_media
+            if import_request.import_media is not None
+            else source_format_text == ChatbookImportSourceFormat.CHATBOOK.value
+        )
+        effective_import_embeddings = (
+            import_request.import_embeddings
+            if import_request.import_embeddings is not None
+            else source_format_text == ChatbookImportSourceFormat.CHATBOOK.value
+        )
+        import_request.import_media = bool(effective_import_media)
+        import_request.import_embeddings = bool(effective_import_embeddings)
 
         if (
             import_request.source_format == ChatbookImportSourceFormat.OPENWEBUI_DB
@@ -677,37 +848,17 @@ async def import_chatbook(
                 detail="selected_openwebui_user_id is required for OpenWebUI DB imports",
             )
 
-        # Initialize quota manager (DB-backed)
         quota_manager = QuotaManager(str(user.id), getattr(user, "tier", "free"), db=service.db)
 
-        # Check import quota
-        allowed, message = await quota_manager.check_import_quota()
-        if not allowed:
-            raise HTTPException(status_code=429, detail=message)
-
-        # Check concurrent jobs quota
-        allowed, message = await quota_manager.check_concurrent_jobs()
-        if not allowed:
-            raise HTTPException(status_code=429, detail=message)
-
-        # Reject unsupported import options until implemented
-        if import_request.import_media or import_request.import_embeddings:
+        if (
+            import_request.source_format
+            in {ChatbookImportSourceFormat.OPENWEBUI_JSON, ChatbookImportSourceFormat.OPENWEBUI_DB}
+            and (import_request.import_media or import_request.import_embeddings)
+        ):
             raise HTTPException(
                 status_code=400,
-                detail="Media/embedding imports are not supported yet. Set import_media=false and import_embeddings=false.",
+                detail="OpenWebUI imports do not use archive media or embedding restore options.",
             )
-        if import_request.content_selections:
-            unsupported = {"media", "embedding", "prompt", "evaluation", "generated_document"}
-            requested = []
-            for content_type in import_request.content_selections:
-                ct_val = content_type.value if hasattr(content_type, "value") else str(content_type)
-                if ct_val in unsupported:
-                    requested.append(ct_val)
-            if requested:
-                raise HTTPException(
-                    status_code=400,
-                    detail=("Import for content types is not supported yet: " + ", ".join(sorted(set(requested)))),
-                )
 
         # Validate file
         if not file.filename:
@@ -743,17 +894,10 @@ async def import_chatbook(
 
         # Save uploaded file to secure temp location with sanitized name
         temp_dir = _setup_secure_temp_directory(str(user.id))
-        temp_dir_resolved = temp_dir.resolve(strict=True)
 
-        # Build the destination file path
-        temp_file = temp_dir / f"import_{uuid4().hex}_{safe_filename}"
-        temp_file_resolved = temp_file.resolve()
-        try:
-            temp_file_resolved.relative_to(temp_dir_resolved)
-        except ValueError:
-            raise HTTPException(status_code=400, detail="Invalid file path") from None
-        temp_file = temp_file_resolved
+        temp_file = _resolve_chatbook_temp_file(temp_dir, safe_filename, prefix="import")
 
+        # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file under the checked temp dir.
         with open(temp_file, "wb") as f:
             shutil.copyfileobj(file.file, f)
 
@@ -762,6 +906,7 @@ async def import_chatbook(
             valid, error = ChatbookValidator.validate_zip_file(str(temp_file))
             if not valid:
                 try:
+                    # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
                     temp_file.unlink()
                 except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as e:
                     logger.warning(
@@ -774,20 +919,13 @@ async def import_chatbook(
                 )
                 raise HTTPException(status_code=400, detail=error)
 
-        # Convert content selections if provided (schema enum or string keys)
-        content_selections = None
-        if import_request.content_selections:
-            content_selections = {}
-            for content_type, ids in import_request.content_selections.items():
-                ct_val = content_type.value if hasattr(content_type, "value") else str(content_type)
-                content_selections[ContentType(ct_val)] = ids
-
         # Import chatbook
         rid = ensure_request_id(request)
         ensure_traceparent(request)
         success, message, result = await service.import_chatbook(
             file_path=str(temp_file),
-            content_selections=content_selections,
+            source_filename=safe_filename,
+            content_selections=import_request.content_selections,
             conflict_resolution=import_request.conflict_resolution,
             prefix_imported=import_request.prefix_imported,
             import_media=import_request.import_media,
@@ -823,6 +961,7 @@ async def import_chatbook(
                     message=message,
                     source_format=import_request.source_format,
                     job_id=result,
+                    warnings=[],
                 )
             else:
                 # Sync mode - return the structured import result from the service wrapper.
@@ -864,13 +1003,17 @@ async def import_chatbook(
                     source_format=import_request.source_format,
                     imported_items=result_data.get("imported_items") or {},
                     warnings=result_data.get("warnings") or [],
+                    inventory_summary=result_data.get("inventory_summary"),
+                    skipped_non_restorable=result_data.get("skipped_non_restorable"),
                 )
         else:
             # For async jobs, return a failure response with job_id so clients can inspect status.
             if import_request.async_mode and result:
                 # Enqueue failed; cleanup temp file since no worker will consume it.
+                # lgtm[py/path-injection]: temp_file is resolved by _resolve_chatbook_temp_file.
                 if temp_file is not None and temp_file.exists():
                     try:
+                        # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
                         temp_file.unlink()
                     except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as e:
                         logger.warning(
@@ -891,6 +1034,8 @@ async def import_chatbook(
 
     except HTTPException:
         raise
+    except QuotaExceededError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from None
     except _CHATBOOKS_NONCRITICAL_EXCEPTIONS:
         get_ps_logger(
             request_id=ensure_request_id(request),
@@ -901,8 +1046,10 @@ async def import_chatbook(
         raise HTTPException(status_code=500, detail="An error occurred while importing the chatbook") from None
     finally:
         # Cleanup uploaded file if not async
+        # lgtm[py/path-injection]: temp_file is resolved by _resolve_chatbook_temp_file.
         if temp_file is not None and not import_request.async_mode and temp_file.exists():
             try:
+                # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
                 temp_file.unlink()
             except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as e:
                 logger.warning(f"Cleanup of temp import file failed: path={temp_file}, user={user.id}, error={e}")
@@ -977,22 +1124,12 @@ async def preview_chatbook(
         if not allowed:
             raise HTTPException(status_code=413, detail=message)
 
-        if file_size > 100 * 1024 * 1024:
-            raise HTTPException(status_code=413, detail="File too large. Maximum size is 100MB for preview")
-
         # Save uploaded file to secure temp location with sanitized name
         temp_dir = _setup_secure_temp_directory(str(user.id))
-        temp_dir_resolved = temp_dir.resolve(strict=True)
 
-        # Build the preview file path
-        temp_file = temp_dir / f"preview_{uuid4().hex}_{safe_filename}"
-        temp_file_resolved = temp_file.resolve()
-        try:
-            temp_file_resolved.relative_to(temp_dir_resolved)
-        except ValueError:
-            raise HTTPException(status_code=400, detail="Invalid file path") from None
-        temp_file = temp_file_resolved
+        temp_file = _resolve_chatbook_temp_file(temp_dir, safe_filename, prefix="preview")
 
+        # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file under the checked temp dir.
         with open(temp_file, "wb") as f:
             shutil.copyfileobj(file.file, f)
 
@@ -1001,6 +1138,7 @@ async def preview_chatbook(
             ok, err = ChatbookValidator.validate_zip_file(str(temp_file))
             if not ok:
                 try:
+                    # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
                     temp_file.unlink()
                 except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as e:
                     logger.warning(
@@ -1016,6 +1154,7 @@ async def preview_chatbook(
         if source_format == ChatbookImportSourceFormat.OPENWEBUI_JSON:
             preview_data, error = await asyncio.to_thread(service.preview_openwebui_json, str(temp_file))
             try:
+                # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
                 temp_file.unlink()
             except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as e:
                 logger.warning(f"Cleanup of preview temp file failed: path={temp_file}, user={user.id}, error={e}")
@@ -1062,6 +1201,7 @@ async def preview_chatbook(
 
         # Cleanup temp file
         try:
+            # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
             temp_file.unlink()
         except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as e:
             logger.warning(f"Cleanup of preview temp file failed: path={temp_file}, user={user.id}, error={e}")
@@ -1095,6 +1235,16 @@ async def preview_chatbook(
             updated_at=manifest.updated_at,
             export_id=manifest.export_id,
             content_items=[],  # Simplified for preview
+            account_inventory=[
+                dict(row)
+                for row in (manifest.account_inventory or [])
+                if isinstance(row, dict)
+            ],
+            account_inventory_summary=(
+                dict(manifest.account_inventory_summary)
+                if isinstance(manifest.account_inventory_summary, dict)
+                else {}
+            ),
             include_media=manifest.include_media,
             include_embeddings=manifest.include_embeddings,
             include_generated_content=manifest.include_generated_content,
@@ -1154,8 +1304,10 @@ async def preview_chatbook(
         raise HTTPException(status_code=500, detail="An error occurred while previewing the chatbook") from None
     finally:
         # Ensure preview upload cleanup on all paths
+        # lgtm[py/path-injection]: temp_file is resolved by _resolve_chatbook_temp_file.
         if temp_file is not None and temp_file.exists():
             try:
+                # lgtm[py/path-injection] temp_file is resolved by _resolve_chatbook_temp_file.
                 temp_file.unlink()
             except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as e:
                 logger.warning(f"Cleanup of preview temp file failed: path={temp_file}, user={user.id}, error={e}")
@@ -1164,6 +1316,33 @@ async def preview_chatbook(
                     labels={"component": "chatbooks", "event": "preview_cleanup_failed"},
                     error_context="chatbooks preview_cleanup_failed",
                 )
+
+
+@router.get(
+    "/openwebui/import-scopes",
+    response_model=OpenWebUIImportScopesResponse,
+    dependencies=[Depends(rbac_rate_limit("chatbooks.openwebui_import_scopes.list"))],
+)
+async def list_openwebui_import_scopes(
+    request: Request,
+    service: ChatbookService = Depends(get_chatbook_service),
+    user: User = Depends(get_request_user),
+):
+    """List imported OpenWebUI conversation scopes available for hydration."""
+    try:
+        scopes = await asyncio.to_thread(service.list_openwebui_import_scopes)
+        return OpenWebUIImportScopesResponse(scopes=scopes)
+    except _CHATBOOKS_NONCRITICAL_EXCEPTIONS:
+        get_ps_logger(
+            request_id=ensure_request_id(request),
+            ps_component="endpoint",
+            ps_job_kind="chatbooks",
+            traceparent=ensure_traceparent(request),
+        ).exception(f"Error listing OpenWebUI import scopes for user {user.id}")
+        raise HTTPException(
+            status_code=500,
+            detail="An error occurred while listing OpenWebUI import scopes",
+        ) from None
 
 
 @router.post(
@@ -1321,6 +1500,7 @@ async def list_export_jobs(
                     file_size_bytes=job.file_size_bytes,
                     download_url=secure_download_url,  # Use secure URL based on job_id
                     expires_at=job.expires_at,
+                    metadata=job.metadata or {},
                 )
             )
 
@@ -1389,6 +1569,7 @@ async def get_export_job(
             file_size_bytes=job.file_size_bytes,
             download_url=secure_download_url,  # Use secure URL based on job_id
             expires_at=job.expires_at,
+            metadata=job.metadata or {},
         )
 
     except HTTPException:
@@ -1428,25 +1609,7 @@ async def list_import_jobs(
         # Convert to response models
         job_responses = []
         for job in jobs:
-            job_responses.append(
-                ImportJobResponse(
-                    job_id=job.job_id,
-                    status=job.status,
-                    chatbook_path=job.chatbook_path,
-                    created_at=job.created_at,
-                    started_at=job.started_at,
-                    completed_at=job.completed_at,
-                    error_message=job.error_message,
-                    progress_percentage=job.progress_percentage,
-                    total_items=job.total_items,
-                    processed_items=job.processed_items,
-                    successful_items=job.successful_items,
-                    failed_items=job.failed_items,
-                    skipped_items=job.skipped_items,
-                    conflicts=job.conflicts,
-                    warnings=job.warnings,
-                )
-            )
+            job_responses.append(_import_job_response(job))
 
         return ListImportJobsResponse(
             jobs=job_responses,
@@ -1488,23 +1651,7 @@ async def get_import_job(
         if not job:
             raise HTTPException(status_code=404, detail="Import job not found")
 
-        return ImportJobResponse(
-            job_id=job.job_id,
-            status=job.status,
-            chatbook_path=job.chatbook_path,
-            created_at=job.created_at,
-            started_at=job.started_at,
-            completed_at=job.completed_at,
-            error_message=job.error_message,
-            progress_percentage=job.progress_percentage,
-            total_items=job.total_items,
-            processed_items=job.processed_items,
-            successful_items=job.successful_items,
-            failed_items=job.failed_items,
-            skipped_items=job.skipped_items,
-            conflicts=job.conflicts,
-            warnings=job.warnings,
-        )
+        return _import_job_response(job)
 
     except HTTPException:
         raise
@@ -1602,7 +1749,9 @@ async def download_chatbook(
             import hashlib
             import hmac
 
-            msg = f"{job_id}:{exp_int}".encode()
+            # The owner is part of the signed message, so a token minted for one
+            # account cannot be replayed by another even if it leaks.
+            msg = f"{job_id}:{exp_int}:{job.user_id}".encode()
             expected = hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
             if not hmac.compare_digest(expected, token):
                 raise HTTPException(status_code=403, detail="Invalid signature")
@@ -1864,6 +2013,54 @@ async def cancel_import_job(
         raise HTTPException(
             status_code=500,
             detail="An error occurred while cancelling the import job",
+        ) from None
+
+
+@router.delete("/jobs/finished", response_model=RemoveFinishedJobsResponse)
+async def remove_finished_jobs(
+    request: Request,
+    service: ChatbookService = Depends(get_chatbook_service),
+    user: User = Depends(get_request_user),
+    audit_service=Depends(get_audit_service_for_user),
+):
+    """Remove all terminal Chatbook job history and saved export archives."""
+    try:
+        result = await asyncio.to_thread(service.delete_finished_jobs)
+        export_jobs_removed = int(result.get("export_jobs_removed") or 0)
+        import_jobs_removed = int(result.get("import_jobs_removed") or 0)
+        total_removed = export_jobs_removed + import_jobs_removed
+        try:
+            context = AuditContext(
+                user_id=str(user.id),
+                endpoint="/chatbooks/jobs/finished",
+                method="DELETE",
+                ip_address=request.client.host if request and hasattr(request, "client") else None,
+            )
+            await audit_service.log_event(
+                event_type=AuditEventType.DATA_DELETE,
+                context=context,
+                resource_type="chatbook_job_history",
+                action="chatbook_finished_jobs_removed",
+                metadata={
+                    "export_jobs_removed": export_jobs_removed,
+                    "import_jobs_removed": import_jobs_removed,
+                },
+            )
+        except _CHATBOOKS_NONCRITICAL_EXCEPTIONS as audit_err:
+            logger.warning(f"Failed to log finished Chatbook job removal: {audit_err}")
+        return RemoveFinishedJobsResponse(
+            success=True,
+            message=f"Removed {total_removed} finished Chatbook job records",
+            export_jobs_removed=export_jobs_removed,
+            import_jobs_removed=import_jobs_removed,
+        )
+    except JobError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except _CHATBOOKS_NONCRITICAL_EXCEPTIONS:
+        logger.error("Failed to remove finished Chatbook jobs")
+        raise HTTPException(
+            status_code=500,
+            detail="An error occurred while removing finished Chatbook jobs",
         ) from None
 
 

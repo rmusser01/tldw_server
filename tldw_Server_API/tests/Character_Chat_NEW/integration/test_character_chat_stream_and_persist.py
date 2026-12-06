@@ -5,8 +5,11 @@ Integration tests for streaming stub (offline-sim) and persist endpoint.
 from datetime import datetime, timezone
 
 import pytest
+
 pytestmark = pytest.mark.integration
 from fastapi.testclient import TestClient
+
+from tldw_Server_API.app.core.Character_Chat.emote_directives import EMOTE_EVENT_LIMIT
 
 
 def _create_character_and_chat(client: TestClient, headers) -> tuple[int, str]:
@@ -217,6 +220,334 @@ def test_persist_streamed_message_preserves_active_speaker_identity(test_client:
         "completion_tokens": 8,
         "total_tokens": 20,
     }
+
+
+def test_persist_streamed_message_stores_emote_events(test_client: TestClient, auth_headers) -> None:
+    _, chat_id = _create_character_and_chat(test_client, auth_headers)
+
+    response = test_client.post(
+        f"/api/v1/chats/{chat_id}/completions/persist",
+        json={
+            "assistant_content": "What now?\nFine.",
+            "mood_label": "happy",
+            "mood_confidence": 0.91,
+            "mood_topic": "fallback",
+            "emote_events": [
+                {"state": "annoyed", "at_char": 0},
+                {"state": "smug", "at_char": 10},
+            ],
+        },
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 200
+    assistant_message_id = response.json()["assistant_message_id"]
+    message_resp = test_client.get(
+        f"/api/v1/messages/{assistant_message_id}",
+        params={"include_metadata": "true"},
+        headers=auth_headers,
+    )
+    assert message_resp.status_code == 200
+    metadata_extra = message_resp.json()["metadata_extra"]
+    assert metadata_extra["mood_label"] == "smug"
+    assert "mood_confidence" not in metadata_extra
+    assert "mood_topic" not in metadata_extra
+    assert metadata_extra["emote_events"] == [
+        {"state": "annoyed", "at_char": 0},
+        {"state": "smug", "at_char": 10},
+    ]
+
+
+def test_persist_streamed_message_sanitizes_raw_emote_directives(
+    test_client: TestClient,
+    auth_headers,
+) -> None:
+    _, chat_id = _create_character_and_chat(test_client, auth_headers)
+
+    response = test_client.post(
+        f"/api/v1/chats/{chat_id}/completions/persist",
+        json={
+            "assistant_content": "Emote: smug\nVisible reply",
+        },
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 200
+    assistant_message_id = response.json()["assistant_message_id"]
+    message_resp = test_client.get(
+        f"/api/v1/messages/{assistant_message_id}",
+        params={"include_metadata": "true"},
+        headers=auth_headers,
+    )
+    assert message_resp.status_code == 200
+    stored = message_resp.json()
+    assert stored["content"] == "Visible reply"
+    metadata_extra = stored["metadata_extra"]
+    assert metadata_extra["mood_label"] == "smug"
+    assert metadata_extra["emote_events"] == [{"state": "smug", "at_char": 0}]
+
+
+def test_persist_streamed_message_rejects_invalid_emote_events(test_client: TestClient, auth_headers) -> None:
+    _, chat_id = _create_character_and_chat(test_client, auth_headers)
+
+    response = test_client.post(
+        f"/api/v1/chats/{chat_id}/completions/persist",
+        json={
+            "assistant_content": "bad metadata",
+            "emote_events": [{"state": "../../bad", "at_char": 0}],
+        },
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 422
+
+
+def test_persist_streamed_message_rejects_too_many_emote_events(test_client: TestClient, auth_headers) -> None:
+    _, chat_id = _create_character_and_chat(test_client, auth_headers)
+
+    response = test_client.post(
+        f"/api/v1/chats/{chat_id}/completions/persist",
+        json={
+            "assistant_content": "too many",
+            "emote_events": [
+                {"state": f"state-{index}", "at_char": 0}
+                for index in range(EMOTE_EVENT_LIMIT + 1)
+            ],
+        },
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 422
+
+
+def test_persist_streamed_message_rejects_emote_event_offset_beyond_clean_content(
+    test_client: TestClient,
+    auth_headers,
+) -> None:
+    _, chat_id = _create_character_and_chat(test_client, auth_headers)
+
+    response = test_client.post(
+        f"/api/v1/chats/{chat_id}/completions/persist",
+        json={
+            "assistant_content": "Emote: smug\nVisible",
+            "emote_events": [{"state": "smug", "at_char": 99}],
+        },
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 422
+
+
+def test_persist_streamed_message_retry_preserves_emote_events(
+    test_client: TestClient,
+    auth_headers,
+) -> None:
+    _, chat_id = _create_character_and_chat(test_client, auth_headers)
+    user_resp = test_client.post(
+        f"/api/v1/chats/{chat_id}/messages",
+        json={"role": "user", "content": "trigger duplicate guard"},
+        headers=auth_headers,
+    )
+    assert user_resp.status_code == 201
+
+    payload = {
+        "assistant_content": "idempotent emote reply",
+        "user_message_id": user_resp.json()["id"],
+        "mood_label": "happy",
+        "mood_confidence": 0.8,
+        "mood_topic": "fallback",
+        "emote_events": [{"state": "smug", "at_char": 0}],
+    }
+
+    first = test_client.post(
+        f"/api/v1/chats/{chat_id}/completions/persist",
+        json=payload,
+        headers=auth_headers,
+    )
+    second = test_client.post(
+        f"/api/v1/chats/{chat_id}/completions/persist",
+        json=payload,
+        headers=auth_headers,
+    )
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert first.json()["assistant_message_id"] == second.json()["assistant_message_id"]
+
+    message_resp = test_client.get(
+        f"/api/v1/messages/{second.json()['assistant_message_id']}",
+        params={"include_metadata": "true"},
+        headers=auth_headers,
+    )
+    assert message_resp.status_code == 200
+    metadata_extra = message_resp.json()["metadata_extra"]
+    assert metadata_extra["mood_label"] == "smug"
+    assert "mood_confidence" not in metadata_extra
+    assert "mood_topic" not in metadata_extra
+    assert metadata_extra["emote_events"] == [
+        {"state": "smug", "at_char": 0}
+    ]
+
+
+def test_complete_v2_sanitizes_emote_directives_for_non_streaming_response_and_storage(
+    test_client: TestClient,
+    auth_headers,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, chat_id = _create_character_and_chat(test_client, auth_headers)
+    monkeypatch.setenv("ENABLE_LOCAL_LLM_PROVIDER", "1")
+
+    import tldw_Server_API.app.api.v1.endpoints.character_chat_sessions as mod
+
+    def _stub_chat_api_call(api_endpoint, messages_payload, **kwargs):
+        return {
+            "choices": [
+                {
+                    "message": {
+                        "content": "Emote: annoyed\nWhat now?\nEmote: smug\nFine."
+                    }
+                }
+            ]
+        }
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _stub_chat_api_call)
+
+    response = test_client.post(
+        f"/api/v1/chats/{chat_id}/complete-v2",
+        json={
+            "provider": "local-llm",
+            "model": "local-test",
+            "append_user_message": "continue",
+            "include_character_context": False,
+            "save_to_db": True,
+            "mood_label": "happy",
+            "mood_confidence": 0.9,
+            "mood_topic": "fallback",
+        },
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["assistant_content"] == "What now?\nFine."
+    assert payload["mood_label"] == "smug"
+    assert payload["mood_confidence"] is None
+    assert payload["mood_topic"] is None
+
+    message_resp = test_client.get(
+        f"/api/v1/messages/{payload['assistant_message_id']}",
+        params={"include_metadata": "true"},
+        headers=auth_headers,
+    )
+    assert message_resp.status_code == 200
+    stored = message_resp.json()
+    assert stored["content"] == "What now?\nFine."
+    assert stored["metadata_extra"]["mood_label"] == "smug"
+    assert stored["metadata_extra"]["emote_events"] == [
+        {"state": "annoyed", "at_char": 0},
+        {"state": "smug", "at_char": 10},
+    ]
+
+
+def test_complete_v2_prompt_contract_mentions_available_emote_states(
+    test_client: TestClient,
+    auth_headers,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    char_resp = test_client.post(
+        "/api/v1/characters/",
+        json={
+            "name": "EmotePromptChar",
+            "description": "Streaming test",
+            "personality": "Calm",
+            "first_message": "Hello!",
+            "extensions": {
+                "tldw": {
+                    "mood_images": {
+                        "smug": "data:image/png;base64,AA==",
+                        "thinking hard": "data:image/png;base64,AA==",
+                        "../../bad": "data:image/png;base64,AA==",
+                    }
+                }
+            },
+        },
+        headers=auth_headers,
+    )
+    assert char_resp.status_code == 201
+    chat_resp = test_client.post(
+        "/api/v1/chats/",
+        json={"character_id": char_resp.json()["id"], "title": "Prompt Contract"},
+        headers=auth_headers,
+    )
+    assert chat_resp.status_code == 201
+    captured = {}
+    monkeypatch.setenv("ENABLE_LOCAL_LLM_PROVIDER", "1")
+
+    import tldw_Server_API.app.api.v1.endpoints.character_chat_sessions as mod
+
+    def _stub_chat_api_call(api_endpoint, messages_payload, **kwargs):
+        captured["messages"] = messages_payload
+        return {"choices": [{"message": {"content": "ok"}}]}
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _stub_chat_api_call)
+
+    response = test_client.post(
+        f"/api/v1/chats/{chat_resp.json()['id']}/complete-v2",
+        json={
+            "provider": "local-llm",
+            "model": "local-test",
+            "append_user_message": "go",
+            "include_character_context": True,
+            "save_to_db": False,
+        },
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 200
+    system_text = "\n".join(
+        message.get("content", "")
+        for message in captured["messages"]
+        if message.get("role") == "system"
+    )
+    assert "Emote: <state>" in system_text
+    assert "Prefer these available states: smug, thinking-hard." in system_text
+    assert "../../bad" not in system_text
+
+    prep_response = test_client.post(
+        f"/api/v1/chats/{chat_resp.json()['id']}/completions",
+        json={
+            "append_user_message": "go",
+            "include_character_context": True,
+        },
+        headers=auth_headers,
+    )
+    assert prep_response.status_code == 200
+    prep_system_text = "\n".join(
+        message.get("content", "")
+        for message in prep_response.json()["messages"]
+        if message.get("role") == "system"
+    )
+    assert "Emote: <state>" in prep_system_text
+    assert "Prefer these available states: smug, thinking-hard." in prep_system_text
+    assert "../../bad" not in prep_system_text
+
+    preview_response = test_client.post(
+        f"/api/v1/chats/{chat_resp.json()['id']}/prompt-preview",
+        json={
+            "append_user_message": "go",
+            "include_character_context": True,
+        },
+        headers=auth_headers,
+    )
+    assert preview_response.status_code == 200
+    preset_section = next(
+        section
+        for section in preview_response.json()["sections"]
+        if section["name"] == "preset"
+    )
+    assert "Emote: <state>" in preset_section["content"]
+    assert "Prefer these available states: smug, thinking-hard." in preset_section["content"]
+    assert "../../bad" not in preset_section["content"]
 
 
 def test_persist_streamed_message_saves_then_returns_503_when_counting_degrades(
@@ -540,7 +871,7 @@ def test_persist_streamed_message_maps_input_error_to_400(
         raise InputError("persist payload is invalid")
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.character_chat_sessions.post_message_to_conversation",
+        "tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade.post_message_to_conversation",
         _raise_input_error,
     )
 
@@ -567,7 +898,7 @@ def test_persist_streamed_message_maps_oversize_input_error_to_413(
         raise InputError("Persist attachment exceeds maximum size")
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.character_chat_sessions.post_message_to_conversation",
+        "tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade.post_message_to_conversation",
         _raise_input_error,
     )
 
@@ -579,3 +910,110 @@ def test_persist_streamed_message_maps_oversize_input_error_to_413(
 
     assert response.status_code == 413
     assert response.json()["detail"] == "Persist attachment exceeds maximum size"
+
+
+@pytest.mark.parametrize("limit", ["count", "size"])
+def test_versioned_legacy_persist_normalizes_tools_before_protecting_retry(
+    test_client,
+    character_db,
+    auth_headers,
+    monkeypatch,
+    limit,
+):
+    from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions as endpoint
+    from tldw_Server_API.app.core.Chat.history_selection import resolve_history_selection
+
+    db = character_db
+    cid = db.add_conversation({"character_id": None, "title": "Legacy tool retry"})
+    for mid in ("old-a", "old-b"):
+        db.add_message(
+            {"id": mid, "conversation_id": cid, "sender": "user", "content": mid, "parent_message_id": None}
+        )
+    view = {
+        "view_session_id": "legacy",
+        "conversation_id": cid,
+        "interpretation": {"kind": "parent_graph_v1"},
+        "cursor": {"kind": "empty"},
+        "selection_revision": 1,
+    }
+    route = f"/api/v1/chat/conversations/{cid}/history"
+    captured = test_client.post(
+        route + "/selection", headers=auth_headers, json={"purpose": "send", "view": view}
+    ).json()
+    snapshot = captured["snapshot"]
+    confirmation = {
+        "version": 1,
+        "projection_id": "tool-legacy",
+        "owner_key": snapshot["owner_key"],
+        "conversation_id": cid,
+        "source_digest": snapshot["source_digest"],
+        "fences": snapshot["fences"],
+        "source_members": [{"id": row["id"], "revision": row["revision"]} for row in snapshot["nodes"]],
+        "ordered_path_ids": ["old-a", "old-b"],
+        "cursor": {"kind": "before_message", "message_id": "old-a"},
+        "selection_revision": 1,
+    }
+    confirmed = test_client.post(
+        route + "/legacy-projection", headers=auth_headers, json={"confirmation": confirmation}
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    view.update(
+        interpretation={"kind": "legacy_linear_v1", "projection_id": "tool-legacy"}, cursor=confirmation["cursor"]
+    )
+    captured = test_client.post(
+        route + "/selection", headers=auth_headers, json={"purpose": "send", "view": view}
+    ).json()
+    selection = resolve_history_selection(captured["snapshot"], captured["view"], "send", "tools")["selection"]
+    accepted = test_client.post(
+        f"/api/v1/chats/{cid}/messages",
+        headers=auth_headers,
+        json={"id": "accepted-input", "role": "user", "content": "question", "tldw_history_selection_v1": selection},
+    )
+    assert accepted.status_code == 201, accepted.text
+    admission = accepted.json()["tldw_history_admission_v1"]
+    reference = {
+        key: admission[key]
+        for key in (
+            "version",
+            "owner_key",
+            "conversation_id",
+            "input_message_id",
+            "input_message_revision",
+            "selection_digest",
+        )
+    }
+    calls = [
+        {"id": str(i), "type": "function", "function": {"name": "test", "arguments": "{}"}}
+        for i in range(endpoint.MAX_TOOL_CALLS_COUNT + 1)
+    ]
+    if limit == "size":
+        calls = [
+            {
+                "id": "huge",
+                "type": "function",
+                "function": {"name": "test", "arguments": "x" * (endpoint.MAX_TOOL_CALLS_SIZE + 1)},
+            }
+        ]
+    expected = endpoint._validate_and_truncate_tool_calls(calls)
+    payload = {
+        "assistant_message_id": "bounded-result",
+        "assistant_content": "result",
+        "tool_calls": calls,
+        "chat_rating": 4,
+        "tldw_history_admission_v1": reference,
+    }
+    first = test_client.post(f"/api/v1/chats/{cid}/completions/persist", headers=auth_headers, json=payload)
+    assert first.status_code == 200, first.text
+    metadata = db.get_message_metadata("bounded-result")
+    assert metadata["tool_calls"] == expected
+    assert db.get_message_by_id("accepted-input")["parent_message_id"] is None
+    assert db.get_conversation_by_id(cid)["rating"] == 4
+
+    def no_post_settlement_metadata(*args, **kwargs):
+        raise AssertionError("Protected result metadata must not be rewritten after settlement")
+
+    monkeypatch.setattr(endpoint, "_try_store_stream_persist_metadata", no_post_settlement_metadata)
+    replay = test_client.post(f"/api/v1/chats/{cid}/completions/persist", headers=auth_headers, json=payload)
+    assert replay.status_code == 200, replay.text
+    assert db.get_message_metadata("bounded-result") == metadata
+    assert db.count_messages_for_conversation(cid) == 4

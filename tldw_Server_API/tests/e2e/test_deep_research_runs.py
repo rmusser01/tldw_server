@@ -2,6 +2,7 @@ import asyncio
 import json
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable
 
@@ -11,8 +12,25 @@ from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
 
-
 pytestmark = pytest.mark.critical
+
+
+def _assert_artifacts_exist(
+    db,
+    base_dir: Path,
+    session_id: str,
+    artifact_names: set[str],
+) -> None:
+    artifacts = {
+        artifact.artifact_name: artifact
+        for artifact in db.list_artifacts(session_id)
+    }
+    assert artifact_names <= artifacts.keys()
+    research_root = (base_dir / "research").resolve()
+    for name in artifact_names:
+        path = Path(artifacts[name].storage_path).resolve()
+        path.relative_to(research_root)
+        assert path.is_file()
 
 
 def _set_user_db_base(monkeypatch: pytest.MonkeyPatch, base_dir) -> str | None:
@@ -156,25 +174,61 @@ def _build_stub_synthesizer(first_source: dict[str, object], first_note: dict[st
     return ResearchSynthesizer(synthesis_provider=StubSynthesisProvider())
 
 
-def test_deep_research_run_can_be_approved_and_exported(tmp_path):
+@pytest.fixture
+def research_queue(tmp_path, monkeypatch):
+    """Bind the service and normal worker to one isolated durable Jobs queue."""
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    monkeypatch.delenv("JOBS_DB_URL", raising=False)
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
+    return JobManager(enforce_leases=True)
+
+
+async def _drain_research_phase(manager, monkeypatch, *, expected_phase, research_db_path, outputs_dir, **provider_boundaries):
+    """Execute the exact admitted phase through its real lease and completion lifecycle."""
+    from tldw_Server_API.app.core.Research import jobs_worker
+    from tldw_Server_API.app.core.Research.jobs import RESEARCH_DOMAIN, RESEARCH_QUEUE
+
+    queued = manager.list_jobs(domain=RESEARCH_DOMAIN, queue=RESEARCH_QUEUE, status="queued", limit=10)
+    assert len(queued) == 1 and queued[0]["payload"]["phase"] == expected_phase  # nosec B101 -- No fabricated job/phase authority.
+    admitted = queued[0]
+    stop = asyncio.Event()
+    delivered = []
+    actual = jobs_worker.handle_research_phase_job
+
+    async def phase(job, **kwargs):
+        delivered.append((job["id"], job["uuid"], job["payload"]["phase"]))
+        try:
+            return await actual(job, **kwargs, **provider_boundaries)
+        finally:
+            stop.set()
+            await asyncio.sleep(0)
+
+    with monkeypatch.context() as control:
+        control.setattr(jobs_worker, "handle_research_phase_job", phase)
+        await asyncio.wait_for(
+            jobs_worker.run_research_jobs_worker(stop, research_db_path=research_db_path, outputs_dir=outputs_dir),
+            timeout=5,
+        )
+    assert delivered == [(admitted["id"], admitted["uuid"], expected_phase)]  # nosec B101 -- Exact real queued generation.
+    assert manager.get_job(admitted["id"])["status"] == "completed"  # nosec B101 -- Finalized durable parent before approval.
+
+
+def test_deep_research_run_can_be_approved_and_exported(tmp_path, monkeypatch, research_queue):
     from tldw_Server_API.app.api.v1.endpoints import research_runs
     from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
     from tldw_Server_API.app.core.File_Artifacts.adapter_registry import FileAdapterRegistry
     from tldw_Server_API.app.core.Research.artifact_store import ResearchArtifactStore
-    from tldw_Server_API.app.core.Research.jobs import handle_research_phase_job
     from tldw_Server_API.app.core.Research.service import ResearchService
     from tldw_Server_API.app.core.Research.synthesizer import ResearchSynthesizer
 
-    class DummyJobs:
-        def create_job(self, **kwargs):
-            return {"id": 11, "uuid": "job-11", "status": "queued", **kwargs}
 
     research_db_path = tmp_path / "research.db"
     outputs_dir = tmp_path / "outputs"
     service = ResearchService(
         research_db_path=research_db_path,
         outputs_dir=outputs_dir,
-        job_manager=DummyJobs(),
+        job_manager=research_queue,
     )
 
     app = FastAPI()
@@ -199,16 +253,8 @@ def test_deep_research_run_can_be_approved_and_exported(tmp_path):
         session_id = create_resp.json()["id"]
 
     asyncio.run(
-        handle_research_phase_job(
-            {
-                "id": 11,
-                "payload": {
-                    "session_id": session_id,
-                    "phase": "drafting_plan",
-                    "checkpoint_id": None,
-                    "policy_version": 1,
-                },
-            },
+        _drain_research_phase(
+            research_queue, monkeypatch, expected_phase="drafting_plan",
             research_db_path=research_db_path,
             outputs_dir=outputs_dir,
         )
@@ -232,16 +278,8 @@ def test_deep_research_run_can_be_approved_and_exported(tmp_path):
         assert approve_resp.json()["phase"] == "collecting"
 
     asyncio.run(
-        handle_research_phase_job(
-            {
-                "id": 12,
-                "payload": {
-                    "session_id": session_id,
-                    "phase": "collecting",
-                    "checkpoint_id": session.latest_checkpoint_id,
-                    "policy_version": 1,
-                },
-            },
+        _drain_research_phase(
+            research_queue, monkeypatch, expected_phase="collecting",
             research_db_path=research_db_path,
             outputs_dir=outputs_dir,
         )
@@ -251,9 +289,12 @@ def test_deep_research_run_can_be_approved_and_exported(tmp_path):
     assert session is not None
     assert session.phase == "awaiting_source_review"
     assert session.latest_checkpoint_id is not None
-    assert (outputs_dir / "research" / session_id / "source_registry.json").exists()
-    assert (outputs_dir / "research" / session_id / "evidence_notes.jsonl").exists()
-    assert (outputs_dir / "research" / session_id / "collection_summary.json").exists()
+    _assert_artifacts_exist(
+        db,
+        outputs_dir,
+        session_id,
+        {"source_registry.json", "evidence_notes.jsonl", "collection_summary.json"},
+    )
     source_registry = ResearchArtifactStore(base_dir=outputs_dir, db=db).read_json(
         session_id=session_id,
         artifact_name="source_registry.json",
@@ -312,16 +353,8 @@ def test_deep_research_run_can_be_approved_and_exported(tmp_path):
             }
 
     asyncio.run(
-        handle_research_phase_job(
-            {
-                "id": 13,
-                "payload": {
-                    "session_id": session_id,
-                    "phase": "synthesizing",
-                    "checkpoint_id": session.latest_checkpoint_id,
-                    "policy_version": 1,
-                },
-            },
+        _drain_research_phase(
+            research_queue, monkeypatch, expected_phase="synthesizing",
             research_db_path=research_db_path,
             outputs_dir=outputs_dir,
             synthesizer=ResearchSynthesizer(synthesis_provider=StubSynthesisProvider()),
@@ -332,10 +365,12 @@ def test_deep_research_run_can_be_approved_and_exported(tmp_path):
     assert session is not None
     assert session.phase == "awaiting_outline_review"
     assert session.latest_checkpoint_id is not None
-    assert (outputs_dir / "research" / session_id / "outline_v1.json").exists()
-    assert (outputs_dir / "research" / session_id / "claims.json").exists()
-    assert (outputs_dir / "research" / session_id / "report_v1.md").exists()
-    assert (outputs_dir / "research" / session_id / "synthesis_summary.json").exists()
+    _assert_artifacts_exist(
+        db,
+        outputs_dir,
+        session_id,
+        {"outline_v1.json", "claims.json", "report_v1.md", "synthesis_summary.json"},
+    )
     synthesis_summary = store.read_json(session_id=session_id, artifact_name="synthesis_summary.json")
     assert synthesis_summary is not None
     assert synthesis_summary["mode"] == "llm_backed"
@@ -349,16 +384,8 @@ def test_deep_research_run_can_be_approved_and_exported(tmp_path):
         assert approve_outline_resp.json()["phase"] == "packaging"
 
     asyncio.run(
-        handle_research_phase_job(
-            {
-                "id": 14,
-                "payload": {
-                    "session_id": session_id,
-                    "phase": "packaging",
-                    "checkpoint_id": session.latest_checkpoint_id,
-                    "policy_version": 1,
-                },
-            },
+        _drain_research_phase(
+            research_queue, monkeypatch, expected_phase="packaging",
             research_db_path=research_db_path,
             outputs_dir=outputs_dir,
         )
@@ -404,13 +431,13 @@ def test_deep_research_run_can_be_approved_and_exported(tmp_path):
     export = adapter.export(package, format="md")
     assert export.status == "ready"
     assert export.content.startswith(b"# Research Report")
-    assert (outputs_dir / "research" / session_id / "bundle.json").exists()
+    _assert_artifacts_exist(db, outputs_dir, session_id, {"bundle.json"})
 
 
 def test_deep_research_run_creation_persists_chat_handoff(tmp_path, monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import research_runs
-    from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
     from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
     from tldw_Server_API.app.core.Research.service import ResearchService
 
     class DummyJobs:
@@ -893,26 +920,24 @@ def test_deep_research_run_controls_support_pause_resume_cancel_and_progress_pol
     assert jobs.cancelled == [(52, "research_cancel_requested")]
 
 
-def test_deep_research_live_progress_stream_reports_checkpoint_and_terminal_events(tmp_path, monkeypatch):
+def test_deep_research_live_progress_stream_reports_checkpoint_and_terminal_events(tmp_path, monkeypatch, research_queue):
     from tldw_Server_API.app.api.v1.endpoints import research_runs
     from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
     from tldw_Server_API.app.core.Research.artifact_store import ResearchArtifactStore
-    from tldw_Server_API.app.core.Research.jobs import handle_research_phase_job
     from tldw_Server_API.app.core.Research.service import ResearchService
 
-    class DummyJobs:
-        def create_job(self, **kwargs):
-            return {"id": 11, "uuid": "job-11", "status": "queued", **kwargs}
 
     monkeypatch.setenv("RESEARCH_RUNS_SSE_POLL_INTERVAL", "0.05")
-    monkeypatch.setenv("RESEARCH_RUNS_SSE_TEST_MAX_SECONDS", "5.0")
+    # The bounded join below owns the assertion timeout; a producer-side wall
+    # clock cap would make terminal delivery depend on CI runner load.
+    monkeypatch.setenv("RESEARCH_RUNS_SSE_TEST_MAX_SECONDS", "0")
 
     research_db_path = tmp_path / "research.db"
     outputs_dir = tmp_path / "outputs"
     service = ResearchService(
         research_db_path=research_db_path,
         outputs_dir=outputs_dir,
-        job_manager=DummyJobs(),
+        job_manager=research_queue,
     )
 
     app = FastAPI()
@@ -936,27 +961,51 @@ def test_deep_research_live_progress_stream_reports_checkpoint_and_terminal_even
         assert create_resp.status_code == 200
         session_id = create_resp.json()["id"]
 
+    stream_cursor_ready = threading.Event()
+    expected_session_id = session_id
+    original_list_run_events_after = ResearchService.list_run_events_after
+
+    def gated_list_run_events_after(
+        self,
+        *,
+        owner_user_id: str,
+        session_id: str,
+        after_id: int,
+        limit: int | None = None,
+    ):
+        rows = original_list_run_events_after(
+            self,
+            owner_user_id=owner_user_id,
+            session_id=session_id,
+            after_id=after_id,
+            limit=limit,
+        )
+        if self is service and session_id == expected_session_id and after_id == 0:
+            stream_cursor_ready.set()
+        return rows
+
+    monkeypatch.setattr(
+        ResearchService,
+        "list_run_events_after",
+        gated_list_run_events_after,
+    )
+
     events: list[dict[str, object]] = []
     snapshot_seen = threading.Event()
     stream_thread = threading.Thread(
         target=_collect_sse_events,
         args=(app, f"/api/v1/research/runs/{session_id}/events/stream", events, snapshot_seen),
+        kwargs={"stop_when": lambda event, _sink: event["event"] == "terminal"},
         daemon=True,
     )
     stream_thread.start()
-    time.sleep(0.2)
+    assert stream_cursor_ready.wait(timeout=5.0), (
+        "SSE producer did not establish its initial event cursor"
+    )
 
     asyncio.run(
-        handle_research_phase_job(
-            {
-                "id": 11,
-                "payload": {
-                    "session_id": session_id,
-                    "phase": "drafting_plan",
-                    "checkpoint_id": None,
-                    "policy_version": 1,
-                },
-            },
+        _drain_research_phase(
+            research_queue, monkeypatch, expected_phase="drafting_plan",
             research_db_path=research_db_path,
             outputs_dir=outputs_dir,
         )
@@ -976,16 +1025,8 @@ def test_deep_research_live_progress_stream_reports_checkpoint_and_terminal_even
         assert approve_resp.status_code == 200
 
     asyncio.run(
-        handle_research_phase_job(
-            {
-                "id": 12,
-                "payload": {
-                    "session_id": session_id,
-                    "phase": "collecting",
-                    "checkpoint_id": session.latest_checkpoint_id,
-                    "policy_version": 1,
-                },
-            },
+        _drain_research_phase(
+            research_queue, monkeypatch, expected_phase="collecting",
             research_db_path=research_db_path,
             outputs_dir=outputs_dir,
         )
@@ -1010,16 +1051,8 @@ def test_deep_research_live_progress_stream_reports_checkpoint_and_terminal_even
     assert evidence_notes is not None
 
     asyncio.run(
-        handle_research_phase_job(
-            {
-                "id": 13,
-                "payload": {
-                    "session_id": session_id,
-                    "phase": "synthesizing",
-                    "checkpoint_id": session.latest_checkpoint_id,
-                    "policy_version": 1,
-                },
-            },
+        _drain_research_phase(
+            research_queue, monkeypatch, expected_phase="synthesizing",
             research_db_path=research_db_path,
             outputs_dir=outputs_dir,
             synthesizer=_build_stub_synthesizer(source_registry["sources"][0], evidence_notes[0]),
@@ -1039,16 +1072,8 @@ def test_deep_research_live_progress_stream_reports_checkpoint_and_terminal_even
         assert approve_outline_resp.status_code == 200
 
     asyncio.run(
-        handle_research_phase_job(
-            {
-                "id": 14,
-                "payload": {
-                    "session_id": session_id,
-                    "phase": "packaging",
-                    "checkpoint_id": session.latest_checkpoint_id,
-                    "policy_version": 1,
-                },
-            },
+        _drain_research_phase(
+            research_queue, monkeypatch, expected_phase="packaging",
             research_db_path=research_db_path,
             outputs_dir=outputs_dir,
         )
@@ -1071,18 +1096,15 @@ def test_deep_research_live_progress_stream_reports_checkpoint_and_terminal_even
 
     terminal_event = next(item for item in reversed(events) if item["event"] == "terminal")
     assert terminal_event["data"]["status"] == "completed"
+    assert terminal_event["data"]["replayed"] is False
 
 
-def test_deep_research_live_progress_stream_reconnect_replays_only_missed_events(tmp_path, monkeypatch):
+def test_deep_research_live_progress_stream_reconnect_replays_only_missed_events(tmp_path, monkeypatch, research_queue):
     from tldw_Server_API.app.api.v1.endpoints import research_runs
     from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
     from tldw_Server_API.app.core.Research.artifact_store import ResearchArtifactStore
-    from tldw_Server_API.app.core.Research.jobs import handle_research_phase_job
     from tldw_Server_API.app.core.Research.service import ResearchService
 
-    class DummyJobs:
-        def create_job(self, **kwargs):
-            return {"id": 21, "uuid": "job-21", "status": "queued", **kwargs}
 
     monkeypatch.setenv("RESEARCH_RUNS_SSE_POLL_INTERVAL", "0.05")
     monkeypatch.setenv("RESEARCH_RUNS_SSE_TEST_MAX_SECONDS", "5.0")
@@ -1092,7 +1114,7 @@ def test_deep_research_live_progress_stream_reconnect_replays_only_missed_events
     service = ResearchService(
         research_db_path=research_db_path,
         outputs_dir=outputs_dir,
-        job_manager=DummyJobs(),
+        job_manager=research_queue,
     )
 
     app = FastAPI()
@@ -1134,16 +1156,8 @@ def test_deep_research_live_progress_stream_reconnect_replays_only_missed_events
     time.sleep(0.2)
 
     asyncio.run(
-        handle_research_phase_job(
-            {
-                "id": 21,
-                "payload": {
-                    "session_id": session_id,
-                    "phase": "drafting_plan",
-                    "checkpoint_id": None,
-                    "policy_version": 1,
-                },
-            },
+        _drain_research_phase(
+            research_queue, monkeypatch, expected_phase="drafting_plan",
             research_db_path=research_db_path,
             outputs_dir=outputs_dir,
         )
@@ -1171,16 +1185,8 @@ def test_deep_research_live_progress_stream_reconnect_replays_only_missed_events
         assert approve_plan_resp.status_code == 200
 
     asyncio.run(
-        handle_research_phase_job(
-            {
-                "id": 22,
-                "payload": {
-                    "session_id": session_id,
-                    "phase": "collecting",
-                    "checkpoint_id": session.latest_checkpoint_id,
-                    "policy_version": 1,
-                },
-            },
+        _drain_research_phase(
+            research_queue, monkeypatch, expected_phase="collecting",
             research_db_path=research_db_path,
             outputs_dir=outputs_dir,
         )
@@ -1204,16 +1210,8 @@ def test_deep_research_live_progress_stream_reconnect_replays_only_missed_events
     assert evidence_notes is not None
 
     asyncio.run(
-        handle_research_phase_job(
-            {
-                "id": 23,
-                "payload": {
-                    "session_id": session_id,
-                    "phase": "synthesizing",
-                    "checkpoint_id": session.latest_checkpoint_id,
-                    "policy_version": 1,
-                },
-            },
+        _drain_research_phase(
+            research_queue, monkeypatch, expected_phase="synthesizing",
             research_db_path=research_db_path,
             outputs_dir=outputs_dir,
             synthesizer=_build_stub_synthesizer(source_registry["sources"][0], evidence_notes[0]),
@@ -1232,16 +1230,8 @@ def test_deep_research_live_progress_stream_reconnect_replays_only_missed_events
         assert approve_outline_resp.status_code == 200
 
     asyncio.run(
-        handle_research_phase_job(
-            {
-                "id": 24,
-                "payload": {
-                    "session_id": session_id,
-                    "phase": "packaging",
-                    "checkpoint_id": session.latest_checkpoint_id,
-                    "policy_version": 1,
-                },
-            },
+        _drain_research_phase(
+            research_queue, monkeypatch, expected_phase="packaging",
             research_db_path=research_db_path,
             outputs_dir=outputs_dir,
         )

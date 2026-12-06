@@ -1,4 +1,154 @@
 {
+  "onboarding_loginSettingsError": {
+    "message": "Login settings could not be opened. Try again."
+  },
+  "managePrompts_structured_blockEditor_nameLabel": {
+    "message": "Block name"
+  },
+  "managePrompts_structured_blockEditor_roleLabel": {
+    "message": "Block role"
+  },
+  "managePrompts_structured_blockEditor_sectionKey": {
+    "message": "Section key"
+  },
+  "managePrompts_structured_blockEditor_contentLabel": {
+    "message": "Block content"
+  },
+  "managePrompts_structured_blockEditor_enabledLabel": {
+    "message": "Block enabled"
+  },
+  "managePrompts_structured_blockEditor_templateLabel": {
+    "message": "Block uses variables"
+  },
+  "managePrompts_structured_blockList_edit": {
+    "message": "Edit {{name}} block"
+  },
+  "managePrompts_structured_blockList_moveUp": {
+    "message": "Move {{name}} up"
+  },
+  "managePrompts_structured_blockList_moveDown": {
+    "message": "Move {{name}} down"
+  },
+  "managePrompts_structured_blockList_remove": {
+    "message": "Remove {{name}}"
+  },
+  "managePrompts_structured_blockList_number": {
+    "message": "Block {{index}}"
+  },
+  "managePrompts_structured_blockList_disabled": {
+    "message": " • disabled"
+  },
+  "managePrompts_structured_variables_number": {
+    "message": "Variable {{index}}"
+  },
+  "managePrompts_structured_variables_unnamed": {
+    "message": "variable {{index}}"
+  },
+  "managePrompts_structured_variables_remove": {
+    "message": "Remove {{name}}"
+  },
+  "managePrompts_structured_variables_nameLabel": {
+    "message": "Variable name"
+  },
+  "managePrompts_structured_variables_inputTypeLabel": {
+    "message": "Variable input type"
+  },
+  "managePrompts_structured_variables_label": {
+    "message": "Label"
+  },
+  "managePrompts_structured_variables_labelLabel": {
+    "message": "Variable label"
+  },
+  "managePrompts_structured_variables_maxLength": {
+    "message": "Maximum length"
+  },
+  "managePrompts_structured_variables_maxLengthLabel": {
+    "message": "Variable maximum length"
+  },
+  "managePrompts_structured_variables_description": {
+    "message": "Description"
+  },
+  "managePrompts_structured_variables_descriptionLabel": {
+    "message": "Variable description"
+  },
+  "managePrompts_structured_variables_options": {
+    "message": "Options, one per line"
+  },
+  "managePrompts_structured_variables_optionsLabel": {
+    "message": "Variable options"
+  },
+  "managePrompts_structured_variables_savedDefaultToggleLabel": {
+    "message": "Use a saved starter default for {{name}}"
+  },
+  "managePrompts_structured_variables_saveDefault": {
+    "message": "Save a starter default"
+  },
+  "managePrompts_structured_variables_savedDefault": {
+    "message": "Starter default (saved)"
+  },
+  "managePrompts_structured_variables_savedDefaultLabel": {
+    "message": "Starter default for {{name}} (saved)"
+  },
+  "managePrompts_structured_variables_requiredLabel": {
+    "message": "Variable required"
+  },
+  "managePrompts_structured_variables_runtimeDescription": {
+    "message": "Current inputs used only for this preview. They are not saved."
+  },
+  "managePrompts_structured_variables_previewDescription": {
+    "message": "Sample values passed to the backend preview endpoint."
+  },
+  "managePrompts_structured_variables_currentValue": {
+    "message": "{{name}} current value (not saved)"
+  },
+  "managePrompts_structured_variables_currentValueLabel": {
+    "message": "Current value for {{name}} (not saved)"
+  },
+  "managePrompts_recipe_starterTitle": {
+    "message": "Structured recipe"
+  },
+  "managePrompts_recipe_starterDescription": {
+    "message": "Start with ordered blocks, labels, variables, and editable default instructions."
+  },
+  "managePrompts_recipe_starterAction": {
+    "message": "Build a recipe"
+  },
+  "servicePrompts_definitions_writingFeedbackMood_label": {
+    "message": "Writing feedback: Mood"
+  },
+  "servicePrompts_definitions_writingFeedbackMood_description": {
+    "message": "Controls mood classification guidance. The seven allowed moods, one-word response, passage and provider settings remain fixed."
+  },
+  "servicePrompts_definitions_writingFeedbackEcho_label": {
+    "message": "Writing feedback: Echo"
+  },
+  "servicePrompts_definitions_writingFeedbackEcho_description": {
+    "message": "Controls the five reader reactions. Persona identities, rotation, passage and provider settings remain fixed."
+  },
+  "servicePrompts_workflows_writingFeedback": {
+    "message": "Writing Playground feedback"
+  },
+  "servicePrompts_parts_classifierGuidance": {
+    "message": "Classifier guidance"
+  },
+  "servicePrompts_parts_classificationSemantics": {
+    "message": "Classification instructions"
+  },
+  "servicePrompts_parts_alexSystem": {
+    "message": "Alex instructions"
+  },
+  "servicePrompts_parts_samSystem": {
+    "message": "Sam instructions"
+  },
+  "servicePrompts_parts_maxSystem": {
+    "message": "Max instructions"
+  },
+  "servicePrompts_parts_rileySystem": {
+    "message": "Riley instructions"
+  },
+  "servicePrompts_parts_jordanSystem": {
+    "message": "Jordan instructions"
+  },
   "navigation_serverAndAuth": {
     "message": "Server & Auth"
   },
@@ -19,6 +169,36 @@
   },
   "chatDictionariesNav": {
     "message": "Chat Dictionaries"
+  },
+  "chatbooksPlayground_title": {
+    "message": "Chatbooks Backup & Import"
+  },
+  "chatbooksPlayground_subtitle": {
+    "message": "Back up and restore account data, with selective export available when you need a smaller archive."
+  },
+  "chatbooksPlayground_backupAllMode": {
+    "message": "Backup supported account data"
+  },
+  "chatbooksPlayground_backupAllScope": {
+    "message": "Backup all scope"
+  },
+  "chatbooksPlayground_backupAllCta": {
+    "message": "Backup all"
+  },
+  "chatbooksPlayground_exportSelectedCta": {
+    "message": "Export selected"
+  },
+  "chatbooksPlayground_incompleteExportList": {
+    "message": "Could not load all {{label}}. Retry, select individual items, or use Backup all."
+  },
+  "chatbooksPlayground_archiveRestoreDefaults": {
+    "message": "Archive restore defaults"
+  },
+  "chatbooksPlayground_jobPostWriteVerification": {
+    "message": "Post-write verification"
+  },
+  "chatbooksPlayground_verified": {
+    "message": "Verified"
   },
   "charactersNav": {
     "message": "Characters"
@@ -383,6 +563,12 @@
   "generalSettings_systemData_export_button": {
     "message": "Export Data"
   },
+  "generalSettings_systemData_export_description": {
+    "message": "Exports a JSON backup of local chats, their attached files, prompts, model nicknames, and custom models."
+  },
+  "generalSettings_systemData_export_error": {
+    "message": "Backup failed. Select Export Data to try again."
+  },
   "generalSettings_systemData_export_success": {
     "message": "Export Success"
   },
@@ -399,19 +585,31 @@
     "message": "Import Error"
   },
   "generalSettings_chatbooks_heading": {
-    "message": "Chatbooks"
+    "message": "Chatbooks settings"
   },
   "generalSettings_chatbooks_subheading": {
-    "message": "Export conversations into portable archives, or import them later."
+    "message": "Use Backup & Import for complete account backups and archive imports. Settings keeps only a selected-conversation export shortcut."
   },
   "generalSettings_chatbooks_unavailable": {
     "message": "Chatbooks are not available on this server."
   },
+  "generalSettings_chatbooks_fullFlowTitle": {
+    "message": "Full backup and archive import"
+  },
+  "generalSettings_chatbooks_fullFlowDescription": {
+    "message": "Complete account backups and archive imports live in the dedicated Backup & Import workflow."
+  },
+  "generalSettings_chatbooks_openBackupImport": {
+    "message": "Open Backup & Import"
+  },
   "generalSettings_chatbooks_exportTitle": {
-    "message": "Export chatbook"
+    "message": "Selective conversation export"
+  },
+  "generalSettings_chatbooks_exportScopeNote": {
+    "message": "Exports only the conversation IDs listed here. This is not a full account backup."
   },
   "generalSettings_chatbooks_exportName": {
-    "message": "Chatbook name"
+    "message": "Conversation export name"
   },
   "generalSettings_chatbooks_exportDescription": {
     "message": "Short description"
@@ -420,91 +618,37 @@
     "message": "Conversation IDs (comma-separated)"
   },
   "generalSettings_chatbooks_includeMedia": {
-    "message": "Include media"
+    "message": "Include selected conversation media"
   },
   "generalSettings_chatbooks_includeEmbeddings": {
-    "message": "Include embeddings"
+    "message": "Include selected conversation embeddings"
   },
   "generalSettings_chatbooks_includeGenerated": {
-    "message": "Include generated docs"
+    "message": "Include selected generated conversation content"
   },
   "generalSettings_chatbooks_runAsync": {
     "message": "Run as background job"
   },
   "generalSettings_chatbooks_exportButton": {
-    "message": "Export chatbook"
-  },
-  "generalSettings_chatbooks_noExportJobs": {
-    "message": "No export jobs yet."
-  },
-  "generalSettings_chatbooks_download": {
-    "message": "Download"
-  },
-  "generalSettings_chatbooks_importTitle": {
-    "message": "Import chatbook"
-  },
-  "generalSettings_chatbooks_conflictSkip": {
-    "message": "Skip conflicts"
-  },
-  "generalSettings_chatbooks_conflictOverwrite": {
-    "message": "Overwrite existing"
-  },
-  "generalSettings_chatbooks_conflictRename": {
-    "message": "Rename imported"
-  },
-  "generalSettings_chatbooks_conflictMerge": {
-    "message": "Merge when possible"
-  },
-  "generalSettings_chatbooks_prefixImported": {
-    "message": "Prefix imported"
-  },
-  "generalSettings_chatbooks_importMedia": {
-    "message": "Import media"
-  },
-  "generalSettings_chatbooks_importEmbeddings": {
-    "message": "Import embeddings"
-  },
-  "generalSettings_chatbooks_importButton": {
-    "message": "Import chatbook"
-  },
-  "generalSettings_chatbooks_noImportJobs": {
-    "message": "No import jobs yet."
-  },
-  "generalSettings_chatbooks_importedCount": {
-    "message": "{{count}} items imported"
-  },
-  "generalSettings_chatbooks_jobsError": {
-    "message": "Unable to load chatbook jobs"
+    "message": "Export selected conversations"
   },
   "generalSettings_chatbooks_exportMissingIds": {
     "message": "Add at least one conversation ID."
   },
   "generalSettings_chatbooks_exportDescriptionFallback": {
-    "message": "Chatbook export"
+    "message": "Selective conversation export"
   },
   "generalSettings_chatbooks_exportQueued": {
-    "message": "Export job created"
+    "message": "Selective conversation export job created"
   },
   "generalSettings_chatbooks_exportComplete": {
-    "message": "Chatbook export complete"
+    "message": "Selective conversation export complete"
   },
   "generalSettings_chatbooks_exportError": {
-    "message": "Chatbook export failed"
-  },
-  "generalSettings_chatbooks_downloadError": {
-    "message": "Download failed"
-  },
-  "generalSettings_chatbooks_importQueued": {
-    "message": "Import job created"
-  },
-  "generalSettings_chatbooks_importComplete": {
-    "message": "Chatbook import complete"
-  },
-  "generalSettings_chatbooks_importError": {
-    "message": "Chatbook import failed"
+    "message": "Selective conversation export failed"
   },
   "generalSettings_chatbooks_defaultName": {
-    "message": "Chatbook {{date}}"
+    "message": "Conversation export {{date}}"
   },
   "generalSettings_sidepanelRag_heading": {
     "message": "Retrieval Settings"
@@ -519,7 +663,7 @@
     "message": "Content size (default 4028)"
   },
   "generalSettings_webSearch_heading": {
-    "message": "Manage Web Search"
+    "message": "Manage web search"
   },
   "generalSettings_webSearch_searchMode_label": {
     "message": "Perform Simple Internet Search"
@@ -690,7 +834,7 @@
     "message": "Segmentation embeddings model"
   },
   "generalSettings_empty_connectTitle": {
-    "message": "Connect tldw Assistant to your server"
+    "message": "Connect tldw to your server"
   },
   "generalSettings_empty_connectDescription": {
     "message": "Some settings only take effect when your tldw server is reachable. Connect your server to get the full experience."
@@ -702,7 +846,7 @@
     "message": "Use Diagnostics to confirm your server is healthy before trying advanced tools."
   },
   "generalSettings_empty_title": {
-    "message": "Tune how tldw Assistant behaves"
+    "message": "Tune how tldw behaves"
   },
   "generalSettings_empty_description": {
     "message": "Adjust defaults for the Web UI, sidepanel, speech, search, and data handling from one place."
@@ -1107,7 +1251,7 @@
     "message": "Enable or Disable Server Integration Globally"
   },
   "ollamaSettings_settings_globalEnable_warning": {
-    "message": "By disabling the server integration globally, tldw Browser_Assistant won't fetch models from the server. You can still add providers from the <anchor>OpenAI compatible API</anchor> section if needed."
+    "message": "By disabling the server integration globally, tldw won't fetch models from the server. You can still add providers from the <anchor>OpenAI compatible API</anchor> section if needed."
   },
   "ollamaSettings_settings_advanced_label": {
     "message": "Advanced Server URL Configuration"
@@ -1146,10 +1290,10 @@
     "message": "If you have connection issues with the server, you can configure a custom origin URL. To learn more about the configuration, <anchor>click here</anchor>."
   },
   "manageSearch_title": {
-    "message": "Manage Web Search"
+    "message": "Manage web search"
   },
   "manageSearch_heading": {
-    "message": "Configure Web Search"
+    "message": "Configure web search"
   },
   "about_title": {
     "message": "About"
@@ -1158,13 +1302,13 @@
     "message": "About"
   },
   "about_chromeVersion": {
-    "message": "tldw Browser_Assistant Version"
+    "message": "tldw Version"
   },
   "about_ollamaVersion": {
     "message": "Server Version"
   },
   "about_support": {
-    "message": "You can support the tldw Browser_Assistant project by donating or sponsoring through the following platforms:"
+    "message": "You can support the tldw project by donating or sponsoring through the following platforms:"
   },
   "about_koFi": {
     "message": "Support on Ko-fi"
@@ -1305,7 +1449,7 @@
     "message": "{{count}} characters found"
   },
   "manageCharacters_confirm_delete": {
-    "message": "Are you sure you want to delete this character? This action cannot be undone."
+    "message": "Move this character to Trash? You can restore it later."
   },
   "manageCharacters_conversations_title": {
     "message": "Conversations for {{name}}"
@@ -1607,6 +1751,9 @@
   "manageCharacters_notification_deletedSuccess": {
     "message": "Character deleted"
   },
+  "manageCharacters_notification_deletedWithUndo": {
+    "message": "Character {{name}} moved to Trash"
+  },
   "manageCharacters_notification_defaultSet": {
     "message": "Default character set"
   },
@@ -1743,7 +1890,7 @@
     "message": "Enter System Prompt"
   },
   "rag_prompt_webSearchPrompt": {
-    "message": "Web Search Prompt"
+    "message": "Web search prompt"
   },
   "rag_prompt_webSearchPromptHelp": {
     "message": "Do not remove `{search_results}` from the prompt."
@@ -1752,19 +1899,19 @@
     "message": "Please enter a web search prompt"
   },
   "rag_prompt_webSearchPromptPlaceholder": {
-    "message": "Enter Web Search Prompt"
+    "message": "Enter web search prompt"
   },
   "rag_prompt_webSearchFollowUpPrompt": {
-    "message": "Web Search Follow Up Prompt"
+    "message": "Web search follow-up prompt"
   },
   "rag_prompt_webSearchFollowUpPromptHelp": {
     "message": "Do not remove `{chat_history}` and `{question}` from the prompt."
   },
   "rag_prompt_webSearchFollowUpPromptError": {
-    "message": "Please input your Web Search Follow Up Prompt!"
+    "message": "Please enter your web search follow-up prompt."
   },
   "rag_prompt_webSearchFollowUpPromptPlaceholder": {
-    "message": "Your Web Search Follow Up Prompt"
+    "message": "Your web search follow-up prompt"
   },
   "chunkingPlayground_nav": {
     "message": "Chunking Playground"
@@ -2256,7 +2403,7 @@
     "message": "Host permission granted for {{origin}}"
   },
   "onboarding_title": {
-    "message": "Welcome to tldw Browser Assistant— Let’s get you connected"
+    "message": "Welcome to tldw — Let’s get you connected"
   },
   "onboarding_description": {
     "message": "Connect this extension to your tldw server (a separate app running on your machine or server). We’ll walk through adding the URL, API key, and checking that everything is reachable."
@@ -2317,6 +2464,27 @@
   },
   "onboarding_apiKey_placeholder": {
     "message": "Enter your API key (or use the default demo key THIS-IS-A-SECURE-KEY-123-REPLACE-ME for local single-user setups)"
+  },
+  "onboarding_rememberApiKey_label": {
+    "message": "Remember on this device"
+  },
+  "onboarding_rememberApiKey_deviceHelp": {
+    "message": "Stores this API key in this browser until you disconnect or clear browser data. Turn this off on a shared device."
+  },
+  "onboarding_rememberApiKey_sessionHelp": {
+    "message": "Keep signed in until this browser closes."
+  },
+  "onboarding_rememberApiKey_deviceFallback": {
+    "message": "Couldn’t remember the key on this device; it will be kept until this browser closes."
+  },
+  "onboarding_rememberApiKey_memoryFallback": {
+    "message": "This key is available only on this page and will be lost on reload."
+  },
+  "onboarding_rememberApiKey_cookieSession": {
+    "message": "Connected securely through this WebUI."
+  },
+  "onboarding_rememberApiKey_cookieSessionHelp": {
+    "message": "Your API key stays on the server and is not stored in this browser."
   },
   "onboarding_username_label": {
     "message": "Username"
@@ -2564,6 +2732,27 @@
   "tldw_fields_apiKey_extra": {
     "message": "Your tldw_server API key for authentication. For local single-user demos, you can use the default key THIS-IS-A-SECURE-KEY-123-REPLACE-ME unless you have changed it on the server."
   },
+  "tldw_rememberApiKey_label": {
+    "message": "Remember on this device"
+  },
+  "tldw_rememberApiKey_deviceHelp": {
+    "message": "Stores this API key in this browser until you disconnect or clear browser data. Turn this off on a shared device."
+  },
+  "tldw_rememberApiKey_sessionHelp": {
+    "message": "Keep signed in until this browser closes."
+  },
+  "tldw_rememberApiKey_deviceFallback": {
+    "message": "Couldn’t remember the key on this device; it will be kept until this browser closes."
+  },
+  "tldw_rememberApiKey_memoryFallback": {
+    "message": "This key is available only on this page and will be lost on reload."
+  },
+  "tldw_rememberApiKey_cookieSession": {
+    "message": "Connected securely through this WebUI."
+  },
+  "tldw_rememberApiKey_cookieSessionHelp": {
+    "message": "Your API key stays on the server and is not stored in this browser."
+  },
   "tldw_fields_username_label": {
     "message": "Username"
   },
@@ -2705,6 +2894,12 @@
   "tldw_loginRequired_description": {
     "message": "Please login with your tldw_server credentials"
   },
+  "tldw_cookieNotKept_title": {
+    "message": "The sign-in cookie was not kept or not accepted"
+  },
+  "tldw_cookieNotKept_description": {
+    "message": "Automatic sign-in stopped. Enter your API key below to connect. Only if you reach tldw solely over http://localhost or http://127.0.0.1, you can instead restart the server with SESSION_COOKIE_SECURE=0 (it applies to the whole server) and reload this page."
+  },
   "tldw_loggedIn_title": {
     "message": "Logged In"
   },
@@ -2755,6 +2950,9 @@
   },
   "tldw_logout_failed": {
     "message": "Logout failed"
+  },
+  "tldw_logout_unconfirmed": {
+    "message": "The server did not confirm sign-out. This session may still be active."
   },
   "evaluations_title": {
     "message": "Evaluations playground"
@@ -3171,7 +3369,7 @@
     "message": "https://github.com/rmusser01/tldw_browser_assistant"
   },
   "chatbooksNav": {
-    "message": "Chatbooks"
+    "message": "Chatbooks settings"
   },
   "generalSettings_settings_stickyChatInput_label": {
     "message": "Keep chat input visible while scrolling"
@@ -3241,6 +3439,93 @@
   },
   "quickIngestSettings_presetHint": {
     "message": "Changes apply the next time you open Quick Ingest."
+  },
+  "quickIngestSettings_presetChoice": {
+    "message": "Preset to edit"
+  },
+  "quickIngestSettings_defaultsHint": {
+    "message": "Edits are saved for future ingests that use this preset."
+  },
+  "quickIngestSettings_editorTitle": {
+    "message": "{{preset}} preset"
+  },
+  "quickIngestSettings_destination": {
+    "message": "Destination"
+  },
+  "quickIngestSettings_saveToMedia": {
+    "message": "Save to Media"
+  },
+  "quickIngestSettings_createDrafts": {
+    "message": "Create review drafts"
+  },
+  "quickIngestSettings_extractOnly": {
+    "message": "Extract without saving"
+  },
+  "quickIngestSettings_draftHelp": {
+    "message": "Review extracted content in this browser before saving it to Media."
+  },
+  "quickIngestSettings_extractHelp": {
+    "message": "Extract the source content without creating a Media record."
+  },
+  "quickIngestSettings_mediaHelp": {
+    "message": "Completed sources are saved directly to Media."
+  },
+  "quickIngestSettings_providerNeeded": {
+    "message": "Choose an analysis provider or turn off Analysis before using this preset."
+  },
+  "quickIngestSettings_providerHelp": {
+    "message": "Choose a configured provider or enter its name."
+  },
+  "quickIngestSettings_sourceFormats": {
+    "message": "Source formats"
+  },
+  "quickIngestSettings_speakers": {
+    "message": "Identify speakers in audio"
+  },
+  "quickIngestSettings_scans": {
+    "message": "Read text from scanned documents"
+  },
+  "quickIngestSettings_captions": {
+    "message": "Use video captions"
+  },
+  "quickIngestSettings_saveFailed": {
+    "message": "Could not save the preset change. Try again."
+  },
+  "quickIngestSettings_resetFailed": {
+    "message": "Could not reset the presets. Try again."
+  },
+  "quickIngestSettings_undoFailed": {
+    "message": "Could not restore the presets. Try Undo again."
+  },
+  "quickIngestSettings_resetOne": {
+    "message": "Reset {{preset}} preset"
+  },
+  "quickIngestSettings_resetOneNotice": {
+    "message": "{{preset}} reset to defaults."
+  },
+  "quickIngestSettings_resetManyNotice": {
+    "message": "{{presets}} reset to defaults."
+  },
+  "quickIngestSettings_undo": {
+    "message": "Undo"
+  },
+  "quickIngestSettings_restored": {
+    "message": "Previous preset settings restored."
+  },
+  "quickIngestSettings_sharedOcr": {
+    "message": "These text recognition settings apply across presets."
+  },
+  "quickIngestSettings_advancedSearch": {
+    "message": "Search advanced fields"
+  },
+  "quickIngestSettings_advancedNoMatches": {
+    "message": "No matching advanced fields."
+  },
+  "quickIngestSettings_unset": {
+    "message": "Unset"
+  },
+  "quickIngestSettings_unsetField": {
+    "message": "Unset {{field}}"
   },
   "quickIngestSettings_resetAll": {
     "message": "Reset all presets"
@@ -5854,5 +6139,695 @@
   },
   "dataManagement_description": {
     "message": "Export, import, sync, or reset local extension and WebUI data."
+  },
+  "navigation_setupRecovery": {
+    "message": "Setup & Recovery"
+  },
+  "navigation_preferencesWorkflow": {
+    "message": "Preferences & Workflow"
+  },
+  "navigation_dataAdmin": {
+    "message": "Data & Administration"
+  },
+  "preferencesSettings_navTitle": {
+    "message": "Preferences"
+  },
+  "preferencesSettings_title": {
+    "message": "General preferences"
+  },
+  "setupRecovery_title": {
+    "message": "Setup & Recovery"
+  },
+  "chatbooksPlayground_exportTitle": {
+    "message": "Create backup"
+  },
+  "chatbooksPlayground_exportMode": {
+    "message": "Export mode"
+  },
+  "chatbooksPlayground_selectiveMode": {
+    "message": "Selective export"
+  },
+  "chatbooksPlayground_backupAllTitle": {
+    "message": "Backup supported account data"
+  },
+  "chatbooksPlayground_backupAllDescription": {
+    "message": "Includes all restorable account records, stored media artifacts, embeddings, generated content, and pointer metadata tracked by tldw."
+  },
+  "chatbooksPlayground_scopeLoadError": {
+    "message": "Unable to load backup scope"
+  },
+  "chatbooksPlayground_scopeTotal": {
+    "message": "Total items"
+  },
+  "chatbooksPlayground_scopePointerOnly": {
+    "message": "Pointer-only items"
+  },
+  "chatbooksPlayground_scopeSensitive": {
+    "message": "Sensitive categories"
+  },
+  "chatbooksPlayground_scopeWarnings": {
+    "message": "Warnings"
+  },
+  "chatbooksPlayground_scopeEstimatedSize": {
+    "message": "Estimated size"
+  },
+  "chatbooksPlayground_scopeLoading": {
+    "message": "Loading backup scope..."
+  },
+  "chatbooksPlayground_scopeEmpty": {
+    "message": "Backup scope is not loaded yet."
+  },
+  "chatbooksPlayground_archiveRestoreDefaultsDescription": {
+    "message": "Chatbook archives restore all restorable archive data by default, including stored media artifacts and embeddings when present."
+  },
+  "chatbooksPlayground_jobArchiveSize": {
+    "message": "Archive size"
+  },
+  "chatbooksPlayground_notVerified": {
+    "message": "Not verified"
+  },
+  "quickIngestSettings_ocrDefaults_title": {
+    "message": "OCR defaults"
+  },
+  "quickIngestSettings_ocrDefaults_description": {
+    "message": "Used by ingest flows that extract text from images or scanned documents."
+  },
+  "sidepanelSettings_shortcuts_title": {
+    "message": "Settings shortcuts"
+  },
+  "sidepanelSettings_shortcuts_description": {
+    "message": "Jump to the full settings page that owns the change."
+  },
+  "sidepanelSettings_shortcuts_setupRecovery_label": {
+    "message": "Setup & Recovery"
+  },
+  "sidepanelSettings_shortcuts_setupRecovery_description": {
+    "message": "Connection, auth, provider keys, models, and diagnostics."
+  },
+  "sidepanelSettings_shortcuts_preferences_label": {
+    "message": "Preferences"
+  },
+  "sidepanelSettings_shortcuts_preferences_description": {
+    "message": "Language, notifications, persona, tutorials, and web search."
+  },
+  "sidepanelSettings_shortcuts_ui_label": {
+    "message": "UI customization"
+  },
+  "sidepanelSettings_shortcuts_ui_description": {
+    "message": "Theme, shortcuts, display defaults, and visual behavior."
+  },
+  "sidepanelSettings_shortcuts_dataAdmin_label": {
+    "message": "Data & Administration"
+  },
+  "sidepanelSettings_shortcuts_dataAdmin_description": {
+    "message": "Data management, moderation, evaluations, and admin tools."
+  },
+  "sidepanelSettings_shortcuts_serverAuth_label": {
+    "message": "Server & auth"
+  },
+  "sidepanelSettings_shortcuts_serverAuth_description": {
+    "message": "Change the server URL or API key."
+  },
+  "sidepanelSettings_shortcuts_health_label": {
+    "message": "Full diagnostics"
+  },
+  "sidepanelSettings_shortcuts_health_description": {
+    "message": "Open detailed server and subsystem checks."
+  },
+  "sidepanelSettings_local_title": {
+    "message": "Sidepanel behavior"
+  },
+  "servicePrompts_title": {
+    "message": "Workflow prompts"
+  },
+  "servicePrompts_description": {
+    "message": "Review and customize the instructions used by supported content workflows."
+  },
+  "servicePrompts_definitions_chatRagAnswer_label": {
+    "message": "RAG answer"
+  },
+  "servicePrompts_definitions_chatRagAnswer_description": {
+    "message": "Controls how retrieved context and the current question are presented to the model."
+  },
+  "servicePrompts_definitions_chatRagQuestionRewrite_label": {
+    "message": "RAG follow-up rewrite"
+  },
+  "servicePrompts_definitions_chatRagQuestionRewrite_description": {
+    "message": "Controls how a conversational follow-up is rewritten into a standalone retrieval query."
+  },
+  "servicePrompts_definitions_chatWebSearchAnswer_label": {
+    "message": "Web-search answer"
+  },
+  "servicePrompts_definitions_chatWebSearchAnswer_description": {
+    "message": "Controls how normalized web-search results are presented for the final answer."
+  },
+  "servicePrompts_definitions_mediaTextTranslation_label": {
+    "message": "Text translation"
+  },
+  "servicePrompts_definitions_mediaDocumentSummarization_label": {
+    "message": "Document summarization"
+  },
+  "servicePrompts_definitions_mediaDocumentSummarization_description": {
+    "message": "Controls system instructions for synchronous document analysis. Without a saved override, server defaults apply."
+  },
+  "servicePrompts_workflows_documentSummarization": {
+    "message": "Synchronous document analysis"
+  },
+  "servicePrompts_definitions_mediaPdfSummarization_label": {
+    "message": "PDF summarization"
+  },
+  "servicePrompts_definitions_mediaPdfSummarization_description": {
+    "message": "Controls system instructions for synchronous PDF analysis. Without a saved override, server defaults apply."
+  },
+  "servicePrompts_workflows_pdfSummarization": {
+    "message": "Synchronous PDF analysis"
+  },
+  "servicePrompts_definitions_mediaTextTranslation_description": {
+    "message": "Controls the visible instructions used by synchronous text translation."
+  },
+  "servicePrompts_workflows_mainChatRag": {
+    "message": "Main chat RAG"
+  },
+  "servicePrompts_workflows_tabChatRag": {
+    "message": "Tab chat RAG"
+  },
+  "servicePrompts_workflows_documentChatRag": {
+    "message": "Document chat RAG"
+  },
+  "servicePrompts_workflows_sidepanelRag": {
+    "message": "Sidepanel RAG"
+  },
+  "servicePrompts_workflows_mainChatWebSearch": {
+    "message": "Main chat web search"
+  },
+  "servicePrompts_workflows_compareWebSearch": {
+    "message": "Compare web search"
+  },
+  "servicePrompts_workflows_textTranslation": {
+    "message": "Text translation"
+  },
+  "servicePrompts_parts_template": {
+    "message": "Template"
+  },
+  "servicePrompts_parts_system": {
+    "message": "System instructions"
+  },
+  "servicePrompts_parts_userTemplate": {
+    "message": "User template"
+  },
+  "servicePrompts_scope_server": {
+    "message": "Server"
+  },
+  "servicePrompts_scope_account": {
+    "message": "Account scope"
+  },
+  "servicePrompts_scope_workflows": {
+    "message": "Affected workflows"
+  },
+  "servicePrompts_scope_changedTitle": {
+    "message": "Server or account changed"
+  },
+  "servicePrompts_scope_changedDescription": {
+    "message": "Choose a workflow prompt again after the new server and account scope loads. The previous draft cannot be saved."
+  },
+  "servicePrompts_states_loadingScope": {
+    "message": "Loading server and account scope…"
+  },
+  "servicePrompts_states_loadingCatalog": {
+    "message": "Loading workflow prompts…"
+  },
+  "servicePrompts_states_loadingDetail": {
+    "message": "Loading workflow prompt…"
+  },
+  "servicePrompts_states_chooseTitle": {
+    "message": "Choose a workflow prompt"
+  },
+  "servicePrompts_states_chooseDescription": {
+    "message": "Select a definition to review its affected workflows and instructions."
+  },
+  "servicePrompts_states_packaged": {
+    "message": "Server default"
+  },
+  "servicePrompts_states_customized": {
+    "message": "Customized"
+  },
+  "servicePrompts_states_dirty": {
+    "message": "Unsaved"
+  },
+  "servicePrompts_actions_openLibrary": {
+    "message": "Open reusable Prompts workspace"
+  },
+  "servicePrompts_actions_retry": {
+    "message": "Retry"
+  },
+  "servicePrompts_actions_preview": {
+    "message": "Preview"
+  },
+  "servicePrompts_actions_save": {
+    "message": "Save changes"
+  },
+  "servicePrompts_actions_reset": {
+    "message": "Reset to default"
+  },
+  "servicePrompts_actions_resetConfirm": {
+    "message": "Reset"
+  },
+  "servicePrompts_errors_scopeTitle": {
+    "message": "Unable to resolve the connected server and account."
+  },
+  "servicePrompts_errors_scopeDescription": {
+    "message": "Check the connection and credentials, then try again."
+  },
+  "servicePrompts_errors_catalogTitle": {
+    "message": "Unable to load workflow prompts"
+  },
+  "servicePrompts_errors_catalogDescription": {
+    "message": "The connected server returned an error. No local values were changed."
+  },
+  "servicePrompts_errors_detailTitle": {
+    "message": "Unable to load this workflow prompt"
+  },
+  "servicePrompts_errors_saveFailed": {
+    "message": "Unable to save this workflow prompt."
+  },
+  "servicePrompts_errors_resetFailed": {
+    "message": "Unable to reset this workflow prompt."
+  },
+  "servicePrompts_unsupported_title": {
+    "message": "Workflow prompts require a server update"
+  },
+  "servicePrompts_unsupported_description": {
+    "message": "This older server does not support server-synced editing. Existing browser-local prompt behavior remains active until the server is updated."
+  },
+  "servicePrompts_corrupt_title": {
+    "message": "Saved customization is unavailable"
+  },
+  "servicePrompts_corrupt_description": {
+    "message": "The saved value cannot be read safely. Reset it to restore the server default."
+  },
+  "servicePrompts_corrupt_resetAction": {
+    "message": "Reset corrupt customization"
+  },
+  "servicePrompts_conflict_title": {
+    "message": "This prompt changed on the server."
+  },
+  "servicePrompts_conflict_description": {
+    "message": "Your complete local draft is preserved. Reload only when you are ready to replace it."
+  },
+  "servicePrompts_conflict_reload": {
+    "message": "Reload server value"
+  },
+  "servicePrompts_reset_title": {
+    "message": "Reset {{name}}?"
+  },
+  "servicePrompts_reset_content": {
+    "message": "This will permanently remove the saved customization. There is no history or undo."
+  },
+  "servicePrompts_variables_label": {
+    "message": "Required variables"
+  },
+  "servicePrompts_preview_label": {
+    "message": "Prompt preview"
+  },
+  "servicePrompts_preview_title": {
+    "message": "Local preview"
+  },
+  "servicePrompts_listLabel": {
+    "message": "Workflow prompt definitions"
+  },
+  "servicePrompts_editorLabel": {
+    "message": "{{name}} editor"
+  },
+  "servicePrompts_migration_title": {
+    "message": "Browser-local workflow prompts found"
+  },
+  "servicePrompts_migration_description": {
+    "message": "Review these browser-local values before using Chat with this server. Imported overrides are saved to the connected server and account. Portable backups do not include Service Prompt overrides."
+  },
+  "servicePrompts_migration_readFailed": {
+    "message": "Unable to read browser-local workflow prompts."
+  },
+  "servicePrompts_migration_repairLabel": {
+    "message": "Repair {{name}}"
+  },
+  "servicePrompts_migration_importAction": {
+    "message": "Import to this server"
+  },
+  "servicePrompts_migration_discardButton": {
+    "message": "Discard local values"
+  },
+  "servicePrompts_migration_replaceTitle": {
+    "message": "Replace saved customizations?"
+  },
+  "servicePrompts_migration_replaceContent": {
+    "message": "Importing will replace saved customizations for: {{names}}."
+  },
+  "servicePrompts_migration_replaceAction": {
+    "message": "Replace and import"
+  },
+  "servicePrompts_migration_discardTitle": {
+    "message": "Discard browser-local workflow prompts?"
+  },
+  "servicePrompts_migration_discardContent": {
+    "message": "This permanently removes only the three mapped browser-local values."
+  },
+  "servicePrompts_migration_discardAction": {
+    "message": "Discard"
+  },
+  "servicePrompts_migration_importFailed": {
+    "message": "Import failed. The browser-local value was preserved."
+  },
+  "servicePrompts_migration_discardFailed": {
+    "message": "Discard failed. The browser-local value was preserved."
+  },
+  "servicePrompts_migration_remaining_one": {
+    "message": "{{count}} browser-local prompt still needs attention."
+  },
+  "servicePrompts_migration_remaining_other": {
+    "message": "{{count}} browser-local prompts still need attention."
+  },
+  "servicePrompts_unsaved_leave": {
+    "message": "Discard unsaved workflow prompt changes?"
+  },
+  "servicePrompts_unsaved_changePrompt": {
+    "message": "Discard unsaved changes and open another workflow prompt?"
+  },
+  "servicePrompts_backup_portableExclusion": {
+    "message": "Portable backups do not include server- and account-scoped Service Prompt overrides."
+  },
+  "chatbooksPlayground_backupAllExclusions": {
+    "message": "This portable backup does not include Service Prompt overrides."
+  },
+  "chatbooksPlayground_openwebuiSource": {
+    "message": "OpenWebUI"
+  },
+  "chatbooksPlayground_openwebuiSourceDatabase": {
+    "message": "OpenWebUI database"
+  },
+  "chatbooksPlayground_openwebuiSourceJson": {
+    "message": "OpenWebUI JSON"
+  },
+  "chatbooksPlayground_openwebuiConversationCountOne": {
+    "message": "{{count}} conversation"
+  },
+  "chatbooksPlayground_openwebuiConversationCount": {
+    "message": "{{count}} conversations"
+  },
+  "chatbooksPlayground_openwebuiAttachmentReferenceCountOne": {
+    "message": "{{count}} attachment ref"
+  },
+  "chatbooksPlayground_openwebuiAttachmentReferenceCount": {
+    "message": "{{count}} attachment refs"
+  },
+  "servicePrompts_errors_reloadFailed": {
+    "message": "Unable to reload the server value."
+  },
+  "servicePrompts_operations_saving": {
+    "message": "Saving workflow prompt…"
+  },
+  "servicePrompts_operations_saved": {
+    "message": "Workflow prompt saved."
+  },
+  "servicePrompts_operations_resetting": {
+    "message": "Resetting workflow prompt…"
+  },
+  "servicePrompts_operations_reset": {
+    "message": "Workflow prompt reset to the server default."
+  },
+  "servicePrompts_detailRegionLabel": {
+    "message": "Workflow prompt details"
+  },
+  "servicePrompts_migration_readFailedDescription": {
+    "message": "No browser-local values were changed. Retry the browser storage check."
+  },
+  "servicePrompts_migration_prepareFailed": {
+    "message": "Unable to prepare this import. The browser-local values were preserved."
+  },
+  "servicePrompts_corrupt_rebound": {
+    "message": "The saved customization changed. The latest revision was loaded. Retry reset."
+  },
+  "servicePrompts_definitions_chatTitleGeneration_label": {
+    "message": "Conversation title"
+  },
+  "servicePrompts_definitions_chatTitleGeneration_description": {
+    "message": "Controls the instruction used to generate automatic conversation titles."
+  },
+  "servicePrompts_definitions_imagePromptRefinement_label": {
+    "message": "Image prompt refinement"
+  },
+  "servicePrompts_definitions_imagePromptRefinement_description": {
+    "message": "Controls the semantic instructions used to refine image-generation prompt drafts."
+  },
+  "servicePrompts_definitions_notesTitleGenerate_label": {
+    "message": "Notes title"
+  },
+  "servicePrompts_definitions_notesTitleGenerate_description": {
+    "message": "Controls the wording used by LLM-backed automatic Notes titles."
+  },
+  "servicePrompts_workflows_automaticConversationTitles": {
+    "message": "Automatic conversation titles"
+  },
+  "servicePrompts_workflows_imagePromptRefinement": {
+    "message": "Image prompt refinement"
+  },
+  "servicePrompts_workflows_automaticNotesTitles": {
+    "message": "Automatic Notes titles"
+  },
+  "servicePrompts_parts_titleInstruction": {
+    "message": "Title instruction"
+  },
+  "servicePrompts_parts_systemSemantics": {
+    "message": "Refinement guidance"
+  },
+  "servicePrompts_parts_rewriteSemantics": {
+    "message": "Rewrite guidance"
+  },
+  "servicePrompts_titleGeneration_note": {
+    "message": "Automatic title generation is enabled or disabled in Chat settings."
+  },
+  "servicePrompts_titleGeneration_openChatSettings": {
+    "message": "Open Chat settings"
+  },
+  "chatMacrosNav": {
+    "message": "Chat Macros"
+  },
+  "servicePrompts_definitions_writingAgentQuick_label": {
+    "message": "Writing Agent: Quick"
+  },
+  "servicePrompts_definitions_writingAgentQuick_description": {
+    "message": "Controls writing assistance instructions. Manuscript context and provider settings remain fixed."
+  },
+  "servicePrompts_definitions_writingAgentPlanning_label": {
+    "message": "Writing Agent: Planning"
+  },
+  "servicePrompts_definitions_writingAgentPlanning_description": {
+    "message": "Controls writing assistance instructions. Manuscript context and provider settings remain fixed."
+  },
+  "servicePrompts_definitions_writingAgentBrainstorm_label": {
+    "message": "Writing Agent: Brainstorm"
+  },
+  "servicePrompts_definitions_writingAgentBrainstorm_description": {
+    "message": "Controls writing assistance instructions. Manuscript context and provider settings remain fixed."
+  },
+  "servicePrompts_definitions_writingContinuationPredict_label": {
+    "message": "Writing continuation: Predict"
+  },
+  "servicePrompts_definitions_writingContinuationPredict_description": {
+    "message": "Controls non-chat continuation instructions. Context, fill templates, stopping rules and provider settings remain fixed."
+  },
+  "servicePrompts_definitions_writingContinuationFill_label": {
+    "message": "Writing continuation: Fill"
+  },
+  "servicePrompts_definitions_writingContinuationFill_description": {
+    "message": "Controls non-chat continuation instructions. Context, fill templates, stopping rules and provider settings remain fixed."
+  },
+  "servicePrompts_workflows_writingAgent": {
+    "message": "Writing Playground AI Agent"
+  },
+  "managePrompts_recipe_badge": {
+    "message": "Recipe"
+  },
+  "managePrompts_recipe_targetSystem": {
+    "message": "System"
+  },
+  "managePrompts_recipe_targetUser": {
+    "message": "User"
+  },
+  "managePrompts_recipe_filters_all": {
+    "message": "Recipes"
+  },
+  "managePrompts_recipe_filters_system": {
+    "message": "System recipes"
+  },
+  "managePrompts_recipe_filters_user": {
+    "message": "User recipes"
+  },
+  "managePrompts_recipe_openEditor": {
+    "message": "Open recipe editor"
+  },
+  "managePrompts_recipe_cardOpenLabel": {
+    "message": "Open recipe editor for {{name}}"
+  },
+  "managePrompts_recipe_unavailableTitle": {
+    "message": "Recipe unavailable"
+  },
+  "managePrompts_recipe_unavailableDescription": {
+    "message": "This saved recipe cannot be opened safely. Its structured definition is invalid or uses an unsupported version."
+  },
+  "servicePrompts_workflows_writingContinuation": {
+    "message": "Writing Playground continuation"
+  },
+  "chatMacrosSettings_title": {
+    "message": "Chat macros"
+  },
+  "chatMacrosSettings_description": {
+    "message": "Author reusable chat workflows and shape how their results are returned."
+  },
+  "chatMacrosSettings_importFile": {
+    "message": "Import macro YAML file"
+  },
+  "chatMacrosSettings_new": {
+    "message": "New macro"
+  },
+  "chatMacrosSettings_importLabel": {
+    "message": "Import macro"
+  },
+  "chatMacrosSettings_import": {
+    "message": "Import"
+  },
+  "chatMacrosSettings_refresh": {
+    "message": "Refresh macros"
+  },
+  "chatMacrosSettings_tabs": {
+    "message": "Chat macro settings tabs"
+  },
+  "chatMacrosSettings_macros": {
+    "message": "Macros"
+  },
+  "chatMacrosSettings_profiles": {
+    "message": "Output profiles"
+  },
+  "chatMacrosSettings_catalog": {
+    "message": "Macro catalog"
+  },
+  "chatMacrosSettings_loadingMacros": {
+    "message": "Loading macros"
+  },
+  "chatMacrosSettings_retryCatalog": {
+    "message": "Retry macro list"
+  },
+  "chatMacrosSettings_empty": {
+    "message": "No macros found."
+  },
+  "chatMacrosSettings_cloneName": {
+    "message": "Clone macro name"
+  },
+  "chatMacrosSettings_cloning": {
+    "message": "Cloning"
+  },
+  "chatMacrosSettings_loadingProfiles": {
+    "message": "Loading output profiles"
+  },
+  "chatMacrosSettings_retrySettings": {
+    "message": "Retry settings"
+  },
+  "chatMacrosSettings_enabled": {
+    "message": "Enabled"
+  },
+  "chatMacrosSettings_disabled": {
+    "message": "Disabled"
+  },
+  "chatMacrosSettings_valid": {
+    "message": "Valid"
+  },
+  "chatMacrosSettings_invalid": {
+    "message": "Invalid"
+  },
+  "chatMacrosSettings_unknown": {
+    "message": "Unknown"
+  },
+  "chatMacrosSettings_select": {
+    "message": "Select /{{command}}"
+  },
+  "chatMacrosSettings_toggle": {
+    "message": "Toggle /{{command}}"
+  },
+  "chatMacrosSettings_clone": {
+    "message": "Clone /{{command}}"
+  },
+  "chatMacrosSettings_builtin": {
+    "message": "Built-in"
+  },
+  "chatMacrosSettings_user": {
+    "message": "User"
+  },
+  "manageCharacters_quickChat_copied": {
+    "message": "Draft copied. Your popup is still open."
+  },
+  "manageCharacters_quickChat_retainFailed": {
+    "message": "Your draft could not be kept. Copy it before closing this popup."
+  },
+  "manageCharacters_quickChat_cardLoadFailed": {
+    "message": "Could not load this character for your account. Your draft is kept. Retry when the server is available."
+  },
+  "manageCharacters_quickChat_copyExplanation": {
+    "message": "Copies your next message for pasting. Your draft in full chat stays unchanged."
+  },
+  "manageCharacters_quickChat_retryCharacter": {
+    "message": "Retry character"
+  },
+  "manageCharacters_quickChat_savingPolicy": {
+    "message": "Confirmed replies are saved in Conversations. If a save is unconfirmed, review it before sending again. Closing keeps the saved chat and retains your unsent draft on this browser."
+  },
+  "manageCharacters_quickChat_newTab": {
+    "message": "(opens in a new tab)"
+  },
+  "manageCharacters_quickChat_copyAndContinue": {
+    "message": "Copy draft and continue"
+  },
+  "manageCharacters_quickChat_characterNotLoaded": {
+    "message": "Character not loaded"
+  },
+  "manageCharacters_quickChat_copyFailed": {
+    "message": "Could not copy your draft. Select the text and copy it manually; your popup stays open."
+  },
+  "manageCharacters_quickChat_loadingCharacter": {
+    "message": "Loading character…"
+  },
+  "manageCharacters_quickChat_copyDraft": {
+    "message": "Copy draft"
+  },
+  "manageCharacters_quickChat_startFullChat": {
+    "message": "Start in full chat"
+  },
+  "manageCharacters_quickChat_continueFullChat": {
+    "message": "Continue in full chat"
+  },
+  "manageCharacters_quickChat_copyAndReview": {
+    "message": "Copy draft and review"
+  },
+  "manageCharacters_quickChat_continueFailed": {
+    "message": "Could not continue. Your popup and draft are still here. Check draft storage, clipboard access and the saved conversation, then try again."
+  },
+  "manageCharacters_quickChat_messageLabel": {
+    "message": "Quick chat message"
+  },
+  "manageCharacters_quickChat_previousAttempt": {
+    "message": "An earlier attempt may have saved this character chat. Review retained drafts in full chat before starting another conversation."
+  },
+  "manageCharacters_quickChat_reviewFullChat": {
+    "message": "Review in full chat"
+  },
+  "manageCharacters_quickChat_previewOnly": {
+    "message": "Opening preview · not sent or saved"
+  },
+  "manageCharacters_quickChat_verifyingAccount": {
+    "message": "Verify your account before chatting."
+  },
+  "manageCharacters_quickChat_retryAccount": {
+    "message": "Retry verification"
+  },
+  "manageCharacters_quickChat_savedModelGuidance": {
+    "message": "This chat uses its saved model and provider. Review its settings in full chat."
   }
 }

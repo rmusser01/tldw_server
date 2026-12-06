@@ -19,7 +19,7 @@ from tldw_Server_API.app.api.v1.schemas.pagination import (
     OffsetPaginationMeta,
     default_cursor_pagination_aliases,
 )
-from tldw_Server_API.app.core.Evaluations.run_state import normalize_run_status
+from tldw_Server_API.app.core.Evaluations.run_state import RunStatus, normalize_run_status
 
 try:
     import bleach
@@ -121,15 +121,6 @@ class EvaluationType(str, Enum):
     CUSTOM = "custom"
 
 
-class RunStatus(str, Enum):
-    """Run status values"""
-    PENDING = "pending"
-    RUNNING = "running"
-    COMPLETED = "completed"
-    FAILED = "failed"
-    CANCELLED = "cancelled"
-
-
 class WebhookEventType(str, Enum):
     """Webhook event types"""
     EVALUATION_STARTED = "evaluation.started"
@@ -155,6 +146,10 @@ class EvaluationMetric(BaseModel):
 
 class EvaluationSpec(BaseModel):
     """Evaluation specification"""
+    case_sensitive: bool = Field(
+        default=False,
+        description="Preserve letter case for exact_match and includes comparisons",
+    )
     # Optional sub_type for model_graded evaluations
     sub_type: Optional[Literal['summarization', 'rag', 'response_quality', 'rag_pipeline']] = Field(
         default=None,
@@ -285,6 +280,7 @@ class UpdateEvaluationRequest(BaseModel):
     """Update evaluation request"""
     description: Optional[str] = Field(None, max_length=1000)
     eval_spec: Optional[EvaluationSpec] = Field(None)
+    dataset_id: Optional[str] = Field(None, description="ID of the dataset to attach. Send null to detach it.")
     metadata: Optional[EvaluationMetadata] = Field(None)
 
 
@@ -322,6 +318,13 @@ class RunProgress(BaseModel):
     percent_complete: float = Field(0.0, ge=0.0, le=100.0)
     current_sample: Optional[int] = None
     estimated_completion: Optional[int] = None
+
+    @model_validator(mode="after")
+    def _derive_missing_percentage(self) -> "RunProgress":
+        """Derive omitted percentages from validated sample counts."""
+        if "percent_complete" not in self.model_fields_set and self.total_samples > 0:
+            self.percent_complete = min(self.completed_samples, self.total_samples) * 100 / self.total_samples
+        return self
 
 
 class RunResponse(BaseModel):
@@ -502,6 +505,12 @@ class GEvalRequest(BaseModel):
         default=["fluency", "consistency", "relevance", "coherence"]
     )
     api_name: Optional[str] = Field("openai", description="LLM API to use")
+    model: Optional[str] = Field(
+        None,
+        min_length=1,
+        max_length=512,
+        description="LLM model; defaults to the model in the resolved provider snapshot",
+    )
     api_key: Optional[str] = Field(None, description="API key if not in config")
     save_results: bool = Field(False, description="Save results to database")
 
@@ -533,6 +542,12 @@ class RAGEvaluationRequest(BaseModel):
         default=["relevance", "faithfulness", "answer_similarity", "context_precision"]
     )
     api_name: Optional[str] = Field("openai")
+    model: Optional[str] = Field(
+        None,
+        min_length=1,
+        max_length=512,
+        description="LLM model; defaults to the model in the resolved provider snapshot",
+    )
 
     @field_validator('query', 'generated_response', 'ground_truth')
     @classmethod
@@ -588,6 +603,12 @@ class ResponseQualityRequest(BaseModel):
     expected_format: Optional[str] = Field(None, max_length=1000)
     evaluation_criteria: Optional[dict[str, str]] = None
     api_name: Optional[str] = Field("openai")
+    model: Optional[str] = Field(
+        None,
+        min_length=1,
+        max_length=512,
+        description="LLM model; defaults to the model in the resolved provider snapshot",
+    )
 
     @field_validator('prompt', 'response', 'expected_format')
     @classmethod
@@ -952,9 +973,9 @@ class WebhookTestResponse(BaseModel):
 class RateLimitStatusResponse(BaseModel):
     """Rate limit status response"""
     tier: str
-    limits: dict[str, int]
+    limits: dict[str, Optional[int]]
     usage: dict[str, int]
-    remaining: dict[str, int]
+    remaining: dict[str, Optional[int]]
     reset_at: datetime
 
 

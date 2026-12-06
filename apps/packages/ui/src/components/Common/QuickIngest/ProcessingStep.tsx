@@ -2,7 +2,6 @@ import React, { useCallback, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   Check,
-  Circle,
   Loader2,
   X,
   Minimize2,
@@ -23,12 +22,6 @@ import { useQuickIngestSessionStore } from "@/store/quick-ingest-session"
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
-
-/**
- * Ordered stages for per-item multi-stage progress indicator.
- */
-const PROCESSING_STAGES = ["uploading", "processing", "analyzing", "storing"] as const
-type ProcessingStage = (typeof PROCESSING_STAGES)[number]
 
 /**
  * Map of detected media types to lucide icon components.
@@ -52,6 +45,9 @@ const TERMINAL_STATUSES = new Set<ItemProgressStatus>([
   "failed",
   "cancelled",
 ])
+
+const isActiveStatus = (status: ItemProgressStatus) =>
+  status !== "unknown" && status !== "queued" && !TERMINAL_STATUSES.has(status)
 
 type FailedProcessingItem = {
   id: string
@@ -85,114 +81,29 @@ const formatEstimated = (seconds: number): string => {
   return `~${m} min remaining`
 }
 
-/**
- * Determine the visual state of each stage dot relative to the item's current status.
- */
-const getStageState = (
-  stage: ProcessingStage,
-  itemStatus: ItemProgressStatus
-): "done" | "active" | "pending" | "failed" => {
-  const stageIndex = PROCESSING_STAGES.indexOf(stage)
-  const activeIndex = PROCESSING_STAGES.indexOf(itemStatus as ProcessingStage)
-
-  if (itemStatus === "complete") return "done"
-  if (itemStatus === "failed") {
-    // Stages before the failure point are done; the failure point is failed; rest pending
-    if (activeIndex >= 0) {
-      if (stageIndex < activeIndex) return "done"
-      if (stageIndex === activeIndex) return "failed"
-      return "pending"
-    }
-    // If status doesn't map to a stage (e.g. failed during queued), mark first as failed
-    return stageIndex === 0 ? "failed" : "pending"
-  }
-  if (itemStatus === "cancelled" || itemStatus === "queued") return "pending"
-
-  // Active processing: check relative position
-  if (activeIndex < 0) return "pending"
-  if (stageIndex < activeIndex) return "done"
-  if (stageIndex === activeIndex) return "active"
-  return "pending"
-}
-
-// ---------------------------------------------------------------------------
-// Sub-components
-// ---------------------------------------------------------------------------
-
-type StageIndicatorProps = {
-  stage: ProcessingStage
-  visualState: "done" | "active" | "pending" | "failed"
-  label: string
-}
-
-const StageIndicator: React.FC<StageIndicatorProps> = ({
-  stage: _stage,
-  visualState,
-  label,
-}) => {
-  return (
-    <div className="flex flex-col items-center gap-0.5" title={label}>
-      <span className="flex h-4 w-4 items-center justify-center">
-        {visualState === "done" ? (
-          <Check className="h-3.5 w-3.5 text-primary" strokeWidth={2.5} aria-hidden="true" />
-        ) : visualState === "active" ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" aria-hidden="true" />
-        ) : visualState === "failed" ? (
-          <X className="h-3.5 w-3.5 text-danger" strokeWidth={2.5} aria-hidden="true" />
-        ) : (
-          <Circle className="h-2.5 w-2.5 text-text-muted" aria-hidden="true" />
-        )}
-      </span>
-      <span
-        className={`text-[9px] leading-none ${
-          visualState === "active"
-            ? "font-medium text-primary"
-            : visualState === "done"
-              ? "text-text-muted"
-              : visualState === "failed"
-                ? "text-danger"
-                : "text-text-muted opacity-50"
-        }`}
-      >
-        {label}
-      </span>
-    </div>
-  )
-}
-
 // ---------------------------------------------------------------------------
 // ItemRow
 // ---------------------------------------------------------------------------
 
 type ItemRowProps = {
+  oneScreen?: boolean
   item: WizardQueueItem
   progress: ItemProgress
   qi: (key: string, defaultValue: string, options?: Record<string, unknown>) => string
-  onCancel: (id: string) => void
+  onCancel?: (id: string) => Promise<boolean>
 }
 
-const ItemRow: React.FC<ItemRowProps> = ({ item, progress, qi, onCancel }) => {
+const ItemRow: React.FC<ItemRowProps> = ({ item, progress, qi, onCancel, oneScreen }) => {
+  const [cancelState, setCancelState] = useState<"idle" | "pending" | "failed">("idle")
   const IconComponent = TYPE_ICON_MAP[item.detectedType] || File
-  const displayName = item.fileName || item.url || item.id
+  const displayName = (oneScreen && (item.conferenceOverride?.title || item.playlist?.sourceTitle)) || item.fileName || item.url || item.id
   const isTerminal = TERMINAL_STATUSES.has(progress.status)
-  const isActive =
-    progress.status !== "queued" &&
-    progress.status !== "complete" &&
-    progress.status !== "failed" &&
-    progress.status !== "cancelled"
-
-  const stageLabels: Record<ProcessingStage, string> = useMemo(
-    () => ({
-      uploading: qi("processing.stage.upload", "Upload"),
-      processing: qi("processing.stage.process", "Process"),
-      analyzing: qi("processing.stage.analyze", "Analyze"),
-      storing: qi("processing.stage.store", "Store"),
-    }),
-    [qi]
-  )
+  const isActive = isActiveStatus(progress.status)
 
   const statusLabel = useMemo(() => {
     switch (progress.status) {
+      case "unknown":
+        return qi("processing.status.unknown", "Status unavailable")
       case "queued":
         return qi("processing.status.queued", "Queued")
       case "uploading":
@@ -215,11 +126,14 @@ const ItemRow: React.FC<ItemRowProps> = ({ item, progress, qi, onCancel }) => {
   }, [progress.status, qi])
 
   const handleCancel = useCallback(
-    (e: React.MouseEvent) => {
+    async (e: React.MouseEvent) => {
       e.stopPropagation()
-      onCancel(item.id)
+      if (!onCancel || cancelState === "pending") return
+      setCancelState("pending")
+      const cancelled = await onCancel(item.id)
+      setCancelState(cancelled ? "idle" : "failed")
     },
-    [item.id, onCancel]
+    [cancelState, item.id, onCancel]
   )
 
   return (
@@ -249,7 +163,7 @@ const ItemRow: React.FC<ItemRowProps> = ({ item, progress, qi, onCancel }) => {
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         {/* Name + status line */}
         <div className="flex items-center justify-between gap-2">
-          <span className="truncate text-sm font-medium text-text" title={displayName}>
+          <span className={`${oneScreen ? "min-w-0 break-words [overflow-wrap:anywhere]" : "truncate"} text-sm font-medium text-text`} title={displayName}>
             {displayName}
           </span>
           <div className="flex items-center gap-2 text-xs">
@@ -279,66 +193,63 @@ const ItemRow: React.FC<ItemRowProps> = ({ item, progress, qi, onCancel }) => {
           </div>
         </div>
 
-        {/* Multi-stage progress indicator */}
-        {progress.status !== "queued" && (
-          <div className="flex items-center gap-1">
-            {/* Stage dots with connectors */}
-            <div className="flex items-center gap-0">
-              {PROCESSING_STAGES.map((stage, idx) => {
-                const state = getStageState(stage, progress.status)
-                return (
-                  <React.Fragment key={stage}>
-                    {idx > 0 && (
-                      <div
-                        className={`mx-0.5 h-px w-3 sm:w-5 ${
-                          state === "done" || state === "active"
-                            ? "bg-primary"
-                            : state === "failed"
-                              ? "bg-danger"
-                              : "bg-border"
-                        }`}
-                        aria-hidden="true"
-                      />
-                    )}
-                    <StageIndicator
-                      stage={stage}
-                      visualState={state}
-                      label={stageLabels[stage]}
-                    />
-                  </React.Fragment>
-                )
-              })}
-            </div>
+        {!isTerminal && progress.currentStage && (!oneScreen || progress.currentStage.trim().toLowerCase() !== statusLabel.toLowerCase()) && (
+          <p className="break-words text-xs text-text-muted" aria-live="polite">
+            {progress.currentStage}
+          </p>
+        )}
 
-            {/* Progress bar for active items */}
-            {isActive && (
-              <div className="ml-2 hidden h-1.5 flex-1 overflow-hidden rounded-full bg-surface2 sm:block">
-                <div
-                  className="h-full rounded-full bg-primary transition-all duration-300"
-                  style={{ width: `${progress.progressPercent}%` }}
-                />
-              </div>
-            )}
+        {isActive && (
+          <div
+            role="progressbar"
+            aria-label={qi("processing.itemProgress", "Processing {{name}}", {
+              name: displayName,
+            })}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={progress.progressPercent > 0 ? progress.progressPercent : undefined}
+            className="h-1.5 overflow-hidden rounded-full bg-surface2"
+          >
+            <div
+              className={
+                progress.progressPercent > 0
+                  ? "h-full rounded-full bg-primary transition-all duration-300"
+                  : "h-full animate-pulse rounded-full bg-primary/30 motion-reduce:animate-none"
+              }
+              style={
+                progress.progressPercent > 0
+                  ? { width: `${progress.progressPercent}%` }
+                  : undefined
+              }
+            />
           </div>
         )}
 
-        {/* Error message */}
+        {!isTerminal && cancelState === "failed" && (
+          <p role="alert" className="mt-0.5 text-xs text-danger">
+            {qi("processing.cancelItemFailed", "Could not cancel this item. Try again.")}
+          </p>
+        )}
         {progress.status === "failed" && progress.error && (
           <p className="mt-0.5 text-xs text-danger">{progress.error}</p>
         )}
       </div>
 
       {/* Cancel button */}
-      {!isTerminal && (
+      {!isTerminal && onCancel && (
         <button
           type="button"
           onClick={handleCancel}
+          disabled={cancelState === "pending"}
+          aria-busy={cancelState === "pending"}
           className="flex-shrink-0 rounded px-2 py-1 text-xs text-text-muted transition hover:bg-surface2 hover:text-danger focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus"
           aria-label={qi("processing.cancelItem", "Cancel {{name}}", {
             name: displayName,
           })}
         >
-          {qi("processing.cancel", "Cancel")}
+          {cancelState === "pending"
+            ? qi("processing.cancelling", "Cancelling…")
+            : qi("processing.cancel", "Cancel")}
         </button>
       )}
     </div>
@@ -349,7 +260,18 @@ const ItemRow: React.FC<ItemRowProps> = ({ item, progress, qi, onCancel }) => {
 // ProcessingStep (main component)
 // ---------------------------------------------------------------------------
 
-export const ProcessingStep: React.FC = () => {
+type ProcessingStepProps = {
+  oneScreen?: boolean
+  onCancelAll?: () => void
+  jobStatusUnavailable?: boolean
+  stopRequestInFlight?: boolean
+  onCancelItem?: ItemRowProps["onCancel"]
+  trackedJobIdsByItem?: ReadonlyMap<string, readonly number[]>
+  localItemCancellation?: boolean
+  onMinimize?: () => void
+}
+
+export const ProcessingStep: React.FC<ProcessingStepProps> = ({ oneScreen = false, onCancelAll, jobStatusUnavailable, stopRequestInFlight, onCancelItem, trackedJobIdsByItem, localItemCancellation = true, onMinimize }) => {
   const { t } = useTranslation(["option"])
   const { state, cancelProcessing, cancelItem, minimize } = useIngestWizard()
   const { processingState, queueItems } = state
@@ -377,7 +299,8 @@ export const ProcessingStep: React.FC = () => {
     if (!tracking) return null
 
     const plannedCount = tracking.plannedItemIds?.length ?? 0
-    const jobCount = tracking.jobIds?.length ?? 0
+    const jobIds = tracking.jobIds ?? []
+    const jobCount = jobIds.length
     const batchCount = tracking.batchIds?.length ?? (tracking.batchId ? 1 : 0)
     const hasAnyTracking =
       Boolean(tracking.collectionId) ||
@@ -414,7 +337,7 @@ export const ProcessingStep: React.FC = () => {
     }
     if (jobCount > 0) {
       details.push(
-        jobCount === 1
+        oneScreen ? qi("web.trackedJobs", "Job IDs: {{ids}}", { ids: jobIds.join(", ") }) : jobCount === 1
           ? qi("processing.tracking.jobOne", "1 job")
           : qi("processing.tracking.jobMany", "{{count}} jobs", {
               count: jobCount,
@@ -431,7 +354,7 @@ export const ProcessingStep: React.FC = () => {
     }
 
     return { modeLabel, details }
-  }, [qi, tracking])
+  }, [oneScreen, qi, tracking])
 
   const failedItems = useMemo<FailedProcessingItem[]>(() => {
     return processingState.perItemProgress
@@ -452,9 +375,12 @@ export const ProcessingStep: React.FC = () => {
 
   // Compute summary counts
   const counts = useMemo(() => {
-    const result = { completed: 0, processing: 0, queued: 0, failed: 0, cancelled: 0 }
+    const result = { completed: 0, processing: 0, queued: 0, failed: 0, cancelled: 0, unknown: 0 }
     for (const p of processingState.perItemProgress) {
       switch (p.status) {
+        case "unknown":
+          result.unknown++
+          break
         case "complete":
           result.completed++
           break
@@ -474,28 +400,31 @@ export const ProcessingStep: React.FC = () => {
     return result
   }, [processingState.perItemProgress])
 
-  // Overall progress
-  const overallPercent = useMemo(() => {
-    const items = processingState.perItemProgress
-    if (items.length === 0) return 0
-    const total = items.reduce((sum, p) => sum + p.progressPercent, 0)
-    return Math.round(total / items.length)
-  }, [processingState.perItemProgress])
+  const finishedCount = counts.completed + counts.failed + counts.cancelled
+  const totalCount = processingState.perItemProgress.length
+  const finishedPercent =
+    totalCount > 0 ? Math.round((finishedCount / totalCount) * 100) : 0
+  const progressRows = useMemo(() => oneScreen
+    ? [...processingState.perItemProgress].sort((a, b) => Number(isActiveStatus(b.status)) - Number(isActiveStatus(a.status)))
+    : processingState.perItemProgress, [oneScreen, processingState.perItemProgress])
 
   const handleCancelAll = useCallback(() => {
+    if (onCancelAll) {
+      onCancelAll()
+      return
+    }
     cancelProcessing()
-  }, [cancelProcessing])
+  }, [cancelProcessing, onCancelAll])
 
   const handleMinimize = useCallback(() => {
     minimize()
-  }, [minimize])
+    onMinimize?.()
+  }, [minimize, onMinimize])
 
-  const handleCancelItem = useCallback(
-    (id: string) => {
-      cancelItem(id)
-    },
-    [cancelItem]
-  )
+  const handleLocalCancel = useCallback(async (id: string) => {
+    cancelItem(id)
+    return true
+  }, [cancelItem])
 
   const handleExportFailedItems = useCallback(async () => {
     if (failedItems.length === 0) {
@@ -551,23 +480,60 @@ export const ProcessingStep: React.FC = () => {
     }
   }, [failedItems, qi])
 
+  const TrackingPanel = oneScreen ? "details" : "div"
+  const trackingPanel = trackingSummary && (
+    <TrackingPanel className="rounded-md border border-border bg-surface2 px-3 py-2 text-xs text-text-muted"
+      data-testid="quick-ingest-run-tracking" role={oneScreen ? undefined : "status"}>
+      {oneScreen && <summary className="min-h-11 cursor-pointer content-center rounded text-sm font-medium text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">{qi("processing.trackingDetails", "Tracking details")}</summary>}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-medium text-text">{trackingSummary.modeLabel}</span>
+        {trackingSummary.details.map(detail => <span key={detail} className="break-words rounded border border-border bg-surface px-2 py-0.5">{detail}</span>)}
+      </div>
+    </TrackingPanel>
+  )
+
   return (
-    <div className="flex flex-col gap-4 p-4">
+    <>
+    <div className={oneScreen ? "qi-web-scroll flex flex-col gap-4" : "flex flex-col gap-4 p-4"}>
       {/* Header */}
-      <div className="flex items-center justify-between">
+      {oneScreen ? <header>
+        <h2 className="text-xl font-semibold text-text" aria-live="polite">
+          {totalCount ? qi("processing.sourcesFinished", "{{done}} of {{total}} finished", { done: finishedCount, total: totalCount })
+            : qi("processing.waitingForStatus", "Waiting for source status")}
+        </h2>
+        <p className="mt-1 flex flex-wrap gap-x-3 text-sm text-text-muted">
+          {counts.processing > 0 && <span>{qi("processing.activeCount", "{{count}} active", { count: counts.processing })}</span>}
+          {counts.queued > 0 && <span>{qi("processing.queuedCount", "{{count}} queued", { count: counts.queued })}</span>}
+          {counts.failed > 0 && <span>{qi("web.resultFailed", "{{count}} failed", { count: counts.failed })}</span>}
+          {counts.cancelled > 0 && <span>{qi("web.resultCancelled", "{{count}} cancelled", { count: counts.cancelled })}</span>}
+          {counts.unknown > 0 && <span>{qi("widget.unknownCount", "{{count}} awaiting status", { count: counts.unknown })}</span>}
+          <span className="tabular-nums">{qi("processing.elapsed", "Elapsed")}: {formatTime(processingState.elapsed)}</span>
+          {processingState.estimatedRemaining > 0 && <span>{qi("processing.estRemaining", "Est. remaining")}: ~{formatTime(processingState.estimatedRemaining)}</span>}
+        </p>
+      </header> : <div className="flex items-center justify-between">
         <h3 className="text-sm font-semibold text-text">
           {qi("processing.title", "Processing")}
         </h3>
         {processingState.status === "running" && (
           <span className="flex items-center gap-1.5 text-xs text-primary">
             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            {overallPercent}%
+            {qi("processing.finishedCount", "{{done}}/{{total}} finished", {
+              done: finishedCount,
+              total: totalCount,
+            })}
           </span>
         )}
-      </div>
+      </div>}
 
-      {/* Overall progress bar */}
-      <div className="h-2 w-full overflow-hidden rounded-full bg-surface2">
+      {/* Confirmed finished-item count */}
+      <div
+        role="progressbar"
+        aria-label={qi("processing.finishedItems", "Finished items")}
+        aria-valuemin={0}
+        aria-valuemax={totalCount || 1}
+        aria-valuenow={finishedCount}
+        className="h-2 w-full overflow-hidden rounded-full bg-surface2"
+      >
         <div
           className={`h-full rounded-full transition-all duration-300 ${
             processingState.status === "cancelled"
@@ -576,36 +542,31 @@ export const ProcessingStep: React.FC = () => {
                 ? "bg-danger"
                 : "bg-primary"
           }`}
-          style={{ width: `${overallPercent}%` }}
+          style={{ width: `${finishedPercent}%` }}
         />
       </div>
 
       {/* Durable run tracking */}
-      {trackingSummary && (
-        <div
-          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface2 px-3 py-2 text-xs text-text-muted"
-          data-testid="quick-ingest-run-tracking"
-          role="status"
-          aria-live="polite"
-        >
-          <span className="font-medium text-text">{trackingSummary.modeLabel}</span>
-          {trackingSummary.details.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2">
-              {trackingSummary.details.map((detail) => (
-                <span
-                  key={detail}
-                  className="rounded border border-border bg-surface px-2 py-0.5"
-                >
-                  {detail}
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
+      {!oneScreen && trackingPanel}
+
+      {processingState.bulkStop === "requested" && (
+        <p role="status" className="text-sm text-text">
+          {qi("processing.stopRequested", "Stop requested. Waiting for the server to confirm each outcome.")}
+        </p>
+      )}
+      {processingState.bulkStop === "unconfirmed" && (
+        <p role="alert" className="text-sm text-danger">
+          {qi("processing.stopUnconfirmed", "Could not confirm the stop for all sources. You can try again while Quick Ingest checks their status.")}
+        </p>
+      )}
+      {jobStatusUnavailable && (
+        <p role="status" className="text-sm text-text-muted">
+          {qi("processing.statusUnavailable", "Server job status is unavailable. Quick Ingest shows the latest reported progress.")}
+        </p>
       )}
 
       {/* Descriptive processing banner */}
-      {processingState.status === "running" && counts.processing > 0 && (
+      {!oneScreen && processingState.status === "running" && counts.processing > 0 && (
         <div
           className="flex items-start gap-2.5 rounded-md border border-primary/20 bg-primary/5 px-3 py-2.5"
           role="status"
@@ -618,14 +579,14 @@ export const ProcessingStep: React.FC = () => {
           <div className="min-w-0 flex-1">
             <p className="text-sm font-medium text-text">
               {qi(
-                "processing.banner.title",
-                "Processing content... This may take a few minutes for large files."
+                "processing.banner.waitingTitle",
+                "Waiting for server results"
               )}
             </p>
             <p className="mt-0.5 text-xs text-text-muted">
               {qi(
-                "processing.banner.subtitle",
-                "Processing and indexing content"
+                "processing.banner.waitingDescription",
+                "Elapsed time is shown below. Completion time depends on the content and server."
               )}
             </p>
           </div>
@@ -646,8 +607,8 @@ export const ProcessingStep: React.FC = () => {
             />
             <p className="text-xs text-text-muted">
               {qi(
-                "processing.banner.timeout",
-                "Processing is taking longer than usual. Your file will appear when ready."
+                "processing.banner.stillWaiting",
+                "Still waiting for server results. You can leave this running and check later."
               )}
             </p>
           </div>
@@ -655,17 +616,18 @@ export const ProcessingStep: React.FC = () => {
 
       {/* Item list */}
       <div className="flex max-h-[50vh] flex-col gap-2 overflow-y-auto" role="list">
-        {processingState.perItemProgress.map((progress) => {
+        {progressRows.map((progress) => {
           const queueItem = queueItemMap.get(progress.id)
           if (!queueItem) return null
 
           return (
             <div key={progress.id} role="listitem">
               <ItemRow
+                oneScreen={oneScreen}
                 item={queueItem}
                 progress={progress}
                 qi={qi}
-                onCancel={handleCancelItem}
+                onCancel={trackedJobIdsByItem?.has(progress.id) ? onCancelItem : localItemCancellation ? handleLocalCancel : undefined}
               />
             </div>
           )
@@ -673,7 +635,7 @@ export const ProcessingStep: React.FC = () => {
       </div>
 
       {/* Summary bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-surface2 px-3 py-2 text-xs text-text-muted">
+      {oneScreen ? trackingPanel : <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-surface2 px-3 py-2 text-xs text-text-muted">
         <div className="flex flex-wrap items-center gap-3">
           <span>
             {qi("processing.completed", "Completed")}: {counts.completed}
@@ -686,6 +648,12 @@ export const ProcessingStep: React.FC = () => {
           <span>
             {qi("processing.queued", "Queued")}: {counts.queued}
           </span>
+          {counts.unknown > 0 && (
+            <span>{qi("widget.unknownCount", "{{count}} awaiting status", { count: counts.unknown })}</span>
+          )}
+          {counts.cancelled > 0 && (
+            <span>{qi("processing.status.cancelled", "Cancelled")}: {counts.cancelled}</span>
+          )}
           {counts.failed > 0 && (
             <>
               <span className="text-border">|</span>
@@ -709,7 +677,7 @@ export const ProcessingStep: React.FC = () => {
             </>
           )}
         </div>
-      </div>
+      </div>}
 
       {failedItems.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-danger/20 bg-danger/5 px-3 py-2 text-xs">
@@ -741,13 +709,14 @@ export const ProcessingStep: React.FC = () => {
         </div>
       )}
 
-      {/* Action buttons */}
-      <div className="flex items-center justify-end gap-2">
+    </div>
+      <div className={oneScreen ? "qi-web-footer" : "flex items-center justify-end gap-2 px-4 pb-4"}>
         {(processingState.status === "running" ||
           processingState.status === "idle") && (
           <button
             type="button"
             onClick={handleCancelAll}
+            disabled={stopRequestInFlight}
             className="rounded-md border border-danger/30 px-3 py-1.5 text-xs font-medium text-danger transition hover:bg-danger/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus"
           >
             {qi("processing.cancelAll", "Cancel All")}
@@ -764,7 +733,7 @@ export const ProcessingStep: React.FC = () => {
           </button>
         )}
       </div>
-    </div>
+    </>
   )
 }
 

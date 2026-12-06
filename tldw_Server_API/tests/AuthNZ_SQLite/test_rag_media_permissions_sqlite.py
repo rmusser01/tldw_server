@@ -4,6 +4,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_test_user
+
 
 def _base_env(tmp_path: Path):
     os.environ["AUTH_MODE"] = "multi_user"
@@ -14,12 +16,9 @@ def _base_env(tmp_path: Path):
 
 
 async def _seed_user(pool, username: str):
-    async with pool.transaction() as conn:
-        await conn.execute(
-            "INSERT INTO users (username, email, password_hash, is_active) VALUES (?, ?, ?, 1)",
-            (username, f"{username}@example.com", "x"),
-        )
-    return await pool.fetchval("SELECT id FROM users WHERE username = ?", username)
+    return await create_authnz_test_user(
+        pool, username=username, email=f"{username}@example.com"
+    )
 
 
 async def _ensure_permission(pool, code: str) -> int:
@@ -66,20 +65,20 @@ def _override_rag(app, monkeypatch):
     app.dependency_overrides[get_media_db_for_user] = lambda: type("DB", (), {"db_path": ":memory:"})()
     app.dependency_overrides[get_chacha_db_for_user] = lambda: type("DB", (), {"db_path": ":memory:"})()
 
-    async def _fake_pipeline(**kwargs):
+    async def _fake_pipeline(rcfg):
+        kwargs = rcfg.as_kwargs()
         return rag_mod.UnifiedRAGResponse(documents=[], query=kwargs.get("query"), expanded_queries=[], metadata={})
 
-    monkeypatch.setattr(rag_mod, "unified_rag_pipeline", _fake_pipeline)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.run_rag_pipeline", _fake_pipeline)
 
 
 @pytest.mark.asyncio
-async def test_rag_search_claims_with_api_key_sqlite(tmp_path, monkeypatch):
+async def test_rag_search_claims_with_api_key_sqlite(tmp_path, monkeypatch, fresh_services):
     _base_env(tmp_path)
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
-    from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool, get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
     reset_settings()
-    await reset_db_pool()
 
     pool = await get_db_pool()
     ensure_authnz_tables(Path(pool.db_path))
@@ -142,18 +141,16 @@ async def test_rag_search_claims_with_api_key_sqlite(tmp_path, monkeypatch):
             await pool.close()
         except Exception:
             _ = None
-        await reset_db_pool()
         reset_settings()
 
 
 @pytest.mark.asyncio
-async def test_media_process_videos_requires_permission_sqlite(tmp_path):
+async def test_media_process_videos_requires_permission_sqlite(tmp_path, fresh_services):
     _base_env(tmp_path)
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
-    from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool, get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
     reset_settings()
-    await reset_db_pool()
 
     pool = await get_db_pool()
     ensure_authnz_tables(Path(pool.db_path))
@@ -207,5 +204,4 @@ async def test_media_process_videos_requires_permission_sqlite(tmp_path):
             await pool.close()
         except Exception:
             _ = None
-        await reset_db_pool()
         reset_settings()

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import type { ScrapedItem, WatchlistSource } from "@/types/watchlists"
 import {
+  arrangeByStory,
   buildServerItemViewCreatePayload,
   buildDefaultItemsViewPresets,
   DEFAULT_ITEMS_SORT_MODE,
@@ -187,17 +188,81 @@ describe("stripHtmlToText", () => {
     const html = "<p>Hello <strong>world</strong></p><p>  Next&nbsp;line </p>"
     expect(stripHtmlToText(html)).toBe("Hello world Next line")
   })
+
+  it("removes script and style content without DOMParser", () => {
+    vi.stubGlobal("DOMParser", undefined)
+    try {
+      const html =
+        "<p>Hello <script>alert(1)</script>world</p><p><style>body{}</style>Next&nbsp;line</p>"
+
+      expect(stripHtmlToText(html)).toBe("Hello world Next line")
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })
 
 describe("extractImageUrl", () => {
-  it("extracts first image URL from html", () => {
-    const html = '<p>One</p><img src="https://example.com/image.jpg" alt="img" />'
-    expect(extractImageUrl(html)).toBe("https://example.com/image.jpg")
+  it.each([
+    ["https://example.com/image.jpg", "https://example.com/image.jpg"],
+    ["/images/image.jpg", "/images/image.jpg"],
+    ["javascript:alert(1)", null],
+    ["data:image/svg+xml;base64,PHN2Zy8+", null]
+  ])("validates html image candidate %s", (candidate, expected) => {
+    expect(extractImageUrl(`<img src="${candidate}" alt="img" />`)).toBe(
+      expected
+    )
   })
 
-  it("extracts first image URL from markdown", () => {
-    const markdown = "Text ![hero](https://example.com/hero.png) after"
-    expect(extractImageUrl(markdown)).toBe("https://example.com/hero.png")
+  it.each([
+    ["http://example.com/hero.png", "http://example.com/hero.png"],
+    ["../images/hero.png", "../images/hero.png"],
+    ["mailto:image@example.com", null],
+    ["data:text/html;base64,PHNjcmlwdD4=", null]
+  ])("validates markdown image candidate %s", (candidate, expected) => {
+    expect(extractImageUrl(`Text ![hero](${candidate}) after`)).toBe(expected)
+  })
+
+  it("prefers an earlier src attribute over a later data-src attribute", () => {
+    const html =
+      '<img src="https://example.com/primary.jpg" data-src="https://example.com/lazy.jpg" />'
+
+    expect(extractImageUrl(html)).toBe("https://example.com/primary.jpg")
+  })
+
+  it.each([
+    ['<img src = "https://example.com/spaced.jpg" />'],
+    ['<img src= "https://example.com/spaced.jpg" />']
+  ])("accepts valid whitespace around the src assignment", (html) => {
+    expect(extractImageUrl(html)).toBe("https://example.com/spaced.jpg")
+  })
+
+  it("uses a later safe html image when the first candidate is unsafe", () => {
+    const html =
+      '<img src="javascript:alert(1)" /><img src="https://example.com/safe.jpg" />'
+
+    expect(extractImageUrl(html)).toBe("https://example.com/safe.jpg")
+  })
+
+  it("uses a later safe markdown image when the first candidate is unsafe", () => {
+    const markdown =
+      "![unsafe](data:image/svg+xml;base64,PHN2Zy8+) ![safe](https://example.com/safe.jpg)"
+
+    expect(extractImageUrl(markdown)).toBe("https://example.com/safe.jpg")
+  })
+
+  it("falls back to safe markdown when every html image is unsafe", () => {
+    const content =
+      '<img src="javascript:alert(1)" /> ![safe](https://example.com/safe.jpg)'
+
+    expect(extractImageUrl(content)).toBe("https://example.com/safe.jpg")
+  })
+
+  it("keeps html precedence when safe markdown appears first", () => {
+    const content =
+      '![markdown](https://example.com/markdown.jpg) <img src="https://example.com/html.jpg" />'
+
+    expect(extractImageUrl(content)).toBe("https://example.com/html.jpg")
   })
 
   it("returns null when no image exists", () => {
@@ -464,7 +529,10 @@ describe("items view preset persistence helpers", () => {
 
   it("builds server saved-view create payloads from legacy presets", () => {
     expect(toServerItemSortMode("unreadFirst")).toBe("unread_first")
-    expect(toServerItemSortMode("reviewedFirst")).toBe("created_desc")
+    expect(toServerItemSortMode("reviewedFirst")).toBe("published_desc")
+    // Feeds are collected newest first, so collection order runs backwards.
+    expect(toServerItemSortMode("newest")).toBe("published_desc")
+    expect(toServerItemSortMode("oldest")).toBe("published_asc")
 
     expect(
       buildServerItemViewCreatePayload({
@@ -572,5 +640,28 @@ describe("shouldReloadItemsAfterReviewMutation", () => {
   it("skips reload when reviewed state does not affect current membership", () => {
     expect(shouldReloadItemsAfterReviewMutation("all")).toBe(false)
     expect(shouldReloadItemsAfterReviewMutation("today")).toBe(false)
+  })
+})
+
+describe("arrangeByStory", () => {
+  const item = (id: number, source_id: number) => ({ id, source_id })
+  const items = [item(1, 10), item(2, 20), item(3, 30), item(4, 10), item(5, 40)]
+
+  it("puts a story's updates together where its first update stood", () => {
+    const arranged = arrangeByStory(items, [[2, 4, 5]])
+    expect(arranged.items.map(({ id }) => id)).toEqual([1, 2, 4, 5, 3])
+    expect(arranged.feedsByFirstItem).toEqual(new Map([[2, 3]]))
+    expect([...arranged.storyItemIds]).toEqual([2, 4, 5])
+  })
+
+  it("leaves the list alone when there are no stories", () => {
+    const arranged = arrangeByStory(items, [])
+    expect(arranged.items).toBe(items)
+    expect(arranged.feedsByFirstItem.size).toBe(0)
+  })
+
+  it("ignores updates that are no longer on the page, and stories that shrank to one", () => {
+    expect(arrangeByStory(items, [[1, 99], [3, 5, 98]]).items.map(({ id }) => id)).toEqual([1, 2, 3, 5, 4])
+    expect(arrangeByStory(items, [[1, 99]]).feedsByFirstItem.size).toBe(0)
   })
 })

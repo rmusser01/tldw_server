@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import os
 import shutil
+
 # Fixed ffmpeg/ffprobe probes resolve executables and do not use shell.
 import subprocess  # nosec B404
 import tempfile
@@ -47,8 +48,13 @@ class AudioConversionError(TTSError):
     pass
 
 
+_FFMETADATA_ESCAPES = str.maketrans({char: "\\" + char for char in "=;#\\\r\n"})
+
+
 class AudioConverter:
     """Audio conversion and processing utilities"""
+
+    DEFAULT_SUBPROCESS_TIMEOUT_SECONDS = 60.0
 
     # Common audio formats and their codecs
     AUDIO_CODECS = {
@@ -71,12 +77,49 @@ class AudioConverter:
         return tmp.name
 
     @staticmethod
+    def _coerce_timeout(timeout_seconds: Any = None) -> float:
+        """Return a positive subprocess timeout, falling back to the default."""
+        try:
+            timeout = float(timeout_seconds)
+        except (TypeError, ValueError):
+            timeout = AudioConverter.DEFAULT_SUBPROCESS_TIMEOUT_SECONDS
+        if timeout <= 0:
+            return AudioConverter.DEFAULT_SUBPROCESS_TIMEOUT_SECONDS
+        return timeout
+
+    @staticmethod
+    async def _run_subprocess(
+        cmd: list[str],
+        *,
+        timeout_seconds: Any = None,
+    ) -> tuple[int, bytes, bytes]:
+        """Run an audio subprocess with bounded execution and cleanup on timeout."""
+        timeout = AudioConverter._coerce_timeout(timeout_seconds)
+        process = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+        except asyncio.TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            cleanup_timeout = min(1.0, timeout)
+            with contextlib.suppress(Exception, asyncio.CancelledError):
+                await asyncio.wait_for(process.communicate(), timeout=cleanup_timeout)
+            message = f"Subprocess timed out after {timeout:.1f}s: {cmd[0]}".encode()
+            return -1, b"", message
+        return int(process.returncode or 0), stdout, stderr
+
+    @staticmethod
     async def concat_audio_files(
         input_paths: list[Path],
         output_path: Path,
         target_format: str,
         **kwargs,
     ) -> bool:
+        """Concatenate audio files into the requested target format using ffmpeg."""
         if not input_paths:
             logger.error("No input files provided for concatenation")
             return False
@@ -98,13 +141,11 @@ class AudioConverter:
                 cmd.extend(['-b:a', str(kwargs['bitrate'])])
             cmd.extend(['-c:a', codec, str(output_path)])
 
-            process = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+            returncode, _stdout, stderr = await AudioConverter._run_subprocess(
+                cmd,
+                timeout_seconds=kwargs.get("timeout_seconds"),
             )
-            stdout, stderr = await process.communicate()
-            if process.returncode != 0:
+            if returncode != 0:
                 logger.error(f"Concat failed: {stderr.decode()}")
                 return False
             logger.info(f"Concatenated {len(input_paths)} files into {output_path.name}")
@@ -120,7 +161,9 @@ class AudioConverter:
         chapter_titles: list[str],
         *,
         metadata: Optional[dict[str, str]] = None,
+        timeout_seconds: Any = None,
     ) -> bool:
+        """Package concatenated audio files into an M4B with chapter metadata."""
         if not input_paths:
             logger.error("No input files provided for M4B packaging")
             return False
@@ -135,7 +178,10 @@ class AudioConverter:
                 duration = await AudioConverter.get_duration(path)
                 durations_ms.append(max(1, int(round(duration * 1000))))
 
-            meta_text = AudioConverter._build_ffmetadata(chapter_titles, durations_ms, metadata)
+            metadata_options: list[str] = []
+            meta_text = AudioConverter._build_ffmetadata(
+                chapter_titles, durations_ms, metadata, metadata_options=metadata_options,
+            )
             with meta_file:
                 meta_file.write(meta_text.encode())
 
@@ -145,16 +191,15 @@ class AudioConverter:
                 '-i', meta_file.name,
                 '-map_metadata', '1',
                 '-map_chapters', '1',
+                *metadata_options,
                 '-c:a', 'aac',
                 str(output_path),
             ]
-            process = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+            returncode, _stdout, stderr = await AudioConverter._run_subprocess(
+                cmd,
+                timeout_seconds=timeout_seconds,
             )
-            stdout, stderr = await process.communicate()
-            if process.returncode != 0:
+            if returncode != 0:
                 logger.error(f"M4B packaging failed: {stderr.decode()}")
                 return False
             logger.info(f"Packaged M4B with {len(input_paths)} chapters: {output_path.name}")
@@ -170,15 +215,23 @@ class AudioConverter:
         chapter_titles: list[str],
         chapter_durations_ms: list[int],
         metadata: Optional[dict[str, str]] = None,
+        *,
+        metadata_options: Optional[list[str]] = None,
     ) -> str:
+        """Serialize chapter timings and tags, optionally collecting FFmpeg output options."""
         lines = [";FFMETADATA1"]
+
+        def add_tag(key: str, value: str, scope: str = "") -> None:
+            # FFmpeg 8 treats even a doubled terminal backslash as a line continuation.
+            if metadata_options is not None and value.endswith("\\"):
+                metadata_options.extend([f"-metadata{scope}", f"{key}={value}"])
+            else:
+                lines.append(f"{key}={value.translate(_FFMETADATA_ESCAPES)}")
+
         if metadata:
-            title = metadata.get("title")
-            artist = metadata.get("artist")
-            if title:
-                lines.append(f"title={title}")
-            if artist:
-                lines.append(f"artist={artist}")
+            for key in ("title", "artist"):
+                if value := metadata.get(key):
+                    add_tag(key, str(value))
 
         current_ms = 0
         for idx, duration_ms in enumerate(chapter_durations_ms):
@@ -193,9 +246,9 @@ class AudioConverter:
                     "TIMEBASE=1/1000",
                     f"START={start}",
                     f"END={end}",
-                    f"title={chapter_title}",
                 ]
             )
+            add_tag("title", str(chapter_title), f":c:{idx}")
 
         return "\n".join(lines) + "\n"
 
@@ -205,7 +258,9 @@ class AudioConverter:
         output_path: Path,
         sample_rate: int = 22050,
         channels: int = 1,
-        bit_depth: int = 16
+        bit_depth: int = 16,
+        *,
+        timeout_seconds: Any = None,
     ) -> bool:
         """
         Convert audio file to WAV format with specified parameters.
@@ -216,6 +271,7 @@ class AudioConverter:
             sample_rate: Target sample rate in Hz
             channels: Number of audio channels (1=mono, 2=stereo)
             bit_depth: Bit depth (16 or 24)
+            timeout_seconds: Optional subprocess timeout override
 
         Returns:
             True if conversion successful, False otherwise
@@ -224,13 +280,11 @@ class AudioConverter:
             # Ensure output directory exists
             output_path.parent.mkdir(parents=True, exist_ok=True)
 
-            # Determine codec/sample format based on requested bit depth
+            # The packed PCM codec selects its supported internal sample format.
             if bit_depth == 16:
                 codec = 'pcm_s16le'
-                sample_fmt = 's16'
             elif bit_depth == 24:
                 codec = 'pcm_s24le'
-                sample_fmt = 's24'
             else:
                 raise AudioConversionError(f"Unsupported bit depth: {bit_depth}. Supported values: 16, 24.")
 
@@ -240,21 +294,17 @@ class AudioConverter:
                 '-i', str(input_path),  # Input file
                 '-ar', str(sample_rate),  # Sample rate
                 '-ac', str(channels),  # Audio channels
-                '-sample_fmt', sample_fmt,  # Bit depth
                 '-c:a', codec,  # PCM codec for WAV
                 str(output_path)  # Output file
             ]
 
             # Run conversion
-            process = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
+            returncode, _stdout, stderr = await AudioConverter._run_subprocess(
+                cmd,
+                timeout_seconds=timeout_seconds,
             )
 
-            stdout, stderr = await process.communicate()
-
-            if process.returncode != 0:
+            if returncode != 0:
                 logger.error(f"FFmpeg conversion failed: {stderr.decode()}")
                 return False
 
@@ -313,15 +363,12 @@ class AudioConverter:
             cmd.extend(['-c:a', codec, str(output_path)])
 
             # Run conversion
-            process = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
+            returncode, _stdout, stderr = await AudioConverter._run_subprocess(
+                cmd,
+                timeout_seconds=kwargs.get("timeout_seconds"),
             )
 
-            stdout, stderr = await process.communicate()
-
-            if process.returncode != 0:
+            if returncode != 0:
                 logger.error(f"Format conversion failed: {stderr.decode()}")
                 return False
 
@@ -385,15 +432,9 @@ class AudioConverter:
                 str(file_path)
             ]
 
-            process = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
-            )
+            returncode, stdout, stderr = await AudioConverter._run_subprocess(cmd)
 
-            stdout, stderr = await process.communicate()
-
-            if process.returncode == 0 and stdout:
+            if returncode == 0 and stdout:
                 return float(stdout.decode().strip())
             else:
                 logger.error(f"Could not get duration: {stderr.decode()}")
@@ -436,15 +477,9 @@ class AudioConverter:
                 str(file_path)
             ]
 
-            process = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
-            )
+            returncode, stdout, _stderr = await AudioConverter._run_subprocess(cmd)
 
-            stdout, stderr = await process.communicate()
-
-            if process.returncode == 0 and stdout:
+            if returncode == 0 and stdout:
                 import json
                 data = json.loads(stdout.decode())
                 if data.get('streams'):
@@ -464,7 +499,9 @@ class AudioConverter:
     async def normalize_audio(
         input_path: Path,
         output_path: Path,
-        target_level: float = -23.0
+        target_level: float = -23.0,
+        *,
+        timeout_seconds: Any = None,
     ) -> bool:
         """
         Normalize audio loudness using EBU R128 standard.
@@ -473,6 +510,7 @@ class AudioConverter:
             input_path: Path to input audio
             output_path: Path for normalized output
             target_level: Target loudness in LUFS (default -23)
+            timeout_seconds: Optional subprocess timeout override
 
         Returns:
             True if successful
@@ -487,13 +525,10 @@ class AudioConverter:
                 '-f', 'null', '-'
             ]
 
-            process = await asyncio.create_subprocess_exec(
-                *cmd_analyze,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
+            _returncode, _stdout, stderr = await AudioConverter._run_subprocess(
+                cmd_analyze,
+                timeout_seconds=timeout_seconds,
             )
-
-            stdout, stderr = await process.communicate()
 
             # Parse loudness info from stderr (ffmpeg outputs to stderr)
             import json
@@ -514,15 +549,12 @@ class AudioConverter:
                 str(output_path)
             ]
 
-            process = await asyncio.create_subprocess_exec(
-                *cmd_normalize,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
+            returncode, _stdout, stderr = await AudioConverter._run_subprocess(
+                cmd_normalize,
+                timeout_seconds=timeout_seconds,
             )
 
-            stdout, stderr = await process.communicate()
-
-            if process.returncode != 0:
+            if returncode != 0:
                 logger.error(f"Normalization failed: {stderr.decode()}")
                 return False
 
@@ -553,6 +585,8 @@ class AudioConverter:
         input_path: Path,
         output_path: Path,
         speed_ratio: float,
+        *,
+        timeout_seconds: Any = None,
     ) -> bool:
         """
         Time-stretch audio using ffmpeg atempo filter.
@@ -561,6 +595,7 @@ class AudioConverter:
             input_path: Path to input audio
             output_path: Path for stretched output
             speed_ratio: Playback speed ratio (e.g., 1.05 to speed up)
+            timeout_seconds: Optional subprocess timeout override
 
         Returns:
             True if successful
@@ -584,13 +619,11 @@ class AudioConverter:
                 '-filter:a', filter_spec,
                 str(output_path)
             ]
-            process = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
+            returncode, _stdout, stderr = await AudioConverter._run_subprocess(
+                cmd,
+                timeout_seconds=timeout_seconds,
             )
-            stdout, stderr = await process.communicate()
-            if process.returncode != 0:
+            if returncode != 0:
                 logger.error(f"Time-stretch failed: {stderr.decode()}")
                 return False
             logger.info(f"Time-stretch applied (ratio: {speed_ratio})")
@@ -604,7 +637,9 @@ class AudioConverter:
         input_path: Path,
         output_path: Path,
         threshold: float = -40.0,
-        duration: float = 0.5
+        duration: float = 0.5,
+        *,
+        timeout_seconds: Any = None,
     ) -> bool:
         """
         Trim silence from beginning and end of audio.
@@ -614,6 +649,7 @@ class AudioConverter:
             output_path: Path for trimmed output
             threshold: Silence threshold in dB
             duration: Minimum silence duration to trim (seconds)
+            timeout_seconds: Optional subprocess timeout override
 
         Returns:
             True if successful
@@ -629,15 +665,12 @@ class AudioConverter:
                 str(output_path)
             ]
 
-            process = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
+            returncode, _stdout, stderr = await AudioConverter._run_subprocess(
+                cmd,
+                timeout_seconds=timeout_seconds,
             )
 
-            stdout, stderr = await process.communicate()
-
-            if process.returncode != 0:
+            if returncode != 0:
                 logger.error(f"Silence trimming failed: {stderr.decode()}")
                 return False
 
@@ -653,7 +686,9 @@ class AudioConverter:
         input_path: Path,
         output_path: Path,
         start_time: float,
-        duration: float
+        duration: float,
+        *,
+        timeout_seconds: Any = None,
     ) -> bool:
         """
         Extract a segment from audio file.
@@ -663,6 +698,7 @@ class AudioConverter:
             output_path: Path for segment output
             start_time: Start time in seconds
             duration: Segment duration in seconds
+            timeout_seconds: Optional subprocess timeout override
 
         Returns:
             True if successful
@@ -679,15 +715,12 @@ class AudioConverter:
                 str(output_path)
             ]
 
-            process = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
+            returncode, _stdout, stderr = await AudioConverter._run_subprocess(
+                cmd,
+                timeout_seconds=timeout_seconds,
             )
 
-            stdout, stderr = await process.communicate()
-
-            if process.returncode != 0:
+            if returncode != 0:
                 logger.error(f"Segment extraction failed: {stderr.decode()}")
                 return False
 
@@ -702,7 +735,9 @@ class AudioConverter:
     async def resample_audio(
         input_path: Path,
         output_path: Path,
-        target_sample_rate: int
+        target_sample_rate: int,
+        *,
+        timeout_seconds: Any = None,
     ) -> bool:
         """
         Resample audio to target sample rate.
@@ -711,6 +746,7 @@ class AudioConverter:
             input_path: Path to input audio
             output_path: Path for resampled output
             target_sample_rate: Target sample rate in Hz
+            timeout_seconds: Optional subprocess timeout override
 
         Returns:
             True if successful
@@ -725,15 +761,12 @@ class AudioConverter:
                 str(output_path)
             ]
 
-            process = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
+            returncode, _stdout, stderr = await AudioConverter._run_subprocess(
+                cmd,
+                timeout_seconds=timeout_seconds,
             )
 
-            stdout, stderr = await process.communicate()
-
-            if process.returncode != 0:
+            if returncode != 0:
                 logger.error(f"Resampling failed: {stderr.decode()}")
                 return False
 

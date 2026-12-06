@@ -13,8 +13,6 @@ import pytest
 import pytest_asyncio
 pytestmark = pytest.mark.integration
 import sqlite3
-import tempfile
-import shutil
 from pathlib import Path
 from unittest.mock import patch, AsyncMock
 import sys
@@ -39,19 +37,30 @@ from tldw_Server_API.app.core.Evaluations.user_rate_limiter import (
 from tldw_Server_API.app.core.Evaluations.webhook_manager import (
     WebhookManager, WebhookEvent, WebhookPayload
 )
+from tldw_Server_API.app.core.Evaluations.webhook_security import WebhookSecurityValidator
 from tldw_Server_API.app.core.Evaluations.metrics_advanced import (
     AdvancedEvaluationMetrics
 )
+
+
+@pytest.fixture
+def offline_webhook_validation():
+    """example.com resolves to a public address and answers the reachability probe; nothing leaves the machine."""
+    with patch("socket.getaddrinfo", return_value=[(None, None, None, None, ("93.184.216.34", 0))]), patch.object(
+        WebhookSecurityValidator,
+        "_test_connectivity",
+        AsyncMock(return_value={"reachable": True, "response_time_ms": 1, "ssl_valid": True, "error": None}),
+    ):
+        yield
 
 
 class TestDatabaseMigration:
     """Test database migration to unified schema."""
 
     @pytest.fixture
-    def temp_db(self):
+    def temp_db(self, tmp_path):
         """Create a temporary database for testing."""
-        temp_dir = tempfile.mkdtemp()
-        db_path = Path(temp_dir) / "test_evaluations.db"
+        db_path = tmp_path / "test_evaluations.db"
 
         # Create old schema tables
         with sqlite3.connect(db_path) as conn:
@@ -110,9 +119,6 @@ class TestDatabaseMigration:
             conn.commit()
 
         yield str(db_path)
-
-        # Cleanup
-        shutil.rmtree(temp_dir)
 
     def test_migration_success(self, temp_db):
 
@@ -186,16 +192,12 @@ class TestUserRateLimiter:
 
     import pytest_asyncio
     @pytest_asyncio.fixture
-    async def rate_limiter(self):
+    async def rate_limiter(self, tmp_path):
         """Create rate limiter with temp database."""
-        temp_dir = tempfile.mkdtemp()
-        db_path = Path(temp_dir) / "test_rate_limits.db"
+        db_path = tmp_path / "test_rate_limits.db"
 
         limiter = UserRateLimiter(str(db_path))
         yield limiter
-
-        # Cleanup
-        shutil.rmtree(temp_dir)
 
     @pytest.mark.asyncio
     async def test_default_tier_assignment(self, rate_limiter):
@@ -216,7 +218,7 @@ class TestUserRateLimiter:
 
     @pytest.mark.asyncio
     async def test_rate_limit_enforcement(self, rate_limiter):
-        """Test current Phase-2 behavior for CUSTOM tier (legacy cost-only path)."""
+        """Test current Phase-2 behavior for CUSTOM tier (legacy local path)."""
         user_id = "test_user"
         endpoint = "/api/v1/evaluations"
 
@@ -228,13 +230,13 @@ class TestUserRateLimiter:
             custom_limits={"evaluations_per_minute": 2}
         )
 
-        # All requests should be allowed in legacy_cost_only mode.
+        # All requests should be allowed in legacy_local mode.
         for i in range(3):
             allowed, metadata = await rate_limiter.check_rate_limit(
                 user_id, endpoint
             )
             assert allowed is True
-            assert metadata.get("rate_limit_source") == "legacy_cost_only"
+            assert metadata.get("rate_limit_source") == "legacy_local"
 
     @pytest.mark.asyncio
     async def test_tier_upgrade(self, rate_limiter):
@@ -266,8 +268,7 @@ class TestUserRateLimiter:
         for _ in range(3):
             await rate_limiter.check_rate_limit(
                 user_id, "/api/v1/evaluations",
-                tokens_requested=100,
-                estimated_cost=0.01
+                tokens_requested=100
             )
 
         # Get usage summary
@@ -276,7 +277,6 @@ class TestUserRateLimiter:
         assert summary["user_id"] == user_id
         assert summary["usage"]["today"]["evaluations"] == 3
         assert summary["usage"]["today"]["tokens"] == 300
-        assert summary["usage"]["today"]["cost"] == pytest.approx(0.03)
 
     @pytest.mark.asyncio
     async def test_burst_allowance(self, rate_limiter):
@@ -299,7 +299,7 @@ class TestUserRateLimiter:
                 user_id, "/api/v1/evaluations"
             )
             assert allowed is True
-            assert metadata.get("rate_limit_source") == "legacy_cost_only"
+            assert metadata.get("rate_limit_source") == "legacy_local"
 
 
 @pytest_asyncio.fixture
@@ -313,7 +313,7 @@ class TestWebhookManager:
     """Test webhook management and delivery."""
 
     @pytest.mark.asyncio
-    async def test_webhook_registration(self, webhook_manager):
+    async def test_webhook_registration(self, webhook_manager, offline_webhook_validation):
         """Test webhook registration."""
         user_id = "webhook_user"
         url = "https://example.com/webhook"
@@ -329,7 +329,7 @@ class TestWebhookManager:
         assert "secret" in result
 
     @pytest.mark.asyncio
-    async def test_webhook_unregistration(self, webhook_manager):
+    async def test_webhook_unregistration(self, webhook_manager, offline_webhook_validation):
         """Test webhook unregistration."""
         user_id = "webhook_user"
         url = "https://example.com/webhook"
@@ -742,77 +742,71 @@ class TestIntegration:
     """Integration tests combining all features."""
 
     @pytest.mark.asyncio
-    async def test_full_evaluation_flow_with_features(self):
+    async def test_full_evaluation_flow_with_features(self, tmp_path, offline_webhook_validation):
         """Test complete evaluation flow with all new features."""
         # Setup temporary environment
-        temp_dir = tempfile.mkdtemp()
-        db_path = Path(temp_dir) / "integration_test.db"
+        db_path = tmp_path / "integration_test.db"
 
-        try:
-            # Initialize components
-            rate_limiter = UserRateLimiter(str(db_path))
-            webhook_manager = WebhookManager(str(db_path))
-            from tldw_Server_API.app.core.Evaluations.metrics_advanced import get_advanced_metrics
-            metrics = get_advanced_metrics(use_separate_registry=True)
+        # Initialize components
+        rate_limiter = UserRateLimiter(str(db_path))
+        webhook_manager = WebhookManager(str(db_path))
+        from tldw_Server_API.app.core.Evaluations.metrics_advanced import get_advanced_metrics
+        metrics = get_advanced_metrics(use_separate_registry=True)
 
-            user_id = "integration_user"
+        user_id = "integration_user"
 
-            # 1. Check rate limit
-            allowed, rate_metadata = await rate_limiter.check_rate_limit(
-                user_id,
-                "/api/v1/evaluations",
-                tokens_requested=1000,
-                estimated_cost=0.10
-            )
-            assert allowed is True
+        # 1. Check rate limit
+        allowed, rate_metadata = await rate_limiter.check_rate_limit(
+            user_id,
+            "/api/v1/evaluations",
+            tokens_requested=1000
+        )
+        assert allowed is True
 
-            # 2. Register webhook
-            webhook_result = await webhook_manager.register_webhook(
-                user_id,
-                "https://example.com/webhook",
-                [WebhookEvent.EVALUATION_COMPLETED]
-            )
-            assert webhook_result["active"] is True
+        # 2. Register webhook
+        webhook_result = await webhook_manager.register_webhook(
+            user_id,
+            "https://example.com/webhook",
+            [WebhookEvent.EVALUATION_COMPLETED]
+        )
+        assert webhook_result["active"] is True
 
-            # 3. Track metrics
-            if metrics.enabled:
-                with metrics.track_sli_request("/api/v1/evaluations"):
-                    # Simulate evaluation
-                    metrics.track_evaluation_cost(
-                        user_tier="free",
-                        provider="openai",
-                        model="gpt-3.5-turbo",
-                        evaluation_type="geval",
-                        cost=0.10
-                    )
-
-            # 4. Send webhook notification (mocked)
-            class _DummyResp:
-                def __init__(self, status_code: int, text: str = "ok"):
-                    self.status_code = status_code
-                    self.text = text
-                async def aclose(self):
-                    return None
-
-            with patch(
-                "tldw_Server_API.app.core.Evaluations.webhook_manager.afetch",
-                new=AsyncMock(return_value=_DummyResp(200)),
-            ):
-                await webhook_manager.send_webhook(
-                    user_id,
-                    WebhookEvent.EVALUATION_COMPLETED,
-                    "eval_integration_001",
-                    {"score": 0.85}
+        # 3. Track metrics
+        if metrics.enabled:
+            with metrics.track_sli_request("/api/v1/evaluations"):
+                # Simulate evaluation
+                metrics.track_evaluation_cost(
+                    user_tier="free",
+                    provider="openai",
+                    model="gpt-3.5-turbo",
+                    evaluation_type="geval",
+                    cost=0.10
                 )
 
-            # 5. Check usage
-            usage = await rate_limiter.get_usage_summary(user_id)
-            assert usage["usage"]["today"]["evaluations"] == 1
-            assert usage["usage"]["today"]["cost"] == pytest.approx(0.10)
+        # 4. Send webhook notification (mocked)
+        class _DummyResp:
+            def __init__(self, status_code: int, text: str = "ok"):
+                self.status_code = status_code
+                self.text = text
 
-        finally:
-            # Cleanup
-            shutil.rmtree(temp_dir)
+            async def aclose(self):
+                return None
+
+        with patch(
+            "tldw_Server_API.app.core.Evaluations.webhook_manager.afetch",
+            new=AsyncMock(return_value=_DummyResp(200)),
+        ):
+            await webhook_manager.send_webhook(
+                user_id,
+                WebhookEvent.EVALUATION_COMPLETED,
+                "eval_integration_001",
+                {"score": 0.85}
+            )
+
+        # 5. Check usage
+        usage = await rate_limiter.get_usage_summary(user_id)
+        assert usage["usage"]["today"]["evaluations"] == 1
+        assert usage["usage"]["today"]["tokens"] == 1000
 
 
 # Run tests with pytest

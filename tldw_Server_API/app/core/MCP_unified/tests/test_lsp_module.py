@@ -13,6 +13,7 @@ from mcp_unified.lsp import (
     LspPosition,
     LspPreview,
     LspRange,
+    LspSymbol,
     LspSymbolsResult,
     LspToolError,
 )
@@ -96,12 +97,15 @@ def _module(tmp_path: Path, result: object) -> LSPModule:
     )
 
 
-def _context() -> RequestContext:
+def _context(extra_metadata: dict[str, Any] | None = None) -> RequestContext:
+    metadata: dict[str, Any] = {"workspace_id": "workspace-1"}
+    if extra_metadata:
+        metadata.update(extra_metadata)
     return RequestContext(
         request_id="req-lsp",
         user_id="7",
         session_id="sess-1",
-        metadata={"workspace_id": "workspace-1"},
+        metadata=metadata,
     )
 
 
@@ -178,10 +182,88 @@ async def test_lsp_module_filters_denied_definition_results(tmp_path: Path) -> N
     payload = await module.execute_tool(
         "lsp.definition",
         {"path": "src/app.py", "position": {"line": 0, "character": 1}},
-        context=_context(),
+        context=_context({"lsp_allowed_paths": ["src/app.py"]}),
     )
 
     assert [item["path"] for item in payload["locations"]] == ["src/app.py"]  # nosec B101
+    assert payload["filtered_count"] == 1  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_lsp_module_allows_cross_file_definition_when_workspace_wide_read_granted(tmp_path: Path) -> None:
+    result = LspLocationsResult(
+        locations=(
+            LspLocation(path="src/app.py", range=_sample_range()),
+            LspLocation(path="src/helpers.py", range=_sample_range()),
+            LspLocation(path="../outside.py", range=_sample_range()),
+            LspLocation(path="/etc/passwd", range=_sample_range()),
+        )
+    )
+    module = _module(tmp_path, result)
+
+    payload = await module.execute_tool(
+        "lsp.definition",
+        {"path": "src/app.py", "position": {"line": 0, "character": 1}},
+        context=_context(),
+    )
+
+    assert [item["path"] for item in payload["locations"]] == ["src/app.py", "src/helpers.py"]  # nosec B101
+    assert payload["filtered_count"] == 2  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_lsp_module_workspace_symbols_enforces_narrow_path_grant(tmp_path: Path) -> None:
+    result = LspSymbolsResult(
+        symbols=(
+            LspSymbol(
+                name="PublicWidget",
+                kind="class",
+                location=LspLocation(path="src/app.py", range=_sample_range()),
+            ),
+            LspSymbol(
+                name="SecretWidget",
+                kind="class",
+                location=LspLocation(path="private/secret.py", range=_sample_range()),
+            ),
+        )
+    )
+    module = _module(tmp_path, result)
+
+    payload = await module.execute_tool(
+        "lsp.workspace_symbols",
+        {"query": "Widget"},
+        context=_context({"lsp_allowed_paths": ["src/app.py"]}),
+    )
+
+    assert [item["name"] for item in payload["symbols"]] == ["PublicWidget"]  # nosec B101
+    assert payload["filtered_count"] == 1  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_lsp_module_workspace_symbols_allows_workspace_files_without_narrow_grant(tmp_path: Path) -> None:
+    result = LspSymbolsResult(
+        symbols=(
+            LspSymbol(
+                name="PublicWidget",
+                kind="class",
+                location=LspLocation(path="src/app.py", range=_sample_range()),
+            ),
+            LspSymbol(
+                name="OutsideWidget",
+                kind="class",
+                location=LspLocation(path="../outside.py", range=_sample_range()),
+            ),
+        )
+    )
+    module = _module(tmp_path, result)
+
+    payload = await module.execute_tool(
+        "lsp.workspace_symbols",
+        {"query": "Widget"},
+        context=_context(),
+    )
+
+    assert [item["name"] for item in payload["symbols"]] == ["PublicWidget"]  # nosec B101
     assert payload["filtered_count"] == 1  # nosec B101
 
 
@@ -248,3 +330,31 @@ def test_lsp_module_accepts_server_resolved_numeric_settings(tmp_path: Path) -> 
     assert module._runtime_config.request_timeout_seconds == 2.5  # nosec B101, SLF001
     assert module._runtime_config.startup_timeout_seconds == 7.0  # nosec B101, SLF001
     assert module._runtime_config.idle_ttl_seconds == 120  # nosec B101, SLF001
+
+
+@pytest.mark.asyncio
+async def test_lsp_module_reuses_workspace_sessions_and_closes_on_shutdown(tmp_path: Path) -> None:
+    import stat
+
+    ruff_exec = tmp_path / "ruff"
+    ruff_exec.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    ruff_exec.chmod(ruff_exec.stat().st_mode | stat.S_IXUSR)
+
+    module = LSPModule(
+        ModuleConfig(
+            name="LSP",
+            settings={"ruff_command": str(ruff_exec)},
+        ),
+        workspace_root_resolver=_FakeWorkspaceRootResolver(tmp_path),
+    )
+
+    first_service = await module._service_for_workspace(tmp_path)  # noqa: SLF001
+    second_service = await module._service_for_workspace(tmp_path)  # noqa: SLF001
+
+    assert first_service.router.backends["ruff"] is second_service.router.backends["ruff"]  # nosec B101
+    assert first_service.router.backends["ruff"].argv == (str(ruff_exec), "server")  # nosec B101
+    assert module._sessions.active_session_count >= 1  # nosec B101, SLF001
+
+    await module.on_shutdown()
+
+    assert module._sessions.active_session_count == 0  # nosec B101, SLF001

@@ -1,11 +1,12 @@
-import { useQuery } from "@tanstack/react-query"
+import { EMPTY_CHAT_MODELS, useChatModelCatalog } from "@/hooks/useChatModelCatalog"
 import React from "react"
+import { useTranslation } from "react-i18next"
+import { Alert } from "@/components/ui/primitives/Alert"
 import { Link } from "react-router-dom"
 import { browser } from "wxt/browser"
 
 import { useIsConnected } from "@/hooks/useConnectionState"
 import { useSafeDemoMode } from "@/context/demo-mode"
-import { fetchChatModels } from "@/services/tldw-server"
 import { StorageQuotaBanner } from "@/components/Common/StorageQuotaBanner"
 import { CompanionHomePage } from "./CompanionHomePage"
 
@@ -26,17 +27,14 @@ export function CompanionHomeShell({
   surface,
   onPersonalizationEnabled
 }: CompanionHomeShellProps) {
+  const { t } = useTranslation(["common", "settings"])
   const { demoEnabled, setDemoEnabled } = useSafeDemoMode()
   const demoExitPath = surface === "sidepanel" ? "/settings" : "/setup"
 
   const isConnected = useIsConnected()
-  const { data: models = [] } = useQuery({
-    queryKey: ["companion-home:chatModels"],
-    queryFn: () => fetchChatModels({ returnEmpty: true }),
-    enabled: isConnected && !demoEnabled,
-    staleTime: 30_000,
-  })
-  const needsProvider = isConnected && !demoEnabled && models.length === 0
+  const discoverModels = isConnected && !demoEnabled
+  const { data: models = EMPTY_CHAT_MODELS, isSuccess, isError, refetch } = useChatModelCatalog(discoverModels)
+  const needsProvider = discoverModels && isSuccess && models.length === 0
 
   const actions: QuickAction[] =
     surface === "sidepanel"
@@ -120,22 +118,30 @@ export function CompanionHomeShell({
         </div>
       )}
 
+      {discoverModels && isError && (
+        <Alert
+          variant="error"
+          title={t("settings:models.loadErrorTitle", "Unable to load models from server")}
+          action={{ label: t("common:retry", "Retry"), onClick: () => void refetch() }}
+        />
+      )}
+
       {needsProvider && (
         <div className="rounded-2xl border border-primary/30 bg-primary/5 px-5 py-4">
           <div className="flex items-center justify-between gap-3">
             <div>
               <p className="text-sm font-medium text-text">
-                Configure an LLM provider to start chatting
+                Chat model setup
               </p>
               <p className="mt-1 text-xs text-text-muted">
-                Add an API key for OpenAI, Anthropic, or another provider in your server&apos;s .env file, then restart.
+                Review chat model readiness and server setup guidance.
               </p>
             </div>
             <Link
               to="/settings/model"
               className="shrink-0 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90"
             >
-              Open Model Settings
+              Review model setup
             </Link>
           </div>
         </div>

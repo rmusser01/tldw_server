@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { Modal } from "antd"
 import { MemoryRouter } from "react-router-dom"
@@ -6,6 +6,7 @@ import { getDesignSystemState } from "@/design-system"
 import { ConnectionPhase } from "@/types/connection"
 import { CHAT_PATH, LOREBOOK_DEBUG_FOCUS } from "@/routes/route-paths"
 import { ChatPane } from "../ChatPane"
+import { fetchChatModels } from "@/services/tldw-server"
 import { buildUnknownResearchWorkspaceCapabilities } from "../research-workspace-capabilities"
 
 const mockCheckConnectionOnce = vi.fn()
@@ -95,6 +96,19 @@ const workspaceStoreState = {
     type: string
     status?: "processing" | "ready" | "error"
     statusMessage?: string
+    readiness?: {
+      metadata_ready: boolean
+      text_extracted: boolean
+      fts_ready: boolean
+      vector_ready: boolean
+      citation_ready: boolean
+      summary_ready: boolean
+      tool_accessible: boolean
+    }
+    statusDetails?: {
+      lifecycleState?: string
+      statusReason?: string
+    }
   }>,
   sourceFolders: [] as Array<{ id: string; parentFolderId: string | null }>,
   sourceFolderMemberships: [] as Array<{ sourceId: string; folderId: string }>,
@@ -116,6 +130,9 @@ const workspaceStoreState = {
 }
 
 const messageOptionState = {
+  selectedModel: undefined as string | null | undefined,
+  setSelectedModel: mockSetSelectedModel,
+  selectedModelIsLoading: false,
   messages: [] as Array<{
     id: string
     isBot: boolean
@@ -219,10 +236,25 @@ vi.mock("@/store/model", () => ({
   ) => selector({ apiProvider: undefined })
 }))
 
+// Component-only owner seam; connected Scene suites exercise authenticated account ownership.
+vi.mock("../ChatPane/useResearchActorScene", async () => {
+  const React = await vi.importActual<typeof import("react")>("react")
+  return {
+    useResearchActorScene: (workspaceId: string, referenceId: string) => ({
+      capturePrivateScene: React.useCallback(() => null, []),
+      captureChatReferenceOwner: React.useCallback(() => ({
+        scopeKey: "component-owner",
+        isCurrent: () => workspaceStoreState.workspaceId === workspaceId &&
+          workspaceStoreState.workspaceChatReferenceId === referenceId
+      }), [workspaceId, referenceId])
+    })
+  }
+})
+
 vi.mock("@/hooks/useMessageOption", () => ({
   useMessageOption: (...args: unknown[]) => {
     mockUseMessageOption(...args)
-    return messageOptionState
+    return { ...messageOptionState, selectedModel: messageOptionState.selectedModel !== undefined ? messageOptionState.selectedModel : messageOptionStoreState.selectedModel }
   }
 }))
 
@@ -350,10 +382,58 @@ describe("ChatPane Stage 1 reliability and controls", () => {
     mockSetChatMode.mockReset()
     mockSetFileRetrievalEnabled.mockReset()
     mockSetSelectedModel.mockReset()
+    messageOptionState.selectedModel = undefined
+    messageOptionState.selectedModelIsLoading = false
+    messageOptionStoreState.selectedModel = "ollama:gemma3:1b"
+    vi.mocked(fetchChatModels).mockResolvedValue([{ api_provider: "ollama", id: "ollama:gemma3:1b", label: "gemma3:1b", value: "ollama:gemma3:1b" }])
 
     mockGetWorkspaceChatSession.mockImplementation((workspaceId: string) => {
       return workspaceSessions.get(workspaceId) ?? null
     })
+  })
+
+  it("waits for stored model hydration instead of claiming the catalog default", async () => {
+    messageOptionStoreState.selectedModel = null
+    messageOptionState.selectedModelIsLoading = true
+    vi.mocked(fetchChatModels).mockResolvedValue([
+      {
+        model: "tldw:default",
+        provider: "openai",
+        nickname: "Default model",
+        is_server_default: true
+      }
+    ])
+    const view = renderChatPane()
+    fireEvent.click(screen.getByTestId("model-selector"))
+    await screen.findByText("Default model")
+    expect(mockSetSelectedModel).not.toHaveBeenCalled()
+
+    messageOptionState.selectedModelIsLoading = false
+    messageOptionStoreState.selectedModel = "ollama:gemma3:1b"
+    view.rerender(
+      <MemoryRouter>
+        <ChatPane />
+      </MemoryRouter>
+    )
+    expect(mockSetSelectedModel).not.toHaveBeenCalled()
+  })
+
+  it("preserves a derived stored choice before the raw store's hydration effect publishes it", async () => {
+    messageOptionStoreState.selectedModel = null
+    messageOptionState.selectedModel = "ollama:gemma3:1b"
+    messageOptionState.selectedModelIsLoading = false
+    vi.mocked(fetchChatModels).mockResolvedValue([
+      {
+        model: "tldw:default",
+        provider: "openai",
+        nickname: "Default model",
+        is_server_default: true
+      }
+    ])
+    renderChatPane()
+    fireEvent.click(screen.getByTestId("model-selector"))
+    await screen.findByText("Default model")
+    expect(mockSetSelectedModel).not.toHaveBeenCalled()
   })
 
   it("shows stop button while streaming and triggers stopStreamingRequest", () => {
@@ -367,12 +447,13 @@ describe("ChatPane Stage 1 reliability and controls", () => {
     expect(mockStopStreamingRequest).toHaveBeenCalledTimes(1)
   })
 
-  it("uses the design-system registry label for connected provider status", () => {
+  it("names only the server connection when selected-model readiness is unknown", () => {
     renderChatPane()
 
     const selector = screen.getByTestId("model-selector")
-    expect(selector).toHaveTextContent(registryLabels.ready)
-    expect(vi.mocked(getDesignSystemState)).toHaveBeenCalledWith("ready")
+    expect(selector).toHaveTextContent("Server connected")
+    expect(selector).not.toHaveTextContent(registryLabels.ready)
+    expect(selector).not.toHaveTextContent("Healthy")
   })
 
   it("uses the design-system registry label for degraded provider status", () => {
@@ -385,10 +466,108 @@ describe("ChatPane Stage 1 reliability and controls", () => {
     expect(vi.mocked(getDesignSystemState)).toHaveBeenCalledWith("degraded")
   })
 
+  it("starts a workspace agent task from chat context", () => {
+    const onStartWorkspaceTask = vi.fn()
+    workspaceStoreState.sources = [
+      {
+        id: "source-1",
+        mediaId: 42,
+        title: "DSPy Prompting Talk",
+        type: "video",
+        status: "ready"
+      }
+    ]
+    workspaceStoreState.selectedSourceIds = ["source-1"]
+    workspaceStoreState.getSelectedSources = () => [
+      { id: "source-1", title: "DSPy Prompting Talk" }
+    ]
+    workspaceStoreState.getSelectedMediaIds = () => [42]
+    workspaceStoreState.getEffectiveSelectedMediaIds = () => [42]
+    messageOptionState.messages = [
+      {
+        id: "message-1",
+        isBot: false,
+        name: "User",
+        message: "Find the places where the speaker contradicts the paper.",
+        sources: []
+      }
+    ]
+
+    renderChatPane({ onStartWorkspaceTask })
+
+    fireEvent.click(screen.getByRole("button", { name: "Start workspace task" }))
+
+    expect(onStartWorkspaceTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: expect.stringContaining("chat"),
+        description: expect.stringContaining("DSPy Prompting Talk"),
+        metadata: expect.objectContaining({
+          entrypoint: "chat",
+          workspaceId: "workspace-a",
+          selectedSourceIds: ["source-1"],
+          selectedSourceTitles: ["DSPy Prompting Talk"],
+          messageCount: 1,
+          latestUserMessagePreview:
+            "Find the places where the speaker contradicts the paper."
+        })
+      })
+    )
+  })
+
+  it("uses an unsent chat draft when starting a workspace agent task", () => {
+    const onStartWorkspaceTask = vi.fn()
+
+    renderChatPane({ onStartWorkspaceTask })
+
+    fireEvent.change(screen.getByLabelText("Chat message"), {
+      target: { value: "Use this draft as the task brief." }
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Start workspace task" }))
+
+    const prefill = onStartWorkspaceTask.mock.calls[0]?.[0]
+    expect(prefill.description).toContain("Draft instructions:")
+    expect(prefill.description).toContain("Use this draft as the task brief.")
+    expect(prefill.description).not.toContain("Latest user message:")
+    expect(prefill.metadata).toEqual(
+      expect.objectContaining({
+        latestUserMessagePreview: "Use this draft as the task brief."
+      })
+    )
+  })
+
+  it("caps selected source ids in chat workspace task metadata", () => {
+    const onStartWorkspaceTask = vi.fn()
+    workspaceStoreState.sources = Array.from({ length: 6 }, (_, index) => ({
+      id: `source-${index + 1}`,
+      mediaId: index + 1,
+      title: `Source ${index + 1}`,
+      type: "pdf",
+      status: "ready" as const
+    }))
+    workspaceStoreState.selectedSourceIds = workspaceStoreState.sources.map(
+      (source) => source.id
+    )
+
+    renderChatPane({ onStartWorkspaceTask })
+
+    fireEvent.click(screen.getByRole("button", { name: "Start workspace task" }))
+
+    expect(onStartWorkspaceTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          selectedSourceIds: ["source-1", "source-2", "source-3", "source-4", "source-5"],
+          selectedSourceTitles: ["Source 1", "Source 2", "Source 3", "Source 4", "Source 5"],
+          selectedSourceCount: 6
+        })
+      })
+    )
+  })
+
   it("submits the composer with Cmd/Ctrl+Enter", async () => {
     renderChatPane()
 
     const textarea = screen.getByPlaceholderText("Type a message...")
+    expect(screen.getByLabelText("Chat message")).toBe(textarea)
     fireEvent.change(textarea, { target: { value: "Shortcut submission" } })
     fireEvent.keyDown(textarea, { key: "Enter", metaKey: true })
 
@@ -419,6 +598,18 @@ describe("ChatPane Stage 1 reliability and controls", () => {
     expect(textarea).toHaveValue("Summarize this source")
   })
 
+  it("puts empty-state prompt chips into the composer and focuses it", async () => {
+    renderChatPane()
+
+    fireEvent.click(screen.getByTestId("workspace-chat-empty-prompt-chip-0"))
+
+    const textarea = screen.getByPlaceholderText("Type a message...")
+    await waitFor(() => {
+      expect(textarea).toHaveValue("Help me frame a research question on this topic")
+    })
+    expect(textarea).toHaveFocus()
+  })
+
   it("keeps selected-source RAG context intact when model selection blocks send", () => {
     messageOptionStoreState.selectedModel = null
     workspaceStoreState.sources = [
@@ -439,7 +630,9 @@ describe("ChatPane Stage 1 reliability and controls", () => {
 
     renderChatPane()
 
-    expect(screen.getByRole("button", { name: "RAG mode" })).toHaveAttribute(
+    const ragModeButton = screen.getByRole("button", { name: "RAG mode" })
+    expect(ragModeButton).toBeDisabled()
+    expect(ragModeButton).toHaveAttribute(
       "aria-pressed",
       "true"
     )
@@ -454,6 +647,34 @@ describe("ChatPane Stage 1 reliability and controls", () => {
     expect(mockOnSubmit).not.toHaveBeenCalled()
     expect(mockSetRagMediaIds).not.toHaveBeenLastCalledWith(null)
     expect(textarea).toHaveValue("What evidence supports this?")
+  })
+
+  it("labels advanced RAG controls for keyboard and screen-reader users", () => {
+    workspaceStoreState.sources = [
+      {
+        id: "source-1",
+        mediaId: 42,
+        title: "NotebookLM export",
+        type: "pdf",
+        status: "ready"
+      }
+    ]
+    workspaceStoreState.selectedSourceIds = ["source-1"]
+    workspaceStoreState.getSelectedSources = () => [
+      { id: "source-1", title: "NotebookLM export" }
+    ]
+    workspaceStoreState.getSelectedMediaIds = () => [42]
+    workspaceStoreState.getEffectiveSelectedMediaIds = () => [42]
+
+    renderChatPane()
+
+    fireEvent.click(screen.getByRole("button", { name: "Advanced RAG settings" }))
+
+    expect(screen.getByRole("slider", { name: "Top K" })).toBeInTheDocument()
+    expect(
+      screen.getByRole("slider", { name: "Similarity threshold" })
+    ).toBeInTheDocument()
+    expect(screen.getByRole("switch", { name: "Enable reranking" })).toBeInTheDocument()
   })
 
   it("keeps selected processing sources visible while grounded mode waits for queryable sources", async () => {
@@ -478,7 +699,7 @@ describe("ChatPane Stage 1 reliability and controls", () => {
     expect(screen.getByText("Processing")).toBeInTheDocument()
     expect(
       screen.getByText(
-        "Selected sources are not queryable yet. You can keep chatting generally while extraction and indexing finish."
+        "1 selected source is still indexing. Grounded mode will enable when extraction and indexing finish."
       )
     ).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "RAG mode" })).toBeDisabled()
@@ -540,6 +761,48 @@ describe("ChatPane Stage 1 reliability and controls", () => {
     expect(mockSetRagMediaIds).toHaveBeenLastCalledWith([42])
   })
 
+  it("uses partially queryable text-search-ready sources for grounded scope", () => {
+    workspaceStoreState.sources = [
+      {
+        id: "source-partial",
+        mediaId: 72,
+        title: "Partial Text Source",
+        type: "text",
+        status: "processing",
+        statusMessage: "Text search is available while vector indexing continues.",
+        readiness: {
+          metadata_ready: true,
+          text_extracted: true,
+          fts_ready: true,
+          vector_ready: false,
+          citation_ready: false,
+          summary_ready: false,
+          tool_accessible: true
+        },
+        statusDetails: {
+          lifecycleState: "partially_queryable",
+          statusReason: "vector_index_pending"
+        }
+      }
+    ]
+    workspaceStoreState.selectedSourceIds = ["source-partial"]
+    workspaceStoreState.getSelectedSources = () => [
+      { id: "source-partial", title: "Partial Text Source" }
+    ]
+    workspaceStoreState.getSelectedMediaIds = () => [72]
+    workspaceStoreState.getEffectiveSelectedMediaIds = () => [72]
+
+    renderChatPane()
+
+    expect(screen.getByText("Partial Text Source")).toBeInTheDocument()
+    expect(screen.queryByText("Processing")).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "RAG mode" })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    )
+    expect(mockSetRagMediaIds).toHaveBeenLastCalledWith([72])
+  })
+
   it("keeps selected failed sources visible without enabling grounded mode", () => {
     workspaceStoreState.sources = [
       {
@@ -562,7 +825,7 @@ describe("ChatPane Stage 1 reliability and controls", () => {
     expect(screen.getByText("Failed")).toBeInTheDocument()
     expect(
       screen.getByText(
-        "Selected sources are not queryable yet. You can keep chatting generally while extraction and indexing finish."
+        "1 selected source failed. Retry it from Sources or select another queryable source."
       )
     ).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "RAG mode" })).toBeDisabled()
@@ -615,6 +878,35 @@ describe("ChatPane Stage 1 reliability and controls", () => {
     expect(screen.queryByText(/Unable to reach server/)).not.toBeInTheDocument()
   })
 
+  it("does not restore a failed submitted draft over newer composer edits", async () => {
+    let resolveSubmit: (value: { status: "failed"; errorMessage: string }) => void = () => {}
+    mockOnSubmit.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSubmit = resolve as (value: {
+            status: "failed"
+            errorMessage: string
+          }) => void
+        })
+    )
+
+    renderChatPane()
+
+    const textarea = screen.getByPlaceholderText("Type a message...")
+    fireEvent.change(textarea, { target: { value: "Original draft" } })
+    fireEvent.click(screen.getByRole("button", { name: "Send" }))
+    await waitFor(() => {
+      expect(textarea).toHaveValue("")
+    })
+    fireEvent.change(textarea, { target: { value: "New draft" } })
+
+    resolveSubmit({ status: "failed", errorMessage: "no_provider_configured" })
+
+    await waitFor(() => {
+      expect(textarea).toHaveValue("New draft")
+    })
+  })
+
   it("clears an accepted draft optimistically while the chat request is pending", async () => {
     let resolveSubmit: (value: { status: "submitted" }) => void = () => {}
     mockOnSubmit.mockImplementationOnce(
@@ -642,8 +934,72 @@ describe("ChatPane Stage 1 reliability and controls", () => {
     renderChatPane()
 
     expect(mockUseMessageOption).toHaveBeenCalledWith({
-      scope: { type: "workspace", workspaceId: "workspace-a" }
+      scope: { type: "workspace", workspaceId: "workspace-a" },
+      hydrateServerChat: true,
+      capturePrivateScene: expect.any(Function)
     })
+  })
+
+  it("loads imported workspace chat before autosaving empty local state", () => {
+    workspaceSessions.set("workspace-a", {
+      messages: [
+        {
+          isBot: false,
+          name: "You",
+          message: "Imported chat question",
+          sources: []
+        },
+        {
+          isBot: true,
+          name: "Assistant",
+          message: "Imported chat answer",
+          sources: []
+        }
+      ],
+      history: [
+        { role: "user", content: "Imported chat question" },
+        { role: "assistant", content: "Imported chat answer" }
+      ],
+      historyId: "history-imported",
+      serverChatId: null
+    })
+
+    // The real chat hook publishes hydration to its next render.
+    mockSetMessages.mockImplementationOnce((messages) => { messageOptionState.messages = messages })
+    mockSetHistory.mockImplementationOnce((history) => { messageOptionState.history = history })
+    mockSetHistoryId.mockImplementationOnce((historyId) => { messageOptionState.historyId = historyId })
+    mockSetServerChatId.mockImplementationOnce((serverChatId) => { messageOptionState.serverChatId = serverChatId })
+
+    renderChatPane()
+
+    expect(mockSetMessages).toHaveBeenCalledWith([
+      {
+        isBot: false,
+        name: "You",
+        message: "Imported chat question",
+        sources: []
+      },
+      {
+        isBot: true,
+        name: "Assistant",
+        message: "Imported chat answer",
+        sources: []
+      }
+    ])
+    expect(mockSetHistory).toHaveBeenCalledWith([
+      { role: "user", content: "Imported chat question" },
+      { role: "assistant", content: "Imported chat answer" }
+    ])
+    expect(mockSetHistoryId).toHaveBeenCalledWith("history-imported", {
+      preserveServerChatId: true
+    })
+    expect(mockSetServerChatId).toHaveBeenCalledWith(null)
+    expect(mockSaveWorkspaceChatSession).not.toHaveBeenCalledWith("workspace-a", {
+      messages: [],
+      history: [],
+      historyId: null,
+      serverChatId: null
+    }, expect.anything())
   })
 
   it("keeps transcript as a scrollable flex region anchored above the composer", () => {
@@ -700,7 +1056,7 @@ describe("ChatPane Stage 1 reliability and controls", () => {
       history: [],
       historyId: null,
       serverChatId: null
-    })
+    }, expect.objectContaining({scopeKey: "component-owner", isCurrent: expect.any(Function), clear: true}))
   })
 
   it("restores previous chat session when clear-chat undo runs", () => {
@@ -767,10 +1123,10 @@ describe("ChatPane Stage 1 reliability and controls", () => {
       history: [{ role: "user", content: "hello" }],
       historyId: "history-a",
       serverChatId: "server-chat-a"
-    })
+    }, expect.objectContaining({scopeKey: "component-owner", isCurrent: expect.any(Function), clear: false}))
   })
 
-  it("routes message deletion through undo-managed restore flow", async () => {
+  it("retains the local conversation Undo restore flow", async () => {
     messageOptionState.messages = [
       {
         id: "m1",
@@ -792,7 +1148,7 @@ describe("ChatPane Stage 1 reliability and controls", () => {
       { role: "assistant", content: "Second" }
     ]
     messageOptionState.historyId = "history-a"
-    messageOptionState.serverChatId = "server-chat-a"
+    messageOptionState.serverChatId = null
     mockDeleteMessage.mockResolvedValue(undefined)
 
     renderChatPane()
@@ -813,8 +1169,8 @@ describe("ChatPane Stage 1 reliability and controls", () => {
         ],
         history: [{ role: "assistant", content: "Second" }],
         historyId: "history-a",
-        serverChatId: "server-chat-a"
-      })
+        serverChatId: null
+      }, expect.objectContaining({scopeKey: "component-owner", isCurrent: expect.any(Function), clear: false}))
     })
 
     const scheduledConfig = mockScheduleWorkspaceUndoAction.mock.calls[0]?.[0] as
@@ -846,7 +1202,7 @@ describe("ChatPane Stage 1 reliability and controls", () => {
     expect(mockSetHistoryId).toHaveBeenLastCalledWith("history-a", {
       preserveServerChatId: true
     })
-    expect(mockSetServerChatId).toHaveBeenLastCalledWith("server-chat-a")
+    expect(mockSetServerChatId).toHaveBeenLastCalledWith(null)
   })
 
   it("shows connection banner and retries connection check", () => {
@@ -855,7 +1211,9 @@ describe("ChatPane Stage 1 reliability and controls", () => {
 
     renderChatPane()
 
-    expect(screen.getByText(/Unable to reach server/)).toBeInTheDocument()
+    expect(screen.getByText(/Unable to reach server/).textContent).toBe(
+      "Unable to reach server: server-unreachable",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Retry" }))
     expect(mockCheckConnectionOnce).toHaveBeenCalledTimes(1)
   })
@@ -897,6 +1255,59 @@ describe("ChatPane Stage 1 reliability and controls", () => {
     expect(
       screen.getByRole("button", { name: /Chat unavailable/i })
     ).toBeDisabled()
+  })
+
+  it("explains provider-specific chat capability blocks", () => {
+    const capabilities = buildUnknownResearchWorkspaceCapabilities()
+    capabilities.capabilities.chat = {
+      status: "unavailable",
+      mode: "block",
+      dependencies: ["llm"],
+      reason_code: "provider_unavailable"
+    }
+
+    renderChatPane({ researchWorkspaceCapabilities: capabilities })
+
+    expect(
+      screen.getByText(
+        "Chat is unavailable because the model provider is unavailable. Open model settings or retry status."
+      )
+    ).toBeInTheDocument()
+    expect(screen.getByRole("textbox")).toBeDisabled()
+  })
+
+  it("disables grounded mode when chat provider capability is blocked", () => {
+    const capabilities = buildUnknownResearchWorkspaceCapabilities()
+    capabilities.capabilities.chat = {
+      status: "unavailable",
+      mode: "block",
+      dependencies: ["llm"],
+      reason_code: "provider_unavailable"
+    }
+    workspaceStoreState.sources = [
+      {
+        id: "source-1",
+        mediaId: 42,
+        title: "Ready Notebook Export",
+        type: "pdf",
+        status: "ready"
+      }
+    ]
+    workspaceStoreState.selectedSourceIds = ["source-1"]
+    workspaceStoreState.getSelectedSources = () => [
+      { id: "source-1", title: "Ready Notebook Export" }
+    ]
+    workspaceStoreState.getSelectedMediaIds = () => [42]
+    workspaceStoreState.getEffectiveSelectedMediaIds = () => [42]
+
+    renderChatPane({ researchWorkspaceCapabilities: capabilities })
+
+    expect(screen.getByRole("button", { name: "RAG mode" })).toBeDisabled()
+    expect(
+      screen.getByText(
+        "Chat is unavailable because the model provider is unavailable. Open model settings or retry status."
+      )
+    ).toBeInTheDocument()
   })
 
   it("surfaces workspace service remediation inside the composer", () => {
@@ -1066,7 +1477,7 @@ describe("ChatPane Stage 1 reliability and controls", () => {
       history: [{ role: "user", content: "Workspace A message" }],
       historyId: "history-a",
       serverChatId: "server-chat-a"
-    })
+    }, expect.objectContaining({scopeKey: "component-owner", isCurrent: expect.any(Function), clear: false}))
     expect(mockSetMessages).toHaveBeenCalledWith([
       {
         isBot: true,
@@ -1108,4 +1519,47 @@ describe("ChatPane Stage 1 reliability and controls", () => {
     expect(parsed.searchParams.get("focus")).toBe(LOREBOOK_DEBUG_FOCUS)
     expect(parsed.searchParams.get("from")).toBe("research-workspace")
   })
+
+  it.each([true, false])(
+    "server message Delete does not offer a browser-only Undo after accepted=%s",
+    async (accepted) => {
+      messageOptionState.messages = [
+        {
+          id: "m1",
+          isBot: true,
+          name: "Assistant",
+          message: "Saved reply",
+          sources: []
+        }
+      ]
+      messageOptionState.history = [{ role: "assistant", content: "Saved reply" }]
+      messageOptionState.historyId = "owned-mirror"
+      messageOptionState.serverChatId = "saved-chat"
+      let release!: (value: boolean) => void
+      mockDeleteMessage.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            release = resolve
+          })
+      )
+      renderChatPane()
+      fireEvent.click(screen.getByRole("button", { name: "delete-message-0" }))
+      await waitFor(() => expect(mockDeleteMessage).toHaveBeenCalledWith(0))
+      expect(mockScheduleWorkspaceUndoAction).not.toHaveBeenCalled()
+      await act(async () => {
+        release(accepted)
+      })
+      expect(mockScheduleWorkspaceUndoAction).not.toHaveBeenCalled()
+      for (const [key, saved, owner] of mockSaveWorkspaceChatSession.mock.calls) {
+        expect(key).toBe("workspace-a")
+        expect(saved).toEqual({
+          messages: messageOptionState.messages, history: messageOptionState.history,
+          historyId: "owned-mirror", serverChatId: "saved-chat"
+        })
+        expect(owner).toMatchObject({scopeKey: "component-owner", clear: false})
+      }
+    }
+  )
+
+
 })

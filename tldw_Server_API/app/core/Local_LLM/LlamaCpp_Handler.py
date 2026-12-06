@@ -15,11 +15,13 @@ from typing import Any, Optional
 from tldw_Server_API.app.core.exceptions import NetworkError, RetryExhaustedError
 from tldw_Server_API.app.core.LLM_Calls.sse import (
     ensure_sse_line,
+    is_done_line,
     openai_delta_chunk,
     sse_data,
     sse_done,
 )
 from tldw_Server_API.app.core.Local_LLM import handler_utils, http_utils
+from tldw_Server_API.app.core.Local_LLM.llamacpp_server_args import clean_server_args, server_arg_formatters
 
 # Local imports
 from .LLM_Base_Handler import BaseLLMHandler
@@ -93,7 +95,9 @@ class LlamaCppHandler(BaseLLMHandler):
         self._active_server_port: Optional[int] = None
         self._active_server_host: Optional[str] = None
         self._active_server_log_handle = None
+        self._starting = False
         self._stream_tasks: list[asyncio.Task] = []
+        self._lifecycle_lock = asyncio.Lock()
 
         # Apply environment overrides for handler config
         handler_utils.apply_env_overrides(self.config)
@@ -151,6 +155,24 @@ class LlamaCppHandler(BaseLLMHandler):
         """Log defensively to avoid errors when sinks are closed during atexit."""
         handler_utils.safe_log(self.logger, level, msg, *args)
 
+    def _signal_managed_process_group(self, process: Any, sig: signal.Signals) -> int:
+        """Signal a process group only when it is owned by a real managed subprocess."""
+        if not isinstance(process, asyncio.subprocess.Process):
+            raise ProcessLookupError("Refusing to signal process group for non-asyncio process")
+
+        pid = getattr(process, "pid", None)
+        if not isinstance(pid, int) or pid <= 1:
+            raise ProcessLookupError(f"Refusing unsafe process group signal for PID {pid!r}")
+
+        pgid = os.getpgid(pid)
+        if pgid != pid:
+            raise PermissionError(f"Refusing to signal non-leader process group {pgid} for PID {pid}")
+        if pgid == os.getpgrp():
+            raise PermissionError("Refusing to signal current process group")
+
+        os.killpg(pgid, sig)
+        return pgid
+
     async def _terminate_process(self, process: asyncio.subprocess.Process) -> None:
         if process.returncode is not None:
             return
@@ -160,8 +182,7 @@ class LlamaCppHandler(BaseLLMHandler):
                 process.terminate()
         else:
             try:
-                pgid = await asyncio.to_thread(os.getpgid, process.pid)
-                await asyncio.to_thread(os.killpg, pgid, signal.SIGTERM)
+                await asyncio.to_thread(self._signal_managed_process_group, process, signal.SIGTERM)
             except ProcessLookupError:
                 if hasattr(process, "terminate"):
                     process.terminate()
@@ -177,18 +198,14 @@ class LlamaCppHandler(BaseLLMHandler):
                     process.kill()
             else:
                 try:
-                    pgid = await asyncio.to_thread(os.getpgid, process.pid)
-                    await asyncio.to_thread(os.killpg, pgid, signal.SIGKILL)
+                    await asyncio.to_thread(self._signal_managed_process_group, process, signal.SIGKILL)
                 except _LLAMACPP_NONCRITICAL_EXCEPTIONS:
                     if hasattr(process, "kill"):
                         process.kill()
-            try:
-                if hasattr(process, "wait"):
-                    await process.wait()
-            except _LLAMACPP_NONCRITICAL_EXCEPTIONS:
-                pass
+            if hasattr(process, "wait"):
+                await process.wait()
 
-    async def _drain_stream(self, stream, label: str) -> None:
+    async def _drain_stream(self, stream, label: str, tail: bytearray | None = None) -> None:
         if stream is None:
             return
         try:
@@ -196,47 +213,30 @@ class LlamaCppHandler(BaseLLMHandler):
                 chunk = await stream.read(1024)
                 if not chunk:
                     break
+                if tail is not None:
+                    tail.extend(chunk)
+                    del tail[:-4096]
         except asyncio.CancelledError:
             return
         except _LLAMACPP_NONCRITICAL_EXCEPTIONS:
             # Best-effort drain; ignore errors
             return
 
-    def _start_stream_drainers(self, process: asyncio.subprocess.Process) -> None:
+    def _start_stream_drainers(self, process: asyncio.subprocess.Process, stderr_tail: bytearray) -> None:
         tasks: list[asyncio.Task] = []
         if getattr(process, "stdout", None) is not None:
             tasks.append(asyncio.create_task(self._drain_stream(process.stdout, "stdout")))
         if getattr(process, "stderr", None) is not None:
-            tasks.append(asyncio.create_task(self._drain_stream(process.stderr, "stderr")))
+            tasks.append(asyncio.create_task(self._drain_stream(process.stderr, "stderr", stderr_tail)))
         if tasks:
             self._stream_tasks = tasks
 
-    def _stop_stream_drainers(self) -> None:
-        for task in self._stream_tasks:
+    def _stop_stream_drainers(self) -> list[asyncio.Task]:
+        tasks, self._stream_tasks = self._stream_tasks, []
+        for task in tasks:
             if not task.done():
                 task.cancel()
-        self._stream_tasks = []
-
-    async def _stop_unmanaged_pid(self, pid: int) -> str:
-        try:
-            if platform.system() == "Windows":
-                await asyncio.to_thread(
-                    subprocess.run,
-                    ["taskkill", "/F", "/PID", str(pid)],
-                    check=True,
-                    capture_output=True,
-                )
-            else:
-                await asyncio.to_thread(os.kill, pid, signal.SIGTERM)
-            return f"Attempted to send SIGTERM to unmanaged llama.cpp server with PID {pid}."
-        except ProcessLookupError:
-            return f"No process found with PID {pid}."
-        except subprocess.CalledProcessError as e_taskkill:
-            self.logger.exception(f"taskkill failed for PID {pid}: {e_taskkill.stderr.decode()}")
-            return f"Failed to stop unmanaged PID {pid} with taskkill."
-        except Exception as e:
-            self.logger.error(f"Error stopping unmanaged PID {pid}: {e}", exc_info=True)
-            raise ServerError(f"Error stopping unmanaged PID {pid}: {e}") from e
+        return tasks
 
     def _is_chat_endpoint(self, api_endpoint: str) -> bool:
         endpoint = f"/{api_endpoint.lstrip('/')}"
@@ -303,11 +303,12 @@ class LlamaCppHandler(BaseLLMHandler):
             raise ServerError("Model path must reference a GGUF file.")
         if not model_path.is_file():
             raise ModelNotFoundError(f"Model file {model_path.name} was not found.")
-        return await self._start_server_for_model_path(
-            model_path,
-            model_label=model_label or model_path.name,
-            server_args=server_args,
-        )
+        async with self._lifecycle_lock:
+            return await self._start_server_for_model_path(
+                model_path,
+                model_label=model_label or model_path.name,
+                server_args=server_args,
+            )
 
     async def _start_server_for_model_path(
         self,
@@ -326,7 +327,7 @@ class LlamaCppHandler(BaseLLMHandler):
         prev_host = None
         prev_log_handle = None
 
-        if self._active_server_process and self._active_server_process.returncode is None:
+        if self._active_server_process is not None:
             # Save state for potential rollback
             prev_process = self._active_server_process
             prev_model = self._active_server_model
@@ -337,7 +338,7 @@ class LlamaCppHandler(BaseLLMHandler):
             self.logger.info(
                 f"Stopping existing Llama.cpp server (PID: {self._active_server_process.pid}) to swap model.")
             try:
-                await self.stop_server()
+                await self._stop_server_unlocked()
             except ServerError as e:
                 # Restore previous state on stop failure
                 self.logger.warning(f"Failed to stop server for model swap: {e}. Restoring previous state.")
@@ -348,176 +349,10 @@ class LlamaCppHandler(BaseLLMHandler):
                 self._active_server_log_handle = prev_log_handle
                 raise ServerError(f"Model swap failed: could not stop existing server: {e}") from e
 
-        args = {k: v for k, v in (server_args or {}).items() if v is not None and v != ""}
+        args = clean_server_args(server_args)
         self._denylist_check(args)
 
-        # Allowlist of supported args (internal key -> formatter)
-        # Each formatter extends the command list with the mapped CLI args.
-        allowed_formatters: dict[str, Any] = {
-            "port": lambda v: ["--port", str(int(v))],
-            "host": lambda v: ["--host", str(v)],
-            "threads": lambda v: ["-t", str(int(v))],
-            "t": lambda v: ["-t", str(int(v))],
-            "threads_batch": lambda v: ["--threads-batch", str(int(v))],
-            "tb": lambda v: ["--threads-batch", str(int(v))],
-            "ctx_size": lambda v: ["-c", str(int(v))],
-            "c": lambda v: ["-c", str(int(v))],
-            "n_ctx": lambda v: ["-c", str(int(v))],
-            "n_gpu_layers": lambda v: ["-ngl", str(int(v))],
-            "ngl": lambda v: ["-ngl", str(int(v))],
-            "gpu_layers": lambda v: ["-ngl", str(int(v))],
-            "batch_size": lambda v: ["-b", str(int(v))],
-            "b": lambda v: ["-b", str(int(v))],
-            "n_batch": lambda v: ["-b", str(int(v))],
-            "ubatch_size": lambda v: ["--ubatch-size", str(int(v))],
-            "ub": lambda v: ["--ubatch-size", str(int(v))],
-            "n_ubatch": lambda v: ["--ubatch-size", str(int(v))],
-            "verbose": lambda v: (["--verbose"] if v else []),
-            "log_disable": lambda v: (["--log-disable"] if v else []),
-            # Extended safe flags
-            "no_mmap": lambda v: (["--no-mmap"] if v else []),
-            "mlock": lambda v: (["--mlock"] if v else []),
-            "main_gpu": lambda v: ["--main-gpu", str(int(v))],
-            "mg": lambda v: ["--main-gpu", str(int(v))],
-            "split_mode": lambda v: ["--split-mode", str(v)],
-            "sm": lambda v: ["--split-mode", str(v)],
-            "row_split": lambda v: (["--split-mode", "row"] if v else []),
-            # Additional extended flags
-            # Note: Some of these may be build-dependent in llama.cpp;
-            # keeping them in allowlist enables safe, explicit usage when supported.
-            "main_kv": lambda v: ["--main-kv", str(int(v))],
-            "no_kv_offload": lambda v: (["--no-kv-offload"] if v else []),
-            "cpu_moe": lambda v: (["--cpu-moe"] if v else []),
-            "n_cpu_moe": lambda v: ["--n-cpu-moe", str(int(v))],
-            # Rope scaling type (e.g., "linear", "yarn", etc.)
-            "rope_scaling_type": lambda v: ["--rope-scaling", str(v)],
-            "rope_scaling": lambda v: ["--rope-scaling", str(v)],
-            "tensor_split": lambda v: ["--tensor-split", ",".join(map(str, v))] if isinstance(v, (list, tuple)) else ["--tensor-split", str(v)],
-            "rope_freq_base": lambda v: ["--rope-freq-base", str(float(v))],
-            "rope_freq_scale": lambda v: ["--rope-freq-scale", str(float(v))],
-            # Aliases and additional safe toggles
-            "rope_scale": lambda v: ["--rope-freq-scale", str(float(v))],
-            "flash_attn": lambda v: (["--flash-attn", str(v)] if isinstance(v, str) else (["--flash-attn"] if v else [])),
-            "cont_batching": lambda v: (["--cont-batching"] if v else ["--no-cont-batching"]),
-            "no_cont_batching": lambda v: (["--no-cont-batching"] if v else []),
-            "context_shift": lambda v: (["--context-shift"] if v else ["--no-context-shift"]),
-            "streaming_llm": lambda v: (["--context-shift"] if v else []),
-            # LoRA support (repeatable)
-            "lora": lambda v: sum((["--lora", str(x)] for x in (v if isinstance(v, (list, tuple)) else [v])), []),
-            "lora_scaled": lambda v: (["--lora-scaled", str(v[0]), str(v[1])]
-                                      if isinstance(v, (list, tuple)) and len(v) == 2
-                                      else (["--lora-scaled", str(v)] if v is not None else [])),
-            "lora_base": lambda v: ["--lora-base", str(v)],
-            "control_vector": lambda v: ["--control-vector", str(v)],
-            # KV cache type hints
-            "cache_type_k": lambda v: ["--cache-type-k", str(v)],
-            "cache_type_v": lambda v: ["--cache-type-v", str(v)],
-            "cache_type": lambda v: ["--cache-type-k", str(v), "--cache-type-v", str(v)],
-            # Model download / HF
-            # Note: hf_token is intentionally NOT in allowlist (use HF_TOKEN env var instead)
-            "hf_repo": lambda v: ["--hf-repo", str(v)],
-            "hf_file": lambda v: ["--hf-file", str(v)],
-            "offline": lambda v: (["--offline"] if v else []),
-            # Chat / conversation toggles
-            "conversation": lambda v: (["--conversation"] if v else []),
-            "cnv": lambda v: (["--conversation"] if v else []),
-            "no_conversation": lambda v: (["--no-conversation"] if v else []),
-            "no_cnv": lambda v: (["--no-conversation"] if v else []),
-            "interactive": lambda v: (["--interactive"] if v else []),
-            "i": lambda v: (["--interactive"] if v else []),
-            "interactive_first": lambda v: (["--interactive-first"] if v else []),
-            "if": lambda v: (["--interactive-first"] if v else []),
-            "single_turn": lambda v: (["--single-turn"] if v else []),
-            "st": lambda v: (["--single-turn"] if v else []),
-            "jinja": lambda v: (["--jinja"] if v else []),
-            "chat_template": lambda v: ["--chat-template", str(v)],
-            "chat_template_file": lambda v: ["--chat-template-file", str(v)],
-            # Input/output control
-            "in_prefix": lambda v: ["--in-prefix", str(v)],
-            "in_suffix": lambda v: ["--in-suffix", str(v)],
-            "in_prefix_bos": lambda v: (["--in-prefix-bos"] if v else []),
-            "reverse_prompt": lambda v: ["--reverse-prompt", str(v)],
-            "r": lambda v: ["--reverse-prompt", str(v)],
-            # Text generation controls
-            "predict": lambda v: ["-n", str(int(v))],
-            "n": lambda v: ["-n", str(int(v))],
-            "keep": lambda v: ["--keep", str(int(v))],
-            "ignore_eos": lambda v: (["--ignore-eos"] if v else []),
-            "no_context_shift": lambda v: (["--no-context-shift"] if v else []),
-            # Sampling controls
-            "temp": lambda v: ["--temp", str(float(v))],
-            "seed": lambda v: ["-s", str(int(v))],
-            "dynatemp_range": lambda v: ["--dynatemp-range", str(float(v))],
-            "top_k": lambda v: ["--top-k", str(int(v))],
-            "top_p": lambda v: ["--top-p", str(float(v))],
-            "min_p": lambda v: ["--min-p", str(float(v))],
-            "typical": lambda v: ["--typical", str(float(v))],
-            # Repetition controls
-            "repeat_penalty": lambda v: ["--repeat-penalty", str(float(v))],
-            "repeat_last_n": lambda v: ["--repeat-last-n", str(int(v))],
-            "presence_penalty": lambda v: ["--presence-penalty", str(float(v))],
-            "frequency_penalty": lambda v: ["--frequency-penalty", str(float(v))],
-            # DRY sampling
-            "dry_multiplier": lambda v: ["--dry-multiplier", str(float(v))],
-            "dry_base": lambda v: ["--dry-base", str(float(v))],
-            "dry_allowed_length": lambda v: ["--dry-allowed-length", str(int(v))],
-            # Mirostat
-            "mirostat": lambda v: ["--mirostat", str(int(v))],
-            "mirostat_lr": lambda v: ["--mirostat-lr", str(float(v))],
-            "mirostat_ent": lambda v: ["--mirostat-ent", str(float(v))],
-            # CPU/GPU/NUMA
-            "cpu_mask": lambda v: ["--cpu-mask", str(v)],
-            "cpu_range": lambda v: ["--cpu-range", str(v)],
-            "numa": lambda v: (["--numa", str(v)] if isinstance(v, str) else (["--numa"] if v else [])),
-            # Structured generation
-            "grammar": lambda v: ["--grammar", str(v)],
-            "grammar_file": lambda v: ["--grammar-file", str(v)],
-            "json_schema": lambda v: ["--json-schema", str(v)],
-            "json_schema_file": lambda v: ["--json-schema-file", str(v)],
-            "j": lambda v: ["-j", str(v)],
-            # Reasoning
-            "reasoning_format": lambda v: ["--reasoning-format", str(v)],
-            "reasoning_budget": lambda v: ["--reasoning-budget", str(int(v))],
-            # Caching
-            "prompt_cache": lambda v: ["--prompt-cache", str(v)],
-            "prompt_cache_all": lambda v: (["--prompt-cache-all"] if v else []),
-            "prompt_cache_ro": lambda v: (["--prompt-cache-ro"] if v else []),
-            "cache_prompt": lambda v: (["--cache-prompt"] if v else ["--no-cache-prompt"]),
-            "cache_reuse": lambda v: ["--cache-reuse", str(int(v))],
-            # Server runtime
-            "parallel": lambda v: ["--parallel", str(int(v))],
-            "threads_http": lambda v: ["--threads-http", str(int(v))],
-            "timeout": lambda v: ["--timeout", str(int(v))],
-            # Multimodal
-            "mmproj": lambda v: ["--mmproj", str(v)],
-            "mmproj_url": lambda v: ["--mmproj-url", str(v)],
-            "mmproj_auto": lambda v: (["--mmproj-auto"] if v else ["--no-mmproj"]),
-            "no_mmproj": lambda v: (["--no-mmproj"] if v else []),
-            "mmproj_offload": lambda v: (["--mmproj-offload"] if v else ["--no-mmproj-offload"]),
-            "no_mmproj_offload": lambda v: (["--no-mmproj-offload"] if v else []),
-            "image_min_tokens": lambda v: ["--image-min-tokens", str(int(v))],
-            "image_max_tokens": lambda v: ["--image-max-tokens", str(int(v))],
-            # Speculative decoding
-            "model_draft": lambda v: ["--model-draft", str(v)],
-            "draft_max": lambda v: ["--draft-max", str(int(v))],
-            "draft_min": lambda v: ["--draft-min", str(int(v))],
-            "draft_p_min": lambda v: ["--draft-p-min", str(float(v))],
-            "ctx_size_draft": lambda v: ["--ctx-size-draft", str(int(v))],
-            "gpu_layers_draft": lambda v: ["--gpu-layers-draft", str(int(v))],
-            "cpu_moe_draft": lambda v: (["--cpu-moe-draft"] if v else []),
-            "n_cpu_moe_draft": lambda v: ["--n-cpu-moe-draft", str(int(v))],
-            # Logging
-            "log_file": lambda v: ["--log-file", str(v)],
-            "log_colors": lambda v: (["--log-colors"] if v else []),
-            "log_timestamps": lambda v: (["--log-timestamps"] if v else []),
-            "log_verbosity": lambda v: ["--log-verbosity", str(v)],
-            "no_perf": lambda v: (["--no-perf"] if v else []),
-            # System prompt/chat
-            "system_prompt": lambda v: ["--system-prompt", str(v)],
-            "sys": lambda v: ["--system-prompt", str(v)],
-            # Prompt convenience
-            "prompt": lambda v: ["-p", str(v)],
-        }
+        allowed_formatters = server_arg_formatters()
 
         def _coerce_port(value: Any, fallback: Any) -> int:
             if value is None or value == "":
@@ -571,7 +406,7 @@ class LlamaCppHandler(BaseLLMHandler):
             fmt = allowed_formatters.get(k)
             if fmt:
                 # Path safety for file arguments
-                if k in {"grammar_file", "json_schema_file", "chat_template_file", "prompt_cache", "log_file", "lora_base", "control_vector", "mmproj"}:
+                if k in {"grammar_file", "json_schema_file", "chat_template_file", "prompt_cache", "log_file", "lora_base", "control_vector", "mmproj", "model_draft"}:
                     p = Path(v)
                     if not self._is_path_allowed(p):
                         raise ServerError(f"File path for '{k}' must be under allowed directories.")
@@ -580,6 +415,10 @@ class LlamaCppHandler(BaseLLMHandler):
                     for item in vals:
                         if not self._is_path_allowed(Path(item)):
                             raise ServerError("LoRA path must be under allowed directories.")
+                if k == "lora_scaled":
+                    vals = v if isinstance(v, (list, tuple)) else [v]
+                    if vals and not self._is_path_allowed(Path(vals[0])):
+                        raise ServerError("LoRA path must be under allowed directories.")
                 command += fmt(v)
             elif getattr(self.config, "allow_unvalidated_args", False):
                 # Pass-through unknown args as --key value (bool True -> flag only)
@@ -609,6 +448,17 @@ class LlamaCppHandler(BaseLLMHandler):
             except _LLAMACPP_NONCRITICAL_EXCEPTIONS as e:
                 self.logger.exception(f"Could not open log file {self.config.log_output_file}: {e}. Logging to PIPE.")
 
+        stderr_tail = bytearray()
+
+        def adopt(child: asyncio.subprocess.Process) -> None:
+            self._active_server_process = child
+            self._active_server_model = model_label
+            self._active_server_port = port
+            self._active_server_host = host
+            self._active_server_log_handle = log_file_handle
+            self._starting = True
+            self._start_stream_drainers(child, stderr_tail)
+
         try:
             cpe_kwargs = {
                 "stdout": stdout_redir,
@@ -619,10 +469,8 @@ class LlamaCppHandler(BaseLLMHandler):
             else:
                 # Use a fresh process group allowing CTRL_BREAK_EVENT (Windows-only)
                 cpe_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            process = await asyncio.create_subprocess_exec(
-                *command,
-                **cpe_kwargs
-            )
+            process = await handler_utils.spawn_owned(command, cpe_kwargs, adopt)
+            adopt(process)
             # Poll HTTP health instead of fixed sleep
             base_url = handler_utils.build_base_url(client_host, port)
             t0 = time.perf_counter()
@@ -630,61 +478,40 @@ class LlamaCppHandler(BaseLLMHandler):
             is_ready = await wait_for_http_ready(base_url, timeout_total=readiness_timeout, interval=0.5)
 
             if process.returncode is not None or not is_ready:
-                # If logging to file, error might not be in stderr pipe here.
-                # Consider reading last few lines of log_output_file if it exists.
-                stderr_output = ""
-                if stderr_redir == asyncio.subprocess.PIPE and process.stderr:  # Check if stderr was piped
-                    try:
-                        # Use timeout to prevent blocking indefinitely if server is still writing
-                        stderr_timeout = getattr(self.config, "stderr_read_timeout", 5.0) or 5.0
-                        err_bytes = await asyncio.wait_for(process.stderr.read(), timeout=stderr_timeout)
-                        stderr_output = err_bytes.decode(errors='ignore').strip()
-                    except asyncio.TimeoutError:
-                        stderr_output = "(stderr read timed out after 5s)"
-                        self.logger.warning("stderr read timed out during startup failure diagnosis")
-                self.logger.error(
-                    f"Llama.cpp server failed to start or become ready for {model_label}. Exit code: {process.returncode}. Stderr: {stderr_output}"
-                )
-                if log_file_handle:
-                    log_file_handle.close()
-                try:
-                    if process.returncode is None:
-                        # Stop server if it started but not ready
-                        await self._terminate_process(process)
-                except _LLAMACPP_NONCRITICAL_EXCEPTIONS:
-                    pass
-                self.metrics["start_errors"] += 1
-                raise ServerError(f"Llama.cpp server failed to start. Stderr: {stderr_output}")
+                detail = stderr_tail.decode(errors="replace").strip()
+                raise ServerError(f"Llama.cpp server failed to start. Stderr: {detail}")
 
-            self._active_server_process = process
-            self._active_server_model = model_label
-            self._active_server_port = port
-            self._active_server_host = host
             t1 = time.perf_counter()
             self.metrics["starts"] += 1
             self.metrics["readiness_time_sum"] += max(0.0, t1 - t0)
             self.metrics["readiness_count"] += 1
-            if log_file_handle:  # Store handle to close it later
-                self._active_server_log_handle = log_file_handle
-            else:
-                self._active_server_log_handle = None
-            self._start_stream_drainers(process)
-
             self.logger.info(f"Llama.cpp server started for {model_label} on {host}:{port} with PID {process.pid}.")
+            self._starting = False
             return {"status": "started", "pid": process.pid, "model": model_label, "port": port, "host": host,
                     "command": ' '.join(redacted_cmd)}
-        except Exception as e:
-            if log_file_handle:
+        except BaseException as exc:
+            self.metrics["start_errors"] += 1
+            if self._starting:
+                try:
+                    await handler_utils.await_owned_worker(self._stop_server_unlocked())
+                except (Exception, asyncio.CancelledError):
+                    self.logger.exception("Could not finish cleanup of the interrupted llama.cpp launch")
+            elif log_file_handle is not None and self._active_server_log_handle is not log_file_handle:
                 log_file_handle.close()
-            self.logger.error(f"Exception starting Llama.cpp server for {model_label}: {e}", exc_info=True)
-            raise ServerError(f"Exception starting Llama.cpp server: {e}") from e
+            if not isinstance(exc, Exception) or isinstance(exc, ServerError):
+                raise
+            raise ServerError(f"Exception starting Llama.cpp server: {exc}") from exc
 
     async def stop_server(self, pid: Optional[int] = None, port: Optional[int] = None) -> str:
+        async with self._lifecycle_lock:
+            return await self._stop_server_unlocked(pid=pid, port=port)
+
+    async def _stop_server_unlocked(self, pid: Optional[int] = None, port: Optional[int] = None) -> str:
         if pid is not None:
             if self._active_server_process and pid == self._active_server_process.pid:
                 port = None
             else:
-                return await self._stop_unmanaged_pid(pid)
+                return f"No managed Llama.cpp server found with PID {pid}."
         if port is not None:
             if not self._active_server_process or self._active_server_port is None or int(port) != int(self._active_server_port):
                 return f"No managed Llama.cpp server found on port {port}."
@@ -699,64 +526,8 @@ class LlamaCppHandler(BaseLLMHandler):
 
         try:
             if process_to_stop.returncode is None:  # Still running
-                if platform.system() == "Windows":
-                    process_to_stop.terminate()
-                else:
-                    try:
-                        pgid = await asyncio.to_thread(os.getpgid, pid)
-                        await asyncio.to_thread(os.killpg, pgid, signal.SIGTERM)
-                        self.logger.info(f"Sent SIGTERM to process group {pgid} (leader PID: {pid}).")
-                    except ProcessLookupError:
-                        self.logger.warning(f"Process {pid} not found for SIGTERM, likely already terminated.")
-                        process_to_stop.terminate()  # Fallback
-                    except _LLAMACPP_NONCRITICAL_EXCEPTIONS as e_pg:
-                        self.logger.warning(
-                            f"Failed to send SIGTERM to process group {pid}: {e_pg}. Falling back to PID.")
-                        process_to_stop.terminate()
-
-                try:
-                    await asyncio.wait_for(process_to_stop.wait(), timeout=10)
-                    self.logger.info(f"Llama.cpp server PID {pid} (Model: {model_name}) terminated gracefully.")
-                except asyncio.TimeoutError:
-                    self.logger.warning(
-                        f"Llama.cpp server PID {pid} (Model: {model_name}) did not terminate gracefully. Killing.")
-                    if platform.system() == "Windows":
-                        if hasattr(process_to_stop, "send_signal"):
-                            with contextlib.suppress(_LLAMACPP_NONCRITICAL_EXCEPTIONS):
-                                process_to_stop.send_signal(signal.CTRL_BREAK_EVENT)
-                        if hasattr(process_to_stop, "terminate"):
-                            process_to_stop.terminate()
-                        if hasattr(process_to_stop, "kill"):
-                            process_to_stop.kill()
-                    else:
-                        try:
-                            pgid = await asyncio.to_thread(os.getpgid, pid)  # Re-fetch pgid in case
-                            await asyncio.to_thread(os.killpg, pgid, signal.SIGKILL)
-                        except (ProcessLookupError, PermissionError, OSError) as e:
-                            # pgid may not be available if getpgid failed; log using pid
-                            self.logger.warning(
-                                f"Failed to kill process group for PID {pid}: {e}. Attempting PID SIGKILL fallback.")
-                            # Try direct SIGKILL to PID; if that fails, try process.kill() if available
-                            try:
-                                await asyncio.to_thread(os.kill, pid, signal.SIGKILL)
-                                self.logger.info(f"Sent SIGKILL to PID {pid} (fallback).")
-                            except ProcessLookupError:
-                                self.logger.warning(
-                                    f"PID {pid} already exited when attempting SIGKILL fallback.")
-                            except _LLAMACPP_NONCRITICAL_EXCEPTIONS as e_killpid:
-                                self.logger.debug(
-                                    f"os.kill fallback failed for PID {pid}: {e_killpid}; checking for process.kill()"
-                                )
-                                if hasattr(process_to_stop, "kill"):
-                                    try:
-                                        process_to_stop.kill()
-                                        self.logger.info(
-                                            f"Invoked process.kill() for PID {pid} (final fallback)."
-                                        )
-                                    except _LLAMACPP_NONCRITICAL_EXCEPTIONS as e_pkill:
-                                        self.logger.warning(
-                                            f"process.kill() failed for PID {pid}: {e_pkill}")
-                    await process_to_stop.wait()
+                await self._terminate_process(process_to_stop)
+                self.logger.info(f"Llama.cpp server PID {pid} (Model: {model_name}) terminated.")
             else:
                 self.logger.info(
                     f"Llama.cpp server PID {pid} (Model: {model_name}) was already stopped (return code: {process_to_stop.returncode}).")
@@ -764,32 +535,26 @@ class LlamaCppHandler(BaseLLMHandler):
             if self._active_server_log_handle:
                 self._active_server_log_handle.close()
                 self._active_server_log_handle = None
-            self._stop_stream_drainers()
+            await asyncio.gather(*self._stop_stream_drainers(), return_exceptions=True)
 
             self._active_server_process = None
             self._active_server_model = None
             self._active_server_port = None
             self._active_server_host = None
-            self.metrics["stops"] += 1
+            if not self._starting:
+                self.metrics["stops"] += 1
+            self._starting = False
             return f"Llama.cpp server PID {pid} (Model: {model_name}) stopped."
 
         except Exception as e:
             self.logger.error(f"Error stopping Llama.cpp server PID {pid}: {e}", exc_info=True)
-            # Clear state even on error to allow trying to start a new one
-            if self._active_server_log_handle:
-                self._active_server_log_handle.close()
-                self._active_server_log_handle = None
-            self._stop_stream_drainers()
-            self._active_server_process = None
-            self._active_server_model = None
-            self._active_server_port = None
-            self._active_server_host = None
+            # Keep ownership so an explicit stop can retry a failed termination.
             raise ServerError(f"Error stopping Llama.cpp server: {e}") from e
 
     async def get_server_status(self) -> dict[str, Any]:
         if self._active_server_process and self._active_server_process.returncode is None:
             return {
-                "status": "running",
+                "status": "starting" if self._starting else "running",
                 "pid": self._active_server_process.pid,
                 "model": self._active_server_model,
                 "port": self._active_server_port,
@@ -802,7 +567,7 @@ class LlamaCppHandler(BaseLLMHandler):
     async def inference(self, prompt: Optional[str] = None, messages: Optional[list[dict[str, str]]] = None,
                         api_endpoint: str = "/v1/chat/completions",  # or /completion
                         **kwargs) -> dict[str, Any]:
-        if not self._active_server_process or self._active_server_process.returncode is not None:
+        if self._starting or not self._active_server_process or self._active_server_process.returncode is not None:
             raise ServerError("Llama.cpp server is not running or not managed by this handler.")
 
         active_host = self._active_server_host or self.config.default_host or "127.0.0.1"
@@ -887,7 +652,7 @@ class LlamaCppHandler(BaseLLMHandler):
 
     async def stream_inference(self, prompt: Optional[str] = None, messages: Optional[list[dict[str, str]]] = None,
                                api_endpoint: str = "/v1/chat/completions", **kwargs):
-        if not self._active_server_process or self._active_server_process.returncode is not None:
+        if self._starting or not self._active_server_process or self._active_server_process.returncode is not None:
             raise ServerError("Llama.cpp server is not running or not managed by this handler.")
         active_host = self._active_server_host or self.config.default_host or "127.0.0.1"
         active_port = self._active_server_port or self.config.default_port
@@ -933,9 +698,12 @@ class LlamaCppHandler(BaseLLMHandler):
                         l = line.strip()
                         if not l:
                             continue
-                        if l.startswith("data:"):
-                            if l.strip().lower() == "data: [done]".lower():
+                        if is_done_line(l):
+                            if not done_sent:
                                 done_sent = True
+                                yield sse_done()
+                            continue
+                        if l.startswith("data:"):
                             yield ensure_sse_line(l)
                         else:
                             yield openai_delta_chunk(l)
@@ -972,8 +740,7 @@ class LlamaCppHandler(BaseLLMHandler):
                         proc.terminate()
                 else:
                     try:
-                        pgid = os.getpgid(pid)
-                        os.killpg(pgid, signal.SIGTERM)
+                        pgid = self._signal_managed_process_group(proc, signal.SIGTERM)
                         self._safe_log("debug", f"Sent SIGTERM to process group {pgid}")
                     except ProcessLookupError:
                         if hasattr(proc, "terminate"):
@@ -1000,7 +767,7 @@ class LlamaCppHandler(BaseLLMHandler):
                                 proc.kill()
                     else:
                         try:
-                            os.killpg(os.getpgid(pid), signal.SIGKILL)
+                            self._signal_managed_process_group(proc, signal.SIGKILL)
                         except (ProcessLookupError, PermissionError, OSError):
                             if hasattr(proc, "kill"):
                                 with contextlib.suppress(_LLAMACPP_NONCRITICAL_EXCEPTIONS):

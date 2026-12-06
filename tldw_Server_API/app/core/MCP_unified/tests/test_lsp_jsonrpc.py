@@ -79,3 +79,37 @@ async def test_close_sends_shutdown_and_exit_notifications(tmp_path: Path):
     assert "shutdown" in trace["methods"]
     assert "exit" in trace["methods"]
     assert client.closed is True
+
+
+async def test_server_to_client_request_with_colliding_id_replies_without_hijacking(tmp_path: Path):
+    client, _ = await _client(tmp_path)
+    try:
+        result = await client.request("test/server_request_same_id", {})
+    finally:
+        await client.close()
+
+    assert result["request_id"] == 1
+    assert result["config_reply"] == {"jsonrpc": "2.0", "id": 1, "result": [None, None]}
+    assert result["register_reply"] == {"jsonrpc": "2.0", "id": 1, "result": None}
+
+
+def test_parse_content_length_rejects_oversized_payload():
+    from mcp_unified.lsp.jsonrpc import _MAX_CONTENT_LENGTH_BYTES, _parse_content_length
+
+    oversized = f"Content-Length: {_MAX_CONTENT_LENGTH_BYTES + 1}\r\n\r\n".encode("ascii")
+    with pytest.raises(LspToolError) as exc:
+        _parse_content_length(oversized)
+
+    assert exc.value.reason_code == "backend_unhealthy"
+
+
+def test_notification_queue_is_bounded(tmp_path: Path):
+    from mcp_unified.lsp.jsonrpc import _MAX_QUEUED_NOTIFICATIONS
+
+    client = LspJsonRpcClient(argv=[sys.executable, str(FAKE_SERVER)], workspace_root=tmp_path)
+    for index in range(_MAX_QUEUED_NOTIFICATIONS + 25):
+        client._handle_notification({"jsonrpc": "2.0", "method": "window/logMessage", "params": {"seq": index}})  # noqa: SLF001
+
+    assert len(client._notifications) == _MAX_QUEUED_NOTIFICATIONS  # noqa: SLF001
+    assert client._notifications[0]["params"]["seq"] == 25  # noqa: SLF001
+    assert client._notifications[-1]["params"]["seq"] == _MAX_QUEUED_NOTIFICATIONS + 24  # noqa: SLF001

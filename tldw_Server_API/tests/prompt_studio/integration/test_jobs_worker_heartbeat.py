@@ -37,6 +37,7 @@ async def test_prompt_studio_heartbeat_renew_and_reclaim(tmp_path, monkeypatch):
     monkeypatch.setenv("PROMPT_STUDIO_JOBS_LEASE_SECONDS", "5")
     monkeypatch.setenv("PROMPT_STUDIO_JOBS_RENEW_JITTER_SECONDS", "0")
     monkeypatch.setenv("TLDW_PS_HEARTBEAT_SECONDS", "2")
+    monkeypatch.setenv("JOBS_WORKER_MAX_ITERATIONS", "1")
 
     cfg = jobs_worker._build_worker_config(worker_id="w1", queue="default")
     sdk = WorkerSDK(jm, cfg)
@@ -59,9 +60,10 @@ async def test_prompt_studio_heartbeat_renew_and_reclaim(tmp_path, monkeypatch):
 
     before = jm.get_job(job_id).get("leased_until")
     task = asyncio.create_task(sdk._auto_renew(acq))
-    await _orig_sleep(0)
-    await _orig_sleep(0)
-    sdk.stop()
+    for _ in range(20):
+        if renew_calls:
+            break
+        await _orig_sleep(0)
     try:
         await asyncio.wait_for(task, timeout=1)
     except asyncio.TimeoutError:
@@ -81,8 +83,8 @@ async def test_prompt_studio_heartbeat_renew_and_reclaim(tmp_path, monkeypatch):
     conn = jm._connect()
     try:
         conn.execute(
-            "UPDATE jobs SET leased_until = DATETIME('now', '-2 seconds') WHERE id = ?",
-            (job_id,),
+            "UPDATE jobs SET leased_until = ? WHERE id = ?",
+            ("2000-01-01 00:00:00", job_id),
         )
         conn.commit()
     finally:
@@ -118,8 +120,8 @@ async def test_prompt_studio_heartbeat_high_latency_renewal(tmp_path, monkeypatc
         conn = jm._connect()
         try:
             conn.execute(
-                "UPDATE jobs SET leased_until = DATETIME('now', '-1 seconds') WHERE id = ?",
-                (job_id,),
+                "UPDATE jobs SET leased_until = ? WHERE id = ?",
+                ("2000-01-01 00:00:00", job_id),
             )
             conn.commit()
         finally:
@@ -130,9 +132,6 @@ async def test_prompt_studio_heartbeat_high_latency_renewal(tmp_path, monkeypatc
     sdk._sleep = delayed_sleep
 
     task = asyncio.create_task(sdk._auto_renew(acq))
-    await _orig_sleep(0)
-    await _orig_sleep(0)
-    sdk.stop()
     try:
         await asyncio.wait_for(task, timeout=1)
     except asyncio.TimeoutError:

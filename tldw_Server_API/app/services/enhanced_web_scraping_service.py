@@ -6,8 +6,13 @@ with the existing tldw_server API structure.
 
 import asyncio
 import json
+import re
+import sys
 import time
 import uuid
+from collections.abc import Mapping
+from contextlib import asynccontextmanager
+from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,19 +21,34 @@ from typing import Any, Optional
 from fastapi import HTTPException
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS, PLATFORM_ADMIN_ROLES
 from tldw_Server_API.app.core.Chunking.chunker import Chunker
 from tldw_Server_API.app.core.config import load_and_log_configs
+from tldw_Server_API.app.core.Context_Integrity.prompt_loader import load_prompt
 from tldw_Server_API.app.core.DB_Management.db_path_utils import get_user_media_db_path
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+from tldw_Server_API.app.core.exceptions import (
+    WEB_CRAWL_CANCELLED_BEFORE_SAVE,
+    LLMPolicyRefusal,
+    WebAnalysisRefusedBeforeSave,
+    WebCrawlFailedBeforeSave,
+)
 from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import (
     async_resolve_chunking_options_and_plan,
     attach_chunking_plan_to_result,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import (
+    exception_type_for_log,
+    redact_url_for_log,
+    url_hint_for_display,
+)
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 from tldw_Server_API.app.core.testing import is_truthy
-from tldw_Server_API.app.core.Utils.prompt_loader import load_prompt
-from tldw_Server_API.app.core.Web_Scraping.Article_Extractor_Lib import ContentMetadataHandler, is_content_page
+from tldw_Server_API.app.core.Web_Scraping.Article_Extractor_Lib import is_content_page
+from tldw_Server_API.app.core.Web_Scraping.content import ContentMetadataHandler
+from tldw_Server_API.app.core.Web_Scraping.contracts.conversion import to_legacy_crawl
+from tldw_Server_API.app.core.Web_Scraping.contracts.execution import CrawlReport, successful_article
 
 # Import the enhanced scraper
 from tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping import (
@@ -38,11 +58,65 @@ from tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping import (
     ScrapingJob,
     create_enhanced_scraper,
 )
+from tldw_Server_API.app.core.Web_Scraping.jobs.projections import public_crawl_outcome, public_job
+from tldw_Server_API.app.core.Web_Scraping.runtime.controls import PhysicalWork, owned_to_thread, physical_work
+from tldw_Server_API.app.core.Web_Scraping.summary_execution import record_web_summary, run_web_summary
 
 # Import existing components
 from tldw_Server_API.app.services.ephemeral_store import ephemeral_storage
 
 _WEB_SCRAPE_CONFIG_PARSE_EXCEPTIONS = (TypeError, ValueError)
+_EXTRACTION_FAILURE_MESSAGES = {
+    "source_access_denied": "Source access was blocked by the website or outbound access policy.",
+    "empty_extraction": "No readable content was extracted from the source.",
+    "extraction_timeout": "Source extraction timed out.",
+    "extraction_failed": "Source extraction failed. Check the server logs for details.",
+}
+
+
+def _record_extraction_failure(
+    errors: list[str],
+    extraction_failures: list[dict[str, str]],
+    code: str,
+    url: object,
+) -> None:
+    """Record a failed source by category, naming it by host and path tail only.
+
+    Users need to know which source failed; the full URL may carry tokens in
+    its query, fragment or credentials, so only url_hint_for_display is shown.
+    """
+    failure = {"code": code}
+    message = _EXTRACTION_FAILURE_MESSAGES[code]
+    source = url_hint_for_display(url)
+    if source:
+        failure["source"] = source
+        message = f"{source}: {message}"
+    errors.append(message)
+    extraction_failures.append(failure)
+
+
+def _classify_extraction_failure(article: Mapping[str, Any]) -> str:
+    """Return a safe category without exposing upstream text or URL credentials."""
+    code = article.get("error_code")
+    if isinstance(code, str) and code in _EXTRACTION_FAILURE_MESSAGES:
+        return code
+    if article.get("policy_reason"):
+        return "source_access_denied"
+    error = str(article.get("error") or "")[:512].lower()
+    if (
+        "blocked by outbound policy" in error
+        or error.startswith("egress denied:")
+        or re.search(r"article retrieval failed: http (?:401|403)\b", error)
+        or re.search(r"curl fetch did not reach a terminal 2xx response \(status=(?:401|403)\)", error)
+    ):
+        return "source_access_denied"
+    if error in {"no content extracted", "no readable content extracted", "empty extraction"}:
+        return "empty_extraction"
+    if error in {"timeout", "request timeout", "timed out", "request timed out", "deadline exceeded"}:
+        return "extraction_timeout"
+    return "extraction_failed"
+
+
 _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS = (
     AttributeError,
     ConnectionError,
@@ -55,8 +129,8 @@ _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS = (
     ValueError,
     json.JSONDecodeError,
 )
-_PLATFORM_ADMIN_ROLES = frozenset({"admin"})
-_ADMIN_CLAIM_PERMISSIONS = frozenset({"*", "system.configure"})
+_PLATFORM_ADMIN_ROLES = PLATFORM_ADMIN_ROLES
+_ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platform_admin.py
 
 
 def _web_chunking_form(
@@ -90,9 +164,120 @@ def _web_chunking_form(
 
 
 def _normalized_claim_values(values: Any) -> set[str]:
-    if not isinstance(values, (list, tuple, set)):
+    if not isinstance(values, (list, tuple, set, frozenset)):
         return set()
     return {str(value).strip().lower() for value in values if str(value).strip()}
+
+
+def is_platform_admin(user: Any) -> bool:
+    """Apply canonical claim policy to a server-verified request principal."""
+    if user is None:
+        return False
+
+    def claim(name: str, default: Any) -> Any:
+        return user.get(name, default) if isinstance(user, Mapping) else getattr(user, name, default)
+
+    role = str(claim("role", "")).strip().lower()
+    roles = _normalized_claim_values(claim("roles", []))
+    permissions = _normalized_claim_values(claim("permissions", []))
+    return role in _PLATFORM_ADMIN_ROLES or bool(
+        roles & _PLATFORM_ADMIN_ROLES or permissions & _ADMIN_CLAIM_PERMISSIONS
+    )
+
+
+def _observe_lifecycle_task(task: asyncio.Task) -> None:
+    """Observe owned cleanup/startup failures even when a request has left."""
+    if not task.cancelled():
+        task.exception()
+
+
+def _check_service_active() -> None:
+    """Do not launch new postprocessing after cancellation has been requested."""
+    task = asyncio.current_task()
+    if task is not None and task.cancelling():
+        raise asyncio.CancelledError
+
+
+def raise_for_empty_failed_crawl(report: CrawlReport) -> None:
+    """Map typed empty failures without exposing acquisition diagnostics."""
+    if report.outcome.state == "cancelled":
+        error = asyncio.CancelledError()
+        error.report = report
+        raise error
+    if report.outcome.state != "failed" or any(successful_article(item) for item in report.articles):
+        return
+    status = {
+        "queue_overloaded": 503,
+        "queue_stopping": 503,
+        "transport_unavailable": 503,
+        "policy_denied": 403,
+        "deadline_exhausted": 504,
+        "budget_exhausted": 429,
+        "job_payload_too_large": 413,
+    }.get(report.outcome.stop_reason, 500)
+    raise WebCrawlFailedBeforeSave(
+        status_code=status,
+        detail={
+            "message": "Web crawl failed",
+            "crawl_outcome": public_crawl_outcome(report.outcome),
+        },
+    )
+
+
+@asynccontextmanager
+async def _draining_media_database(**kwargs: Any):
+    """Keep the existing DB owner open until its actual thread work has exited."""
+    manager = managed_media_database(**kwargs)
+    db = manager.__enter__()
+    owner = PhysicalWork()
+    token = physical_work.set(owner)
+    try:
+        yield db
+    finally:
+        physical_work.reset(token)
+        error = sys.exc_info()
+        owner.finish()
+        if owner.drained.done():
+            manager.__exit__(*error)
+        else:
+            owner.drained.add_done_callback(lambda _done: manager.__exit__(*error))
+
+
+def _content_with_crawl_metadata(article: dict[str, Any], body_text: str) -> tuple[str, Any, Any, Any]:
+    """Retain nested/legacy traversal metadata precedence and normalization."""
+    md = article.get("metadata") if isinstance(article.get("metadata"), dict) else {}
+    depth = md.get("depth") if md.get("depth") is not None else md.get("crawl_depth")
+    if depth is None:
+        depth = article.get("crawl_depth")
+    parent = md.get("parent_url") if md.get("parent_url") is not None else md.get("crawl_parent_url")
+    if parent is None:
+        parent = article.get("crawl_parent_url")
+    score = md.get("score") if md.get("score") is not None else md.get("crawl_score")
+    if score is None:
+        score = article.get("crawl_score")
+    try:
+        if depth is not None:
+            depth = int(depth)
+    except _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS:
+        pass
+    try:
+        if score is not None:
+            score = float(score)
+    except _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS:
+        pass
+    content = ContentMetadataHandler.format_content_with_metadata(
+        url=article.get("url", ""),
+        content=body_text,
+        pipeline=article.get("method", "enhanced"),
+        additional_metadata={
+            "date": article.get("date", ""),
+            "author": article.get("author", "Unknown"),
+            "crawl_depth": depth,
+            "crawl_parent_url": parent,
+            "crawl_score": score,
+        },
+    )
+    return content, depth, parent, score
 
 
 class WebScrapingService:
@@ -102,31 +287,113 @@ class WebScrapingService:
         self.scraper: Optional[EnhancedWebScraper] = None
         self._initialized = False
         self._active_jobs: dict[str, ScrapingJob] = {}
+        self._lifecycle_lock = asyncio.Lock()
+        self._initialization_task: asyncio.Task | None = None
+        self._shutdown_task: asyncio.Task | None = None
+        self._stopping = False
+
+    def _finish_shutdown_if_drained(self) -> bool:
+        """Only the owned queue (or legacy awaited stop) proves resource drain."""
+        if self._shutdown_task is None or not self._shutdown_task.done():
+            return False
+        if self._shutdown_task.cancelled() or self._shutdown_task.exception() is not None:
+            return False
+        if self.scraper is not None:
+            state = self.scraper.job_queue.get_status().get("state")
+            if state is not None and state != "stopped":
+                return False
+        self.scraper = None
+        self._shutdown_task = None
+        self._stopping = False
+        return True
 
     async def initialize(self):
         """Initialize the scraping service"""
-        if not self._initialized:
-            try:
-                self.scraper = await create_enhanced_scraper()
-                self._initialized = True
-                logger.info("Web scraping service initialized with Playwright")
-            except ImportError as e:
-                logger.warning(f"Playwright not available: {e}. Service will use basic scraping only.")
-                self.scraper = None  # Will use fallback methods
-                self._initialized = True
-            except Exception as e:
-                logger.error(f"Failed to initialize enhanced scraper: {e}")
-                import traceback
+        async with self._lifecycle_lock:
+            if self._stopping and not self._finish_shutdown_if_drained():
+                raise HTTPException(status_code=503, detail="Scraping service is draining")
+            if self._initialized:
+                return
+            if self._initialization_task is None:
+                self._initialization_task = asyncio.create_task(self._initialize_scraper())
+                self._initialization_task.add_done_callback(_observe_lifecycle_task)
+            await asyncio.shield(self._initialization_task)
 
-                logger.error(f"Traceback: {traceback.format_exc()}")
-                raise
+    async def _initialize_scraper(self) -> None:
+        """Own startup independently of the request waiting for it."""
+        try:
+            self.scraper = await create_enhanced_scraper()
+            self._initialized = True
+            logger.info("Web scraping service initialized with Playwright")
+        except ImportError:
+            logger.warning("Playwright not available. Service will use basic scraping only.")
+            self.scraper = None  # Will use fallback methods
+            self._initialized = True
+        except Exception as e:
+            logger.error("Failed to initialize enhanced scraper ({})", exception_type_for_log(e))
+            raise
+        finally:
+            self._initialization_task = None
 
     async def shutdown(self):
         """Shutdown the scraping service"""
-        if self.scraper:
+        async with self._lifecycle_lock:
+            if self.scraper is None and self._initialization_task is None and not self._stopping:
+                self._initialized = False
+                return
+            self._stopping = True
+            cleanup = self._shutdown_task
+            # Retry a finished unsuccessful attempt, never shadow live cleanup.
+            if cleanup is None or (cleanup.done() and (cleanup.cancelled() or cleanup.exception() is not None)):
+                self._shutdown_task = asyncio.create_task(self._shutdown_scraper())
+                self._shutdown_task.add_done_callback(_observe_lifecycle_task)
+            # Request cancellation must not cancel the resource owner's cleanup.
+            await asyncio.shield(self._shutdown_task)
+            if self._finish_shutdown_if_drained():
+                logger.info("Web scraping service shutdown")
+
+    async def _shutdown_scraper(self) -> None:
+        """Own the entire entered transition, including already-owned startup."""
+        if self._initialization_task is not None:
+            await asyncio.shield(self._initialization_task)
+        self._initialized = False
+        if self.scraper is not None:
             await self.scraper.stop()
-            self._initialized = False
-            logger.info("Web scraping service shutdown")
+
+    def _consume_report(
+        self, report: CrawlReport, task_id: str | None, user_id: int | None, *, profile: str = "enhanced_recursive"
+    ) -> list[dict[str, Any]]:
+        """Publish the finalized outcome before conversion or service side effects."""
+        self.scraper._set_progress(
+            task_id,
+            crawl_outcome=public_crawl_outcome(report.outcome),
+            owner_user_id=str(user_id) if user_id is not None else None,
+            service_status="processing",
+        )
+        raise_for_empty_failed_crawl(report)
+        _check_service_active()
+        return (
+            to_legacy_crawl(report, profile=profile)
+            if report.outcome.state == "completed"
+            else deepcopy(list(report.articles))
+        )
+
+    def _record_crawl_cancellation(
+        self, task_id: str, user_id: int | None, error: asyncio.CancelledError, *, before_media_save: bool
+    ) -> None:
+        """Record crawl progress and whether this cancellation can safely release a planned source."""
+        report = getattr(error, "report", None)
+        confirmed = isinstance(report, CrawlReport) and report.outcome.state == "cancelled"
+        setattr(error, WEB_CRAWL_CANCELLED_BEFORE_SAVE, confirmed and before_media_save)
+        if self.scraper is None:
+            return
+        updates: dict[str, Any] = {
+            "service_status": "cancelled",
+            "owner_user_id": str(user_id) if user_id is not None else None,
+        }
+        if report is not None and "crawl_outcome" not in self.scraper._progress.get(task_id, {}):
+            updates["crawl_outcome"] = public_crawl_outcome(report.outcome)
+        self.scraper._set_progress(task_id, **updates)
 
     async def process_web_scraping_task(
         self,
@@ -157,6 +424,9 @@ class WebScrapingService:
         chunking_mode: Optional[str] = None,
         auto_chunking_goal: str = "balanced",
         auto_chunking_use_llm: bool = False,
+        summary_prompt_overrides: Mapping[str, str] | None = None,
+        include_extracted_content: bool = False,
+        recursive_summarization: bool = False,
     ) -> dict[str, Any]:
         """
         Process web scraping task with enhanced features.
@@ -169,9 +439,11 @@ class WebScrapingService:
         - Robust error handling
         """
         # Ensure service is initialized
-        if not self._initialized:
+        if self._stopping or not self._initialized:
             await self.initialize()
 
+        task_id = f"scrape_{uuid.uuid4().hex[:8]}"
+        media_save_started = False
         try:
             # Read crawl feature flags (env > config.txt); keep behavior unchanged if params provided
             cfg = load_and_log_configs() or {}
@@ -246,9 +518,6 @@ class WebScrapingService:
             }
             job_priority = priority_map.get(priority.lower(), JobPriority.NORMAL)
 
-            # Create task ID
-            task_id = f"scrape_{uuid.uuid4().hex[:8]}"
-
             # Process based on scraping method
             if scrape_method == "Individual URLs":
                 result = await self._scrape_individual_urls(
@@ -266,6 +535,9 @@ class WebScrapingService:
                     user_agent,
                     custom_headers,
                     user_id=user_id,
+                    summary_prompt_overrides=summary_prompt_overrides,
+                    recursive_summarization=recursive_summarization,
+                    task_id=task_id,
                 )
 
             elif scrape_method == "Sitemap":
@@ -285,6 +557,8 @@ class WebScrapingService:
                     custom_headers,
                     user_id=user_id,
                     task_id=task_id,
+                    summary_prompt_overrides=summary_prompt_overrides,
+                    recursive_summarization=recursive_summarization,
                 )
 
             elif scrape_method == "URL Level":
@@ -310,6 +584,8 @@ class WebScrapingService:
                     score_threshold=eff_score_threshold,
                     crawl_strategy=eff_strategy,
                     task_id=task_id,
+                    summary_prompt_overrides=summary_prompt_overrides,
+                    recursive_summarization=recursive_summarization,
                 )
 
             elif scrape_method == "Recursive Scraping":
@@ -333,6 +609,8 @@ class WebScrapingService:
                     score_threshold=eff_score_threshold,
                     crawl_strategy=eff_strategy,
                     task_id=task_id,
+                    summary_prompt_overrides=summary_prompt_overrides,
+                    recursive_summarization=recursive_summarization,
                 )
 
             else:
@@ -359,9 +637,33 @@ class WebScrapingService:
                 )
 
             # Process results based on mode
+            _check_service_active()
             if mode == "ephemeral":
                 stored = await self._store_ephemeral(result, task_id, user_id)
+                if include_extracted_content:
+                    articles = []
+                    errors: list[str] = []
+                    failures: list[dict[str, str]] = []
+                    for article in result.get("articles", []):
+                        if not isinstance(article, dict):
+                            continue
+                        if article.get("extraction_successful") is False or article.get("error"):
+                            _record_extraction_failure(
+                                errors, failures, _classify_extraction_failure(article), article.get("url")
+                            )
+                        else:
+                            articles.append({
+                                key: article[key] for key in ("title", "url", "content") if key in article
+                            })
+                    stored["articles"] = articles
+                    if failures:
+                        stored["extraction_failures"] = failures
+                        if articles:
+                            stored["warnings"] = errors
+                        else:
+                            stored.update(status="error", errors=errors)
             else:
+                media_save_started = True
                 stored = await self._store_persistent(
                     result,
                     keywords,
@@ -370,13 +672,30 @@ class WebScrapingService:
                     chunking_mode=chunking_mode,
                     auto_chunking_goal=auto_chunking_goal,
                     auto_chunking_use_llm=auto_chunking_use_llm,
+                    api_name=api_name,
                 )
                 if isinstance(stored, dict):
                     stored["task_id"] = task_id
+            if self.scraper is not None:
+                self.scraper._set_progress(task_id, service_status="completed")
+            stored["service_status"] = "completed"
             return stored
 
-        except _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Web scraping task failed: {e}")
+        except asyncio.CancelledError as error:
+            self._record_crawl_cancellation(
+                task_id, user_id, error, before_media_save=mode == "persist" and not media_save_started
+            )
+            raise
+        except HTTPException as error:
+            if self.scraper is not None:
+                self.scraper._set_progress(task_id, service_status="failed")
+            if isinstance(error, LLMPolicyRefusal) and mode == "persist" and not media_save_started:
+                raise WebAnalysisRefusedBeforeSave(error) from error
+            raise
+        except Exception as e:  # noqa: BLE001 - sanitize the public service boundary
+            if self.scraper is not None:
+                self.scraper._set_progress(task_id, service_status="failed")
+            logger.error("Web scraping task failed ({})", exception_type_for_log(e))
             raise HTTPException(status_code=500, detail="Enhanced web scraping task failed") from e
 
     async def _scrape_individual_urls(
@@ -396,6 +715,9 @@ class WebScrapingService:
         custom_headers: Optional[dict[str, str]],
         *,
         user_id: Optional[int] = None,
+        summary_prompt_overrides: Mapping[str, str] | None = None,
+        task_id: Optional[str] = None,
+        recursive_summarization: bool = False,
     ) -> dict[str, Any]:
         """Scrape individual URLs with enhanced features"""
         # Parse URLs and titles
@@ -409,31 +731,40 @@ class WebScrapingService:
             raise RuntimeError("Enhanced scraper not initialized - Playwright may not be available")
 
         logger.info(f"Starting to scrape {len(urls)} URLs with enhanced scraper")
-        logger.debug(f"URLs to scrape: {urls}")
+        logger.debug("URLs to scrape: {}", [redact_url_for_log(url) for url in urls])
 
         # Scrape with enhanced scraper
-        results = await self.scraper.scrape_multiple(
+        report = await self.scraper._batch_report(
             urls,
             method="trafilatura",  # Can be made configurable
             priority=priority,
-            summarize=summarize,
-            custom_prompt=custom_prompt,
-            api_name=api_name,
-            api_key=api_key,
-            system_prompt=system_prompt,
-            temperature=temperature,
-            custom_cookies=custom_cookies,
-            user_agent=user_agent,
-            custom_headers=custom_headers,
+            options={"custom_cookies": custom_cookies, "user_agent": user_agent, "custom_headers": custom_headers},
             user_id=str(user_id) if user_id is not None else None,
+            allow_llm_extraction=summarize,
         )
+        results = self._consume_report(report, task_id, user_id, profile="enhanced_batch")
+        if summarize:
+            for result in results:
+                if successful_article(result):
+                    _check_service_active()
+                    summary = await self.scraper._summarize_content(
+                        result["content"],
+                        custom_prompt=custom_prompt,
+                        api_name=api_name,
+                        api_key=api_key,
+                        system_prompt=system_prompt,
+                        summary_prompt_overrides=summary_prompt_overrides,
+                        recursive_summarization=recursive_summarization,
+                        temperature=temperature,
+                    )
+                    record_web_summary(result, "summary", summary)
 
         logger.info(f"Scraping completed, got {len(results)} results")
         for i, result in enumerate(results):
             logger.debug(
                 f"Result {i}: extraction_successful={result.get('extraction_successful')}, "
                 f"has_content={bool(result.get('content'))}, "
-                f"error={result.get('error')}"
+                f"has_error={bool(result.get('error'))}"
             )
 
         # Apply custom titles if provided
@@ -441,7 +772,13 @@ class WebScrapingService:
             if i < len(titles) and titles[i]:
                 result["title"] = titles[i]
 
-        return {"method": "Individual URLs", "total_articles": len(results), "articles": results, "keywords": keywords}
+        return {
+            "method": "Individual URLs",
+            "total_articles": len(results),
+            "articles": results,
+            "keywords": keywords,
+            "crawl_outcome": public_crawl_outcome(report.outcome),
+        }
 
     async def _scrape_sitemap(
         self,
@@ -461,6 +798,8 @@ class WebScrapingService:
         *,
         user_id: Optional[int] = None,
         task_id: Optional[str] = None,
+        summary_prompt_overrides: Mapping[str, str] | None = None,
+        recursive_summarization: bool = False,
     ) -> dict[str, Any]:
         """Scrape from sitemap with filtering"""
         # Check if scraper is available
@@ -469,25 +808,35 @@ class WebScrapingService:
             raise RuntimeError("Enhanced scraper not initialized - Playwright may not be available")
 
         # Scrape sitemap with content page filter
-        results = await self.scraper.scrape_sitemap(
+        report = await self.scraper._crawl_report(
             sitemap_url,
-            filter_func=is_content_page,
-            max_urls=max_pages,
+            profile="enhanced_sitemap",
+            url_filter=is_content_page,
+            options={"max_urls": max_pages, "allow_llm_extraction": summarize},
             custom_cookies=custom_cookies,
             user_agent=user_agent,
             custom_headers=custom_headers,
             user_id=str(user_id) if user_id is not None else None,
             task_id=task_id,
         )
+        results = self._consume_report(report, task_id, user_id)
 
         # Add summarization if requested
         if summarize:
             for result in results:
-                if result.get("extraction_successful") and result.get("content"):
+                if successful_article(result):
+                    _check_service_active()
                     summary = await self._summarize_content(
-                        result["content"], custom_prompt, api_name, api_key, system_prompt, temperature
+                        result["content"],
+                        custom_prompt,
+                        api_name,
+                        api_key,
+                        system_prompt,
+                        temperature,
+                        summary_prompt_overrides=summary_prompt_overrides,
+                        recursive_summarization=recursive_summarization,
                     )
-                    result["summary"] = summary
+                    record_web_summary(result, "summary", summary)
 
         return {
             "method": "Sitemap",
@@ -495,6 +844,7 @@ class WebScrapingService:
             "articles": results,
             "keywords": keywords,
             "sitemap_url": sitemap_url,
+            "crawl_outcome": public_crawl_outcome(report.outcome),
         }
 
     async def _scrape_by_url_level(
@@ -519,6 +869,8 @@ class WebScrapingService:
         score_threshold: Optional[float] = None,
         crawl_strategy: Optional[str] = None,
         task_id: Optional[str] = None,
+        summary_prompt_overrides: Mapping[str, str] | None = None,
+        recursive_summarization: bool = False,
     ) -> dict[str, Any]:
         """Scrape by URL level"""
 
@@ -530,29 +882,42 @@ class WebScrapingService:
             return len(path_parts) <= url_level and is_content_page(url)
 
         # Recursive scrape with level filter
-        results = await self.scraper.recursive_scrape(
+        report = await self.scraper._crawl_report(
             base_url,
-            max_pages=max_pages,
-            max_depth=url_level,
+            profile="enhanced_recursive",
+            options={
+                "max_pages": max_pages,
+                "max_depth": url_level,
+                "include_external_override": include_external,
+                "score_threshold_override": score_threshold,
+                "crawl_strategy": crawl_strategy,
+                "allow_llm_extraction": summarize,
+            },
             url_filter=url_level_filter,
             custom_cookies=custom_cookies,
             user_agent=user_agent,
             custom_headers=custom_headers,
             user_id=str(user_id) if user_id is not None else None,
-            include_external_override=include_external,
-            score_threshold_override=score_threshold,
-            crawl_strategy=crawl_strategy,
             task_id=task_id,
         )
+        results = self._consume_report(report, task_id, user_id)
 
         # Add summarization if requested
         if summarize:
             for result in results:
-                if result.get("extraction_successful") and result.get("content"):
+                if successful_article(result):
+                    _check_service_active()
                     summary = await self._summarize_content(
-                        result["content"], custom_prompt, api_name, api_key, system_prompt, temperature
+                        result["content"],
+                        custom_prompt,
+                        api_name,
+                        api_key,
+                        system_prompt,
+                        temperature,
+                        summary_prompt_overrides=summary_prompt_overrides,
+                        recursive_summarization=recursive_summarization,
                     )
-                    result["summary"] = summary
+                    record_web_summary(result, "summary", summary)
 
         return {
             "method": "URL Level",
@@ -560,6 +925,7 @@ class WebScrapingService:
             "articles": results,
             "keywords": keywords,
             "url_level": url_level,
+            "crawl_outcome": public_crawl_outcome(report.outcome),
         }
 
     async def _scrape_recursive(
@@ -584,40 +950,55 @@ class WebScrapingService:
         score_threshold: Optional[float] = None,
         crawl_strategy: Optional[str] = None,
         task_id: Optional[str] = None,
+        summary_prompt_overrides: Mapping[str, str] | None = None,
+        recursive_summarization: bool = False,
     ) -> dict[str, Any]:
         """Recursive scraping with progress tracking"""
-        # Create progress file for resumability
+        # Progress is an observation snapshot, not a resumable engine checkpoint.
         progress_file = Path(f"./scrape_progress_{uuid.uuid4().hex[:8]}.json")
         progress_key = task_id or "recursive_scrape"
 
         try:
             # Perform recursive scrape
-            results = await self.scraper.recursive_scrape(
+            report = await self.scraper._crawl_report(
                 base_url,
-                max_pages=max_pages,
-                max_depth=max_depth,
+                profile="enhanced_recursive",
+                options={
+                    "max_pages": max_pages,
+                    "max_depth": max_depth,
+                    "include_external_override": include_external,
+                    "score_threshold_override": score_threshold,
+                    "crawl_strategy": crawl_strategy,
+                    "allow_llm_extraction": summarize,
+                },
                 url_filter=is_content_page,
                 custom_cookies=custom_cookies,
                 user_agent=user_agent,
                 custom_headers=custom_headers,
                 user_id=str(user_id) if user_id is not None else None,
-                include_external_override=include_external,
-                score_threshold_override=score_threshold,
-                crawl_strategy=crawl_strategy,
                 task_id=task_id,
             )
+            results = self._consume_report(report, progress_key, user_id)
 
             # Add summarization if requested
             if summarize:
                 for result in results:
-                    if result.get("extraction_successful") and result.get("content"):
+                    if successful_article(result):
+                        _check_service_active()
                         summary = await self._summarize_content(
-                            result["content"], custom_prompt, api_name, api_key, system_prompt, temperature
+                            result["content"],
+                            custom_prompt,
+                            api_name,
+                            api_key,
+                            system_prompt,
+                            temperature,
+                            summary_prompt_overrides=summary_prompt_overrides,
+                            recursive_summarization=recursive_summarization,
                         )
-                        result["summary"] = summary
+                        record_web_summary(result, "summary", summary)
 
             # Save final progress
-            await self.scraper.save_progress(progress_key, progress_file)
+            await self._save_progress_snapshot(progress_key, progress_file)
 
             return {
                 "method": "Recursive Scraping",
@@ -626,12 +1007,21 @@ class WebScrapingService:
                 "keywords": keywords,
                 "max_depth": max_depth,
                 "progress_file": str(progress_file),
+                "crawl_outcome": public_crawl_outcome(report.outcome),
             }
 
         except Exception:
-            # Save progress on error for resumability
-            await self.scraper.save_progress(progress_key, progress_file)
+            # A failed operation still retains its existing observation snapshot.
+            await self._save_progress_snapshot(progress_key, progress_file)
             raise
+
+    async def _save_progress_snapshot(self, task_id: str, path: Path) -> None:
+        """A secondary observation failure cannot replace the primary crawl fact."""
+        _check_service_active()
+        try:
+            await self.scraper.save_progress(task_id, path)
+        except Exception as error:  # noqa: BLE001 - a secondary snapshot never replaces the primary outcome
+            logger.warning("Web crawl progress snapshot failed ({})", exception_type_for_log(error))
 
     async def _summarize_content(
         self,
@@ -641,22 +1031,36 @@ class WebScrapingService:
         api_key: Optional[str],
         system_prompt: Optional[str],
         temperature: float,
+        *,
+        summary_prompt_overrides: Mapping[str, str] | None = None,
+        recursive_summarization: bool = False,
     ) -> str:
         """Summarize content using LLM"""
         try:
             # Provide default prompts from Prompts/webscraping if not supplied
+            overrides = summary_prompt_overrides or {}
             custom_prompt = (
-                custom_prompt
-                or load_prompt("webscraping", "article_summary_user")
-                or "Summarize this article concisely."
+                overrides["user"]
+                if "user" in overrides
+                else (
+                    custom_prompt
+                    or load_prompt("webscraping", "article_summary_user")
+                    or "Summarize this article concisely."
+                )
             )
             system_prompt = (
-                system_prompt
-                or load_prompt("webscraping", "article_summary_system")
-                or "You are a professional summarizer."
+                overrides["system"]
+                if "system" in overrides
+                else (
+                    system_prompt
+                    or load_prompt("webscraping", "article_summary_system")
+                    or "You are a professional summarizer."
+                )
             )
-            summary = analyze(
+            summary = await run_web_summary(
+                analyze,
                 input_data=content,
+                recursive_summarization=recursive_summarization,
                 custom_prompt_arg=custom_prompt,
                 api_name=api_name or "openai",
                 api_key=api_key,
@@ -665,7 +1069,7 @@ class WebScrapingService:
             )
             return summary
         except _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Summarization failed: {e}")
+            logger.error("Summarization failed ({})", exception_type_for_log(e))
             return "Summary generation failed"
 
     async def _store_ephemeral(self, result: dict[str, Any], task_id: str, user_id: Optional[int]) -> dict[str, Any]:
@@ -675,6 +1079,7 @@ class WebScrapingService:
             "user_id": user_id,
             "timestamp": datetime.now().isoformat(),
             "result": result,
+            "crawl_outcome": result.get("crawl_outcome"),
         }
 
         ephemeral_id = ephemeral_storage.store_data(ephemeral_data)
@@ -685,6 +1090,7 @@ class WebScrapingService:
             "task_id": task_id,
             "total_articles": result.get("total_articles", 0),
             "method": result.get("method"),
+            "crawl_outcome": result.get("crawl_outcome"),
             "preview": {
                 "articles": len(result.get("articles", [])),
                 "first_article": (
@@ -703,10 +1109,15 @@ class WebScrapingService:
         chunking_mode: str | None,
         auto_chunking_goal: str,
         auto_chunking_use_llm: bool,
+        api_name: str | None = None,
     ) -> dict[str, Any]:
         """Store results in database"""
         media_ids = []
         errors = []
+        extraction_failures = []
+        skipped_articles = 0
+        duplicate_articles = 0
+        duplicate_media_id = None
 
         logger.info(f"Storing {len(result.get('articles', []))} articles to database")
 
@@ -714,12 +1125,11 @@ class WebScrapingService:
         # Default to user_id 1 if not provided (single-user mode)
         effective_user_id = user_id if user_id is not None else 1
         db_path = get_user_media_db_path(effective_user_id)
-        with managed_media_database(
-            client_id=f"webscraping_service_{effective_user_id}",
+        async with _draining_media_database(
+            client_id=str(effective_user_id),
             db_path=db_path,
             initialize=False,
         ) as db:
-
             # Metrics
             try:
                 reg = get_metrics_registry()
@@ -739,65 +1149,39 @@ class WebScrapingService:
             )
             _batch_t0 = time.perf_counter()
             for article in result.get("articles", []):
+                _check_service_active()
                 logger.debug(
-                    f"Processing article: url={article.get('url')}, "
+                    f"Processing article: url={redact_url_for_log(article.get('url'))}, "
                     f"extraction_successful={article.get('extraction_successful')}"
                 )
-                if not article.get("extraction_successful"):
-                    error_msg = f"Failed to extract: {article.get('url', 'Unknown URL')}"
-                    logger.warning(error_msg)
-                    errors.append(error_msg)
+                if not article.get("extraction_successful") or article.get("error"):
+                    if article.get("is_duplicate") is True or article.get("error_code") == "duplicate_content":
+                        skipped_articles += 1
+                        duplicate_articles += 1
+                        logger.info(
+                            f"Skipping duplicate article: {redact_url_for_log(article.get('url', 'Unknown URL'))}"
+                        )
+                        continue
+                    failure_code = _classify_extraction_failure(article)
+                    logger.warning(f"Failed to extract: {redact_url_for_log(article.get('url', 'Unknown URL'))}")
+                    _record_extraction_failure(errors, extraction_failures, failure_code, article.get("url"))
+                    continue
+
+                content_text = article.get("content")
+                body_text = (
+                    ContentMetadataHandler.strip_metadata(content_text)
+                    if isinstance(content_text, str)
+                    else content_text
+                )
+                if not isinstance(body_text, str) or not body_text.strip():
+                    logger.warning(f"No extracted content: {redact_url_for_log(article.get('url', 'Unknown URL'))}")
+                    _record_extraction_failure(errors, extraction_failures, "empty_extraction", article.get("url"))
                     continue
 
                 try:
-                    # Prepare data for database
-                    {
-                        "title": article.get("title", "Untitled"),
-                        "author": article.get("author", "Unknown"),
-                        "source": article.get("url", ""),
-                        "scrape_method": result.get("method", "Unknown"),
-                        "extraction_date": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                    }
-
-                    # Format content with metadata
-                    # Include crawl metadata (depth, parent_url, score) if present
-                    md = article.get("metadata") if isinstance(article.get("metadata"), dict) else {}
-                    crawl_depth = md.get("depth") if md.get("depth") is not None else md.get("crawl_depth")
-                    if crawl_depth is None:
-                        crawl_depth = article.get("crawl_depth")
-                    crawl_parent = (
-                        md.get("parent_url") if md.get("parent_url") is not None else md.get("crawl_parent_url")
-                    )
-                    if crawl_parent is None:
-                        crawl_parent = article.get("crawl_parent_url")
-                    crawl_score = md.get("score") if md.get("score") is not None else md.get("crawl_score")
-                    if crawl_score is None:
-                        crawl_score = article.get("crawl_score")
-
-                    # Normalize metadata types when possible so persistence remains stable.
-                    try:
-                        if crawl_depth is not None:
-                            crawl_depth = int(crawl_depth)
-                    except _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS:
-                        pass
-                    try:
-                        if crawl_score is not None:
-                            crawl_score = float(crawl_score)
-                    except _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS:
-                        pass
-
-                    content_with_metadata = ContentMetadataHandler.format_content_with_metadata(
-                        url=article.get("url", ""),
-                        content=article.get("content", ""),
-                        pipeline=article.get("method", "enhanced"),
-                        additional_metadata={
-                            "date": article.get("date", ""),
-                            "author": article.get("author", "Unknown"),
-                            # Propagate traversal metadata for context
-                            "crawl_depth": crawl_depth,
-                            "crawl_parent_url": crawl_parent,
-                            "crawl_score": crawl_score,
-                        },
+                    content_with_metadata, crawl_depth, crawl_parent, crawl_score = _content_with_crawl_metadata(
+                        article,
+                        body_text,
                     )
                     chunk_options = None
                     chunking_plan = None
@@ -845,13 +1229,15 @@ class WebScrapingService:
                                 "max_size": 500,
                                 "overlap": 200,
                             }
-                            flat = await asyncio.to_thread(
-                                lambda _cwm=content_with_metadata, _opts=options: Chunker().chunk_text_hierarchical_flat(
-                                    _cwm,
-                                    method=_opts.get("method") or "sentences",
-                                    max_size=_opts.get("max_size") or 500,
-                                    overlap=_opts.get("overlap") or 200,
-                                    language=_opts.get("language"),
+                            flat = await owned_to_thread(
+                                lambda _cwm=content_with_metadata, _opts=options: (
+                                    Chunker().chunk_text_hierarchical_flat(
+                                        _cwm,
+                                        method=_opts.get("method") or "sentences",
+                                        max_size=_opts.get("max_size") or 500,
+                                        overlap=_opts.get("overlap") or 200,
+                                        language=_opts.get("language"),
+                                    )
                                 )
                             )
                             kind_map = {
@@ -882,7 +1268,10 @@ class WebScrapingService:
                                     }
                                 )
                         except _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS as e:
-                            logger.debug(f"webscraping.persist: chunking failed; storing without chunks: {e}")
+                            logger.debug(
+                                "webscraping.persist: chunking failed; storing without chunks ({})",
+                                exception_type_for_log(e),
+                            )
                             try:
                                 if reg:
                                     reg.increment(
@@ -896,7 +1285,8 @@ class WebScrapingService:
 
                     # Run blocking DB write off the event loop and observe latency
                     _t0 = time.perf_counter()
-                    media_id, media_uuid, message = await asyncio.to_thread(
+                    _check_service_active()
+                    media_id, media_uuid, message = await owned_to_thread(
                         db.add_media_with_keywords,
                         url=article.get("url", ""),
                         title=article.get("title", "Untitled"),
@@ -910,6 +1300,7 @@ class WebScrapingService:
                         author=article.get("author", None),
                         ingestion_date=None,  # Will use current time
                         overwrite=False,
+                        owner_user_id=effective_user_id,
                         chunks=chunks_for_sql,
                     )
                     _dt = max(0.0, time.perf_counter() - _t0)
@@ -921,9 +1312,30 @@ class WebScrapingService:
                                 {"method": str(result.get("method", "unknown"))},
                             )
                     except _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS as me:
-                        logger.debug(f"webscraping.persist: metric observe failed: {me}")
+                        logger.debug("webscraping.persist: metric observe failed ({})", exception_type_for_log(me))
+
+                    title = article.get("title", "Untitled")
+                    if media_id and message in {
+                        f"Media '{title}' already exists. Overwrite not enabled.",
+                        f"Media '{title}' already exists (concurrent insert). Overwrite not enabled.",
+                    }:
+                        skipped_articles += 1
+                        duplicate_articles += 1
+                        duplicate_media_id = media_id
+                        logger.info(
+                            f"Skipping duplicate article: {redact_url_for_log(article.get('url', 'Unknown URL'))}"
+                        )
+                        continue
 
                     if media_id:
+                        if not perform_chunking:
+                            _check_service_active()
+                            await owned_to_thread(
+                                db.update_media_reprocess_state,
+                                media_id,
+                                chunking_status="skipped",
+                                reset_vector_processing=False,
+                            )
                         media_ids.append(media_id)
                         logger.info(f"Stored article with media_id: {media_id}, uuid: {media_uuid}")
                         try:
@@ -934,9 +1346,12 @@ class WebScrapingService:
                                     {"method": str(result.get("method", "unknown"))},
                                 )
                         except _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS as me:
-                            logger.debug(f"webscraping.persist: metric increment failed: {me}")
+                            logger.debug(
+                                "webscraping.persist: metric increment failed ({})", exception_type_for_log(me)
+                            )
                     else:
-                        logger.warning(f"Failed to get media_id for article: {article.get('url')}")
+                        logger.warning(f"Failed to get media_id for article: {redact_url_for_log(article.get('url'))}")
+                        errors.append("Storage failed for article")
                         try:
                             if reg:
                                 reg.increment(
@@ -945,10 +1360,12 @@ class WebScrapingService:
                                     {"method": str(result.get("method", "unknown"))},
                                 )
                         except _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS as me:
-                            logger.debug(f"webscraping.persist: metric increment failed: {me}")
+                            logger.debug(
+                                "webscraping.persist: metric increment failed ({})", exception_type_for_log(me)
+                            )
 
-                except _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS as e:
-                    logger.error(f"Failed to store article: {e}")
+                except _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS:
+                    logger.error("Failed to store article")
                     errors.append("Storage failed for article")
                     try:
                         if reg:
@@ -956,7 +1373,7 @@ class WebScrapingService:
                                 "webscraping.persist.failed_total", 1, {"method": str(result.get("method", "unknown"))}
                             )
                     except _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS as me:
-                        logger.debug(f"webscraping.persist: metric increment failed: {me}")
+                        logger.debug("webscraping.persist: metric increment failed ({})", exception_type_for_log(me))
 
             try:
                 if reg:
@@ -967,32 +1384,36 @@ class WebScrapingService:
                         {"method": str(result.get("method", "unknown"))},
                     )
             except _WEB_SCRAPE_NONCRITICAL_EXCEPTIONS as me:
-                logger.debug(f"webscraping.persist: batch metric observe failed: {me}")
+                logger.debug("webscraping.persist: batch metric observe failed ({})", exception_type_for_log(me))
 
-        return {
-            "status": "persist-ok",
+        stored_articles = len(media_ids)
+        status = (
+            "duplicate"
+            if stored_articles == 0
+            and duplicate_articles > 0
+            and duplicate_articles == len(result.get("articles", []))
+            and not errors
+            else "persist-ok"
+        )
+
+        receipt = {
+            "status": status,
             "media_ids": media_ids,
             "total_articles": len(result.get("articles", [])),
-            "stored_articles": len(media_ids),
+            "stored_articles": stored_articles,
+            "skipped_articles": skipped_articles,
+            "duplicate_articles": duplicate_articles,
             "method": result.get("method"),
             "errors": errors if errors else None,
+            "extraction_failures": extraction_failures or None,
+            "crawl_outcome": result.get("crawl_outcome"),
         }
+        if status == "duplicate" and duplicate_articles == 1 and duplicate_media_id:
+            receipt["media_id"] = duplicate_media_id
+        return receipt
 
     def _is_admin_user(self, user: Any) -> bool:
-        if user is None:
-            return False
-        role = str(user.get("role", "") if isinstance(user, dict) else getattr(user, "role", "")).strip().lower()
-        if role in _PLATFORM_ADMIN_ROLES:
-            return True
-        roles = _normalized_claim_values(
-            user.get("roles", []) if isinstance(user, dict) else getattr(user, "roles", [])
-        )
-        if roles & _PLATFORM_ADMIN_ROLES:
-            return True
-        permissions = _normalized_claim_values(
-            user.get("permissions", []) if isinstance(user, dict) else getattr(user, "permissions", [])
-        )
-        return bool(permissions & _ADMIN_CLAIM_PERMISSIONS)
+        return is_platform_admin(user)
 
     def _can_access_job(self, job: ScrapingJob, user: Any) -> bool:
         if self._is_admin_user(user):
@@ -1017,7 +1438,7 @@ class WebScrapingService:
         if not self._can_access_job(job, current_user):
             raise HTTPException(status_code=403, detail="Not authorized to access this job")
 
-        return job.to_dict()
+        return public_job(job)
 
     async def cancel_job(self, job_id: str, current_user: Any) -> dict[str, Any]:
         """Cancel a scraping job (best-effort, scoped to the requesting user)."""
@@ -1047,6 +1468,12 @@ class WebScrapingService:
 
     def get_service_status(self) -> dict[str, Any]:
         """Get service status and statistics"""
+        if self._stopping:
+            return {
+                "status": "stopping",
+                "initialized": False,
+                "queue": self.scraper.job_queue.get_status() if self.scraper is not None else {},
+            }
         if not self._initialized:
             return {"status": "not_initialized", "initialized": False}
 
@@ -1107,6 +1534,8 @@ async def process_web_scraping_task(**kwargs) -> dict[str, Any]:
 async def shutdown_web_scraping_service():
     """Shutdown the web scraping service"""
     global _web_scraping_service
-    if _web_scraping_service:
-        await _web_scraping_service.shutdown()
-        _web_scraping_service = None
+    service = _web_scraping_service
+    if service:
+        await service.shutdown()
+        if _web_scraping_service is service and not service._stopping:
+            _web_scraping_service = None

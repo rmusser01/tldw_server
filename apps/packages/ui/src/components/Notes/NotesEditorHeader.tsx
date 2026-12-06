@@ -1,10 +1,12 @@
 import React, { useMemo } from 'react'
-import { Button, Dropdown, Tooltip, Typography } from 'antd'
+import { Button, Dropdown, Tooltip, Typography, theme } from 'antd'
 import type { MenuProps } from 'antd'
 import { useTranslation } from 'react-i18next'
 import { useMobile } from '@/hooks/useMediaQuery'
+import { useTutorialStore } from '@/store/tutorials'
 import type { SaveIndicatorState } from './notes-manager-types'
 import NotesSaveStatus from './NotesSaveStatus'
+import { formatBacklinkIdsTooltip } from './notes-backlink-labels'
 import {
   Link2 as LinkIcon,
   Sparkles as SparklesIcon,
@@ -33,6 +35,7 @@ interface NotesEditorHeaderProps {
   editorMode: 'edit' | 'split' | 'preview'
   hasContent: boolean
   canSave: boolean
+  saveUnavailableReason?: string | null
   canGenerateFlashcards: boolean
   canCreateStudyPack?: boolean
   canOpenNotesStudio?: boolean
@@ -46,6 +49,8 @@ interface NotesEditorHeaderProps {
   isDirty?: boolean
   saveIndicator?: SaveIndicatorState
   lastSavedAt?: string | null
+  /** Version, last save and server shown in the status pill's tooltip. */
+  saveStatusDetail?: string | null
   onOpenLinkedConversation: () => void
   onOpenSourceLink: (sourceId: string, sourceLabel: string) => void
   onApplyTemplate?: (templateId: string) => void
@@ -75,6 +80,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
   editorMode,
   hasContent,
   canSave,
+  saveUnavailableReason = null,
   canGenerateFlashcards,
   canCreateStudyPack = false,
   canOpenNotesStudio = false,
@@ -88,6 +94,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
   isDirty,
   saveIndicator = 'idle',
   lastSavedAt,
+  saveStatusDetail = null,
   onOpenLinkedConversation,
   onOpenSourceLink,
   onApplyTemplate,
@@ -105,6 +112,7 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
   studioBadgeLabel = null,
 }) => {
   const { t } = useTranslation(['option', 'common'])
+  const { token } = theme.useToken()
   const isMobileViewport = useMobile()
   const toolbarButtonSize: 'small' | 'large' = isMobileViewport ? 'large' : 'small'
   const touchTargetClass = isMobileViewport ? 'min-h-[44px]' : undefined
@@ -117,19 +125,16 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
         t('option:notesSearch.untitledNote', {
           defaultValue: `Note ${selectedId}`
         })
-  const conversationDisplayText = backlinkConversationLabel || backlinkConversationId
+  // Raw ids stay in the tooltip; an unresolved chat reads "Linked chat" (XP-14).
+  const conversationDisplayText =
+    backlinkConversationLabel ||
+    t('option:notesSearch.linkedChatUnresolved', { defaultValue: 'Linked chat' })
   const conversationDebugTooltip =
     backlinkConversationId != null
-      ? `${t('option:notesSearch.linkedConversationIdLabel', {
-          defaultValue: 'Conversation ID'
-        })}: ${backlinkConversationId}`
+      ? formatBacklinkIdsTooltip(t, backlinkConversationId, backlinkMessageId)
       : null
-  const displayedSaveState =
-    saveIndicator === 'saving' || saveIndicator === 'error'
-      ? saveIndicator
-      : isDirty
-        ? 'dirty'
-        : saveIndicator
+  // The editor's save state machine already folds in unsaved edits (NS-06).
+  const displayedSaveState = saveIndicator
 
   const overflowMenuItems: MenuProps['items'] = useMemo(() => {
     const items: MenuProps['items'] = []
@@ -241,35 +246,40 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
       }
 
       // --- AI group ---
+      const aiChildren: MenuProps['items'] = [
+        {
+          key: 'notes-studio',
+          label: t('option:notesSearch.notesStudioAction', {
+            defaultValue: 'Notes Studio'
+          }),
+          icon: (<SparklesIcon className="w-4 h-4" />),
+          disabled: !canOpenNotesStudio
+        },
+        {
+          key: 'flashcards',
+          label: t('option:notesSearch.generateFlashcardsAction', {
+            defaultValue: 'Generate flashcards'
+          }),
+          icon: (<SparklesIcon className="w-4 h-4" />),
+          disabled: !canGenerateFlashcards
+        }
+      ]
+
+      if (isMobileViewport) {
+        aiChildren.push({
+          key: 'study-pack',
+          label: t('option:notesSearch.createStudyPackAction', {
+            defaultValue: 'Create study pack'
+          }),
+          icon: (<SparklesIcon className="w-4 h-4" />),
+          disabled: !canCreateStudyPack
+        })
+      }
+
       items.push({
         type: 'group' as const,
         label: t('option:notesSearch.overflowGroupAI', { defaultValue: 'AI' }),
-        children: [
-          {
-            key: 'notes-studio',
-            label: t('option:notesSearch.notesStudioAction', {
-              defaultValue: 'Notes Studio'
-            }),
-            icon: (<SparklesIcon className="w-4 h-4" />),
-            disabled: !canOpenNotesStudio
-          },
-          {
-            key: 'flashcards',
-            label: t('option:notesSearch.generateFlashcardsAction', {
-              defaultValue: 'Generate flashcards'
-            }),
-            icon: (<SparklesIcon className="w-4 h-4" />),
-            disabled: !canGenerateFlashcards
-          },
-          {
-            key: 'study-pack',
-            label: t('option:notesSearch.createStudyPackAction', {
-              defaultValue: 'Create study pack'
-            }),
-            icon: (<SparklesIcon className="w-4 h-4" />),
-            disabled: !canCreateStudyPack
-          }
-        ]
+        children: aiChildren
       })
     }
 
@@ -420,10 +430,14 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
     }
   }
   return (
-    <div className="flex flex-col gap-3 border-b border-border bg-surface px-4 py-3 md:flex-row md:items-center md:justify-between">
-      <div className="flex flex-col gap-0.5 min-w-0">
-        <div className="flex items-center gap-2">
-          <Typography.Title level={5} className="!mb-0 truncate !text-text">
+    <div className="flex flex-col gap-3 border-b border-border bg-surface px-4 py-3 md:flex-row md:flex-wrap md:items-center md:justify-between">
+      <div className="flex min-w-0 flex-col gap-0.5 md:flex-1 md:basis-64">
+        <div className="flex flex-wrap items-center gap-2">
+          <Typography.Title
+            level={2}
+            className="!mb-0 max-w-full truncate !text-text"
+            style={{ fontSize: token.fontSizeHeading5, lineHeight: token.lineHeightHeading5 }}
+          >
             {displayTitle}
           </Typography.Title>
           {studioBadgeLabel ? (
@@ -435,17 +449,19 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
             state={displayedSaveState}
             lastSavedAt={lastSavedAt}
             onRetry={onSave}
+            detail={saveStatusDetail}
           />
         </div>
         {backlinkConversationId && (
           <div className="text-xs text-primary">
-            {t('option:notesSearch.linkedConversation', {
-              defaultValue: 'Linked to conversation'
-            })}{': '}
+            {backlinkConversationLabel
+              ? `${t('option:notesSearch.linkedConversation', {
+                  defaultValue: 'Linked to conversation'
+                })}: `
+              : null}
             <Tooltip title={conversationDebugTooltip}>
               <span className="font-medium">{conversationDisplayText}</span>
             </Tooltip>
-            {backlinkMessageId ? ` · msg ${backlinkMessageId}` : ''}
           </div>
         )}
         {sourceLinks.length > 0 && (
@@ -481,27 +497,28 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
         className={
           isMobileViewport
             ? 'flex w-full flex-wrap items-center justify-start gap-2'
-            : 'flex items-center gap-2'
+            : 'flex flex-wrap items-center justify-end gap-2 md:ml-auto'
         }
         data-testid="notes-header-actions"
       >
         <Tooltip
           title={
-            !canSave
+            saveUnavailableReason || (!canSave
               ? t('option:notesSearch.toolbarSaveDisabledTooltip', {
                   defaultValue: 'Add a title or content to save'
                 })
               : t('option:notesSearch.toolbarSaveTooltip', {
                   defaultValue: 'Save note (auto-saves after 5 seconds)'
-                })
+                }))
           }
         >
           <Button
-            type="primary"
+            type={isDirty ? 'primary' : 'default'}
             size={toolbarButtonSize}
             onClick={onSave}
             loading={isSaving}
             disabled={!canSave || isSaving}
+            aria-description={saveUnavailableReason || undefined}
             icon={(<SaveIcon className="w-4 h-4" />)}
             className={touchTargetClass}
             aria-label={t('option:notesSearch.toolbarSaveTooltip', {
@@ -516,13 +533,13 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
         {!isMobileViewport && onSaveAndNew ? (
           <Tooltip
             title={
-              !canSave
+              saveUnavailableReason || (!canSave
                 ? t('option:notesSearch.toolbarSaveDisabledTooltip', {
                     defaultValue: 'Add a title or content to save'
                   })
                 : t('option:notesSearch.toolbarSaveAndNewTooltip', {
                     defaultValue: 'Save and start another note'
-                  })
+                  }))
             }
           >
             <Button
@@ -530,11 +547,9 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
               onClick={onSaveAndNew}
               loading={isSaving}
               disabled={!canSave || isSaving}
+              aria-description={saveUnavailableReason || undefined}
               icon={(<FilePlusIcon className="w-4 h-4" />)}
               className={touchTargetClass}
-              aria-label={t('option:notesSearch.toolbarSaveAndNewTooltip', {
-                defaultValue: 'Save and start another note'
-              })}
               data-testid="notes-save-and-new-button"
             >
               {t('option:notesSearch.saveAndNewAction', { defaultValue: 'Save & new' })}
@@ -617,6 +632,32 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
           </div>
         )}
 
+        {!isMobileViewport && onCreateStudyPack ? (
+          <Tooltip
+            title={
+              canCreateStudyPack
+                ? t('option:notesSearch.createStudyPack', {
+                    defaultValue: 'Create study pack'
+                  })
+                : t('option:notesSearch.createStudyPackDisabledTooltip', {
+                    defaultValue: 'Save and title this note before creating a study pack'
+                  })
+            }
+          >
+            <Button
+              size={toolbarButtonSize}
+              onClick={onCreateStudyPack}
+              disabled={!canCreateStudyPack}
+              className="whitespace-nowrap"
+              data-testid="notes-create-study-pack-button"
+            >
+              {t('option:notesSearch.createStudyPack', {
+                defaultValue: 'Create study pack'
+              })}
+            </Button>
+          </Tooltip>
+        ) : null}
+
         {/* Overflow "More actions" menu */}
         <Dropdown
           trigger={['click']}
@@ -638,6 +679,9 @@ const NotesEditorHeader: React.FC<NotesEditorHeaderProps> = ({
                 defaultValue: 'More actions'
               })}
               data-testid="notes-overflow-menu-button"
+              onClick={() => {
+                useTutorialStore.getState().endTutorial()
+              }}
             />
           </Tooltip>
         </Dropdown>

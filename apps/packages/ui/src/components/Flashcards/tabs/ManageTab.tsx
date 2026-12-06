@@ -1,3 +1,4 @@
+import type { ServicePromptSnapshot } from "@/services/service-prompts"
 import React from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import {
@@ -8,7 +9,6 @@ import {
   Drawer,
   Empty,
   Input,
-  List,
   Modal,
   Pagination,
   Popover,
@@ -66,6 +66,7 @@ import {
 import {
   formatFlashcardAbsoluteDateTime,
   formatFlashcardRelativeTime,
+  formatFlashcardReviewGap,
   isFlashcardTimestampBefore
 } from "../utils/date-display"
 import {
@@ -80,6 +81,7 @@ import {
   getFlashcard,
   listFlashcards,
   updateFlashcard,
+  type Deck,
   type Flashcard,
   type FlashcardUpdate
 } from "@/services/flashcards"
@@ -102,7 +104,9 @@ type MoveUndoSnapshot = {
 }
 
 interface ManageTabProps {
+  scope?: ServicePromptSnapshot | null
   onNavigateToImport: () => void
+  onNavigateToGenerate?: () => void
   onReviewCard: (card: Flashcard) => void
   openCreateSignal?: number
   isActive: boolean
@@ -124,12 +128,203 @@ export const buildFlashcardsWorkspaceVisibilityOptions = (
   include_workspace_items: selectedWorkspaceId == null ? showWorkspaceDecks : false
 })
 
+type ManageExpertFiltersProps = {
+  selectedDeck: Deck | null
+  showWorkspaceDecks: boolean
+  setShowWorkspaceDecks: React.Dispatch<React.SetStateAction<boolean>>
+  selectedWorkspaceId: string | null
+  setSelectedWorkspaceId: React.Dispatch<React.SetStateAction<string | null>>
+  workspaceFilterOptions: Array<{ label: string; value: string }>
+  mTags: string[]
+  mTagInput: string
+  setMTagInput: React.Dispatch<React.SetStateAction<string>>
+  filteredTagSuggestions: string[]
+  hasActiveFilters: boolean
+  openDeckScopeEditor: () => void
+  addTagFilter: (rawValue: string) => void
+  removeTagFilter: (targetTag: string) => void
+  clearAllFilters: () => void
+  setPage: React.Dispatch<React.SetStateAction<number>>
+}
+
+const ManageExpertFilters: React.FC<ManageExpertFiltersProps> = ({
+  selectedDeck,
+  showWorkspaceDecks,
+  setShowWorkspaceDecks,
+  selectedWorkspaceId,
+  setSelectedWorkspaceId,
+  workspaceFilterOptions,
+  mTags,
+  mTagInput,
+  setMTagInput,
+  filteredTagSuggestions,
+  hasActiveFilters,
+  openDeckScopeEditor,
+  addTagFilter,
+  removeTagFilter,
+  clearAllFilters,
+  setPage
+}) => {
+  const { t } = useTranslation(["option", "common"])
+
+  return (
+    <>
+      <Button
+        onClick={openDeckScopeEditor}
+        disabled={!selectedDeck}
+        data-testid="flashcards-manage-move-scope"
+      >
+        {t("option:flashcards.editDeck", { defaultValue: "Edit deck" })}
+      </Button>
+      <Checkbox
+        checked={showWorkspaceDecks}
+        onChange={(event) => {
+          setShowWorkspaceDecks(event.target.checked)
+          if (!event.target.checked) {
+            setSelectedWorkspaceId(null)
+          }
+          setPage(1)
+        }}
+        aria-label={t("option:flashcards.showWorkspaceDecks", {
+          defaultValue: "Show workspace decks"
+        })}
+        data-testid="flashcards-manage-show-workspace-decks"
+      >
+        {t("option:flashcards.showWorkspaceDecks", {
+          defaultValue: "Show workspace decks"
+        })}
+      </Checkbox>
+      <Select<string>
+        allowClear
+        showSearch
+        placeholder={t("option:flashcards.filterWorkspace", {
+          defaultValue: "Filter workspace"
+        })}
+        value={selectedWorkspaceId ?? undefined}
+        onChange={(value) => {
+          setSelectedWorkspaceId(value ?? null)
+          setPage(1)
+        }}
+        disabled={!showWorkspaceDecks && selectedWorkspaceId == null}
+        options={workspaceFilterOptions}
+        className="min-w-44"
+        data-testid="flashcards-manage-workspace-filter"
+      />
+      <Popover
+        trigger="click"
+        placement="bottomLeft"
+        content=<div className="w-72 space-y-2">
+            <div className="text-sm font-medium text-text-muted">
+              {t("option:flashcards.filterByTag", {
+                defaultValue: "Filter by tag"
+              })}
+            </div>
+            <Input
+              placeholder={t("option:flashcards.tagPlaceholder", {
+                defaultValue: "Type a tag and press Enter"
+              })}
+              value={mTagInput}
+              onChange={(e) => {
+                setMTagInput(e.target.value)
+              }}
+              onPressEnter={() => addTagFilter(mTagInput)}
+              onKeyDown={(event) => {
+                if (event.key === ",") {
+                  event.preventDefault()
+                  addTagFilter(mTagInput)
+                }
+              }}
+              allowClear
+              data-testid="flashcards-manage-tag-input"
+            />
+            <div className="flex flex-wrap gap-1" data-testid="flashcards-manage-tag-selected">
+              {mTags.length > 0 ? (
+                mTags.map((tag) => (
+                  <Tag
+                    key={tag.toLowerCase()}
+                    closable
+                    onClose={(event) => {
+                      event.preventDefault()
+                      removeTagFilter(tag)
+                    }}
+                    className="!m-0"
+                  >
+                    {tag}
+                  </Tag>
+                ))
+              ) : (
+                <Text type="secondary" className="text-xs">
+                  {t("option:flashcards.tagFilterMatchAllHint", {
+                    defaultValue: "Add one or more tags. Cards must match all selected tags."
+                  })}
+                </Text>
+              )}
+            </div>
+            {filteredTagSuggestions.length > 0 && (
+              <div className="flex flex-wrap gap-1" data-testid="flashcards-manage-tag-suggestions">
+                {filteredTagSuggestions.map((tag) => (
+                  <Button
+                    key={tag.toLowerCase()}
+                    size="small"
+                    type="default"
+                    onClick={() => addTagFilter(tag)}
+                    className="!h-6 !px-2 !text-xs"
+                  >
+                    {tag}
+                  </Button>
+                ))}
+              </div>
+            )}
+          </div>
+      >
+        <Badge dot={mTags.length > 0} offset={[-4, 4]}>
+          <Button icon=<Filter className="size-4" />>
+            {t("option:flashcards.moreFilters", { defaultValue: "More" })}
+          </Button>
+        </Badge>
+      </Popover>
+      {hasActiveFilters && (
+        <Button size="small" type="link" onClick={clearAllFilters}>
+          {t("option:flashcards.clearFilters", { defaultValue: "Clear all" })}
+        </Button>
+      )}
+      {mTags.length > 0 && (
+        <div
+          className="flex basis-full flex-wrap items-center gap-1.5"
+          data-testid="flashcards-manage-active-tag-filters"
+        >
+          <Text type="secondary" className="text-xs">
+            {t("option:flashcards.activeTagFilters", {
+              defaultValue: "Tag filters:"
+            })}
+          </Text>
+          {mTags.map((tag) => (
+            <Tag
+              key={`active-${tag.toLowerCase()}`}
+              closable
+              onClose={(event) => {
+                event.preventDefault()
+                removeTagFilter(tag)
+              }}
+              className="!m-0"
+            >
+              {tag}
+            </Tag>
+          ))}
+        </div>
+      )}
+    </>
+  )
+}
+
 /**
  * Cards tab for browsing, filtering, creating, editing, and bulk operations on flashcards.
  * Includes a FAB for quick card creation via a drawer.
  */
 export const ManageTab: React.FC<ManageTabProps> = ({
+  scope,
   onNavigateToImport,
+  onNavigateToGenerate,
   onReviewCard,
   openCreateSignal,
   isActive,
@@ -169,6 +364,30 @@ export const ManageTab: React.FC<ManageTabProps> = ({
     },
     [message]
   )
+  const formatCardCount = React.useCallback(
+    (count: number) => {
+      const noun =
+        count === 1
+          ? t("option:flashcards.cardLowercase", { defaultValue: "card" })
+          : t("option:flashcards.cardsLowercase", { defaultValue: "cards" })
+      return `${count} ${noun}`
+    },
+    [t]
+  )
+  const warnBulkPartialFailure = React.useCallback(
+    (verb: string, successCount: number, failedCount: number) => {
+      message.warning(
+        t("option:flashcards.bulkPartialFailure", {
+          defaultValue:
+            "{{verb}} {{successLabel}}; {{failed}} failed. Failed cards remain selected so you can retry.",
+          verb,
+          successLabel: formatCardCount(successCount),
+          failed: failedCount
+        })
+      )
+    },
+    [formatCardCount, message, t]
+  )
 
   // Track pending deletions for soft-delete with undo + trash view
   const [pendingDeletions, setPendingDeletions] = React.useState<Record<string, PendingDeletion>>({})
@@ -184,13 +403,17 @@ export const ManageTab: React.FC<ManageTabProps> = ({
   const appliedDeckHandoffKeyRef = React.useRef<string | null>(null)
   const [deckScopeOpen, setDeckScopeOpen] = React.useState(false)
   const [deckScopeForm] = Form.useForm()
+  const deckScopeTarget = React.useRef<(Pick<Deck, "id" | "name" | "version" | "client_id"> & { scope?: ServicePromptSnapshot | null }) | null>(null)
+  const currentDeckScope = React.useRef(scope)
+  currentDeckScope.current = scope
+  React.useEffect(() => () => { deckScopeTarget.current = null }, [])
 
   // Shared: decks
   const workspaceVisibilityOptions = React.useMemo(
     () => buildFlashcardsWorkspaceVisibilityOptions(showWorkspaceDecks, selectedWorkspaceId),
     [selectedWorkspaceId, showWorkspaceDecks]
   ) as any
-  const decksQuery = useDecksQuery(workspaceVisibilityOptions)
+  const decksQuery = useDecksQuery({ ...workspaceVisibilityOptions, ...(scope !== undefined ? { scope } : {}) })
   const updateDeckMutation = useUpdateDeckMutation()
 
   // Filter state
@@ -284,8 +507,17 @@ export const ManageTab: React.FC<ManageTabProps> = ({
     [mSort]
   )
 
-  // Check if any filters are active
-  const hasActiveFilters = !!(mQuery || mTags.length > 0 || mDeckId != null || mDue !== "all")
+  const normalizedManageQuery = mQuery.trim()
+
+  // Check if any manage filters are active
+  const hasActiveFilters = !!(
+    normalizedManageQuery ||
+    mTags.length > 0 ||
+    mDue !== "all" ||
+    mDeckId != null ||
+    selectedWorkspaceId != null ||
+    showWorkspaceDecks
+  )
 
   // Clear all filters
   const clearAllFilters = () => {
@@ -294,6 +526,8 @@ export const ManageTab: React.FC<ManageTabProps> = ({
     setMTags([])
     setMTagInput("")
     setMDeckId(undefined)
+    setShowWorkspaceDecks(false)
+    setSelectedWorkspaceId(null)
     setMDue("all")
     setMSort("due")
     setPage(1)
@@ -392,6 +626,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
   const [selectedIds, setSelectedIds] = React.useState<Set<string>>(new Set())
   const [previewOpen, setPreviewOpen] = React.useState<Set<string>>(new Set())
   const [selectAllAcross, setSelectAllAcross] = React.useState<boolean>(false)
+  const [selectedIdsMaySpanPages, setSelectedIdsMaySpanPages] = React.useState(false)
 
   const updatePendingDeletions = React.useCallback(
     (updater: (prev: Record<string, PendingDeletion>) => Record<string, PendingDeletion>) => {
@@ -404,7 +639,8 @@ export const ManageTab: React.FC<ManageTabProps> = ({
     []
   )
 
-  const pendingDeletionCount = Object.keys(pendingDeletions).length
+  const pendingDeletionItems = Object.values(pendingDeletions).sort((a, b) => a.expiresAt - b.expiresAt)
+  const pendingDeletionCount = pendingDeletionItems.length
 
   React.useEffect(() => {
     pendingDeletionsRef.current = pendingDeletions
@@ -432,7 +668,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
 
   const manageQuery = useManageQuery({
     deckId: mDeckId,
-    query: mQuery,
+    query: normalizedManageQuery,
     tags: mTags,
     dueStatus: mDue,
     sortBy: mSort,
@@ -443,7 +679,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
   const documentQuery = useFlashcardDocumentQuery(
     {
       deckId: mDeckId,
-      query: mQuery,
+      query: normalizedManageQuery,
       tags: mTags,
       dueStatus: mDue,
       sortBy: documentSort,
@@ -457,21 +693,29 @@ export const ManageTab: React.FC<ManageTabProps> = ({
   const documentFilterContext = React.useMemo(
     () => ({
       deckId: mDeckId,
-      query: mQuery,
+      query: normalizedManageQuery,
       tags: mTags,
       dueStatus: mDue,
       sortBy: documentSort,
       workspaceId: selectedWorkspaceId,
       includeWorkspaceItems: selectedWorkspaceId == null ? showWorkspaceDecks : false
     }),
-    [documentSort, mDeckId, mDue, mQuery, mTags, selectedWorkspaceId, showWorkspaceDecks]
+    [
+      documentSort,
+      mDeckId,
+      mDue,
+      normalizedManageQuery,
+      mTags,
+      selectedWorkspaceId,
+      showWorkspaceDecks
+    ]
   )
   const documentQueryKey = React.useMemo(
     () =>
       getFlashcardDocumentQueryKey(
         {
           deckId: mDeckId,
-          query: mQuery,
+          query: normalizedManageQuery,
           tags: mTags,
           dueStatus: mDue,
           sortBy: documentSort,
@@ -485,7 +729,15 @@ export const ManageTab: React.FC<ManageTabProps> = ({
           includeWorkspaceItems: selectedWorkspaceId == null ? showWorkspaceDecks : false
         }
       ),
-    [documentSort, mDeckId, mDue, mQuery, mTags, selectedWorkspaceId, showWorkspaceDecks]
+    [
+      documentSort,
+      mDeckId,
+      mDue,
+      normalizedManageQuery,
+      mTags,
+      selectedWorkspaceId,
+      showWorkspaceDecks
+    ]
   )
 
   React.useEffect(() => {
@@ -498,15 +750,24 @@ export const ManageTab: React.FC<ManageTabProps> = ({
   }, [mQueryInput, mQuery])
 
   React.useEffect(() => {
-    if (!selectAllAcross) {
+    if (!selectAllAcross && !selectedIdsMaySpanPages) {
       setSelectedIds(new Set())
     }
-  }, [page, pageSize, selectAllAcross])
+  }, [page, pageSize, selectAllAcross, selectedIdsMaySpanPages])
 
   React.useEffect(() => {
     setSelectedIds(new Set())
     setSelectAllAcross(false)
-  }, [mDeckId, mQuery, mTags, mDue, mSort])
+    setSelectedIdsMaySpanPages(false)
+  }, [
+    mDeckId,
+    normalizedManageQuery,
+    mTags,
+    mDue,
+    mSort,
+    selectedWorkspaceId,
+    showWorkspaceDecks
+  ])
 
   React.useEffect(() => {
     return () => {
@@ -519,28 +780,34 @@ export const ManageTab: React.FC<ManageTabProps> = ({
 
   const toggleSelect = (uuid: string, checked: boolean) => {
     if (selectAllAcross) return
-    setSelectedIds((prev) => {
-      const next = new Set(prev)
-      if (checked) next.add(uuid)
-      else next.delete(uuid)
-      return next
-    })
+    const next = new Set(selectedIds)
+    if (checked) next.add(uuid)
+    else next.delete(uuid)
+    const selectedVisibleCount = visibleItems.reduce(
+      (count, item) => count + (next.has(item.uuid) ? 1 : 0),
+      0
+    )
+    setSelectedIdsMaySpanPages(next.size > selectedVisibleCount)
+    setSelectedIds(next)
   }
 
   const selectAllOnPage = () => {
     const ids = visibleItems.map((i) => i.uuid)
     setSelectAllAcross(false)
-    setSelectedIds(new Set([...(selectedIds || new Set()), ...ids]))
+    setSelectedIdsMaySpanPages(false)
+    setSelectedIds(new Set(ids))
   }
 
   const clearSelection = React.useCallback(() => {
     setSelectedIds(new Set())
     setSelectAllAcross(false)
+    setSelectedIdsMaySpanPages(false)
   }, [])
 
   const selectAllAcrossResults = () => {
     if (selectAllAcrossDisabled) return
     setSelectAllAcross(true)
+    setSelectedIdsMaySpanPages(false)
     setSelectedIds(new Set())
   }
 
@@ -577,6 +844,24 @@ export const ManageTab: React.FC<ManageTabProps> = ({
   const allOnPageSelected = pageCount > 0 && selectedOnPageCount === pageCount
   const someOnPageSelected = selectedOnPageCount > 0 && selectedOnPageCount < pageCount
   const selectAllAcrossDisabled = isDocumentMode && documentQuery.isTruncated
+  const selectionScopeLabel = selectedIdsMaySpanPages
+    ? t("option:flashcards.selectedFailedForRetry", {
+        defaultValue: "failed cards selected for retry"
+      })
+    : selectAllAcross
+      ? t("option:flashcards.selectedAcrossAll", {
+          defaultValue: "selected across all results"
+        })
+      : t("option:flashcards.selectedOnPage", {
+          defaultValue: "selected on this page"
+        })
+  const selectionBadgeTitle = selectedIdsMaySpanPages
+    ? t("option:flashcards.failedCardsForRetry", {
+        defaultValue: "Failed cards selected for retry"
+      })
+    : selectAllAcross
+      ? t("option:flashcards.allResults", { defaultValue: "All results" })
+      : t("option:flashcards.thisPage", { defaultValue: "This page" })
   const isNoCardFirstRun =
     viewMode === "cards" &&
     !isDocumentMode &&
@@ -585,6 +870,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
     !hasActiveFilters &&
     totalCount === 0 &&
     pageItems.length === 0
+  const showManageFilterChrome = viewMode === "cards"
   const showManageExpertChrome = viewMode === "cards" && !isNoCardFirstRun
 
   React.useEffect(() => {
@@ -608,8 +894,8 @@ export const ManageTab: React.FC<ManageTabProps> = ({
         value: card.ef.toFixed(2)
       }),
       nextReviewGap: t("option:flashcards.schedulingNextReviewGapCompact", {
-        defaultValue: "Next gap {{count}}d",
-        count: Math.max(0, card.interval_days)
+        defaultValue: "Next gap {{interval}}",
+        interval: formatFlashcardReviewGap(card, t, { compact: true })
       }),
       recallRuns: t("option:flashcards.schedulingRecallRunsCompact", {
         defaultValue: "Recall runs {{count}}",
@@ -630,8 +916,8 @@ export const ManageTab: React.FC<ManageTabProps> = ({
         value: card.ef.toFixed(2)
       }),
       nextReviewGap: t("option:flashcards.schedulingNextReviewGapExpanded", {
-        defaultValue: "Next review gap {{count}}d",
-        count: Math.max(0, card.interval_days)
+        defaultValue: "Next review gap {{interval}}",
+        interval: formatFlashcardReviewGap(card, t, { compact: true })
       }),
       recallRuns: t("option:flashcards.schedulingRecallRunsExpanded", {
         defaultValue: "Recall runs {{count}}",
@@ -648,7 +934,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
   // Reset focused index when page or filters change
   React.useEffect(() => {
     setFocusedIndex(-1)
-  }, [page, pageSize, listDensity, mDeckId, mQuery, mTags, mDue, mSort])
+  }, [page, pageSize, listDensity, mDeckId, normalizedManageQuery, mTags, mDue, mSort])
 
   async function fetchAllItemsAcrossFilters(): Promise<Flashcard[]> {
     const items: Flashcard[] = []
@@ -672,7 +958,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
     ) {
       const res = await listFlashcards({
         deck_id: mDeckId ?? undefined,
-        q: mQuery || undefined,
+        q: normalizedManageQuery || undefined,
         tag: primaryTag,
         due_status: mDue,
         workspace_id: selectedWorkspaceId ?? undefined,
@@ -704,7 +990,21 @@ export const ManageTab: React.FC<ManageTabProps> = ({
 
   async function getSelectedItems(): Promise<Flashcard[]> {
     if (!selectAllAcross) {
-      return visibleItems.filter((i) => selectedIds.has(i.uuid))
+      const selectedVisibleItems = visibleItems.filter((i) => selectedIds.has(i.uuid))
+      if (!selectedIdsMaySpanPages || selectedVisibleItems.length === selectedIds.size) {
+        return selectedVisibleItems
+      }
+      const selectedItemsByUuid = new Map(
+        selectedVisibleItems.map((item) => [item.uuid, item])
+      )
+      const missingIds = [...selectedIds].filter((uuid) => !selectedItemsByUuid.has(uuid))
+      await processInChunks(missingIds, BULK_MUTATION_CHUNK_SIZE, async (chunk) => {
+        const results = await Promise.all(chunk.map((uuid) => getFlashcard(uuid)))
+        results.forEach((item) => {
+          selectedItemsByUuid.set(item.uuid, item)
+        })
+      })
+      return [...selectedItemsByUuid.values()]
     }
     const all = await fetchAllItemsAcrossFilters()
     return all
@@ -726,8 +1026,16 @@ export const ManageTab: React.FC<ManageTabProps> = ({
   }
 
   const openDeckScopeEditor = () => {
-    if (!selectedDeck) return
+    if (!selectedDeck || scope === null || scope?.scopeSignal.aborted) return
+    deckScopeTarget.current = {
+      id: selectedDeck.id,
+      name: selectedDeck.name,
+      version: selectedDeck.version,
+      client_id: selectedDeck.client_id,
+      scope
+    }
     deckScopeForm.setFieldsValue({
+      name: selectedDeck.name,
       workspaceId: selectedDeck.workspace_id ?? "",
       parentDeckId: selectedDeck.parent_deck_id ?? undefined
     })
@@ -735,6 +1043,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
   }
 
   const closeDeckScopeEditor = () => {
+    deckScopeTarget.current = null
     setDeckScopeOpen(false)
     deckScopeForm.resetFields()
   }
@@ -747,22 +1056,41 @@ export const ManageTab: React.FC<ManageTabProps> = ({
   }
 
   const submitDeckScopeEdit = async () => {
-    if (!selectedDeck) return
+    const target = deckScopeTarget.current
+    const assertCurrentEditor = () => {
+      if (!target || deckScopeTarget.current !== target || !selectedDeck ||
+          target.id !== selectedDeck.id || target.client_id !== selectedDeck.client_id ||
+          target.scope === null || currentDeckScope.current !== target.scope || target.scope?.scopeSignal.aborted) {
+        throw new Error(t("option:flashcards.deckSelectionChanged", {
+          defaultValue: "Deck selection changed. Reopen the editor."
+        }))
+      }
+    }
     try {
+      assertCurrentEditor()
+      if (!target) return
       const values = await deckScopeForm.validateFields()
+      assertCurrentEditor()
+      const name = values.name.trim()
       const workspaceId = typeof values.workspaceId === "string" ? values.workspaceId.trim() : ""
       const parentDeckId = typeof values.parentDeckId === "number" ? values.parentDeckId : null
       await updateDeckMutation.mutateAsync({
-        deckId: selectedDeck.id,
+        deckId: target.id,
+        ...(target.scope ? { requestOptions: {
+          signal: target.scope.scopeSignal,
+          requestScope: target.scope.requestScope
+        } } : {}),
         update: {
+          ...(name !== target.name ? { name } : {}),
           workspace_id: workspaceId.length > 0 ? workspaceId : null,
           parent_deck_id: parentDeckId,
-          expected_version: selectedDeck.version
+          expected_version: target.version
         }
       })
+      assertCurrentEditor()
       message.success(
-        t("option:flashcards.deckScopeUpdated", {
-          defaultValue: "Deck scope updated."
+        t("option:flashcards.deckUpdated", {
+          defaultValue: "Deck updated."
         })
       )
       closeDeckScopeEditor()
@@ -770,9 +1098,9 @@ export const ManageTab: React.FC<ManageTabProps> = ({
       if (typeof error === "object" && error && "errorFields" in error) return
       reportUiError(
         error,
-        "updating deck scope",
-        t("option:flashcards.deckScopeUpdateFailed", {
-          defaultValue: "Failed to update deck scope."
+        "updating deck",
+        t("option:flashcards.deckUpdateFailed", {
+          defaultValue: "Failed to update deck."
         })
       )
     }
@@ -808,6 +1136,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
       }
 
       let changedCount = 0
+      const failedIds = new Set<string>()
       await processInChunks(
         selectedItems,
         BULK_MUTATION_CHUNK_SIZE,
@@ -838,17 +1167,37 @@ export const ManageTab: React.FC<ManageTabProps> = ({
               changedCount += 1
             })
           )
-          const failures = results.filter((result) => result.status === "rejected")
-          if (failures.length > 0) {
-            console.warn(`${failures.length} bulk tag updates failed in chunk`)
+          let chunkFailures = 0
+          results.forEach((result, index) => {
+            if (result.status === "rejected") {
+              failedIds.add(chunk[index].uuid)
+              chunkFailures += 1
+            }
+          })
+          if (chunkFailures > 0) {
+            console.warn(`${chunkFailures} bulk tag updates failed in chunk`)
           }
         }
       )
 
-      clearSelection()
       setBulkTagOpen(false)
       setBulkTagInput("")
       await qc.invalidateQueries({ queryKey: ["flashcards:list"] })
+
+      const failedCount = failedIds.size
+      if (failedCount > 0) {
+        setSelectAllAcross(false)
+        setSelectedIdsMaySpanPages(true)
+        setSelectedIds(new Set(failedIds))
+        warnBulkPartialFailure(
+          t("option:flashcards.bulkPartialUpdated", { defaultValue: "Updated" }),
+          changedCount,
+          failedCount
+        )
+        return
+      }
+
+      clearSelection()
 
       if (changedCount === 0) {
         message.info(
@@ -1198,10 +1547,10 @@ export const ManageTab: React.FC<ManageTabProps> = ({
   ])
 
   const openManualCreateDrawer = React.useCallback(() => {
-    setCreateDrawerInitialDeckId(null)
+    setCreateDrawerInitialDeckId(mDeckId ?? null)
     onCreateHandoffConsumed?.()
     setCreateOpen(true)
-  }, [onCreateHandoffConsumed])
+  }, [mDeckId, onCreateHandoffConsumed])
 
   const closeCreateDrawer = React.useCallback(() => {
     setCreateOpen(false)
@@ -1246,6 +1595,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
     try {
       const undoSnapshots: MoveUndoSnapshot[] = []
       let movedCount = 0
+      let failedCount = 0
       if (moveCard) {
         const full = await getFlashcard(moveCard.uuid)
         const previousDeckId = full.deck_id ?? null
@@ -1262,6 +1612,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
           movedCount += 1
         }
       } else {
+        const failedIds = new Set<string>()
         if (moveDeckId == null) {
           message.error(
             t("option:flashcards.bulkMoveSelectDeck", {
@@ -1294,20 +1645,41 @@ export const ManageTab: React.FC<ManageTabProps> = ({
                   movedCount += 1
                 })
               )
-              const failures = results.filter((r) => r.status === "rejected")
-              if (failures.length > 0) {
-                console.warn(`${failures.length} move updates failed in chunk`)
+              let chunkFailures = 0
+              results.forEach((result, index) => {
+                if (result.status === "rejected") {
+                  failedIds.add(chunk[index].uuid)
+                  chunkFailures += 1
+                }
+              })
+              if (chunkFailures > 0) {
+                console.warn(`${chunkFailures} move updates failed in chunk`)
               }
             }
           )
         }
-        clearSelection()
+        if (failedIds.size > 0) {
+          setSelectAllAcross(false)
+          setSelectedIdsMaySpanPages(true)
+          setSelectedIds(new Set(failedIds))
+        } else {
+          clearSelection()
+        }
+        failedCount = failedIds.size
       }
       setMoveOpen(false)
       setMoveCard(null)
       setMoveDeckId(null)
       await qc.invalidateQueries({ queryKey: ["flashcards:list"] })
       if (movedCount === 0) {
+        if (failedCount > 0) {
+          warnBulkPartialFailure(
+            t("option:flashcards.bulkPartialMoved", { defaultValue: "Moved" }),
+            0,
+            failedCount
+          )
+          return
+        }
         message.info(
           t("option:flashcards.bulkMoveNoChanges", {
             defaultValue: "No cards needed moving."
@@ -1356,7 +1728,15 @@ export const ManageTab: React.FC<ManageTabProps> = ({
           await qc.invalidateQueries({ queryKey: ["flashcards:list"] })
         }
       })
-      message.success(t("common:updated", { defaultValue: "Updated" }))
+      if (failedCount > 0) {
+        warnBulkPartialFailure(
+          t("option:flashcards.bulkPartialMoved", { defaultValue: "Moved" }),
+          movedCount,
+          failedCount
+        )
+      } else {
+        message.success(t("common:updated", { defaultValue: "Updated" }))
+      }
     } catch (e: unknown) {
       reportUiError(
         e,
@@ -1694,7 +2074,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
         )}
 
         {/* Simplified Filter UI */}
-        {showManageExpertChrome && (
+        {showManageFilterChrome && (
         <div className="mb-3 space-y-3">
           {/* Primary filters: Search + Deck (always visible) */}
           <div className="flex items-center gap-2 flex-wrap">
@@ -1726,157 +2106,30 @@ export const ManageTab: React.FC<ManageTabProps> = ({
                 value: d.id
               }))}
             />
-            <Button
-              onClick={openDeckScopeEditor}
-              disabled={!selectedDeck}
-              data-testid="flashcards-manage-move-scope"
-            >
-              {t("option:flashcards.moveScope", { defaultValue: "Move scope" })}
-            </Button>
-            <Checkbox
-              checked={showWorkspaceDecks}
-              onChange={(event) => {
-                setShowWorkspaceDecks(event.target.checked)
-                if (!event.target.checked) {
-                  setSelectedWorkspaceId(null)
-                }
-                setPage(1)
-              }}
-              aria-label={t("option:flashcards.showWorkspaceDecks", {
-                defaultValue: "Show workspace decks"
-              })}
-              data-testid="flashcards-manage-show-workspace-decks"
-            >
-              {t("option:flashcards.showWorkspaceDecks", {
-                defaultValue: "Show workspace decks"
-              })}
-            </Checkbox>
-            <Select<string>
-              allowClear
-              showSearch
-              placeholder={t("option:flashcards.filterWorkspace", {
-                defaultValue: "Filter workspace"
-              })}
-              value={selectedWorkspaceId ?? undefined}
-              onChange={(value) => {
-                setSelectedWorkspaceId(value ?? null)
-                setPage(1)
-              }}
-              disabled={!showWorkspaceDecks && selectedWorkspaceId == null}
-              options={workspaceFilterOptions}
-              className="min-w-44"
-              data-testid="flashcards-manage-workspace-filter"
-            />
-            {/* Tag filter in popover */}
-            <Popover
-              trigger="click"
-              placement="bottomLeft"
-              content={
-                <div className="w-72 space-y-2">
-                  <div className="text-sm font-medium text-text-muted">
-                    {t("option:flashcards.filterByTag", {
-                      defaultValue: "Filter by tag"
-                    })}
-                  </div>
-                  <Input
-                    placeholder={t("option:flashcards.tagPlaceholder", {
-                      defaultValue: "Type a tag and press Enter"
-                    })}
-                    value={mTagInput}
-                    onChange={(e) => {
-                      setMTagInput(e.target.value)
-                    }}
-                    onPressEnter={() => addTagFilter(mTagInput)}
-                    onKeyDown={(event) => {
-                      if (event.key === ",") {
-                        event.preventDefault()
-                        addTagFilter(mTagInput)
-                      }
-                    }}
-                    allowClear
-                    data-testid="flashcards-manage-tag-input"
-                  />
-                  <div className="flex flex-wrap gap-1" data-testid="flashcards-manage-tag-selected">
-                    {mTags.length > 0 ? (
-                      mTags.map((tag) => (
-                        <Tag
-                          key={tag.toLowerCase()}
-                          closable
-                          onClose={(event) => {
-                            event.preventDefault()
-                            removeTagFilter(tag)
-                          }}
-                          className="!m-0"
-                        >
-                          {tag}
-                        </Tag>
-                      ))
-                    ) : (
-                      <Text type="secondary" className="text-xs">
-                        {t("option:flashcards.tagFilterMatchAllHint", {
-                          defaultValue: "Add one or more tags. Cards must match all selected tags."
-                        })}
-                      </Text>
-                    )}
-                  </div>
-                  {filteredTagSuggestions.length > 0 && (
-                    <div className="flex flex-wrap gap-1" data-testid="flashcards-manage-tag-suggestions">
-                      {filteredTagSuggestions.map((tag) => (
-                        <Button
-                          key={tag.toLowerCase()}
-                          size="small"
-                          type="default"
-                          onClick={() => addTagFilter(tag)}
-                          className="!h-6 !px-2 !text-xs"
-                        >
-                          {tag}
-                        </Button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              }
-            >
-              <Badge dot={mTags.length > 0} offset={[-4, 4]}>
-                <Button icon={<Filter className="size-4" />}>
-                  {t("option:flashcards.moreFilters", { defaultValue: "More" })}
-                </Button>
-              </Badge>
-            </Popover>
-            {hasActiveFilters && (
-              <Button size="small" type="link" onClick={clearAllFilters}>
-                {t("option:flashcards.clearFilters", { defaultValue: "Clear all" })}
-              </Button>
+            {showManageExpertChrome && (
+              <ManageExpertFilters
+                selectedDeck={selectedDeck}
+                showWorkspaceDecks={showWorkspaceDecks}
+                setShowWorkspaceDecks={setShowWorkspaceDecks}
+                selectedWorkspaceId={selectedWorkspaceId}
+                setSelectedWorkspaceId={setSelectedWorkspaceId}
+                workspaceFilterOptions={workspaceFilterOptions}
+                mTags={mTags}
+                mTagInput={mTagInput}
+                setMTagInput={setMTagInput}
+                filteredTagSuggestions={filteredTagSuggestions}
+                hasActiveFilters={hasActiveFilters}
+                openDeckScopeEditor={openDeckScopeEditor}
+                addTagFilter={addTagFilter}
+                removeTagFilter={removeTagFilter}
+                clearAllFilters={clearAllFilters}
+                setPage={setPage}
+              />
             )}
           </div>
 
-          {mTags.length > 0 && (
-            <div
-              className="flex flex-wrap items-center gap-1.5"
-              data-testid="flashcards-manage-active-tag-filters"
-            >
-              <Text type="secondary" className="text-xs">
-                {t("option:flashcards.activeTagFilters", {
-                  defaultValue: "Tag filters:"
-                })}
-              </Text>
-              {mTags.map((tag) => (
-                <Tag
-                  key={`active-${tag.toLowerCase()}`}
-                  closable
-                  onClose={(event) => {
-                    event.preventDefault()
-                    removeTagFilter(tag)
-                  }}
-                  className="!m-0"
-                >
-                  {tag}
-                </Tag>
-              ))}
-            </div>
-          )}
-
           {/* Due status as segmented control + density toggle */}
+          {showManageExpertChrome && (
           <div className="flex items-center justify-between gap-2">
             <Segmented
               value={mDue}
@@ -1927,7 +2180,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
                 >
                   <Button
                     type={listDensity === "compact" ? "default" : "text"}
-                    icon={<ListIcon className="size-4" />}
+                    icon=<ListIcon className="size-4" />
                     onClick={() => setPresentationMode("compact")}
                     data-testid="flashcards-density-toggle-compact"
                   />
@@ -1937,7 +2190,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
                 >
                   <Button
                     type={listDensity === "expanded" ? "default" : "text"}
-                    icon={<LayoutList className="size-4" />}
+                    icon=<LayoutList className="size-4" />
                     onClick={() => setPresentationMode("expanded")}
                     data-testid="flashcards-density-toggle"
                   />
@@ -1956,6 +2209,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
               </div>
             </div>
           </div>
+          )}
         </div>
         )}
 
@@ -1980,13 +2234,15 @@ export const ManageTab: React.FC<ManageTabProps> = ({
           <Text>
             {selectedCount === 0 ? (
               <span className="text-text-muted">
-                {totalCount} {t("option:flashcards.cards", { defaultValue: "cards" })}
+                {t("option:flashcards.manageCardCount", {
+                  defaultValue: "{count, plural, one {# card} other {# cards}}",
+                  count: totalCount
+                })}
               </span>
             ) : (
               <span className="flex items-center gap-2">
                 <Badge
-                  count={
-                    <span className="flex items-center gap-1">
+                  count=<span className="flex items-center gap-1">
                       {/* Icon indicator for colorblind differentiation */}
                       {selectAllAcross ? (
                         <CheckCheck className="size-3" aria-hidden="true" />
@@ -1995,20 +2251,13 @@ export const ManageTab: React.FC<ManageTabProps> = ({
                       )}
                       {selectedCount}
                     </span>
-                  }
                   showZero={false}
                   className="mr-1"
                   style={{ backgroundColor: selectAllAcross ? "rgb(var(--color-primary))" : "rgb(var(--color-success))" }}
-                  title={selectAllAcross ? t("option:flashcards.allResults", { defaultValue: "All results" }) : t("option:flashcards.thisPage", { defaultValue: "This page" })}
+                  title={selectionBadgeTitle}
                 />
                 <span className="text-text-muted flex items-center gap-1">
-                  {selectAllAcross
-                    ? t("option:flashcards.selectedAcrossAll", {
-                        defaultValue: "selected across all results"
-                      })
-                    : t("option:flashcards.selectedOnPage", {
-                        defaultValue: "selected on this page"
-                      })}
+                  {selectionScopeLabel}
                 </span>
                 {!selectAllAcross && selectedCount > 0 && totalCount > selectedCount && (
                   <button
@@ -2036,406 +2285,410 @@ export const ManageTab: React.FC<ManageTabProps> = ({
         )}
 
         {viewMode === "cards" ? (
-        isDocumentMode ? (
-          <FlashcardDocumentView
-            items={documentItems}
-            decks={decksQuery.data || []}
-            isLoading={documentQuery.isLoading}
-            isFetchingNextPage={documentQuery.isFetchingNextPage}
-            hasNextPage={Boolean(documentQuery.hasNextPage)}
-            isTruncated={documentQuery.isTruncated}
-            selectedIds={selectedIds}
-            selectAllAcross={selectAllAcross}
-            filterContext={documentFilterContext}
-            queryKey={documentQueryKey}
-            onToggleSelect={toggleSelect}
-            onLoadMore={() => {
-              if (documentQuery.hasNextPage && !documentQuery.isFetchingNextPage) {
-                void documentQuery.fetchNextPage()
-              }
-            }}
-            onOpenDrawer={openEdit}
-            bulkUpdate={bulkUpdateMutation.mutateAsync}
-          />
-        ) : (
-          <List
-            loading={manageQuery.isFetching}
-            dataSource={pageItems}
-            locale={{
-              emptyText: (
-                <Empty
-                  description={t("option:flashcards.noCardsTitle", {
-                    defaultValue:
-                      mQuery || mTags.length > 0 || mDeckId != null || mDue !== "all"
-                        ? "No cards match your filters"
-                        : "No flashcards yet"
-                  })}
-                >
-                  <Space orientation="vertical" align="center">
-                    <Text type="secondary">
-                      {t("option:flashcards.noCardsDescription", {
-                        defaultValue:
-                          mQuery || mTags.length > 0 || mDeckId != null || mDue !== "all"
-                            ? "Try adjusting your search, deck, tag, or due filters."
-                            : "Create cards from your notes and media, or import an existing deck."
-                      })}
-                    </Text>
-                    <Space>
-                      {mQuery || mTags.length > 0 || mDeckId != null || mDue !== "all" ? (
-                        <Button onClick={clearAllFilters}>
-                          {t("option:flashcards.clearFilters", {
-                            defaultValue: "Clear filters"
-                          })}
-                        </Button>
-                      ) : (
-                        <>
-                          <Button
-                            type="primary"
-                            onClick={openManualCreateDrawer}
-                            data-testid="flashcards-manage-empty-create-cta"
-                          >
-                            {t("option:flashcards.noCardsCreateCta", {
-                              defaultValue: "Create card"
-                            })}
-                          </Button>
-                          <Button
-                            onClick={onNavigateToImport}
-                            data-testid="flashcards-manage-empty-import-cta"
-                          >
-                            {t("option:flashcards.noCardsImportCta", {
-                              defaultValue: "Import flashcards"
-                            })}
-                          </Button>
-                          <Button
-                            onClick={onNavigateToImport}
-                            data-testid="flashcards-manage-empty-generate-cta"
-                          >
-                            {t("option:flashcards.noCardsGenerateCta", {
-                              defaultValue: "Generate from text"
-                            })}
-                          </Button>
-                        </>
-                      )}
-                    </Space>
-                  </Space>
-                </Empty>
-              )
-            }}
-            renderItem={(item, index) => {
-            const isFocused = index === focusedIndex
-            const compactSchedule = compactSchedulingLabels(item)
-            const expandedSchedule = expandedSchedulingLabels(item)
-            const sourceMeta = getFlashcardSourceMeta(item)
-            const dueRelativeLabel = item.due_at
-              ? formatFlashcardRelativeTime(item.due_at)
-              : null
-            const dueAbsoluteLabel = item.due_at
-              ? formatFlashcardAbsoluteDateTime(item.due_at)
-              : null
-            const isDue = item.due_at
-              ? isFlashcardTimestampBefore(item.due_at)
-              : false
-            return (
-            <List.Item
-              data-testid={`flashcard-item-${item.uuid}`}
-              className={`cursor-pointer hover:bg-surface2/50 ${isFocused ? "ring-2 ring-primary ring-inset bg-surface2/30" : ""}`}
-              onClick={() => {
-                setFocusedIndex(index)
-                togglePreview(item.uuid)
+          isDocumentMode ? (
+            <FlashcardDocumentView
+              items={documentItems}
+              decks={decksQuery.data || []}
+              isLoading={documentQuery.isLoading}
+              isFetchingNextPage={documentQuery.isFetchingNextPage}
+              hasNextPage={Boolean(documentQuery.hasNextPage)}
+              isTruncated={documentQuery.isTruncated}
+              selectedIds={selectedIds}
+              selectAllAcross={selectAllAcross}
+              filterContext={documentFilterContext}
+              queryKey={documentQueryKey}
+              onToggleSelect={toggleSelect}
+              onLoadMore={() => {
+                if (documentQuery.hasNextPage && !documentQuery.isFetchingNextPage) {
+                  void documentQuery.fetchNextPage()
+                }
               }}
-              actions={[
-                <span
-                  key="sel"
-                  className="inline-flex items-center justify-center min-w-11 min-h-11"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <Checkbox
-                    checked={selectAllAcross ? true : selectedIds.has(item.uuid)}
-                    disabled={selectAllAcross}
-                    onChange={(e) => {
-                      e.stopPropagation()
-                      toggleSelect(item.uuid, e.target.checked)
-                    }}
-                    aria-label={`Select card: ${item.front.slice(0, 80)}`}
-                    data-testid={`flashcard-item-${item.uuid}-select`}
-                  />
-                </span>,
-                <FlashcardActionsMenu
-                  key="actions"
-                  card={item}
-                  onEdit={() => openEdit(item)}
-                  onReview={() => onReviewCard(item)}
-                  onDuplicate={() => duplicateCard(item)}
-                  onMove={() => openMove(item)}
-                />
-              ]}
-            >
-              {listDensity === "compact" ? (
-                /* Compact mode: Front text + due indicator + deck name */
-                <List.Item.Meta
-                  title={
-                    <div className="flex items-center gap-2">
-                      {/* Due status indicator */}
-                      {isDue && (
-                        <Tooltip title={t("option:flashcards.dueNow", { defaultValue: "Due now" })}>
-                          <span className="inline-block w-2 h-2 rounded-full bg-success" />
-                        </Tooltip>
-                      )}
-                      <div className="min-w-0 flex-1 text-sm text-text">
-                        <div className="line-clamp-1">
-                          <FlashcardMarkdownSnippet
-                            content={item.front}
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  }
-                  description={
-                    <div className="flex flex-col gap-0.5 text-xs">
-                      <div className="flex items-center gap-2">
-                        {item.deck_id != null && (
-                          <span className="text-text-muted">
-                            {resolveDeckLabel(item.deck_id)}
-                          </span>
-                        )}
-                        {item.due_at && (
-                          <span className="text-text-subtle">
-                            {dueRelativeLabel ?? item.due_at}
-                          </span>
-                        )}
-                        {sourceMeta && (
-                          sourceMeta.href ? (
-                            <a
-                              href={sourceMeta.href}
-                              onClick={(event) => event.stopPropagation()}
-                              className="text-primary hover:underline"
-                              title={t("option:flashcards.sourceOpenLink", {
-                                defaultValue: "Open source"
-                              })}
-                            >
-                              {sourceMeta.label}
-                            </a>
-                          ) : (
-                            <span className="text-text-subtle">
-                              {sourceMeta.label}
-                            </span>
-                          )
-                        )}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2 text-text-subtle">
-                        <Tooltip
-                          title={t("option:flashcards.schedulingMemoryStrengthHelp", {
-                            defaultValue: "SM-2 ease factor (how fast review gaps grow)."
-                          })}
+              onOpenDrawer={openEdit}
+              bulkUpdate={bulkUpdateMutation.mutateAsync}
+            />
+          ) : (
+            <Spin spinning={manageQuery.isFetching}>
+              <div aria-busy={manageQuery.isFetching} className="min-h-16">
+                {pageItems.length > 0 ? (
+                  <ul
+                    aria-label={t("option:flashcards.title", { defaultValue: "Flashcards" })}
+                    className="m-0 list-none divide-y divide-border p-0"
+                  >
+                    {pageItems.map((item, index) => {
+                      const isFocused = index === focusedIndex
+                      const compactSchedule = compactSchedulingLabels(item)
+                      const expandedSchedule = expandedSchedulingLabels(item)
+                      const sourceMeta = getFlashcardSourceMeta(item)
+                      const dueRelativeLabel = item.due_at
+                        ? formatFlashcardRelativeTime(item.due_at)
+                        : null
+                      const dueAbsoluteLabel = item.due_at
+                        ? formatFlashcardAbsoluteDateTime(item.due_at)
+                        : null
+                      const isDue = item.due_at ? isFlashcardTimestampBefore(item.due_at) : false
+                      return (
+                        <li
+                          key={`flashcard-item-${item.uuid}`}
+                          data-testid={`flashcard-item-${item.uuid}`}
+                          className={`flex flex-wrap items-start gap-3 py-3 cursor-pointer hover:bg-surface2/50 ${isFocused ? "ring-2 ring-primary ring-inset bg-surface2/30" : ""}`}
+                          onClick={() => {
+                            setFocusedIndex(index)
+                            togglePreview(item.uuid)
+                          }}
                         >
-                          <span>{compactSchedule.memoryStrength}</span>
-                        </Tooltip>
-                        <Tooltip
-                          title={t("option:flashcards.schedulingNextGapHelp", {
-                            defaultValue: "SM-2 interval (days until next review)."
-                          })}
-                        >
-                          <span>{compactSchedule.nextReviewGap}</span>
-                        </Tooltip>
-                        <Tooltip
-                          title={t("option:flashcards.schedulingRecallRunsHelp", {
-                            defaultValue: "SM-2 repetitions (successful recalls)."
-                          })}
-                        >
-                          <span>{compactSchedule.recallRuns}</span>
-                        </Tooltip>
-                        <Tooltip
-                          title={t("option:flashcards.schedulingRelearnsHelp", {
-                            defaultValue: "SM-2 lapses (times forgotten)."
-                          })}
-                        >
-                          <span>{compactSchedule.relearns}</span>
-                        </Tooltip>
-                      </div>
-                    </div>
-                  }
-                />
-              ) : (
-                /* Expanded mode: Full details with front/back preview */
-                <>
-                  <List.Item.Meta
-                    title={
-                      <div className="flex min-w-0 items-start gap-2">
-                        <div className="min-w-0 flex-1 text-sm font-semibold text-text">
-                          <div className="line-clamp-1">
-                            <FlashcardMarkdownSnippet
-                              content={item.front}
-                            />
-                          </div>
-                        </div>
-                        <span className="text-text-subtle">-</span>
-                        <div className="min-w-0 flex-1 text-sm text-text-muted">
-                          <div className="line-clamp-1">
-                            <FlashcardMarkdownSnippet
-                              content={item.back}
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    }
-                    description={
-                      <div className="flex items-center gap-2 flex-wrap">
-                        {item.deck_id != null && (
-                          <Tag color="blue">
-                            {resolveDeckLabel(item.deck_id)}
-                          </Tag>
-                        )}
-                        <Tag>{formatCardType(item, t)}</Tag>
-                        <FlashcardQueueStateBadge
-                          card={item}
-                          testId={`flashcards-manage-queue-state-${item.uuid}`}
-                        />
-                        {(item.tags || []).map((tg) => (
-                          <Tag key={tg}>{tg}</Tag>
-                        ))}
-                        {sourceMeta && (
-                          <Tag
-                            color={
-                              sourceMeta.unavailable
-                                ? "default"
-                                : sourceMeta.type === "media"
-                                  ? "blue"
-                                  : sourceMeta.type === "note"
-                                    ? "gold"
-                                    : "green"
-                            }
-                          >
-                            {sourceMeta.href ? (
-                              <a href={sourceMeta.href} onClick={(event) => event.stopPropagation()}>
-                                {sourceMeta.label}
-                              </a>
+                          <div className="min-w-0 flex-1">
+                            {listDensity === "compact" ? (
+                              /* Compact mode: Front text + due indicator + deck name */
+                              <div className="min-w-0">
+                                <div>
+                                  <div className="flex items-center gap-2">
+                                    {/* Due status indicator */}
+                                    {isDue && (
+                                      <Tooltip
+                                        title={t("option:flashcards.dueNow", { defaultValue: "Due now" })}
+                                      >
+                                        <span className="inline-block w-2 h-2 rounded-full bg-success" />
+                                      </Tooltip>
+                                    )}
+                                    <div className="min-w-0 flex-1 text-sm text-text">
+                                      <div className="line-clamp-1">
+                                        <FlashcardMarkdownSnippet content={item.front} />
+                                      </div>
+                                    </div>
+                                  </div>
+                                </div>
+                                <div className="mt-1">
+                                  <div className="flex flex-col gap-0.5 text-xs">
+                                    <div className="flex items-center gap-2">
+                                      {item.deck_id != null && (
+                                        <span className="text-text-muted">
+                                          {resolveDeckLabel(item.deck_id)}
+                                        </span>
+                                      )}
+                                      {item.due_at && (
+                                        <span className="text-text-subtle">
+                                          {dueRelativeLabel ?? item.due_at}
+                                        </span>
+                                      )}
+                                      {sourceMeta &&
+                                        (sourceMeta.href ? (
+                                          <a
+                                            href={sourceMeta.href}
+                                            onClick={(event) => event.stopPropagation()}
+                                            className="text-primary hover:underline"
+                                            title={t("option:flashcards.sourceOpenLink", {
+                                              defaultValue: "Open source"
+                                            })}
+                                          >
+                                            {sourceMeta.label}
+                                          </a>
+                                        ) : (
+                                          <span className="text-text-subtle">{sourceMeta.label}</span>
+                                        ))}
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-2 text-text-subtle">
+                                      <Tooltip
+                                        title={t("option:flashcards.schedulingMemoryStrengthHelp", {
+                                          defaultValue: "SM-2 ease factor (how fast review gaps grow)."
+                                        })}
+                                      >
+                                        <span>{compactSchedule.memoryStrength}</span>
+                                      </Tooltip>
+                                      <Tooltip
+                                        title={t("option:flashcards.schedulingNextGapHelp", {
+                                          defaultValue: "SM-2 interval (days until next review)."
+                                        })}
+                                      >
+                                        <span>{compactSchedule.nextReviewGap}</span>
+                                      </Tooltip>
+                                      <Tooltip
+                                        title={t("option:flashcards.schedulingRecallRunsHelp", {
+                                          defaultValue: "SM-2 repetitions (successful recalls)."
+                                        })}
+                                      >
+                                        <span>{compactSchedule.recallRuns}</span>
+                                      </Tooltip>
+                                      <Tooltip
+                                        title={t("option:flashcards.schedulingRelearnsHelp", {
+                                          defaultValue: "SM-2 lapses (times forgotten)."
+                                        })}
+                                      >
+                                        <span>{compactSchedule.relearns}</span>
+                                      </Tooltip>
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
                             ) : (
-                              sourceMeta.label
+                              /* Expanded mode: Full details with front/back preview */
+                              <>
+                                <div className="min-w-0">
+                                  <div>
+                                    <div className="flex min-w-0 items-start gap-2">
+                                      <div className="min-w-0 flex-1 text-sm font-semibold text-text">
+                                        <div className="line-clamp-1">
+                                          <FlashcardMarkdownSnippet content={item.front} />
+                                        </div>
+                                      </div>
+                                      <span className="text-text-subtle">-</span>
+                                      <div className="min-w-0 flex-1 text-sm text-text-muted">
+                                        <div className="line-clamp-1">
+                                          <FlashcardMarkdownSnippet content={item.back} />
+                                        </div>
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <div className="mt-1">
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      {item.deck_id != null && (
+                                        <Tag color="blue">{resolveDeckLabel(item.deck_id)}</Tag>
+                                      )}
+                                      <Tag>{formatCardType(item, t)}</Tag>
+                                      <FlashcardQueueStateBadge
+                                        card={item}
+                                        testId={`flashcards-manage-queue-state-${item.uuid}`}
+                                      />
+                                      {(item.tags || []).map((tg) => (
+                                        <Tag key={tg}>{tg}</Tag>
+                                      ))}
+                                      {sourceMeta && (
+                                        <Tag
+                                          color={
+                                            sourceMeta.unavailable
+                                              ? "default"
+                                              : sourceMeta.type === "media"
+                                                ? "blue"
+                                                : sourceMeta.type === "note"
+                                                  ? "gold"
+                                                  : "green"
+                                          }
+                                        >
+                                          {sourceMeta.href ? (
+                                            <a
+                                              href={sourceMeta.href}
+                                              onClick={(event) => event.stopPropagation()}
+                                            >
+                                              {sourceMeta.label}
+                                            </a>
+                                          ) : (
+                                            sourceMeta.label
+                                          )}
+                                        </Tag>
+                                      )}
+                                      {item.due_at && (
+                                        <Tag color="green">
+                                          {t("option:flashcards.due", { defaultValue: "Due" })}:{" "}
+                                          {dueRelativeLabel ?? item.due_at} (
+                                          {dueAbsoluteLabel ?? item.due_at})
+                                        </Tag>
+                                      )}
+                                      <Tooltip
+                                        title={t("option:flashcards.schedulingMemoryStrengthHelp", {
+                                          defaultValue: "SM-2 ease factor (how fast review gaps grow)."
+                                        })}
+                                      >
+                                        <Tag>{expandedSchedule.memoryStrength}</Tag>
+                                      </Tooltip>
+                                      <Tooltip
+                                        title={t("option:flashcards.schedulingNextGapHelp", {
+                                          defaultValue: "SM-2 interval (days until next review)."
+                                        })}
+                                      >
+                                        <Tag>{expandedSchedule.nextReviewGap}</Tag>
+                                      </Tooltip>
+                                      <Tooltip
+                                        title={t("option:flashcards.schedulingRecallRunsHelp", {
+                                          defaultValue: "SM-2 repetitions (successful recalls)."
+                                        })}
+                                      >
+                                        <Tag>{expandedSchedule.recallRuns}</Tag>
+                                      </Tooltip>
+                                      <Tooltip
+                                        title={t("option:flashcards.schedulingRelearnsHelp", {
+                                          defaultValue: "SM-2 lapses (times forgotten)."
+                                        })}
+                                      >
+                                        <Tag>{expandedSchedule.relearns}</Tag>
+                                      </Tooltip>
+                                    </div>
+                                  </div>
+                                </div>
+                                {previewOpen.has(item.uuid) && (
+                                  <div className="mt-2">
+                                    <div className="border rounded p-2 bg-surface text-xs sm:text-sm">
+                                      <MarkdownWithBoundary
+                                        content={item.back}
+                                        size="xs"
+                                        className="sm:prose-sm"
+                                      />
+                                    </div>
+                                    {item.extra && (
+                                      <div className="opacity-80 text-xs mt-1">
+                                        <MarkdownWithBoundary content={item.extra} size="xs" />
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </>
                             )}
-                          </Tag>
-                        )}
-                        {item.due_at && (
-                          <Tag color="green">
-                            {t("option:flashcards.due", { defaultValue: "Due" })}:{" "}
-                            {dueRelativeLabel ?? item.due_at} (
-                            {dueAbsoluteLabel ?? item.due_at})
-                          </Tag>
-                        )}
-                        <Tooltip
-                          title={t("option:flashcards.schedulingMemoryStrengthHelp", {
-                            defaultValue: "SM-2 ease factor (how fast review gaps grow)."
-                          })}
-                        >
-                          <Tag>{expandedSchedule.memoryStrength}</Tag>
-                        </Tooltip>
-                        <Tooltip
-                          title={t("option:flashcards.schedulingNextGapHelp", {
-                            defaultValue: "SM-2 interval (days until next review)."
-                          })}
-                        >
-                          <Tag>{expandedSchedule.nextReviewGap}</Tag>
-                        </Tooltip>
-                        <Tooltip
-                          title={t("option:flashcards.schedulingRecallRunsHelp", {
-                            defaultValue: "SM-2 repetitions (successful recalls)."
-                          })}
-                        >
-                          <Tag>{expandedSchedule.recallRuns}</Tag>
-                        </Tooltip>
-                        <Tooltip
-                          title={t("option:flashcards.schedulingRelearnsHelp", {
-                            defaultValue: "SM-2 lapses (times forgotten)."
-                          })}
-                        >
-                          <Tag>{expandedSchedule.relearns}</Tag>
-                        </Tooltip>
-                      </div>
-                    }
-                  />
-                  {previewOpen.has(item.uuid) && (
-                    <div className="mt-2">
-                      <div className="border rounded p-2 bg-surface text-xs sm:text-sm">
-                        <MarkdownWithBoundary
-                          content={item.back}
-                          size="xs"
-                          className="sm:prose-sm"
-                        />
-                      </div>
-                      {item.extra && (
-                        <div className="opacity-80 text-xs mt-1">
-                          <MarkdownWithBoundary content={item.extra} size="xs" />
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </>
-              )}
-            </List.Item>
-          )}}
-        />
-        )
-        ) : (
-          <List
-            dataSource={Object.values(pendingDeletions).sort(
-              (a, b) => a.expiresAt - b.expiresAt
-            )}
-            locale={{
-              emptyText: (
-                <Empty
-                  description={t("option:flashcards.trashEmptyDescription", {
-                    defaultValue: "Deleted cards appear here for 30 seconds."
-                  })}
-                />
-              )
-            }}
-            renderItem={(item) => {
-              const remainingSeconds = Math.max(
-                0,
-                Math.ceil((item.expiresAt - nowMs) / 1000)
-              )
-              return (
-                <List.Item
-                  data-testid={`flashcard-trash-${item.card.uuid}`}
-                  actions={[
-                    <Button
-                      key="undo"
-                      className="min-h-11 min-w-11"
-                      onClick={() => undoSinglePendingDeletion(item.card.uuid)}
-                    >
-                      {t("option:flashcards.trashUndo", { defaultValue: "Undo" })}
-                    </Button>,
-                    <Tag
-                      key="expires"
-                      color="volcano"
-                      role="timer"
-                      aria-live={remainingSeconds <= 10 ? "assertive" : "off"}
-                      aria-label={t("option:flashcards.trashExpiresInAria", {
-                        defaultValue: "Permanently deletes in {{seconds}} seconds",
-                        seconds: remainingSeconds
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <span
+                              key="sel"
+                              className="inline-flex items-center justify-center min-w-11 min-h-11"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <Checkbox
+                                checked={selectAllAcross ? true : selectedIds.has(item.uuid)}
+                                disabled={selectAllAcross}
+                                onChange={(e) => {
+                                  e.stopPropagation()
+                                  toggleSelect(item.uuid, e.target.checked)
+                                }}
+                                aria-label={`Select card: ${item.front.slice(0, 80)}`}
+                                data-testid={`flashcard-item-${item.uuid}-select`}
+                              />
+                            </span>
+                            <FlashcardActionsMenu
+                              key="actions"
+                              card={item}
+                              onEdit={() => openEdit(item)}
+                              onReview={() => onReviewCard(item)}
+                              onDuplicate={() => duplicateCard(item)}
+                              onMove={() => openMove(item)}
+                            />
+                          </div>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                ) : (
+                  !manageQuery.isFetching && (
+                    <Empty
+                      description={t("option:flashcards.noCardsTitle", {
+                        defaultValue: hasActiveFilters
+                          ? "No cards match your filters"
+                          : "No flashcards yet"
                       })}
                     >
-                      {t("option:flashcards.trashExpiresIn", {
-                        defaultValue: "Deletes in {{seconds}}s",
-                        seconds: remainingSeconds
-                      })}
-                    </Tag>
-                  ]}
-                >
-                  <List.Item.Meta
-                    title={<Text>{item.card.front}</Text>}
-                    description={
-                      item.card.back ? (
-                        <Text type="secondary" className="text-xs">
-                          {item.card.back.slice(0, 120)}
-                          {item.card.back.length > 120 ? "…" : ""}
+                      <Space orientation="vertical" align="center">
+                        <Text type="secondary">
+                          {t("option:flashcards.noCardsDescription", {
+                            defaultValue: hasActiveFilters
+                              ? "Try adjusting your search, deck, tag, or due filters."
+                              : "Create cards from your notes and media, or import an existing deck."
+                          })}
                         </Text>
-                      ) : null
-                    }
-                  />
-                </List.Item>
-              )
-            }}
-          />
+                        <Space>
+                          {hasActiveFilters ? (
+                            <Button onClick={clearAllFilters}>
+                              {t("option:flashcards.clearFilters", {
+                                defaultValue: "Clear filters"
+                              })}
+                            </Button>
+                          ) : (
+                            <>
+                              <Button
+                                type="primary"
+                                onClick={openManualCreateDrawer}
+                                data-testid="flashcards-manage-empty-create-cta"
+                              >
+                                {t("option:flashcards.noCardsCreateCta", {
+                                  defaultValue: "Create card"
+                                })}
+                              </Button>
+                              <Button
+                                onClick={onNavigateToImport}
+                                data-testid="flashcards-manage-empty-import-cta"
+                              >
+                                {t("option:flashcards.noCardsImportCta", {
+                                  defaultValue: "Import flashcards"
+                                })}
+                              </Button>
+                              <Button
+                                onClick={onNavigateToGenerate ?? onNavigateToImport}
+                                data-testid="flashcards-manage-empty-generate-cta"
+                              >
+                                {t("option:flashcards.noCardsGenerateCta", {
+                                  defaultValue: "Generate from text"
+                                })}
+                              </Button>
+                            </>
+                          )}
+                        </Space>
+                      </Space>
+                    </Empty>
+                  )
+                )}
+              </div>
+            </Spin>
+          )
+        ) : (
+          <div>
+            {pendingDeletionItems.length > 0 ? (
+              <ul
+                aria-label={t("option:flashcards.trash", { defaultValue: "Trash" })}
+                className="m-0 list-none divide-y divide-border p-0"
+              >
+                {pendingDeletionItems.map((item) => {
+                  const remainingSeconds = Math.max(0, Math.ceil((item.expiresAt - nowMs) / 1000))
+                  return (
+                    <li
+                      key={`flashcard-trash-${item.card.uuid}`}
+                      className="flex flex-wrap items-start gap-3 py-3"
+                      data-testid={`flashcard-trash-${item.card.uuid}`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="min-w-0">
+                          <div>
+                            <Text>{item.card.front}</Text>
+                          </div>
+                          <div className="mt-1">
+                            {item.card.back ? (
+                              <Text type="secondary" className="text-xs">
+                                {item.card.back.slice(0, 120)}
+                                {item.card.back.length > 120 ? "…" : ""}
+                              </Text>
+                            ) : null}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <Button
+                          key="undo"
+                          className="min-h-11 min-w-11"
+                          onClick={() => undoSinglePendingDeletion(item.card.uuid)}
+                        >
+                          {t("option:flashcards.trashUndo", { defaultValue: "Undo" })}
+                        </Button>
+                        <Tag
+                          key="expires"
+                          color="volcano"
+                          role="timer"
+                          aria-live={remainingSeconds <= 10 ? "assertive" : "off"}
+                          aria-label={t("option:flashcards.trashExpiresInAria", {
+                            defaultValue: "Permanently deletes in {{seconds}} seconds",
+                            seconds: remainingSeconds
+                          })}
+                        >
+                          {t("option:flashcards.trashExpiresIn", {
+                            defaultValue: "Deletes in {{seconds}}s",
+                            seconds: remainingSeconds
+                          })}
+                        </Tag>
+                      </div>
+                    </li>
+                  )
+                })}
+              </ul>
+            ) : (
+              <Empty
+                description={t("option:flashcards.trashEmptyDescription", {
+                  defaultValue: "Deleted cards appear here for 30 seconds."
+                })}
+              />
+            )}
+          </div>
         )}
 
         {viewMode === "cards" && !isDocumentMode && (
@@ -2459,8 +2712,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
       {viewMode === "cards" && anySelection && (
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 bg-surface border border-border rounded-lg shadow-lg px-4 py-3 flex items-center gap-4">
           <Badge
-            count={
-              <span className="flex items-center gap-1">
+            count=<span className="flex items-center gap-1">
                 {/* Icon indicator for colorblind differentiation */}
                 {selectAllAcross ? (
                   <CheckCheck className="size-3" aria-hidden="true" />
@@ -2469,14 +2721,19 @@ export const ManageTab: React.FC<ManageTabProps> = ({
                 )}
                 {selectedCount}
               </span>
-            }
             showZero={false}
             style={{ backgroundColor: selectAllAcross ? "rgb(var(--color-primary))" : "rgb(var(--color-success))" }}
           />
           <span className="text-sm text-text-muted">
-            {selectAllAcross
-              ? t("option:flashcards.selectedAcrossAll", { defaultValue: "selected across all results" })
-              : t("option:flashcards.selected", { defaultValue: "selected" })}
+            {selectedIdsMaySpanPages
+              ? t("option:flashcards.selectedFailedForRetry", {
+                  defaultValue: "failed cards selected for retry"
+                })
+              : selectAllAcross
+                ? t("option:flashcards.selectedAcrossAll", {
+                    defaultValue: "selected across all results"
+                  })
+                : t("option:flashcards.selected", { defaultValue: "selected" })}
           </span>
           <div className="h-4 w-px bg-border" />
           <Space>
@@ -2505,6 +2762,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
 
       <Modal
         open={bulkTagOpen}
+        destroyOnHidden
         title={
           bulkTagMode === "add"
             ? t("option:flashcards.bulkAddTagTitle", {
@@ -2546,8 +2804,8 @@ export const ManageTab: React.FC<ManageTabProps> = ({
 
       <Modal
         open={deckScopeOpen}
-        title={t("option:flashcards.deckScopeTitle", {
-          defaultValue: "Move deck scope"
+        title={t("option:flashcards.editDeck", {
+          defaultValue: "Edit deck"
         })}
         onCancel={closeDeckScopeEditor}
         onOk={() => {
@@ -2558,6 +2816,17 @@ export const ManageTab: React.FC<ManageTabProps> = ({
         confirmLoading={updateDeckMutation.isPending}
       >
         <Form form={deckScopeForm} layout="vertical">
+          <Form.Item
+            name="name"
+            label={t("option:flashcards.deckName", { defaultValue: "Deck name" })}
+            rules={[{
+              required: true,
+              whitespace: true,
+              message: t("option:flashcards.newDeckNameRequired", { defaultValue: "Enter a deck name." })
+            }]}
+          >
+            <Input />
+          </Form.Item>
           <Form.Item
             name="workspaceId"
             label={t("option:flashcards.workspaceId", { defaultValue: "Workspace ID" })}
@@ -2598,8 +2867,7 @@ export const ManageTab: React.FC<ManageTabProps> = ({
           setMoveCard(null)
           setMoveDeckId(null)
         }}
-        footer={
-          <div className="flex justify-end">
+        footer=<div className="flex justify-end">
             <Space>
               <Button
                 onClick={() => {
@@ -2619,7 +2887,6 @@ export const ManageTab: React.FC<ManageTabProps> = ({
             </Button>
             </Space>
           </div>
-        }
       >
         <Select<number>
           className="w-full"
@@ -2668,10 +2935,11 @@ export const ManageTab: React.FC<ManageTabProps> = ({
             type="primary"
             shape="circle"
             size="large"
-            icon={<Plus className="size-5" />}
+            icon=<Plus className="size-5" />
             className="fixed bottom-6 right-6 z-50 shadow-lg !w-14 !h-14 flex items-center justify-center"
             onClick={openManualCreateDrawer}
             data-testid="flashcards-fab-create"
+            aria-label={t("option:flashcards.createCard", { defaultValue: "Create card" })}
           />
         </Tooltip>
       )}

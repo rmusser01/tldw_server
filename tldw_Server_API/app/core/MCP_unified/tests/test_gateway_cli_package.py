@@ -47,6 +47,21 @@ def _repo_root() -> Path:
     raise AssertionError("Unable to locate repository root from test path")
 
 
+def _standalone_project_root() -> Path:
+    """Return the package-local standalone project root."""
+
+    return _repo_root() / "apps" / "mcp-unified"
+
+
+def _standalone_pythonpath() -> str:
+    """Prepend the standalone source tree without discarding caller paths."""
+
+    paths = [str(_standalone_project_root() / "src")]
+    if existing := os.environ.get("PYTHONPATH"):
+        paths.append(existing)
+    return os.pathsep.join(paths)
+
+
 def test_gateway_cli_validate_config_reports_success_json(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -303,7 +318,11 @@ def test_gateway_cli_list_presets_reports_builtin_summary(
         [sys.executable, "-m", "mcp_unified.gateway.cli", "list-presets"],
         check=False,
         cwd=_repo_root(),
-        env={**os.environ, "PYTHONWARNINGS": "ignore"},
+        env={
+            **os.environ,
+            "PYTHONPATH": _standalone_pythonpath(),
+            "PYTHONWARNINGS": "ignore",
+        },
         text=True,
         capture_output=True,
     )
@@ -2423,7 +2442,7 @@ def test_gateway_cli_memory_store_rejects_mutations_before_reading_payload_files
 def test_gateway_cli_project_script_is_registered() -> None:
     """Expose the package CLI through the installed project scripts."""
 
-    pyproject_path = _repo_root() / "pyproject.toml"
+    pyproject_path = _standalone_project_root() / "pyproject.toml"
     pyproject = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
 
     assert (
@@ -2435,7 +2454,7 @@ def test_gateway_cli_project_script_is_registered() -> None:
 def test_gateway_cli_package_info_reports_release_gate(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Expose conservative package-release metadata through the CLI."""
+    """Expose package-release metadata through the CLI."""
 
     exit_code = gateway_cli.main(["package-info"])
 
@@ -2445,15 +2464,16 @@ def test_gateway_cli_package_info_reports_release_gate(
     assert captured.err == ""
     assert payload["ok"] is True
     assert payload["package_name"] == "mcp-unified"
-    assert payload["package_status"] == "internal-experimental"
-    assert payload["publishing_status"] == "not-published"
+    assert payload["package_status"] == "public-alpha"
+    assert payload["publishing_status"] == "published"
     assert payload["license_expression"] == "GPL-3.0-only"
     assert payload["dependency_version_policy"] == "names-only"
+    assert {"httpx", "websockets"}.issubset(payload["base_dependencies"])
     assert "gateway" in payload["optional_extras"]
 
 
 def test_standalone_gateway_docs_describe_package_release_gate() -> None:
-    """Document the current package boundary without implying PyPI readiness."""
+    """Document the current published package boundary and release gate."""
 
     docs_path = _repo_root() / "Docs" / "MCP_UNIFIED_STANDALONE_GATEWAY_ADMIN.md"
     docs = docs_path.read_text(encoding="utf-8")
@@ -2465,13 +2485,30 @@ def test_standalone_gateway_docs_describe_package_release_gate() -> None:
     # These are pytest assertions; nosec keeps Bandit B101 from flagging test checks.
     assert "py.typed" in docs  # nosec B101
     assert "PEP 561" in docs  # nosec B101
-    assert "not a separately published standalone package" in docs
+    assert "published on PyPI" in docs
+    assert "not a separately published standalone package" not in docs
 
 
 def _parse_cli_timestamp(value: str) -> datetime:
     """Parse a JSON timestamp without depending on a specific UTC suffix."""
 
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def _run_cli_json(capsys: pytest.CaptureFixture[str], argv: list[str]) -> Any:
+    """Run a CLI command that must succeed and return its stdout JSON.
+
+    The CLI reports errors on stderr with a non-zero exit, so parsing stdout
+    first hides the real failure behind a JSONDecodeError on empty output.
+    """
+
+    exit_code = gateway_cli.main(argv)
+    captured = capsys.readouterr()
+    assert exit_code == 0, (
+        f"CLI {argv[0]} exited {exit_code}; "
+        f"stderr={captured.err!r}; stdout={captured.out!r}"
+    )
+    return json.loads(captured.out)
 
 
 def _write_gateway_config(
@@ -2730,11 +2767,86 @@ def _seed_sqlite_tool_use_events(
     asyncio.run(_seed())
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "token_id", ["plain-token", "-leading-token", "--leading-token"]
+)
 def test_gateway_cli_approval_grant_lifecycle(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    token_id: str,
 ) -> None:
-    """Create, list, and revoke an approval grant through the CLI."""
+    """Create, list, and revoke an approval grant through the CLI.
+
+    Grant ids come from secrets.token_urlsafe, so about 1 in 64 starts with
+    "-". The ids are pinned so the dash-leading case runs every time instead
+    of flaking at that rate.
+    """
+    from mcp_unified.policy_grants import sqlite as grant_store
+
+    monkeypatch.setattr(grant_store.secrets, "token_urlsafe", lambda _bytes: token_id)
+
+    config_path = tmp_path / "gateway.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "store": {"kind": "memory"},
+                "policy_grants": {
+                    "kind": "sqlite",
+                    "sqlite_path": str(tmp_path / "grants.db"),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    created = _run_cli_json(
+        capsys,
+        [
+            "create-approval-grant",
+            "--config",
+            str(config_path),
+            "--profile",
+            "researcher",
+            "--subject-type",
+            "domain",
+            "--value",
+            "https://Example.com/private",
+            "--ttl-seconds",
+            "900",
+            "--granted-by",
+            "operator",
+        ],
+    )
+    grant_payload = created["grant"]
+    assert grant_payload["value"] == "example.com"
+    assert grant_payload["profile_id"] == "researcher"
+    grant_id = grant_payload["grant_id"]
+    assert grant_id == token_id
+
+    listed = _run_cli_json(
+        capsys, ["list-approval-grants", "--config", str(config_path)]
+    )
+    assert [grant["grant_id"] for grant in listed["grants"]] == [grant_id]
+
+    revoked = _run_cli_json(
+        capsys,
+        ["revoke-approval-grant", "--config", str(config_path), "--", grant_id],
+    )
+    assert revoked["grant"]["grant_id"] == grant_id
+
+    listed = _run_cli_json(
+        capsys, ["list-approval-grants", "--config", str(config_path)]
+    )
+    assert listed["grants"] == []
+
+
+def test_gateway_cli_skill_approval_grant_lifecycle_canonicalizes_value(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Create, list, and revoke a canonicalized Skill approval grant through the CLI."""
 
     config_path = tmp_path / "gateway.json"
     config_path.write_text(
@@ -2758,41 +2870,34 @@ def test_gateway_cli_approval_grant_lifecycle(
             "--profile",
             "researcher",
             "--subject-type",
-            "domain",
+            "skill",
             "--value",
-            "https://Example.com/private",
+            "Review-Paper",
             "--ttl-seconds",
             "900",
-            "--granted-by",
-            "operator",
         ]
     )
-    created = json.loads(capsys.readouterr().out)
+    captured = capsys.readouterr()
     assert exit_code == 0
-    grant_payload = created["grant"]
-    assert grant_payload["value"] == "example.com"
-    assert grant_payload["profile_id"] == "researcher"
-    grant_id = grant_payload["grant_id"]
+    created = json.loads(captured.out)
+    grant = created["grant"]
+    assert grant["subject_type"] == "skill"
+    assert grant["value"] == "review-paper"
 
     exit_code = gateway_cli.main(
         ["list-approval-grants", "--config", str(config_path)]
     )
-    listed = json.loads(capsys.readouterr().out)
+    captured = capsys.readouterr()
     assert exit_code == 0
-    assert [grant["grant_id"] for grant in listed["grants"]] == [grant_id]
+    listed = json.loads(captured.out)
+    assert listed["grants"] == [grant]
 
     exit_code = gateway_cli.main(
-        ["revoke-approval-grant", grant_id, "--config", str(config_path)]
+        ["revoke-approval-grant", "--config", str(config_path), "--", grant["grant_id"]]
     )
-    revoked = json.loads(capsys.readouterr().out)
+    captured = capsys.readouterr()
     assert exit_code == 0
-    assert revoked["grant"]["grant_id"] == grant_id
-
-    exit_code = gateway_cli.main(
-        ["list-approval-grants", "--config", str(config_path)]
-    )
-    assert exit_code == 0
-    assert json.loads(capsys.readouterr().out)["grants"] == []
+    assert json.loads(captured.out)["grant"] == grant
 
 
 def test_gateway_cli_approval_grant_requires_configured_store(
@@ -2839,11 +2944,20 @@ def test_gateway_cli_approval_grant_requires_persistent_store(
     assert payload["reason_code"] == "policy_grant_store_unavailable"
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "token_id", ["plain-token", "-leading-token", "--leading-token"]
+)
 def test_gateway_cli_path_grant_lifecycle(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    token_id: str,
 ) -> None:
-    """Create, list, and revoke a TTL path grant through the CLI."""
+    """Create, list, and revoke opaque path grant IDs through the CLI."""
+    from mcp_unified.policy_grants import sqlite as grant_store
+
+    monkeypatch.setattr(grant_store.secrets, "token_urlsafe", lambda _bytes: token_id)
 
     config_path = tmp_path / "gateway.json"
     config_path.write_text(
@@ -2859,7 +2973,8 @@ def test_gateway_cli_path_grant_lifecycle(
         encoding="utf-8",
     )
 
-    exit_code = gateway_cli.main(
+    created = _run_cli_json(
+        capsys,
         [
             "create-path-grant",
             "--config",
@@ -2874,34 +2989,31 @@ def test_gateway_cli_path_grant_lifecycle(
             "900",
             "--session-id",
             "session-1",
-        ]
+        ],
     )
-    created = json.loads(capsys.readouterr().out)
-    assert exit_code == 0
     grant_payload = created["grant"]
     assert grant_payload["grant_type"] == "path"
     assert grant_payload["value"] == "docs/scratch/sub"
     assert grant_payload["actions"] == ["read", "write"]
     grant_id = grant_payload["grant_id"]
 
-    exit_code = gateway_cli.main(
+    listed = _run_cli_json(
+        capsys,
         [
             "list-approval-grants",
             "--config",
             str(config_path),
             "--grant-type",
             "path",
-        ]
+        ],
     )
-    listed = json.loads(capsys.readouterr().out)
-    assert exit_code == 0
     assert [grant["grant_id"] for grant in listed["grants"]] == [grant_id]
 
-    exit_code = gateway_cli.main(
-        ["revoke-approval-grant", grant_id, "--config", str(config_path)]
+    revoked = _run_cli_json(
+        capsys,
+        ["revoke-approval-grant", "--config", str(config_path), "--", grant_id],
     )
-    assert exit_code == 0
-    capsys.readouterr()
+    assert revoked["grant"]["grant_id"] == grant_id
 
 
 def test_gateway_cli_path_grant_rejects_invalid_actions(

@@ -78,3 +78,43 @@ def test_smoke_cli_runs_inprocess_lsp_scenario(
     assert payload["ok"] is True  # nosec B101
     assert payload["scenario"] == "lsp"  # nosec B101
     assert payload["metadata"]["mode"] == "best_effort"  # nosec B101
+
+
+async def test_lsp_smoke_scenario_accepts_hosted_json_content_blocks(tmp_path: Path) -> None:
+    from mcp_unified.lsp.gateway_runtime import LspGatewayRuntime
+    from mcp_unified.smoke.scenarios import run_lsp_scenario
+
+    workspace_root = tmp_path / "workspace"
+    inner_runtime = LspGatewayRuntime(workspace_root=workspace_root, service=_fake_service())
+
+    class _HostedJsonContentRuntime:
+        name = "hosted-json-content-runtime"
+        version = "0.1.0"
+
+        async def list_tools(self, context: object) -> list[dict[str, object]]:
+            return await inner_runtime.list_tools(context)  # type: ignore[arg-type]
+
+        async def call_tool(self, name: str, arguments: dict[str, object], context: object) -> dict[str, object]:
+            raw = await inner_runtime.call_tool(name, arguments, context)  # type: ignore[arg-type]
+            return {
+                "content": [{"type": "json", "json": raw["structuredContent"]}],
+                "isError": raw["isError"],
+            }
+
+        async def list_modules(self, context: object) -> list[dict[str, object]]:
+            return await inner_runtime.list_modules(context)  # type: ignore[arg-type]
+
+        async def get_modules_health(self, context: object) -> dict[str, object]:
+            return await inner_runtime.get_modules_health(context)  # type: ignore[arg-type]
+
+    report = await run_lsp_scenario(
+        InProcessGatewayTransport(_HostedJsonContentRuntime()),
+        mode="strict",
+        workspace_root=workspace_root,
+        fixture_path="src/lsp_smoke_fixture.py",
+    )
+
+    assert report.ok is True  # nosec B101
+    status_step = next(step for step in report.steps if step.name == "lsp status")
+    assert isinstance(status_step.result_summary, dict)  # nosec B101
+    assert status_step.result_summary["status"] == "healthy"  # nosec B101

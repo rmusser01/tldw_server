@@ -9,7 +9,15 @@ import contextlib
 import os
 from typing import Any
 
-from tldw_Server_API.app.core.http_client import fetch, fetch_json
+from tldw_Server_API.app.core.exceptions import ThirdPartyHTTPStatusError
+from tldw_Server_API.app.core.http_client import fetch
+from tldw_Server_API.app.core.Third_Party._http_helpers import fetch_json_checked
+
+from ._publication_years import publication_year_bounds
+
+
+def fetch_json(**kwargs: Any) -> Any:
+    return fetch_json_checked(**kwargs)
 
 
 def _missing_key_error() -> str:
@@ -73,18 +81,18 @@ def search_scopus(
     if not api_key:
         return None, 0, _missing_key_error()
     try:
+        start, end = publication_year_bounds(from_year, to_year)
+        # Scopus supports strict PUBYEAR comparisons for one-sided filters.
+        year_filter = None
+        if start is not None and end is None:
+            year_filter = f"PUBYEAR > {start - 1}"
+        elif end is not None and start is None:
+            year_filter = f"PUBYEAR < {end + 1}"
         query_parts: list[str] = []
         if q:
-            query_parts.append(q)
-        if from_year or to_year:
-            lo = from_year or to_year
-            hi = to_year or from_year
-            if lo and hi and hi < lo:
-                lo, hi = hi, lo
-            if lo and hi:
-                query_parts.append(f"PUBYEAR >={lo} AND PUBYEAR <={hi}")
-            elif lo:
-                query_parts.append(f"PUBYEAR = {lo}")
+            query_parts.append(f"({q})" if year_filter else q)
+        if year_filter:
+            query_parts.append(year_filter)
         if open_access_only:
             # Best-effort OA filter in Scopus advanced query
             query_parts.append("OPENACCESS(1)")
@@ -95,12 +103,16 @@ def search_scopus(
             "count": limit,
             "view": "STANDARD",
         }
+        if start is not None and end is not None:
+            params["date"] = f"{start}-{end}"
         data = fetch_json(method="GET", url=BASE_URL, headers=_headers(), params=params, timeout=20)
         sr = data.get("search-results") or {}
         total = int(sr.get("opensearch:totalResults") or 0)
         entries = sr.get("entry") or []
         items = [_normalize_entry(e) for e in entries]
         return items, total, None
+    except ThirdPartyHTTPStatusError as exc:
+        return None, 0, f"Scopus API HTTP Error: {exc.status_code}"
     except TimeoutError:
         return None, 0, "Scopus request timed out."
     except Exception:
@@ -119,16 +131,20 @@ def get_scopus_by_doi(doi: str) -> tuple[dict | None, str | None]:
             "view": "STANDARD",
         }
         r = fetch(method="GET", url=BASE_URL, headers=_headers(), params=params, timeout=20)
-        if r.status_code == 404:
+        try:
+            if r.status_code == 404:
+                return None, None
+            if r.status_code >= 400:
+                return None, f"Scopus API HTTP Error: {r.status_code}"
+            data = r.json() or {}
+            sr = data.get("search-results") or {}
+            entries = sr.get("entry") or []
+            if not entries:
+                return None, None
+            return _normalize_entry(entries[0]), None
+        finally:
             with contextlib.suppress(Exception):
                 r.close()
-            return None, None
-        data = r.json() or {}
-        sr = data.get("search-results") or {}
-        entries = sr.get("entry") or []
-        if not entries:
-            return None, None
-        return _normalize_entry(entries[0]), None
     except TimeoutError:
         return None, "Scopus request timed out."
     except Exception:

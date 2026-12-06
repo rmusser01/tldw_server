@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Literal
 
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.errors import SchemaError
 
 try:
     from loguru import logger
@@ -14,6 +16,12 @@ except ImportError:  # pragma: no cover - defensive fallback
     import logging
 
     logger = logging.getLogger("media_db_postgres_rls")
+
+
+POSTGRES_CLAIMS_PUBLICATION_TABLES = (
+    "claims_cluster_publication_heads",
+    "claims_cluster_publication_receipts",
+)
 
 
 def _postgres_policy_exists(db: Any, conn: Any, table: str, policy: str) -> bool:
@@ -34,16 +42,32 @@ def _postgres_policy_exists(db: Any, conn: Any, table: str, policy: str) -> bool
         return False
 
 
-def _ensure_postgres_rls(db: Any, conn: Any) -> None:
-    """Ensure row-level security policies exist for shared content tables."""
+@dataclass(frozen=True)
+class PostgresPolicy:
+    """One public, permissive RLS policy expected in the Media catalog."""
 
-    backend = db.backend
+    name: str
+    using: str
+    command: Literal["ALL", "UPDATE"] = "ALL"
+    with_check: str | None = None
+
+    @property
+    def check(self) -> str:
+        return self.using if self.with_check is None else self.with_check
+
+
+def postgres_policy_sets(backend: Any) -> dict[str, list[PostgresPolicy]]:
+    """Return the canonical shared-content predicates for setup and validation."""
+
     ident = backend.escape_identifier
 
-    org_array = "COALESCE(string_to_array(NULLIF(current_setting('app.org_ids', true), ''), ',')::BIGINT[], ARRAY[]::BIGINT[])"
-    team_array = "COALESCE(string_to_array(NULLIF(current_setting('app.team_ids', true), ''), ',')::BIGINT[], ARRAY[]::BIGINT[])"
-    current_user = "current_setting('app.current_user_id', true)"
-    is_admin = "COALESCE(current_setting('app.is_admin', true), '0') = '1'"
+    # Uncorrelated scalar reads become statement InitPlans. Scope installation
+    # still replaces these values on every pool checkout; no session identity
+    # or membership result is cached between statements.
+    org_array = "COALESCE(string_to_array(NULLIF((SELECT current_setting('app.org_ids', true)), ''), ',')::BIGINT[], ARRAY[]::BIGINT[])"
+    team_array = "COALESCE(string_to_array(NULLIF((SELECT current_setting('app.team_ids', true)), ''), ',')::BIGINT[], ARRAY[]::BIGINT[])"
+    current_user = "(SELECT current_setting('app.current_user_id', true))"
+    is_admin = "COALESCE((SELECT current_setting('app.is_admin', true)), '0') = '1'"
     not_deleted_predicate = f"COALESCE({ident('media')}.deleted, FALSE) = FALSE"
 
     personal_predicate = (
@@ -60,27 +84,104 @@ def _ensure_postgres_rls(db: Any, conn: Any) -> None:
         f"AND {ident('media')}.org_id IS NOT NULL "
         f"AND {ident('media')}.org_id = ANY({org_array}))"
     )
+    marked_clone_predicate = (
+        f"({ident('media')}.system_operation_kind = 'shared_workspace_clone' "
+        f"AND {ident('media')}.system_operation_id IS NOT NULL "
+        f"AND length({ident('media')}.system_operation_id) BETWEEN 1 AND 255 "
+        f"AND {ident('media')}.system_source_identity IS NOT NULL "
+        f"AND length({ident('media')}.system_source_identity) BETWEEN 1 AND 255 "
+        f"AND {ident('media')}.system_content_hash ~ '^[0-9a-f]{{64}}$')"
+    )
+    ordinary_scope = f"({personal_predicate} OR {team_predicate} OR {org_predicate})"
     media_access_predicate = (
-        f"({is_admin} OR ({not_deleted_predicate} AND ({personal_predicate} OR {team_predicate} OR {org_predicate})))"
+        f"({is_admin} OR "
+        f"({not_deleted_predicate} AND {ordinary_scope}) OR "
+        f"({personal_predicate} AND {marked_clone_predicate}))"
+    )
+    pending_keyword_predicate = (
+        "(EXISTS ("
+        f"SELECT 1 FROM {ident('media')} AS owned_media "  # nosec B608
+        f"WHERE owned_media.id = {ident('operationownedclonekeywords')}.media_id "
+        f"AND COALESCE(owned_media.owner_user_id::TEXT, owned_media.client_id) = {current_user} "
+        "AND owned_media.system_operation_kind = 'shared_workspace_clone' "
+        "AND owned_media.system_operation_id IS NOT NULL "
+        "AND owned_media.system_source_identity IS NOT NULL "
+        "AND owned_media.system_content_hash IS NOT NULL))"
     )
 
-    policy_sets = {
+    return {
         "media": [
-            ("media_visibility_access", media_access_predicate),
+            PostgresPolicy("media_visibility_access", media_access_predicate),
+            # Old rows still qualify only through media_visibility_access.
+            PostgresPolicy(
+                "media_tombstone_update",
+                "FALSE",
+                command="UPDATE",
+                with_check=(
+                    f"({ident('media')}.deleted IS TRUE "
+                    f"AND {ident('media')}.system_operation_id IS NULL AND {ordinary_scope})"
+                ),
+            ),
         ],
         "sync_log": [
-            ("sync_scope_admin", is_admin),
-            ("sync_scope_personal", f"{ident('sync_log')}.client_id = {current_user}"),
-            (
+            PostgresPolicy("sync_scope_admin", is_admin),
+            PostgresPolicy("sync_scope_personal", f"{ident('sync_log')}.client_id = {current_user}"),
+            PostgresPolicy(
                 "sync_scope_org",
                 f"{ident('sync_log')}.org_id IS NOT NULL AND {ident('sync_log')}.org_id = ANY({org_array})",
             ),
-            (
+            PostgresPolicy(
                 "sync_scope_team",
                 f"{ident('sync_log')}.team_id IS NOT NULL AND {ident('sync_log')}.team_id = ANY({team_array})",
             ),
         ],
+        "operationownedclonekeywords": [
+            PostgresPolicy("owned_clone_pending_keyword_access", pending_keyword_predicate),
+        ],
+        **{
+            table: [PostgresPolicy(f"{table}_owner", "owner_user_id = NULLIF(current_setting('app.current_user_id', true), '')")]
+            for table in POSTGRES_CLAIMS_PUBLICATION_TABLES
+        },
     }
+
+
+
+def _ensure_postgres_rls(db: Any, conn: Any) -> None:
+    """Ensure row-level security policies exist for shared content tables."""
+    backend = db.backend
+    ident = backend.escape_identifier
+    policy_sets = postgres_policy_sets(backend)
+
+    # These tables hold domain output metadata, not lifecycle. No admin/team
+    # widening: only the actual Media scope owner may read or write a receipt.
+    for table in POSTGRES_CLAIMS_PUBLICATION_TABLES:
+        present = backend.execute(
+            "SELECT to_regclass(%s) IS NOT NULL AS present",
+            (table,),
+            connection=conn,
+        )
+        # Older migration steps refresh RLS before v27 creates these tables.
+        if not present.rows or not present.rows[0].get("present"):
+            continue
+        quoted = ident(table)
+        definition = policy_sets[table][0]
+        policy_name, predicate = definition.name, definition.using
+        policy = ident(policy_name)
+        backend.execute(f"ALTER TABLE {quoted} ENABLE ROW LEVEL SECURITY", connection=conn)
+        backend.execute(f"ALTER TABLE {quoted} FORCE ROW LEVEL SECURITY", connection=conn)
+        unexpected = backend.execute(
+            "SELECT 1 FROM pg_policies WHERE schemaname = current_schema() "
+            "AND tablename = %s AND policyname <> %s",
+            (table, policy_name),
+            connection=conn,
+        )
+        if unexpected.rows:
+            raise SchemaError(f"PostgreSQL publication RLS policy catalog drifted for {table}")
+        backend.execute(f"DROP POLICY IF EXISTS {policy} ON {quoted}", connection=conn)
+        backend.execute(
+            f"CREATE POLICY {policy} ON {quoted} FOR ALL USING ({predicate}) WITH CHECK ({predicate})",
+            connection=conn,
+        )
 
     old_media_policies = [
         "media_scope_admin",
@@ -111,7 +212,8 @@ def _ensure_postgres_rls(db: Any, conn: Any) -> None:
     except BackendDatabaseError as exc:
         logger.warning(f"Could not enable RLS for media table: {exc}")
 
-    for policy_name, predicate in policy_sets["media"]:
+    for definition in policy_sets["media"]:
+        policy_name = definition.name
         try:
             try:
                 backend.execute(
@@ -125,6 +227,39 @@ def _ensure_postgres_rls(db: Any, conn: Any) -> None:
             backend.execute(
                 f"""
                 CREATE POLICY {backend.escape_identifier(policy_name)} ON {ident('media')}
+                FOR {definition.command}
+                USING ({definition.using})
+                WITH CHECK ({definition.check})
+                """,
+                connection=conn,
+            )
+        except BackendDatabaseError as exc:
+            logger.warning(f"Skipping creation of media policy '{policy_name}': {exc}")
+
+    pending_table = ident("operationownedclonekeywords")
+    try:
+        backend.execute(
+            f"ALTER TABLE {pending_table} ENABLE ROW LEVEL SECURITY",
+            connection=conn,
+        )
+        backend.execute(
+            f"ALTER TABLE {pending_table} FORCE ROW LEVEL SECURITY",
+            connection=conn,
+        )
+    except BackendDatabaseError as exc:
+        logger.warning(f"Could not enable RLS for pending clone keywords: {exc}")
+
+    for definition in policy_sets["operationownedclonekeywords"]:
+        policy_name, predicate = definition.name, definition.using
+        try:
+            backend.execute(
+                f"DROP POLICY IF EXISTS {backend.escape_identifier(policy_name)} "
+                f"ON {pending_table}",
+                connection=conn,
+            )
+            backend.execute(
+                f"""
+                CREATE POLICY {backend.escape_identifier(policy_name)} ON {pending_table}
                 FOR ALL
                 USING ({predicate})
                 WITH CHECK ({predicate})
@@ -132,7 +267,9 @@ def _ensure_postgres_rls(db: Any, conn: Any) -> None:
                 connection=conn,
             )
         except BackendDatabaseError as exc:
-            logger.warning(f"Skipping creation of media policy '{policy_name}': {exc}")
+            logger.warning(
+                f"Skipping creation of pending clone keyword policy '{policy_name}': {exc}"
+            )
 
     try:
         backend.execute(
@@ -146,9 +283,19 @@ def _ensure_postgres_rls(db: Any, conn: Any) -> None:
     except BackendDatabaseError as exc:
         logger.warning(f"Could not enable RLS for sync_log table: {exc}")
 
-    for policy_name, predicate in policy_sets["sync_log"]:
+    for definition in policy_sets["sync_log"]:
+        policy_name, predicate = definition.name, definition.using
         try:
-            if not db._postgres_policy_exists(conn, "sync_log", policy_name):
+            if db._postgres_policy_exists(conn, "sync_log", policy_name):
+                backend.execute(
+                    f"""
+                    ALTER POLICY {backend.escape_identifier(policy_name)} ON {ident("sync_log")}
+                    USING ({predicate})
+                    WITH CHECK ({predicate})
+                    """,
+                    connection=conn,
+                )
+            else:
                 backend.execute(
                     f"""
                     CREATE POLICY {backend.escape_identifier(policy_name)} ON {ident('sync_log')}
@@ -159,7 +306,7 @@ def _ensure_postgres_rls(db: Any, conn: Any) -> None:
                     connection=conn,
                 )
         except BackendDatabaseError as exc:
-            logger.warning(f"Skipping creation of sync_log policy '{policy_name}': {exc}")
+            logger.warning(f"Skipping setup of sync_log policy '{policy_name}': {exc}")
 
 
 __all__ = [

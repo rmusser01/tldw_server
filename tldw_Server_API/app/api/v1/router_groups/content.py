@@ -3,9 +3,10 @@
 These routers handle content ingestion, search, retrieval, and
 related operations.
 """
+
 from __future__ import annotations
 
-from typing import Iterable
+from collections.abc import Iterable
 
 from loguru import logger
 
@@ -63,7 +64,7 @@ def iter_content_router_specs() -> Iterable[RouterSpec]:
             log_name="research_runs",
             prefix=f"{API_V1_PREFIX}",
             tags=("research-runs",),
-            route_key="research",
+            route_key="research-runs",
         ),
         ImportedRouterSpec(
             import_path="tldw_Server_API.app.api.v1.endpoints.research_workspace",
@@ -103,12 +104,14 @@ def iter_content_router_specs() -> Iterable[RouterSpec]:
 
     # Evaluations and OCR are lazy so route policy can disable them before
     # importing modules with heavier optional dependencies.
-    specs.append(RouterSpec(
-        router=evaluations_router_factory,
-        prefix=f"{API_V1_PREFIX}",
-        tags=("evaluations",),
-        route_key="evaluations",
-    ))
+    specs.append(
+        RouterSpec(
+            router=evaluations_router_factory,
+            prefix=f"{API_V1_PREFIX}",
+            tags=("evaluations",),
+            route_key="evaluations",
+        )
+    )
 
     append_imported_router_spec(
         specs,
@@ -130,6 +133,16 @@ def iter_content_router_specs() -> Iterable[RouterSpec]:
             prefix=f"{API_V1_PREFIX}/media",
             tags=("media",),
             route_key="media",
+        ),
+    )
+    append_imported_router_spec(
+        specs,
+        ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.media.ingest_jobs",
+            log_name="media_ingest_jobs",
+            prefix=f"{API_V1_PREFIX}/media",
+            tags=("media",),
+            route_key="media-ingest-jobs",
         ),
     )
 
@@ -159,6 +172,37 @@ def iter_content_router_specs() -> Iterable[RouterSpec]:
         append_imported_router_spec(
             specs,
             ImportedRouterSpec(
+                import_path="tldw_Server_API.app.api.v1.endpoints.audio.audio_realtime",
+                log_name="audio_realtime",
+                prefix=f"{API_V1_PREFIX}/audio",
+                tags=("audio-realtime",),
+                route_key="audio-realtime",
+            ),
+        )
+        append_imported_router_spec(
+            specs,
+            ImportedRouterSpec(
+                import_path="tldw_Server_API.app.api.v1.endpoints.audio.audio_realtime",
+                log_name="audio_realtime_websocket",
+                prefix=f"{API_V1_PREFIX}/audio",
+                tags=("audio-realtime",),
+                route_key="audio-realtime",
+                attr_name="ws_router",
+            ),
+        )
+        append_imported_router_spec(
+            specs,
+            ImportedRouterSpec(
+                import_path="tldw_Server_API.app.api.v1.endpoints.realtime_compat",
+                log_name="realtime_compat",
+                prefix="/v1",
+                tags=("audio-realtime",),
+                route_key="audio-realtime",
+            ),
+        )
+        append_imported_router_spec(
+            specs,
+            ImportedRouterSpec(
                 import_path="tldw_Server_API.app.api.v1.endpoints.audio.audio_jobs",
                 log_name="audio_jobs",
                 prefix=f"{API_V1_PREFIX}/audio",
@@ -168,6 +212,17 @@ def iter_content_router_specs() -> Iterable[RouterSpec]:
         )
     else:
         logger.info("Skipping audio router imports in pytest (set MINIMAL_TEST_INCLUDE_AUDIO=1 to enable)")
+
+    append_imported_router_spec(
+        specs,
+        ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.audio.audio_studio",
+            log_name="audio_studio",
+            prefix=f"{API_V1_PREFIX}",
+            tags=("audio-studio",),
+            route_key="audio-studio",
+        ),
+    )
 
     # Chunking, vector stores, and prompt operations
     for processing_spec in (
@@ -199,6 +254,13 @@ def iter_content_router_specs() -> Iterable[RouterSpec]:
             prefix=f"{API_V1_PREFIX}/prompts",
             tags=("prompts",),
             route_key="prompts",
+        ),
+        ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.service_prompts",
+            log_name="service_prompts",
+            prefix=API_V1_PREFIX,
+            tags=("service-prompts",),
+            route_key="",
         ),
     ):
         append_imported_router_spec(specs, processing_spec)
@@ -257,6 +319,13 @@ def iter_content_router_specs() -> Iterable[RouterSpec]:
             prefix=f"{API_V1_PREFIX}",
             tags=("outputs-templates",),
             route_key="outputs-templates",
+        ),
+        ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.skills",
+            log_name="skills",
+            prefix=f"{API_V1_PREFIX}/skills",
+            tags=("skills",),
+            route_key="skills",
         ),
     ):
         append_imported_router_spec(specs, utility_spec)
@@ -401,7 +470,7 @@ def iter_content_router_specs() -> Iterable[RouterSpec]:
             log_name="workspace_memberships",
             prefix=f"{API_V1_PREFIX}/workspace-memberships",
             tags=("workspaces",),
-            route_key="workspaces",
+            route_key="workspace-memberships",
         ),
         ImportedRouterSpec(
             import_path="tldw_Server_API.app.api.v1.endpoints.workspace_eligibility",
@@ -437,6 +506,13 @@ def iter_content_router_specs() -> Iterable[RouterSpec]:
             prefix=f"{API_V1_PREFIX}",
             tags=("character-messages",),
             route_key="character-messages",
+        ),
+        ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.rpg",
+            log_name="rpg",
+            prefix=f"{API_V1_PREFIX}",
+            tags=("rpg",),
+            route_key="rpg",
         ),
     ):
         append_imported_router_spec(specs, character_spec)
@@ -542,6 +618,20 @@ def iter_content_router_specs() -> Iterable[RouterSpec]:
     # static subpaths are not shadowed by /{note_id}.
     for notes_spec in (
         ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.notes_semantic_index",
+            log_name="notes_semantic_index",
+            prefix=f"{API_V1_PREFIX}/notes",
+            tags=("notes",),
+            route_key="notes",
+        ),
+        ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.notes_graph_suggestions",
+            log_name="notes_graph_suggestions",
+            prefix=f"{API_V1_PREFIX}/notes",
+            tags=("notes",),
+            route_key="notes",
+        ),
+        ImportedRouterSpec(
             import_path="tldw_Server_API.app.api.v1.endpoints.notes_graph",
             log_name="notes_graph",
             prefix=f"{API_V1_PREFIX}/notes",
@@ -586,6 +676,13 @@ def iter_content_router_specs() -> Iterable[RouterSpec]:
             prefix=f"{API_V1_PREFIX}",
             tags=("slides",),
             route_key="slides",
+        ),
+        ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.explainer",
+            log_name="explainer",
+            prefix=f"{API_V1_PREFIX}",
+            tags=("explainer",),
+            route_key="explainer",
         ),
         ImportedRouterSpec(
             import_path="tldw_Server_API.app.api.v1.endpoints.flashcards",
@@ -661,6 +758,13 @@ def iter_content_router_specs() -> Iterable[RouterSpec]:
     # Persona endpoints are force-included in explicit pytest runtime for WS/unit coverage.
     for persona_spec in (
         ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.buddies",
+            log_name="buddies",
+            prefix=f"{API_V1_PREFIX}/buddies",
+            tags=("buddies",),
+            route_key="persona",
+        ),
+        ImportedRouterSpec(
             import_path="tldw_Server_API.app.api.v1.endpoints.persona",
             log_name="persona",
             prefix=f"{API_V1_PREFIX}/persona",
@@ -674,6 +778,13 @@ def iter_content_router_specs() -> Iterable[RouterSpec]:
             tags=("personalization",),
             route_key="personalization",
             default_stable=False,
+        ),
+        ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.personal_context",
+            log_name="personal-context",
+            prefix=f"{API_V1_PREFIX}/personal-context",
+            tags=("personal-context",),
+            route_key="personal-context",
         ),
         ImportedRouterSpec(
             import_path="tldw_Server_API.app.api.v1.endpoints.companion",
@@ -693,6 +804,13 @@ def iter_content_router_specs() -> Iterable[RouterSpec]:
         append_imported_router_spec(specs, persona_spec)
 
     for tail_spec in (
+        ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.storage",
+            log_name="storage",
+            prefix=API_V1_PREFIX,
+            tags=("storage",),
+            route_key="storage",
+        ),
         ImportedRouterSpec(
             import_path="tldw_Server_API.app.api.v1.endpoints.files",
             log_name="files",

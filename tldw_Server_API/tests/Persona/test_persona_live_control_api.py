@@ -4,6 +4,7 @@ import json
 import queue
 import threading
 import time
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -12,11 +13,12 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import persona as persona_ep
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 from tldw_Server_API.app.core.Persona import live_control as live_control_module
 from tldw_Server_API.app.core.Persona.exemplar_prompt_assembly import PersonaExemplarPromptAssembly
 from tldw_Server_API.app.core.Persona.exemplar_runtime import PersonaExemplarRuntimeContext
 from tldw_Server_API.app.core.Persona.live_control import persona_live_stream_registry
+from tldw_Server_API.app.core.Persona.live_voice_runtime import persona_live_voice_registry
 from tldw_Server_API.app.core.Persona.session_manager import SessionManager
 
 pytestmark = pytest.mark.unit
@@ -94,6 +96,40 @@ def _session_ids(payload: dict) -> list[str]:
     return [item["session_id"] for item in payload["sessions"]]
 
 
+def test_voice_capability_requires_preparation_and_stop_invalidates(persona_db):
+    _create_profile(persona_db, user_id="1", persona_id="voice-migu")
+    _create_session(persona_db, user_id="1", persona_id="voice-migu", session_id="voice-session")
+    key = {"user_id": "1", "session_id": "voice-session", "connection_id": "voice-connection"}
+    stopped = []
+    persona_live_stream_registry.mark_connected(**key, on_stop=lambda: stopped.append(True))
+    try:
+        row = persona_db.get_persona_session("voice-session", user_id="1")
+        summary = live_control_module.build_live_session_summary(persona_db, user_id="1", row=row, is_focused=False)
+        assert summary["capabilities"]["voice"] is False
+        token = persona_live_voice_registry.begin_preparation(**key)
+        assert persona_live_voice_registry.complete_preparation(**key, token=token)
+        summary = live_control_module.build_live_session_summary(persona_db, user_id="1", row=row, is_focused=False)
+        assert summary["capabilities"]["voice"] is True
+        stopped_summary = live_control_module.stop_live_session(persona_db, user_id="1", session_id="voice-session")
+        assert stopped_summary["capabilities"]["voice"] is False
+        assert not persona_live_voice_registry.is_ready(user_id="1", session_id="voice-session")
+        assert stopped == [True]
+    finally:
+        persona_live_voice_registry.clear(**key)
+        persona_live_stream_registry.mark_disconnected(**key)
+
+
+def test_stream_stop_notifies_only_matching_owner_and_live_connection():
+    registry = live_control_module.PersonaLiveStreamRegistry()
+    notices = []
+    registry.mark_connected(user_id="1", session_id="s", connection_id="gone", on_stop=lambda: notices.append("gone"))
+    registry.mark_connected(user_id="1", session_id="s", connection_id="live", on_stop=lambda: notices.append("live"))
+    registry.mark_connected(user_id="2", session_id="s", connection_id="other", on_stop=lambda: notices.append("other"))
+    registry.mark_disconnected(user_id="1", session_id="s", connection_id="gone")
+    registry.stop(user_id="1", session_id="s")
+    assert notices == ["live"]
+
+
 def _recv_until(client, predicate, timeout=2.0):
     start = time.time()
     while time.time() - start < timeout:
@@ -126,6 +162,7 @@ def _recv_until(client, predicate, timeout=2.0):
 def _install_persona_stream_test_stubs(
     monkeypatch,
     manager: SessionManager,
+    persona_db: CharactersRAGDB,
     *,
     user_id: str = "1",
     persisted_turns: list[dict[str, object]] | None = None,
@@ -149,11 +186,13 @@ def _install_persona_stream_test_stubs(
         )
 
     monkeypatch.setattr(persona_ep, "_resolve_authenticated_user_id", _fake_resolve_authenticated_user_id)
-    monkeypatch.setattr(persona_ep, "_open_persona_ws_db", lambda _user_id: None)
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: manager)
-    monkeypatch.setattr(persona_ep, "persist_persona_turn", _fake_persist_persona_turn)
-    monkeypatch.setattr(persona_ep, "retrieve_top_memories", lambda **kwargs: [])
-    monkeypatch.setattr(persona_ep, "load_companion_context", lambda **kwargs: {})
+    monkeypatch.setattr(
+        persona_ep, "_open_persona_ws_db",
+        lambda user_id: CharactersRAGDB(str(persona_db.db_path), client_id=str(user_id)),
+    )
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: manager)
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.memory_integration.persist_persona_turn", _fake_persist_persona_turn)
+    monkeypatch.setattr("tldw_Server_API.app.core.Personalization.companion_context.load_companion_context", lambda **kwargs: {})
     monkeypatch.setattr(
         persona_ep,
         "resolve_persona_exemplar_runtime_context",
@@ -172,7 +211,7 @@ def test_live_sessions_requires_auth():
 
 
 def test_live_sessions_list_returns_owned_session_summaries(monkeypatch, persona_db: CharactersRAGDB):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
     _create_profile(persona_db, user_id="1", persona_id="persona_a", name="Persona A")
     _create_profile(persona_db, user_id="2", persona_id="persona_b", name="Persona B")
     _create_session(persona_db, user_id="1", persona_id="persona_a", session_id="sess-owned")
@@ -197,7 +236,7 @@ def test_live_sessions_list_returns_owned_session_summaries(monkeypatch, persona
 
 
 def test_live_sessions_list_batches_persona_name_lookup(monkeypatch, persona_db: CharactersRAGDB):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
     _create_profile(persona_db, user_id="1", persona_id="persona_a", name="Persona A")
     _create_profile(persona_db, user_id="1", persona_id="persona_b", name="Persona B")
     _create_session(persona_db, user_id="1", persona_id="persona_a", session_id="sess-a")
@@ -217,7 +256,7 @@ def test_live_sessions_list_batches_persona_name_lookup(monkeypatch, persona_db:
 
 
 def test_live_session_create_resume_compatible_reuses_active_session(monkeypatch, persona_db: CharactersRAGDB):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
 
     with _client_for_user(1, persona_db) as client:
         created = client.post(
@@ -241,7 +280,7 @@ def test_live_session_create_resume_compatible_omitted_surface_uses_default_surf
     monkeypatch,
     persona_db: CharactersRAGDB,
 ):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
 
     with _client_for_user(1, persona_db) as client:
         companion = client.post(
@@ -265,7 +304,7 @@ def test_live_session_create_resume_compatible_omitted_surface_uses_default_surf
 
 
 def test_live_session_create_new_honors_idempotency_key(monkeypatch, persona_db: CharactersRAGDB):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
 
     with _client_for_user(1, persona_db) as client:
         first = client.post(
@@ -292,8 +331,58 @@ def test_live_session_create_new_honors_idempotency_key(monkeypatch, persona_db:
     assert first.json()["session"]["session_id"] == second.json()["session"]["session_id"]
 
 
+def test_live_session_create_idempotency_serializes_concurrent_requests(
+    monkeypatch: pytest.MonkeyPatch,
+    persona_db: CharactersRAGDB,
+) -> None:
+    _create_profile(persona_db, user_id="1", persona_id="persona_a")
+    original_materialize = live_control_module.materialize_persona_session
+    materialize_calls = 0
+    materialize_call_lock = threading.Lock()
+
+    def slow_materialize(*args: Any, **kwargs: Any) -> Any:
+        nonlocal materialize_calls
+        if not kwargs.get("resume_session_id"):
+            with materialize_call_lock:
+                materialize_calls += 1
+            time.sleep(0.2)
+        return original_materialize(*args, **kwargs)
+
+    monkeypatch.setattr(live_control_module, "materialize_persona_session", slow_materialize)
+    results: queue.Queue[dict[str, Any]] = queue.Queue()
+    errors: queue.Queue[BaseException] = queue.Queue()
+
+    def create_live_session() -> None:
+        try:
+            results.put(
+                live_control_module.create_or_resume_live_session(
+                    persona_db,
+                    session_manager=SessionManager(),
+                    user_id="1",
+                    persona_id="persona_a",
+                    reuse_policy="create_new",
+                    idempotency_key="same-create-key",
+                )
+            )
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            errors.put(exc)
+
+    threads = [threading.Thread(target=create_live_session) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    assert not any(thread.is_alive() for thread in threads)
+    assert errors.empty(), list(errors.queue)
+    created = [results.get_nowait()["session_id"] for _ in range(results.qsize())]
+    assert len(created) == 2
+    assert len(set(created)) == 1
+    assert materialize_calls == 1
+
+
 def test_live_session_idempotency_key_ignores_stopped_session(monkeypatch, persona_db: CharactersRAGDB):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
 
     with _client_for_user(1, persona_db) as client:
         first = client.post(
@@ -330,7 +419,7 @@ def test_live_session_create_new_unknown_persona_returns_not_found(
     monkeypatch,
     persona_db: CharactersRAGDB,
 ):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
 
     with _client_for_user(1, persona_db) as client:
         resp = client.post(
@@ -350,7 +439,7 @@ def test_live_session_resume_compatible_unknown_persona_returns_not_found(
     monkeypatch,
     persona_db: CharactersRAGDB,
 ):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
 
     with _client_for_user(1, persona_db) as client:
         resp = client.post(
@@ -367,7 +456,7 @@ def test_live_session_resume_compatible_unknown_persona_returns_not_found(
 
 def test_live_session_create_uses_existing_session_materialization(monkeypatch, persona_db: CharactersRAGDB):
     manager = SessionManager()
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: manager)
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: manager)
 
     with _client_for_user(1, persona_db) as client:
         created = client.post(
@@ -399,7 +488,7 @@ def test_live_session_created_by_live_control_can_resume_existing_session_endpoi
     monkeypatch,
     persona_db: CharactersRAGDB,
 ):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
 
     with _client_for_user(1, persona_db) as client:
         created = client.post(
@@ -420,7 +509,7 @@ def test_live_session_created_by_live_control_can_resume_existing_session_endpoi
 
 
 def test_live_session_focus_last_write_wins(monkeypatch, persona_db: CharactersRAGDB):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
     _create_profile(persona_db, user_id="1", persona_id="persona_a")
     _create_session(persona_db, user_id="1", persona_id="persona_a", session_id="sess-a")
     _create_session(persona_db, user_id="1", persona_id="persona_a", session_id="sess-b")
@@ -437,7 +526,7 @@ def test_live_session_focus_last_write_wins(monkeypatch, persona_db: CharactersR
 
 
 def test_live_session_focus_a_then_b_only_marks_b_focused(monkeypatch, persona_db: CharactersRAGDB):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
     _create_profile(persona_db, user_id="1", persona_id="persona_a")
     _create_session(persona_db, user_id="1", persona_id="persona_a", session_id="sess-a")
     _create_session(persona_db, user_id="1", persona_id="persona_a", session_id="sess-b")
@@ -452,8 +541,96 @@ def test_live_session_focus_a_then_b_only_marks_b_focused(monkeypatch, persona_d
     assert [item["session_id"] for item in focused] == ["sess-b"]
 
 
+def test_live_session_focus_reconciles_stale_focused_rows_after_missed_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+    persona_db: CharactersRAGDB,
+) -> None:
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
+    _create_profile(persona_db, user_id="1", persona_id="persona_a")
+    _create_session(
+        persona_db,
+        user_id="1",
+        persona_id="persona_a",
+        session_id="sess-stale",
+        preferences={
+            "persona_live_control": {
+                "focus": {
+                    "focused": True,
+                    "focused_at": "2026-05-20T00:00:00+00:00",
+                    "focus_generation": 12,
+                }
+            }
+        },
+    )
+    _create_session(persona_db, user_id="1", persona_id="persona_a", session_id="sess-target")
+    original_focused_rows = live_control_module._focused_session_rows
+    call_count = 0
+
+    def stale_first_focus_snapshot(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            return []
+        return original_focused_rows(*args, **kwargs)
+
+    monkeypatch.setattr(live_control_module, "_focused_session_rows", stale_first_focus_snapshot)
+
+    with _client_for_user(1, persona_db) as client:
+        response = client.post("/api/v1/persona/live/sessions/sess-target/focus")
+
+    assert response.status_code == 200, response.text
+    focused_rows = persona_db.list_focused_persona_sessions(user_id="1")
+    assert [row["id"] for row in focused_rows] == ["sess-target"]  # nosec B101
+
+
+def test_live_session_focus_retries_conflicted_clear_updates(
+    monkeypatch: pytest.MonkeyPatch,
+    persona_db: CharactersRAGDB,
+) -> None:
+    _create_profile(persona_db, user_id="1", persona_id="persona_a")
+    _create_session(
+        persona_db,
+        user_id="1",
+        persona_id="persona_a",
+        session_id="sess-old",
+        preferences={
+            "persona_live_control": {
+                "focus": {
+                    "focused": True,
+                    "focused_at": "2026-05-20T00:00:00+00:00",
+                    "focus_generation": 12,
+                }
+            }
+        },
+    )
+    _create_session(persona_db, user_id="1", persona_id="persona_a", session_id="sess-target")
+    original_update = persona_db.update_persona_session
+    conflict_seen = False
+
+    def conflict_once(*args: Any, **kwargs: Any) -> Any:
+        nonlocal conflict_seen
+        session_id = str(kwargs.get("session_id") or (args[0] if args else ""))
+        update_data = kwargs.get("update_data")
+        preferences = update_data.get("preferences_json") if isinstance(update_data, dict) else None
+        live = preferences.get("persona_live_control") if isinstance(preferences, dict) else None
+        focus = live.get("focus") if isinstance(live, dict) else None
+        if session_id == "sess-old" and isinstance(focus, dict) and focus.get("focused") is False and not conflict_seen:
+            conflict_seen = True
+            raise ConflictError("simulated stale focus row", entity="persona_sessions", entity_id=session_id)
+        return original_update(*args, **kwargs)
+
+    monkeypatch.setattr(persona_db, "update_persona_session", conflict_once)
+
+    summary = live_control_module.focus_live_session(persona_db, user_id="1", session_id="sess-target")
+
+    assert summary["is_focused"] is True
+    assert conflict_seen is True
+    focused_rows = persona_db.list_focused_persona_sessions(user_id="1")
+    assert [row["id"] for row in focused_rows] == ["sess-target"]  # nosec B101
+
+
 def test_live_session_focus_uses_utc_iso_focus_timestamp(monkeypatch, persona_db: CharactersRAGDB):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
     _create_profile(persona_db, user_id="1", persona_id="persona_a")
     _create_session(persona_db, user_id="1", persona_id="persona_a", session_id="sess-a")
 
@@ -469,7 +646,7 @@ def test_live_session_focus_and_stop_return_not_found_for_other_user_session(
     monkeypatch,
     persona_db: CharactersRAGDB,
 ):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
     _create_profile(persona_db, user_id="1", persona_id="persona_a")
     _create_session(persona_db, user_id="1", persona_id="persona_a", session_id="sess-owned")
 
@@ -482,7 +659,7 @@ def test_live_session_focus_and_stop_return_not_found_for_other_user_session(
 
 
 def test_live_session_stop_marks_closed_and_clears_focus(monkeypatch, persona_db: CharactersRAGDB):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
     _create_profile(persona_db, user_id="1", persona_id="persona_a")
     _create_session(persona_db, user_id="1", persona_id="persona_a", session_id="sess-a")
 
@@ -499,7 +676,7 @@ def test_live_session_stop_marks_closed_and_clears_focus(monkeypatch, persona_db
 
 
 def test_live_session_stop_terminal_session_is_idempotent(monkeypatch, persona_db: CharactersRAGDB):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
     _create_profile(persona_db, user_id="1", persona_id="persona_a")
     _create_session(
         persona_db,
@@ -520,7 +697,7 @@ def test_live_session_stop_terminal_session_is_idempotent(monkeypatch, persona_d
 
 
 def test_live_session_focus_and_stop_preserve_unrelated_preferences(monkeypatch, persona_db: CharactersRAGDB):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
     _create_profile(persona_db, user_id="1", persona_id="persona_a")
     _create_session(
         persona_db,
@@ -548,7 +725,7 @@ def test_live_session_focus_and_stop_preserve_unrelated_preferences(monkeypatch,
 
 
 def test_live_session_focus_preserves_fresh_preference_state(monkeypatch, persona_db: CharactersRAGDB):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
     _create_profile(persona_db, user_id="1", persona_id="persona_a")
     _create_session(
         persona_db,
@@ -580,7 +757,7 @@ def test_live_session_focus_preserves_fresh_preference_state(monkeypatch, person
 
 
 def test_live_sessions_ignore_stale_focused_closed_session(monkeypatch, persona_db: CharactersRAGDB):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
     _create_profile(persona_db, user_id="1", persona_id="persona_a")
     _create_session(
         persona_db,
@@ -608,7 +785,7 @@ def test_live_sessions_ignore_stale_focused_closed_session(monkeypatch, persona_
 
 
 def test_live_session_rest_created_without_stream_is_idle(monkeypatch, persona_db: CharactersRAGDB):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
 
     with _client_for_user(1, persona_db) as client:
         created = client.post(
@@ -635,15 +812,28 @@ def test_voice_commit_message_preserves_bounded_client_message_id():
     assert payload["client_message_id"] == "x" * 128
 
 
-def test_persona_stream_voice_commit_records_bounded_client_message_id(monkeypatch):
+def test_persona_stream_voice_commit_records_bounded_client_message_id(monkeypatch, persona_db: CharactersRAGDB):
+    from tldw_Server_API.tests.Persona.test_persona_ws import (
+        _prepare_test_voice,
+        _stub_persona_conversation,
+    )
+
+    _stub_persona_conversation(monkeypatch)
+    async def unavailable_test_audio(*args, **kwargs):
+        raise RuntimeError("Test audio is unavailable")
+
+    monkeypatch.setattr(persona_ep, "_generate_persona_live_tts_audio", unavailable_test_audio)
     manager = SessionManager()
     persisted_turns: list[dict[str, object]] = []
-    _install_persona_stream_test_stubs(monkeypatch, manager, persisted_turns=persisted_turns)
+    _install_persona_stream_test_stubs(monkeypatch, manager, persona_db, persisted_turns=persisted_turns)
     session_id = "sess-voice-commit-ws"
+    _create_profile(persona_db, user_id="1", persona_id="research_assistant")
+    _create_session(persona_db, user_id="1", persona_id="research_assistant", session_id=session_id)
 
     with TestClient(fastapi_app) as client:
         with client.websocket_connect("/api/v1/persona/stream") as ws:
             _ = json.loads(ws.receive_text())
+            _prepare_test_voice(ws, session_id, configure=True)
             ws.send_text(
                 json.dumps(
                     {
@@ -660,13 +850,15 @@ def test_persona_stream_voice_commit_records_bounded_client_message_id(monkeypat
                 and data.get("reason_code") == "VOICE_TURN_COMMITTED"
                 and data.get("session_id") == session_id,
             )
-            plan = _recv_until(
+            reply = _recv_until(
                 ws,
-                lambda data: data.get("event") == "tool_plan" and data.get("session_id") == session_id,
+                lambda data: data.get("event") == "assistant_delta" and data.get("session_id") == session_id,
             )
 
     assert committed["transcript"] == "Please summarize this session"
-    assert plan["session_id"] == session_id
+    assert reply["session_id"] == session_id
+    assert reply["text_delta"] == "Test conversational reply"
+    assert reply["client_message_id"] == "v" * 128
     turns = manager.list_turns(session_id=session_id, user_id="1", limit=10)
     voice_turn = next(turn for turn in turns if turn["type"] == "voice_commit")
     assert voice_turn["metadata"]["client_message_id"] == "v" * 128
@@ -675,7 +867,7 @@ def test_persona_stream_voice_commit_records_bounded_client_message_id(monkeypat
 
 
 def test_live_session_active_stream_presence_is_connected(monkeypatch, persona_db: CharactersRAGDB):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
     _create_profile(persona_db, user_id="1", persona_id="persona_a")
     _create_session(persona_db, user_id="1", persona_id="persona_a", session_id="sess-a")
     persona_live_stream_registry.mark_connected(user_id="1", session_id="sess-a")
@@ -688,7 +880,7 @@ def test_live_session_active_stream_presence_is_connected(monkeypatch, persona_d
 
 
 def test_live_session_idempotency_scans_beyond_first_page(monkeypatch, persona_db: CharactersRAGDB):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
 
     with _client_for_user(1, persona_db) as client:
         first = client.post(
@@ -732,7 +924,7 @@ def test_live_session_focus_only_touches_target_and_previously_focused(
     monkeypatch,
     persona_db: CharactersRAGDB,
 ):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
     _create_profile(persona_db, user_id="1", persona_id="persona_a")
     _create_session(persona_db, user_id="1", persona_id="persona_a", session_id="sess-a")
     _create_session(persona_db, user_id="1", persona_id="persona_a", session_id="sess-b")
@@ -754,7 +946,7 @@ def test_live_session_focus_does_not_paginate_all_sessions(
     monkeypatch,
     persona_db: CharactersRAGDB,
 ):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
     monkeypatch.setattr(live_control_module, "_SESSION_SCAN_PAGE_SIZE", 2)
     _create_profile(persona_db, user_id="1", persona_id="persona_a")
     for idx in range(5):
@@ -777,7 +969,7 @@ def test_live_session_focus_does_not_paginate_all_sessions(
 
 
 def test_live_session_list_reports_focus_outside_returned_page(monkeypatch, persona_db: CharactersRAGDB):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
     _create_profile(persona_db, user_id="1", persona_id="persona_a")
     focused_session_id = "sess-old-focused"
     _create_session(
@@ -813,7 +1005,7 @@ def test_live_session_list_reports_focus_outside_returned_page(monkeypatch, pers
 
 
 def test_live_session_list_detects_pretty_printed_focus_metadata(monkeypatch, persona_db: CharactersRAGDB):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
     _create_profile(persona_db, user_id="1", persona_id="persona_a")
     focused_session_id = "sess-pretty-focused"
     _create_session(
@@ -847,7 +1039,7 @@ def test_live_session_list_detects_pretty_printed_focus_metadata(monkeypatch, pe
 
 
 def test_live_session_list_does_not_paginate_all_sessions_for_focus(monkeypatch, persona_db: CharactersRAGDB):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
     monkeypatch.setattr(live_control_module, "_SESSION_SCAN_PAGE_SIZE", 2)
     _create_profile(persona_db, user_id="1", persona_id="persona_a")
     focused_session_id = "sess-old-focused"
@@ -898,7 +1090,7 @@ def test_persona_stream_user_message_marks_live_session_connected_and_cleanup(
 ):
     manager = SessionManager()
     persisted_turns: list[dict[str, object]] = []
-    _install_persona_stream_test_stubs(monkeypatch, manager, persisted_turns=persisted_turns)
+    _install_persona_stream_test_stubs(monkeypatch, manager, persona_db, persisted_turns=persisted_turns)
     _create_profile(persona_db, user_id="1", persona_id="research_assistant", name="Research Assistant")
     session_id = "sess-user-message-ws"
     _create_session(persona_db, user_id="1", persona_id="research_assistant", session_id=session_id)
@@ -911,7 +1103,7 @@ def test_persona_stream_user_message_marks_live_session_connected_and_cleanup(
                     {
                         "type": "user_message",
                         "session_id": session_id,
-                        "text": "What should I focus on next?",
+                        "text": "Find notes about what I should focus on next.",
                         "client_message_id": f" {'u' * 140} ",
                     }
                 )
@@ -941,8 +1133,7 @@ def test_persona_stream_user_message_rejects_stopped_session(
 ):
     manager = SessionManager()
     persisted_turns: list[dict[str, object]] = []
-    _install_persona_stream_test_stubs(monkeypatch, manager, persisted_turns=persisted_turns)
-    monkeypatch.setattr(persona_ep, "_open_persona_ws_db", lambda _user_id: persona_db)
+    _install_persona_stream_test_stubs(monkeypatch, manager, persona_db, persisted_turns=persisted_turns)
     _create_profile(persona_db, user_id="1", persona_id="research_assistant", name="Research Assistant")
     session_id = "sess-stopped-user-message"
     _create_session(persona_db, user_id="1", persona_id="research_assistant", session_id=session_id, status="closed")
@@ -977,8 +1168,7 @@ def test_persona_stream_voice_commit_rejects_stopped_session_before_commit_side_
 ):
     manager = SessionManager()
     persisted_turns: list[dict[str, object]] = []
-    _install_persona_stream_test_stubs(monkeypatch, manager, persisted_turns=persisted_turns)
-    monkeypatch.setattr(persona_ep, "_open_persona_ws_db", lambda _user_id: persona_db)
+    _install_persona_stream_test_stubs(monkeypatch, manager, persona_db, persisted_turns=persisted_turns)
     _create_profile(persona_db, user_id="1", persona_id="research_assistant", name="Research Assistant")
     session_id = "sess-stopped-voice-commit"
     _create_session(persona_db, user_id="1", persona_id="research_assistant", session_id=session_id, status="closed")
@@ -1012,9 +1202,11 @@ def test_persona_stream_user_message_preserves_private_live_control_preferences(
     monkeypatch,
     persona_db: CharactersRAGDB,
 ):
+    from tldw_Server_API.tests.Persona.test_persona_ws import _stub_persona_conversation
+
+    _stub_persona_conversation(monkeypatch)
     manager = SessionManager()
-    _install_persona_stream_test_stubs(monkeypatch, manager)
-    monkeypatch.setattr(persona_ep, "_open_persona_ws_db", lambda _user_id: persona_db)
+    _install_persona_stream_test_stubs(monkeypatch, manager, persona_db)
     _create_profile(persona_db, user_id="1", persona_id="research_assistant", name="Research Assistant")
 
     with _client_for_user(1, persona_db) as client:
@@ -1040,12 +1232,14 @@ def test_persona_stream_user_message_preserves_private_live_control_preferences(
                     }
                 )
             )
-            _recv_until(
+            reply = _recv_until(
                 ws,
-                lambda data: data.get("event") == "tool_plan" and data.get("session_id") == session_id,
+                lambda data: data.get("event") == "assistant_delta" and data.get("session_id") == session_id,
             )
 
-    row = persona_db.get_persona_session(session_id, user_id="1", include_deleted=False)
+            assert reply["text_delta"] == "Test conversational reply"
+            row = persona_db.get_persona_session(session_id, user_id="1", include_deleted=False)
+
     assert row is not None
     live_preferences = row["preferences"]["persona_live_control"]
     assert live_preferences["create_idempotency_key"] == "preserve-private-key"
@@ -1057,7 +1251,7 @@ def test_persona_stream_voice_config_marks_live_session_connected_and_cleanup(
     persona_db: CharactersRAGDB,
 ):
     manager = SessionManager()
-    _install_persona_stream_test_stubs(monkeypatch, manager)
+    _install_persona_stream_test_stubs(monkeypatch, manager, persona_db)
     _create_profile(persona_db, user_id="1", persona_id="research_assistant", name="Research Assistant")
     session_id = "sess-voice-config-ws"
     _create_session(persona_db, user_id="1", persona_id="research_assistant", session_id=session_id)
@@ -1095,7 +1289,7 @@ def test_persona_stream_presence_refcounts_multiple_websockets_on_same_session(
     persona_db: CharactersRAGDB,
 ):
     manager = SessionManager()
-    _install_persona_stream_test_stubs(monkeypatch, manager)
+    _install_persona_stream_test_stubs(monkeypatch, manager, persona_db)
     _create_profile(persona_db, user_id="1", persona_id="research_assistant", name="Research Assistant")
     session_id = "sess-two-websockets"
     _create_session(persona_db, user_id="1", persona_id="research_assistant", session_id=session_id)
@@ -1147,7 +1341,7 @@ def test_persona_stream_presence_refcounts_multiple_websockets_on_same_session(
 
 
 def test_live_session_terminal_status_excludes_send_text_action(monkeypatch, persona_db: CharactersRAGDB):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
     _create_profile(persona_db, user_id="1", persona_id="persona_a")
     _create_session(persona_db, user_id="1", persona_id="persona_a", session_id="sess-closed", status="closed")
 
@@ -1160,7 +1354,7 @@ def test_live_session_terminal_status_excludes_send_text_action(monkeypatch, per
 
 
 def test_live_session_summary_redacts_sensitive_preferences(monkeypatch, persona_db: CharactersRAGDB):
-    monkeypatch.setattr(persona_ep, "get_session_manager", lambda: SessionManager())
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.get_session_manager", lambda: SessionManager())
     _create_profile(persona_db, user_id="1", persona_id="persona_a")
     _create_session(
         persona_db,

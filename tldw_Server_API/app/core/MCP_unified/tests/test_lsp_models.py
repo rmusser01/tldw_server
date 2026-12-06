@@ -149,6 +149,19 @@ def test_lsp_runtime_config_rejects_invalid_strings(settings):
         LspRuntimeConfig.from_mapping(settings)
 
 
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"request_timeout_seconds": float("nan")},
+        {"request_timeout_seconds": float("inf")},
+        {"startup_timeout_seconds": float("-inf")},
+    ],
+)
+def test_lsp_runtime_config_rejects_non_finite_values(settings):
+    with pytest.raises(ValueError, match="finite"):
+        LspRuntimeConfig.from_mapping(settings)
+
+
 def test_lsp_code_action_data_is_json_serializable_and_deterministic():
     action = LspCodeAction(
         title="fix",

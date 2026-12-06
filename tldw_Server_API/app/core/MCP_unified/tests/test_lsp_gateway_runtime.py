@@ -112,3 +112,56 @@ async def test_lsp_gateway_runtime_rejects_missing_workspace() -> None:
         )
 
     assert exc.value.reason_code == "workspace_not_supported"  # nosec B101
+
+
+async def test_lsp_gateway_runtime_rejects_denied_file_path_before_dispatch(tmp_path: Path) -> None:
+    from mcp_unified.lsp.gateway_runtime import LspGatewayRuntime
+
+    calls: list[str] = []
+
+    class _TrackingService:
+        async def diagnostics(self, *, file_path: str) -> object:
+            calls.append(file_path)
+            raise AssertionError("service must not be called for denied paths")
+
+    runtime = LspGatewayRuntime(
+        workspace_root=tmp_path,
+        service=_TrackingService(),
+        path_allow_predicate=lambda path: path.startswith("src/"),
+    )
+
+    with pytest.raises(GatewayPolicyDenied) as exc:
+        await runtime.call_tool(
+            "lsp.diagnostics",
+            {"path": "private/secret.py"},
+            GatewayRequestContext(request_id="r1"),
+        )
+
+    assert exc.value.reason_code == "path_denied"  # nosec B101
+    assert calls == []  # nosec B101
+
+
+async def test_lsp_gateway_runtime_reuses_sessions_and_closes_on_close(tmp_path: Path) -> None:
+    import stat
+
+    from mcp_unified.lsp.gateway_runtime import LspGatewayRuntime
+
+    ruff_exec = tmp_path / "ruff"
+    ruff_exec.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    ruff_exec.chmod(ruff_exec.stat().st_mode | stat.S_IXUSR)
+
+    runtime = LspGatewayRuntime(
+        workspace_root=tmp_path,
+        explicit_commands={"ruff": [str(ruff_exec)]},
+    )
+
+    first = await runtime._service_for_workspace(tmp_path)  # noqa: SLF001
+    second = await runtime._service_for_workspace(tmp_path)  # noqa: SLF001
+
+    assert first.router.backends["ruff"] is second.router.backends["ruff"]  # nosec B101
+    assert first.router.backends["ruff"].argv == (str(ruff_exec), "server")  # nosec B101
+    assert runtime._sessions.active_session_count >= 1  # nosec B101, SLF001
+
+    await runtime.close()
+
+    assert runtime._sessions.active_session_count == 0  # nosec B101, SLF001

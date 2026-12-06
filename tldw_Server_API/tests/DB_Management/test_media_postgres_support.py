@@ -199,6 +199,33 @@ def test_fresh_postgres_schema_enforces_transcript_run_history_uniqueness(
 ) -> None:
     backend = DatabaseBackendFactory.create_backend(pg_database_config)
     db = MediaDatabase(db_path=":memory:", client_id="pg-bootstrap-v23", backend=backend)
+    constraint_errors: list[tuple[str | None, str | None]] = []
+
+    class ObservedCursor:
+        """Retain safe driver diagnostics before the backend redacts the error."""
+
+        def __init__(self, cursor: Any) -> None:
+            self.cursor = cursor
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.cursor, name)
+
+        def execute(self, *args: Any, **kwargs: Any) -> Any:
+            try:
+                return self.cursor.execute(*args, **kwargs)
+            except Exception as error:
+                constraint_errors.append((
+                    getattr(error, "sqlstate", None) or getattr(error, "pgcode", None),
+                    getattr(getattr(error, "diag", None), "constraint_name", None),
+                ))
+                raise
+
+    class ObservedConnection:
+        def __init__(self, connection: Any) -> None:
+            self.connection = connection
+
+        def cursor(self) -> ObservedCursor:
+            return ObservedCursor(self.connection.cursor())
 
     try:
         media_uuid = str(uuid.uuid4())
@@ -298,7 +325,7 @@ def test_fresh_postgres_schema_enforces_transcript_run_history_uniqueness(
                 connection=conn,
             )
 
-        with pytest.raises(BackendDatabaseError, match="unique|duplicate key"):
+        with pytest.raises(BackendDatabaseError, match="^PostgreSQL query execution failed$"):
             with backend.transaction() as conn:
                 backend.execute(
                     """
@@ -321,10 +348,12 @@ def test_fresh_postgres_schema_enforces_transcript_run_history_uniqueness(
                         db.client_id,
                         False,
                     ),
-                    connection=conn,
+                    connection=ObservedConnection(conn),
                 )
 
-        with pytest.raises(BackendDatabaseError, match="unique|duplicate key"):
+        assert constraint_errors == [("23505", "idx_transcripts_media_run_id")]
+
+        with pytest.raises(BackendDatabaseError, match="^PostgreSQL query execution failed$"):
             with backend.transaction() as conn:
                 backend.execute(
                     """
@@ -347,8 +376,21 @@ def test_fresh_postgres_schema_enforces_transcript_run_history_uniqueness(
                         db.client_id,
                         False,
                     ),
-                    connection=conn,
+                    connection=ObservedConnection(conn),
                 )
+        assert constraint_errors == [
+            ("23505", "idx_transcripts_media_run_id"),
+            ("23505", "idx_transcripts_media_idempotency_key"),
+        ]
+        # Both rejected transactions rolled back; nullable keys remain valid and
+        # the pooled backend can still read the three committed baseline rows.
+        remaining = backend.execute(
+            "SELECT transcription_run_id, idempotency_key FROM Transcripts WHERE media_id = %s "
+            "ORDER BY transcription_run_id", (media_id,),
+        ).rows
+        assert [(row["transcription_run_id"], row["idempotency_key"]) for row in remaining] == [
+            (1, "job-1"), (2, None), (3, None),
+        ]
     finally:
         db.close_connection()
 
@@ -488,6 +530,61 @@ def test_runtime_fts_ops_update_fts_media_sqlite_preserves_synonym_expansion_and
     fts_ops._update_fts_media(_Db(), conn_fallback, 10, "Title", "Body")
 
     assert conn_fallback.calls[0][1] == (10, "Title", "Body")
+
+
+def test_runtime_fts_ops_update_fts_media_sqlite_deletes_supplied_old_values(
+    monkeypatch,
+) -> None:
+    from tldw_Server_API.app.core.DB_Management.media_db.runtime import fts_ops
+
+    class _Cursor:
+        def __init__(self, row):
+            self._row = row
+
+        def fetchone(self):
+            return self._row
+
+    class _Conn:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, tuple[object, ...]]] = []
+
+        def execute(self, sql: str, params: tuple[object, ...]):
+            self.calls.append((sql, params))
+            if sql.startswith("SELECT title, content FROM media_fts"):
+                raise AssertionError("old FTS payload should come from supplied old values")
+            return _Cursor(None)
+
+    class _Db:
+        backend_type = BackendType.SQLITE
+
+    module_name = "tldw_Server_API.app.core.RAG.rag_service.synonyms_registry"
+    synonym_module = types.ModuleType(module_name)
+    synonym_module.get_corpus_synonyms = lambda _corpus: {  # type: ignore[attr-defined]
+        "original": ["legacy"],
+        "updated": ["fresh"],
+    }
+    monkeypatch.setitem(sys.modules, module_name, synonym_module)
+    monkeypatch.setenv("DEFAULT_FTS_CORPUS", "test-corpus")
+
+    conn = _Conn()
+    fts_ops._update_fts_media(
+        _Db(),
+        conn,
+        11,
+        "New title",
+        "Updated content",
+        old_title="Old title",
+        old_content="Original content",
+    )
+
+    assert conn.calls[0] == (
+        "INSERT INTO media_fts (media_fts, rowid, title, content) VALUES ('delete', ?, ?, ?)",
+        (11, "Old title", "Original content legacy"),
+    )
+    assert conn.calls[1] == (
+        "INSERT OR REPLACE INTO media_fts (rowid, title, content) VALUES (?, ?, ?)",
+        (11, "New title", "Updated content fresh"),
+    )
 
 
 def test_runtime_fts_ops_sync_refresh_noops_when_update_payload_has_no_relevant_fields() -> None:
@@ -736,7 +833,9 @@ def test_search_media_db_postgres_uses_weighted_ts_rank_when_boost_fields_set():
     assert results and results[0]["title"] == "Deep Learning"
     result_sql, result_params = calls[1]
     assert "ts_rank(" in result_sql
-    assert "0.500000,1.000000,0.500000,4.000000" in result_sql
+    assert "ARRAY[0.250000,0.125000,0.250000,1.000000]::float4[]" in result_sql
+    assert "setweight(to_tsvector('english', COALESCE(m.title, '')), 'A')" in result_sql
+    assert "setweight(to_tsvector('english', COALESCE(m.content, '')), 'C')" in result_sql
     assert result_params[0] == "deep & learning"
     assert result_params[1] == "deep & learning"
 
@@ -768,9 +867,9 @@ def test_soft_delete_keyword_postgres_uses_backend_helpers() -> None:
 
             return self._rows
 
-    db._fetchone_with_connection = MagicMock(  # type: ignore[attr-defined]
+    db._fetchall_with_connection = MagicMock(  # type: ignore[attr-defined]
         side_effect=[
-            {"id": 7, "uuid": "kw-uuid", "version": 2},
+            [{"id": 7, "uuid": "kw-uuid", "keyword": "Science", "deleted": False, "version": 2}],
         ]
     )
     db._execute_with_connection = MagicMock(  # type: ignore[attr-defined]
@@ -785,7 +884,9 @@ def test_soft_delete_keyword_postgres_uses_backend_helpers() -> None:
 
     assert db.soft_delete_keyword("Science") is True
 
-    db._fetchone_with_connection.assert_called_once()  # type: ignore[attr-defined]
+    db._fetchall_with_connection.assert_called_once()  # type: ignore[attr-defined]
+    lookup = db._fetchall_with_connection.call_args.args[1]
+    assert "LOWER(keyword) IN" in lookup and "deleted = FALSE" in lookup
     update_call = db._execute_with_connection.call_args_list[0]  # type: ignore[attr-defined]
     assert "UPDATE Keywords" in update_call.args[1]
     db._delete_fts_keyword.assert_called_once_with(conn, 7)  # type: ignore[attr-defined]

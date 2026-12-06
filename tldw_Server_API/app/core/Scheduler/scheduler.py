@@ -21,6 +21,11 @@ from .core.worker_pool import WorkerPool
 from .core.write_buffer import SafeWriteBuffer
 from .services import DependencyService, LeaseService, PayloadService
 
+# An already-cancelled task can be cancelled again, while every settled state
+# ends a wait. Keep the existing cancellation result contract.
+_FINISHED_STATUSES = frozenset({TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.DEAD})
+_TERMINAL_STATUSES = _FINISHED_STATUSES | {TaskStatus.CANCELLED}
+
 
 class Scheduler:
     """
@@ -63,6 +68,7 @@ class Scheduler:
         # State
         self._started = False
         self._stopping = False
+        self._stop_lock = asyncio.Lock()
 
         logger.info(f"Scheduler initialized with backend: {self.config.database_url}")
 
@@ -105,6 +111,8 @@ class Scheduler:
                 self.worker_pool = WorkerPool(self.backend, self.registry, self.config)
                 await self.worker_pool.start()
 
+            self._started = True
+
             # Start background tasks
             self._cleanup_task = asyncio.create_task(self._cleanup_loop())
             self._monitor_task = asyncio.create_task(self._monitor_loop())
@@ -115,7 +123,6 @@ class Scheduler:
                 callback=self._on_become_cleanup_leader
             )
 
-            self._started = True
             logger.info("Scheduler started successfully")
 
         except (AttributeError, LookupError, OSError, RuntimeError, TypeError, ValueError) as e:
@@ -125,10 +132,14 @@ class Scheduler:
 
     async def stop(self) -> None:
         """Stop the scheduler gracefully."""
-        if self._stopping:
-            return
+        async with self._stop_lock:
+            self._stopping = True
+            try:
+                await self._stop_services()
+            finally:
+                self._stopping = False
 
-        self._stopping = True
+    async def _stop_services(self) -> None:
         logger.info("Stopping scheduler...")
 
         # Stop background tasks
@@ -151,14 +162,13 @@ class Scheduler:
             await self.lease_service.stop_reaper()
 
         # Flush write buffer
-        if self.write_buffer:
+        if self.write_buffer is not None:
             await self.write_buffer.close()
 
         # Disconnect backend
         await self.backend_manager.disconnect()
 
         self._started = False
-        self._stopping = False
         logger.info("Scheduler stopped")
 
     async def submit(self,
@@ -402,7 +412,7 @@ class Scheduler:
                 raise PermissionError(f"Not authorized to cancel task: {reason_denied}")
 
         # Can only cancel tasks that haven't completed
-        if task.status in [TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.DEAD]:
+        if task.status in _FINISHED_STATUSES:
             logger.info(f"Task {task_id} already in terminal state: {task.status}")
             return False
 
@@ -444,7 +454,7 @@ class Scheduler:
             if not task:
                 return None
 
-            if task.status in [TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.DEAD]:
+            if task.status in _TERMINAL_STATUSES:
                 return task
 
             # Check timeout

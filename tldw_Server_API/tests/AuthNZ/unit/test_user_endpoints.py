@@ -62,48 +62,55 @@ class TestUserEndpoints:
         assert data["username"] == test_user["username"]
         assert data["email"] == test_user["email"]
         assert data["role"] == test_user["role"]
-        assert data["storage_quota_mb"] == test_user["storage_quota_mb"]
+        # storage_quota_mb is the enforced limits.storage_quota_mb value, not the legacy
+        # users-table column the fixture seeds; no override is set, so it resolves to null.
+        assert data["storage_quota_mb"] is None
         assert data["storage_used_mb"] == test_user["storage_used_mb"]
 
         app.dependency_overrides.clear()
 
     @pytest.mark.asyncio
-    async def test_update_user_profile(self, mock_db_pool, test_user, valid_access_token):
+    async def test_update_user_profile(self, monkeypatch, test_db_pool, test_user, valid_access_token):
         """Test updating user profile."""
-        # Setup mock connection with proper transaction context
-        mock_conn = AsyncMock()
-        mock_conn.execute = AsyncMock()
-        mock_conn.fetchrow = AsyncMock(return_value={**test_user, "email": "newemail@example.com"})
-        mock_conn.commit = AsyncMock()
+        from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal, get_db_transaction
+        from tldw_Server_API.app.api.v1.endpoints import users as users_endpoint
+        from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+        from tldw_Server_API.app.core.AuthNZ.repos import users_repo
 
-        # Mock the transaction context manager
-        mock_db_pool.transaction.return_value.__aenter__.return_value = mock_conn
-        mock_db_pool.transaction.return_value.__aexit__.return_value = None
+        assert test_db_pool.pool is not None
+        monkeypatch.setattr(users_repo, "get_db_pool", AsyncMock(return_value=test_db_pool))
+        monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.is_postgres_backend", AsyncMock(return_value=True))
 
-        from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_current_active_user, get_db_transaction
-
-        async def mock_get_current_active_user():
-            return test_user
-
-        app.dependency_overrides[get_current_active_user] = mock_get_current_active_user
-
-        async def mock_get_db_transaction():
-            yield mock_conn
-
-        app.dependency_overrides[get_db_transaction] = mock_get_db_transaction
-
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            response = await client.put(
-                "/api/v1/users/me",
-                headers={"Authorization": f"Bearer {valid_access_token}"},
-                json={"email": "newemail@example.com"},
+        async def current_principal():
+            return AuthPrincipal(
+                kind="user",
+                user_id=test_user["id"],
+                username=test_user["username"],
+                email=test_user["email"],
+                roles=[test_user["role"]],
             )
 
-        assert response.status_code == 200
-        data = response.json()
-        assert data["email"] == "newemail@example.com"
+        async def db_transaction():
+            async with test_db_pool.transaction() as conn:
+                yield conn
 
-        app.dependency_overrides.clear()
+        app.dependency_overrides[get_auth_principal] = current_principal
+        app.dependency_overrides[get_db_transaction] = db_transaction
+        try:
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.put(
+                    "/api/v1/users/me",
+                    headers={"Authorization": f"Bearer {valid_access_token}"},
+                    json={"email": "newemail@example.com", "current_password": test_user["password"]},
+                )
+
+            assert response.status_code == 200
+            data = response.json()
+            assert data["email"] == "newemail@example.com"
+            saved = await users_repo.AuthnzUsersRepo(test_db_pool).get_user_by_id(test_user["id"])
+            assert saved["email"] == "newemail@example.com"
+        finally:
+            app.dependency_overrides.clear()
 
     @pytest.mark.asyncio
     async def test_change_password(self, monkeypatch, mock_db_pool, password_service, test_user, valid_access_token):
@@ -115,6 +122,8 @@ class TestUserEndpoints:
         # Setup mock connection with proper transaction context
         mock_conn = AsyncMock()
         mock_conn.fetchval = AsyncMock(return_value=test_user_copy["password_hash"])
+        # The account-lock read (PostgreSQL branch): the row is not locked.
+        mock_conn.fetchrow = AsyncMock(return_value={"security_locked_at": None, "credentials_valid_after": None})
         mock_conn.execute = AsyncMock()
         mock_conn.commit = AsyncMock()
 
@@ -172,6 +181,8 @@ class TestUserEndpoints:
         # Setup mock connection with proper transaction context
         mock_conn = AsyncMock()
         mock_conn.fetchval = AsyncMock(return_value=test_user_copy["password_hash"])
+        # The account-lock read (PostgreSQL branch): the row is not locked.
+        mock_conn.fetchrow = AsyncMock(return_value={"security_locked_at": None, "credentials_valid_after": None})
 
         # Mock the transaction context manager
         mock_db_pool.transaction.return_value.__aenter__.return_value = mock_conn
@@ -268,7 +279,7 @@ class TestUserEndpoints:
 
     @pytest.mark.asyncio
     async def test_revoke_session(self, session_manager, test_user, valid_access_token):
-        """Test revoking a user session."""
+        """Test revoking a user session (ending sessions needs an interactive session, supplied here)."""
         # Mock get_user_sessions to return a session with id 123
         session_manager.get_user_sessions = AsyncMock(
             return_value=[
@@ -288,6 +299,12 @@ class TestUserEndpoints:
             return test_user
 
         app.dependency_overrides[get_current_active_user] = mock_get_current_active_user
+        from tldw_Server_API.app.api.v1.API_Deps.interactive_session_deps import require_interactive_session
+        from tldw_Server_API.app.core.AuthNZ.interactive_session import InteractiveSession
+
+        app.dependency_overrides[require_interactive_session] = lambda: InteractiveSession(
+            user_id=test_user["id"], session_id=123
+        )
         app.dependency_overrides[get_session_manager_dep] = lambda: session_manager
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -302,7 +319,10 @@ class TestUserEndpoints:
 
         # Verify the session was revoked
         session_manager.revoke_session.assert_called_once_with(
-            123, revoked_by=test_user["id"], reason="User requested revocation"
+            123,
+            revoked_by=test_user["id"],
+            reason="User requested revocation",
+            expected_user_id=test_user["id"],
         )
 
         app.dependency_overrides.clear()
@@ -358,6 +378,10 @@ async def test_get_storage_quota_failure_log_is_sanitized(monkeypatch):
         async def calculate_user_storage(self, user_id: int, update_database: bool):  # noqa: ARG002
             raise RuntimeError("quota backend exploded at /private/quota.db")
 
+        async def user_quota_status(self, user_id: int):
+            assert user_id == 7
+            return {"quota_mb": 2000, "used_mb": 400}
+
     async def _fake_require_principal_active_verified(_principal):
         return {
             "id": 7,
@@ -376,9 +400,9 @@ async def test_get_storage_quota_failure_log_is_sanitized(monkeypatch):
     )
 
     assert response.user_id == 7
-    assert response.storage_quota_mb == 1000
-    assert response.storage_used_mb == 250
-    assert response.available_mb == 750
+    assert response.storage_quota_mb == 2000
+    assert response.storage_used_mb == 400
+    assert response.available_mb == 1600
     assert logger_stub.errors == ["Failed to get storage quota"]
     assert "quota backend exploded" not in str(logger_stub.errors)
     assert "/private/quota.db" not in str(logger_stub.errors)
@@ -530,12 +554,19 @@ async def test_change_password_repo_lookup_log_is_sanitized(monkeypatch):
             assert new_password == "Changed@Pass#2024"
             return "new-hash"
 
+        async def set_password(self, user_id: int, new_hash: str, db_connection, *, is_postgres=None) -> None:
+            db_connection.statements.append(("set_password", (user_id, new_hash)))
+
     class _Db:
         def __init__(self) -> None:
             self.statements: list[tuple[str, tuple[object, ...]]] = []
 
-        async def execute(self, statement: str, *args: object) -> None:
+        async def execute(self, statement: str, *args: object) -> "_Db":
             self.statements.append((statement, args))
+            return self
+
+        async def fetchone(self) -> tuple[None, None]:
+            return (None, None)  # the account-lock read: not locked
 
     async def _fake_require_principal_active_verified(_principal):
         return {"id": 7, "username": "alice"}
@@ -548,8 +579,13 @@ async def test_change_password_repo_lookup_log_is_sanitized(monkeypatch):
     db = _Db()
     monkeypatch.setattr(users, "_require_principal_active_verified", _fake_require_principal_active_verified)
     monkeypatch.setattr(users, "_fetch_password_hash_for_user", _fake_fetch_password_hash_for_user)
-    monkeypatch.setattr(users, "AuthnzUsersRepo", _FailingUsersRepo)
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.repos.users_repo.AuthnzUsersRepo", _FailingUsersRepo)
     monkeypatch.setattr(users, "logger", logger_stub)
+
+    async def _sqlite_backend() -> bool:
+        return False
+
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.is_postgres_backend", _sqlite_backend)
 
     response = await users.change_password(
         request=PasswordChangeRequest(
@@ -563,7 +599,12 @@ async def test_change_password_repo_lookup_log_is_sanitized(monkeypatch):
 
     assert response.message == "Password changed successfully"
     assert response.details == {"user_id": 7}
-    assert len(db.statements) == 2
+    # The lock read on the request transaction (it locks the row), then the password write and its history
+    # entry, which are PasswordService.set_password's job.
+    assert db.statements == [
+        ("SELECT security_locked_at, credentials_valid_after FROM users WHERE id = ?", ((7,),)),
+        ("set_password", (7, "new-hash")),
+    ]
     assert logger_stub.debugs == ["User repo lookup skipped for password change"]
     assert "repo lookup exploded" not in str(logger_stub.debugs)
     assert "/private/users.db" not in str(logger_stub.debugs)

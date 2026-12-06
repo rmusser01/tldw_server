@@ -9,6 +9,9 @@ import {
   prioritizeExtensionBuildCandidates
 } from "./extension-paths"
 
+const EXPECTED_E2E_MANIFEST_KEY =
+  "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAjI1q+ZCGeQEsFkXz8Jcx9BHxpWcxr4egilGW2LKpyDcxbd+2id2k0WtauiWSS+eBfvJWRnonnIjZQ/6jkNbN41z+G6Wp5HzHJaGHB609GO4LWW5kVkPo0h+KkSSEVjoXTyRQZO3ViwDbne3gqHVJmnKGWV+Tz6X2se3GwCah3I0AG2290/E4aweSV6OG/SRD15MCiDTImSCNa7WXhMQtqN61o+b8MGr3t5eN3E2UCKMFYAFH017EuRQ46vn8q29O7ATaEwHnB0U/7g9zyi3OKhCU5bI9XhZNoRH/iZqOajz5vVu4Pbq6Wq0Vu2Y1nHIjOQi4XADuUrd4ZFyQWkDFcwIDAQAB"
+
 let tempRoots: string[] = []
 
 afterEach(() => {
@@ -40,7 +43,7 @@ describe("prioritizeExtensionBuildCandidates", () => {
     ).toEqual([customPath, outputPath, buildPath])
   })
 
-  it("can stage a Chrome smoke copy with only a minimal default locale", () => {
+  it("can stage a Chrome smoke copy with only the real default locale catalog", () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "tldw-extension-paths-"))
     tempRoots.push(tempRoot)
     const extensionDir = path.join(tempRoot, "chrome-mv3")
@@ -66,12 +69,16 @@ describe("prioritizeExtensionBuildCandidates", () => {
     fs.writeFileSync(path.join(extensionDir, "chunks", "page.js"), "export {}", "utf8")
 
     const stagedPath = prepareExtensionLaunchPath(extensionDir, {
+      deterministicManifestKey: true,
       minimalLocales: true,
       rootDir: path.join(tempRoot, "staged")
     })
 
     expect(stagedPath).not.toBe(extensionDir)
-    expect(fs.existsSync(path.join(stagedPath, "manifest.json"))).toBe(true)
+    const stagedManifest = JSON.parse(
+      fs.readFileSync(path.join(stagedPath, "manifest.json"), "utf8")
+    )
+    expect(stagedManifest.key).toBe(EXPECTED_E2E_MANIFEST_KEY)
     expect(fs.existsSync(path.join(stagedPath, "options.html"))).toBe(true)
     expect(fs.existsSync(path.join(stagedPath, "chunks", "page.js"))).toBe(true)
     expect(
@@ -84,10 +91,70 @@ describe("prioritizeExtensionBuildCandidates", () => {
           "utf8"
         )
       )
-    ).toEqual({})
+    ).toEqual({ appName: { message: "tldw Assistant" } })
   })
 
-  it("uses the manifest default locale when staging minimal locales", () => {
+  it("stages a deterministic manifest key without minimal-locale mode", () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "tldw-extension-paths-"))
+    tempRoots.push(tempRoot)
+    const extensionDir = path.join(tempRoot, "chrome-mv3")
+    fs.mkdirSync(path.join(extensionDir, "_locales", "en"), { recursive: true })
+    fs.writeFileSync(
+      path.join(extensionDir, "manifest.json"),
+      JSON.stringify({ manifest_version: 3, default_locale: "en" }),
+      "utf8"
+    )
+    fs.writeFileSync(path.join(extensionDir, "background.js"), "// background", "utf8")
+    fs.writeFileSync(
+      path.join(extensionDir, "_locales", "en", "messages.json"),
+      JSON.stringify({ appName: { message: "tldw Assistant" } }),
+      "utf8"
+    )
+
+    const stagedPath = prepareExtensionLaunchPath(extensionDir, {
+      deterministicManifestKey: true,
+      minimalLocales: false,
+      rootDir: path.join(tempRoot, "staged")
+    })
+
+    expect(stagedPath).not.toBe(extensionDir)
+    expect(
+      JSON.parse(fs.readFileSync(path.join(stagedPath, "manifest.json"), "utf8")).key
+    ).toBe(EXPECTED_E2E_MANIFEST_KEY)
+    expect(fs.existsSync(path.join(stagedPath, "background.js"))).toBe(true)
+    expect(
+      fs.existsSync(path.join(stagedPath, "_locales", "en", "messages.json"))
+    ).toBe(true)
+  })
+
+  it("does not add a deterministic manifest key unless requested", () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "tldw-extension-paths-"))
+    tempRoots.push(tempRoot)
+    const extensionDir = path.join(tempRoot, "chrome-mv3")
+    fs.mkdirSync(path.join(extensionDir, "_locales", "en"), { recursive: true })
+    fs.writeFileSync(
+      path.join(extensionDir, "manifest.json"),
+      JSON.stringify({ manifest_version: 3, default_locale: "en" }),
+      "utf8"
+    )
+    fs.writeFileSync(
+      path.join(extensionDir, "_locales", "en", "messages.json"),
+      JSON.stringify({ appName: { message: "tldw Assistant" } }),
+      "utf8"
+    )
+
+    const stagedPath = prepareExtensionLaunchPath(extensionDir, {
+      minimalLocales: true,
+      rootDir: path.join(tempRoot, "staged")
+    })
+
+    const stagedManifest = JSON.parse(
+      fs.readFileSync(path.join(stagedPath, "manifest.json"), "utf8")
+    )
+    expect(stagedManifest.key).toBeUndefined()
+  })
+
+  it("uses the manifest default locale catalog when staging minimal locales", () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "tldw-extension-paths-"))
     tempRoots.push(tempRoot)
     const extensionDir = path.join(tempRoot, "chrome-mv3")
@@ -95,6 +162,11 @@ describe("prioritizeExtensionBuildCandidates", () => {
     fs.writeFileSync(
       path.join(extensionDir, "manifest.json"),
       JSON.stringify({ manifest_version: 3, default_locale: "ja" }),
+      "utf8"
+    )
+    fs.writeFileSync(
+      path.join(extensionDir, "_locales", "ja", "messages.json"),
+      JSON.stringify({ appName: { message: "tldw Assistant JA" } }),
       "utf8"
     )
 
@@ -116,6 +188,36 @@ describe("prioritizeExtensionBuildCandidates", () => {
           "utf8"
         )
       )
-    ).toEqual({})
+    ).toEqual({ appName: { message: "tldw Assistant JA" } })
+  })
+
+  it("can stage a lightweight default locale stub for built-extension launches", () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "tldw-extension-paths-"))
+    tempRoots.push(tempRoot)
+    const extensionDir = path.join(tempRoot, "chrome-mv3")
+    fs.mkdirSync(path.join(extensionDir, "_locales", "en"), { recursive: true })
+    fs.writeFileSync(
+      path.join(extensionDir, "manifest.json"),
+      JSON.stringify({ manifest_version: 3, default_locale: "en" }),
+      "utf8"
+    )
+    fs.writeFileSync(
+      path.join(extensionDir, "_locales", "en", "messages.json"),
+      JSON.stringify({ appName: { message: "tldw Assistant" } }),
+      "utf8"
+    )
+
+    const stagedPath = prepareExtensionLaunchPath(extensionDir, {
+      minimalLocales: true,
+      preserveDefaultLocaleCatalog: false,
+      rootDir: path.join(tempRoot, "staged")
+    })
+
+    expect(
+      fs.readFileSync(
+        path.join(stagedPath, "_locales", "en", "messages.json"),
+        "utf8"
+      )
+    ).toBe("{}\n")
   })
 })

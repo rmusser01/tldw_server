@@ -19,11 +19,30 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     normalize_output_storage_filename,
 )
 from tldw_Server_API.app.core.exceptions import InvalidStoragePathError
+from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.core.testing import is_truthy
 
 READING_IMPORT_DOMAIN = "reading"
 READING_IMPORT_JOB_TYPE = "reading_import"
-MAX_READING_IMPORT_BYTES = int(os.getenv("READING_IMPORT_MAX_BYTES", str(10 * 1024 * 1024)))
+
+
+def _env_int(name: str, default: int, *, minimum: int | None = None) -> int:
+    """Read an integer environment variable with fallback validation."""
+    raw = os.getenv(name)
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        logger.warning("Invalid integer for {}: {!r}; using default={}", name, raw, default)
+        return default
+    if minimum is not None and value < minimum:
+        logger.warning("Out-of-range integer for {}: {}; minimum={}; using default={}", name, value, minimum, default)
+        return default
+    return value
+
+
+MAX_READING_IMPORT_BYTES = _env_int("READING_IMPORT_MAX_BYTES", 10 * 1024 * 1024, minimum=1)
 
 
 class ReadingImportJobError(RuntimeError):
@@ -66,7 +85,13 @@ def stage_reading_import_file(
     if not safe_name:
         safe_name = "reading_import"
     token = uuid4().hex
-    target = (imports_dir / f"reading_import_{token}_{safe_name}").resolve()
+    target_name = f"reading_import_{token}_{safe_name}"
+    target_path = safe_join(
+        str(imports_dir_resolved),
+        target_name,
+        error_factory=lambda _exc: ReadingImportJobError("reading_import_path_escape", retryable=False),
+    )
+    target = Path(target_path)
     try:
         target.relative_to(imports_dir_resolved)
     except ValueError:

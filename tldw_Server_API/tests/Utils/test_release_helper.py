@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess  # nosec B404
 import sys
 from pathlib import Path
@@ -20,10 +21,10 @@ from Helper_Scripts.release import (  # noqa: E402
     find_exact_duplicate_bullets,
     normalize_bullet_text,
     orchestrate_release,
-    read_current_version,
     promote_changelog_unreleased_section,
-    update_pyproject_version,
+    read_current_version,
     update_mkdocs_version_metadata,
+    update_pyproject_version,
     update_readme_release_references,
     update_release_notes_entry_point,
     validate_release_branch,
@@ -72,6 +73,7 @@ def test_extract_required_check_names() -> None:
         "frontend-required",
         "e2e-required",
         "container-build-check",
+        "E2E Critical (Tier 1 + Journeys)",
     ]
 
 
@@ -410,6 +412,7 @@ class StubReleaseRunner:
             "frontend-required": "success",
             "e2e-required": "success",
             "container-build-check": "success",
+            "E2E Critical (Tier 1 + Journeys)": "success",
         }
         self.release_state = "fresh"
         self.remote_main_sha = self.origin_main_sha
@@ -585,8 +588,9 @@ def test_orchestrate_release_resumes_from_remote_tag_without_github_release() ->
     assert runner.pushed_main is False
     assert runner.pushed_tag is False
     assert "prepare_metadata" not in " ".join(runner.operations)
-    assert runner.operations.index("prepare_release_notes_from_tag:0.1.32") < runner.operations.index(
-        "create_github_release:0.1.32"
+    expected_version = bump_version(read_current_version(REPO_ROOT / "pyproject.toml"), "patch")
+    assert runner.operations.index(f"prepare_release_notes_from_tag:{expected_version}") < runner.operations.index(
+        f"create_github_release:{expected_version}"
     )
 
 
@@ -676,9 +680,11 @@ def test_orchestrate_release_local_tag_only_fails_closed_when_tag_points_behind_
     assert runner.github_release_created is False
 
 
-def test_shell_release_runner_prepare_metadata_allows_cross_section_warning(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_shell_release_runner_prepare_metadata_allows_cross_section_warning(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     repo_root = tmp_path
-    (repo_root / "Docs" / "Published").mkdir(parents=True)
+    (repo_root / "Docs" / "Site").mkdir(parents=True)
 
     (repo_root / "pyproject.toml").write_text(
         """
@@ -714,7 +720,7 @@ version = "0.1.30"
         'extra:\n  version: v0.1.30\ncopyright: |\n  © 2024-2025 tldw_Server - v0.1.30 - <a href="https://github.com/rmusser01/tldw_server">GitHub</a>\n',
         encoding="utf-8",
     )
-    (repo_root / "Docs" / "Published" / "RELEASE_NOTES.md").write_text(
+    (repo_root / "Docs" / "Site" / "RELEASE_NOTES.md").write_text(
         "Published release notes entry point.\n\nFor release process details, see `Docs/Development/Release_Process.md`.\n",
         encoding="utf-8",
     )
@@ -727,7 +733,136 @@ version = "0.1.30"
     assert "## [0.1.31] - " in runner._release_notes_body
     assert "Add release helper core docs and metadata" in runner._release_notes_body
     assert runner.get_metadata_warnings()
-    assert all("Docs/site" not in str(path) for path in runner._prepared_paths)
+    generated_site = repo_root / "Docs" / "_site"
+    assert all(
+        path != generated_site and generated_site not in path.parents
+        for path in runner._prepared_paths
+    )
+    assert repo_root / "Docs" / "Site" / "RELEASE_NOTES.md" in runner._prepared_paths
+    assert repo_root / "Docs" / "Published" in runner._prepared_paths
+
+
+def test_shell_release_runner_refreshes_published_before_staging_and_commit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    commands: list[list[str]] = []
+    environments: list[dict[str, str] | None] = []
+
+    def _fake_run_command(
+        self: ShellReleaseRunner,
+        args: list[str],
+        *,
+        check: bool = True,
+        capture_output: bool = True,
+        env: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        del check, capture_output
+        commands.append(list(args))
+        environments.append(dict(env) if env is not None else None)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(ShellReleaseRunner, "_run_command", _fake_run_command)
+    runner = ShellReleaseRunner(repo_root=tmp_path, dry_run=False)
+    runner._prepared_paths = [
+        tmp_path / "pyproject.toml",
+        tmp_path / "Docs" / "Site" / "RELEASE_NOTES.md",
+        tmp_path / "Docs" / "Published",
+    ]
+    monkeypatch.setattr(runner, "get_head_sha", lambda: "release-sha")
+    monkeypatch.setenv("TLDW_DOCS_SOURCE_DIR", "hostile-source")
+    monkeypatch.setenv("TLDW_DOCS_PUBLISHED_DIR", "hostile-published")
+    monkeypatch.setenv("TLDW_DOCS_TEST_FAIL_AFTER_BACKUP", "1")
+    monkeypatch.setenv("TLDW_DOCS_TEST_FAIL_DURING_BACKUP_CLEANUP", "1")
+    monkeypatch.setenv("TLDW_DOCS_TEST_MODE", "1")
+    monkeypatch.setenv("TLDW_RELEASE_TEST_SENTINEL", "preserved")
+
+    assert runner.create_release_commit("1.2.3") == "release-sha"
+    assert os.environ["TLDW_DOCS_SOURCE_DIR"] == "hostile-source"
+    assert os.environ["TLDW_DOCS_PUBLISHED_DIR"] == "hostile-published"
+    assert os.environ["TLDW_DOCS_TEST_FAIL_AFTER_BACKUP"] == "1"
+    assert os.environ["TLDW_DOCS_TEST_FAIL_DURING_BACKUP_CLEANUP"] == "1"
+    assert os.environ["TLDW_DOCS_TEST_MODE"] == "1"
+    assert commands == [
+        [
+            "bash",
+            str(tmp_path / "Helper_Scripts" / "refresh_docs_published.sh"),
+        ],
+        [
+            "git",
+            "add",
+            "pyproject.toml",
+            "Docs/Site/RELEASE_NOTES.md",
+            "Docs/Published",
+        ],
+        ["git", "commit", "-m", release_module.release_commit_message("1.2.3")],
+    ]
+    assert environments[0] is not None
+    assert environments[0]["TLDW_RELEASE_TEST_SENTINEL"] == "preserved"
+    assert not any(
+        name in environments[0]
+        for name in (
+            "TLDW_DOCS_SOURCE_DIR",
+            "TLDW_DOCS_PUBLISHED_DIR",
+            "TLDW_DOCS_TEST_FAIL_AFTER_BACKUP",
+            "TLDW_DOCS_TEST_FAIL_DURING_BACKUP_CLEANUP",
+            "TLDW_DOCS_TEST_MODE",
+        )
+    )
+    assert environments[1:] == [None, None]
+
+
+def test_shell_release_runner_refresh_failure_blocks_staging_and_commit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    commands: list[list[str]] = []
+    environments: list[dict[str, str]] = []
+
+    def _fake_run(
+        command_args: list[str],
+        **kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
+        commands.append(list(command_args))
+        environments.append(dict(kwargs["env"]))
+        return subprocess.CompletedProcess(command_args, 1, "", "refresh failed")
+
+    bash_path = tmp_path / "bin" / "bash"
+    monkeypatch.setattr(
+        release_module.shutil,
+        "which",
+        lambda executable: str(bash_path) if executable == "bash" else None,
+    )
+    monkeypatch.setattr(release_module.subprocess, "run", _fake_run)
+    monkeypatch.setenv("TLDW_DOCS_SOURCE_DIR", "hostile-source")
+    monkeypatch.setenv("TLDW_DOCS_PUBLISHED_DIR", "hostile-published")
+    monkeypatch.setenv("TLDW_DOCS_TEST_FAIL_AFTER_BACKUP", "1")
+    monkeypatch.setenv("TLDW_DOCS_TEST_FAIL_DURING_BACKUP_CLEANUP", "1")
+    monkeypatch.setenv("TLDW_DOCS_TEST_MODE", "1")
+    monkeypatch.setenv("TLDW_RELEASE_TEST_SENTINEL", "preserved")
+    runner = ShellReleaseRunner(repo_root=tmp_path, dry_run=False)
+    runner._prepared_paths = [tmp_path / "Docs" / "Published"]
+
+    with pytest.raises(RuntimeError, match="refresh failed"):
+        runner.create_release_commit("1.2.3")
+
+    assert commands == [
+        [
+            str(bash_path),
+            str(tmp_path / "Helper_Scripts" / "refresh_docs_published.sh"),
+        ]
+    ]
+    assert environments[0]["TLDW_RELEASE_TEST_SENTINEL"] == "preserved"
+    assert not any(
+        name in environments[0]
+        for name in (
+            "TLDW_DOCS_SOURCE_DIR",
+            "TLDW_DOCS_PUBLISHED_DIR",
+            "TLDW_DOCS_TEST_FAIL_AFTER_BACKUP",
+            "TLDW_DOCS_TEST_FAIL_DURING_BACKUP_CLEANUP",
+            "TLDW_DOCS_TEST_MODE",
+        )
+    )
 
 
 def test_shell_release_runner_run_command_uses_absolute_executable_path(
@@ -852,3 +987,31 @@ def test_shell_release_runner_required_checks_reads_paginated_check_runs(
             "repos/example/repo/commits/abc123/check-runs?per_page=100",
         ]
     ]
+
+
+@pytest.mark.parametrize(
+    ("conclusion", "green"),
+    [("success", True), ("skipped", True), ("failure", False), ("cancelled", False), ("neutral", False)],
+)
+def test_shell_release_runner_counts_a_skipped_required_check_as_passing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    conclusion: str,
+    green: bool,
+) -> None:
+    """GitHub satisfies a required check that was skipped; E2E Critical skips by design."""
+    name = "E2E Critical (Tier 1 + Journeys)"
+
+    def _fake_run_text(self: ShellReleaseRunner, args: list[str]) -> str:
+        if args[:3] == ["gh", "repo", "view"]:
+            return "example/repo"
+        return json.dumps([{"check_runs": [{"name": name, "status": "completed", "conclusion": conclusion}]}])
+
+    monkeypatch.setattr(ShellReleaseRunner, "_run_text", _fake_run_text)
+    runner = ShellReleaseRunner(repo_root=tmp_path, dry_run=False)
+
+    if green:
+        runner.ensure_required_checks_green("abc123", [name])
+    else:
+        with pytest.raises(RuntimeError, match="non_green"):
+            runner.ensure_required_checks_green("abc123", [name])

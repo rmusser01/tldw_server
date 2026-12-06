@@ -1,8 +1,10 @@
+vi.mock('@/services/tldw/quick-ingest-authority', () => ({ useQuickIngestAuthority: () => 'verified-fixture', quickIngestAuthority: { capture: () => ({ authorityKey: 'verified-fixture', requestScope: { config: { serverUrl: 'http://localhost:8000', authMode: 'multi-user' }, userId: 'fixture' }, isCurrent: () => true }) } }))
 import React from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ViewMediaPage from '../ViewMediaPage'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 const mocks = vi.hoisted(() => ({
   bgRequest: vi.fn(),
@@ -30,37 +32,6 @@ vi.mock('react-i18next', () => ({
     }
   })
 }))
-
-vi.mock('@tanstack/react-query', async () => {
-  const React = await import('react')
-  return {
-    useQuery: ({ queryFn, queryKey }: { queryFn: () => Promise<any>; queryKey: unknown[] }) => {
-      const [data, setData] = React.useState<any[]>([])
-      const [isFetching, setIsFetching] = React.useState(false)
-      const queryFnRef = React.useRef(queryFn)
-      queryFnRef.current = queryFn
-
-      const refetch = React.useCallback(async () => {
-        setIsFetching(true)
-        const nextData = await queryFnRef.current()
-        setData(Array.isArray(nextData) ? nextData : [])
-        setIsFetching(false)
-        return { data: nextData }
-      }, [])
-
-      React.useEffect(() => {
-        void refetch()
-      }, [JSON.stringify(queryKey), refetch])
-
-      return {
-        data,
-        refetch,
-        isLoading: false,
-        isFetching
-      }
-    }
-  }
-})
 
 vi.mock('@plasmohq/storage', () => ({
   Storage: class {
@@ -167,7 +138,10 @@ vi.mock('@/hooks/useMediaNavigation', () => ({
 
 vi.mock('@/services/tldw/TldwApiClient', () => ({
   tldwClient: {
-    getConfig: vi.fn().mockResolvedValue({})
+    getConfig: vi.fn().mockResolvedValue({}),
+    getDomainCacheRevision: async () => 1,
+    getDomainCacheConfigSnapshot: () => ({ serverUrl: 'http://localhost:8000', authMode: 'multi-user' }),
+    assertDomainCacheRevision: () => {}
   }
 }))
 
@@ -200,15 +174,23 @@ vi.mock('@/components/Media/SearchBar', () => ({
 
 vi.mock('@/components/Media/FilterPanel', () => ({
   FilterPanel: ({
+    mediaTypes,
     onSearchModeChange,
     onMetadataFiltersChange,
     onMediaTypesChange,
     onKeywordsChange,
+    onKeywordSearch,
     onExcludedKeywordsChange,
     onSortByChange,
     onDateRangeChange,
   }: any) => (
     <div data-testid="filter-panel">
+      <output data-testid="available-types">{mediaTypes?.join(', ')}</output>
+      <input
+        data-testid="keyword-search"
+        aria-label="Search keywords"
+        onChange={(event) => onKeywordSearch?.(event.target.value)}
+      />
       <button
         type="button"
         data-testid="set-metadata-mode"
@@ -366,18 +348,28 @@ vi.mock('@/components/Media/MediaLibraryStatsPanel', () => ({
   MediaLibraryStatsPanel: () => <div data-testid="media-library-stats-panel" />
 }))
 
-const renderMediaPage = (initialEntry: string) => {
+const renderMediaPage = (initialEntry: string, client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) => {
   return render(
-    <MemoryRouter initialEntries={[initialEntry]}>
-      <Routes>
-        <Route path="/" element={<div data-testid="root-route" />} />
-        <Route path="/media" element={<ViewMediaPage />} />
-      </Routes>
-    </MemoryRouter>
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[initialEntry]}>
+        <Routes>
+          <Route path="/" element={<div data-testid="root-route" />} />
+          <Route path="/media" element={<ViewMediaPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>
   )
 }
 
 describe('ViewMediaPage metadata search integration', () => {
+  it("keeps recent imports in the primary Inspector without expanding Library tools", async () => {
+    renderMediaPage("/media")
+    expect(
+      await screen.findByTestId("media-ingest-jobs-panel")
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId("media-library-tools-panel")).toBeNull()
+  })
+
   beforeEach(() => {
     mocks.bgRequest.mockReset()
     mocks.metadataPaths.length = 0
@@ -437,6 +429,104 @@ describe('ViewMediaPage metadata search integration', () => {
       }
       return {}
     })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('keeps the signed-in library filters accessible while a returning listing is unavailable', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    let unavailable = false
+    mocks.bgRequest.mockImplementation(async ({ path }) => {
+      if (!String(path).startsWith('/api/v1/media/?page=')) return {}
+      if (unavailable) throw new TypeError('Failed to fetch')
+      return { items: [{ id: 1, title: 'PDF', type: 'pdf' }], media_types: ['audio', 'pdf'], pagination: { total_items: 2 } }
+    })
+    const initial = renderMediaPage('/media', client)
+    await waitFor(() => expect(screen.getByTestId('available-types')).toHaveTextContent('audio, pdf'))
+    initial.unmount()
+
+    unavailable = true
+    renderMediaPage('/media', client)
+    await waitFor(() => expect(mocks.messageError).toHaveBeenCalledWith('Failed to search media'))
+    await waitFor(() => expect(screen.getByTestId('available-types')).toHaveTextContent('audio, pdf'))
+  })
+
+  it('dispatches the latest keyword input once after the shared 300ms delay', async () => {
+    renderMediaPage('/media')
+    fireEvent.change(screen.getByTestId('search-bar'), {
+      target: { value: 'library' }
+    })
+    await waitFor(() => {
+      // WP-43: the type-discovery fan-out is gone; the mount search listing
+      // is the settle signal.
+      expect(mocks.bgRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: '/api/v1/media/?page=1&results_per_page=20&include_keywords=true&include_media_types=true'
+        })
+      )
+    })
+    await act(async () => {})
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const keywordRequests = () =>
+      mocks.bgRequest.mock.calls.filter(([request]) =>
+        request.path.startsWith('/api/v1/media/keywords?')
+      )
+
+    fireEvent.change(screen.getByTestId('keyword-search'), {
+      target: { value: 'bio' }
+    })
+    fireEvent.change(screen.getByTestId('keyword-search'), {
+      target: { value: 'biology' }
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(299)
+    })
+    expect(keywordRequests()).toHaveLength(0)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    expect(keywordRequests().map(([request]) => request.path)).toEqual([
+      '/api/v1/media/keywords?query=biology'
+    ])
+  })
+
+  it('cancels queued keyword requests when cleared or the page unmounts', async () => {
+    const page = renderMediaPage('/media')
+    fireEvent.change(screen.getByTestId('search-bar'), {
+      target: { value: 'library' }
+    })
+    await waitFor(() => {
+      // WP-43: the type-discovery fan-out is gone; the mount search listing
+      // is the settle signal.
+      expect(mocks.bgRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: '/api/v1/media/?page=1&results_per_page=20&include_keywords=true&include_media_types=true'
+        })
+      )
+    })
+    await act(async () => {})
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const input = screen.getByTestId('keyword-search')
+    fireEvent.change(input, { target: { value: 'biology' } })
+    fireEvent.change(input, { target: { value: '' } })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600)
+    })
+    expect(
+      mocks.bgRequest.mock.calls.filter(([request]) =>
+        request.path.startsWith('/api/v1/media/keywords?')
+      )
+    ).toHaveLength(0)
+    fireEvent.change(input, { target: { value: 'biology' } })
+    page.unmount()
+    await vi.advanceTimersByTimeAsync(600)
+    expect(
+      mocks.bgRequest.mock.calls.filter(([request]) =>
+        request.path.startsWith('/api/v1/media/keywords?')
+      )
+    ).toHaveLength(0)
   })
 
   it('serializes metadata-mode constraints and preserves server-authoritative totals/results', async () => {

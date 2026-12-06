@@ -1,13 +1,24 @@
+import { getEligibleQueueItems } from "./queue-items"
 import React from "react"
-import { Button, Input, Segmented, Select, Switch, Tooltip, Typography } from "antd"
+import {
+  AutoComplete,
+  Button,
+  Input,
+  Segmented,
+  Select,
+  Switch,
+  Tooltip,
+  Typography,
+} from "antd"
 import { useTranslation } from "react-i18next"
 import { ArrowLeft, ArrowRight, ChevronRight } from "lucide-react"
 
 import { useIngestWizard } from "./IngestWizardContext"
 import { PresetSelector } from "./PresetSelector"
-import type { CommonOptions, DetectedMediaType, TypeDefaults } from "./types"
+import type { CommonOptions, DetectedMediaType, TypeDefaults, WizardQueueItem } from "./types"
 import { SUPPORTED_LANGUAGES } from "@/utils/supported-languages"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { getQuickIngestAnalysisProviderWarning } from "@/services/tldw/quick-ingest-batch"
 
 const DRAFT_STORAGE_CAP_BYTES = 5 * 1024 * 1024
 const CUSTOM_AUDIO_LANGUAGE_SENTINEL = "__custom__"
@@ -53,15 +64,28 @@ const nextTypeDefaults = (
 }
 
 type WizardConfigureStepProps = {
+  inline?: boolean
+  expanded?: boolean
+  processingItems?: WizardQueueItem[]
   isStepVisible?: boolean
+  analysisProviderWarning?: string | null
+  focusAnalysisProvider?: boolean
 }
 
 export const WizardConfigureStep: React.FC<WizardConfigureStepProps> = ({
+  processingItems,
+  inline = false,
+  expanded = false,
   isStepVisible = true,
+  analysisProviderWarning = null,
+  focusAnalysisProvider = false,
 }) => {
   const { t } = useTranslation(["option"])
   const { state, setPreset, setCustomOptions, goNext, goBack } = useIngestWizard()
   const { queueItems, selectedPreset, presetConfig } = state
+  const destination = presetConfig.reviewBeforeStorage ? "draft" : presetConfig.storeRemote ? "media" : "extract"
+  const [destinationBeforePreset, setDestinationBeforePreset] = React.useState<string | null>(null)
+  const eligibleItems = React.useMemo(() => processingItems ?? getEligibleQueueItems(queueItems), [processingItems, queueItems])
 
   const qi = React.useCallback(
     (key: string, defaultValue: string, options?: Record<string, unknown>) =>
@@ -73,11 +97,11 @@ export const WizardConfigureStep: React.FC<WizardConfigureStepProps> = ({
 
   const detectedTypes = React.useMemo(() => {
     const types = new Set<DetectedMediaType>()
-    for (const item of queueItems) {
+    for (const item of eligibleItems) {
       types.add(item.detectedType)
     }
     return types
-  }, [queueItems])
+  }, [eligibleItems])
 
   const hasAudioItems = detectedTypes.has("audio")
   const hasVideoItems = detectedTypes.has("video")
@@ -85,7 +109,32 @@ export const WizardConfigureStep: React.FC<WizardConfigureStepProps> = ({
   const [transcriptionModels, setTranscriptionModels] = React.useState<string[]>([])
   const [transcriptionModelsLoading, setTranscriptionModelsLoading] =
     React.useState(false)
+  const [analysisProviders, setAnalysisProviders] = React.useState<string[]>([])
+  const [analysisProvidersLoading, setAnalysisProvidersLoading] =
+    React.useState(false)
+  const analysisProviderRef = React.useRef<
+    React.ComponentRef<typeof AutoComplete>
+  >(null)
   const [showAdvanced, setShowAdvanced] = React.useState(false)
+  const [attemptedNext, setAttemptedNext] = React.useState(false)
+  const [editingProvider, setEditingProvider] = React.useState(false)
+  const requiredAnalysisProviderWarning = getQuickIngestAnalysisProviderWarning({
+    common: presetConfig.common,
+    advancedValues: presetConfig.advancedValues,
+  })
+  const visibleAnalysisProviderWarning =
+    analysisProviderWarning ||
+    ((inline || attemptedNext) && requiredAnalysisProviderWarning
+      ? qi("analysisProvider.required", requiredAnalysisProviderWarning)
+      : null)
+  const handleNext = () => {
+    if (requiredAnalysisProviderWarning) {
+      setAttemptedNext(true)
+      analysisProviderRef.current?.focus()
+      return
+    }
+    goNext()
+  }
   const chunkingMode =
     presetConfig.common.chunking_mode === "manual" ? "manual" : "auto"
   const autoChunkingGoal =
@@ -116,7 +165,90 @@ export const WizardConfigureStep: React.FC<WizardConfigureStepProps> = ({
   const normalizedTranscriptionModel =
     typeof rawTranscriptionModel === "string" ? rawTranscriptionModel.trim() : ""
   const shouldLoadTranscriptionModels =
-    hasTranscriptionItems && isStepVisible
+    hasTranscriptionItems && isStepVisible && (!inline || (expanded && showAdvanced))
+  const normalizedAnalysisProvider =
+    typeof presetConfig.advancedValues?.api_name === "string"
+      ? presetConfig.advancedValues.api_name.trim()
+      : ""
+  const shouldLoadAnalysisProviders =
+    isStepVisible && presetConfig.common.perform_analysis &&
+    (!inline || expanded || Boolean(requiredAnalysisProviderWarning) || editingProvider)
+
+  React.useEffect(() => {
+    if (focusAnalysisProvider) {
+      analysisProviderRef.current?.focus()
+    }
+  }, [focusAnalysisProvider])
+
+  React.useEffect(() => {
+    if (!shouldLoadAnalysisProviders) {
+      setAnalysisProviders([])
+      setAnalysisProvidersLoading(false)
+      return
+    }
+
+    let cancelled = false
+    const loadProviders = async () => {
+      setAnalysisProvidersLoading(true)
+      try {
+        const result = await tldwClient.getProvidersStatus()
+        const providers: string[] = []
+        const seen = new Set<string>()
+        for (const entry of result?.providers ?? []) {
+          const name = String(entry?.name ?? "").trim()
+          if (!entry?.configured || !name || seen.has(name)) {
+            continue
+          }
+          seen.add(name)
+          providers.push(name)
+        }
+        if (!cancelled) {
+          setAnalysisProviders(providers)
+        }
+      } catch (error) {
+        console.warn("[QuickIngest] Failed to load analysis providers", error)
+        if (!cancelled) {
+          setAnalysisProviders([])
+        }
+      } finally {
+        if (!cancelled) {
+          setAnalysisProvidersLoading(false)
+        }
+      }
+    }
+
+    void loadProviders()
+
+    return () => {
+      cancelled = true
+    }
+  }, [shouldLoadAnalysisProviders])
+
+  const analysisProviderOptions = React.useMemo(() => {
+    const providers = [...analysisProviders]
+    if (
+      normalizedAnalysisProvider &&
+      !providers.includes(normalizedAnalysisProvider)
+    ) {
+      providers.push(normalizedAnalysisProvider)
+    }
+    return providers.map((provider) => ({
+      value: provider,
+      label: provider,
+    }))
+  }, [analysisProviders, normalizedAnalysisProvider])
+
+  const handleAnalysisProviderChange = React.useCallback(
+    (nextValue: string) => {
+      const provider = nextValue.trim()
+      setCustomOptions({
+        advancedValues: {
+          api_name: provider || undefined,
+        },
+      })
+    },
+    [setCustomOptions]
+  )
 
   React.useEffect(() => {
     if (!shouldLoadTranscriptionModels) {
@@ -506,14 +638,141 @@ export const WizardConfigureStep: React.FC<WizardConfigureStepProps> = ({
     }
   }, [presetConfig.reviewBeforeStorage, presetConfig.storeRemote, setCustomOptions])
 
+  const providerField = presetConfig.common.perform_analysis ? (
+    <div className="rounded-md border border-border bg-surface2 p-3">
+      <label
+        id="quick-ingest-analysis-provider-label"
+        htmlFor="quick-ingest-analysis-provider"
+        className="mb-1 block text-sm font-medium text-text"
+      >
+        {qi("analysisProvider.label", "Analysis provider")}
+      </label>
+      <AutoComplete
+        ref={analysisProviderRef}
+        id="quick-ingest-analysis-provider"
+        className={inline ? "qi-analysis-provider w-full" : "w-full"}
+        aria-label={qi("analysisProvider.label", "Analysis provider")}
+        aria-describedby={`quick-ingest-analysis-provider-help${visibleAnalysisProviderWarning ? " quick-ingest-analysis-provider-warning" : ""}`}
+        aria-invalid={visibleAnalysisProviderWarning ? true : undefined}
+        autoFocus={focusAnalysisProvider}
+        value={normalizedAnalysisProvider}
+        options={analysisProviderOptions}
+        allowClear
+        placeholder={qi(
+          "analysisProvider.placeholder",
+          "Choose or enter a provider"
+        )}
+        notFoundContent={
+          analysisProvidersLoading
+            ? qi(
+                "analysisProvider.loading",
+                "Loading configured providers…"
+              )
+            : qi(
+                "analysisProvider.empty",
+                "No configured providers found. Enter a provider name."
+              )
+        }
+        onFocus={inline ? () => setEditingProvider(true) : undefined}
+        onBlur={inline ? () => setEditingProvider(false) : undefined}
+        onChange={handleAnalysisProviderChange}
+        onClear={() => handleAnalysisProviderChange("")}
+      />
+      <p
+        id="quick-ingest-analysis-provider-help"
+        className="mt-1 text-xs text-text-muted"
+      >
+        {qi(
+          "analysisProvider.help",
+          "Configured providers are suggestions. This choice is only for this ingest."
+        )}
+      </p>
+      {visibleAnalysisProviderWarning ? (
+        <p
+          id="quick-ingest-analysis-provider-warning"
+          role="alert"
+          aria-live="assertive"
+          className="mt-1 text-xs text-danger"
+        >
+          {visibleAnalysisProviderWarning}
+        </p>
+      ) : null}
+    </div>
+  ) : null
+
+  if (inline && !expanded) {
+    return requiredAnalysisProviderWarning || editingProvider ? providerField : null
+  }
+
+  const destinationLabels = {
+    media: qi("oneScreen.saveToMedia", "Save to Media"),
+    draft: qi("oneScreen.createDrafts", "Create review drafts"),
+    extract: qi("oneScreen.extractOnly", "Extract without saving"),
+  }
+  const advancedToggle = (
+    <button
+      type="button"
+      onClick={() => setShowAdvanced(v => !v)}
+      className="mt-3 flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-text-muted hover:text-text hover:bg-surface2 transition-colors"
+      aria-expanded={showAdvanced}
+    >
+      <ChevronRight
+        className={`h-3.5 w-3.5 transition-transform duration-150 ${showAdvanced ? "rotate-90" : ""}`}
+        aria-hidden="true"
+      />
+      {showAdvanced
+        ? qi("configure.hideAdvanced", "Hide advanced options")
+        : qi("configure.showAdvanced", "Advanced options")}
+    </button>
+  )
+
   return (
     <div className="space-y-5 py-3">
+      {!inline && <p className="text-sm text-text-muted">{qi("configureEligibleCount", eligibleItems.length === 1 ? "{{count}} eligible item in this run" : "{{count}} eligible items in this run", { count: eligibleItems.length })}</p>}
       <PresetSelector
         qi={qi}
         value={selectedPreset}
-        onChange={setPreset}
-        queueItems={queueItems}
+        onChange={preset => {
+          if (inline) setDestinationBeforePreset(destination)
+          setPreset(preset)
+        }}
+        queueItems={eligibleItems}
+        compact={inline}
       />
+
+      {inline && (
+        <div className="flex flex-col gap-1 text-sm font-medium text-text">
+          <label htmlFor="quick-ingest-destination">{qi("oneScreen.destination", "Destination")}</label>
+          <select
+            id="quick-ingest-destination"
+            aria-describedby={presetConfig.reviewBeforeStorage ? "quick-ingest-draft-help" : undefined}
+            className="w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-text"
+            value={destination}
+            onChange={event => {
+              setDestinationBeforePreset(null)
+              setCustomOptions({
+                storeRemote: event.target.value !== "extract",
+                reviewBeforeStorage: event.target.value === "draft",
+              })
+            }}
+          >
+            <option value="media">{destinationLabels.media}</option>
+            <option value="draft">{destinationLabels.draft}</option>
+            <option value="extract">{destinationLabels.extract}</option>
+          </select>
+          <p role="status" className="text-xs font-normal text-text">
+            {destinationBeforePreset && destinationBeforePreset !== destination && qi(
+              "oneScreen.presetChangedDestination", "This preset changed the destination to {{destination}}.",
+              { destination: destinationLabels[destination] }
+            )}
+          </p>
+          {presetConfig.reviewBeforeStorage && (
+            <p id="quick-ingest-draft-help" className="text-xs font-normal text-text-muted">
+              {qi("oneScreen.reviewDraftHelp", "Review extracted content in this browser before saving it to Media.")}
+            </p>
+          )}
+        </div>
+      )}
 
       <div className="rounded-md border border-border bg-surface p-4">
         <div className="space-y-4">
@@ -524,7 +783,7 @@ export const WizardConfigureStep: React.FC<WizardConfigureStepProps> = ({
             <Typography.Text type="secondary" className="text-xs text-text-subtle">
               {qi(
                 "defaultsForNewItems",
-                "Defaults apply to items added after this point."
+                "Settings apply to all eligible items in this run. Saved preset defaults are managed in Quick Ingest settings for future runs."
               )}
             </Typography.Text>
           </div>
@@ -572,7 +831,7 @@ export const WizardConfigureStep: React.FC<WizardConfigureStepProps> = ({
               </div>
             </Tooltip>
 
-            <Tooltip
+            {(!inline || destination === "media") && <Tooltip
               title={qi(
                 "overwriteTooltip",
                 "Replace existing content if URL was previously ingested"
@@ -591,10 +850,13 @@ export const WizardConfigureStep: React.FC<WizardConfigureStepProps> = ({
                   {qi("configure.overwriteHint", "Replace content if previously ingested")}
                 </p>
               </div>
-            </Tooltip>
+            </Tooltip>}
           </div>
 
-          {presetConfig.common.perform_chunking && (
+          {providerField}
+
+          {inline && (presetConfig.common.perform_chunking || hasDocumentItems || hasTranscriptionItems) && advancedToggle}
+          {presetConfig.common.perform_chunking && (!inline || showAdvanced) && (
             <div className="rounded-md border border-border bg-surface2 p-3">
               <div className="flex flex-col gap-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -674,25 +936,11 @@ export const WizardConfigureStep: React.FC<WizardConfigureStepProps> = ({
             </div>
           )}
 
-          {/* Advanced options toggle */}
-          <button
-            type="button"
-            onClick={() => setShowAdvanced(v => !v)}
-            className="mt-3 flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-text-muted hover:text-text hover:bg-surface2 transition-colors"
-            aria-expanded={showAdvanced}
-          >
-            <ChevronRight
-              className={`h-3.5 w-3.5 transition-transform duration-150 ${showAdvanced ? "rotate-90" : ""}`}
-              aria-hidden="true"
-            />
-            {showAdvanced
-              ? qi("configure.hideAdvanced", "Hide advanced options")
-              : qi("configure.showAdvanced", "Advanced options")}
-          </button>
+          {!inline && advancedToggle}
 
           {showAdvanced && (
             <div className="mt-3 space-y-4">
-              <div className={`space-y-2 ${!hasTranscriptionItems ? "opacity-50" : ""}`}>
+              <div hidden={inline && !hasTranscriptionItems} className={`space-y-2 ${!hasTranscriptionItems ? "opacity-50" : ""}`}>
                 <Typography.Title level={5} className="!mb-1">
                   {t("quickIngest.audioOptions") || "Audio options"}
                   {!hasTranscriptionItems && (
@@ -771,7 +1019,7 @@ export const WizardConfigureStep: React.FC<WizardConfigureStepProps> = ({
                 />
               </div>
 
-              <div className={`space-y-2 ${!hasDocumentItems ? "opacity-50" : ""}`}>
+              <div hidden={inline && !hasDocumentItems} className={`space-y-2 ${!hasDocumentItems ? "opacity-50" : ""}`}>
                 <Typography.Title level={5} className="!mb-1">
                   {t("quickIngest.documentOptions") || "Document options"}
                   {!hasDocumentItems && (
@@ -792,7 +1040,7 @@ export const WizardConfigureStep: React.FC<WizardConfigureStepProps> = ({
                 </label>
               </div>
 
-              <div className={`space-y-2 ${!hasVideoItems ? "opacity-50" : ""}`}>
+              <div hidden={inline && !hasVideoItems} className={`space-y-2 ${!hasVideoItems ? "opacity-50" : ""}`}>
                 <Typography.Title level={5} className="!mb-1">
                   {t("quickIngest.videoOptions") || "Video options"}
                   {!hasVideoItems && (
@@ -813,7 +1061,7 @@ export const WizardConfigureStep: React.FC<WizardConfigureStepProps> = ({
                 </label>
               </div>
 
-              <div className="rounded-md border border-border bg-surface2 p-3">
+              <div hidden={inline} className="rounded-md border border-border bg-surface2 p-3">
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-3">
                     <div>
@@ -871,12 +1119,12 @@ export const WizardConfigureStep: React.FC<WizardConfigureStepProps> = ({
                         <Switch
                           aria-label={qi(
                             "reviewBeforeStorage",
-                            "Review before saving"
+                            "Review extracted content before saving"
                           )}
                           checked={presetConfig.reviewBeforeStorage}
                           onChange={handleReviewBeforeStorageChange}
                         />
-                        <span>{qi("reviewBeforeStorage", "Review before saving")}</span>
+                        <span>{qi("reviewBeforeStorage", "Review extracted content before saving")}</span>
                       </label>
                       {presetConfig.reviewBeforeStorage ? (
                         <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
@@ -909,16 +1157,18 @@ export const WizardConfigureStep: React.FC<WizardConfigureStepProps> = ({
         </div>
       </div>
 
-      <div className="flex items-center justify-between pt-2">
-        <Button onClick={goBack}>
-          <ArrowLeft className="mr-1 h-4 w-4" />
-          {qi("wizard.back", "Back")}
-        </Button>
-        <Button type="primary" onClick={goNext}>
-          {qi("wizard.next", "Next")}
-          <ArrowRight className="ml-1 h-4 w-4" />
-        </Button>
-      </div>
+      {!inline && (
+        <div className="flex items-center justify-between pt-2">
+          <Button onClick={goBack}>
+            <ArrowLeft className="mr-1 h-4 w-4" />
+            {qi("wizard.back", "Back")}
+          </Button>
+          <Button type="primary" onClick={handleNext}>
+            {qi("wizard.next", "Next")}
+            <ArrowRight className="ml-1 h-4 w-4" />
+          </Button>
+        </div>
+      )}
     </div>
   )
 }

@@ -1,11 +1,13 @@
 import json
 import sqlite3
 import uuid
+from contextlib import contextmanager
 
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
+    CharactersRAGDBError,
     ConflictError,
     InputError,
 )
@@ -113,7 +115,7 @@ def test_convert_quiz_remediation_questions_rejects_incomplete_attempt(quizzes_d
 
 def test_convert_quiz_remediation_questions_rejects_question_ids_not_in_attempt(quizzes_db: CharactersRAGDB):
     attempt_id, _quiz_id, missed_question_id, _correct_question_id = _create_attempt_with_one_miss_and_one_correct(quizzes_db)
-    deck_id = quizzes_db.add_deck("Renal Deck")
+    deck_id = quizzes_db.flashcard_store.add_deck("Renal Deck")
 
     with pytest.raises(InputError):
         quizzes_db.convert_quiz_remediation_questions(
@@ -126,7 +128,7 @@ def test_convert_quiz_remediation_questions_rejects_question_ids_not_in_attempt(
 
 def test_convert_quiz_remediation_questions_rejects_correct_answers(quizzes_db: CharactersRAGDB):
     attempt_id, _quiz_id, _missed_question_id, correct_question_id = _create_attempt_with_one_miss_and_one_correct(quizzes_db)
-    deck_id = quizzes_db.add_deck("Renal Deck")
+    deck_id = quizzes_db.flashcard_store.add_deck("Renal Deck")
 
     with pytest.raises(InputError):
         quizzes_db.convert_quiz_remediation_questions(
@@ -153,7 +155,7 @@ def test_convert_quiz_remediation_questions_creates_new_deck_when_requested(quiz
     assert payload["results"][0]["status"] == "created"
     assert payload["results"][0]["conversion"]["status"] == "active"
     assert payload["created_flashcard_uuids"]
-    assert quizzes_db.count_flashcards(deck_id=payload["target_deck"]["id"]) == 1
+    assert quizzes_db.flashcard_store.count_flashcards(deck_id=payload["target_deck"]["id"]) == 1
 
 
 def test_convert_quiz_remediation_questions_creates_fsrs_deck_when_requested(quizzes_db: CharactersRAGDB):
@@ -185,7 +187,7 @@ def test_convert_quiz_remediation_questions_creates_fsrs_deck_when_requested(qui
         replace_active=False,
     )
 
-    created_deck = quizzes_db.get_deck(payload["target_deck"]["id"])
+    created_deck = quizzes_db.flashcard_store.get_deck(payload["target_deck"]["id"])
     assert created_deck is not None
     assert created_deck["scheduler_type"] == "fsrs"
     scheduler_settings = json.loads(created_deck["scheduler_settings_json"])
@@ -197,7 +199,7 @@ def test_convert_quiz_remediation_questions_preserves_dedupe_across_duplicate_mi
     quizzes_db: CharactersRAGDB,
 ):
     attempt_id, _quiz_id, question_ids = _create_duplicate_missed_attempt(quizzes_db)
-    deck_id = quizzes_db.add_deck("Renal Deck")
+    deck_id = quizzes_db.flashcard_store.add_deck("Renal Deck")
 
     payload = quizzes_db.convert_quiz_remediation_questions(
         attempt_id=attempt_id,
@@ -211,14 +213,14 @@ def test_convert_quiz_remediation_questions_preserves_dedupe_across_duplicate_mi
     assert payload["results"][1]["status"] == "created"
     assert payload["results"][0]["flashcard_uuids"] == payload["results"][1]["flashcard_uuids"]
     assert len(payload["created_flashcard_uuids"]) == 1
-    assert quizzes_db.count_flashcards(deck_id=deck_id) == 1
+    assert quizzes_db.flashcard_store.count_flashcards(deck_id=deck_id) == 1
 
 
 def test_convert_quiz_remediation_questions_replace_active_supersedes_old_row(
     quizzes_db: CharactersRAGDB,
 ):
     attempt_id, _quiz_id, missed_question_id, _correct_question_id = _create_attempt_with_one_miss_and_one_correct(quizzes_db)
-    deck_id = quizzes_db.add_deck("Renal Deck")
+    deck_id = quizzes_db.flashcard_store.add_deck("Renal Deck")
 
     initial = quizzes_db.convert_quiz_remediation_questions(
         attempt_id=attempt_id,
@@ -300,8 +302,8 @@ def test_convert_quiz_remediation_questions_translates_unique_violation_to_confl
             ],
         ),
     )
-    monkeypatch.setattr(quizzes_db, "get_deck", lambda deck_id: {"id": deck_id, "name": "Target Deck", "deleted": False})
-    monkeypatch.setattr(quizzes_db, "add_flashcards_bulk", lambda payloads: ["fc-race-1"])
+    monkeypatch.setattr(quizzes_db.flashcard_store, "get_deck", lambda deck_id: {"id": deck_id, "name": "Target Deck", "deleted": False})
+    monkeypatch.setattr(quizzes_db.flashcard_store, "add_flashcards_bulk", lambda payloads: ["fc-race-1"])
     monkeypatch.setattr(quizzes_db, "transaction", lambda: _FakeTransaction())
 
     with pytest.raises(ConflictError):
@@ -311,3 +313,107 @@ def test_convert_quiz_remediation_questions_translates_unique_violation_to_confl
             target_deck_id=7,
             replace_active=False,
         )
+
+
+def test_replace_remediation_missing_generated_id_restores_cards_and_prior_active(
+    quizzes_db: CharactersRAGDB,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    attempt_id, _quiz_id, question_id, _correct_id = _create_attempt_with_one_miss_and_one_correct(quizzes_db)
+    deck_id = quizzes_db.flashcard_store.add_deck("Rollback target")
+    quizzes_db.convert_quiz_remediation_questions(
+        attempt_id=attempt_id,
+        question_ids=[question_id],
+        target_deck_id=deck_id,
+    )
+    before_conversions = [
+        dict(row)
+        for row in quizzes_db.execute_query("SELECT * FROM quiz_remediation_conversions ORDER BY id").fetchall()
+    ]
+    before_cards = [dict(row) for row in quizzes_db.execute_query("SELECT * FROM flashcards ORDER BY id").fetchall()]
+    original_transaction = quizzes_db.transaction
+    inserted_ids = []
+
+    class MissingIdCursor:
+        lastrowid = None
+
+        def __init__(self, cursor):
+            self._cursor = cursor
+
+        def __getattr__(self, name):
+            return getattr(self._cursor, name)
+
+    class MissingIdConnection:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def execute(self, sql, params=()):
+            cursor = self._conn.execute(sql, params)
+            if " ".join(sql.split()).startswith("INSERT INTO quiz_remediation_conversions("):
+                inserted_ids.append(cursor.lastrowid)
+                return MissingIdCursor(cursor)
+            return cursor
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+    @contextmanager
+    def missing_id_transaction():
+        with original_transaction() as conn:
+            yield MissingIdConnection(conn)
+
+    monkeypatch.setattr(quizzes_db, "transaction", missing_id_transaction)
+
+    with pytest.raises(CharactersRAGDBError) as error:
+        quizzes_db.convert_quiz_remediation_questions(
+            attempt_id=attempt_id,
+            question_ids=[question_id],
+            target_deck_id=deck_id,
+            replace_active=True,
+        )
+    assert str(error.value) == "Failed to determine remediation conversion ID after insert"
+    assert len(inserted_ids) == 1 and isinstance(inserted_ids[0], int)
+    after_conversions = [
+        dict(row)
+        for row in quizzes_db.execute_query("SELECT * FROM quiz_remediation_conversions ORDER BY id").fetchall()
+    ]
+    assert after_conversions == before_conversions
+    after_cards = [dict(row) for row in quizzes_db.execute_query("SELECT * FROM flashcards ORDER BY id").fetchall()]
+    assert after_cards == before_cards
+
+
+@pytest.mark.parametrize("operation", ["create", "repeat", "replace", "list"])
+def test_postgres_remediation_response_preserves_timestamp_contract(pg_restricted_backend, operation):
+    from tldw_Server_API.app.api.v1.schemas.quizzes import (
+        QuizRemediationConversionListResponse,
+        QuizRemediationConvertResponse,
+    )
+
+    db = CharactersRAGDB(":memory:", client_id="s01-response-owner", backend=pg_restricted_backend)
+    try:
+        attempt_id, quiz_id, missed_id, _ = _create_attempt_with_one_miss_and_one_correct(db)
+        created = db.convert_quiz_remediation_questions(
+            attempt_id=attempt_id, question_ids=[missed_id], create_deck_name="S01 response contract"
+        )
+        if operation == "list":
+            payload = QuizRemediationConversionListResponse.model_validate(
+                db.list_attempt_remediation_conversions(attempt_id)
+            )
+            conversion = payload.items[0]
+        else:
+            result = (
+                created
+                if operation == "create"
+                else db.convert_quiz_remediation_questions(
+                    attempt_id=attempt_id,
+                    question_ids=[missed_id],
+                    target_deck_id=created["target_deck"]["id"],
+                    replace_active=operation == "replace",
+                )
+            )
+            payload = QuizRemediationConvertResponse.model_validate(result)
+            conversion = payload.results[0].conversion
+        assert conversion is not None and conversion.quiz_id == quiz_id and conversion.question_id == missed_id  # nosec B101 -- Pytest contract assertion.
+        assert conversion.client_id == "s01-response-owner" and conversion.created_at and conversion.last_modified  # nosec B101 -- Pytest ownership/timestamp assertion.
+    finally:
+        db.close_connection()

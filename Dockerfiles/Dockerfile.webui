@@ -8,19 +8,22 @@ ENV NEXT_TELEMETRY_DISABLED=1
 
 WORKDIR /app/apps
 
-# Copy the root manifest plus the workspace sources Bun needs during install.
-# Only copy the extension manifest + prepare shim here so unrelated extension
-# source changes do not invalidate the WebUI dependency layer.
+# Copy the root manifest plus workspace manifests Bun needs for the frozen lockfile.
+# Only copy non-WebUI workspace manifests/shims so unrelated source changes do not
+# invalidate this layer.
 COPY apps/package.json /app/apps/package.json
 COPY apps/bun.lock /app/apps/bun.lock
+COPY apps/patches /app/apps/patches
 COPY apps/scripts /app/apps/scripts
 COPY apps/extension/package.json /app/apps/extension/package.json
 COPY apps/extension/scripts/wxt-prepare.mjs /app/apps/extension/scripts/wxt-prepare.mjs
-COPY apps/packages/voice-assistant-sdk/package.json /app/apps/packages/voice-assistant-sdk/package.json
+COPY apps/packages/api-types/package.json /app/apps/packages/api-types/package.json
 COPY apps/tldw-frontend /app/apps/tldw-frontend
 COPY apps/packages/ui /app/apps/packages/ui
+COPY apps/packages/api-types/index.d.ts /app/apps/packages/api-types/index.d.ts
+COPY apps/packages/api-types/paths.d.ts /app/apps/packages/api-types/paths.d.ts
 
-# Install the frontend monorepo with Bun so workspace:* dependencies resolve correctly.
+# Keep the root workspace graph aligned with bun.lock while skipping extension prepare.
 ENV SKIP_WXT_PREPARE=1
 RUN bun install --frozen-lockfile --cwd /app/apps
 
@@ -38,6 +41,10 @@ ENV NEXT_PUBLIC_API_VERSION=${NEXT_PUBLIC_API_VERSION}
 ENV NEXT_PUBLIC_X_API_KEY=${NEXT_PUBLIC_X_API_KEY}
 ENV NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE=${NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE}
 ENV TLDW_INTERNAL_API_ORIGIN=${TLDW_INTERNAL_API_ORIGIN}
+
+# Documentation must exist before Next traces it into the standalone artifact.
+COPY Docs/Published /app/Docs/Published
+COPY apps/extension/docs/User_Documentation /app/apps/extension/docs/User_Documentation
 
 WORKDIR /app/apps/tldw-frontend
 

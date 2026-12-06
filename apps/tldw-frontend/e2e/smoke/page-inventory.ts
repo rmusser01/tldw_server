@@ -23,6 +23,8 @@ export type PageCategory =
 export interface PageEntry {
   /** Route path */
   path: string
+  /** Metadata pattern for a concrete parameterized sample. */
+  metadataPath?: string
   /** Human-readable name */
   name: string
   /** Category for grouping */
@@ -61,6 +63,7 @@ const routeGroupToPageCategory = (group: RouteGroup): PageCategory => {
 }
 
 const METADATA_PAGE_OVERRIDES: Record<string, Partial<PageEntry>> = {
+  "/admin/server": { category: "admin" },
   "/chat": { expectedTestId: "chat-input" },
   "/chatbooks": {
     skip:
@@ -73,21 +76,53 @@ const METADATA_PAGE_OVERRIDES: Record<string, Partial<PageEntry>> = {
 }
 
 const METADATA_ROUTE_PATHS = new Set(ROUTE_METADATA.map((route) => route.path))
+const METADATA_CHILD_SMOKE_ROUTE_PATHS = new Set([
+  "/settings/model",
+  "/settings/health",
+  "/admin/server"
+])
 
-const METADATA_SMOKE_PAGES: PageEntry[] = ROUTE_METADATA.filter(
-  (metadata) =>
-    isAuditedRootRoute(metadata.path) &&
-    metadata.availability.includes("web") &&
-    metadata.smoke !== "exclude"
-).map((metadata) => ({
-  path: metadata.path,
-  name: metadata.label,
-  category: routeGroupToPageCategory(metadata.group),
-  ...(metadata.smoke === "manual"
-    ? { skip: `Manual smoke: ${metadata.rationale}` }
-    : {}),
-  ...METADATA_PAGE_OVERRIDES[metadata.path]
-}))
+const DETAIL_SAMPLES: Record<string, string> = {
+  "/knowledge/shared/:shareToken": "/knowledge/shared/smoke-share",
+  "/knowledge/thread/:threadId": "/knowledge/thread/smoke-thread",
+  "/media-collections/:collectionId": "/media-collections/1",
+  "/presentation-studio/:projectId": "/presentation-studio/1",
+  "/share/:token": "/share/smoke-share",
+  "/sources/:sourceId": "/sources/1",
+  "/vn-play/sessions/:sessionId/generations": "/vn-play/sessions/1/generations"
+}
+
+const buildMetadataSmokePages = (
+  extraPageEntryByPath: Map<string, PageEntry>
+): PageEntry[] =>
+  ROUTE_METADATA.filter(
+    (metadata) =>
+      metadata.availability.includes("web") &&
+      metadata.smoke !== "exclude"
+  ).map((metadata) => {
+    // Extra-page fields only carry over for graduated pages; audited root
+    // routes keep their original metadata-driven entries untouched.
+    const graduated =
+      !isAuditedRootRoute(metadata.path) &&
+      !METADATA_CHILD_SMOKE_ROUTE_PATHS.has(metadata.path)
+    const extraEntry = graduated
+      ? extraPageEntryByPath.get(metadata.path)
+      : undefined
+    return {
+      path: DETAIL_SAMPLES[metadata.path] ?? metadata.path,
+      ...(DETAIL_SAMPLES[metadata.path] ? { metadataPath: metadata.path } : {}),
+      name: metadata.label,
+      category: routeGroupToPageCategory(metadata.group),
+      ...(extraEntry?.expectedTestId
+        ? { expectedTestId: extraEntry.expectedTestId }
+        : {}),
+      ...(metadata.smoke === "manual"
+        ? { skip: `Manual smoke: ${metadata.rationale}` }
+        : {}),
+      ...(extraEntry?.skip ? { skip: extraEntry.skip } : {}),
+      ...METADATA_PAGE_OVERRIDES[metadata.path]
+    }
+  })
 
 /**
  * Extra pages in the tldw-frontend application that are outside the audited
@@ -98,7 +133,7 @@ const EXTRA_PAGES: PageEntry[] = [
   // Chat
   // ═══════════════════════════════════════════════════════════════════════════
   { path: "/chat", name: "Chat", category: "chat", expectedTestId: "chat-input" },
-  { path: "/chat/agent", name: "Agent Chat", category: "chat" },
+  { path: "/chat/agent", name: "Agent Chat (WebUI entry)", category: "chat" },
   { path: "/persona", name: "Persona Chat", category: "chat" },
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -117,11 +152,13 @@ const EXTRA_PAGES: PageEntry[] = [
   // ═══════════════════════════════════════════════════════════════════════════
   // Settings (20+ pages)
   // ═══════════════════════════════════════════════════════════════════════════
-  { path: "/settings", name: "Settings", category: "settings" },
+  { path: "/settings", name: "Setup & Recovery Settings", category: "settings" },
+  { path: "/settings/preferences", name: "Preferences Settings", category: "settings" },
   { path: "/settings/tldw", name: "TLDW Settings", category: "settings" },
   { path: "/settings/model", name: "Model Settings", category: "settings" },
   { path: "/settings/chat", name: "Chat Settings", category: "settings" },
-  { path: "/settings/prompt", name: "Prompt Settings", category: "settings" },
+  { path: "/settings/chat-macros", name: "Chat Macros Settings", category: "settings" },
+  { path: "/settings/prompt", name: "Workflow prompts", category: "settings" },
   { path: "/settings/knowledge", name: "Knowledge Settings", category: "settings" },
   { path: "/settings/rag", name: "RAG Settings", category: "settings" },
   { path: "/settings/speech", name: "Speech Settings", category: "settings" },
@@ -134,6 +171,7 @@ const EXTRA_PAGES: PageEntry[] = [
   { path: "/settings/chat-dictionaries", name: "Dictionaries Settings", category: "settings" },
   { path: "/settings/health", name: "Health Settings", category: "settings" },
   { path: "/settings/processed", name: "Processed Settings", category: "settings" },
+  { path: "/settings/data", name: "Data Management Settings", category: "settings" },
   { path: "/settings/about", name: "About", category: "settings" },
   { path: "/settings/share", name: "Share Settings", category: "settings" },
   { path: "/settings/quick-ingest", name: "Quick Ingest Settings", category: "settings" },
@@ -172,8 +210,7 @@ const EXTRA_PAGES: PageEntry[] = [
   {
     path: "/claims-review",
     name: "Claims Review",
-    category: "workspace",
-    skip: "Legacy redirect alias covered by the route metadata contract."
+    category: "workspace"
   },
   { path: "/integrations", name: "Integrations", category: "workspace" },
   { path: "/scheduled-tasks", name: "Scheduled Tasks", category: "workspace" },
@@ -199,6 +236,7 @@ const EXTRA_PAGES: PageEntry[] = [
   { path: "/items", name: "Items", category: "workspace" },
   { path: "/chunking-playground", name: "Chunking Playground", category: "workspace" },
   { path: "/research-workspace", name: "Research Workspace", category: "workspace" },
+  { path: "/explainer", name: "Explainer", category: "workspace" },
 
   // ═══════════════════════════════════════════════════════════════════════════
   // Knowledge
@@ -281,6 +319,7 @@ const EXTRA_PAGES: PageEntry[] = [
   // Workspace / Tools (missing)
   // ═══════════════════════════════════════════════════════════════════════════
   { path: "/acp-playground", name: "ACP Playground", category: "workspace" },
+  { path: "/audio-studio", name: "Audio Studio", category: "workspace" },
   { path: "/audiobook-studio", name: "Audiobook Studio", category: "workspace" },
   { path: "/chatbooks-playground", name: "Chatbooks Playground", category: "workspace" },
   { path: "/document-workspace", name: "Document Workspace", category: "workspace" },
@@ -362,8 +401,12 @@ const EXTRA_PAGES: PageEntry[] = [
  * Audited root routes are owned by route metadata; child and special-case
  * smoke pages remain explicit here until they get first-class metadata.
  */
+const EXTRA_PAGE_ENTRY_BY_PATH = new Map(
+  EXTRA_PAGES.map((page) => [page.path, page])
+)
+
 export const PAGES: PageEntry[] = [
-  ...METADATA_SMOKE_PAGES,
+  ...buildMetadataSmokePages(EXTRA_PAGE_ENTRY_BY_PATH),
   ...EXTRA_PAGES.filter((page) => !METADATA_ROUTE_PATHS.has(page.path))
 ]
 

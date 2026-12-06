@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { Button, Card, Empty, List, Space, Tag, Typography } from "antd"
 import { ProductStateAlert as Alert } from "@/components/Option/productStatePrimitives"
 
@@ -13,8 +13,7 @@ import {
   updateWorkspaceSetObject,
   type McpHubDrillTarget,
   type McpHubSharedWorkspace,
-  type McpHubWorkspaceSetObject,
-  type McpHubWorkspaceSetObjectMember
+  type McpHubWorkspaceSetObject
 } from "@/services/tldw/mcp-hub"
 
 import { parseLineList } from "./policyHelpers"
@@ -35,7 +34,11 @@ export const WorkspaceSetsTab = ({
   const handledDrillRequestRef = useRef<number | null>(null)
   const [objects, setObjects] = useState<McpHubWorkspaceSetObject[]>([])
   const [objectsLoaded, setObjectsLoaded] = useState(false)
-  const [membersByObjectId, setMembersByObjectId] = useState<Record<number, McpHubWorkspaceSetObjectMember[]>>({})
+  const pendingEdit = useRef<{ id: number; onOpened?: () => void } | null>(null)
+  const [memberDetails, setMemberDetails] = useState<Record<number, string[] | "loading" | "error">>({})
+  const [savedMetadata, setSavedMetadata] = useState<string | null>(null)
+  const [membershipPending, setMembershipPending] = useState(false)
+  const [registryError, setRegistryError] = useState(false)
   const [sharedEntries, setSharedEntries] = useState<McpHubSharedWorkspace[]>([])
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -50,72 +53,42 @@ export const WorkspaceSetsTab = ({
   const [selectedSharedWorkspaceIds, setSelectedSharedWorkspaceIds] = useState<string[]>([])
   const [isActive, setIsActive] = useState(true)
 
-  const loadObjects = async () => {
+  const loadSharedRegistry = useCallback(async () => {
+    try {
+      const entries = await listSharedWorkspaces()
+      setSharedEntries(Array.isArray(entries) ? entries : [])
+      setRegistryError(false)
+    } catch {
+      setRegistryError(true)
+    }
+  }, [])
+
+  const loadObjects = useCallback(async () => {
     setLoading(true)
     setErrorMessage(null)
+    const registry = loadSharedRegistry()
     try {
-      const [rows, sharedWorkspaceRows] = await Promise.all([
-        listWorkspaceSetObjects(),
-        listSharedWorkspaces()
-      ])
-      const nextObjects = Array.isArray(rows) ? rows : []
-      setObjects(nextObjects)
-      setSharedEntries(Array.isArray(sharedWorkspaceRows) ? sharedWorkspaceRows : [])
-      const memberEntries = await Promise.all(
-        nextObjects.map(async (workspaceSet) => [
-          workspaceSet.id,
-          await listWorkspaceSetMembers(workspaceSet.id)
-        ] as const)
-      )
-      setMembersByObjectId(
-        Object.fromEntries(
-          memberEntries.map(([workspaceSetObjectId, members]) => [
-            workspaceSetObjectId,
-            Array.isArray(members) ? members : []
-          ])
-        )
-      )
+      const rows = await listWorkspaceSetObjects({ include_members: true })
+      setObjects(Array.isArray(rows) ? rows : [])
+      setMemberDetails({})
     } catch {
-      setObjects([])
-      setMembersByObjectId({})
-      setSharedEntries([])
       setErrorMessage("Failed to load workspace sets.")
     } finally {
+      await registry
       setLoading(false)
       setObjectsLoaded(true)
     }
-  }
+  }, [loadSharedRegistry])
 
   useEffect(() => {
     void loadObjects()
-  }, [])
-
-  useEffect(() => {
-    if (
-      !drillTarget ||
-      drillTarget.tab !== "workspace-sets" ||
-      drillTarget.object_kind !== "workspace_set_object"
-    ) {
-      return
-    }
-    if (
-      handledDrillRequestRef.current === drillTarget.request_id ||
-      loading ||
-      !objectsLoaded
-    ) {
-      return
-    }
-    const workspaceSet = objects.find(
-      (row) => String(row.id) === String(drillTarget.object_id)
-    )
-    if (workspaceSet) {
-      handledDrillRequestRef.current = drillTarget.request_id
-      openForEdit(workspaceSet)
-      onDrillHandled?.(drillTarget.request_id)
-    }
-  }, [drillTarget, loading, objects, objectsLoaded, onDrillHandled])
+  }, [loadObjects])
 
   const resetForm = () => {
+    pendingEdit.current = null
+    setSavedMetadata(null)
+    setMembershipPending(false)
+    setErrorMessage(null)
     setCreateOpen(false)
     setEditingId(null)
     setName("")
@@ -127,7 +100,33 @@ export const WorkspaceSetsTab = ({
     setIsActive(true)
   }
 
-  const openForEdit = (workspaceSet: McpHubWorkspaceSetObject) => {
+  const knownMembers = useCallback((row: McpHubWorkspaceSetObject) => {
+    const detail = memberDetails[row.id]
+    return Array.isArray(detail) ? detail : row.member_workspace_ids
+  }, [memberDetails])
+
+  const loadMembers = useCallback(async (id: number) => {
+    setMemberDetails((previous) => ({ ...previous, [id]: "loading" }))
+    try {
+      const rows = await listWorkspaceSetMembers(id)
+      const ids = rows.map((member) => member.workspace_id)
+      setMemberDetails((previous) => ({ ...previous, [id]: ids }))
+      return ids
+    } catch {
+      setMemberDetails((previous) => ({ ...previous, [id]: "error" }))
+      return null
+    }
+  }, [])
+
+  const openForEdit = useCallback(async (workspaceSet: McpHubWorkspaceSetObject, onOpened?: () => void) => {
+    const intent = { id: workspaceSet.id, onOpened }
+    pendingEdit.current = intent
+    const ids = knownMembers(workspaceSet) ?? (await loadMembers(workspaceSet.id))
+    if (!ids || pendingEdit.current !== intent) return
+    pendingEdit.current = null
+    setSavedMetadata(null)
+    setMembershipPending(false)
+    setErrorMessage(null)
     setCreateOpen(true)
     setEditingId(workspaceSet.id)
     setName(workspaceSet.name)
@@ -136,31 +135,54 @@ export const WorkspaceSetsTab = ({
       (workspaceSet.owner_scope_type as "user" | "team" | "org" | "global") || "user"
     )
     setOwnerScopeId(workspaceSet.owner_scope_id ? String(workspaceSet.owner_scope_id) : "")
-    setWorkspaceIdsText(
-      (membersByObjectId[workspaceSet.id] || []).map((member) => member.workspace_id).join("\n")
-    )
-    setSelectedSharedWorkspaceIds(
-      (membersByObjectId[workspaceSet.id] || []).map((member) => member.workspace_id)
-    )
+    setWorkspaceIdsText(ids.join("\n"))
+    setSelectedSharedWorkspaceIds(ids)
     setIsActive(workspaceSet.is_active)
-  }
+    onOpened?.()
+  }, [knownMembers, loadMembers])
 
-  const syncMembers = async (workspaceSetObjectId: number) => {
-    const desiredWorkspaceIds = Array.from(
-      new Set(
-        ownerScopeType === "user" ? parseLineList(workspaceIdsText) : selectedSharedWorkspaceIds
-      )
+  useEffect(() => {
+    if (
+      !drillTarget ||
+      drillTarget.tab !== "workspace-sets" ||
+      drillTarget.object_kind !== "workspace_set_object"
+    ) {
+      return
+    }
+    if (
+      handledDrillRequestRef.current === drillTarget.request_id ||
+      saving ||
+      loading ||
+      !objectsLoaded
+    ) {
+      return
+    }
+    const workspaceSet = objects.find(
+      (row) => String(row.id) === String(drillTarget.object_id)
     )
-    const currentWorkspaceIds = (membersByObjectId[workspaceSetObjectId] || []).map(
-      (member) => member.workspace_id
-    )
-    const toAdd = desiredWorkspaceIds.filter((workspaceId) => !currentWorkspaceIds.includes(workspaceId))
-    const toDelete = currentWorkspaceIds.filter((workspaceId) => !desiredWorkspaceIds.includes(workspaceId))
+    if (workspaceSet) {
+      handledDrillRequestRef.current = drillTarget.request_id
+      void openForEdit(workspaceSet, () => onDrillHandled?.(drillTarget.request_id))
+    }
+  }, [drillTarget, loading, saving, objects, objectsLoaded, onDrillHandled, openForEdit])
 
-    await Promise.all([
-      ...toAdd.map((workspaceId) => addWorkspaceSetMember(workspaceSetObjectId, workspaceId)),
-      ...toDelete.map((workspaceId) => deleteWorkspaceSetMember(workspaceSetObjectId, workspaceId))
-    ])
+  const syncMembers = async (id: number, isNew: boolean) => {
+    // A response can be lost after the server commits. Reconcile against the persisted IDs.
+    const currentIds = isNew ? [] : (await listWorkspaceSetMembers(id)).map((row) => row.workspace_id)
+    const desired = new Set(
+      ownerScopeType === "user" ? parseLineList(workspaceIdsText) : selectedSharedWorkspaceIds
+    )
+    const current = new Set(currentIds)
+    const writes = [
+      ...Array.from(desired)
+        .filter((member) => !current.has(member))
+        .map((member) => addWorkspaceSetMember(id, member)),
+      ...currentIds
+        .filter((member) => !desired.has(member))
+        .map((member) => deleteWorkspaceSetMember(id, member))
+    ]
+    const results = await Promise.allSettled(writes)
+    return results.every((result) => result.status === "fulfilled")
   }
 
   const handleSave = async () => {
@@ -175,16 +197,25 @@ export const WorkspaceSetsTab = ({
         owner_scope_id: ownerScopeType === "global" ? null : Number(ownerScopeId || 0) || null,
         is_active: isActive
       }
-      let workspaceSetObjectId = editingId
-      if (editingId) {
-        const updated = await updateWorkspaceSetObject(editingId, payload)
-        workspaceSetObjectId = updated.id
-      } else {
+      let persistedPayload = payload
+      let id = editingId
+      if (id === null) {
         const created = await createWorkspaceSetObject(payload)
-        workspaceSetObjectId = created.id
+        id = created.id
+        setEditingId(id)
+        if (ownerScopeType === "user" && payload.owner_scope_id === null && created.owner_scope_id != null) {
+          persistedPayload = { ...payload, owner_scope_id: created.owner_scope_id }
+          setOwnerScopeId(String(created.owner_scope_id))
+        }
+      } else if (JSON.stringify(payload) !== savedMetadata) {
+        await updateWorkspaceSetObject(id, payload)
       }
-      if (workspaceSetObjectId) {
-        await syncMembers(workspaceSetObjectId)
+      setSavedMetadata(JSON.stringify(persistedPayload))
+      const complete = await syncMembers(id, editingId === null).catch(() => false)
+      if (!complete) {
+        setMembershipPending(true)
+        await loadObjects()
+        return
       }
       resetForm()
       await loadObjects()
@@ -202,6 +233,7 @@ export const WorkspaceSetsTab = ({
     setErrorMessage(null)
     try {
       await deleteWorkspaceSetObject(workspaceSetObjectId)
+      if (editingId === workspaceSetObjectId) resetForm()
       await loadObjects()
     } catch {
       setErrorMessage("Failed to delete workspace set.")
@@ -210,12 +242,9 @@ export const WorkspaceSetsTab = ({
 
   const normalizedFocusWorkspaceId = String(focusWorkspaceId ?? "").trim()
   const matchingWorkspaceSets = normalizedFocusWorkspaceId
-    ? objects.filter((workspaceSet) =>
-        (membersByObjectId[workspaceSet.id] || []).some(
-          (member) => member.workspace_id === normalizedFocusWorkspaceId
-        )
-      )
+    ? objects.filter((row) => knownMembers(row)?.includes(normalizedFocusWorkspaceId))
     : []
+  const focusMembershipComplete = objects.every((row) => Array.isArray(knownMembers(row)))
   const shouldShowFocusState =
     Boolean(normalizedFocusWorkspaceId) && objectsLoaded && !loading && !errorMessage
   const focusTitle =
@@ -229,8 +258,13 @@ export const WorkspaceSetsTab = ({
         Reusable workspace sets let assignments share the same trusted workspace membership without
         duplicating inline ids.
       </Typography.Text>
+      {registryError ? (
+        <Alert type="warning" title="Could not load the shared workspace registry." showIcon description={
+          <Button size="small" onClick={() => void loadSharedRegistry()}>Retry shared workspace registry</Button>
+        } />
+      ) : null}
       {errorMessage ? <Alert type="error" title={errorMessage} showIcon /> : null}
-      {shouldShowFocusState && matchingWorkspaceSets.length > 0 ? (
+      {shouldShowFocusState && focusMembershipComplete && matchingWorkspaceSets.length > 0 ? (
         <Alert
           data-testid="mcp-workspace-context-status"
           type="info"
@@ -243,7 +277,7 @@ export const WorkspaceSetsTab = ({
           }
         />
       ) : null}
-      {shouldShowFocusState && matchingWorkspaceSets.length === 0 ? (
+      {shouldShowFocusState && focusMembershipComplete && matchingWorkspaceSets.length === 0 ? (
         <Alert
           data-testid="mcp-workspace-context-status"
           type="warning"
@@ -253,12 +287,28 @@ export const WorkspaceSetsTab = ({
         />
       ) : null}
 
-      <Button type="primary" onClick={() => setCreateOpen(true)}>
+      {shouldShowFocusState && !focusMembershipComplete ? (
+        <Alert type="info" showIcon title={`Load the remaining workspace ids to check membership for ${normalizedFocusWorkspaceId}.`} />
+      ) : null}
+
+      <Button
+        type="primary"
+        disabled={saving}
+        onClick={() => {
+          resetForm()
+          setCreateOpen(true)
+        }}
+      >
         New Workspace Set
       </Button>
 
       {createOpen ? (
         <Card title={editingId ? "Edit Workspace Set" : "Create Workspace Set"}>
+          {membershipPending ? (
+            <Alert type="warning" showIcon title="Workspace set saved. Some membership changes could not be confirmed."
+              description="Retry to apply the remaining changes." />
+          ) : null}
+          <fieldset disabled={saving} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
           <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
             <Space orientation="vertical" style={{ width: "100%" }}>
               <label htmlFor="mcp-workspace-set-name">Workspace Set Name</label>
@@ -360,12 +410,18 @@ export const WorkspaceSetsTab = ({
               <span style={{ marginLeft: 8 }}>Active</span>
             </label>
             <Space>
-              <Button type="primary" onClick={() => void handleSave()} loading={saving}>
-                {editingId ? "Update Workspace Set" : "Save Workspace Set"}
+              <Button
+                type="primary"
+                onClick={() => void handleSave()}
+                loading={saving}
+                disabled={ownerScopeType !== "user" && registryError && !sharedEntries.length}
+              >
+                {membershipPending ? "Retry membership changes" : editingId ? "Update Workspace Set" : "Save Workspace Set"}
               </Button>
               <Button onClick={resetForm}>Cancel</Button>
             </Space>
           </Space>
+          </fieldset>
         </Card>
       ) : null}
 
@@ -382,10 +438,10 @@ export const WorkspaceSetsTab = ({
                 <Tag>{workspaceSet.owner_scope_type}</Tag>
                 {workspaceSet.owner_scope_id ? <Tag>{`scope ${workspaceSet.owner_scope_id}`}</Tag> : null}
                 {workspaceSet.is_active ? <Tag color="green">active</Tag> : <Tag>inactive</Tag>}
-                <Button size="small" onClick={() => openForEdit(workspaceSet)}>
+                <Button size="small" disabled={saving || memberDetails[workspaceSet.id] === "loading"} onClick={() => void openForEdit(workspaceSet)}>
                   Edit
                 </Button>
-                <Button size="small" danger onClick={() => void handleDelete(workspaceSet.id)}>
+                <Button size="small" danger disabled={saving} onClick={() => void handleDelete(workspaceSet.id)}>
                   Delete
                 </Button>
               </Space>
@@ -415,13 +471,23 @@ export const WorkspaceSetsTab = ({
                     .join(" ")}
                 />
               ) : null}
-              {(membersByObjectId[workspaceSet.id] || []).length > 0 ? (
+              {knownMembers(workspaceSet) == null ? (
+                <Space>
+                  {memberDetails[workspaceSet.id] === "error" ? (
+                    <Typography.Text role="alert" type="danger">Could not load workspace ids.</Typography.Text>
+                  ) : null}
+                  <Button size="small" disabled={saving} loading={memberDetails[workspaceSet.id] === "loading"}
+                    onClick={() => {
+                      const editor = pendingEdit.current
+                      if (editor?.id === workspaceSet.id) void openForEdit(workspaceSet, editor.onOpened)
+                      else void loadMembers(workspaceSet.id)
+                    }}>
+                    {memberDetails[workspaceSet.id] === "error" ? "Retry workspace ids" : "Load workspace ids"}
+                  </Button>
+                </Space>
+              ) : knownMembers(workspaceSet)?.length ? (
                 <Space wrap size={4}>
-                  {(membersByObjectId[workspaceSet.id] || []).map((member) => (
-                    <Tag key={`${workspaceSet.id}-${member.workspace_id}`} color="purple">
-                      {member.workspace_id}
-                    </Tag>
-                  ))}
+                  {knownMembers(workspaceSet)?.map((id) => <Tag key={id} color="purple">{id}</Tag>)}
                 </Space>
               ) : (
                 <Typography.Text type="secondary">No workspace ids configured yet.</Typography.Text>

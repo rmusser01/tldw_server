@@ -9,9 +9,49 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
-from ..models import SyncEnvelope, SyncObjectState
+from ..errors import SyncMaterializationContractError
+from ..models import (
+    NotesNoteUpsertPayload,
+    SyncDomain,
+    SyncEnvelope,
+    SyncEnvelopeCreate,
+    SyncObjectState,
+    validate_notes_note_upsert_payload,
+)
 from ..store import SyncV2Store
 from .base import MaterializationResult
+from .guarded_product_mutation import GuardedProductMutation, has_guard_required_routing_key
+from .satisfied_tombstone import is_foreign_device_tombstone, satisfied_result, unheld_tombstone_outcome
+
+_INGESTION_EXPECTED_VERSION_KEY = "notes_ingestion_expected_product_version"
+_SERVER_ORIGIN_DEVICE_ID = "server-origin"
+
+
+def _trusted_ingestion_expected_version(
+    envelope: SyncEnvelope,
+    note_db: CharactersRAGDB,
+) -> int | None:
+    """Return an owner-bound local ingestion projection precondition."""
+
+    routing = envelope.routing_metadata
+    if (
+        envelope.domain != "notes.note"
+        or envelope.operation != "upsert"
+        or envelope.device_id != _SERVER_ORIGIN_DEVICE_ID
+        or routing.get("source") != "notes-ingestion"
+        or routing.get("origin") != "server"
+        or routing.get("server_device_id") != _SERVER_ORIGIN_DEVICE_ID
+        or routing.get("server_owner_user_id") != str(note_db.client_id)
+    ):
+        return None
+    expected_version = routing.get(_INGESTION_EXPECTED_VERSION_KEY)
+    if (
+        isinstance(expected_version, bool)
+        or not isinstance(expected_version, int)
+        or expected_version < 0
+    ):
+        return None
+    return expected_version
 
 
 @dataclass(slots=True)
@@ -19,16 +59,31 @@ class NotesMaterializer:
     """Apply `notes.note` upserts and tombstones to the ChaChaNotes note store."""
 
     note_db: CharactersRAGDB
-    domain: str = "notes.note"
+    domain: SyncDomain = "notes.note"
+
+    def foreign_device_tombstone(self, store: SyncV2Store, envelope: SyncEnvelopeCreate) -> bool:
+        """Return whether the push must refuse this device tombstone without blocking the dataset.
+
+        True for a note another dataset of the owner holds. Read-only.
+        """
+
+        return is_foreign_device_tombstone(store, envelope, check_other_datasets=True)
 
     def apply(
         self,
         envelope: SyncEnvelope,
         *,
         store: SyncV2Store,
+        guarded_mutation: GuardedProductMutation | None = None,
     ) -> MaterializationResult:
         """Project one accepted note envelope and record apply status."""
 
+        if guarded_mutation is None and has_guard_required_routing_key(envelope.routing_metadata):
+            raise SyncMaterializationContractError()
+        if guarded_mutation is not None:
+            if not guarded_mutation.supports_step(envelope.domain, envelope.operation, envelope.routing_metadata):
+                raise SyncMaterializationContractError()
+            guarded_mutation.require_identity(envelope.domain, envelope.object_id)
         if envelope.domain != self.domain:
             return MaterializationResult(status="skipped")
         if envelope.server_cursor is None:
@@ -38,10 +93,25 @@ class NotesMaterializer:
                 message="Stored Sync envelope is missing a server cursor",
             )
 
+        object_id = envelope.object_id
+        if not isinstance(object_id, str) or not object_id:
+            message = "Stored notes.note envelope requires a non-empty string object ID"
+            store.mark_envelope_apply_status(
+                envelope.server_cursor,
+                apply_status="failed",
+                apply_error_code="notes_projection_failed",
+                apply_error_message=message,
+            )
+            return MaterializationResult(
+                status="failed",
+                error_code="notes_projection_failed",
+                message=message,
+            )
+
         current_state = store.get_object_state(
             envelope.dataset_id,
             envelope.domain,
-            envelope.object_id,
+            object_id,
         )
         if self._is_already_materialized(envelope, current_state):
             try:
@@ -49,7 +119,7 @@ class NotesMaterializer:
                     envelope.server_cursor,
                     apply_status="applied",
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - projection state must record every backend failure
                 logger.warning(
                     "Failed to complete notes.note apply status for envelope {} "
                     "on object {}: {}",
@@ -69,6 +139,10 @@ class NotesMaterializer:
                     message=_safe_error_message(exc),
                 )
             return MaterializationResult(status="applied")
+        if envelope.operation == "tombstone" and current_state is None:
+            return self._apply_unheld_tombstone(
+                envelope, object_id=object_id, server_cursor=envelope.server_cursor, store=store
+            )
 
         conflict = self._detect_conflict(envelope, current_state)
         if conflict is not None:
@@ -83,36 +157,21 @@ class NotesMaterializer:
         object_revision = self._next_object_revision(envelope, current_state)
         object_hash = envelope.payload_hash or ""
         try:
-            if envelope.operation == "upsert":
-                payload = _note_payload(envelope.payload)
-                self.note_db.upsert_note_from_sync(
-                    note_id=envelope.object_id,
-                    title=payload["title"],
-                    content=payload["content"],
-                    conversation_id=payload.get("conversation_id"),
-                    message_id=payload.get("message_id"),
-                    sync_client_id=_projection_client_id(envelope, payload),
-                    object_revision=object_revision,
-                    object_hash=object_hash,
-                )
-                deleted = False
-            elif envelope.operation == "tombstone":
-                payload = _note_payload_for_owner(envelope.payload)
-                self.note_db.tombstone_note_from_sync(
-                    note_id=envelope.object_id,
-                    sync_client_id=_projection_client_id(envelope, payload),
-                    object_revision=object_revision,
-                    object_hash=object_hash,
-                )
-                deleted = True
+            if guarded_mutation is None:
+                self.project_product(envelope, object_revision=object_revision, conn=None)
             else:
-                raise ValueError(f"Unsupported notes.note operation: {envelope.operation}")
+                with self.note_db.savepoint_transaction() as conn:
+                    guarded_mutation.before(conn)
+                    self.project_product(envelope, object_revision=object_revision, conn=conn)
+                    if guarded_mutation.after is not None:
+                        guarded_mutation.after(conn, object_id)
+            deleted = envelope.operation == "tombstone"
 
             store.upsert_object_state(
                 SyncObjectState(
                     dataset_id=envelope.dataset_id,
                     domain=envelope.domain,
-                    object_id=envelope.object_id,
+                    object_id=object_id,
                     object_revision=object_revision,
                     object_hash=object_hash,
                     latest_server_cursor=envelope.server_cursor,
@@ -123,7 +182,7 @@ class NotesMaterializer:
                 envelope.server_cursor,
                 apply_status="applied",
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - projection failures are persisted for replay
             logger.warning(
                 "Failed to materialize notes.note envelope {} for object {}: {}",
                 envelope.client_envelope_id,
@@ -144,6 +203,132 @@ class NotesMaterializer:
 
         return MaterializationResult(status="applied")
 
+    def _apply_unheld_tombstone(
+        self,
+        envelope: SyncEnvelope,
+        *,
+        object_id: str,
+        server_cursor: int,
+        store: SyncV2Store,
+    ) -> MaterializationResult:
+        """Apply a tombstone of a note the dataset holds no state for as already satisfied (§5.4).
+
+        The note is gone for this dataset, which is all the tombstone asks for.
+        It is recorded as tombstoned and a copy the owner kept outside Sync is
+        soft-deleted, with what an ordinary Sync delete does to a note. A base,
+        if the tombstone names one, refers to history that never reached a
+        projection here, so it changes nothing. A note that other Sync history
+        holds is a conflict.
+        """
+
+        object_revision = self._next_object_revision(envelope, None)
+        object_hash = envelope.payload_hash or ""
+        try:
+            outcome = unheld_tombstone_outcome(
+                store,
+                envelope,
+                delete_copy=lambda: self.note_db.tombstone_unsynced_note_from_sync(
+                    note_id=object_id,
+                    sync_client_id=_projection_client_id(self.note_db),
+                    object_revision=object_revision,
+                    object_hash=object_hash,
+                ),
+            )
+            if outcome == "foreign":
+                conflict = _conflict_result(reason="missing_server_object", envelope=envelope, current_state=None)
+                store.mark_envelope_apply_status(
+                    server_cursor,
+                    apply_status="conflict",
+                    apply_error_code="whole_object_conflict",
+                    apply_error_message=conflict.message,
+                )
+                return conflict
+            store.upsert_object_state(
+                SyncObjectState(
+                    dataset_id=envelope.dataset_id,
+                    domain=envelope.domain,
+                    object_id=object_id,
+                    object_revision=object_revision,
+                    object_hash=object_hash,
+                    latest_server_cursor=server_cursor,
+                    deleted=True,
+                )
+            )
+            store.mark_envelope_apply_status(server_cursor, apply_status="applied")
+        except Exception as exc:  # noqa: BLE001 - projection failures are persisted for replay
+            logger.warning(
+                "Failed to apply notes.note tombstone {} for object {} without Sync state: {}",
+                envelope.client_envelope_id,
+                envelope.object_id,
+                type(exc).__name__,
+            )
+            store.mark_envelope_apply_status(
+                server_cursor,
+                apply_status="failed",
+                apply_error_code="notes_projection_failed",
+                apply_error_message=_safe_error_message(exc),
+            )
+            return MaterializationResult(
+                status="failed",
+                error_code="notes_projection_failed",
+                message=_safe_error_message(exc),
+            )
+        return satisfied_result(envelope)
+
+    def project_product(self, envelope: SyncEnvelope, *, object_revision: int, conn: Any | None) -> None:
+        """Project core bytes using the caller transaction when a sidecar is paired."""
+
+        object_id = envelope.object_id
+        if not isinstance(object_id, str) or not object_id:
+            raise ValueError("Stored notes.note envelope requires a non-empty string object ID")
+        object_hash = envelope.payload_hash or ""
+        if envelope.operation == "upsert":
+            payload = _note_payload(envelope.payload)
+            expected_product_version = _trusted_ingestion_expected_version(
+                envelope,
+                self.note_db,
+            )
+            projection_timestamp = None
+            if expected_product_version is not None:
+                if object_revision != expected_product_version + 1:
+                    raise ValueError(
+                        "Trusted ingestion product revision is inconsistent"
+                    )
+                projection_timestamp = (
+                    envelope.server_timestamp or envelope.received_at_server
+                )
+                if not projection_timestamp:
+                    raise ValueError(
+                        "Trusted ingestion envelope is missing a server timestamp"
+                    )
+            self.note_db.upsert_note_from_sync(
+                note_id=object_id,
+                title=payload["title"],
+                content=payload["content"],
+                conversation_id=payload.get("conversation_id"),
+                message_id=payload.get("message_id"),
+                sync_client_id=_projection_client_id(self.note_db),
+                object_revision=object_revision,
+                object_hash=object_hash,
+                expected_product_version=expected_product_version,
+                projection_timestamp=projection_timestamp,
+                semantic_dataset_id=envelope.dataset_id,
+                conn=conn,
+            )
+
+        elif envelope.operation == "tombstone":
+            self.note_db.tombstone_note_from_sync(
+                note_id=object_id,
+                sync_client_id=_projection_client_id(self.note_db),
+                object_revision=object_revision,
+                object_hash=object_hash,
+                semantic_dataset_id=envelope.dataset_id,
+                conn=conn,
+            )
+
+        else:
+            raise ValueError(f"Unsupported notes.note operation: {envelope.operation}")
+
     def _detect_conflict(
         self,
         envelope: SyncEnvelope,
@@ -155,8 +340,12 @@ class NotesMaterializer:
             envelope.base_object_hash,
         )
         has_base = all(value is not None for value in base_values)
+        restore_requested = (
+            envelope.operation == "upsert"
+            and envelope.routing_metadata.get("restore_intent") is True
+        )
         if current_state is None:
-            if any(value is not None for value in base_values):
+            if restore_requested or any(value is not None for value in base_values):
                 return _conflict_result(
                     reason="missing_server_object",
                     envelope=envelope,
@@ -170,17 +359,26 @@ class NotesMaterializer:
                 envelope=envelope,
                 current_state=current_state,
             )
+        base_matches = (
+            envelope.base_server_cursor == current_state.latest_server_cursor
+            and envelope.base_object_revision == current_state.object_revision
+            and envelope.base_object_hash == current_state.object_hash
+        )
+        if restore_requested and not current_state.deleted:
+            return _conflict_result(
+                reason="restore_target_not_deleted",
+                envelope=envelope,
+                current_state=current_state,
+            )
+        if restore_requested and current_state.deleted and base_matches:
+            return None
         if envelope.operation == "upsert" and current_state.deleted:
             return _conflict_result(
                 reason="server_object_deleted",
                 envelope=envelope,
                 current_state=current_state,
             )
-        if (
-            envelope.base_server_cursor != current_state.latest_server_cursor
-            or envelope.base_object_revision != current_state.object_revision
-            or envelope.base_object_hash != current_state.object_hash
-        ):
+        if not base_matches:
             return _conflict_result(
                 reason="stale_base_state",
                 envelope=envelope,
@@ -218,45 +416,12 @@ class NotesMaterializer:
         return current_state.deleted == (envelope.operation == "tombstone")
 
 
-def _note_payload(payload: dict[str, Any]) -> dict[str, str | None]:
-    title = payload.get("title")
-    content = payload.get("content", payload.get("body", ""))
-    if not isinstance(title, str) or not title.strip():
-        raise ValueError("notes.note payload requires a non-empty title")
-    if not isinstance(content, str):
-        raise ValueError("notes.note payload content must be a string")
-    conversation_id = payload.get("conversation_id")
-    message_id = payload.get("message_id")
-    return {
-        "title": title,
-        "content": content,
-        "conversation_id": str(conversation_id) if conversation_id is not None else None,
-        "message_id": str(message_id) if message_id is not None else None,
-        "client_id": _optional_text(payload.get("client_id")),
-        "owner_user_id": _optional_text(payload.get("owner_user_id")),
-    }
+def _note_payload(payload: dict[str, Any]) -> NotesNoteUpsertPayload:
+    return validate_notes_note_upsert_payload(payload)
 
 
-def _note_payload_for_owner(payload: dict[str, Any]) -> dict[str, str | None]:
-    return {
-        "client_id": _optional_text(payload.get("client_id")),
-        "owner_user_id": _optional_text(payload.get("owner_user_id")),
-    }
-
-
-def _projection_client_id(envelope: SyncEnvelope, payload: dict[str, Any]) -> str:
-    if envelope.routing_metadata.get("origin") == "server":
-        client_id = payload.get("client_id") or payload.get("owner_user_id")
-        if isinstance(client_id, str) and client_id.strip():
-            return client_id.strip()
-    return envelope.device_id or "sync-v2"
-
-
-def _optional_text(value: Any) -> str | None:
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text or None
+def _projection_client_id(note_db: CharactersRAGDB) -> str:
+    return str(note_db.client_id)
 
 
 def _conflict_result(

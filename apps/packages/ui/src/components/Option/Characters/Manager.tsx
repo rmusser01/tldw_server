@@ -1,4 +1,6 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useChatModelCatalog } from "@/hooks/useChatModelCatalog"
+import { useDefaultCharacterSelection } from "@/hooks/useDefaultCharacterSelection"
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Button,
   Form,
@@ -6,7 +8,7 @@ import {
 } from "antd"
 import type { InputRef, FormInstance } from "antd"
 import React from "react"
-import { fetchChatModels } from "@/services/tldw-server"
+import { getCanonicalModelKey, getModelId, getModelProvider } from "@/hooks/playground/modelSelectorUtils"
 import {
   useCharacterFiltering,
   useCharacterInlineEdit,
@@ -32,9 +34,8 @@ import { useNavigate } from "react-router-dom"
 import { useSelectedCharacter } from "@/hooks/useSelectedCharacter"
 import { useIsConnected } from "@/hooks/useConnectionState"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
+import { tldwClient } from "@/services/tldw/TldwApiClient"
 import {
-  DEFAULT_CHARACTER_STORAGE_KEY,
-  defaultCharacterStorage,
   resolveCharacterSelectionId
 } from "@/utils/default-character-preference"
 import {
@@ -65,6 +66,8 @@ const LazyCharacterEditorForm = React.lazy(() =>
 type CharactersManagerProps = {
   forwardedNewButtonRef?: React.RefObject<HTMLButtonElement | null>
   autoOpenCreate?: boolean
+  routeFocus?: "expressions" | null
+  routeCharacterId?: string | null
 }
 
 type SharedCharacterFormProps = {
@@ -74,6 +77,8 @@ type SharedCharacterFormProps = {
   worldBookFieldContext: {
     options: CharacterWorldBookOption[]
     loading: boolean
+    error?: boolean
+    retry?: () => void
     editCharacterNumericId: number | null
   }
   isSubmitting: boolean
@@ -86,9 +91,28 @@ type SharedCharacterFormProps = {
   onFinish: (values: Record<string, any>) => void
 }
 
+const normalizeRouteCharacterId = (value: string | null | undefined): string | null => {
+  const trimmed = typeof value === "string" ? value.trim() : ""
+  return trimmed || null
+}
+
+const routeCharacterIdMatches = (record: any, routeCharacterId: string): boolean => {
+  const candidateIds = [record?.id, record?.slug, record?.name]
+    .map((value) => {
+      if (typeof value === "string") return value.trim()
+      if (typeof value === "number" && Number.isFinite(value)) return String(value)
+      return ""
+    })
+    .filter(Boolean)
+
+  return candidateIds.includes(routeCharacterId)
+}
+
 export const CharactersManager: React.FC<CharactersManagerProps> = ({
   forwardedNewButtonRef,
-  autoOpenCreate = false
+  autoOpenCreate = false,
+  routeFocus = null,
+  routeCharacterId = null
 }) => {
   const { t } = useTranslation(["settings", "common"])
   const qc = useQueryClient()
@@ -99,17 +123,11 @@ export const CharactersManager: React.FC<CharactersManagerProps> = ({
   const [createForm] = Form.useForm()
   const [editForm] = Form.useForm()
   const [, setSelectedCharacter] = useSelectedCharacter<any>(null)
-  const [defaultCharacterSelection, setDefaultCharacterSelection] =
-    useStorage<any | null>(
-      {
-        key: DEFAULT_CHARACTER_STORAGE_KEY,
-        instance: defaultCharacterStorage
-      },
-      null
-    )
+  const [defaultCharacterSelection, setDefaultCharacterSelection, defaultCharacterMeta] = useDefaultCharacterSelection()
   const createNameRef = React.useRef<InputRef>(null)
   const editNameRef = React.useRef<InputRef>(null)
   const hasPreloadedCharacterEditorRef = React.useRef(false)
+  const routeFocusHandledRef = React.useRef<string | null>(null)
 
   // --- Extracted hooks ---
   const filtering = useCharacterFiltering({ t })
@@ -225,11 +243,7 @@ export const CharactersManager: React.FC<CharactersManagerProps> = ({
   // serverQueryRolloutFlag moved to useCharacterData
 
   // Fetch models to get provider for selected model
-  const { data: generationModels } = useQuery<Array<{ model: string; provider?: string }>>({
-    queryKey: ["getModelsForFieldGeneration"],
-    queryFn: () => fetchChatModels({ returnEmpty: true }),
-    staleTime: 5 * 60 * 1000 // 5 minutes
-  })
+  const { data: generationModels } = useChatModelCatalog()
 
   // Get the provider for the selected generation model
   const selectedGenModelProvider = React.useMemo(() => {
@@ -243,12 +257,9 @@ export const CharactersManager: React.FC<CharactersManagerProps> = ({
       (generationModels || [])
         .filter((model) => typeof model.model === "string" && model.model.trim())
         .map((model) => {
-          const modelName = model.model.trim()
           return {
-            value: modelName,
-            label: model.provider
-              ? `${modelName} (${model.provider})`
-              : modelName
+            value: getCanonicalModelKey(model),
+            label: `${getModelId(model)} (${getModelProvider(model)})`
           }
         }),
     [generationModels]
@@ -260,7 +271,6 @@ export const CharactersManager: React.FC<CharactersManagerProps> = ({
   const activeQuickChatModel =
     quickChatModelOverride ||
     selectedChatModel ||
-    quickChatModelOptions[0]?.value ||
     null
 
   const quickChat = useCharacterQuickChat({
@@ -270,12 +280,15 @@ export const CharactersManager: React.FC<CharactersManagerProps> = ({
     availableModels: generationModels ?? []
   })
   const {
-    quickChatCharacter, setQuickChatCharacter,
-    quickChatMessages, setQuickChatMessages,
+    quickChatCharacter,
+    quickChatMessages,
     quickChatDraft, setQuickChatDraft,
-    quickChatSessionId, setQuickChatSessionId,
+    quickChatSessionId,
     quickChatSending,
-    quickChatError, setQuickChatError,
+    quickChatNeedsReview,
+    quickChatReadiness, quickChatOwnerReady, quickChatCardReady, quickChatCanRetry, quickChatLoading, quickChatCopied,
+    retryQuickChat, copyQuickChatDraft,
+    quickChatError,
     openQuickChat,
     closeQuickChat,
     sendQuickChatMessage,
@@ -286,8 +299,7 @@ export const CharactersManager: React.FC<CharactersManagerProps> = ({
     React.useState<CharacterChatIntentBlocker | null>(null)
   const clearChatIntentBlocker = React.useCallback(async () => {
     setChatIntentBlocker(null)
-    await setSelectedCharacter(null)
-  }, [setSelectedCharacter])
+  }, [])
 
   const versionHistory = useCharacterVersionHistory({ t, notification, qc, confirmDanger })
   const {
@@ -590,53 +602,52 @@ export const CharactersManager: React.FC<CharactersManagerProps> = ({
     onValuesChange,
     onFinish
   }: SharedCharacterFormProps) => (
-    <React.Suspense fallback={null}>
-      <LazyCharacterEditorForm
-        t={t}
-        form={form}
-        mode={mode}
-        initialValues={initialValues}
-        worldBookFieldContext={worldBookFieldContext}
-        isSubmitting={isSubmitting}
-        submitButtonClassName={submitButtonClassName}
-        submitPendingLabel={submitPendingLabel}
-        submitIdleLabel={submitIdleLabel}
-        showPreview={showPreview}
-        onTogglePreview={onTogglePreview}
-        onValuesChange={onValuesChange}
-        onFinish={onFinish}
-        generatingField={generatingField}
-        isGenerating={isGenerating}
-        handleGenerateField={handleGenerateField}
-        showSystemPromptExample={
-          mode === "create"
-            ? showCreateSystemPromptExample
-            : showEditSystemPromptExample
-        }
-        setShowSystemPromptExample={
-          mode === "create"
-            ? setShowCreateSystemPromptExample
-            : setShowEditSystemPromptExample
-        }
-        markModeDirty={markModeDirty}
-        popularTags={popularTags}
-        tagOptionsWithCounts={tagOptionsWithCounts}
-        characterFolderOptions={characterFolderOptions}
-        characterFolderOptionsLoading={characterFolderOptionsLoading}
-        showAdvanced={mode === "create" ? showCreateAdvanced : showEditAdvanced}
-        setShowAdvanced={
-          mode === "create" ? setShowCreateAdvanced : setShowEditAdvanced
-        }
-        advancedSections={
-          mode === "create" ? createAdvancedSections : editAdvancedSections
-        }
-        setAdvancedSections={
-          mode === "create" ? setCreateAdvancedSections : setEditAdvancedSections
-        }
-        createNameRef={createNameRef}
-        editNameRef={editNameRef}
-      />
-    </React.Suspense>
+    // Suspend the dialog until its Form connects, before exposing reset/cancel controls.
+    <LazyCharacterEditorForm
+      t={t}
+      form={form}
+      mode={mode}
+      initialValues={initialValues}
+      worldBookFieldContext={worldBookFieldContext}
+      isSubmitting={isSubmitting}
+      submitButtonClassName={submitButtonClassName}
+      submitPendingLabel={submitPendingLabel}
+      submitIdleLabel={submitIdleLabel}
+      showPreview={showPreview}
+      onTogglePreview={onTogglePreview}
+      onValuesChange={onValuesChange}
+      onFinish={onFinish}
+      generatingField={generatingField}
+      isGenerating={isGenerating}
+      handleGenerateField={handleGenerateField}
+      showSystemPromptExample={
+        mode === "create"
+          ? showCreateSystemPromptExample
+          : showEditSystemPromptExample
+      }
+      setShowSystemPromptExample={
+        mode === "create"
+          ? setShowCreateSystemPromptExample
+          : setShowEditSystemPromptExample
+      }
+      markModeDirty={markModeDirty}
+      popularTags={popularTags}
+      tagOptionsWithCounts={tagOptionsWithCounts}
+      characterFolderOptions={characterFolderOptions}
+      characterFolderOptionsLoading={characterFolderOptionsLoading}
+      showAdvanced={mode === "create" ? showCreateAdvanced : showEditAdvanced}
+      setShowAdvanced={
+        mode === "create" ? setShowCreateAdvanced : setShowEditAdvanced
+      }
+      advancedSections={
+        mode === "create" ? createAdvancedSections : editAdvancedSections
+      }
+      setAdvancedSections={
+        mode === "create" ? setCreateAdvancedSections : setEditAdvancedSections
+      }
+      createNameRef={createNameRef}
+      editNameRef={editNameRef}
+    />
   )
 
   // Apply generated data to form
@@ -769,7 +780,8 @@ export const CharactersManager: React.FC<CharactersManagerProps> = ({
     editForm,
     defaultCharacterSelection,
     setDefaultCharacterSelection,
-    defaultCharacterId
+    defaultCharacterId,
+    defaultCharacterPreference: defaultCharacterMeta.preference
   })
   const {
     status,
@@ -783,6 +795,8 @@ export const CharactersManager: React.FC<CharactersManagerProps> = ({
     previewCharacterWorldBooks,
     previewCharacterWorldBooksLoading,
     worldBookOptionsLoading,
+    worldBookOptionsError,
+    refetchWorldBookOptions,
     worldBookOptions,
     tagUsageData,
     allTags,
@@ -822,6 +836,7 @@ export const CharactersManager: React.FC<CharactersManagerProps> = ({
     editId,
     setEditId,
     editVersion,
+    setEditVersion,
     editCharacterNumericId,
     setOpen,
     setOpenEdit,
@@ -843,6 +858,7 @@ export const CharactersManager: React.FC<CharactersManagerProps> = ({
     clearEditDraft,
     data,
     effectiveDefaultCharacterId,
+    writeDefaultCharacterPreference: defaultCharacterMeta.writePreference,
     defaultCharacterSelection,
     setDefaultCharacterSelection,
     activeChatModel: selectedChatModel,
@@ -908,6 +924,70 @@ export const CharactersManager: React.FC<CharactersManagerProps> = ({
     },
     [handleEdit]
   )
+
+  React.useEffect(() => {
+    if (routeFocus !== "expressions") return
+
+    const requestedCharacterId = normalizeRouteCharacterId(routeCharacterId)
+    const requestKey = requestedCharacterId
+      ? `edit:${requestedCharacterId}:expressions`
+      : "create:expressions"
+
+    if (routeFocusHandledRef.current === requestKey) return
+
+    if (!requestedCharacterId) {
+      if (!open && !openEdit && !conversationsOpen) {
+        routeFocusHandledRef.current = requestKey
+        openCreateModal()
+        setShowCreateAdvanced(true)
+        setCreateAdvancedSections((current) => ({ ...current, metadata: true }))
+      }
+      return
+    }
+
+    const openFocusedEdit = (record: any) => {
+      if (!record) return
+      handleEditWithPrefetch(record)
+      setShowEditAdvanced(true)
+      setEditAdvancedSections((current) => ({ ...current, metadata: true }))
+    }
+
+    const focusedCharacter = (data || []).find((record) =>
+      routeCharacterIdMatches(record, requestedCharacterId)
+    )
+
+    routeFocusHandledRef.current = requestKey
+    if (focusedCharacter) {
+      openFocusedEdit(focusedCharacter)
+      return
+    }
+
+    void tldwClient
+      .getCharacter(requestedCharacterId)
+      .then((record) => {
+        if (routeFocusHandledRef.current === requestKey) {
+          openFocusedEdit(record)
+        }
+      })
+      .catch(() => {
+        if (routeFocusHandledRef.current === requestKey) {
+          routeFocusHandledRef.current = null
+        }
+      })
+  }, [
+    conversationsOpen,
+    data,
+    handleEditWithPrefetch,
+    open,
+    openCreateModal,
+    openEdit,
+    routeCharacterId,
+    routeFocus,
+    setCreateAdvancedSections,
+    setEditAdvancedSections,
+    setShowCreateAdvanced,
+    setShowEditAdvanced
+  ])
 
   React.useEffect(() => {
     if (open) {
@@ -1223,6 +1303,16 @@ export const CharactersManager: React.FC<CharactersManagerProps> = ({
         quickChatDraft={quickChatDraft}
         setQuickChatDraft={setQuickChatDraft}
         quickChatSending={quickChatSending}
+        quickChatSessionId={quickChatSessionId}
+        quickChatNeedsReview={quickChatNeedsReview}
+        quickChatReadiness={quickChatReadiness}
+        quickChatOwnerReady={quickChatOwnerReady}
+        quickChatCardReady={quickChatCardReady}
+        quickChatCanRetry={quickChatCanRetry}
+        quickChatLoading={quickChatLoading}
+        quickChatCopied={quickChatCopied}
+        retryQuickChat={retryQuickChat}
+        copyQuickChatDraft={copyQuickChatDraft}
         sendQuickChatMessage={sendQuickChatMessage}
         handlePromoteQuickChat={handlePromoteQuickChat}
         // full-chat intent blocker
@@ -1302,6 +1392,8 @@ export const CharactersManager: React.FC<CharactersManagerProps> = ({
         dismissEditDraft={dismissEditDraft}
         worldBookOptions={worldBookOptions}
         worldBookOptionsLoading={worldBookOptionsLoading}
+        worldBookOptionsError={Boolean(worldBookOptionsError)}
+        retryWorldBookOptions={refetchWorldBookOptions}
         // generation
         isGenerating={isGenerating}
         generatingField={generatingField}

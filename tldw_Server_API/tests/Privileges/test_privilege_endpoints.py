@@ -5,10 +5,11 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.api.v1.endpoints import privileges as privileges_endpoint
 from tldw_Server_API.app.main import app as fastapi_app
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool
+from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 from tldw_Server_API.app.core.PrivilegeMaps.introspection import DependencyMetadata, RouteMetadata
 from tldw_Server_API.app.core.PrivilegeMaps.service import PrivilegeMapService
 from tldw_Server_API.app.core.PrivilegeMaps.snapshots import PrivilegeSnapshotStore, get_privilege_snapshot_store
@@ -19,8 +20,18 @@ class InMemoryTrendStore:
     def __init__(self) -> None:
         self.snapshots = []
 
-    async def record_snapshot(self, *, scope, group_by, catalog_version, generated_at, buckets, team_id=None):  # type: ignore[no-untyped-def]
-        self.snapshots.append((scope, group_by, generated_at, buckets, team_id))
+    async def record_snapshot(
+        self,
+        *,
+        scope,
+        group_by,
+        catalog_version,
+        generated_at,
+        buckets,
+        team_id=None,
+        org_id=None,
+    ):  # type: ignore[no-untyped-def]
+        self.snapshots.append((scope, group_by, generated_at, buckets, team_id, org_id))
 
     async def compute_trends(self, *, scope, group_by, bucket_counts, window_start, window_end, team_id=None, org_id=None):  # type: ignore[no-untyped-def]
         trends = []
@@ -156,12 +167,12 @@ class FakePrivilegeMapService(PrivilegeMapService):
 
 
 @pytest.fixture()
-def privilege_test_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def privilege_test_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fresh_services):
     fake_service = FakePrivilegeMapService()
     db_path = tmp_path / "privilege_snapshots.db"
     monkeypatch.setenv("DATABASE_URL", db_path.as_uri())
     monkeypatch.setenv("PRIVILEGE_METADATA_VALIDATE_ON_STARTUP", "0")
-    asyncio.run(reset_db_pool())
+    reset_settings()
     snapshot_store = PrivilegeSnapshotStore()
 
     async def seed_snapshots():
@@ -276,7 +287,6 @@ def privilege_test_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         yield client
 
     asyncio.run(snapshot_store.clear())
-    asyncio.run(reset_db_pool())
     fastapi_app.dependency_overrides.clear()
 
 
@@ -496,6 +506,28 @@ def test_create_snapshot_org(privilege_test_client: TestClient):
     payload = response.json()
     assert payload["target_scope"] == "org"
     assert payload["summary"]["users"] >= 1
+
+
+def test_create_snapshot_sync_ids_are_collision_resistant(privilege_test_client: TestClient, monkeypatch):
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 1, 1, 12, 0, 0, tzinfo=tz or timezone.utc)
+
+    monkeypatch.setattr(privileges_endpoint, "datetime", FixedDateTime)
+
+    first = privilege_test_client.post(
+        "/api/v1/privileges/snapshots",
+        json={"target_scope": "org", "org_id": "acme"},
+    )
+    second = privilege_test_client.post(
+        "/api/v1/privileges/snapshots",
+        json={"target_scope": "org", "org_id": "acme"},
+    )
+
+    assert first.status_code == 201
+    assert second.status_code == 201
+    assert first.json()["snapshot_id"] != second.json()["snapshot_id"]
 
 
 def test_org_requires_admin_claim(privilege_test_client: TestClient):

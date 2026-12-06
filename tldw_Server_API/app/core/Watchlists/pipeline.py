@@ -46,31 +46,32 @@ from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.Collections.embedding_queue import enqueue_embeddings_job_for_item
 from tldw_Server_API.app.core.Collections.utils import hash_text_sha256, truncate_text, word_count
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
-from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository
-from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
-from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository, managed_media_database
+from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import SourceRow, WatchlistsDatabase
-from tldw_Server_API.app.core.Personalization.companion_activity import build_watchlist_item_added_activity
 from tldw_Server_API.app.core.feature_flags import is_personalization_enabled
+from tldw_Server_API.app.core.Personalization.companion_activity import build_watchlist_item_added_activity
+from tldw_Server_API.app.core.testing import env_flag_enabled, is_test_mode
+from tldw_Server_API.app.core.Watchlists.briefing_contract import (
+    get_briefing_contract,
+)
+from tldw_Server_API.app.core.Watchlists.content_alerts import evaluate_content_alert_rules_for_item
 from tldw_Server_API.app.core.Watchlists.fetchers import (
     fetch_rss_feed,
     fetch_rss_feed_history,
     fetch_site_article_async,
     fetch_site_items_with_rules,
 )
-from tldw_Server_API.app.core.Watchlists.content_alerts import evaluate_content_alert_rules_for_item
 from tldw_Server_API.app.core.Watchlists.filters import evaluate_filters, normalize_filters
-from tldw_Server_API.app.core.testing import env_flag_enabled, is_test_mode
 
 try:
-    import bleach as _bleach  # type: ignore
+    import bleach as _bleach  # type: ignore[import-untyped]
 except ImportError:  # pragma: no cover
     _bleach = None  # type: ignore[assignment]
 
 _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS = (
-    asyncio.CancelledError,
     asyncio.TimeoutError,
     AssertionError,
     AttributeError,
@@ -89,6 +90,35 @@ _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS = (
     UnicodeDecodeError,
     json.JSONDecodeError,
 )
+
+
+async def org_requires_include_default() -> bool:
+    """Whether the active org requires include rules by default; else the env default.
+
+    Read from the org's metadata (nested ``watchlists.require_include_default`` or flat
+    ``watchlists_require_include_default``), falling back to
+    WATCHLISTS_REQUIRE_INCLUDE_DEFAULT.
+    """
+    try:
+        scope = get_scope()
+        org_id = getattr(scope, "effective_org_id", None) if scope else None
+        if org_id is not None:
+            from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
+
+            meta = await AuthnzOrgsTeamsRepo(db_pool=await get_db_pool()).get_organization_metadata(int(org_id))
+            if meta:
+                nested = meta.get("watchlists")
+                if isinstance(nested, dict) and isinstance(nested.get("require_include_default"), bool):
+                    return bool(nested["require_include_default"])
+                flat = meta.get("watchlists_require_include_default")
+                if isinstance(flat, bool):
+                    return flat
+    except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+        pass
+    try:
+        return env_flag_enabled("WATCHLISTS_REQUIRE_INCLUDE_DEFAULT")
+    except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+        return False
 
 
 def _utcnow_iso() -> str:
@@ -334,6 +364,86 @@ _FEED_RETENTION_MAX_ITEMS = int(os.getenv("COLLECTIONS_FEED_MAX_ITEMS", "0") or 
 _FEED_RETENTION_DAYS = int(os.getenv("COLLECTIONS_FEED_RETENTION_DAYS", "0") or "0")  # 0 = unlimited
 
 
+def _check_outcome(src: SourceRow, status: str) -> dict[str, Any]:
+    """Error count and last success after a check that reached the feed."""
+    if status.startswith("error"):
+        return {"consec_errors": int(getattr(src, "consec_errors", 0) or 0) + 1}
+    return {"consec_errors": 0, "last_success_at": _utcnow_iso()}
+
+
+def _record_failed_check(db: WatchlistsDatabase, src: SourceRow, status: str, error: str) -> str:
+    """Count a check that could not reach the feed, pausing the feed at the limit (ADR-116).
+
+    Returns the error for the run, which says so when the feed was paused.
+    """
+    errors = int(getattr(src, "consec_errors", 0) or 0) + 1
+    paused = errors >= _FEED_HEALTH_MAX_CONSEC_ERRORS
+    with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
+        db.update_source_scrape_meta(
+            int(src.id),
+            last_scraped_at=_utcnow_iso(),
+            status=status.replace("error", "paused", 1) if paused else status,
+            consec_errors=errors,
+            defer_until=(datetime.now(timezone.utc) + _compute_feed_backoff(errors)).isoformat(),
+            active=0 if paused else None,
+        )
+    if not paused:
+        return error
+    logger.warning(f"watchlists.health: paused source {src.id} after {errors} consecutive errors")
+    return f"{error}. Paused after {errors} failed checks in a row."
+
+
+def _paused_source_statuses(sources: list[SourceRow]) -> list[dict[str, Any]]:
+    """Run entries for feeds in scope that were paused for repeated errors."""
+    return [
+        {
+            "source_id": int(src.id),
+            "name": src.name,
+            "status": src.status,
+            "error": "Paused after repeated failed checks",
+            "items_found": 0,
+            "items_ingested": 0,
+        }
+        for src in sources
+        if not src.active and str(src.status or "").startswith("paused")
+    ]
+
+
+def _deferred_source_outcome(src: SourceRow) -> tuple[str, str | None]:
+    """Status and error for a source whose wait has not elapsed."""
+    consec_errors = int(getattr(src, "consec_errors", 0) or 0)
+    if not consec_errors:
+        return "deferred", None
+    # Waiting to retry a failing source is not the same as having nothing new.
+    return (
+        "error:backoff",
+        f"Waiting to retry after {consec_errors} failed attempts; next try after {src.defer_until}",
+    )
+
+
+def _processing_failure_outcome(failed: int, ingested: int) -> tuple[str, str]:
+    """Status and error for a source with articles that could not be read or saved."""
+    if ingested > 0:
+        return "partial:extraction", f"{failed} of {failed + ingested} articles could not be read"
+    return "error:processing", f"{failed} article(s) could not be read or saved"
+
+
+def _run_outcome(source_statuses: list[dict[str, Any]], items_ingested: int) -> tuple[str, int]:
+    """Terminal run status and the number of sources with problems (ADR-109)."""
+    statuses = [str(entry.get("status") or "") for entry in source_statuses]
+    source_errors = sum(status.startswith(("error", "partial:")) for status in statuses)
+    if not source_errors:
+        # Nothing was checked when every feed is paused, so it cannot be a success (ADR-116).
+        all_paused = bool(statuses) and all(status.startswith("paused") for status in statuses)
+        return ("failed", len(statuses)) if all_paused else ("succeeded", 0)
+    # Failing sources still leave something to brief on when the run collected an item
+    # or reached at least one source.
+    usable = items_ingested > 0 or any(
+        status == "ok" or status.startswith("not_modified") for status in statuses
+    )
+    return ("partial" if usable else "failed"), source_errors
+
+
 def _apply_feed_retention(collections_db: CollectionsDatabase, origin: str, src) -> None:
     """Apply per-source retention policy after successful ingestion."""
     try:
@@ -483,7 +593,9 @@ def _maybe_promote_feed_schedule(
         logger.debug(f"collections schedule promote sync failed for job {getattr(job, 'id', '?')}: {exc}")
 
 
-def _select_sources_for_scope(db: WatchlistsDatabase, scope: dict[str, Any]) -> list[SourceRow]:
+def _select_sources_for_scope(
+    db: WatchlistsDatabase, scope: dict[str, Any], *, active_only: bool = True
+) -> list[SourceRow]:
     """Resolve sources given a job scope.
 
     Scope semantics (minimal):
@@ -493,10 +605,11 @@ def _select_sources_for_scope(db: WatchlistsDatabase, scope: dict[str, Any]) -> 
     """
     selected: dict[int, SourceRow] = {}
     # Explicit IDs
-    for sid in map(int, scope.get("sources", []) or []):
+    for raw_sid in scope.get("sources", []) or []:
         try:
+            sid = int(raw_sid)
             r = db.get_source(sid)
-            if int(r.active or 0) == 1:
+            if not active_only or int(r.active or 0) == 1:
                 selected[int(r.id)] = r
         except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
             continue
@@ -505,163 +618,72 @@ def _select_sources_for_scope(db: WatchlistsDatabase, scope: dict[str, Any]) -> 
     if tag_names:
         rows, _ = db.list_sources(q=None, tag_names=tag_names, limit=10000, offset=0)
         for r in rows:
-            if int(r.active or 0) == 1:
+            if not active_only or int(r.active or 0) == 1:
                 selected[int(r.id)] = r
     # Groups
-    group_ids = scope.get("groups") or []
+    group_ids: list[int] = []
+    for raw_gid in scope.get("groups", []) or []:
+        try:
+            gid = int(raw_gid)
+        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+            continue
+        if gid > 0:
+            group_ids.append(gid)
     if group_ids:
         try:
-            rows = db.list_sources_by_group_ids(group_ids)
+            rows = db.list_sources_by_group_ids(group_ids, active_only=active_only, limit=10000)
             for r in rows:
-                if int(r.active or 0) == 1:
+                if not active_only or int(r.active or 0) == 1:
                     selected[int(r.id)] = r
         except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
             pass
     return list(selected.values())
 
 
-async def _maybe_auto_generate_output(
-    *,
-    db: WatchlistsDatabase,
-    collections_db: CollectionsDatabase,
-    user_id: int,
-    run,
-    job,
-    job_output_prefs: dict[str, Any],
-    stats: dict[str, Any],
-) -> int | None:
-    """Generate a briefing output automatically if configured in job output_prefs.
+def _resolve_watchlist_tenant_id(explicit_tenant_id: str | None) -> str:
+    if isinstance(explicit_tenant_id, str) and explicit_tenant_id.strip():
+        return explicit_tenant_id.strip()
+    try:
+        scope = get_scope()
+        org_id = getattr(scope, "effective_org_id", None) if scope else None
+        if org_id is not None:
+            return f"org_{int(org_id)}"
+    except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
+        pass
+    return "default"
 
-    Returns the output artifact ID, or None if skipped.
-    """
-    auto_cfg = job_output_prefs.get("auto_output")
-    if not isinstance(auto_cfg, dict) or not auto_cfg.get("enabled"):
-        return None
-    if stats.get("items_ingested", 0) <= 0:
-        return None
 
-    # Lazy imports to avoid circular dependencies
-    from tldw_Server_API.app.core.Watchlists import template_store
-    from tldw_Server_API.app.services.outputs_service import (
-        _build_output_filename,
-        _outputs_dir_for_user,
-        _resolve_output_path_for_user,
-        build_items_context_from_content_items,
-        render_output_template,
-    )
-
-    items_rows, _ = db.list_items(run_id=run.id, status="ingested", limit=1000, offset=0)
-    if not items_rows:
-        return None
-
-    output_type = str(auto_cfg.get("type", "briefing_markdown"))
-    template_name = auto_cfg.get("template_name")
-    if not template_name:
-        template_defaults = job_output_prefs.get("template") or {}
-        template_name = template_defaults.get("default_name")
-
-    # Resolve template content
-    template_content: str | None = None
-    template_format = "md"
-    if template_name:
-        try:
-            tpl = template_store.load_template(str(template_name))
-            template_content = tpl.content
-            template_format = tpl.format or "md"
-        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-            logger.debug(f"auto-output: template {template_name!r} not found, using default")
-
-    # Build context (reuses shared helper for consistent dict shape)
-    job_name = getattr(job, "name", None) or f"Job-{getattr(job, 'id', '?')}"
-    title = f"{job_name}-Auto-{run.id}"
-    items_payload = build_items_context_from_content_items(items_rows)
-
-    if template_content:
-        context = {
-            "title": title,
-            "generated_at": _utcnow_iso(),
-            "items": items_payload,
-            "item_count": len(items_payload),
+def _fulfillment_stats_projection(result: Any) -> dict[str, Any]:
+    """Return the compact run-stats compatibility view of an occurrence."""
+    projection: dict[str, Any] = {
+        "briefing_occurrence": {
+            "id": result.occurrence_id,
+            "artifact_status": result.artifact_status,
+            "delivery_status": result.delivery_status,
+            "output_id": result.output_id,
+            "audio_task_id": result.audio_task_id,
+            "selected_count": result.selected_count,
+            "omitted_count": result.omitted_count,
         }
-        rendered = render_output_template(template_content, context)
-    else:
-        # Default markdown briefing
-        lines = [f"# {title}", ""]
-        for idx, itm in enumerate(items_payload, 1):
-            item_title = itm.get("title") or "Untitled"
-            item_url = itm.get("url") or ""
-            item_summary = itm.get("summary") or ""
-            if item_url:
-                lines.append(f"{idx}. [{item_title}]({item_url})")
-            else:
-                lines.append(f"{idx}. {item_title}")
-            if item_summary:
-                lines.append(f"   {item_summary[:200]}")
-            lines.append("")
-        rendered = "\n".join(lines)
-
-    # Write file
-    out_dir = _outputs_dir_for_user(user_id)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    filename = _build_output_filename(title, "auto", ts, template_format)
-    path = _resolve_output_path_for_user(user_id, filename)
-    path.write_text(rendered, encoding="utf-8")
-
-    # Persist artifact
-    metadata = {
-        "item_count": len(items_payload),
-        "format": template_format,
-        "type": output_type,
-        "origin": "watchlists",
-        "generation_mode": "auto_output",
-        "auto_output": True,
-        "run_id": run.id,
-        "job_id": getattr(job, "id", None),
     }
-    artifact = collections_db.create_output_artifact(
-        type_=output_type,
-        title=title,
-        format_=template_format,
-        storage_path=filename,
-        metadata_json=json.dumps(metadata),
-        job_id=getattr(job, "id", None),
-        run_id=run.id,
-    )
-    return artifact.id
-
-
-def _update_auto_output_audio_metadata(
-    collections_db: CollectionsDatabase,
-    output_id: int,
-    audio_result: Any,
-) -> None:
-    """Attach audio trigger state to an auto-generated output artifact."""
-    from tldw_Server_API.app.core.Watchlists.audio_briefing_workflow import (
-        apply_audio_briefing_result_metadata,
-    )
-
-    row = collections_db.get_output_artifact(output_id)
-    metadata: dict[str, Any] = {}
-    raw_metadata = getattr(row, "metadata_json", None)
-    if raw_metadata:
-        try:
-            parsed = json.loads(raw_metadata)
-            if isinstance(parsed, dict):
-                metadata = parsed
-        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-            metadata = {}
-    apply_audio_briefing_result_metadata(metadata, audio_result, requested=True)
-    collections_db.update_output_artifact_metadata(
-        output_id,
-        metadata_json=json.dumps(metadata),
-    )
+    if result.output_id is not None:
+        projection["auto_output_id"] = result.output_id
+    audio_stage = result.stages.get("compose_audio_script", {})
+    if result.audio_task_id:
+        projection["audio_briefing_task_id"] = result.audio_task_id
+        projection["audio_briefing_status"] = "queued"
+    elif audio_stage.get("status") == "failed":
+        projection["audio_briefing_status"] = audio_stage.get("trigger_status") or "failed"
+        if audio_stage.get("code"):
+            projection["audio_briefing_reason"] = audio_stage["code"]
+    return projection
 
 
 async def run_watchlist_job(
     user_id: int,
     job_id: int,
     *,
+    tenant_id: str | None = None,
     source_ids_override: list[int] | None = None,
     capture_companion_activity: bool = False,
     companion_route: str | None = None,
@@ -675,6 +697,7 @@ async def run_watchlist_job(
     job = db.get_job(job_id)
     is_first_run = bool(not getattr(job, "last_run_at", None))
     run = db.create_run(job_id=job_id, status="running")
+    effective_tenant_id = _resolve_watchlist_tenant_id(tenant_id)
 
     job_output_prefs: dict[str, Any] = {}
     try:
@@ -701,6 +724,7 @@ async def run_watchlist_job(
         persist_to_media_db = bool(job_output_prefs.get("persist_to_media_db"))
 
     stack = contextlib.ExitStack()
+    collection_succeeded = False
     try:
         # Resolve per-user media DB path and instantiate when requested
         mdb = None
@@ -742,10 +766,10 @@ async def run_watchlist_job(
                 seen_override.add(source_id)
                 override_ids.append(source_id)
 
-        if override_ids:
-            sources = _select_sources_for_scope(db, {"sources": override_ids})
-        else:
-            sources = _select_sources_for_scope(db, scope or {})
+        in_scope = _select_sources_for_scope(
+            db, {"sources": override_ids} if override_ids else scope or {}, active_only=False
+        )
+        sources = [src for src in in_scope if src.active]
 
         items_found = 0
         items_ingested = 0
@@ -775,44 +799,8 @@ async def run_watchlist_job(
             job_filters = []
             job_require_include = None
 
-        async def _org_require_include_default() -> bool:
-            # Read from active org metadata when available; fallback to env var
-            try:
-                scope = get_scope()
-                org_id = getattr(scope, "effective_org_id", None) if scope else None
-                if org_id is not None:
-                    pool = await get_db_pool()
-                    row = await pool.fetchone("SELECT metadata FROM organizations WHERE id = ?", int(org_id))
-                    if row is not None:
-                        meta = row.get("metadata")
-                        try:
-                            import json as _json
-                            if isinstance(meta, str):
-                                meta_dict = _json.loads(meta)
-                            elif isinstance(meta, (dict,)):
-                                meta_dict = meta
-                            else:
-                                meta_dict = None
-                            if isinstance(meta_dict, dict):
-                                # Accept either nested or flat key
-                                if isinstance(meta_dict.get("watchlists"), dict):
-                                    val = meta_dict.get("watchlists", {}).get("require_include_default")
-                                    if isinstance(val, bool):
-                                        return val
-                                flat = meta_dict.get("watchlists_require_include_default")
-                                if isinstance(flat, bool):
-                                    return flat
-                        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                            pass
-            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                pass
-            try:
-                return env_flag_enabled("WATCHLISTS_REQUIRE_INCLUDE_DEFAULT")
-            except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS:
-                return False
-
         include_rules_exist = any((str(f.get("action")) == "include") for f in job_filters)
-        org_default = await _org_require_include_default()
+        org_default = await org_requires_include_default()
         effective_require_include = job_require_include if (job_require_include is not None) else org_default
         include_gating_active = bool(effective_require_include and include_rules_exist)
 
@@ -834,7 +822,7 @@ async def run_watchlist_job(
         history_pages_total = 0
         history_any_stop = False
         history_used = False
-        source_statuses: list[dict[str, Any]] = []
+        source_statuses = _paused_source_statuses(in_scope)
 
         for src in sources:
             source_companion_events: list[dict[str, Any]] = []
@@ -863,7 +851,7 @@ async def run_watchlist_job(
                         defer_dt = _dt.fromisoformat(str(src.defer_until))
                         if now_utc < defer_dt:
                             # still deferred
-                            source_status = "deferred"
+                            source_status, source_error = _deferred_source_outcome(src)
                             continue
                         # past due: clear defer
                         with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
@@ -908,11 +896,16 @@ async def run_watchlist_job(
                             )
                         if status == "ingested":
                             try:
-                                target_watchlist_id = getattr(job, "watchlist_id", None)
-                                if target_watchlist_id is None:
-                                    source_watchlist_ids = db.list_source_watchlist_ids(int(_src.id))
-                                    target_watchlist_id = source_watchlist_ids[0] if source_watchlist_ids else None
-                                if target_watchlist_id is not None:
+                                if override_ids:
+                                    # Source refreshes use their memberships, not the system job's imported scope.
+                                    target_watchlist_ids = db.list_source_watchlist_ids(int(_src.id))
+                                else:
+                                    target_watchlist_id = getattr(job, "watchlist_id", None)
+                                    if target_watchlist_id is None:
+                                        source_watchlist_ids = db.list_source_watchlist_ids(int(_src.id))
+                                        target_watchlist_id = source_watchlist_ids[0] if source_watchlist_ids else None
+                                    target_watchlist_ids = [target_watchlist_id] if target_watchlist_id is not None else []
+                                for target_watchlist_id in target_watchlist_ids:
                                     evaluate_content_alert_rules_for_item(
                                         db,
                                         watchlist_id=int(target_watchlist_id),
@@ -983,7 +976,7 @@ async def run_watchlist_job(
                                 etag=getattr(src, "etag", None),
                                 last_modified=getattr(src, "last_modified", None),
                                 timeout=8.0,
-                                tenant_id="default",
+                                tenant_id=effective_tenant_id,
                                 strategy=hist_strategy,
                                 max_pages=hist_max_pages,
                                 per_page_limit=hist_per_page,
@@ -997,7 +990,7 @@ async def run_watchlist_job(
                                 etag=getattr(src, "etag", None),
                                 last_modified=getattr(src, "last_modified", None),
                                 timeout=8.0,
-                                tenant_id="default",
+                                tenant_id=effective_tenant_id,
                             )
                     status = int(res.get("status", 0) or 0)
                     if status == 304:
@@ -1046,6 +1039,7 @@ async def run_watchlist_job(
                                 status=("not_modified" if defer_until_val is None else f"not_modified_backoff:{secs}"),
                                 defer_until=defer_until_val,
                                 consec_not_modified=new_count,
+                                **_check_outcome(src, "not_modified"),
                             )
                         source_status = "not_modified" if defer_until_val is None else f"not_modified_backoff:{secs}"
                         continue
@@ -1062,29 +1056,11 @@ async def run_watchlist_job(
                     if status // 100 != 2:
                         # error path — track consecutive errors and apply backoff
                         source_status = f"error:{status}"
-                        source_error = f"HTTP {status}"
-                        with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
-                            prev_errors = int(getattr(src, "consec_errors", 0) or 0)
-                            new_errors = prev_errors + 1
-                            backoff_until = (datetime.utcnow().replace(tzinfo=timezone.utc) + _compute_feed_backoff(new_errors)).isoformat()
-                            health = _feed_health_status(new_errors, bool(getattr(src, "active", 1)))
-                            auto_disable = new_errors >= _FEED_HEALTH_MAX_CONSEC_ERRORS
-                            db.update_source_scrape_meta(
-                                int(src.id),
-                                last_scraped_at=_utcnow_iso(),
-                                status=f"error:{status}",
-                                consec_errors=new_errors,
-                                defer_until=backoff_until,
-                                active=0 if auto_disable else None,
-                            )
-                            if auto_disable:
-                                logger.warning(f"watchlists.health: auto-disabled source {src.id} after {new_errors} consecutive errors")
+                        source_error = _safe_source_error_text(res.get("error") or f"HTTP {status}")
+                        source_error = _record_failed_check(db, src, source_status, source_error)
                         continue
 
-                    # 200 OK — reset error tracking
-                    if res.get("etag") is not None or res.get("last_modified") is not None:
-                        with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
-                            db.update_source_scrape_meta(int(src.id), etag=res.get("etag"), last_modified=res.get("last_modified"), consec_not_modified=0, consec_errors=0)
+                    processing_failure_count = 0
                     # Accumulate history counters for run stats when applicable
                     try:
                         if isinstance(res.get("pages_fetched"), int):
@@ -1215,7 +1191,21 @@ async def run_watchlist_job(
                                 "content": it.get("summary") or "",
                                 "author": None,
                             }
-                        if not article:
+                        if not article or (
+                            not test_mode
+                            and (not isinstance(article.get("content"), str) or not article["content"].strip())
+                        ):
+                            processing_failure_count += 1
+                            _record_scraped(
+                                status="error",
+                                url=link,
+                                title=it.get("title"),
+                                summary=it.get("summary"),
+                                content=None,
+                                media_id=None,
+                                media_uuid=None,
+                                published_at=it.get("published"),
+                            )
                             continue
                         ingested_media_id: int | None = None
                         ingested_media_uuid: str | None = None
@@ -1320,6 +1310,7 @@ async def run_watchlist_job(
                                 published_at=it.get("published"),
                             )
                         else:
+                            processing_failure_count += 1
                             _record_scraped(
                                 status="error",
                                 url=article.get("url") or link,
@@ -1332,12 +1323,25 @@ async def run_watchlist_job(
                             )
                             continue
 
-                    # Update last_scraped_at/status for source
-                        with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
-                            db.update_source_scrape_meta(int(src.id), last_scraped_at=_utcnow_iso(), status="ok", consec_errors=0)
-
-                    # Apply retention policy if configured
+                        # Apply retention policy if configured
                         _apply_feed_retention(collections_db, collections_origin, src)
+
+                    if processing_failure_count:
+                        source_status, source_error = _processing_failure_outcome(
+                            processing_failure_count, items_ingested - source_items_ingested_start
+                        )
+                    if not _run_is_cancelled(db, run.id):
+                        # A failed item must remain fetchable on the next real retry.
+                        with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
+                            db.update_source_scrape_meta(
+                                int(src.id),
+                                last_scraped_at=_utcnow_iso(),
+                                status=source_status,
+                                etag=res.get("etag") if not processing_failure_count else None,
+                                last_modified=res.get("last_modified") if not processing_failure_count else None,
+                                consec_not_modified=0,
+                                **_check_outcome(src, source_status),
+                            )
 
                 elif src_type in {"site", "forum"}:
                     # Determine discovery preferences
@@ -1357,7 +1361,7 @@ async def run_watchlist_job(
                             scraped_items = await fetch_site_items_with_rules(
                                 base_url=str(scrape_rules.get("list_url") or src.url),
                                 rules=scrape_rules,
-                                tenant_id="default",
+                                tenant_id=effective_tenant_id,
                             )
                         except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as exc:
                             logger.debug(f"Scrape rules fetch failed for source {getattr(src, 'id', '?')}: {exc}")
@@ -1410,6 +1414,7 @@ async def run_watchlist_job(
 
                     items_found += len(urls_to_fetch)
                     extraction_failure_count = 0
+                    persistence_failure_count = 0
                     extraction_success_count = 0
                     for page_url in urls_to_fetch:
                         if _run_is_cancelled(db, run.id):
@@ -1455,7 +1460,10 @@ async def run_watchlist_job(
                             article["content"] = article.get("content") or prefetch.get("content") or prefetch.get("summary") or ""
                             if prefetch.get("author") and not article.get("author"):
                                 article["author"] = prefetch.get("author")
-                        if not article:
+                        if not article or (
+                            not test_mode
+                            and (not isinstance(article.get("content"), str) or not article["content"].strip())
+                        ):
                             extraction_failure_count += 1
                             _record_scraped(
                                 status="error",
@@ -1637,6 +1645,7 @@ async def run_watchlist_job(
                                 published_at=(prefetch.get("published") or prefetch.get("published_raw")) if prefetch else None,
                             )
                         else:
+                            persistence_failure_count += 1
                             _record_scraped(
                                 status="error",
                                 url=article.get("url") or page_url,
@@ -1657,8 +1666,16 @@ async def run_watchlist_job(
                         else:
                             source_status = "error:extraction"
                             source_error = f"No article content extracted from {extraction_failure_count} URL(s)"
+                    if persistence_failure_count:
+                        source_status = "error:processing"
+                        source_error = f"{extraction_failure_count} extraction and {persistence_failure_count} persistence failure(s)"
                     with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
-                        db.update_source_scrape_meta(int(src.id), last_scraped_at=_utcnow_iso(), status="ok", consec_errors=0)
+                        db.update_source_scrape_meta(
+                            int(src.id),
+                            last_scraped_at=_utcnow_iso(),
+                            status=source_status,
+                            **_check_outcome(src, source_status),
+                        )
                     # Apply retention policy if configured
                     _apply_feed_retention(collections_db, collections_origin, src)
                 else:
@@ -1673,21 +1690,7 @@ async def run_watchlist_job(
                 )
                 source_status = "error"
                 source_error = _safe_source_error_text(e) or type(e).__name__
-                with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
-                    prev_errors = int(getattr(src, "consec_errors", 0) or 0)
-                    new_errors = prev_errors + 1
-                    backoff_until = (datetime.utcnow().replace(tzinfo=timezone.utc) + _compute_feed_backoff(new_errors)).isoformat()
-                    auto_disable = new_errors >= _FEED_HEALTH_MAX_CONSEC_ERRORS
-                    db.update_source_scrape_meta(
-                        int(src.id),
-                        last_scraped_at=_utcnow_iso(),
-                        status="error",
-                        consec_errors=new_errors,
-                        defer_until=backoff_until,
-                        active=0 if auto_disable else None,
-                    )
-                    if auto_disable:
-                        logger.warning(f"watchlists.health: auto-disabled source {src.id} after {new_errors} consecutive errors")
+                source_error = _record_failed_check(db, src, source_status, source_error)
             finally:
                 source_statuses.append(
                     {
@@ -1712,11 +1715,7 @@ async def run_watchlist_job(
                             exc,
                         )
 
-        source_errors = sum(
-            1
-            for source_status_entry in source_statuses
-            if str(source_status_entry.get("status") or "").startswith(("error", "partial:"))
-        )
+        run_status, source_errors = _run_outcome(source_statuses, items_ingested)
         stats = {
             "items_found": items_found,
             "items_ingested": items_ingested,
@@ -1758,67 +1757,82 @@ async def run_watchlist_job(
             db.set_job_history(job_id=job_id, last_run_at=_utcnow_iso(), next_run_at=_compute_next_run(job.schedule_expr, job.schedule_timezone))
             return {"run_id": run.id, "status": "cancelled", **stats}
 
-        db.update_run(run.id, status="succeeded", finished_at=_utcnow_iso(), stats_json=json.dumps(stats))
+        db.update_run(
+            run.id,
+            status=run_status,
+            finished_at=_utcnow_iso(),
+            stats_json=json.dumps(stats),
+            error_msg=f"{source_errors} of {len(source_statuses)} feeds had problems" if source_errors else None,
+        )
+        collection_succeeded = True
 
         # Update job history
         next_run = _compute_next_run(job.schedule_expr, job.schedule_timezone)
         db.set_job_history(job_id=job_id, last_run_at=_utcnow_iso(), next_run_at=next_run)
+        if run_status == "failed":
+            return {"run_id": run.id, "status": run_status, **stats}
         try:
             if isinstance(job_output_prefs, dict):
                 _maybe_promote_feed_schedule(db=db, job=job, job_output_prefs=job_output_prefs)
         except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(f"collections schedule auto-promote failed for job {job_id}: {exc}")
 
-        # Auto-generate output if configured
-        try:
-            auto_output_id = await _maybe_auto_generate_output(
-                db=db,
-                collections_db=collections_db,
-                user_id=user_id,
-                run=run,
-                job=job,
-                job_output_prefs=job_output_prefs,
-                stats=stats,
+        contract = get_briefing_contract(
+            job_output_prefs,
+            scheduled=bool(getattr(job, "schedule_expr", None)),
+        )
+        text_enabled = bool(contract["text"]["enabled"])
+        audio_enabled = bool(contract["audio"]["enabled"])
+
+        if text_enabled or audio_enabled:
+            from tldw_Server_API.app.core.Watchlists.briefing_fulfillment import (
+                fulfill_watchlist_briefing,
             )
-            if auto_output_id:
-                stats["auto_output_id"] = auto_output_id
-        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(f"auto-output generation failed for run {run.id}: {exc}")
 
-        # Trigger audio briefing workflow if configured
-        try:
-            if isinstance(job_output_prefs, dict) and job_output_prefs.get("generate_audio"):
-                from tldw_Server_API.app.core.Watchlists.audio_briefing_workflow import (
-                    apply_audio_briefing_result_metadata,
-                    trigger_audio_briefing,
-                )
-
-                audio_result = await trigger_audio_briefing(
+            try:
+                fulfillment = await fulfill_watchlist_briefing(
                     user_id=user_id,
-                    job_id=job_id,
-                    run_id=run.id,
-                    output_prefs=job_output_prefs,
-                    db=db,
+                    job=job,
+                    run=db.get_run(run.id),
+                    watchlists_db=db,
+                    collections_db=collections_db,
+                    tenant_id=effective_tenant_id,
                 )
-                apply_audio_briefing_result_metadata(stats, audio_result)
-                if auto_output_id:
-                    try:
-                        _update_auto_output_audio_metadata(collections_db, int(auto_output_id), audio_result)
-                    except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as exc:
-                        logger.debug(f"auto-output audio metadata update failed for output {auto_output_id}: {exc}")
-        except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as exc:
-            logger.warning(
-                "Audio briefing trigger failed for job {} (error_type={})",
-                job_id,
-                type(exc).__name__,
-            )
+                stats.update(_fulfillment_stats_projection(fulfillment))
+            except Exception as exc:  # noqa: BLE001 - fulfillment is downstream of durable collection success
+                logger.error(
+                    "Briefing occurrence could not be persisted for job {} (error_type={})",
+                    job_id,
+                    type(exc).__name__,
+                )
+                stats["briefing_fulfillment_error"] = "occurrence_persistence_failed"
 
-        # Persist post-run augmentation fields (e.g., auto_output_id, audio_briefing_task_id).
+        # Run stats retain only a compatibility projection; the occurrence is authoritative.
         try:
             db.update_run(run.id, stats_json=json.dumps(stats))
         except _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(f"post-run stats persistence failed for run {run.id}: {exc}")
 
-        return {"run_id": run.id, **stats}
+        return {"run_id": run.id, "status": run_status, **stats}
+    except asyncio.CancelledError:
+        if not collection_succeeded:
+            with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
+                db.update_run(
+                    run.id,
+                    status="cancelled",
+                    finished_at=_utcnow_iso(),
+                    error_msg="cancelled",
+                )
+        raise
+    except Exception as exc:
+        if not collection_succeeded:
+            with contextlib.suppress(_WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS):
+                db.update_run(
+                    run.id,
+                    status="failed",
+                    finished_at=_utcnow_iso(),
+                    error_msg=_safe_source_error_text(exc) or type(exc).__name__,
+                )
+        raise
     finally:
         stack.close()

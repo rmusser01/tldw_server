@@ -9,7 +9,10 @@ type VoicePreviewButtonProps = {
   model: string
   voice: string
   provider: string
+  backend?: string
+  allowFallback?: boolean
   className?: string
+  disabledReason?: string | null
 }
 
 type PreviewState = "idle" | "loading" | "playing"
@@ -18,7 +21,10 @@ export function VoicePreviewButton({
   model,
   voice,
   provider,
+  backend,
+  allowFallback,
   className,
+  disabledReason,
 }: VoicePreviewButtonProps) {
   const [state, setState] = useState<PreviewState>("idle")
   const audioRef = useRef<HTMLAudioElement | null>(null)
@@ -46,15 +52,21 @@ export function VoicePreviewButton({
       return
     }
 
+    if (disabledReason || !voice || provider === "browser" || state === "loading") {
+      return
+    }
+
     setState("loading")
     try {
-      const data = await tldwClient.synthesizeSpeech(PREVIEW_TEXT, {
+      const result = await tldwClient.synthesizeSpeechDetailed(PREVIEW_TEXT, {
         model,
         voice,
         responseFormat: "mp3",
+        backend,
+        allowFallback
       })
 
-      const blob = new Blob([data], { type: "audio/mpeg" })
+      const blob = new Blob([result.buffer], { type: "audio/mpeg" })
       const url = URL.createObjectURL(blob)
       urlRef.current = url
 
@@ -72,9 +84,11 @@ export function VoicePreviewButton({
       cleanup()
       setState("idle")
     }
-  }, [state, model, voice, cleanup])
+  }, [state, model, voice, provider, backend, allowFallback, disabledReason, cleanup])
 
-  const disabled = !voice || provider === "browser"
+  const disabled =
+    state !== "playing" &&
+    (state === "loading" || !voice || provider === "browser" || Boolean(disabledReason))
 
   const icon =
     state === "loading" ? (
@@ -88,7 +102,7 @@ export function VoicePreviewButton({
   const label = state === "playing" ? "Stop" : "Preview"
 
   return (
-    <Tooltip title="Preview voice">
+    <Tooltip title={disabledReason || "Preview voice"}>
       <Button
         size="small"
         type="text"

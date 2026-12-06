@@ -13,7 +13,8 @@ offline or self-hosted model deployments.
 - llama.cpp control plane: `llamacpp_*` modules.
 - API endpoint and schemas: `app/api/v1/endpoints/llamacpp.py`,
   `app/api/v1/schemas/llamacpp_schemas.py`, and
-  `app/api/v1/schemas/llamacpp_admin_schemas.py`.
+  `app/api/v1/schemas/llamacpp_admin_schemas.py`, which re-exports the models defined in this package's
+  `llamacpp_admin_schemas.py`.
 - Tests: `tests/LLM_Local/`.
 
 ## Responsibilities
@@ -40,7 +41,13 @@ offline or self-hosted model deployments.
 ## How It Connects
 
 - The `/llamacpp` endpoint exposes management, profile, inventory, acquisition,
-  and inference routes.
+  and inference routes. While a managed profile is starting, instance status exposes
+  `health.ready=false` and includes the PID once the child is available. Selecting
+  it for chat or requesting inference
+  through the managed default returns HTTP 409 until the readiness probe succeeds.
+- The llama.cpp and llamafile launchers drain child output during readiness. An
+  interrupted launch waits for child termination and releases readers and open
+  logs. If termination fails, explicit stop can retry using the retained handle.
 - Jobs tracks acquisition and long-running local model operations.
 - LLM provider registries can route local model calls through configured local
   OpenAI-compatible endpoints.
@@ -65,6 +72,16 @@ offline or self-hosted model deployments.
 - Acquisition: `tests/LLM_Local/test_llamacpp_acquisition_service.py`,
   `tests/LLM_Local/test_llamacpp_acquisition_api.py`, and
   `tests/LLM_Local/test_llamacpp_acquisition_jobs_worker.py`.
+
+## Llamafile downloads
+
+A refresh keeps the installed executable or model readable until its replacement
+is ready. The handler stages each transfer on the destination filesystem, checks
+the configured SHA-256 digest, and applies executable permissions before replacing
+the file. Overlapping successful refreshes publish in completion order. Cancellation
+waits for the current transfer or file preparation to finish before removing that
+attempt's temporary files. ZIP releases need space for the archive and its extracted
+executable alongside the current installation.
 
 ## Gotchas
 

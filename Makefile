@@ -34,7 +34,15 @@ help:
 	@echo "Testing:"
 	@echo "  make tooling-install         Install test/smoke extras"
 	@echo "  make tooling-smoke           Run unified smoke checks"
+	@echo "  make mcp-unified-build       Build MCP Unified standalone RC artifacts"
+	@echo "  make mcp-unified-check       Run MCP Unified RC artifact gates"
+	@echo "  make mcp-unified-uat         Run MCP Unified RC UAT checks"
+	@echo "  make mcp-unified-rc          Run the full MCP Unified internal RC"
+	@echo "  make mcp-unified-publish-dry-run"
 	@echo "  make lint-changed            Lint only changed files"
+	@echo "  make ci-local                Run gating CI checks locally (fast tier)"
+	@echo "  make ci-local-full           Run the full suite locally (-n auto)"
+	@echo "  make ci-local-lane LANE=...  Run one test area locally"
 	@echo "  make release                 Cut a patch release from main"
 	@echo "  make release-patch           Cut a patch release from main"
 	@echo "  make release-minor           Cut a minor release from main"
@@ -51,7 +59,7 @@ help:
 # -----------------------------------------------------------------------------
 # Quickstart targets (first-time setup)
 # -----------------------------------------------------------------------------
-.PHONY: setup-wizard-tools setup-docker-single start-docker-single verify-docker-single setup-docker-multi start-docker-multi verify-docker-multi install-local setup-local-single start-local-single verify-local-single quickstart quickstart-install quickstart-prereqs quickstart-local quickstart-docker quickstart-docker-bootstrap quickstart-docker-webui model-cycle verify pypi-build pypi-check tooling-install tooling-smoke show-api-key release release-patch release-minor
+.PHONY: setup-wizard-tools setup-docker-single start-docker-single verify-docker-single setup-docker-multi start-docker-multi verify-docker-multi install-local setup-local-single start-local-single verify-local-single quickstart quickstart-install quickstart-prereqs quickstart-local quickstart-docker quickstart-docker-bootstrap quickstart-docker-webui model-cycle verify pypi-build pypi-check pypi-check-contents tooling-install tooling-smoke show-api-key release release-patch release-minor mcp-unified-build mcp-unified-check mcp-unified-uat mcp-unified-rc mcp-unified-publish-dry-run production-preflight production-deploy production-rollback
 
 PYTHON ?= python3
 VENV_DIR ?= .venv
@@ -62,6 +70,9 @@ DOCKER_BASE_COMPOSE ?= Dockerfiles/docker-compose.yml
 DOCKER_SINGLE_COMPOSE ?= Dockerfiles/docker-compose.single-user.yml
 DOCKER_MULTI_COMPOSE ?= Dockerfiles/docker-compose.multi-user-postgres.yml
 DOCKER_WEBUI_COMPOSE ?= Dockerfiles/docker-compose.webui.yml
+PRODUCTION_COMPOSE ?= Dockerfiles/docker-compose.production.yml
+PRODUCTION_ENV_FILE ?=
+PRODUCTION_MANIFEST ?=
 SETUP_VENV_DIR ?= .setup-venv
 SETUP_VENV_PYTHON ?= $(SETUP_VENV_DIR)/bin/python
 TLDW_SETUP ?= $(SETUP_VENV_PYTHON) -m tldw_Server_API.cli.wizard.cli
@@ -74,6 +85,7 @@ DOCKER_BUILD ?= false
 DOCKER_BUILD_FLAG = $(if $(filter true TRUE 1 yes YES,$(DOCKER_BUILD)),--build,)
 DOCKER_WAIT_FLAG ?= --wait
 PYPI_BUILD_ARGS ?= --no-isolation
+MCP_UNIFIED_RC ?= $(PYTHON) Helper_Scripts/mcp_unified_rc.py
 MODEL_CYCLE_FIRST ?=
 MODEL_CYCLE_SECOND ?=
 MODEL_CYCLE_EXCLUDED ?=postgres,redis
@@ -82,9 +94,22 @@ MODEL_CYCLE_SECOND_BOOT_WAIT ?=0
 MODEL_CYCLE_DRY_RUN ?=false
 RELEASE_DRY_RUN ?=false
 
+production-preflight:
+	@test -n "$(PRODUCTION_ENV_FILE)" || (echo "Set PRODUCTION_ENV_FILE to an absolute raw env path" >&2; exit 2)
+	$(PYTHON) Helper_Scripts/Deployment/production_preflight.py --env-file "$(PRODUCTION_ENV_FILE)" --compose-file "$(PRODUCTION_COMPOSE)"
+
+production-deploy:
+	@test -n "$(PRODUCTION_ENV_FILE)" || (echo "Set PRODUCTION_ENV_FILE to an absolute raw env path" >&2; exit 2)
+	$(PYTHON) Helper_Scripts/Deployment/production_deploy.py deploy --env-file "$(PRODUCTION_ENV_FILE)" --compose-file "$(PRODUCTION_COMPOSE)"
+
+production-rollback:
+	@test -n "$(PRODUCTION_ENV_FILE)" || (echo "Set PRODUCTION_ENV_FILE to an absolute raw env path" >&2; exit 2)
+	@test -n "$(PRODUCTION_MANIFEST)" || (echo "Set PRODUCTION_MANIFEST to a verified pre-upgrade manifest" >&2; exit 2)
+	$(PYTHON) Helper_Scripts/Deployment/production_deploy.py rollback --restore-artifacts --env-file "$(PRODUCTION_ENV_FILE)" --compose-file "$(PRODUCTION_COMPOSE)" --manifest "$(PRODUCTION_MANIFEST)"
+
 quickstart-prereqs:
-	@command -v $(PYTHON) >/dev/null 2>&1 || (echo "[quickstart] $(PYTHON) not found. Install Python 3.10+ and retry." && exit 1)
-	@$(PYTHON) -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' || (echo "[quickstart] Python 3.10+ is required." && exit 1)
+	@command -v $(PYTHON) >/dev/null 2>&1 || (echo "[quickstart] $(PYTHON) not found. Install Python 3.11+ and retry." && exit 1)
+	@$(PYTHON) -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' || (echo "[quickstart] Python 3.11+ is required." && exit 1)
 	@$(PYTHON) -c 'import loguru, fastapi, uvicorn, dotenv' >/dev/null 2>&1 || (echo "[quickstart] Missing Python dependencies. Run: make quickstart-install" && exit 1)
 	@if ! command -v ffmpeg >/dev/null 2>&1; then \
 		echo "[quickstart] Warning: ffmpeg not found; audio/video features will be limited."; \
@@ -103,8 +128,8 @@ quickstart-prereqs:
 	fi
 
 setup-wizard-tools:
-	@command -v $(PYTHON) >/dev/null 2>&1 || (echo "[setup-wizard-tools] $(PYTHON) not found. Install Python 3.10+ and retry." && exit 1)
-	@$(PYTHON) -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' || (echo "[setup-wizard-tools] Python 3.10+ is required." && exit 1)
+	@command -v $(PYTHON) >/dev/null 2>&1 || (echo "[setup-wizard-tools] $(PYTHON) not found. Install Python 3.11+ and retry." && exit 1)
+	@$(PYTHON) -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' || (echo "[setup-wizard-tools] Python 3.11+ is required." && exit 1)
 	@if [ ! -x "$(SETUP_VENV_PYTHON)" ]; then \
 		echo "[setup-wizard-tools] Creating lightweight wizard virtualenv at $(SETUP_VENV_DIR)"; \
 		$(PYTHON) -m venv $(SETUP_VENV_DIR); \
@@ -119,13 +144,8 @@ setup-docker-single: setup-wizard-tools
 
 start-docker-single:
 	@command -v docker >/dev/null 2>&1 || (echo "[start-docker-single] docker not found. Install Docker and retry." && exit 1)
-	@api_key="$$(grep '^SINGLE_USER_API_KEY=' "$(TLDW_ENV_FILE)" 2>/dev/null | cut -d= -f2-)"; \
-		if [ -z "$${NEXT_PUBLIC_X_API_KEY:-$$api_key}" ]; then \
-			echo "[start-docker-single] Missing SINGLE_USER_API_KEY in $(TLDW_ENV_FILE). Run: make setup-docker-single" >&2; \
-			exit 1; \
-		fi; \
-		NEXT_PUBLIC_X_API_KEY="$${NEXT_PUBLIC_X_API_KEY:-$$api_key}" \
-		docker compose --env-file "$(TLDW_ENV_FILE)" -f "$(DOCKER_SINGLE_COMPOSE)" -f "$(DOCKER_WEBUI_COMPOSE)" up -d $(DOCKER_BUILD_FLAG) $(DOCKER_WAIT_FLAG)
+	@test -f "$(TLDW_ENV_FILE)" || (echo "[start-docker-single] $(TLDW_ENV_FILE) not found. Run: make setup-docker-single" >&2 && exit 1)
+	@docker compose --env-file "$(TLDW_ENV_FILE)" -f "$(DOCKER_SINGLE_COMPOSE)" -f "$(DOCKER_WEBUI_COMPOSE)" up -d $(DOCKER_BUILD_FLAG) $(DOCKER_WAIT_FLAG)
 	@echo "[start-docker-single] API:   $(TLDW_BASE_URL)"
 	@echo "[start-docker-single] WebUI: $(TLDW_WEBUI_URL)"
 	@echo "[start-docker-single] Next:  make verify-docker-single, then open $(TLDW_WEBUI_URL) and complete first-time setup in the WebUI."
@@ -154,8 +174,8 @@ verify-docker-multi: setup-wizard-tools
 	@$(TLDW_SETUP) verify --profile docker-multi-postgres --env-file "$(TLDW_ENV_FILE)" --base-url "$(TLDW_BASE_URL)" --first-value
 
 install-local:
-	@command -v $(PYTHON) >/dev/null 2>&1 || (echo "[install-local] $(PYTHON) not found. Install Python 3.10+ and retry." && exit 1)
-	@$(PYTHON) -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' || (echo "[install-local] Python 3.10+ is required." && exit 1)
+	@command -v $(PYTHON) >/dev/null 2>&1 || (echo "[install-local] $(PYTHON) not found. Install Python 3.11+ and retry." && exit 1)
+	@$(PYTHON) -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' || (echo "[install-local] Python 3.11+ is required." && exit 1)
 	@if [ ! -x "$(VENV_PYTHON)" ]; then \
 		echo "[install-local] Creating virtualenv at $(VENV_DIR)"; \
 		$(PYTHON) -m venv $(VENV_DIR); \
@@ -194,8 +214,8 @@ quickstart-install: install-local
 quickstart-local: install-local setup-local-single start-local-single
 
 tooling-install:
-	@command -v $(PYTHON) >/dev/null 2>&1 || (echo "[tooling-install] $(PYTHON) not found. Install Python 3.10+ and retry." && exit 1)
-	@$(PYTHON) -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' || (echo "[tooling-install] Python 3.10+ is required." && exit 1)
+	@command -v $(PYTHON) >/dev/null 2>&1 || (echo "[tooling-install] $(PYTHON) not found. Install Python 3.11+ and retry." && exit 1)
+	@$(PYTHON) -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' || (echo "[tooling-install] Python 3.11+ is required." && exit 1)
 	@if [ ! -x "$(VENV_PYTHON)" ]; then \
 		echo "[tooling-install] Creating virtualenv at $(VENV_DIR)"; \
 		$(PYTHON) -m venv $(VENV_DIR); \
@@ -261,6 +281,36 @@ pypi-check: pypi-build
 	@$(PYTHON) -m pip show twine >/dev/null 2>&1 || (echo "[pypi-check] Missing 'twine'. Install with: $(PYTHON) -m pip install twine" && exit 1)
 	@echo "[pypi-check] Validating distributions..."
 	@$(PYTHON) -m twine check dist/*
+	@$(MAKE) pypi-check-contents
+
+pypi-check-contents:
+	@$(PYTHON) -m pip show loguru >/dev/null 2>&1 || (echo "[pypi-check] Missing 'loguru'. Install with: $(PYTHON) -m pip install loguru" && exit 1)
+	@echo "[pypi-check] Validating backend/API-only artifact contents..."
+	@$(PYTHON) Helper_Scripts/Packaging/check_pypi_artifacts.py --dist-dir dist
+
+# -----------------------------------------------------------------------------
+# MCP Unified standalone RC
+# -----------------------------------------------------------------------------
+
+mcp-unified-build:
+	$(MCP_UNIFIED_RC) build
+
+mcp-unified-check:
+	$(MCP_UNIFIED_RC) build
+	$(MCP_UNIFIED_RC) artifact-gate
+	$(MCP_UNIFIED_RC) install-smoke
+
+mcp-unified-uat:
+	$(MCP_UNIFIED_RC) cli-uat
+	$(MCP_UNIFIED_RC) smoke-uat
+	$(MCP_UNIFIED_RC) extras-matrix
+
+mcp-unified-rc:
+	$(MCP_UNIFIED_RC) all
+
+mcp-unified-publish-dry-run:
+	$(MCP_UNIFIED_RC) build
+	$(MCP_UNIFIED_RC) publish-plan --target testpypi --dry-run
 
 # -----------------------------------------------------------------------------
 # PostgreSQL backup/restore
@@ -454,6 +504,39 @@ BASE ?=
 
 lint-changed:
 	@bash Helper_Scripts/Testing-related/lint-changed.sh $(BASE)
+
+# -----------------------------------------------------------------------------
+# Local CI — reproduce the gating GitHub checks before pushing
+# -----------------------------------------------------------------------------
+.PHONY: ci-local ci-local-full ci-local-lane test-triage minimal-env-smoke openapi-fingerprint openapi-drift-check
+
+# Prefer the project venv python ($(VENV_PYTHON)); fall back to $(PYTHON).
+CI_LOCAL_PYTHON ?= $(shell [ -x "$(VENV_PYTHON)" ] && echo "$(VENV_PYTHON)" || echo "$(PYTHON)")
+RUN_LOCAL_CI ?= $(CI_LOCAL_PYTHON) Helper_Scripts/ci/run_local_ci.py
+CI_ARGS ?=
+LANE ?=
+
+ci-local:            ## Fast tier: compileall + ruff(changed) + guards + pytest(changed)
+	$(RUN_LOCAL_CI) --fast $(CI_ARGS)
+
+ci-local-full:       ## Full tier: compileall + ruff(all) + guards + whole suite (-n auto)
+	$(RUN_LOCAL_CI) --full $(CI_ARGS)
+
+ci-local-lane:       ## One area: make ci-local-lane LANE=tldw_Server_API/tests/Security
+	@test -n "$(LANE)" || (echo "Usage: make ci-local-lane LANE=<path> [CI_ARGS=...]" && exit 2)
+	$(RUN_LOCAL_CI) --lane $(LANE) $(CI_ARGS)
+
+test-triage:         ## Ranked test-quality triage report (see Docs/Audit/2026-07-04-test-suite-audit-round2.md)
+	$(CI_LOCAL_PYTHON) Helper_Scripts/ci/test_quality_triage.py $(CI_ARGS)
+
+minimal-env-smoke:   ## Boot the app in a scrubbed env and probe /health (#2590-class guard)
+	$(CI_LOCAL_PYTHON) Helper_Scripts/ci/minimal_env_smoke.py $(CI_ARGS)
+
+openapi-fingerprint: ## Refresh the checked-in OpenAPI drift fingerprint
+	$(CI_LOCAL_PYTHON) Helper_Scripts/export_openapi_schema.py --fingerprint apps/packages/api-types/openapi.fingerprint.json
+
+openapi-drift-check: ## Fail if the OpenAPI contract drifted from the checked-in fingerprint
+	$(CI_LOCAL_PYTHON) Helper_Scripts/export_openapi_schema.py --check apps/packages/api-types/openapi.fingerprint.json --check-paths apps/packages/api-types/paths.d.ts
 
 # -----------------------------------------------------------------------------
 # Chat Streaming Load Harness (Scenario A starter)

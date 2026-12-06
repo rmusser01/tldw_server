@@ -1,10 +1,12 @@
-import json
-import uuid
 import io
-import zipfile
-import sqlite3
+import json
 import os
-from datetime import datetime
+import sqlite3
+import uuid
+import zipfile
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -20,22 +22,22 @@ os.environ.setdefault("TEST_MODE", "1")
 from tldw_Server_API.app.api.v1.endpoints import flashcards as flashcards_endpoint
 from tldw_Server_API.app.api.v1.endpoints.config_info import router as config_info_router
 from tldw_Server_API.app.api.v1.endpoints.flashcards import router as flashcards_router
+from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
 from tldw_Server_API.app.api.v1.schemas.flashcards import DeckDeleteResponse, DeckShare, DeckShareDeleteResponse
 from tldw_Server_API.app.api.v1.schemas.study_packs import (
     StudyPackJobAcceptedResponse,
     StudyPackJobListResponse,
     StudyPackJobStatusResponse,
 )
-from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
     ConflictError,
     InputError,
 )
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
-from tldw_Server_API.app.core.Flashcards.asset_refs import extract_flashcard_asset_uuids
 from tldw_Server_API.app.core.Flashcards.apkg_exporter import export_apkg_from_rows
+from tldw_Server_API.app.core.Flashcards.asset_refs import extract_flashcard_asset_uuids
 from tldw_Server_API.app.core.Flashcards.scheduler_sm2 import SchedulerSettingsError
 from tldw_Server_API.app.core.StudyPacks.jobs import (
     STUDY_PACKS_DOMAIN,
@@ -119,6 +121,31 @@ def client_with_flashcards_db(flashcards_db: CharactersRAGDB):
         yield c
     fastapi_app.dependency_overrides.clear()
     TestConfig.reset_settings()
+
+
+@pytest.fixture
+def grounded_claim_verifier(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tldw_Server_API.app.core.Claims_Extraction.artifact_verification import (
+        ArtifactVerificationResult,
+    )
+
+    async def fake_verify(**kwargs: Any) -> ArtifactVerificationResult:
+        return ArtifactVerificationResult(
+            verdict="grounded",
+            report={"total_claims": 1, "claims": [{"status": "verified"}]},
+            unit_results=[],
+            metadata={
+                "generation_provider": kwargs["generation_provider"],
+                "verification_provider": kwargs["verification_provider"]
+                or kwargs["generation_provider"],
+                "verification_llm_is_default": kwargs["verification_provider"] is None,
+            },
+        )
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Claims_Extraction.artifact_verification.verify_generated_artifact_against_sources",
+        fake_verify,
+    )
 
 
 def test_export_apkg_basic_integration(client_with_flashcards_db: TestClient):
@@ -217,7 +244,7 @@ def test_upload_flashcard_asset_returns_markdown_snippet_and_content(
     assert payload["width"] == 1
     assert payload["height"] == 1
 
-    stored = flashcards_db.get_flashcard_asset(payload["asset_uuid"])
+    stored = flashcards_db.flashcard_store.get_flashcard_asset(payload["asset_uuid"])
     assert stored is not None
     assert stored["card_uuid"] is None
 
@@ -238,7 +265,7 @@ def test_upload_flashcard_asset_returns_500_for_db_error(
     def fake_add_flashcard_asset(*args, **kwargs):
         raise CharactersRAGDBError("asset storage backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "add_flashcard_asset", fake_add_flashcard_asset)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "add_flashcard_asset", fake_add_flashcard_asset)
 
     response = client_with_flashcards_db.post(
         "/api/v1/flashcards/assets",
@@ -254,7 +281,7 @@ def test_deck_workspace_id_contract_and_scope_filters(
     client_with_flashcards_db: TestClient,
     flashcards_db: CharactersRAGDB,
 ):
-    flashcards_db.upsert_workspace("ws-1", "Workspace One")
+    flashcards_db.workspace_store.upsert_workspace("ws-1", "Workspace One")
 
     create_response = client_with_flashcards_db.post(
         "/api/v1/flashcards/decks",
@@ -496,7 +523,7 @@ def test_list_decks_returns_500_for_db_error(
     def fake_list_decks(*args, **kwargs):
         raise CharactersRAGDBError("deck list backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "list_decks", fake_list_decks)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "list_decks", fake_list_decks)
 
     response = client_with_flashcards_db.get("/api/v1/flashcards/decks", headers=AUTH_HEADERS)
 
@@ -526,7 +553,7 @@ def test_create_deck_returns_400_for_input_error(
     def fake_add_deck(*args, **kwargs):
         raise InputError("invalid deck payload")
 
-    monkeypatch.setattr(flashcards_db, "add_deck", fake_add_deck)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "add_deck", fake_add_deck)
 
     response = client_with_flashcards_db.post(
         "/api/v1/flashcards/decks",
@@ -546,7 +573,7 @@ def test_create_deck_returns_500_for_db_error(
     def fake_add_deck(*args, **kwargs):
         raise CharactersRAGDBError("deck create backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "add_deck", fake_add_deck)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "add_deck", fake_add_deck)
 
     response = client_with_flashcards_db.post(
         "/api/v1/flashcards/decks",
@@ -566,7 +593,7 @@ def test_create_deck_returns_409_for_conflict_error(
     def fake_add_deck(*args, **kwargs):
         raise ConflictError("deck already exists")
 
-    monkeypatch.setattr(flashcards_db, "add_deck", fake_add_deck)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "add_deck", fake_add_deck)
 
     response = client_with_flashcards_db.post(
         "/api/v1/flashcards/decks",
@@ -607,12 +634,12 @@ def test_create_deck_undelete_preserves_review_prompt_side(
     assert create_response.status_code == 200
     deck_id = create_response.json()["id"]
 
-    flashcards_db.soft_delete_deck_by_id(deck_id)
+    flashcards_db.flashcard_store.soft_delete_deck_by_id(deck_id)
 
-    resurrected_id = flashcards_db.add_deck("Restorable Deck")
+    resurrected_id = flashcards_db.flashcard_store.add_deck("Restorable Deck")
     assert resurrected_id == deck_id
 
-    resurrected = flashcards_db.get_deck(deck_id)
+    resurrected = flashcards_db.flashcard_store.get_deck(deck_id)
     assert resurrected is not None
     assert resurrected["deleted"] == 0
     assert resurrected["review_prompt_side"] == "back"
@@ -633,7 +660,7 @@ def test_create_deck_undelete_preserves_orientation_unless_explicit_front_overri
 
     assert create_response.status_code == 200
     deck_id = create_response.json()["id"]
-    flashcards_db.soft_delete_deck_by_id(deck_id)
+    flashcards_db.flashcard_store.soft_delete_deck_by_id(deck_id)
 
     omitted_response = client_with_flashcards_db.post(
         "/api/v1/flashcards/decks",
@@ -643,7 +670,7 @@ def test_create_deck_undelete_preserves_orientation_unless_explicit_front_overri
     assert omitted_response.status_code == 200
     assert omitted_response.json()["review_prompt_side"] == "back"
 
-    flashcards_db.soft_delete_deck_by_id(deck_id)
+    flashcards_db.flashcard_store.soft_delete_deck_by_id(deck_id)
 
     explicit_front_response = client_with_flashcards_db.post(
         "/api/v1/flashcards/decks",
@@ -672,7 +699,7 @@ def test_create_deck_undelete_preserves_visibility_unless_explicit_override(
 
     assert create_response.status_code == 200
     deck_id = create_response.json()["id"]
-    flashcards_db.soft_delete_deck_by_id(deck_id)
+    flashcards_db.flashcard_store.soft_delete_deck_by_id(deck_id)
 
     omitted_response = client_with_flashcards_db.post(
         "/api/v1/flashcards/decks",
@@ -682,7 +709,7 @@ def test_create_deck_undelete_preserves_visibility_unless_explicit_override(
     assert omitted_response.status_code == 200
     assert omitted_response.json()["visibility"] == "team"
 
-    flashcards_db.soft_delete_deck_by_id(deck_id)
+    flashcards_db.flashcard_store.soft_delete_deck_by_id(deck_id)
 
     explicit_public_response = client_with_flashcards_db.post(
         "/api/v1/flashcards/decks",
@@ -752,7 +779,7 @@ def test_update_deck_returns_400_for_input_error(
     def fake_update_deck(*args, **kwargs):
         raise InputError("invalid deck update")
 
-    monkeypatch.setattr(flashcards_db, "update_deck", fake_update_deck)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "update_deck", fake_update_deck)
 
     response = client_with_flashcards_db.patch(
         f"/api/v1/flashcards/decks/{deck['id']}",
@@ -780,7 +807,7 @@ def test_update_deck_returns_500_for_db_error(
     def fake_update_deck(*args, **kwargs):
         raise CharactersRAGDBError("deck update backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "update_deck", fake_update_deck)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "update_deck", fake_update_deck)
 
     response = client_with_flashcards_db.patch(
         f"/api/v1/flashcards/decks/{deck['id']}",
@@ -808,7 +835,7 @@ def test_update_deck_returns_409_for_conflict_error(
     def fake_update_deck(*args, **kwargs):
         raise ConflictError("deck version mismatch")
 
-    monkeypatch.setattr(flashcards_db, "update_deck", fake_update_deck)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "update_deck", fake_update_deck)
 
     response = client_with_flashcards_db.patch(
         f"/api/v1/flashcards/decks/{deck['id']}",
@@ -829,7 +856,7 @@ def test_create_template_returns_409_for_conflict_error(
         raise ConflictError("template already exists")
 
     monkeypatch.setattr(
-        flashcards_db,
+        flashcards_db.flashcard_store,
         "add_flashcard_template",
         fake_add_flashcard_template,
     )
@@ -857,7 +884,7 @@ def test_update_template_returns_409_for_conflict_error(
         raise ConflictError("template version mismatch")
 
     monkeypatch.setattr(
-        flashcards_db,
+        flashcards_db.flashcard_store,
         "update_flashcard_template",
         fake_update_flashcard_template,
     )
@@ -881,7 +908,7 @@ def test_delete_template_returns_409_for_conflict_error(
         raise ConflictError("template delete mismatch")
 
     monkeypatch.setattr(
-        flashcards_db,
+        flashcards_db.flashcard_store,
         "soft_delete_flashcard_template",
         fake_soft_delete_flashcard_template,
     )
@@ -931,23 +958,23 @@ def test_delete_deck_rejects_stale_version_after_concurrent_update(
     )
     assert create_response.status_code == 200
     created = create_response.json()
-    stale_deck = dict(flashcards_db.get_deck(created["id"]))
+    stale_deck = dict(flashcards_db.flashcard_store.get_deck(created["id"]))
 
-    updated = flashcards_db.update_deck(
+    updated = flashcards_db.flashcard_store.update_deck(
         created["id"],
         description="Concurrent update",
         expected_version=created["version"],
     )
     assert updated is True
 
-    original_get_deck = flashcards_db.get_deck
+    original_get_deck = flashcards_db.flashcard_store.get_deck
 
     def _stale_get_deck(deck_id: int):
         if int(deck_id) == int(created["id"]):
             return stale_deck
         return original_get_deck(deck_id)
 
-    monkeypatch.setattr(flashcards_db, "get_deck", _stale_get_deck)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "get_deck", _stale_get_deck)
 
     delete_response = client_with_flashcards_db.delete(
         f"/api/v1/flashcards/decks/{created['id']}",
@@ -1078,7 +1105,7 @@ def test_flashcard_visibility_endpoints_respect_default_general_only_and_explici
     client_with_flashcards_db: TestClient,
     flashcards_db: CharactersRAGDB,
 ):
-    flashcards_db.upsert_workspace("ws-1", "Workspace One")
+    flashcards_db.workspace_store.upsert_workspace("ws-1", "Workspace One")
 
     workspace_deck_response = client_with_flashcards_db.post(
         "/api/v1/flashcards/decks",
@@ -1258,7 +1285,7 @@ def test_list_flashcards_returns_500_for_db_error(
     def fake_list_flashcards(*args, **kwargs):
         raise CharactersRAGDBError("flashcard list backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "list_flashcards", fake_list_flashcards)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "list_flashcards", fake_list_flashcards)
 
     response = client_with_flashcards_db.get("/api/v1/flashcards", headers=AUTH_HEADERS)
 
@@ -1270,7 +1297,7 @@ def test_flashcard_analytics_summary_endpoint_respects_workspace_visibility(
     client_with_flashcards_db: TestClient,
     flashcards_db: CharactersRAGDB,
 ):
-    flashcards_db.upsert_workspace("ws-1", "Workspace One")
+    flashcards_db.workspace_store.upsert_workspace("ws-1", "Workspace One")
 
     general_deck_response = client_with_flashcards_db.post(
         "/api/v1/flashcards/decks",
@@ -1431,7 +1458,7 @@ def test_flashcard_analytics_summary_returns_500_for_db_error(
         raise CharactersRAGDBError("flashcard analytics backend unavailable")
 
     monkeypatch.setattr(
-        flashcards_db,
+        flashcards_db.flashcard_store,
         "get_flashcard_analytics_summary",
         fake_get_flashcard_analytics_summary,
     )
@@ -1489,7 +1516,7 @@ def test_create_flashcard_attaches_uploaded_asset_and_rejects_missing_refs(
     )
     assert created.status_code == 200
     card_uuid = created.json()["uuid"]
-    asset = flashcards_db.get_flashcard_asset(asset_uuid)
+    asset = flashcards_db.flashcard_store.get_flashcard_asset(asset_uuid)
     assert asset is not None
     assert asset["card_uuid"] == card_uuid
 
@@ -1512,7 +1539,7 @@ def test_create_flashcard_returns_500_for_db_error(
     def fake_add_flashcard(*args, **kwargs):
         raise CharactersRAGDBError("flashcard create backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "add_flashcard", fake_add_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "add_flashcard", fake_add_flashcard)
 
     response = client_with_flashcards_db.post(
         "/api/v1/flashcards",
@@ -1578,9 +1605,13 @@ def test_patch_and_bulk_patch_reject_invalid_asset_refs_without_rolling_back_sib
 
 def test_generate_flashcards_endpoint_returns_generated_cards(
     client_with_flashcards_db: TestClient,
-    monkeypatch,
-):
-    async def fake_generate_adapter(config, context):
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core.Claims_Extraction.artifact_verification import (
+        ArtifactVerificationResult,
+    )
+
+    async def fake_generate_adapter(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         assert config.get("text") == "Cell respiration summary"
         assert config.get("num_cards") == 2
         return {
@@ -1591,9 +1622,25 @@ def test_generate_flashcards_endpoint_returns_generated_cards(
             "count": 2,
         }
 
+    async def fake_verify(**kwargs):
+        return ArtifactVerificationResult(
+            verdict="grounded",
+            report={"total_claims": 2, "claims": [{"status": "verified"}, {"status": "verified"}]},
+            unit_results=[],
+            metadata={
+                "verification_provider": kwargs["generation_provider"],
+                "verification_model": kwargs["generation_model"],
+                "verification_llm_is_default": True,
+            },
+        )
+
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.flashcards.run_flashcard_generate_adapter",
+        "tldw_Server_API.app.core.Workflows.adapters.content.run_flashcard_generate_adapter",
         fake_generate_adapter,
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Claims_Extraction.artifact_verification.verify_generated_artifact_against_sources",
+        fake_verify,
     )
 
     response = client_with_flashcards_db.post(
@@ -1611,21 +1658,509 @@ def test_generate_flashcards_endpoint_returns_generated_cards(
     assert payload["count"] == 2
     assert payload["flashcards"][0]["front"] == "ATP stands for?"
     assert payload["flashcards"][1]["tags"] == ["biology", "metabolism"]
+    assert payload["claim_verification"]["verdict"] == "grounded"
+
+
+def test_generate_flashcards_endpoint_rejects_empty_output_before_verification(
+    client_with_flashcards_db: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    verifier_called = False
+
+    async def fake_generate_adapter(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        return {"flashcards": []}
+
+    async def fake_verify(**kwargs: Any) -> None:
+        nonlocal verifier_called
+        verifier_called = True
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Workflows.adapters.content.run_flashcard_generate_adapter",
+        fake_generate_adapter,
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Claims_Extraction.artifact_verification.verify_generated_artifact_against_sources",
+        fake_verify,
+    )
+
+    response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/generate",
+        json={"text": "Cell respiration summary", "num_cards": 1, "card_type": "basic"},
+        headers=AUTH_HEADERS,
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Flashcard generation returned no usable cards"
+    assert verifier_called is False
+
+
+def test_generate_flashcards_endpoint_returns_422_when_claim_verification_fails(
+    client_with_flashcards_db: TestClient,
+    monkeypatch,
+):
+    from tldw_Server_API.app.core.Claims_Extraction.artifact_verification import (
+        ArtifactVerificationResult,
+    )
+
+    async def fake_generate_adapter(config, context):
+        return {
+            "flashcards": [
+                {"front": "Trial size?", "back": "The trial enrolled 43 participants.", "tags": []},
+            ],
+            "count": 1,
+        }
+
+    async def fake_verify(**kwargs):
+        return ArtifactVerificationResult(
+            verdict="failed",
+            report={"total_claims": 1, "claims": [{"status": "numerical_error"}]},
+            unit_results=[],
+            metadata={"verification_provider": "llamacpp"},
+        )
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Workflows.adapters.content.run_flashcard_generate_adapter",
+        fake_generate_adapter,
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Claims_Extraction.artifact_verification.verify_generated_artifact_against_sources",
+        fake_verify,
+    )
+
+    response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/generate",
+        json={
+            "text": "The trial enrolled 42 participants.",
+            "num_cards": 1,
+            "card_type": "basic",
+        },
+        headers=AUTH_HEADERS,
+    )
+
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["code"] == "claim_verification_failed"
+    assert detail["claimVerification"]["verdict"] == "failed"
+
+
+def test_generate_flashcards_endpoint_returns_422_when_claim_verification_needs_revision(
+    client_with_flashcards_db: TestClient,
+    monkeypatch,
+):
+    from tldw_Server_API.app.core.Claims_Extraction.artifact_verification import (
+        ArtifactVerificationResult,
+    )
+
+    async def fake_generate_adapter(config, context):
+        return {
+            "flashcards": [
+                {"front": "Trial size?", "back": "The trial enrolled 42 participants.", "tags": []},
+            ],
+            "count": 1,
+        }
+
+    async def fake_verify(**kwargs):
+        return ArtifactVerificationResult(
+            verdict="needs_revision",
+            report={"total_claims": 1, "claims": [{"status": "unverified"}]},
+            unit_results=[],
+            metadata={"reason": "no_claims", "verification_provider": "llamacpp"},
+        )
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Workflows.adapters.content.run_flashcard_generate_adapter",
+        fake_generate_adapter,
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Claims_Extraction.artifact_verification.verify_generated_artifact_against_sources",
+        fake_verify,
+    )
+
+    response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/generate",
+        json={
+            "text": "The trial enrolled 42 participants.",
+            "num_cards": 1,
+            "card_type": "basic",
+        },
+        headers=AUTH_HEADERS,
+    )
+
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["code"] == "claim_verification_failed"
+    assert detail["claimVerification"]["verdict"] == "needs_revision"
+
+
+def test_generate_flashcards_endpoint_uses_claims_verification_provider_override(
+    client_with_flashcards_db: TestClient,
+    monkeypatch,
+):
+    from tldw_Server_API.app.core.Claims_Extraction.artifact_verification import (
+        ArtifactVerificationResult,
+    )
+
+    captured: dict[str, object] = {}
+
+    async def fake_generate_adapter(config, context):
+        return {
+            "flashcards": [
+                {"front": "Trial size?", "back": "The trial enrolled 42 participants.", "tags": []},
+            ],
+            "count": 1,
+        }
+
+    async def fake_verify(**kwargs):
+        captured.update(kwargs)
+        return ArtifactVerificationResult(
+            verdict="grounded",
+            report={"total_claims": 1, "claims": [{"status": "verified"}]},
+            unit_results=[],
+            metadata={
+                "generation_provider": kwargs["generation_provider"],
+                "generation_model": kwargs["generation_model"],
+                "verification_provider": kwargs["verification_provider"],
+                "verification_model": kwargs["verification_model"],
+                "verification_llm_is_default": False,
+            },
+        )
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Workflows.adapters.content.run_flashcard_generate_adapter",
+        fake_generate_adapter,
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Claims_Extraction.artifact_verification.verify_generated_artifact_against_sources",
+        fake_verify,
+    )
+
+    response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/generate",
+        json={
+            "text": "The trial enrolled 42 participants.",
+            "num_cards": 1,
+            "card_type": "basic",
+            "provider": "llamacpp",
+            "model": "generation-model",
+            "claims_verification_provider": "openrouter",
+            "claims_verification_model": "claims-model",
+        },
+        headers=AUTH_HEADERS,
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert captured["generation_provider"] == "llamacpp"
+    assert captured["generation_model"] == "generation-model"
+    assert captured["verification_provider"] == "openrouter"
+    assert captured["verification_model"] == "claims-model"
+    assert payload["claim_verification"]["metadata"]["verification_provider"] == "openrouter"
+    assert payload["claim_verification"]["metadata"]["verification_model"] == "claims-model"
+
+
+def test_generate_flashcards_uses_legacy_defaults(
+    client_with_flashcards_db: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    grounded_claim_verifier: None,
+) -> None:
+    async def fake_generate_adapter(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        assert config["num_cards"] == 10
+        assert config["card_type"] == "basic"
+        assert config.get("card_plan") is None
+        return {
+            "flashcards": [
+                {"front": "Legacy Q", "back": "Legacy A", "model_type": "basic"},
+            ],
+            "count": 1,
+        }
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Workflows.adapters.content.run_flashcard_generate_adapter",
+        fake_generate_adapter,
+    )
+
+    response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/generate",
+        json={"text": "Legacy default source"},
+        headers=AUTH_HEADERS,
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["count"] == 1
+
+
+def test_generate_flashcards_coerces_legacy_num_cards_string(
+    client_with_flashcards_db: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    grounded_claim_verifier: None,
+) -> None:
+    async def fake_generate_adapter(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        assert config["num_cards"] == 5
+        assert config["card_type"] == "basic"
+        assert config.get("card_plan") is None
+        return {
+            "flashcards": [
+                {"front": "Legacy Q", "back": "Legacy A", "model_type": "basic"},
+            ],
+            "count": 1,
+        }
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Workflows.adapters.content.run_flashcard_generate_adapter",
+        fake_generate_adapter,
+    )
+
+    response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/generate",
+        json={"text": "Legacy default source", "num_cards": "5"},
+        headers=AUTH_HEADERS,
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["count"] == 1
+
+
+def test_generate_flashcards_accepts_mixed_card_plan(
+    client_with_flashcards_db: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    grounded_claim_verifier: None,
+) -> None:
+    async def fake_generate_adapter(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        assert config["num_cards"] == 4
+        assert config["card_plan"] == [
+            {"card_type": "basic", "count": 1},
+            {"card_type": "basic_reverse", "count": 1},
+            {"card_type": "cloze", "count": 1},
+            {"card_type": "true_false", "count": 1},
+        ]
+        return {
+            "flashcards": [
+                {"front": "Q1", "back": "A1", "generation_type": "basic", "model_type": "basic"},
+                {"front": "Q2", "back": "A2", "generation_type": "basic_reverse", "model_type": "basic_reverse"},
+                {"front": "{{c1::Q3}}", "back": "Q3", "generation_type": "cloze", "model_type": "cloze"},
+                {"front": "True or false: Q4", "back": "False. A4", "generation_type": "true_false", "model_type": "basic"},
+            ],
+            "count": 4,
+        }
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Workflows.adapters.content.run_flashcard_generate_adapter",
+        fake_generate_adapter,
+    )
+
+    response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/generate",
+        json={
+            "text": "Cell biology",
+            "num_cards": 4,
+            "card_plan": [
+                {"card_type": "basic", "count": 1},
+                {"card_type": "basic_reverse", "count": 1},
+                {"card_type": "cloze", "count": 1},
+                {"card_type": "true_false", "count": 1},
+            ],
+        },
+        headers=AUTH_HEADERS,
+    )
+
+    assert response.status_code == 200
+    cards = response.json()["flashcards"]
+    assert [card["generation_type"] for card in cards] == [
+        "basic",
+        "basic_reverse",
+        "cloze",
+        "true_false",
+    ]
+    assert cards[-1]["model_type"] == "basic"
+
+
+def test_generate_flashcards_rejects_planned_output_count_mismatch(
+    client_with_flashcards_db: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_generate_adapter(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "flashcards": [
+                {"front": "Q1", "back": "A1", "generation_type": "basic", "model_type": "basic"},
+            ],
+            "count": 1,
+        }
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Workflows.adapters.content.run_flashcard_generate_adapter",
+        fake_generate_adapter,
+    )
+
+    response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/generate",
+        json={
+            "text": "Cell biology",
+            "num_cards": 2,
+            "card_plan": [
+                {"card_type": "basic", "count": 1},
+                {"card_type": "cloze", "count": 1},
+            ],
+        },
+        headers=AUTH_HEADERS,
+    )
+
+    assert response.status_code == 400
+    assert "Generated flashcards did not satisfy requested card plan" in response.json()["detail"]
+
+
+def test_generate_flashcards_skips_junk_rows_before_planned_type_validation(
+    client_with_flashcards_db: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    grounded_claim_verifier: None,
+) -> None:
+    async def fake_generate_adapter(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "flashcards": [
+                {},
+                {
+                    "front": "Q1",
+                    "back": "A1",
+                    "generation_type": "basic",
+                    "model_type": "basic",
+                },
+            ],
+            "count": 2,
+        }
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Workflows.adapters.content.run_flashcard_generate_adapter",
+        fake_generate_adapter,
+    )
+
+    response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/generate",
+        json={
+            "text": "Cell biology",
+            "num_cards": 1,
+            "card_plan": [{"card_type": "basic", "count": 1}],
+        },
+        headers=AUTH_HEADERS,
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["count"] == 1
+    assert payload["flashcards"][0]["generation_type"] == "basic"
+
+
+@pytest.mark.parametrize(
+    "raw_card",
+    [
+        {"front": "Q1", "back": "A1", "model_type": "basic"},
+        {"front": "Q1", "back": "A1", "generation_type": "made_up", "model_type": "basic"},
+    ],
+)
+def test_generate_flashcards_rejects_planned_output_without_valid_generation_type(
+    client_with_flashcards_db: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    raw_card: dict[str, Any],
+) -> None:
+    async def fake_generate_adapter(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        return {"flashcards": [raw_card], "count": 1}
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Workflows.adapters.content.run_flashcard_generate_adapter",
+        fake_generate_adapter,
+    )
+
+    response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/generate",
+        json={
+            "text": "Cell biology",
+            "num_cards": 1,
+            "card_plan": [{"card_type": "basic", "count": 1}],
+        },
+        headers=AUTH_HEADERS,
+    )
+
+    assert response.status_code == 400
+    assert "Generated flashcards did not satisfy requested card plan" in response.json()["detail"]
+
+
+def test_generate_flashcards_test_mode_supports_card_plan(
+    client_with_flashcards_db: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    grounded_claim_verifier: None,
+) -> None:
+    async def fake_generate_adapter(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        return {"error": "LLM provider is required", "flashcards": [], "count": 0}
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Workflows.adapters.content.run_flashcard_generate_adapter",
+        fake_generate_adapter,
+    )
+
+    response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/generate",
+        json={
+            "text": "Cell biology",
+            "num_cards": 2,
+            "card_plan": [
+                {"card_type": "basic", "count": 1},
+                {"card_type": "true_false", "count": 1},
+            ],
+        },
+        headers=AUTH_HEADERS,
+    )
+
+    assert response.status_code == 200, response.text
+    cards = response.json()["flashcards"]
+    assert [card["generation_type"] for card in cards] == ["basic", "true_false"]
+    assert cards[1]["model_type"] == "basic"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"text": "x", "num_cards": 2, "card_type": "basic", "card_plan": [{"card_type": "basic", "count": 2}]},
+        {"text": "x", "card_plan": [{"card_type": "basic", "count": 1}]},
+        {"text": "x", "num_cards": 2, "card_plan": [{"card_type": "basic", "count": 1}]},
+        {"text": "x", "num_cards": 1, "card_plan": []},
+        {"text": "x", "num_cards": 2, "card_plan": [{"card_type": "basic", "count": 1}, {"card_type": "basic", "count": 1}]},
+        {"text": "x", "num_cards": 1, "card_plan": [{"card_type": "basic", "count": 0}]},
+        {"text": "x", "num_cards": "1", "card_plan": [{"card_type": "basic", "count": 1}]},
+        {"text": "x", "num_cards": 1, "card_plan": [{"card_type": "basic", "count": "1"}]},
+        {"text": "x", "num_cards": 1, "card_plan": [{"card_type": "basic", "count": True}]},
+        {"text": "x", "num_cards": 1, "card_plan": [{"card_type": "basic", "count": 1.0}]},
+        {"text": "x", "num_cards": 1, "card_plan": [{"card_type": "made_up", "count": 1}]},
+        {"text": "x", "num_cards": 1, "card_plan": [{"card_type": "basic", "count": 1, "extra": True}]},
+        {"text": "x", "num_cards": 1, "card_type": "true_false"},
+    ],
+)
+def test_generate_flashcards_rejects_invalid_card_plan_requests(
+    client_with_flashcards_db: TestClient,
+    body: dict[str, Any],
+) -> None:
+    response = client_with_flashcards_db.post(
+        "/api/v1/flashcards/generate",
+        json=body,
+        headers=AUTH_HEADERS,
+    )
+    assert response.status_code == 422
 
 
 def test_generate_flashcards_endpoint_uses_default_provider_when_omitted(
     client_with_flashcards_db: TestClient,
-    monkeypatch,
-):
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core.Claims_Extraction.artifact_verification import (
+        ArtifactVerificationResult,
+    )
     from tldw_Server_API.app.api.v1.endpoints import flashcards as flashcards_endpoint
 
     monkeypatch.setattr(
-        flashcards_endpoint,
-        "loaded_config_data",
+        "tldw_Server_API.app.core.config.loaded_config_data",
         {"API": {"default_api": "anthropic"}},
     )
 
-    async def fake_generate_adapter(config, context):
+    async def fake_generate_adapter(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         assert config.get("provider") == "anthropic"
         assert config.get("text") == "Provider fallback"
         return {
@@ -1635,9 +2170,25 @@ def test_generate_flashcards_endpoint_uses_default_provider_when_omitted(
             "count": 1,
         }
 
+    async def fake_verify(**kwargs):
+        return ArtifactVerificationResult(
+            verdict="grounded",
+            report={"total_claims": 1, "claims": [{"status": "verified"}]},
+            unit_results=[],
+            metadata={
+                "generation_provider": kwargs["generation_provider"],
+                "verification_provider": kwargs["verification_provider"] or kwargs["generation_provider"],
+                "verification_llm_is_default": kwargs["verification_provider"] is None,
+            },
+        )
+
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.flashcards.run_flashcard_generate_adapter",
+        "tldw_Server_API.app.core.Workflows.adapters.content.run_flashcard_generate_adapter",
         fake_generate_adapter,
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Claims_Extraction.artifact_verification.verify_generated_artifact_against_sources",
+        fake_verify,
     )
 
     response = client_with_flashcards_db.post(
@@ -1654,6 +2205,7 @@ def test_generate_flashcards_endpoint_uses_default_provider_when_omitted(
     payload = response.json()
     assert payload["count"] == 1
     assert payload["flashcards"][0]["front"] == "Q1"
+    assert payload["claim_verification"]["metadata"]["verification_provider"] == "anthropic"
 
 
 def test_export_apkg_include_reverse_flag_generates_reverse(client_with_flashcards_db: TestClient):
@@ -1778,10 +2330,11 @@ def test_export_flashcards_returns_500_for_db_error(
     flashcards_db: CharactersRAGDB,
     monkeypatch,
 ):
-    def fake_export_flashcards_csv(*args, **kwargs):
+    def failed_export(*args, **kwargs):
+        yield [{"front": "first page"}]
         raise CharactersRAGDBError("flashcard export backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "export_flashcards_csv", fake_export_flashcards_csv)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "iter_flashcard_export_pages", failed_export)
 
     response = client_with_flashcards_db.get("/api/v1/flashcards/export", headers=AUTH_HEADERS)
 
@@ -1839,7 +2392,7 @@ def test_set_flashcard_tags_returns_500_for_db_error(
     def fake_set_flashcard_tags(*args, **kwargs):
         raise CharactersRAGDBError("flashcard tag write backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "set_flashcard_tags", fake_set_flashcard_tags)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "set_flashcard_tags", fake_set_flashcard_tags)
 
     response = client_with_flashcards_db.put(
         f"/api/v1/flashcards/{card_uuid}/tags",
@@ -1869,7 +2422,7 @@ def test_get_flashcard_tags_returns_500_for_db_error(
     def fake_get_keywords_for_flashcard(*args, **kwargs):
         raise CharactersRAGDBError("flashcard tag read backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "get_keywords_for_flashcard", fake_get_keywords_for_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "get_keywords_for_flashcard", fake_get_keywords_for_flashcard)
 
     response = client_with_flashcards_db.get(
         f"/api/v1/flashcards/{card_uuid}/tags",
@@ -1907,7 +2460,7 @@ def test_get_flashcard_by_id_returns_500_for_db_error(
     def fake_get_flashcard(*args, **kwargs):
         raise CharactersRAGDBError("flashcard lookup backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "get_flashcard", fake_get_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "get_flashcard", fake_get_flashcard)
 
     response = client_with_flashcards_db.get(
         f"/api/v1/flashcards/id/{uuid.uuid4()}",
@@ -1926,7 +2479,7 @@ def test_get_flashcard_alias_returns_500_for_db_error(
     def fake_get_flashcard(*args, **kwargs):
         raise CharactersRAGDBError("flashcard alias lookup backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "get_flashcard", fake_get_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "get_flashcard", fake_get_flashcard)
 
     response = client_with_flashcards_db.get(
         f"/api/v1/flashcards/{uuid.uuid4()}",
@@ -2042,7 +2595,7 @@ def test_bulk_create_returns_500_for_db_error(
     def fake_add_flashcards_bulk(*args, **kwargs):
         raise CharactersRAGDBError("bulk create backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "add_flashcards_bulk", fake_add_flashcards_bulk)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "add_flashcards_bulk", fake_add_flashcards_bulk)
 
     response = client_with_flashcards_db.post(
         "/api/v1/flashcards/bulk",
@@ -2066,8 +2619,8 @@ def test_list_review_sessions_returns_sessions(
     client_with_flashcards_db: TestClient,
     flashcards_db: CharactersRAGDB,
 ):
-    deck_id = flashcards_db.add_deck("Session Deck")
-    session = flashcards_db.get_or_create_flashcard_review_session(
+    deck_id = flashcards_db.flashcard_store.add_deck("Session Deck")
+    session = flashcards_db.flashcard_store.get_or_create_flashcard_review_session(
         deck_id=deck_id,
         review_mode="due",
         tag_filter=None,
@@ -2092,8 +2645,8 @@ def test_list_review_sessions_defaults_null_cards_reviewed_to_zero(
     client_with_flashcards_db: TestClient,
     flashcards_db: CharactersRAGDB,
 ):
-    deck_id = flashcards_db.add_deck("Legacy Session Deck")
-    session = flashcards_db.get_or_create_flashcard_review_session(
+    deck_id = flashcards_db.flashcard_store.add_deck("Legacy Session Deck")
+    session = flashcards_db.flashcard_store.get_or_create_flashcard_review_session(
         deck_id=deck_id,
         review_mode="due",
         tag_filter=None,
@@ -2129,7 +2682,7 @@ def test_list_review_sessions_returns_400_for_input_error(
     def fake_list_review_sessions(*args, **kwargs):
         raise InputError("invalid review session filter")
 
-    monkeypatch.setattr(flashcards_db, "list_flashcard_review_sessions", fake_list_review_sessions)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "list_flashcard_review_sessions", fake_list_review_sessions)
 
     response = client_with_flashcards_db.get("/api/v1/flashcards/review-sessions", headers=AUTH_HEADERS)
 
@@ -2145,7 +2698,7 @@ def test_list_review_sessions_returns_500_for_db_error(
     def fake_list_review_sessions(*args, **kwargs):
         raise CharactersRAGDBError("review sessions backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "list_flashcard_review_sessions", fake_list_review_sessions)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "list_flashcard_review_sessions", fake_list_review_sessions)
 
     response = client_with_flashcards_db.get("/api/v1/flashcards/review-sessions", headers=AUTH_HEADERS)
 
@@ -2157,8 +2710,8 @@ def test_end_review_session_marks_session_completed(
     client_with_flashcards_db: TestClient,
     flashcards_db: CharactersRAGDB,
 ):
-    deck_id = flashcards_db.add_deck("End Session Deck")
-    session = flashcards_db.get_or_create_flashcard_review_session(
+    deck_id = flashcards_db.flashcard_store.add_deck("End Session Deck")
+    session = flashcards_db.flashcard_store.get_or_create_flashcard_review_session(
         deck_id=deck_id,
         review_mode="due",
         tag_filter=None,
@@ -2181,8 +2734,8 @@ def test_end_review_session_defaults_null_cards_reviewed_to_zero(
     client_with_flashcards_db: TestClient,
     flashcards_db: CharactersRAGDB,
 ):
-    deck_id = flashcards_db.add_deck("Legacy End Session Deck")
-    session = flashcards_db.get_or_create_flashcard_review_session(
+    deck_id = flashcards_db.flashcard_store.add_deck("Legacy End Session Deck")
+    session = flashcards_db.flashcard_store.get_or_create_flashcard_review_session(
         deck_id=deck_id,
         review_mode="due",
         tag_filter=None,
@@ -2219,7 +2772,7 @@ def test_end_review_session_returns_404_for_conflict_error(
         raise ConflictError("review session not found")
 
     monkeypatch.setattr(
-        flashcards_db,
+        flashcards_db.flashcard_store,
         "mark_flashcard_review_session_completed",
         fake_mark_flashcard_review_session_completed,
     )
@@ -2243,7 +2796,7 @@ def test_end_review_session_returns_500_for_db_error(
         raise CharactersRAGDBError("review session completion backend unavailable")
 
     monkeypatch.setattr(
-        flashcards_db,
+        flashcards_db.flashcard_store,
         "mark_flashcard_review_session_completed",
         fake_mark_flashcard_review_session_completed,
     )
@@ -2318,9 +2871,9 @@ def test_review_next_prefers_due_learning_before_due_review_and_new_cards(
     client_with_flashcards_db: TestClient,
     flashcards_db: CharactersRAGDB,
 ):
-    deck_id = flashcards_db.add_deck("Review ordering")
+    deck_id = flashcards_db.flashcard_store.add_deck("Review ordering")
 
-    review_due_uuid = flashcards_db.add_flashcard(
+    review_due_uuid = flashcards_db.flashcard_store.add_flashcard(
         {
             "deck_id": deck_id,
             "front": "Review due",
@@ -2333,7 +2886,7 @@ def test_review_next_prefers_due_learning_before_due_review_and_new_cards(
             "due_at": "2026-03-12T09:00:00Z",
         }
     )
-    learning_due_uuid = flashcards_db.add_flashcard(
+    learning_due_uuid = flashcards_db.flashcard_store.add_flashcard(
         {
             "deck_id": deck_id,
             "front": "Learning due",
@@ -2347,7 +2900,7 @@ def test_review_next_prefers_due_learning_before_due_review_and_new_cards(
             "due_at": "2026-03-12T09:59:00Z",
         }
     )
-    new_uuid = flashcards_db.add_flashcard(
+    new_uuid = flashcards_db.flashcard_store.add_flashcard(
         {
             "deck_id": deck_id,
             "front": "Brand new",
@@ -2428,7 +2981,7 @@ def test_fsrs_review_bootstraps_scheduler_state_and_returns_scheduler_type(
     assert created_deck.status_code == 200
     deck_id = created_deck.json()["id"]
 
-    card_uuid = flashcards_db.add_flashcard(
+    card_uuid = flashcards_db.flashcard_store.add_flashcard(
         {
             "deck_id": deck_id,
             "front": "Existing review card",
@@ -2453,7 +3006,7 @@ def test_fsrs_review_bootstraps_scheduler_state_and_returns_scheduler_type(
     assert payload["scheduler_type"] == "fsrs"
     assert payload["next_intervals"]["good"]
 
-    persisted = flashcards_db.get_flashcard(card_uuid)
+    persisted = flashcards_db.flashcard_store.get_flashcard(card_uuid)
     assert persisted is not None
     assert persisted["scheduler_state_json"] != "{}"
 
@@ -2465,13 +3018,100 @@ def test_fsrs_review_bootstraps_scheduler_state_and_returns_scheduler_type(
     assert review_row["scheduler_type"] == "fsrs"
 
 
+@pytest.mark.parametrize(
+    ("label", "rating", "unfuzzed_days"), [("again", 0, 1), ("hard", 2, 9), ("good", 3, 13), ("easy", 5, 21)]
+)
+@pytest.mark.parametrize("fuzz", [False, True])
+def test_fsrs_previews_match_saved_interval_with_legacy_memory(
+    client_with_flashcards_db,
+    flashcards_db,
+    label,
+    rating,
+    unfuzzed_days,
+    fuzz,
+):
+    store = flashcards_db.flashcard_store
+    deck = store.add_deck(
+        "Configured FSRS",
+        scheduler_type="fsrs",
+        scheduler_settings={
+            "fsrs": {"target_retention": 0.95, "maximum_interval_days": 28, "enable_fuzz": fuzz},
+        },
+    )
+    now = datetime.now(timezone.utc)
+    uuid = store.add_flashcard(
+        {
+            "deck_id": deck,
+            "front": "Recall",
+            "back": "Answer",
+            "queue_state": "review",
+            "interval_days": 3,
+            "last_reviewed_at": (now - timedelta(days=10, hours=12)).isoformat(),
+            "due_at": (now - timedelta(days=1)).isoformat(),
+        }
+    )
+    with flashcards_db.transaction() as conn:
+        conn.execute(
+            "UPDATE flashcards SET scheduler_state_json = ? WHERE uuid = ?", ('{"stability":10,"difficulty":5}', uuid)
+        )
+
+    client = client_with_flashcards_db
+    listed = client.get("/api/v1/flashcards", params={"deck_id": deck, "include_scheduler_preview": True})
+    due = client.get("/api/v1/flashcards/review/next", params={"deck_id": deck})
+    assert listed.status_code == due.status_code == 200
+    reviewed = client.post("/api/v1/flashcards/review", json={"card_uuid": uuid, "rating": rating})
+    assert reviewed.status_code == 200, reviewed.text
+    saved = store.get_flashcard(uuid)
+    days = saved["interval_days"]
+    if not fuzz:
+        assert days == unfuzzed_days
+    assert 1 <= days <= 28
+    expected_label = "1 day" if days == 1 else f"{days} days"
+    assert listed.json()["items"][0]["next_intervals"][label] == expected_label
+    assert due.json()["card"]["next_intervals"][label] == expected_label
+    assert datetime.fromisoformat(saved["due_at"]) - datetime.fromisoformat(saved["last_reviewed_at"]) == timedelta(
+        days=days
+    )
+    assert json.loads(saved["scheduler_state_json"])["stability"] != 10
+
+
+@pytest.mark.parametrize(("queue", "delay"), [("new", 4), ("learning", 4), ("relearning", 11)])
+def test_fsrs_deck_uses_shared_learning_steps(client_with_flashcards_db, flashcards_db, queue, delay):
+    store = flashcards_db.flashcard_store
+    deck = store.add_deck(
+        "Learning steps",
+        scheduler_type="fsrs",
+        scheduler_settings={"sm2_plus": {"new_steps_minutes": [4, 9], "relearn_steps_minutes": [11]}},
+    )
+    card = store.add_flashcard(
+        {
+            "deck_id": deck,
+            "front": "Recall",
+            "back": "Answer",
+            "queue_state": queue,
+            "due_at": "2020-01-01T00:00:00Z",
+        }
+    )
+    client = client_with_flashcards_db
+    due = client.get("/api/v1/flashcards/review/next", params={"deck_id": deck})
+    assert due.status_code == 200
+    assert due.json()["card"]["next_intervals"]["again"] == f"{delay} min"
+    reviewed = client.post("/api/v1/flashcards/review", json={"card_uuid": card, "rating": 0})
+    assert reviewed.status_code == 200, reviewed.text
+    saved = store.get_flashcard(card)
+    assert datetime.fromisoformat(saved["due_at"]) - datetime.fromisoformat(saved["last_reviewed_at"]) == timedelta(
+        minutes=delay
+    )
+    assert json.loads(saved["scheduler_state_json"]) == {}
+
+
 def test_fsrs_review_returns_400_for_invalid_deck_settings(
     client_with_flashcards_db: TestClient,
     flashcards_db: CharactersRAGDB,
     monkeypatch,
 ):
-    deck_id = flashcards_db.add_deck("Broken FSRS Deck", scheduler_type="fsrs")
-    card_uuid = flashcards_db.add_flashcard(
+    deck_id = flashcards_db.flashcard_store.add_deck("Broken FSRS Deck", scheduler_type="fsrs")
+    card_uuid = flashcards_db.flashcard_store.add_flashcard(
         {
             "deck_id": deck_id,
             "front": "Broken review card",
@@ -2489,7 +3129,7 @@ def test_fsrs_review_returns_400_for_invalid_deck_settings(
         raise SchedulerSettingsError("target_retention must be between 0 and 1")
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB._normalize_scheduler_settings_envelope",
+        "tldw_Server_API.app.core.DB_Management.chacha.flashcard_store._normalize_scheduler_settings_envelope",
         raise_invalid_settings,
     )
 
@@ -2508,8 +3148,8 @@ def test_review_flashcard_returns_400_for_input_error(
     flashcards_db: CharactersRAGDB,
     monkeypatch,
 ):
-    deck_id = flashcards_db.add_deck("Broken review deck")
-    card_uuid = flashcards_db.add_flashcard(
+    deck_id = flashcards_db.flashcard_store.add_deck("Broken review deck")
+    card_uuid = flashcards_db.flashcard_store.add_flashcard(
         {
             "deck_id": deck_id,
             "front": "Broken review card",
@@ -2520,7 +3160,7 @@ def test_review_flashcard_returns_400_for_input_error(
     def fake_review_flashcard(*args, **kwargs):
         raise InputError("invalid review payload")
 
-    monkeypatch.setattr(flashcards_db, "review_flashcard", fake_review_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "review_flashcard", fake_review_flashcard)
 
     reviewed = client_with_flashcards_db.post(
         "/api/v1/flashcards/review",
@@ -2537,8 +3177,8 @@ def test_review_flashcard_returns_500_for_db_error(
     flashcards_db: CharactersRAGDB,
     monkeypatch,
 ):
-    deck_id = flashcards_db.add_deck("Broken backend review deck")
-    card_uuid = flashcards_db.add_flashcard(
+    deck_id = flashcards_db.flashcard_store.add_deck("Broken backend review deck")
+    card_uuid = flashcards_db.flashcard_store.add_flashcard(
         {
             "deck_id": deck_id,
             "front": "Broken backend review card",
@@ -2549,7 +3189,7 @@ def test_review_flashcard_returns_500_for_db_error(
     def fake_review_flashcard(*args, **kwargs):
         raise CharactersRAGDBError("review backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "review_flashcard", fake_review_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "review_flashcard", fake_review_flashcard)
 
     reviewed = client_with_flashcards_db.post(
         "/api/v1/flashcards/review",
@@ -2566,8 +3206,8 @@ def test_review_flashcard_returns_404_for_conflict_error(
     flashcards_db: CharactersRAGDB,
     monkeypatch,
 ):
-    deck_id = flashcards_db.add_deck("Conflict review deck")
-    card_uuid = flashcards_db.add_flashcard(
+    deck_id = flashcards_db.flashcard_store.add_deck("Conflict review deck")
+    card_uuid = flashcards_db.flashcard_store.add_flashcard(
         {
             "deck_id": deck_id,
             "front": "Conflict review card",
@@ -2578,7 +3218,7 @@ def test_review_flashcard_returns_404_for_conflict_error(
     def fake_review_flashcard(*args, **kwargs):
         raise ConflictError("review target not found")
 
-    monkeypatch.setattr(flashcards_db, "review_flashcard", fake_review_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "review_flashcard", fake_review_flashcard)
 
     reviewed = client_with_flashcards_db.post(
         "/api/v1/flashcards/review",
@@ -2645,7 +3285,7 @@ def test_get_flashcard_assistant_returns_400_for_input_error(
         raise InputError("invalid study assistant context")
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.flashcards.build_flashcard_assistant_context",
+        "tldw_Server_API.app.core.Flashcards.study_assistant.build_flashcard_assistant_context",
         fake_build_context,
     )
 
@@ -2674,7 +3314,7 @@ def test_get_flashcard_assistant_returns_500_for_db_error(
         raise CharactersRAGDBError("flashcard assistant context backend unavailable")
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.flashcards.build_flashcard_assistant_context",
+        "tldw_Server_API.app.core.Flashcards.study_assistant.build_flashcard_assistant_context",
         fake_build_context,
     )
 
@@ -2703,7 +3343,7 @@ def test_get_flashcard_assistant_returns_404_for_conflict_error(
         raise ConflictError("study assistant thread missing")
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.flashcards.build_flashcard_assistant_context",
+        "tldw_Server_API.app.core.Flashcards.study_assistant.build_flashcard_assistant_context",
         fake_build_context,
     )
 
@@ -2728,7 +3368,17 @@ def test_flashcard_assistant_respond_persists_user_and_assistant_messages(
     assert created.status_code == 200
     card_uuid = created.json()["uuid"]
 
-    async def fake_generate_reply(*, action, context, message=None, provider=None, model=None):
+    async def fake_generate_reply(
+        *,
+        action: str,
+        context: dict[str, Any],
+        message: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        guidance: str | None = None,
+        provider_credentials: Any = None,
+    ) -> dict[str, Any]:
+        """Supply a controlled reply while preserving the generation call contract."""
         assert action == "explain"
         assert context["flashcard"]["uuid"] == card_uuid
         return {
@@ -2739,7 +3389,7 @@ def test_flashcard_assistant_respond_persists_user_and_assistant_messages(
         }
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.flashcards.generate_study_assistant_reply",
+        "tldw_Server_API.app.core.Flashcards.study_assistant.generate_study_assistant_reply",
         fake_generate_reply,
     )
 
@@ -2755,6 +3405,54 @@ def test_flashcard_assistant_respond_persists_user_and_assistant_messages(
     assert payload["assistant_message"]["role"] == "assistant"
     assert payload["assistant_message"]["content"] == "The glomerulus is the filtration tuft in the nephron."
     assert payload["thread"]["message_count"] == 2
+
+
+@pytest.mark.parametrize(
+    ("provider", "stored", "asks"),
+    [("openai", "openai", ["openai"]), ("openai", "anthropic", ["openai"]), ("not-a-provider", "openai", [])],
+    ids=["own-key", "server-key", "no-usable-provider"],
+)
+def test_flashcard_assistant_respond_names_its_provider_to_the_llm_quota(
+    client_with_flashcards_db: TestClient, monkeypatch, provider: str, stored: str, asks: list[str],
+):
+    """Past a limit, a reply whose provider runs on the user's own key is answered, unmarked; on the server's
+    key, or with no usable provider, it gets the 402 and the assistant never calls the LLM (TASK-15426)."""
+    from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_call_context
+    from tldw_Server_API.tests.helpers.llm_quota import assert_llm_quota_402, refuse_llm_work, users_own_key
+
+    created = client_with_flashcards_db.post(
+        "/api/v1/flashcards",
+        json={"front": "What is the glomerulus?", "back": "It filters blood."},
+        headers=AUTH_HEADERS,
+    )
+    assert created.status_code == 200
+    card_uuid = created.json()["uuid"]
+    calls: list[dict[str, Any]] = []
+
+    async def recording_generate_reply(**kwargs: Any) -> dict[str, Any]:
+        calls.append({**kwargs, "prechecked": current_llm_call_context().prechecked})
+        return {"assistant_text": "Filtration.", "structured_payload": {}, "provider": "openai", "model": "gpt-test"}
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Flashcards.study_assistant.generate_study_assistant_reply",
+        recording_generate_reply,
+    )
+    refuse_llm_work(monkeypatch)
+    asked = users_own_key(monkeypatch, stored)
+
+    response = client_with_flashcards_db.post(
+        f"/api/v1/flashcards/{card_uuid}/assistant/respond",
+        json={"action": "explain", "provider": provider, "model": "gpt-test"},
+        headers=AUTH_HEADERS,
+    )
+
+    assert asked == asks
+    if stored == provider:
+        assert response.status_code == 200, response.text
+        assert [(call["provider_credentials"].api_key, call["prechecked"]) for call in calls] == [("sk-users-own-key", False)]
+    else:
+        assert_llm_quota_402(response)
+        assert calls == []
 
 
 def test_flashcard_assistant_respond_returns_409_for_stale_thread_version(
@@ -2788,7 +3486,17 @@ def test_flashcard_assistant_respond_returns_409_for_stale_thread_version(
 
     call_count = 0
 
-    async def fake_generate_reply(*, action, context, message=None, provider=None, model=None):
+    async def fake_generate_reply(
+        *,
+        action: str,
+        context: dict[str, Any],
+        message: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        guidance: str | None = None,
+        provider_credentials: Any = None,
+    ) -> dict[str, Any]:
+        """Supply a controlled reply while preserving the generation call contract."""
         nonlocal call_count
         call_count += 1
         return {
@@ -2799,7 +3507,7 @@ def test_flashcard_assistant_respond_returns_409_for_stale_thread_version(
         }
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.flashcards.generate_study_assistant_reply",
+        "tldw_Server_API.app.core.Flashcards.study_assistant.generate_study_assistant_reply",
         fake_generate_reply,
     )
 
@@ -2826,11 +3534,21 @@ def test_flashcard_assistant_respond_returns_400_for_input_error(
     assert created.status_code == 200
     card_uuid = created.json()["uuid"]
 
-    async def fake_generate_reply(*, action, context, message=None, provider=None, model=None):
+    async def fake_generate_reply(
+        *,
+        action: str,
+        context: dict[str, Any],
+        message: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        guidance: str | None = None,
+        provider_credentials: Any = None,
+    ) -> dict[str, Any]:
+        """Supply a controlled reply while preserving the generation call contract."""
         raise InputError("invalid study assistant action")
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.flashcards.generate_study_assistant_reply",
+        "tldw_Server_API.app.core.Flashcards.study_assistant.generate_study_assistant_reply",
         fake_generate_reply,
     )
 
@@ -2856,11 +3574,21 @@ def test_flashcard_assistant_respond_returns_500_for_db_error(
     assert created.status_code == 200
     card_uuid = created.json()["uuid"]
 
-    async def fake_generate_reply(*, action, context, message=None, provider=None, model=None):
+    async def fake_generate_reply(
+        *,
+        action: str,
+        context: dict[str, Any],
+        message: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        guidance: str | None = None,
+        provider_credentials: Any = None,
+    ) -> dict[str, Any]:
+        """Supply a controlled reply while preserving the generation call contract."""
         raise CharactersRAGDBError("flashcard assistant reply backend unavailable")
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.flashcards.generate_study_assistant_reply",
+        "tldw_Server_API.app.core.Flashcards.study_assistant.generate_study_assistant_reply",
         fake_generate_reply,
     )
 
@@ -2887,7 +3615,17 @@ def test_flashcard_assistant_respond_returns_409_for_db_conflict(
     assert created.status_code == 200
     card_uuid = created.json()["uuid"]
 
-    async def fake_generate_reply(*, action, context, message=None, provider=None, model=None):
+    async def fake_generate_reply(
+        *,
+        action: str,
+        context: dict[str, Any],
+        message: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        guidance: str | None = None,
+        provider_credentials: Any = None,
+    ) -> dict[str, Any]:
+        """Supply a controlled reply while preserving the generation call contract."""
         return {
             "assistant_text": "The glomerulus is the filtration tuft in the nephron.",
             "structured_payload": {},
@@ -2895,6 +3633,8 @@ def test_flashcard_assistant_respond_returns_409_for_db_conflict(
             "model": model or "gpt-test",
         }
 
+    assistant_url = f"/api/v1/flashcards/{card_uuid}/assistant"
+    before = client_with_flashcards_db.get(assistant_url, headers=AUTH_HEADERS).json()
     original_append = flashcards_db.append_study_assistant_message
     call_count = {"value": 0}
 
@@ -2905,7 +3645,7 @@ def test_flashcard_assistant_respond_returns_409_for_db_conflict(
         raise ConflictError("Version mismatch updating study assistant thread")
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.flashcards.generate_study_assistant_reply",
+        "tldw_Server_API.app.core.Flashcards.study_assistant.generate_study_assistant_reply",
         fake_generate_reply,
     )
     monkeypatch.setattr(flashcards_db, "append_study_assistant_message", fail_second_append)
@@ -2918,6 +3658,9 @@ def test_flashcard_assistant_respond_returns_409_for_db_conflict(
 
     assert response.status_code == 409
     assert response.json()["detail"] == "Study assistant thread version mismatch"
+    after = client_with_flashcards_db.get(assistant_url, headers=AUTH_HEADERS).json()
+    assert after["messages"] == before["messages"]
+    assert after["thread"] == before["thread"]
 
 
 def test_flashcard_assistant_missing_card_returns_404(client_with_flashcards_db: TestClient):
@@ -2959,7 +3702,17 @@ def test_flashcard_assistant_fact_check_returns_required_payload_keys(
     assert created.status_code == 200
     card_uuid = created.json()["uuid"]
 
-    async def fake_generate_reply(*, action, context, message=None, provider=None, model=None):
+    async def fake_generate_reply(
+        *,
+        action: str,
+        context: dict[str, Any],
+        message: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        guidance: str | None = None,
+        provider_credentials: Any = None,
+    ) -> dict[str, Any]:
+        """Supply a controlled reply while preserving the generation call contract."""
         assert action == "fact_check"
         return {
             "assistant_text": "Filtration occurs in the glomerulus.",
@@ -2974,7 +3727,7 @@ def test_flashcard_assistant_fact_check_returns_required_payload_keys(
         }
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.flashcards.generate_study_assistant_reply",
+        "tldw_Server_API.app.core.Flashcards.study_assistant.generate_study_assistant_reply",
         fake_generate_reply,
     )
 
@@ -3022,7 +3775,16 @@ def test_analytics_summary_returns_daily_metrics_and_deck_progress(client_with_f
     first_uuid = first.json()["uuid"]
     second_uuid = second.json()["uuid"]
 
-    # One successful recall + one lapse to verify retention/lapse calculations
+    # Graduate the second card so Again is a lapse of learned material. This
+    # setup review is part of today's history; its absent answer time is ignored.
+    r = client_with_flashcards_db.post(
+        "/api/v1/flashcards/review",
+        json={"card_uuid": second_uuid, "rating": 5},
+        headers=AUTH_HEADERS,
+    )
+    assert r.status_code == 200
+
+    # One successful recall + one actual lapse, in addition to graduation.
     r = client_with_flashcards_db.post(
         "/api/v1/flashcards/review",
         json={"card_uuid": first_uuid, "rating": 3, "answer_time_ms": 2500},
@@ -3031,7 +3793,7 @@ def test_analytics_summary_returns_daily_metrics_and_deck_progress(client_with_f
     assert r.status_code == 200
     r = client_with_flashcards_db.post(
         "/api/v1/flashcards/review",
-        json={"card_uuid": second_uuid, "rating": 1, "answer_time_ms": 4500},
+        json={"card_uuid": second_uuid, "rating": 0, "answer_time_ms": 4500},
         headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
@@ -3041,11 +3803,11 @@ def test_analytics_summary_returns_daily_metrics_and_deck_progress(client_with_f
     assert r.status_code == 200
     payload = r.json()
 
-    assert payload["reviewed_today"] == 2
+    assert payload["reviewed_today"] == 3
     assert payload["study_streak_days"] >= 1
     assert payload["avg_answer_time_ms_today"] == pytest.approx(3500.0)
-    assert payload["retention_rate_today"] == pytest.approx(50.0)
-    assert payload["lapse_rate_today"] == pytest.approx(50.0)
+    assert payload["retention_rate_today"] == pytest.approx(200.0 / 3)
+    assert payload["lapse_rate_today"] == pytest.approx(100.0 / 3)
     assert payload.get("generated_at")
 
     deck = next((d for d in payload["decks"] if d["deck_id"] == deck_id), None)
@@ -3183,7 +3945,7 @@ def test_delete_flashcard_returns_500_for_db_error(
     def fake_soft_delete_flashcard(*args, **kwargs):
         raise CharactersRAGDBError("flashcard delete backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "soft_delete_flashcard", fake_soft_delete_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "soft_delete_flashcard", fake_soft_delete_flashcard)
 
     response = client_with_flashcards_db.delete(
         f"/api/v1/flashcards/{card['uuid']}",
@@ -3211,7 +3973,7 @@ def test_delete_flashcard_returns_409_for_conflict_error_detail(
     def fake_soft_delete_flashcard(*args, **kwargs):
         raise ConflictError("delete version mismatch")
 
-    monkeypatch.setattr(flashcards_db, "soft_delete_flashcard", fake_soft_delete_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "soft_delete_flashcard", fake_soft_delete_flashcard)
 
     response = client_with_flashcards_db.delete(
         f"/api/v1/flashcards/{card['uuid']}",
@@ -3258,7 +4020,7 @@ def test_reset_scheduling_resets_card_to_new_defaults(
             """,
             ('{"stability": 12.5, "difficulty": 4.2, "retrievability": 0.86}', card_uuid),
         )
-    assert flashcards_db.get_flashcard(card_uuid)["scheduler_state_json"] != "{}"
+    assert flashcards_db.flashcard_store.get_flashcard(card_uuid)["scheduler_state_json"] != "{}"
 
     current = client_with_flashcards_db.get(f"/api/v1/flashcards/id/{card_uuid}", headers=AUTH_HEADERS)
     assert current.status_code == 200
@@ -3278,7 +4040,7 @@ def test_reset_scheduling_resets_card_to_new_defaults(
     assert payload["lapses"] == 0
     assert payload["last_reviewed_at"] is None
     assert payload["due_at"] is not None
-    persisted = flashcards_db.get_flashcard(card_uuid)
+    persisted = flashcards_db.flashcard_store.get_flashcard(card_uuid)
     assert persisted is not None
     assert persisted["scheduler_state_json"] == "{}"
 
@@ -3310,7 +4072,7 @@ def test_reset_scheduling_returns_500_for_db_error(
         raise CharactersRAGDBError("flashcard reset backend unavailable")
 
     monkeypatch.setattr(
-        flashcards_db,
+        flashcards_db.flashcard_store,
         "reset_flashcard_scheduling",
         fake_reset_flashcard_scheduling,
     )
@@ -3345,7 +4107,7 @@ def test_reset_scheduling_returns_409_for_conflict_error_detail(
         raise ConflictError("reset version mismatch")
 
     monkeypatch.setattr(
-        flashcards_db,
+        flashcards_db.flashcard_store,
         "reset_flashcard_scheduling",
         fake_reset_flashcard_scheduling,
     )
@@ -3404,7 +4166,7 @@ def test_patch_flashcard_returns_500_for_db_error(
     def fake_update_flashcard(*args, **kwargs):
         raise CharactersRAGDBError("flashcard update backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "update_flashcard", fake_update_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "update_flashcard", fake_update_flashcard)
 
     response = client_with_flashcards_db.patch(
         f"/api/v1/flashcards/{card['uuid']}",
@@ -3440,7 +4202,7 @@ def test_patch_flashcard_returns_409_for_conflict_error_detail(
     def fake_update_flashcard(*args, **kwargs):
         raise ConflictError("flashcard version mismatch")
 
-    monkeypatch.setattr(flashcards_db, "update_flashcard", fake_update_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "update_flashcard", fake_update_flashcard)
 
     response = client_with_flashcards_db.patch(
         f"/api/v1/flashcards/{card['uuid']}",
@@ -3658,7 +4420,7 @@ def test_bulk_patch_returns_500_for_db_error(
     def fake_update_flashcard(*args, **kwargs):
         raise CharactersRAGDBError("bulk update backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "update_flashcard", fake_update_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "update_flashcard", fake_update_flashcard)
 
     response = client_with_flashcards_db.patch(
         "/api/v1/flashcards/bulk",
@@ -3876,7 +4638,7 @@ def test_import_tsv_returns_500_for_db_error(
     def fake_add_flashcard(*args, **kwargs):
         raise CharactersRAGDBError("tsv import backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "add_flashcard", fake_add_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "add_flashcard", fake_add_flashcard)
 
     response = client_with_flashcards_db.post(
         "/api/v1/flashcards/import",
@@ -4269,8 +5031,8 @@ def test_import_json_reuses_workspace_owned_deck_by_name(
     client_with_flashcards_db: TestClient,
     flashcards_db: CharactersRAGDB,
 ):
-    flashcards_db.upsert_workspace("ws-1", "Workspace One")
-    workspace_deck_id = flashcards_db.add_deck("Workspace Deck", workspace_id="ws-1")
+    flashcards_db.workspace_store.upsert_workspace("ws-1", "Workspace One")
+    workspace_deck_id = flashcards_db.flashcard_store.add_deck("Workspace Deck", workspace_id="ws-1")
 
     payload = [
         {"deck": "Workspace Deck", "front": "Front", "back": "Back"},
@@ -4292,7 +5054,7 @@ def test_import_json_reuses_workspace_owned_deck_by_name(
     assert len(cards) == 1
     assert cards[0]["deck_id"] == workspace_deck_id
 
-    decks = flashcards_db.list_decks(limit=100, offset=0, include_workspace_items=True)
+    decks = flashcards_db.flashcard_store.list_decks(limit=100, offset=0, include_workspace_items=True)
     same_name_decks = [deck for deck in decks if deck["name"] == "Workspace Deck"]
     assert len(same_name_decks) == 1
     assert same_name_decks[0]["id"] == workspace_deck_id
@@ -4350,7 +5112,7 @@ def test_import_json_returns_500_for_db_error(
     def fake_add_flashcard(*args, **kwargs):
         raise CharactersRAGDBError("json import backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "add_flashcard", fake_add_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "add_flashcard", fake_add_flashcard)
 
     response = client_with_flashcards_db.post(
         "/api/v1/flashcards/import/json",
@@ -4491,7 +5253,7 @@ def test_import_apkg_returns_500_for_db_error(
     def fake_add_flashcard(*args, **kwargs):
         raise CharactersRAGDBError("apkg import backend unavailable")
 
-    monkeypatch.setattr(flashcards_db, "add_flashcard", fake_add_flashcard)
+    monkeypatch.setattr(flashcards_db.flashcard_store, "add_flashcard", fake_add_flashcard)
 
     response = client_with_flashcards_db.post(
         "/api/v1/flashcards/import/apkg",
@@ -4601,8 +5363,8 @@ def test_import_apkg_creates_managed_assets_from_media_and_preserves_notes(
     assert len(front_asset_uuids) == 1
     assert len(notes_asset_uuids) == 1
 
-    front_asset = flashcards_db.get_flashcard_asset(front_asset_uuids[0])
-    notes_asset = flashcards_db.get_flashcard_asset(notes_asset_uuids[0])
+    front_asset = flashcards_db.flashcard_store.get_flashcard_asset(front_asset_uuids[0])
+    notes_asset = flashcards_db.flashcard_store.get_flashcard_asset(notes_asset_uuids[0])
     assert front_asset is not None
     assert notes_asset is not None
     assert front_asset["card_uuid"] == card["uuid"]
@@ -4801,7 +5563,7 @@ def test_flashcard_tag_suggestions_global_visibility_across_general_and_workspac
     client_with_flashcards_db: TestClient,
     flashcards_db: CharactersRAGDB,
 ):
-    flashcards_db.upsert_workspace("ws-tags-global", "Workspace Tags Global")
+    flashcards_db.workspace_store.upsert_workspace("ws-tags-global", "Workspace Tags Global")
 
     general_deck = client_with_flashcards_db.post(
         "/api/v1/flashcards/decks",
@@ -5024,7 +5786,7 @@ def test_flashcard_tag_suggestions_returns_500_for_db_error(
         raise CharactersRAGDBError("flashcard tag suggestions backend unavailable")
 
     monkeypatch.setattr(
-        flashcards_db,
+        flashcards_db.flashcard_store,
         "list_flashcard_tag_suggestions",
         fake_list_flashcard_tag_suggestions,
     )
@@ -5045,3 +5807,33 @@ def test_flashcard_tag_suggestions_rejects_limit_over_max(
     )
 
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize("expected_user", [None, "1", "2", "invalid"])
+def test_deck_update_checks_optional_expected_user(
+    client_with_flashcards_db, monkeypatch, expected_user
+):
+    """A stale owner assertion must fail before a real deck can be renamed."""
+    from tldw_Server_API.app.api.v1.API_Deps import auth_deps
+    from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+
+    async def observed_principal(_request):
+        return AuthPrincipal(kind="user", user_id=1)
+
+    monkeypatch.setattr(auth_deps, "get_auth_principal", observed_principal)
+    client = client_with_flashcards_db
+    created = client.post("/api/v1/flashcards/decks", json={"name": "Opening name"})
+    assert created.status_code == 200  # nosec B101 - New pytest fixture setup contract.
+    original = created.json()
+    headers = {} if expected_user is None else {"X-TLDW-Expected-User-ID": expected_user}
+    response = client.patch(
+        f"/api/v1/flashcards/decks/{original['id']}",
+        json={"name": "Reviewed name", "expected_version": original["version"]},
+        headers=headers,
+    )
+    allowed = expected_user in (None, "1")
+    assert response.status_code == (200 if allowed else 412)  # nosec B101 - New pytest owner-boundary contract.
+    current = next(deck for deck in client.get("/api/v1/flashcards/decks").json() if deck["id"] == original["id"])
+    assert current["name"] == ("Reviewed name" if allowed else "Opening name")  # nosec B101 - New pytest persistence contract.
+    if not allowed:
+        assert current["version"] == original["version"]  # nosec B101 - Denial must leave the real version unchanged.

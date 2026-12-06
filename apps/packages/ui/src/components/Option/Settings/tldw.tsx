@@ -1,3 +1,5 @@
+import type { InitialChatSetupAttempt } from "@/utils/settings-return"
+import { useMfaLoginPrompt } from "@/components/Common/useMfaLoginPrompt"
 import {
   Alert,
   Form,
@@ -7,22 +9,32 @@ import {
   Space
 } from "antd"
 import { Link, useNavigate } from "react-router-dom"
-import React, { useEffect, useState } from "react"
+import React, { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { tldwClient, TldwConfig } from "@/services/tldw/TldwApiClient"
+import { isQuickstartWebUiSameOriginServerUrl, tldwClient, TldwConfig } from "@/services/tldw/TldwApiClient"
+import { connectionAuthoritiesMatch } from "@/services/chat-surface-scope"
+import { watchChatAccountChanges } from "@/services/chat-account-boundary"
+import { assertAuthConnectionAttempt, type AuthConnectionAttempt } from "@/services/tldw/auth-connection-target"
+import { createServicePromptScopeChangedError, isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import { tldwAuth } from "@/services/tldw/TldwAuth"
 import { SettingsSkeleton } from "@/components/Common/Settings/SettingsSkeleton"
 import { DEFAULT_TLDW_API_KEY } from "@/services/tldw-server"
+import { getStoredTldwServerURL } from "@/services/tldw-server-url"
 import { apiSend } from "@/services/api-send"
+import { bgRequest } from "@/services/background-proxy"
 import type { PathOrUrl } from "@/services/tldw/openapi-guard"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { useConnectionStore } from "@/store/connection"
 import { mapMultiUserLoginErrorMessage } from "@/services/auth-errors"
+import { commitManualServerTransition } from "@/components/Option/Onboarding/validation"
 import { emitSplashAfterSingleUserAuthSuccess } from "@/services/splash-auth"
 import { ServerOverviewHint } from "@/components/Common/ServerOverviewHint"
 import { requestOptionalHostPermission } from "@/utils/extension-permissions"
+import { isExtensionRuntime } from "@/utils/browser-runtime"
+import { RouteLeavePrompt } from "@/entries/shared/route-leave-prompt"
 import type { CoreStatus, RagStatus } from "./tldw-connection-status"
 import { TldwSettingsTabs } from "./tldw-settings-tabs"
+import { useSettingsLoginStatus } from "./useSettingsLoginStatus"
 import { probeServerHealth } from "./server-health-probe"
 import { TldwConnectionSettings, type LoginMethod } from "./TldwConnectionSettings"
 import {
@@ -45,7 +57,13 @@ const BILLING_SUCCESS_URL = `${BILLING_BASE_URL}/billing/success`
 const BILLING_CANCEL_URL = `${BILLING_BASE_URL}/billing/cancel`
 const BILLING_RETURN_URL = `${BILLING_BASE_URL}/billing`
 
-export const TldwSettings = () => {
+export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics, beginInitialSetup, assertInitialSetupAuthority }: {
+  onDirtyChange?: (dirty: boolean) => void
+  onSavingChange?: (saving: boolean) => void
+  onOpenDiagnostics?: () => void
+  beginInitialSetup?: () => InitialChatSetupAttempt | null
+  assertInitialSetupAuthority?: () => void
+} = {}) => {
   const { t } = useTranslation(["settings", "common"])
   const message = useAntdMessage()
   const navigate = useNavigate()
@@ -53,27 +71,98 @@ export const TldwSettings = () => {
   const [loading, setLoading] = useState(false)
   const [initializing, setInitializing] = useState(true)
   const [initializingError, setInitializingError] = useState<string | null>(null)
+  const [loadedFormValues, setLoadedFormValues] = useState<Record<string, unknown> | null>(null)
+  const configLoadGeneration = useRef(0)
+  const [connectionDirty, setConnectionDirty] = useState(false)
+  useEffect(() => { onDirtyChange?.(connectionDirty) }, [connectionDirty, onDirtyChange])
+  const connectionDirtyRef = useRef(false)
+  const savedConnectionValuesRef = useRef<Record<string, unknown> | null>(null)
+  const refreshConnectionDirty = () => {
+    const saved = savedConnectionValuesRef.current
+    const values = form.getFieldsValue()
+    const dirty = saved != null && ['serverUrl', 'authMode', 'apiKey', 'rememberApiKey'].some(key =>
+      key === 'rememberApiKey'
+        ? (values[key] !== false) !== (saved[key] !== false)
+        : (values[key] ?? '') !== (saved[key] ?? ''))
+    connectionDirtyRef.current = dirty
+    setConnectionDirty(dirty)
+  }
+  useEffect(() => {
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      if (!connectionDirtyRef.current) return
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', beforeUnload)
+    return () => {
+      window.removeEventListener('beforeunload', beforeUnload)
+    }
+  }, [t])
   const [testingConnection, setTestingConnection] = useState(false)
   const [connectionStatus, setConnectionStatus] = useState<'success' | 'error' | null>(null)
   const [connectionDetail, setConnectionDetail] = useState<string>("")
   const [coreStatus, setCoreStatus] = useState<CoreStatus>("unknown")
   const [ragStatus, setRagStatus] = useState<RagStatus>("unknown")
   const [authMode, setAuthMode] = useState<'single-user' | 'multi-user'>('single-user')
-  const [isLoggedIn, setIsLoggedIn] = useState(false)
-  const [loginMethod, setLoginMethod] = useState<LoginMethod>('magic-link')
+  const [authSource, setAuthSource] = useState<TldwConfig['authSource']>()
+  const [rememberApiKey, setRememberApiKey] = useState(true)
+  const { isLoggedIn, setIsLoggedIn, loggedInUsername, signInTargetSaved, refreshLoginStatus } = useSettingsLoginStatus(form, !initializing)
+  const authAttempt = useRef<AbortController | null>(null)
+  const { confirmMfa, mfaPrompt } = useMfaLoginPrompt()
+  const saveAttempt = useRef<AbortController | null>(null)
+  const initialSave = useRef<InitialChatSetupAttempt | null>(null)
+  const authBoundaryRevision = useRef(0)
+  useEffect(() => {
+    const unwatch = watchChatAccountChanges(invalidated => {
+      if (invalidated) authBoundaryRevision.current += 1
+    })
+    return () => {
+      authAttempt.current?.abort()
+      authAttempt.current = null
+      saveAttempt.current?.abort()
+      saveAttempt.current = null
+      initialSave.current?.cancel()
+      unwatch()
+    }
+  }, [])
+  const beginAuthAttempt = (): AuthConnectionAttempt => {
+    authAttempt.current?.abort()
+    const controller = new AbortController()
+    authAttempt.current = controller
+    const { serverUrl, authMode } = form.getFieldsValue()
+    const revision = authBoundaryRevision.current
+    return {
+      target: { serverUrl, authMode }, signal: controller.signal,
+      assertCurrent: () => {
+        if (revision !== authBoundaryRevision.current) throw createServicePromptScopeChangedError()
+      }
+    }
+  }
+  const checkAuthAttempt = async (attempt: AuthConnectionAttempt) => {
+    await tldwClient.initialize()
+    assertAuthConnectionAttempt(attempt, await tldwClient.getConfig())
+    assertAuthConnectionAttempt(attempt, form.getFieldsValue())
+  }
+  const showChangedAuthTarget = (error: unknown): boolean => {
+    if (!authAttempt.current) return true
+    if (!isRequestConfigScopeChangedError(error)) return false
+    message.warning(t('settings:tldw.login.saveFirst', 'Save connection settings before signing in.'))
+    return true
+  }
+  const [loginMethod, setLoginMethod] = useState<LoginMethod>('password')
   const [magicEmail, setMagicEmail] = useState("")
   const [magicToken, setMagicToken] = useState("")
   const [magicSent, setMagicSent] = useState(false)
   const [magicSending, setMagicSending] = useState(false)
   const [serverUrl, setServerUrl] = useState("")
-  const [requestTimeoutSec, setRequestTimeoutSec] = useState<number>(10)
-  const [streamIdleTimeoutSec, setStreamIdleTimeoutSec] = useState<number>(15)
-  const [chatRequestTimeoutSec, setChatRequestTimeoutSec] = useState<number>(10)
-  const [chatStartupTimeoutSec, setChatStartupTimeoutSec] = useState<number>(10)
-  const [chatStreamIdleTimeoutSec, setChatStreamIdleTimeoutSec] = useState<number>(15)
-  const [ragRequestTimeoutSec, setRagRequestTimeoutSec] = useState<number>(10)
-  const [mediaRequestTimeoutSec, setMediaRequestTimeoutSec] = useState<number>(60)
-  const [uploadRequestTimeoutSec, setUploadRequestTimeoutSec] = useState<number>(60)
+  const [requestTimeoutSec, setRequestTimeoutSec] = useState<number>(TIMEOUT_PRESETS.balanced.request)
+  const [streamIdleTimeoutSec, setStreamIdleTimeoutSec] = useState<number>(TIMEOUT_PRESETS.balanced.stream)
+  const [chatRequestTimeoutSec, setChatRequestTimeoutSec] = useState<number>(TIMEOUT_PRESETS.balanced.chatRequest)
+  const [chatStartupTimeoutSec, setChatStartupTimeoutSec] = useState<number>(TIMEOUT_PRESETS.balanced.chatStartup)
+  const [chatStreamIdleTimeoutSec, setChatStreamIdleTimeoutSec] = useState<number>(TIMEOUT_PRESETS.balanced.chatStream)
+  const [ragRequestTimeoutSec, setRagRequestTimeoutSec] = useState<number>(TIMEOUT_PRESETS.balanced.ragRequest)
+  const [mediaRequestTimeoutSec, setMediaRequestTimeoutSec] = useState<number>(TIMEOUT_PRESETS.balanced.media)
+  const [uploadRequestTimeoutSec, setUploadRequestTimeoutSec] = useState<number>(TIMEOUT_PRESETS.balanced.upload)
   const [timeoutPreset, setTimeoutPreset] = useState<TimeoutPresetKey | 'custom'>('balanced')
   const [showDefaultKeyWarning, setShowDefaultKeyWarning] = useState(false)
   const [billingLoading, setBillingLoading] = useState(false)
@@ -91,20 +180,63 @@ export const TldwSettings = () => {
   const [billingActionLoading, setBillingActionLoading] = useState(false)
   const [selectedPlan, setSelectedPlan] = useState<string | null>(null)
   const [billingCycle, setBillingCycle] = useState<'monthly' | 'yearly'>('monthly')
+  const [billingServerUrl, setBillingServerUrl] = useState<string | null>(null)
+  const billingAvailable = Boolean(serverUrl && billingServerUrl === serverUrl)
+
+  useEffect(() => {
+    setBillingServerUrl(null)
+    if (authMode !== 'multi-user' || !isLoggedIn || !serverUrl || isQuickstartWebUiSameOriginServerUrl(serverUrl)) return
+    const controller = new AbortController()
+    let cancelled = false
+    void (async () => {
+      try {
+        const spec = await bgRequest<{ paths?: Record<string, { get?: unknown }> }, PathOrUrl>({
+          path: `${serverUrl.replace(/\/$/, '')}/openapi.json` as PathOrUrl,
+          method: "GET",
+          noAuth: true,
+          timeoutMs: 5000,
+          abortSignal: controller.signal,
+          suppressBackendUnavailableEvent: true
+        })
+        const supported = ['plans', 'subscription', 'usage', 'invoices'].every(
+          (route) => spec?.paths?.[`/api/v1/billing/${route}`]?.get
+        )
+        if (!cancelled && supported) setBillingServerUrl(serverUrl)
+      } catch {
+        // Optional billing remains hidden until the server advertises it.
+      }
+    })()
+    return () => { cancelled = true; controller.abort() }
+  }, [authMode, isLoggedIn, serverUrl])
 
   // ── Config load ──────────────────────────────────────────────────
 
   useEffect(() => {
-    loadConfig()
+    // The initial skeleton has no Form; apply values only after it is mounted.
+    if (!initializing && loadedFormValues) {
+      form.setFieldsValue(loadedFormValues)
+      savedConnectionValuesRef.current = form.getFieldsValue()
+      connectionDirtyRef.current = false
+      setConnectionDirty(false)
+    }
+  }, [form, initializing, loadedFormValues])
+
+  useEffect(() => {
+    void loadConfig()
+    return () => { configLoadGeneration.current += 1 }
   }, [])
 
   const loadConfig = async () => {
+    const generation = ++configLoadGeneration.current
     setLoading(true)
     setInitializingError(null)
     try {
       const config = await tldwClient.getConfig()
+      if (generation !== configLoadGeneration.current) return
       if (config) {
         setAuthMode(config.authMode)
+        setAuthSource(config.authSource)
+        setRememberApiKey(config.apiKeyPersistence !== 'session')
         setServerUrl(config.serverUrl)
         const nextTimeouts = { ...TIMEOUT_PRESETS.balanced }
         if (typeof (config as any).requestTimeoutMs === 'number') nextTimeouts.request = Math.round((config as any).requestTimeoutMs / 1000)
@@ -125,36 +257,106 @@ export const TldwSettings = () => {
         setMediaRequestTimeoutSec(nextTimeouts.media)
         setUploadRequestTimeoutSec(nextTimeouts.upload)
         setTimeoutPreset(determinePreset(nextTimeouts))
-        form.setFieldsValue({
+        setLoadedFormValues({
           serverUrl: config.serverUrl,
           apiKey: config.apiKey,
-          authMode: config.authMode
+          authMode: config.authMode,
+          rememberApiKey: config.apiKeyPersistence !== 'session'
         })
-
-        if (config.authMode === 'multi-user' && config.accessToken) {
-          setIsLoggedIn(true)
-        }
       } else {
+        const urlHint = await getStoredTldwServerURL()
+        if (generation !== configLoadGeneration.current) return
+        setAuthMode('single-user')
+        setAuthSource(undefined)
+        setRememberApiKey(true)
+        setIsLoggedIn(false)
+        setServerUrl(urlHint || "")
+        setMagicEmail("")
+        setMagicToken("")
+        setMagicSent(false)
+        setConnectionStatus(null)
+        setConnectionDetail("")
+        setCoreStatus("unknown")
+        setRagStatus("unknown")
         setTimeoutPreset('balanced')
+        setLoadedFormValues({
+          serverUrl: urlHint || '',
+          apiKey: '',
+          authMode: 'single-user',
+          username: '',
+          password: '',
+          magicEmail: '',
+          magicToken: '',
+          rememberApiKey: true
+        })
       }
       setInitializingError(null)
     } catch (error) {
+      if (generation !== configLoadGeneration.current) return
       console.error('Failed to load config:', error)
       setInitializingError(
         (error as Error)?.message ||
           t('settings:tldw.loadError', 'Unable to load tldw server settings. Check your connection and try again.')
       )
     } finally {
-      setLoading(false)
-      setInitializing(false)
+      if (generation === configLoadGeneration.current) {
+        setLoading(false)
+        setInitializing(false)
+      }
     }
   }
 
   // ── Save handler ─────────────────────────────────────────────────
 
-  const handleSave = async (values: any) => {
+  const handleSave = async () => {
+    if (saveAttempt.current) return
+    const attempt = new AbortController()
+    saveAttempt.current = attempt
+    const source = form.getFieldsValue()
+    const revision = authBoundaryRevision.current
+    let expectedRevision = revision
+    const assertSource = () => {
+      const current = form.getFieldsValue()
+      if (attempt.signal.aborted || ['serverUrl', 'authMode', 'apiKey', 'rememberApiKey'].some(key => current[key] !== source[key])) {
+        throw createServicePromptScopeChangedError()
+      }
+    }
+    const assertCurrent = () => {
+      assertSource()
+      if (expectedRevision !== authBoundaryRevision.current) throw createServicePromptScopeChangedError()
+    }
+    let initialSetup: InitialChatSetupAttempt | null = null
+    let initialSetupAttempted = false
+    let draftRetained = false
     setLoading(true)
+    onSavingChange?.(true)
     try {
+      const checkpoint = source.authMode === "single-user" && authSource !== "cookie-session" ? beginInitialSetup?.() : null
+      if (checkpoint) {
+        initialSetupAttempted = true
+        initialSetup = {
+          ...checkpoint,
+          assertCurrent: () => { assertCurrent(); assertInitialSetupAuthority?.(); checkpoint.assertCurrent() },
+          afterBoundary: config => {
+            if (authBoundaryRevision.current !== revision + 1) throw createServicePromptScopeChangedError()
+            checkpoint.afterBoundary(config)
+            expectedRevision = authBoundaryRevision.current
+          },
+          cancel: () => { checkpoint.cancel(); initialSetup = null }
+        }
+        initialSave.current = initialSetup
+        initialSetup.assertCurrent()
+        if (typeof navigator !== "undefined" && navigator.locks?.request && await tldwClient.hasNoWebUiConnectionConfiguration()) {
+          initialSetup.assertCurrent()
+          initialSetup.admit()
+        } else { initialSetup.cancel(); initialSave.current = null }
+      }
+      // Connection persistence is independent of the separate Login action.
+      const fields = ['serverUrl', 'authMode', 'rememberApiKey']
+      if (authMode === 'single-user' && authSource !== 'cookie-session') fields.push('apiKey')
+      const values = await form.validateFields(fields)
+      assertCurrent()
+      const requestedRememberApiKey = values.rememberApiKey !== false
       const config: Partial<TldwConfig & {
         requestTimeoutMs?: number
         streamIdleTimeoutMs?: number
@@ -169,15 +371,15 @@ export const TldwSettings = () => {
         authMode: values.authMode,
         requestTimeoutMs: Math.min(2147483000, Math.max(1, Math.round(Number(requestTimeoutSec) || 10)) * 1000),
         streamIdleTimeoutMs: Math.min(2147483000, Math.max(1, Math.round(Number(streamIdleTimeoutSec) || 15)) * 1000),
-        chatRequestTimeoutMs: Math.min(2147483000, Math.max(1, Math.round(Number(chatRequestTimeoutSec) || requestTimeoutSec || 10)) * 1000),
+        chatRequestTimeoutMs: Math.min(2147483000, Math.max(1, Math.round(Number(chatRequestTimeoutSec) || TIMEOUT_PRESETS.balanced.chatRequest)) * 1000),
         chatStartupTimeoutMs: Math.min(2147483000, Math.max(1, Math.round(Number(chatStartupTimeoutSec) || TIMEOUT_PRESETS.balanced.chatStartup)) * 1000),
         chatStreamIdleTimeoutMs: Math.min(2147483000, Math.max(1, Math.round(Number(chatStreamIdleTimeoutSec) || streamIdleTimeoutSec || 15)) * 1000),
-        ragRequestTimeoutMs: Math.min(2147483000, Math.max(1, Math.round(Number(ragRequestTimeoutSec) || requestTimeoutSec || 10)) * 1000),
+        ragRequestTimeoutMs: Math.min(2147483000, Math.max(1, Math.round(Number(ragRequestTimeoutSec) || TIMEOUT_PRESETS.balanced.ragRequest)) * 1000),
         mediaRequestTimeoutMs: Math.min(2147483000, Math.max(1, Math.round(Number(mediaRequestTimeoutSec) || requestTimeoutSec || 10)) * 1000),
         uploadRequestTimeoutMs: Math.min(2147483000, Math.max(1, Math.round(Number(uploadRequestTimeoutSec) || mediaRequestTimeoutSec || 60)) * 1000)
       }
 
-      if (values.authMode === 'single-user') {
+      if (values.authMode === 'single-user' && authSource !== 'cookie-session') {
         config.apiKey = values.apiKey
         config.accessToken = undefined
         config.refreshToken = undefined
@@ -195,16 +397,107 @@ export const TldwSettings = () => {
         }
       )
 
-      await tldwClient.updateConfig(config)
-      message.success(t("settings:savedSuccessfully"))
+      let achievedPersistence: "device" | "session" | "memory" | null = null
+      if (values.authMode === 'single-user' && authSource !== 'cookie-session') {
+        const requestedPersistence = requestedRememberApiKey ? "device" : "session"
+        achievedPersistence = await commitManualServerTransition({
+          serverUrl: values.serverUrl,
+          apiKey: values.apiKey,
+          persistence: requestedPersistence,
+          assertCurrent: initialSetup?.assertCurrent || assertCurrent,
+          ...(initialSetup ? { initialSetup } : {})
+        })
+        assertSource()
+        setAuthSource('manual')
+        const {
+          serverUrl: _serverUrl,
+          authMode: _authMode,
+          apiKey: _apiKey,
+          accessToken: _accessToken,
+          refreshToken: _refreshToken,
+          ...settingsConfig
+        } = config
+        const expected = { serverUrl: values.serverUrl, authMode: 'single-user' as const, authSource: 'manual' as const, apiKey: values.apiKey }
+        await tldwClient.updateConfig(settingsConfig, current => {
+          assertSource()
+          initialSetup?.assertCurrent()
+          if (!connectionAuthoritiesMatch(current, expected)) throw createServicePromptScopeChangedError()
+        }, () => { assertSource(); initialSetup?.assertCurrent() }, initialSetup?.token)
+      } else if (values.authMode === 'single-user') {
+        const {
+          serverUrl: _serverUrl,
+          authMode: _authMode,
+          apiKey: _apiKey,
+          accessToken: _accessToken,
+          refreshToken: _refreshToken,
+          ...settingsConfig
+        } = config
+        await tldwClient.updateConfig(settingsConfig, assertCurrent, assertSource)
+      } else {
+        await tldwClient.updateConfig(config, assertCurrent, assertSource)
+      }
+      assertSource()
+      if (initialSetup) {
+        initialSetup.assertCurrent()
+        const config = await tldwClient.getConfig()
+        initialSetup.assertCurrent()
+        draftRetained = config ? await initialSetup.complete(config) : false
+        assertCurrent()
+      }
+      if (initialSetupAttempted) {
+        if (draftRetained) message.info(t('settings:tldw.draftRetained', 'Your draft is retained in this chat. Send it when you are ready.'))
+        else message.warning(t('settings:tldw.draftNotRetained', 'The draft could not be retained through this connection change.'))
+      }
+      setServerUrl(values.serverUrl)
+      savedConnectionValuesRef.current = {
+        ...savedConnectionValuesRef.current,
+        ...values,
+        rememberApiKey: requestedRememberApiKey
+      }
+      refreshConnectionDirty()
+      if (achievedPersistence === 'memory') {
+        message.warning(
+          t(
+            'settings:tldw.rememberApiKey.memoryFallback',
+            'This key is available only on this page and will be lost on reload.'
+          )
+        )
+      } else if (requestedRememberApiKey && achievedPersistence === 'session') {
+        message.warning(
+          t(
+            'settings:tldw.rememberApiKey.deviceFallback',
+            'Couldn’t remember the key on this device; it will be kept until this browser closes.'
+          )
+        )
+      } else {
+        message.success(t("settings:savedSuccessfully"))
+      }
 
-      await testConnection({
-        triggerSplashOnSuccess: values.authMode === "single-user"
-      })
+      if (values.authMode === 'multi-user' && !isLoggedIn) {
+        setConnectionStatus(null)
+        setConnectionDetail("")
+        setCoreStatus("unknown")
+        setRagStatus("unknown")
+      } else {
+        await testConnection({
+          triggerSplashOnSuccess: values.authMode === "single-user"
+        })
+      }
     } catch (error) {
-      message.error(t("settings:saveFailed"))
+      initialSetup?.cancel()
+      if (saveAttempt.current !== attempt) return
+      // Ant Design displays field validation failures beside the inputs.
+      if (error && typeof error === 'object' && 'errorFields' in error) return
+      const apiKeyRejected = error instanceof Error &&
+        error.message === "API key validation failed" &&
+        "status" in error && error.status === 401
+      message.error(apiKeyRejected
+        ? t("settings:onboarding.errors.invalidApiKey", "Invalid API key. Please check your key and try again.")
+        : t("settings:saveFailed"))
       console.error('Failed to save config:', error)
     } finally {
+      if (saveAttempt.current === attempt) saveAttempt.current = null
+      onSavingChange?.(false)
       setLoading(false)
     }
   }
@@ -212,7 +505,7 @@ export const TldwSettings = () => {
   // ── Billing loaders ──────────────────────────────────────────────
 
   const loadBilling = async () => {
-    if (authMode !== 'multi-user' || !isLoggedIn) return
+    if (authMode !== 'multi-user' || !isLoggedIn || !billingAvailable) return
     setBillingLoading(true)
     setBillingError(null)
     setBillingPlansError(null)
@@ -295,7 +588,7 @@ export const TldwSettings = () => {
   }
 
   const loadInvoices = async () => {
-    if (authMode !== 'multi-user' || !isLoggedIn) return
+    if (authMode !== 'multi-user' || !isLoggedIn || !billingAvailable) return
     setBillingInvoicesLoading(true)
     setBillingInvoicesError(null)
     try {
@@ -321,11 +614,11 @@ export const TldwSettings = () => {
   }
 
   useEffect(() => {
-    if (authMode === 'multi-user' && isLoggedIn) {
+    if (authMode === 'multi-user' && isLoggedIn && billingAvailable) {
       void loadBilling()
       void loadInvoices()
     }
-  }, [authMode, isLoggedIn])
+  }, [authMode, isLoggedIn, billingAvailable])
 
   // ── Connection test ──────────────────────────────────────────────
 
@@ -333,7 +626,7 @@ export const TldwSettings = () => {
     setTestingConnection(true)
     setConnectionStatus(null)
     setConnectionDetail("")
-    setCoreStatus("checking")
+    setCoreStatus("unknown")
     setRagStatus("unknown")
 
     let values: any = {}
@@ -343,6 +636,7 @@ export const TldwSettings = () => {
       if (errors?.errorFields?.length) {
         return
       }
+      setCoreStatus("checking")
       let success = false
 
       const baseUrl = String(values.serverUrl || '').replace(/\/$/, '')
@@ -350,7 +644,13 @@ export const TldwSettings = () => {
       const hasApiKey =
         singleUser && typeof values.apiKey === "string" && values.apiKey.trim().length > 0
 
-      const resp = baseUrl
+      const configured = await tldwClient.getConfig()
+      const useSession = baseUrl === configured?.serverUrl?.replace(/\/$/, '') &&
+        values.authMode === configured?.authMode &&
+        (configured?.authMode === 'multi-user' || (configured?.authSource === 'cookie-session' && !hasApiKey))
+      const resp = useSession
+        ? await apiSend({ path: "/api/v1/auth/sessions", method: "GET" })
+        : baseUrl
         ? await probeServerHealth({
             serverUrl: baseUrl,
             authMode: values.authMode,
@@ -367,7 +667,7 @@ export const TldwSettings = () => {
       setCoreStatus(success ? "connected" : "failed")
 
       if (!success) {
-        if (resp?.status === 0) {
+        if (resp?.status === 0 && isExtensionRuntime()) {
           requestOptionalHostPermission(values.serverUrl, (granted, origin) => {
             if (!granted) {
               message.warning(
@@ -387,8 +687,8 @@ export const TldwSettings = () => {
           const hint =
             code === 401
               ? t(
-                  "settings:tldw.errors.invalidApiKey",
-                  "Invalid API key"
+                  singleUser ? "settings:tldw.errors.invalidApiKey" : "settings:tldw.errors.sessionExpired",
+                  singleUser ? "Invalid API key" : "Your session is invalid or expired. Sign in again."
                 )
               : t(
                   "settings:tldw.errors.forbidden",
@@ -521,22 +821,30 @@ export const TldwSettings = () => {
   // ── Auth handlers ────────────────────────────────────────────────
 
   const handleLogin = async () => {
+    const attempt = beginAuthAttempt()
     try {
       const values = await form.validateFields(['username', 'password'])
+      await checkAuthAttempt(attempt)
       setLoading(true)
 
-      await tldwAuth.login({
+      const result = await tldwAuth.login({
         username: values.username,
         password: values.password
-      })
+      }, attempt)
+      if (result?.mfa_required) {
+        form.setFieldValue('password', '')
+        setLoading(false)
+        if (!await confirmMfa(result)) return
+      }
 
-      setIsLoggedIn(true)
+      await refreshLoginStatus()
       message.success(t('settings:tldw.login.success', 'Login successful!'))
 
       form.setFieldValue('password', '')
 
       await testConnection()
     } catch (error: any) {
+      if (showChangedAuthTarget(error)) return
       const friendly = mapMultiUserLoginErrorMessage(
         t,
         error,
@@ -556,14 +864,17 @@ export const TldwSettings = () => {
       )
       return
     }
+    const attempt = beginAuthAttempt()
     setMagicSending(true)
     try {
-      await tldwAuth.requestMagicLink(magicEmail.trim())
+      await checkAuthAttempt(attempt)
+      await tldwAuth.requestMagicLink(magicEmail.trim(), attempt)
       setMagicSent(true)
       message.success(
         t('settings:tldw.magicLink.sent', 'Magic link sent. Check your inbox.')
       )
     } catch (error: any) {
+      if (showChangedAuthTarget(error)) return
       const friendly = mapMultiUserLoginErrorMessage(t, error, 'settings')
       message.error(friendly)
       console.error('Magic link request failed:', error)
@@ -579,14 +890,17 @@ export const TldwSettings = () => {
       )
       return
     }
+    const attempt = beginAuthAttempt()
     setLoading(true)
     try {
-      await tldwAuth.verifyMagicLink(magicToken.trim())
-      setIsLoggedIn(true)
+      await checkAuthAttempt(attempt)
+      await tldwAuth.verifyMagicLink(magicToken.trim(), attempt)
+      await refreshLoginStatus()
       message.success(t('settings:tldw.login.success', 'Login successful!'))
       setMagicToken('')
       await testConnection()
     } catch (error: any) {
+      if (showChangedAuthTarget(error)) return
       const friendly = mapMultiUserLoginErrorMessage(t, error, 'settings')
       message.error(friendly)
       console.error('Magic link login failed:', error)
@@ -597,17 +911,33 @@ export const TldwSettings = () => {
 
   const handleLogout = async () => {
     try {
-      setLoading(true)
-      await tldwAuth.logout()
-      setIsLoggedIn(false)
-      message.success(t('settings:tldw.logout.success', 'Logged out successfully'))
+      setLoading(true);
+      const outcome = await tldwAuth.logout();
+      setIsLoggedIn(false);
+      await loadConfig();
+      setConnectionStatus(null);
+      setConnectionDetail("");
+      setCoreStatus("unknown");
+      setRagStatus("unknown");
+      if (outcome === "unconfirmed") {
+        message.warning(
+          t(
+            "settings:tldw.logout.unconfirmed",
+            "The server did not confirm sign-out. This session may still be active.",
+          ),
+        );
+      } else {
+        message.success(
+          t("settings:tldw.logout.success", "Logged out successfully"),
+        );
+      }
     } catch (error) {
-      message.error(t('settings:tldw.logout.failed', 'Logout failed'))
-      console.error('Logout failed:', error)
+      message.error(t("settings:tldw.logout.failed", "Logout failed"));
+      console.error("Logout failed:", error);
     } finally {
-      setLoading(false)
+      setLoading(false);
     }
-  }
+  };
 
   // ── Billing action handlers ──────────────────────────────────────
 
@@ -741,7 +1071,8 @@ export const TldwSettings = () => {
   }
 
   const openHealthDiagnostics = () => {
-    navigate("/settings/health")
+    if (onOpenDiagnostics) onOpenDiagnostics()
+    else navigate("/settings/health")
   }
 
   // ── Render ───────────────────────────────────────────────────────
@@ -759,6 +1090,11 @@ export const TldwSettings = () => {
       spinning={loading}
       tip={loading ? t('common:saving', 'Saving...') : undefined}>
       <div className="max-w-2xl">
+        {mfaPrompt}
+        <RouteLeavePrompt
+          when={connectionDirty}
+          message={t('settings:tldw.unsaved.leave', 'You have unsaved connection settings. Leave this page and discard these changes?')}
+        />
         {initializingError && (
           <Alert
             type="error"
@@ -796,8 +1132,8 @@ export const TldwSettings = () => {
           </h3>
           <p className="text-sm text-text-muted">
             {t(
-              "settings:tldw.about.description",
-              "tldw server turns this extension into a full workspace for chat, knowledge search, and media."
+              "settings:tldw.about.workspaceDescription",
+              "Connect to tldw server for chat, knowledge search, and media."
             )}
           </p>
           <ServerOverviewHint />
@@ -808,34 +1144,64 @@ export const TldwSettings = () => {
             <span className="text-text-muted break-all">{serverUrl || t('settings:tldw.notConfigured', 'Not configured')}</span>
           </div>
           <Space>
-            <Link to="/settings/health">
+            {onOpenDiagnostics ? (
+              <Button onClick={openHealthDiagnostics} title={t('common:opensInNewTab', 'Opens in a new tab')}>
+                {t('settings:tldw.buttons.health', 'Health')}
+              </Button>
+            ) : <Link to="/settings/health">
               <Button>{t('settings:tldw.buttons.health', 'Health')}</Button>
-            </Link>
+            </Link>}
             <Button type="primary" onClick={() => { void testConnection() }} loading={testingConnection}>{t('settings:tldw.buttons.recheck', 'Recheck')}</Button>
           </Space>
         </div>
-        <TldwSettingsTabs authMode={authMode} isLoggedIn={isLoggedIn} />
+        <TldwSettingsTabs authMode={authMode} isLoggedIn={isLoggedIn} billingAvailable={billingAvailable} />
+        {connectionDirty && <Alert className="mb-4" type="warning" showIcon
+          title={t('settings:tldw.unsaved.title', 'Unsaved connection settings')}
+          description={t('settings:tldw.unsaved.guidance', 'Save your connection settings before leaving this page, or cancel navigation to keep editing.')} />}
         <h2
           id="tldw-settings-connection"
           className="mb-4 scroll-mt-24 text-base font-semibold text-text">
           {t('settings:tldw.serverConfigTitle', 'tldw Server Configuration')}
         </h2>
+        <form onSubmit={(event) => {
+          event.preventDefault()
+          void handleSave()
+        }}>
         <Form
+          component={false}
           form={form}
-          onFinish={handleSave}
+          onValuesChange={(changed) => {
+            refreshConnectionDirty()
+            if (['serverUrl', 'authMode', 'apiKey', 'rememberApiKey'].some(key => Object.hasOwn(changed, key))) saveAttempt.current?.abort()
+            if (Object.hasOwn(changed, "serverUrl") || Object.hasOwn(changed, "authMode")) authAttempt.current?.abort()
+            void refreshLoginStatus()
+          }}
           layout="vertical"
           initialValues={{
             authMode: 'single-user',
-            apiKey: ''
+            apiKey: '',
+            rememberApiKey: true
           }}
         >
           <TldwConnectionSettings
             t={t}
             form={form}
+            configuredServerUrl={serverUrl}
+            authSource={authSource}
+            rememberApiKey={rememberApiKey}
+            setRememberApiKey={setRememberApiKey}
+            onManualServerOriginChange={() => setAuthSource(undefined)}
             authMode={authMode}
-            setAuthMode={setAuthMode}
+            setAuthMode={(mode) => {
+              authAttempt.current?.abort()
+              setAuthMode(mode)
+              setAuthSource(undefined)
+            }}
+            signInTargetSaved={signInTargetSaved}
             isLoggedIn={isLoggedIn}
+            loggedInUsername={loggedInUsername}
             setIsLoggedIn={setIsLoggedIn}
+            refreshLoginStatus={refreshLoginStatus}
             loginMethod={loginMethod}
             setLoginMethod={setLoginMethod}
             magicEmail={magicEmail}
@@ -846,6 +1212,7 @@ export const TldwSettings = () => {
             setMagicSent={setMagicSent}
             magicSending={magicSending}
             testingConnection={testingConnection}
+            logoutLoading={loading}
             connectionStatus={connectionStatus}
             connectionDetail={connectionDetail}
             coreStatus={coreStatus}
@@ -881,8 +1248,9 @@ export const TldwSettings = () => {
             setTimeoutPreset={setTimeoutPreset}
           />
         </Form>
+        </form>
 
-        {authMode === 'multi-user' && isLoggedIn && (
+        {authMode === 'multi-user' && isLoggedIn && billingAvailable && (
           <TldwBillingSettings
             t={t}
             billingLoading={billingLoading}

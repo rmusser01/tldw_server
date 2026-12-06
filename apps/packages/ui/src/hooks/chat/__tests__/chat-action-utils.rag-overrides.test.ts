@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest"
 
 import {
-  resolveCompareModelSelection,
+  resolveTurnContextFiles,
   resolveTurnFileRetrievalEnabled,
+  resolveTurnUploadedFiles,
   resolveTurnRagMediaIds,
   shouldUseRagForTurn
 } from "../chat-action-utils"
@@ -107,24 +108,44 @@ describe("turn-level RAG media overrides", () => {
       })
     ).toBe(false)
   })
-})
 
-describe("compare model selection", () => {
-  it("uses a provider-qualified key for compare branch identity while keeping the API model bare", () => {
+  it("preserves an explicit empty context file override", () => {
+    const inherited = [{ id: "stale", filename: "stale.pdf" }] as any[]
+
     expect(
-      resolveCompareModelSelection("openrouter:anthropic/claude-3.5-sonnet")
-    ).toEqual({
-      selectedModel: "anthropic/claude-3.5-sonnet",
-      historyModelKey: "openrouter:anthropic/claude-3.5-sonnet",
-      provider: "openrouter"
-    })
+      resolveTurnContextFiles({
+        requestOverrides: { contextFiles: [] },
+        contextFiles: inherited
+      })
+    ).toEqual([])
   })
 
-  it("keeps unqualified compare selections unchanged", () => {
-    expect(resolveCompareModelSelection("gpt-4o")).toEqual({
-      selectedModel: "gpt-4o",
-      historyModelKey: "gpt-4o",
-      provider: undefined
-    })
+  it("uses explicit uploaded file overrides for the turn", () => {
+    const inherited = [{ id: "stale", filename: "stale.pdf" }] as any[]
+    const explicit = [{ id: "fresh", filename: "fresh.pdf" }] as any[]
+
+    expect(
+      resolveTurnUploadedFiles({
+        requestOverrides: { uploadedFiles: explicit },
+        uploadedFiles: inherited
+      })
+    ).toBe(explicit)
+  })
+
+  it("falls back to inherited files when file overrides are absent", () => {
+    const inherited = [{ id: "stale", filename: "stale.pdf" }] as any[]
+
+    expect(
+      resolveTurnContextFiles({
+        requestOverrides: {},
+        contextFiles: inherited
+      })
+    ).toBe(inherited)
+    expect(
+      resolveTurnUploadedFiles({
+        requestOverrides: {},
+        uploadedFiles: inherited
+      })
+    ).toBe(inherited)
   })
 })

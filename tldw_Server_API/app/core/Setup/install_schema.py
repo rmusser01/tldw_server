@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 DEFAULT_WHISPER_MODELS = ['small']
 
@@ -64,17 +64,22 @@ class EmbeddingsInstall(BaseModel):
     huggingface: list[str] = Field(default_factory=list)
     custom: list[str] = Field(default_factory=list)
     onnx: list[str] = Field(default_factory=list)
+    trusted_custom_model_acknowledged: bool = Field(
+        default=False,
+    )
 
-    @model_validator(mode='before')
+    @field_validator('huggingface', 'custom', 'onnx')
     @classmethod
-    def _normalise(cls, values: dict[str, Any]) -> dict[str, Any]:
-        if not isinstance(values, dict):
-            return values
-        normalised = dict(values)
-        for key in ('huggingface', 'custom', 'onnx'):
-            entries = normalised.get(key) or []
-            normalised[key] = [item.strip() for item in entries if item and item.strip()]
-        return normalised
+    def _normalise(cls, entries: list[str]) -> list[str]:
+        """Normalize validated model IDs while keeping their first-seen order."""
+        names = (entry.strip() for entry in entries)
+        return list(dict.fromkeys(name for name in names if name))
+
+    @model_validator(mode='after')
+    def _validate_custom_trust_acknowledgement(self) -> EmbeddingsInstall:
+        if self.custom and not self.trusted_custom_model_acknowledged:
+            raise ValueError("custom embedding trust acknowledgement is required")
+        return self
 
 
 class InstallPlan(BaseModel):

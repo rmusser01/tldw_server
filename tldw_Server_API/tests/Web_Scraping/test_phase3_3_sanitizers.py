@@ -1,8 +1,15 @@
+from importlib import import_module
+from types import SimpleNamespace
+
 import pytest
+from loguru import logger
 
+import tldw_Server_API.app.core.http_client as http_client_module
 from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+from tldw_Server_API.app.core.Web_Scraping import search_support
+from tldw_Server_API.app.core.Web_Scraping.search import dispatch
+from tldw_Server_API.app.core.Web_Scraping.search_providers import brave, duckduckgo, google
 from tldw_Server_API.app.core.WebSearch import Web_Search as legacy_ws
-
 
 pytestmark = pytest.mark.unit
 
@@ -29,37 +36,151 @@ class _FakeLogger:
     def error(self, message, *args, **kwargs):
         self.errors.append(str(message))
 
+    def exception(self, message, *args, **kwargs):
+        self.errors.append(str(message))
+
     def debug(self, *args, **kwargs):
         pass
 
     def info(self, *args, **kwargs):
         pass
 
+    def opt(self, **_kwargs):
+        return self
 
-@pytest.mark.parametrize(
-    ("helper_name", "provider_label"),
-    [
-        ("test_perform_websearch_google", "google"),
-        ("test_perform_websearch_brave", "brave"),
-        ("test_perform_websearch_ddg", "duckduckgo"),
-        ("test_perform_websearch_kagi", "kagi"),
-        ("test_perform_websearch_serper", "serper"),
-        ("test_perform_websearch_tavily", "tavily"),
-        ("test_perform_websearch_searx", "searx"),
-        ("test_perform_websearch_yandex", "yandex"),
-    ],
-)
-def test_provider_search_helpers_sanitize_stdout(monkeypatch, capsys, helper_name, provider_label):
-    def fail_search(*_args, **_kwargs):
-        raise RuntimeError(_LEAKY_ERROR)
 
-    monkeypatch.setattr(ws, "perform_websearch", fail_search)
+class _FakeLazyLogger(_FakeLogger):
+    def __init__(self):
+        super().__init__()
+        self.debug_messages: list[str] = []
+        self.lazy_calls = 0
+        self._lazy = False
 
-    getattr(ws, helper_name)()
+    def opt(self, *, lazy: bool = False, **_kwargs):
+        self._lazy = lazy
+        if lazy:
+            self.lazy_calls += 1
+        return self
 
-    output = capsys.readouterr().out
-    assert f"Error performing {provider_label} searches" in output
-    _assert_safe_text(output)
+    def debug(self, message, *args, **_kwargs):
+        rendered_args = [arg() if self._lazy and callable(arg) else arg for arg in args]
+        self.debug_messages.append(str(message).format(*rendered_args))
+        self._lazy = False
+
+
+def test_brave_smoke_debug_logs_are_redacted(monkeypatch):
+    # Tripwire: the brave path emits no debug logging today; if someone adds
+    # raw-result debug logs, they must not leak query-string secrets.
+    # (Lazy redaction is covered by the google parse test below.)
+    monkeypatch.setattr(brave, "get_loaded_config", lambda: {
+        "search_engines": {"brave_search_ai_api_key": "test-key"},
+    })
+    monkeypatch.setattr(brave, "_enforce_provider_outbound_policy", lambda *a, **k: None)
+    monkeypatch.setattr(
+        brave,
+        "fetch",
+        lambda **_kwargs: SimpleNamespace(json=lambda: {
+            "query": {"original": "cake"},
+            "web": {
+                "results": [
+                    {
+                        "title": "Cake",
+                        "url": "https://example.com/path?api_key=secret",
+                        "description": "token=secret",
+                    }
+                ]
+            },
+        }),
+    )
+
+    messages = []
+    sink = logger.add(messages.append, level="DEBUG", format="{message}")
+    try:
+        result = ws.perform_websearch("brave", "cake", "US", "en", "en", 10)
+    finally:
+        logger.remove(sink)
+
+    rendered = "\n".join(messages)
+    assert "api_key=secret" not in rendered
+    assert "token=secret" not in rendered
+    # Results themselves must pass through unredacted.
+    rendered_results = "\n".join(
+        str(item) for item in (result.get("results") or [])
+    )
+    assert "api_key=secret" in rendered_results
+    assert "token=secret" in rendered_results
+
+
+def test_duckduckgo_smoke_debug_logs_are_redacted(monkeypatch):
+    logger = _FakeLazyLogger()
+    monkeypatch.setattr(ws, "logging", logger)
+    monkeypatch.setattr(duckduckgo, "logging", logger)
+    monkeypatch.setattr(duckduckgo, "_enforce_provider_outbound_policy", lambda *a, **k: None)
+    monkeypatch.setattr(
+        duckduckgo,
+        "fetch",
+        lambda **_kwargs: SimpleNamespace(
+            content=b'<div><h2><a>Duck</a></h2>'
+            b'<a href="https://example.com/path?token=secret">api_key=secret</a></div>',
+        ),
+    )
+
+    result = ws.perform_websearch("duckduckgo", "cake", "US", "en", "en", 10)
+
+    rendered = "\n".join(logger.debug_messages)
+    assert "token=secret" not in rendered
+    assert "api_key=secret" not in rendered
+    # Results themselves must pass through unredacted.
+    rendered_results = "\n".join(
+        str(item) for item in (result.get("results") or [])
+    )
+    assert "token=secret" in rendered_results
+    assert "api_key=secret" in rendered_results
+
+
+def test_google_parse_lazy_debug_logs_are_redacted(monkeypatch):
+    """parse_google_results lazy-logs raw results; the lazy rendering must redact."""
+    logger = _FakeLazyLogger()
+    monkeypatch.setattr(ws, "logging", logger)
+    monkeypatch.setattr(google, "logging", logger)
+
+    def fake_config():
+        return {
+            "search_engines": {
+                "google_search_api_url": "https://www.googleapis.com/customsearch/v1",
+                "google_search_api_key": "test-key",
+                "google_search_engine_id": "test-cx",
+                "google_simp_trad_chinese": "1",
+                "limit_google_search_to_country": False,
+                "google_safe_search": "off",
+            },
+        }
+
+    monkeypatch.setattr(ws, "get_loaded_config", fake_config)
+    monkeypatch.setattr(google, "get_loaded_config", fake_config)
+    monkeypatch.setattr(google, "_enforce_provider_outbound_policy", lambda *a, **k: None)
+
+    def _fake_fetch_json(*, method, url, params, timeout):
+        return {
+            "items": [
+                {
+                    "title": "T",
+                    "link": "https://example.com/path?api_key=secret",
+                    "snippet": "token=secret",
+                }
+            ]
+        }
+
+    monkeypatch.setattr(http_client_module, "fetch_json", _fake_fetch_json)
+
+    result = ws.perform_websearch("google", "cake", "US", "en", "en", 10)
+
+    assert result.get("processing_error") is None
+    assert logger.lazy_calls >= 1
+    rendered = "\n".join(logger.debug_messages)
+    assert "api_key=secret" not in rendered
+    assert "token=secret" not in rendered
+    assert "[REDACTED]" in rendered
 
 
 @pytest.mark.parametrize(
@@ -131,7 +252,13 @@ def test_websearch_parsers_sanitize_processing_errors_and_logs(
 ):
     logger = _FakeLogger()
     monkeypatch.setattr(module, "logging", logger)
+    if module is ws:
+        monkeypatch.setattr(search_support, "logging", logger)
 
+    parser = getattr(module, parser_name)
+    owner = import_module(parser.__module__) if module is ws else module
+    if owner in (duckduckgo, google):
+        monkeypatch.setattr(owner, "logging", logger)
     if parser_name in {
         "parse_duckduckgo_results",
         "parse_searx_results",
@@ -144,11 +271,11 @@ def test_websearch_parsers_sanitize_processing_errors_and_logs(
         def fail_extract_domain(_url):
             raise TypeError(_LEAKY_ERROR)
 
-        monkeypatch.setattr(module, "extract_domain", fail_extract_domain)
+        monkeypatch.setattr(owner, "extract_domain", fail_extract_domain)
 
     output = {}
 
-    getattr(module, parser_name)(payload, output)
+    parser(payload, output)
 
     assert output["processing_error"] == expected_error
     _assert_safe_text(output["processing_error"])
@@ -157,13 +284,14 @@ def test_websearch_parsers_sanitize_processing_errors_and_logs(
 
 @pytest.mark.parametrize("module", [ws, legacy_ws])
 def test_process_web_search_results_sanitizes_parser_failures(monkeypatch, module):
+    owner = dispatch if module is ws else module
     logger = _FakeLogger()
-    monkeypatch.setattr(module, "logging", logger)
+    monkeypatch.setattr(owner, "logging", logger)
 
     def fail_parser(*_args, **_kwargs):
         raise TypeError(_LEAKY_ERROR)
 
-    monkeypatch.setattr(module, "parse_google_results", fail_parser)
+    monkeypatch.setattr(owner, "parse_google_results", fail_parser)
 
     output = module.process_web_search_results({"items": []}, "google")
 

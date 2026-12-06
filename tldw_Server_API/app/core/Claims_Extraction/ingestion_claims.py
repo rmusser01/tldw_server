@@ -16,7 +16,6 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
 from tldw_Server_API.app.core.Claims_Extraction.alignment import align_claim
 from tldw_Server_API.app.core.Claims_Extraction.budget_guard import (
     ClaimsJobBudget,
@@ -60,15 +59,18 @@ from tldw_Server_API.app.core.Claims_Extraction.runtime_config import (
     resolve_claims_llm_config,
 )
 from tldw_Server_API.app.core.config import settings as _settings
-from tldw_Server_API.app.core.LLM_Calls.adapter_registry import get_registry
-from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
-    ensure_app_config,
-    normalize_provider,
-    resolve_provider_api_key_from_config,
-    resolve_provider_model,
-    split_system_message,
-)
-from tldw_Server_API.app.core.Utils.prompt_loader import load_prompt
+from tldw_Server_API.app.core.Context_Integrity.prompt_loader import load_prompt
+from tldw_Server_API.app.core.LLM_Calls.adapter_utils import normalize_provider
+from tldw_Server_API.app.core.LLM_Calls.gateway import perform_chat_api_call
+from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
+from tldw_Server_API.app.core.Usage.llm_call_context import capture_llm_call_state, run_with_llm_call_state
+
+try:
+    import psycopg as _psycopg
+except ImportError:
+    _CLAIMS_PG_EXCEPTIONS: tuple[type[BaseException], ...] = ()
+else:
+    _CLAIMS_PG_EXCEPTIONS = (_psycopg.Error,)
 
 _CLAIMS_COERCE_EXCEPTIONS = (TypeError, ValueError, OverflowError)
 
@@ -99,7 +101,7 @@ _CLAIMS_RESPONSE_PARSE_EXCEPTIONS = (
     AttributeError,
 )
 
-_CLAIMS_STORE_EXCEPTIONS = _CLAIMS_NONCRITICAL_EXCEPTIONS + (sqlite3.Error,)
+_CLAIMS_STORE_EXCEPTIONS = _CLAIMS_NONCRITICAL_EXCEPTIONS + (sqlite3.Error,) + _CLAIMS_PG_EXCEPTIONS
 
 _INGESTION_CLAIMS_RESPONSE_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -326,41 +328,16 @@ def extract_claims_for_chunks(
                     response_format=response_format,
                 )
 
-            adapter = get_registry().get_adapter(provider_name)
-            if adapter is not None:
-                app_config = ensure_app_config()
-                resolved_model = model_override or resolve_provider_model(provider_name, app_config)
-                if not resolved_model:
-                    raise ChatConfigurationError(
-                        provider=provider_name,
-                        message="Model is required for provider.",
-                    )
-                system_message, cleaned_messages = split_system_message(
-                    [{"role": "system", "content": system}] + messages if system else messages
-                )
-                request: dict[str, Any] = {
-                    "messages": cleaned_messages,
-                    "system_message": system_message,
-                    "model": resolved_model,
-                    "api_key": resolve_provider_api_key_from_config(provider_name, app_config),
-                    "temperature": temperature,
-                    "app_config": app_config,
-                }
-                if response_format is not None:
-                    request["response_format"] = response_format
-                return adapter.chat(request, timeout=timeout_sec)
-
-            from tldw_Server_API.app.core.Chat.chat_orchestrator import chat_api_call as _cac  # type: ignore
-
-            return _cac(
-                api_endpoint=provider,
-                messages_payload=messages,
-                api_key=None,
-                temp=temperature,
+            # The gateway runs the hooks, model validation and quota; it resolves the model and key from config.
+            return perform_chat_api_call(
+                api_provider=provider_name,
+                messages=messages,
                 system_message=system,
-                streaming=False,
                 model=model_override,
+                temperature=temperature,
                 response_format=response_format,
+                timeout=timeout_sec,
+                llm_surface="claims.extraction",
             )
 
         cost_estimate = estimate_claims_cost(
@@ -409,13 +386,17 @@ def extract_claims_for_chunks(
             import concurrent.futures as _futures
 
             start_time = time.time()
-            with _futures.ThreadPoolExecutor(max_workers=1) as _exec:
-                fut = _exec.submit(_call_provider)
+            _exec = _futures.ThreadPoolExecutor(max_workers=1)
+            try:
+                _llm_state = capture_llm_call_state()
+                fut = _exec.submit(lambda: run_with_llm_call_state(_llm_state, _call_provider))
                 try:
                     resp = fut.result(timeout=timeout_sec)
                 except _futures.TimeoutError:
                     with contextlib.suppress(_CLAIMS_NONCRITICAL_EXCEPTIONS):
                         fut.cancel()
+                    _exec.shutdown(wait=False, cancel_futures=True)
+                    _exec = None
                     record_claims_provider_request(
                         provider=provider,
                         model=model_override or "",
@@ -431,6 +412,9 @@ def extract_claims_for_chunks(
                         reason="timeout",
                     )
                     return []
+            finally:
+                if _exec is not None:
+                    _exec.shutdown(wait=True)
             record_claims_provider_request(
                 provider=provider,
                 model=model_override or "",
@@ -456,6 +440,7 @@ def extract_claims_for_chunks(
             logger.debug(f"LLM-based claim extraction failed ({current_mode}): {exc}")
             return []
 
+        raise_if_content_filtered(resp)  # a refused answer is neither parsed nor replaced by the heuristic fallback
         text = coerce_llm_response_text(resp)
         if budget is not None:
             budget.add_usage(tokens=estimate_claims_tokens(text))
@@ -672,14 +657,31 @@ def store_claims(
                 assignments=assignments,
             )
             if notification_ids:
+                from tldw_Server_API.app.core.Claims_Extraction import claims_jobs
                 from tldw_Server_API.app.core.Claims_Extraction.claims_notifications import (
                     dispatch_claim_review_notifications,
                 )
-                dispatch_claim_review_notifications(
-                    db_path=str(db.db_path_str),
-                    owner_user_id=str(owner_user_id),
-                    notification_ids=notification_ids,
-                )
+
+                dispatched_via_jobs = False
+                if claims_jobs.claims_jobs_enabled():
+                    try:
+                        claims_jobs.enqueue_claims_review_notification(
+                            owner_user_id=str(owner_user_id),
+                            notification_ids=notification_ids,
+                        )
+                        dispatched_via_jobs = True
+                    except _CLAIMS_STORE_EXCEPTIONS as exc:
+                        logger.debug(
+                            "Failed to enqueue claims review assignment notification job; "
+                            "falling back to legacy dispatch: {}",
+                            exc,
+                        )
+                if not dispatched_via_jobs:
+                    dispatch_claim_review_notifications(
+                        db_path=str(db.db_path_str),
+                        owner_user_id=str(owner_user_id),
+                        notification_ids=notification_ids,
+                    )
         return inserted
     except _CLAIMS_STORE_EXCEPTIONS as e:  # pragma: no cover
         logger.error(f"Failed to store claims for media_id={media_id}: {e}")

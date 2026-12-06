@@ -4,11 +4,13 @@ STREAMS_UNIFIED flag. This validates that the endpoint emits SSE lines and a
 single terminal [DONE] when a (stubbed) provider stream is used.
 """
 
-from contextlib import asynccontextmanager
+import json
 import os
 import shutil
 import tempfile
-from typing import Any, Iterator
+from collections.abc import Iterator
+from contextlib import asynccontextmanager
+from typing import Any
 
 import httpx
 import pytest
@@ -63,7 +65,7 @@ async def test_character_chat_streaming_unified_sse(monkeypatch):
         def _stub_chat_api_call(*args, **kwargs):  # returns a generator (sync iterator)
             return _fake_provider_stream()
 
-        monkeypatch.setattr(mod, "perform_chat_api_call", _stub_chat_api_call)
+        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _stub_chat_api_call)
 
         async with _lifespan_async_client(app) as client:
             # Bootstrap: get default character + create chat
@@ -92,7 +94,7 @@ async def test_character_chat_streaming_unified_sse(monkeypatch):
                 # Header assertions
                 ct = resp.headers.get("content-type", "")
                 assert ct.lower().startswith("text/event-stream")
-                assert resp.headers.get("Cache-Control") == "no-cache"
+                assert set(resp.headers.get("Cache-Control", "").replace(" ", "").split(",")) >= {"no-cache", "no-transform"}
                 assert resp.headers.get("X-Accel-Buffering") == "no"
 
                 lines = []
@@ -132,7 +134,7 @@ async def test_character_chat_streaming_unified_sse_slow_async_heartbeat(monkeyp
         async def _stub_chat_api_call(*args, **kwargs):
             return _fake_async_provider_stream_slow()
 
-        monkeypatch.setattr(mod, "perform_chat_api_call", _stub_chat_api_call)
+        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _stub_chat_api_call)
 
         async with _lifespan_async_client(app) as client:
             # Bootstrap: default character + chat
@@ -159,7 +161,7 @@ async def test_character_chat_streaming_unified_sse_slow_async_heartbeat(monkeyp
                 assert resp.status_code == 200
                 ct = resp.headers.get("content-type", "").lower()
                 assert ct.startswith("text/event-stream")
-                assert resp.headers.get("Cache-Control") == "no-cache"
+                assert set(resp.headers.get("Cache-Control", "").replace(" ", "").split(",")) >= {"no-cache", "no-transform"}
                 assert resp.headers.get("X-Accel-Buffering") == "no"
 
                 lines = []
@@ -211,7 +213,7 @@ async def test_character_chat_streaming_unified_sse_provider_duplicate_done(monk
 
             return _fake_provider_stream_with_duplicate_done_sync()
 
-        monkeypatch.setattr(mod, "perform_chat_api_call", _stub_chat_api_call)
+        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _stub_chat_api_call)
 
         async with _lifespan_async_client(app) as client:
             # Bootstrap defaults
@@ -231,7 +233,7 @@ async def test_character_chat_streaming_unified_sse_provider_duplicate_done(monk
                 assert resp.status_code == 200
                 ct = resp.headers.get("content-type", "").lower()
                 assert ct.startswith("text/event-stream")
-                assert resp.headers.get("Cache-Control") == "no-cache"
+                assert set(resp.headers.get("Cache-Control", "").replace(" ", "").split(",")) >= {"no-cache", "no-transform"}
                 assert resp.headers.get("X-Accel-Buffering") == "no"
 
                 done_count = 0
@@ -274,9 +276,9 @@ async def test_character_chat_streaming_unified_sse_chunk_limit(monkeypatch):
         def _stub_chat_api_call(*args, **kwargs):
             return _fake_provider_stream_many_chunks()
 
-        monkeypatch.setattr(mod, "perform_chat_api_call", _stub_chat_api_call)
-        monkeypatch.setattr(mod, "MAX_STREAMING_CHUNKS", 2)
-        monkeypatch.setattr(mod, "MAX_STREAMING_BYTES", 10_000)
+        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _stub_chat_api_call)
+        monkeypatch.setattr("tldw_Server_API.app.core.Character_Chat.constants.MAX_STREAMING_CHUNKS", 2)
+        monkeypatch.setattr("tldw_Server_API.app.core.Character_Chat.constants.MAX_STREAMING_BYTES", 10_000)
 
         async with _lifespan_async_client(app) as client:
             r = await client.get("/api/v1/characters/", headers=headers)
@@ -330,9 +332,9 @@ async def test_character_chat_streaming_unified_sse_byte_limit(monkeypatch):
         def _stub_chat_api_call(*args, **kwargs):
             return _fake_provider_stream_large_chunk()
 
-        monkeypatch.setattr(mod, "perform_chat_api_call", _stub_chat_api_call)
-        monkeypatch.setattr(mod, "MAX_STREAMING_CHUNKS", 100)
-        monkeypatch.setattr(mod, "MAX_STREAMING_BYTES", 50)
+        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _stub_chat_api_call)
+        monkeypatch.setattr("tldw_Server_API.app.core.Character_Chat.constants.MAX_STREAMING_CHUNKS", 100)
+        monkeypatch.setattr("tldw_Server_API.app.core.Character_Chat.constants.MAX_STREAMING_BYTES", 50)
 
         async with _lifespan_async_client(app) as client:
             r = await client.get("/api/v1/characters/", headers=headers)
@@ -392,7 +394,7 @@ async def test_character_chat_streaming_unified_sse_provider_error_emits_done(mo
         def _stub_chat_api_call(*args, **kwargs):
             return _fake_provider_stream_raises_bad_request()
 
-        monkeypatch.setattr(mod, "perform_chat_api_call", _stub_chat_api_call)
+        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", _stub_chat_api_call)
 
         async with _lifespan_async_client(app) as client:
             r = await client.get("/api/v1/characters/", headers=headers)
@@ -419,11 +421,25 @@ async def test_character_chat_streaming_unified_sse_provider_error_emits_done(mo
                     lines.append(ln)
                     if ln.strip().lower() == "data: [done]":
                         done_count += 1
-                        break
-                    if len(lines) >= 60:
-                        break
 
-        assert any("provider_error" in ln.lower() for ln in lines)
+        payloads = [
+            json.loads(line[5:].strip())
+            for line in lines
+            if line.startswith("data:") and line[5:].strip() != "[DONE]"
+        ]
+        assert [payload["error"] for payload in payloads if "error" in payload] == [
+            {
+                "code": "provider_unavailable",
+                "type": "provider_unavailable",
+                "message": "The chat service provider is currently unavailable.",
+            }
+        ]
+        assert any(
+            payload.get("choices", [{}])[0].get("delta", {}).get("content") == "partial"
+            for payload in payloads
+        )
+        assert "deepseek-chat" not in "\n".join(lines)
+        assert lines[-1] == "data: [DONE]"
         assert done_count == 1
     finally:
         for k in ("STREAM_HEARTBEAT_INTERVAL_S", "STREAM_HEARTBEAT_MODE", "STREAMS_UNIFIED"):

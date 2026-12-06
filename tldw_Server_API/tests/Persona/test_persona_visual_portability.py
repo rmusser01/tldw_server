@@ -4,13 +4,20 @@ import io
 import json
 import zipfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 from PIL import Image
 
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.PersonaVisualPortability_DB import (
+    PersonaVisualPortabilityRepository,
+)
+from tldw_Server_API.app.core.exception_types import PersonaArtworkValidationError
 from tldw_Server_API.app.core.Persona.visual_portability.archive import (
+    DEFAULT_MAX_MEMBER_SIZE_BYTES,
     validate_archive_members,
 )
 from tldw_Server_API.app.core.Persona.visual_portability.constants import (
@@ -23,10 +30,15 @@ from tldw_Server_API.app.core.Persona.visual_portability.constants import (
 )
 from tldw_Server_API.app.core.Persona.visual_portability.exporter import (
     PersonaVisualPackExporter,
+    PersonaVisualPackExportError,
 )
 from tldw_Server_API.app.core.Persona.visual_portability.fingerprints import (
+    build_persona_visual_pack_fingerprint,
     sha256_bytes,
     sha256_file,
+)
+from tldw_Server_API.app.core.Persona.visual_portability.importer import (
+    PersonaVisualPackImporter,
 )
 from tldw_Server_API.app.core.Persona.visual_portability.models import (
     PersonaVisualPackExportOptions,
@@ -36,8 +48,15 @@ from tldw_Server_API.app.core.Persona.visual_portability.preview import (
 )
 from tldw_Server_API.app.core.Persona.visual_service import PersonaVisualService
 
-
 pytestmark = pytest.mark.unit
+
+ARTWORK_CREDITS = {
+    "version": 1,
+    "creator": "tldw-project",
+    "license": "Apache-2.0",
+    "source_url": "https://github.com/rmusser01/tldw-stuff/tree/main/buddy-packs/trenchcoat",
+    "notices": "Artwork credit: tldw-project\nLicense notice — retain on redistribution.\n",
+}
 
 
 def _png_bytes(width: int = 2, height: int = 3) -> bytes:
@@ -94,10 +113,14 @@ def _valid_manifest(asset_id: str) -> dict[str, object]:
         "renderer_type": "sprite_frames",
         "states": {
             "idle": {"animation_id": "idle"},
+            "wake_armed": {"animation_id": "idle"},
             "listening": {"animation_id": "idle"},
             "thinking": {"animation_id": "idle"},
             "speaking": {"animation_id": "idle"},
+            "tool_running": {"animation_id": "idle"},
+            "approval_needed": {"animation_id": "idle"},
             "error": {"animation_id": "idle"},
+            "offline": {"animation_id": "idle"},
         },
         "animations": {
             "idle": {
@@ -116,6 +139,65 @@ def _json_bytes(payload: object) -> bytes:
         separators=(",", ":"),
         sort_keys=True,
     ).encode("utf-8")
+
+
+_REMOVE_BEHAVIOR = object()
+
+
+def _rewrite_native_behavior(
+    source_path: Path,
+    target_path: Path,
+    behavior: object,
+) -> Path:
+    with zipfile.ZipFile(source_path, "r") as source:
+        members = {info.filename: source.read(info.filename) for info in source.infolist()}
+    pack_payload = json.loads(members["metadata/pack.json"])
+    if behavior is _REMOVE_BEHAVIOR:
+        pack_payload["pack"].pop("companion_behavior", None)
+    else:
+        pack_payload["pack"]["companion_behavior"] = behavior
+    members["metadata/pack.json"] = _json_bytes(pack_payload)
+    checksums = json.loads(members[CHECKSUMS_PATH])
+    checksums["metadata/pack.json"] = sha256_bytes(members["metadata/pack.json"])
+    members[CHECKSUMS_PATH] = _json_bytes(checksums)
+    with zipfile.ZipFile(target_path, "w", compression=zipfile.ZIP_DEFLATED) as target:
+        for member_name, member_bytes in members.items():
+            target.writestr(member_name, member_bytes)
+    return target_path
+
+
+def _commit_native_archive(
+    db: CharactersRAGDB,
+    *,
+    archive_path: Path,
+    target_persona_id: str,
+    job_id: str,
+) -> dict[str, object]:
+    preview_result = PersonaVisualPackImportPreviewer().create_preview(
+        archive_path=archive_path,
+        owner_user_id="user-1",
+        target_persona_id=target_persona_id,
+    )
+    repo = PersonaVisualPortabilityRepository.initialized(db)
+    preview = repo.create_import_preview(
+        owner_user_id="user-1",
+        job_id=job_id,
+        status="completed",
+        stage="completed",
+        archive_path=str(archive_path),
+        archive_sha256=preview_result["archive_sha256"],
+        canonical_payload_fingerprint=preview_result["canonical_payload_fingerprint"],
+        schema_version=preview_result["schema_version"],
+        target_persona_id=target_persona_id,
+        bundle_summary=preview_result["bundle_summary"],
+        proposed_plan=preview_result["proposed_plan"],
+        required_choices=preview_result["required_choices"],
+    )
+    return PersonaVisualPackImporter(db=db, repo=repo, user_id="user-1").import_preview(
+        preview_id=str(preview["id"]),
+        target_persona_id=target_persona_id,
+        trust_mode="untrusted_import",
+    )
 
 
 def _live2d_v2_manifest() -> dict[str, object]:
@@ -310,9 +392,7 @@ def _renderer_preview_archive(
         "counts": {
             "assets": len(assets),
             "assets_with_bytes": sum(
-                1
-                for asset in assets
-                if asset.get("asset_bytes_status") == ASSET_BYTES_STATUS_PRESENT
+                1 for asset in assets if asset.get("asset_bytes_status") == ASSET_BYTES_STATUS_PRESENT
             ),
         },
     }
@@ -330,10 +410,7 @@ def _renderer_preview_archive(
         "metadata/assets.json": _json_bytes({"assets": assets}),
         **asset_files,
     }
-    checksums = {
-        member_path: sha256_bytes(member_bytes)
-        for member_path, member_bytes in entries.items()
-    }
+    checksums = {member_path: sha256_bytes(member_bytes) for member_path, member_bytes in entries.items()}
     entries[CHECKSUMS_PATH] = _json_bytes(dict(sorted(checksums.items())))
 
     with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
@@ -467,6 +544,15 @@ def _create_pack_with_asset(
         persona_id=persona_id,
         user_id=user_id,
         title="Portable Visuals",
+        companion_behavior={
+            "schema_version": 1,
+            "entries": [{
+                "state": "idle",
+                "trigger": "ambient",
+                "category": "idle_variant",
+                "suggested_weight": 1,
+            }],
+        },
         manifest={
             "manifest_version": 1,
             "renderer_type": "sprite_frames",
@@ -522,8 +608,45 @@ def test_validate_archive_members_allows_zip_directory_entries(tmp_path: Path) -
 
     members = validate_archive_members(archive_path)
 
-    assert REQUIRED_MEMBERS <= set(members)  # nosec B101
+    assert set(members) >= REQUIRED_MEMBERS  # nosec B101
     assert "metadata/" not in members  # nosec B101
+
+
+def test_complete_pack_fingerprint_covers_payload_assets_and_provenance_but_not_lifecycle() -> None:
+    pack = {
+        "renderer_type": "sprite_frames",
+        "manifest_version": 1,
+        "manifest": _valid_manifest("asset-1"),
+        "companion_behavior": {"schema_version": 1, "entries": []},
+        "provenance": "uploaded",
+        "provenance_version": "converter-v1",
+        "status": "draft",
+        "created_at": "2026-01-01T00:00:00Z",
+        "last_modified": "2026-01-01T00:00:00Z",
+    }
+    assets = [{
+        "id": "asset-1",
+        "asset_role": "frame",
+        "mime_type": "image/png",
+        "byte_size": 10,
+        "checksum_sha256": "a" * 64,
+        "width": 1,
+        "height": 1,
+        "provenance": "uploaded",
+    }]
+    baseline = build_persona_visual_pack_fingerprint(pack, assets)
+
+    lifecycle_only = {**pack, "status": "review", "created_at": "later", "last_modified": "later"}
+    assert build_persona_visual_pack_fingerprint(lifecycle_only, assets) == baseline
+
+    mutations = [
+        ({**pack, "manifest": {**pack["manifest"], "fallbacks": {"offline": ["idle"]}}}, assets),
+        ({**pack, "companion_behavior": {"schema_version": 1, "entries": [{"state": "idle"}]}}, assets),
+        ({**pack, "provenance_version": "converter-v2"}, assets),
+        (pack, [{**assets[0], "checksum_sha256": "b" * 64}]),
+        (pack, [{**assets[0], "width": 2}]),
+    ]
+    assert all(build_persona_visual_pack_fingerprint(changed_pack, changed_assets) != baseline for changed_pack, changed_assets in mutations)
 
 
 def test_export_pack_writes_manifest_metadata_checksums_and_asset_bytes(
@@ -554,7 +677,7 @@ def test_export_pack_writes_manifest_metadata_checksums_and_asset_bytes(
 
     with zipfile.ZipFile(result.archive_path) as archive:
         names = set(archive.namelist())
-        assert REQUIRED_MEMBERS <= names  # nosec B101
+        assert names >= REQUIRED_MEMBERS  # nosec B101
 
         archive_manifest = json.loads(archive.read(MANIFEST_PATH))
         assert archive_manifest["schema_version"] == PERSONA_VISUAL_PACK_SCHEMA_VERSION  # nosec B101
@@ -567,7 +690,10 @@ def test_export_pack_writes_manifest_metadata_checksums_and_asset_bytes(
 
         pack_payload = json.loads(archive.read("metadata/pack.json"))["pack"]
         assert pack_payload["title"] == "Portable Visuals"  # nosec B101
-        assert pack_payload["visual_manifest"]["animations"]["idle"]["frames"][0]["asset_id"] == asset["id"]  # nosec B101
+        assert pack_payload["companion_behavior"]["entries"][0]["state"] == "idle"  # nosec B101
+        assert (
+            pack_payload["visual_manifest"]["animations"]["idle"]["frames"][0]["asset_id"] == asset["id"]
+        )  # nosec B101
 
         assets = json.loads(archive.read("metadata/assets.json"))["assets"]
         assert len(assets) == 1  # nosec B101
@@ -606,6 +732,41 @@ def test_export_pack_strict_mode_rejects_missing_asset_bytes(
             pack_id=str(pack["id"]),
             options=PersonaVisualPackExportOptions(strict=True),
         )
+
+
+def test_export_pack_rejects_oversized_asset_before_archive_validation(
+    db_instance: CharactersRAGDB,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    persona_id, pack, asset = _create_pack_with_asset(
+        db_instance,
+        visuals_root=tmp_path / "visuals",
+        monkeypatch=monkeypatch,
+    )
+    asset_path = Path(str(asset["storage_path"]))
+    with asset_path.open("wb") as handle:
+        handle.seek(DEFAULT_MAX_MEMBER_SIZE_BYTES)
+        handle.write(b"x")
+    db_instance.execute_query(
+        "UPDATE persona_visual_assets SET checksum_sha256 = '' WHERE id = ?",
+        (asset["id"],),
+    )
+    staging_root = tmp_path / "exports"
+    exporter = PersonaVisualPackExporter(
+        db=db_instance,
+        user_id="user-1",
+        staging_root=staging_root,
+    )
+
+    with pytest.raises(PersonaVisualPackExportError, match="asset_too_large"):
+        exporter.export_pack(
+            persona_id=persona_id,
+            pack_id=str(pack["id"]),
+            options=PersonaVisualPackExportOptions(),
+        )
+
+    assert list(staging_root.glob("*.tldw-persona-vpack")) == []  # nosec B101
 
 
 def test_import_preview_validates_archive_without_mutating_packs(
@@ -660,16 +821,15 @@ def test_import_preview_reports_target_pack_conflicts_and_choices(
         visuals_root=tmp_path / "visuals",
         monkeypatch=monkeypatch,
     )
-    target_persona_id = db_instance.create_persona_profile(
-        {"user_id": "user-1", "name": "Target Persona"}
-    )
+    target_persona_id = db_instance.create_persona_profile({"user_id": "user-1", "name": "Target Persona"})
     active_pack = db_instance.create_persona_visual_pack(
         persona_id=target_persona_id,
         user_id="user-1",
         title="Portable Visuals",
-        status="active",
+        status="draft",
         manifest={"manifest_version": 1, "renderer_type": "sprite_frames", "states": {}, "animations": {}},
     )
+    active_pack = {**active_pack, "status": "active"}
     draft_pack = db_instance.create_persona_visual_pack(
         persona_id=target_persona_id,
         user_id="user-1",
@@ -692,10 +852,7 @@ def test_import_preview_reports_target_pack_conflicts_and_choices(
         archive_path=result.archive_path,
         owner_user_id="user-1",
         target_persona_id=target_persona_id,
-        target_packs=db_instance.list_persona_visual_packs(
-            persona_id=target_persona_id,
-            user_id="user-1",
-        ),
+        target_packs=[active_pack, draft_pack],
     )
 
     conflict_ids = {conflict["conflict_id"] for conflict in preview["conflicts"]}
@@ -703,12 +860,8 @@ def test_import_preview_reports_target_pack_conflicts_and_choices(
         f"target_pack_title_match:{active_pack['id']}",
         f"target_pack_title_match:{draft_pack['id']}",
     }
-    active_conflict = next(
-        conflict for conflict in preview["conflicts"] if conflict["pack_id"] == active_pack["id"]
-    )
-    draft_conflict = next(
-        conflict for conflict in preview["conflicts"] if conflict["pack_id"] == draft_pack["id"]
-    )
+    active_conflict = next(conflict for conflict in preview["conflicts"] if conflict["pack_id"] == active_pack["id"])
+    draft_conflict = next(conflict for conflict in preview["conflicts"] if conflict["pack_id"] == draft_pack["id"])
     assert active_conflict["pack_status"] == "active"  # nosec B101
     assert active_conflict["allowed_choices"] == ["create_new"]  # nosec B101
     assert draft_conflict["pack_status"] == "draft"  # nosec B101
@@ -755,9 +908,7 @@ def test_import_preview_reports_missing_asset_bytes_as_warning(
     )
 
     assert preview["bundle_summary"]["missing_asset_items"] == 1  # nosec B101
-    assert preview["validation_warnings"] == [  # nosec B101
-        f"missing_asset_bytes:frame:{asset['id']}"
-    ]
+    assert preview["validation_warnings"] == [f"missing_asset_bytes:frame:{asset['id']}"]  # nosec B101
     exported_assets = preview["bundle_summary"]["assets"]
     assert exported_assets[0]["asset_bytes_status"] == ASSET_BYTES_STATUS_MISSING  # nosec B101
 
@@ -781,10 +932,7 @@ def test_import_preview_accepts_buddy_pipeline_packet_with_source_sheet_diagnost
     )
 
     summary = preview["bundle_summary"]
-    assets_by_id = {
-        asset["source_asset_id"]: asset
-        for asset in summary["assets"]
-    }
+    assets_by_id = {asset["source_asset_id"]: asset for asset in summary["assets"]}
     assert preview["status"] == "completed"  # nosec B101
     assert summary["renderer_type"] == "sprite_frames"  # nosec B101
     assert summary["asset_count"] == 5  # nosec B101
@@ -883,6 +1031,11 @@ def test_import_preview_accepts_petdex_petjson_manifest_alias(tmp_path: Path) ->
     assert asset["height"] == 1872  # nosec B101
 
 
+def _fail_completed_progress(stage: str, payload: dict) -> None:
+    if stage == "completed":
+        raise OSError("completion notification unavailable")
+
+
 def test_import_commit_accepts_codex_pet_archive_as_inactive_draft(
     db_instance: CharactersRAGDB,
     tmp_path: Path,
@@ -896,9 +1049,7 @@ def test_import_commit_accepts_codex_pet_archive_as_inactive_draft(
     )
 
     _patch_visuals_dir(monkeypatch, tmp_path / "visuals")
-    persona_id = db_instance.create_persona_profile(
-        {"user_id": "user-1", "name": "Codex Pet Target"}
-    )
+    persona_id = db_instance.create_persona_profile({"user_id": "user-1", "name": "Codex Pet Target"})
     archive_path = _codex_pet_archive(tmp_path)
     preview_result = PersonaVisualPackImportPreviewer().create_preview(
         archive_path=archive_path,
@@ -929,6 +1080,7 @@ def test_import_commit_accepts_codex_pet_archive_as_inactive_draft(
         preview_id=str(preview["id"]),
         target_persona_id=persona_id,
         trust_mode="untrusted_import",
+        progress=_fail_completed_progress,
     )
 
     pack = db_instance.get_persona_visual_pack(
@@ -972,9 +1124,7 @@ def test_import_commit_codex_pet_cleans_up_failed_manifest_update(
     )
 
     _patch_visuals_dir(monkeypatch, tmp_path / "visuals")
-    persona_id = db_instance.create_persona_profile(
-        {"user_id": "user-1", "name": "Codex Pet Target"}
-    )
+    persona_id = db_instance.create_persona_profile({"user_id": "user-1", "name": "Codex Pet Target"})
     archive_path = _codex_pet_archive(tmp_path)
     preview_result = PersonaVisualPackImportPreviewer().create_preview(
         archive_path=archive_path,
@@ -1041,6 +1191,246 @@ def test_import_commit_codex_pet_cleans_up_failed_manifest_update(
     assert bool(asset_rows[0]["deleted"]) is True  # nosec B101
 
 
+@pytest.mark.parametrize(
+    "behavior",
+    [
+        {"schema_version": 2, "entries": []},
+        [],
+        {
+            "schema_version": 1,
+            "entries": [{
+                "state": "ambient.missing",
+                "trigger": "ambient",
+                "category": "idle_variant",
+            }],
+        },
+    ],
+)
+def test_native_import_preview_rejects_invalid_companion_behavior(
+    db_instance: CharactersRAGDB,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    behavior: object,
+) -> None:
+    source_persona_id, source_pack, _asset = _create_pack_with_asset(
+        db_instance,
+        visuals_root=tmp_path / "visuals",
+        monkeypatch=monkeypatch,
+    )
+    export_result = PersonaVisualPackExporter(
+        db=db_instance,
+        user_id="user-1",
+        staging_root=tmp_path / "exports",
+    ).export_pack(
+        persona_id=source_persona_id,
+        pack_id=str(source_pack["id"]),
+        options=PersonaVisualPackExportOptions(),
+    )
+    archive_path = _rewrite_native_behavior(
+        export_result.archive_path,
+        tmp_path / "invalid-behavior.tldw-persona-vpack",
+        behavior,
+    )
+
+    with pytest.raises(ValueError, match="malformed_companion_behavior"):
+        PersonaVisualPackImportPreviewer().create_preview(
+            archive_path=archive_path,
+            owner_user_id="user-1",
+        )
+
+
+def test_native_export_import_preserves_canonical_companion_behavior(
+    db_instance: CharactersRAGDB,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source_persona_id, source_pack, _asset = _create_pack_with_asset(
+        db_instance,
+        visuals_root=tmp_path / "visuals",
+        monkeypatch=monkeypatch,
+    )
+    export_result = PersonaVisualPackExporter(
+        db=db_instance,
+        user_id="user-1",
+        staging_root=tmp_path / "exports",
+    ).export_pack(
+        persona_id=source_persona_id,
+        pack_id=str(source_pack["id"]),
+        options=PersonaVisualPackExportOptions(),
+    )
+    target_persona_id = db_instance.create_persona_profile(
+        {"user_id": "user-1", "name": "Native Import Target"}
+    )
+    imported = _commit_native_archive(
+        db_instance,
+        archive_path=export_result.archive_path,
+        target_persona_id=target_persona_id,
+        job_id="job-preview-native-behavior",
+    )
+
+    assert imported["pack"]["companion_behavior"] == {
+        "schema_version": 1,
+        "entries": [{
+            "state": "idle",
+            "trigger": "ambient",
+            "category": "idle_variant",
+            "suggested_weight": 1,
+        }],
+    }
+    assert type(imported["pack"]["companion_behavior"]["entries"][0]["suggested_weight"]) is float
+
+
+def test_native_export_import_accepts_archive_without_companion_behavior(
+    db_instance: CharactersRAGDB,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source_persona_id, source_pack, _asset = _create_pack_with_asset(
+        db_instance,
+        visuals_root=tmp_path / "visuals",
+        monkeypatch=monkeypatch,
+    )
+    export_result = PersonaVisualPackExporter(
+        db=db_instance,
+        user_id="user-1",
+        staging_root=tmp_path / "exports",
+    ).export_pack(
+        persona_id=source_persona_id,
+        pack_id=str(source_pack["id"]),
+        options=PersonaVisualPackExportOptions(),
+    )
+    archive_path = _rewrite_native_behavior(
+        export_result.archive_path,
+        tmp_path / "legacy-no-behavior.tldw-persona-vpack",
+        _REMOVE_BEHAVIOR,
+    )
+    target_persona_id = db_instance.create_persona_profile(
+        {"user_id": "user-1", "name": "Legacy Native Import Target"}
+    )
+
+    imported = _commit_native_archive(
+        db_instance,
+        archive_path=archive_path,
+        target_persona_id=target_persona_id,
+        job_id="job-preview-native-no-behavior",
+    )
+
+    assert imported["pack"]["companion_behavior"] is None
+
+
+@pytest.mark.parametrize("failure", ["second_asset", "manifest", "replacing_draft"])
+def test_native_import_can_retry_after_staging_failure(
+    failure: str,
+    db_instance: CharactersRAGDB,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core.DB_Management.PersonaVisualPortability_DB import (
+        PersonaVisualPortabilityRepository,
+    )
+    from tldw_Server_API.app.core.Persona.visual_portability.importer import (
+        PersonaVisualPackImporter,
+    )
+
+    _patch_visuals_dir(monkeypatch, tmp_path / "visuals")
+    source_persona_id, source_pack, _source_asset = _create_pack_with_asset(
+        db_instance,
+        visuals_root=tmp_path / "source-visuals",
+        monkeypatch=monkeypatch,
+    )
+    PersonaVisualService(db_instance).create_asset_from_upload(
+        persona_id=source_persona_id, user_id="user-1", pack_id=str(source_pack["id"]),
+        content=_png_bytes(width=3), mime_type="image/png", original_filename="second.png",
+        asset_role="frame",
+    )
+    exporter = PersonaVisualPackExporter(
+        db=db_instance,
+        user_id="user-1",
+        staging_root=tmp_path / "exports",
+    )
+    export_result = exporter.export_pack(
+        persona_id=source_persona_id,
+        pack_id=str(source_pack["id"]),
+        options=PersonaVisualPackExportOptions(),
+    )
+    target_persona_id = db_instance.create_persona_profile({"user_id": "user-1", "name": "Native Import Target"})
+    original = db_instance.create_persona_visual_pack(
+        persona_id=target_persona_id, user_id="user-1", title=str(source_pack["title"]),
+        manifest={"manifest_version": 1, "renderer_type": "sprite_frames", "states": {}, "animations": {}},
+    )
+    preview_result = PersonaVisualPackImportPreviewer().create_preview(
+        archive_path=export_result.archive_path,
+        owner_user_id="user-1",
+        target_persona_id=target_persona_id,
+        target_packs=[original],
+    )
+    repo = PersonaVisualPortabilityRepository.initialized(db_instance)
+    preview = repo.create_import_preview(
+        owner_user_id="user-1",
+        job_id="job-preview-native-cleanup",
+        status="completed",
+        stage="completed",
+        archive_path=str(export_result.archive_path),
+        archive_sha256=preview_result["archive_sha256"],
+        canonical_payload_fingerprint=preview_result["canonical_payload_fingerprint"],
+        schema_version=preview_result["schema_version"],
+        target_persona_id=target_persona_id,
+        bundle_summary=preview_result["bundle_summary"],
+        proposed_plan=preview_result["proposed_plan"],
+        required_choices=preview_result["required_choices"],
+        conflicts=preview_result["conflicts"],
+    )
+    importer = PersonaVisualPackImporter(db=db_instance, repo=repo, user_id="user-1")
+    arguments = {
+        "preview_id": str(preview["id"]), "target_persona_id": target_persona_id,
+        "trust_mode": "untrusted_import", "target_mode": "replace_draft",
+        "target_pack_id": str(original["id"]), "conflict_choice_explicit": True,
+    }
+    uploads = 0
+    upload = importer.service.create_asset_from_upload
+
+    def fail_second_upload(**kwargs):
+        nonlocal uploads
+        uploads += 1
+        if uploads == 2:
+            raise OSError("second_asset")
+        return upload(**kwargs)
+
+    def fail_manifest(**kwargs):
+        raise OSError("manifest")
+
+    def progress(stage, payload):
+        if stage == "replacing_draft" and failure == stage:
+            raise OSError(stage)
+
+    with monkeypatch.context() as patch:
+        if failure == "second_asset":
+            patch.setattr(importer.service, "create_asset_from_upload", fail_second_upload)
+        elif failure == "manifest":
+            patch.setattr(db_instance, "update_persona_visual_pack_payload", fail_manifest)
+        with pytest.raises(OSError, match=failure):
+            importer.import_preview(**arguments, progress=progress)
+
+    def visible_packs():
+        return db_instance.list_persona_visual_packs(persona_id=target_persona_id, user_id="user-1")
+
+    assert [row["id"] for row in visible_packs()] == [original["id"]]
+    staged, = [
+        row for row in db_instance.list_persona_visual_packs(
+            persona_id=target_persona_id, user_id="user-1", include_deleted=True,
+        ) if row["id"] != original["id"]
+    ]
+    assert staged["deleted"]
+    assert db_instance.list_persona_visual_assets(
+        persona_id=target_persona_id, pack_id=staged["id"], user_id="user-1",
+    ) == []
+    result = importer.import_preview(**arguments, progress=_fail_completed_progress)
+    assert [row["id"] for row in visible_packs()] == [result["pack_id"]]
+    assert len(db_instance.list_persona_visual_assets(
+        persona_id=target_persona_id, pack_id=result["pack_id"], user_id="user-1",
+    )) == 2
+
+
 def test_import_preview_reports_v2_live2d_renderer_diagnostics_without_activation(
     tmp_path: Path,
 ) -> None:
@@ -1069,12 +1459,8 @@ def test_import_preview_reports_v2_live2d_renderer_diagnostics_without_activatio
     assert renderer_preview["can_commit"] is False  # nosec B101
     assert renderer_preview["activation_eligible"] is False  # nosec B101
     assert "runtime_adapter_not_implemented" in renderer_preview["blockers"]  # nosec B101
-    assert renderer_preview["normalized_role_categories"]["fallback_preview"] == [  # nosec B101
-        "asset-fallback"
-    ]
-    assert renderer_preview["normalized_role_categories"]["source_manifest"] == [  # nosec B101
-        "asset-model"
-    ]
+    assert renderer_preview["normalized_role_categories"]["fallback_preview"] == ["asset-fallback"]  # nosec B101
+    assert renderer_preview["normalized_role_categories"]["source_manifest"] == ["asset-model"]  # nosec B101
 
 
 @pytest.mark.parametrize("manifest_version", [2.0, "+2"])
@@ -1127,9 +1513,7 @@ def test_import_preview_reports_v2_missing_required_role_category(
     assert preview["status"] == "blocked"  # nosec B101
     assert "missing_required_role_category:fallback_preview" in renderer_preview["blockers"]  # nosec B101
     assert renderer_preview["normalized_role_categories"]["fallback_preview"] == []  # nosec B101
-    assert renderer_preview["normalized_role_categories"]["source_manifest"] == [  # nosec B101
-        "asset-model"
-    ]
+    assert renderer_preview["normalized_role_categories"]["source_manifest"] == ["asset-model"]  # nosec B101
 
 
 def test_import_preview_reports_v2_unknown_renderer_safely(
@@ -1159,9 +1543,7 @@ def test_import_preview_reports_v2_unknown_renderer_safely(
     assert preview["status"] == "blocked"  # nosec B101
     assert preview["proposed_plan"]["commit_eligible"] is False  # nosec B101
     assert renderer_preview["status"] == "unsupported_renderer"  # nosec B101
-    assert renderer_preview["blockers"] == [  # nosec B101
-        "unknown_renderer:unknown\\nrenderer\\\\token"
-    ]
+    assert renderer_preview["blockers"] == ["unknown_renderer:unknown\\nrenderer\\\\token"]  # nosec B101
     assert "\n" not in renderer_preview["blockers"][0]  # nosec B101
 
 
@@ -1246,3 +1628,457 @@ def test_import_preview_rejects_unsupported_renderer_type_in_visual_manifest(
             owner_user_id="user-1",
             target_persona_id=persona_id,
         )
+
+
+def _credited_archive(
+    db: CharactersRAGDB,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    artwork: dict[str, Any],
+    *,
+    extension: dict[str, Any] | None = None,
+    carrier: str | None = None,
+    context: object = ...,
+    title: str | None = None,
+    compression: int = zipfile.ZIP_DEFLATED,
+) -> Path:
+    """Build a native archive with the same credit carrier as collection packs."""
+    persona_id, pack, _ = _create_pack_with_asset(
+        db,
+        visuals_root=tmp_path / "visuals",
+        monkeypatch=monkeypatch,
+    )
+    exported = PersonaVisualPackExporter(
+        db=db,
+        user_id="user-1",
+        staging_root=tmp_path / "exports",
+    ).export_pack(persona_id=persona_id, pack_id=pack["id"], options=PersonaVisualPackExportOptions())
+    with zipfile.ZipFile(exported.archive_path) as archive:
+        entries = {name: archive.read(name) for name in archive.namelist()}
+    payload = json.loads(entries["metadata/pack.json"])
+    payload["pack"]["source_context"] = {
+        "artwork": _json_bytes(artwork).decode() if carrier is None else carrier,
+        "unrelated_private_context": "must not be copied",
+    }
+    if extension is not None:
+        payload["pack"]["visual_manifest"]["tldw/artwork"] = extension
+    if context is not Ellipsis:
+        payload["pack"]["source_context"] = context
+    if title is not None:
+        payload["pack"]["title"] = title
+    entries["metadata/pack.json"] = _json_bytes(payload)
+    entries[CHECKSUMS_PATH] = _json_bytes(
+        {name: sha256_bytes(content) for name, content in entries.items() if name != CHECKSUMS_PATH}
+    )
+    path = tmp_path / "credited.tldw-persona-vpack"
+    with zipfile.ZipFile(path, "w", compression=compression) as archive:
+        for name, content in entries.items():
+            archive.writestr(name, content)
+    return path
+
+
+@pytest.mark.parametrize("compression", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_direct_buddy_import_rejects_unsupported_zip_compression(
+    db_instance, tmp_path, monkeypatch, compression
+):
+    from tldw_Server_API.app.core.Buddy.native_pack import read_buddy_archive
+
+    archive = _credited_archive(
+        db_instance, tmp_path, monkeypatch, ARTWORK_CREDITS, compression=compression
+    )
+    with archive.open("rb") as handle, pytest.raises(ValueError, match="ZIP compression"):
+        read_buddy_archive(handle)
+
+
+@pytest.mark.parametrize("metadata", [chr(0xD800), float("inf")], ids=["unicode", "nonfinite"])
+def test_buddy_snapshot_rejects_invalid_json_metadata(db_instance, tmp_path, monkeypatch, metadata):
+    from tldw_Server_API.app.core.Buddy.service import BuddyService
+
+    monkeypatch.setattr(
+        DatabasePaths, "get_user_base_directory", staticmethod(lambda user_id: tmp_path / user_id)
+    )
+    service = BuddyService(db_instance, "user-1")
+    manifest = {**_valid_manifest("asset"), "extensions": {"caption": metadata}}
+
+    with pytest.raises(ValueError, match="valid UTF-8 JSON"):
+        service._create_snapshot(
+            name="Invalid metadata",
+            manifest=manifest,
+            source_assets=[("asset", _png_bytes(), "image/png")],
+            attribution={},
+        )
+    assert service.list_profiles(limit=10, offset=0) == {"buddies": []}
+    assert not list((tmp_path / "user-1").rglob("*.png"))
+
+
+@pytest.mark.parametrize("depth", [300, 800])
+def test_buddy_snapshot_rejects_excessive_manifest_nesting(db_instance, depth):
+    from tldw_Server_API.app.core.Buddy.service import BuddyService
+
+    nested = {}
+    for _ in range(depth):
+        nested = {"child": nested}
+    manifest = {**_valid_manifest("asset"), "extensions": nested}
+
+    with pytest.raises(ValueError, match="nested too deeply"):
+        BuddyService(db_instance, "user-1")._validate_snapshot(
+            manifest, [("asset", _png_bytes(), "image/png")]
+        )
+
+
+def test_direct_buddy_import_rejects_an_invalid_title_during_review(db_instance, tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Buddy.native_pack import read_buddy_archive
+
+    archive = _credited_archive(db_instance, tmp_path, monkeypatch, ARTWORK_CREDITS, title="Bad\x00name")
+    with archive.open("rb") as handle, pytest.raises(ValueError, match="invalid name"):
+        read_buddy_archive(handle)
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        {"state_catalog": {"mood.focused": {"label": "Focused", "kind": []}}},
+        {"fallbacks": {"listening": [{}]}},
+        {"animations": {"idle": {**_valid_manifest("a")["animations"]["idle"], "preview_asset_id": []}}},
+        {"authored_triggers": [{"id": "a", "source": [], "match": "any", "state": "idle"}]},
+        {"authored_triggers": [{"id": "a", "source": "live_state", "match": "any", "state": {}}]},
+    ],
+)
+def test_native_manifest_rejects_non_string_state_fields(section):
+    from tldw_Server_API.app.core.Persona.visuals import PersonaVisualManifestError, validate_visual_manifest
+
+    with pytest.raises(PersonaVisualManifestError):
+        validate_visual_manifest(
+            {**_valid_manifest("a"), **section}, available_asset_ids={"a"}, require_activatable=True
+        )
+
+
+def _commit_archive(db: CharactersRAGDB, archive_path: Path, persona_id: str) -> dict[str, Any]:
+    """Preview and commit a credited native archive into a new SQLite draft pack."""
+    from tldw_Server_API.app.core.DB_Management.PersonaVisualPortability_DB import PersonaVisualPortabilityRepository
+    from tldw_Server_API.app.core.Persona.visual_portability.importer import PersonaVisualPackImporter
+
+    result = PersonaVisualPackImportPreviewer().create_preview(
+        archive_path=archive_path,
+        owner_user_id="user-1",
+        target_persona_id=persona_id,
+    )
+    repo = PersonaVisualPortabilityRepository.initialized(db)
+    preview = repo.create_import_preview(
+        owner_user_id="user-1",
+        job_id="credits-preview",
+        status="completed",
+        stage="completed",
+        archive_path=str(archive_path),
+        target_persona_id=persona_id,
+        **{
+            key: result[key]
+            for key in (
+                "archive_sha256",
+                "canonical_payload_fingerprint",
+                "schema_version",
+                "bundle_summary",
+                "proposed_plan",
+                "required_choices",
+            )
+        },
+    )
+    return PersonaVisualPackImporter(db=db, repo=repo, user_id="user-1").import_preview(
+        preview_id=preview["id"],
+        target_persona_id=persona_id,
+        trust_mode="untrusted_import",
+    )["pack"]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("database", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+def test_direct_buddy_import_reviews_and_saves_owned_artwork(database, request, tmp_path, monkeypatch):
+    """Install credited artwork through the same independent API on both databases."""
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit, get_request_user
+    from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
+    from tldw_Server_API.app.api.v1.endpoints import buddies
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
+
+    backend = (
+        DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+        if database == "postgres"
+        else None
+    )
+    db = CharactersRAGDB(tmp_path / "direct-import.db", "direct-import", backend=backend)
+    try:
+        monkeypatch.setattr(DatabasePaths, "get_user_base_directory", staticmethod(lambda user_id: tmp_path / user_id))
+        archive = _credited_archive(db, tmp_path, monkeypatch, ARTWORK_CREDITS)
+        app = FastAPI()
+        app.add_middleware(ChaChaOperationMiddleware)
+        app.include_router(buddies.router, prefix="/api/v1/buddies")
+        app.dependency_overrides[get_chacha_db_for_user] = lambda: db
+        app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id="import-owner")
+        app.dependency_overrides[check_rate_limit] = lambda: None
+        path = "/api/v1/buddies"
+        files = {"archive": (archive.name, archive.read_bytes(), "application/zip")}
+        with TestClient(app) as client:
+            review = client.post(f"{path}/import-preview", files=files)
+            assert review.status_code == 200, review.text
+            assert review.json()["artwork"] == ARTWORK_CREDITS
+            assert review.json()["asset_count"] == 1
+            assert client.get(path).json() == {"buddies": []}
+
+            invalid = b"Invalid archive"
+            rejected = client.post(
+                f"{path}/import",
+                files={"archive": ("invalid.tldw-persona-vpack", invalid, "application/zip")},
+                data={"reviewed_sha256": sha256_bytes(invalid)},
+            )
+            assert rejected.status_code == 422
+            assert client.get(path).json() == {"buddies": []}
+
+            changed = client.post(f"{path}/import", files=files, data={"reviewed_sha256": "0" * 64})
+            assert changed.status_code == 409
+            assert client.get(path).json() == {"buddies": []}
+
+            imported = client.post(
+                f"{path}/import", files=files, data={"reviewed_sha256": review.json()["archive_sha256"]}
+            )
+            assert imported.status_code == 201, imported.text
+            profile = imported.json()
+            assert profile["optional_persona_id"] is None
+            assert profile["attribution"]["artwork"] == ARTWORK_CREDITS
+            assert profile["manifest"]["states"]["idle"]
+            assert client.get(profile["assets"][0]["content_url"]).content == _png_bytes()
+            assert client.get(f"{path}/attachment").json()["attachment"] is None
+
+            app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id="other-owner")
+            assert client.get(profile["assets"][0]["content_url"]).status_code == 404
+    finally:
+        db.close_connection()
+
+
+def test_artwork_credits_survive_import_copy_source_deletion_and_export(
+    db_instance: CharactersRAGDB,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Preserve exact credits and bytes across import, owned copy and native export."""
+    from tldw_Server_API.app.api.v1.schemas.buddies import BuddyCreate
+    from tldw_Server_API.app.core.Buddy.service import BuddyService
+
+    db = db_instance
+    monkeypatch.setattr(DatabasePaths, "get_user_base_directory", staticmethod(lambda user_id: tmp_path))
+    archive = _credited_archive(db, tmp_path, monkeypatch, ARTWORK_CREDITS)
+    target = db.create_persona_profile({"user_id": "user-1", "name": "Imported credits"})
+    pack = _commit_archive(db, archive, target)
+    assert pack["manifest"].get("tldw/artwork") == ARTWORK_CREDITS
+    service = BuddyService(db, "user-1")
+    buddy = service.create(
+        BuddyCreate(
+            name="Independent credited art",
+            optional_persona_id=None,
+            source={"kind": "persona_pack", "persona_id": target, "pack_id": pack["id"]},
+        )
+    )
+    assert buddy["attribution"]["artwork"] == ARTWORK_CREDITS
+    exported = PersonaVisualPackExporter(
+        db=db,
+        user_id="user-1",
+        staging_root=tmp_path / "roundtrip",
+    ).export_pack(persona_id=target, pack_id=pack["id"], options=PersonaVisualPackExportOptions())
+    with zipfile.ZipFile(exported.archive_path) as archive:
+        payload = json.loads(archive.read("metadata/pack.json"))["pack"]
+        assert payload["source_context"] == {"artwork": _json_bytes(ARTWORK_CREDITS).decode()}
+        assert "tldw/artwork" not in payload["visual_manifest"]
+        assert b"must not be copied" not in archive.read("metadata/pack.json")
+    assert (
+        db.get_persona_visual_pack(pack_id=pack["id"], persona_id=target, user_id="user-1")["manifest"]["tldw/artwork"]
+        == ARTWORK_CREDITS
+    )
+    restored_target = db.create_persona_profile({"user_id": "user-1", "name": "Round trip"})
+    restored = _commit_archive(db, exported.archive_path, restored_target)
+    assert restored["manifest"]["tldw/artwork"] == ARTWORK_CREDITS
+    profile = db.get_persona_profile(target, user_id="user-1")
+    db.soft_delete_persona_profile(persona_id=target, user_id="user-1", expected_version=profile["version"])
+    assert service.get(buddy["id"])["attribution"]["artwork"] == ARTWORK_CREDITS
+    assert service.read_asset(buddy["id"], buddy["assets"][0]["id"])[0] == _png_bytes()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"version": True},
+        {"version": 2},
+        {"policy": "execute this"},
+        {"notices": "x" * (64 * 1024 + 1)},
+        {"creator": "x" * 513},
+        {"creator": "bad\u0000credit"},
+        {"source_url": "https://user:password@example.com/art"},
+        {"source_url": "file:///private/art"},
+        {"source_url": "https://127.0.0.1/art"},
+    ],
+)
+def test_import_preview_rejects_invalid_artwork_credits(
+    db_instance: CharactersRAGDB, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changes: dict[str, Any]
+) -> None:
+    """Reject unsupported or unsafe records before a pack can be imported."""
+    archive = _credited_archive(db_instance, tmp_path, monkeypatch, {**ARTWORK_CREDITS, **changes})
+    with pytest.raises(PersonaArtworkValidationError, match="artwork"):
+        PersonaVisualPackImportPreviewer().create_preview(
+            archive_path=archive,
+            owner_user_id="user-1",
+            target_persona_id="target",
+        )
+
+
+@pytest.mark.parametrize(
+    "carrier", ["{}", "not JSON", "[]", " " + _json_bytes(ARTWORK_CREDITS).decode(), "x" * (512 * 1024 + 1)]
+)
+def test_import_preview_rejects_malformed_artwork_carrier(
+    db_instance: CharactersRAGDB, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, carrier: str
+) -> None:
+    """Reject malformed and oversized canonical credit carriers."""
+    archive = _credited_archive(db_instance, tmp_path, monkeypatch, ARTWORK_CREDITS, carrier=carrier)
+    with pytest.raises(PersonaArtworkValidationError, match="artwork"):
+        PersonaVisualPackImportPreviewer().create_preview(
+            archive_path=archive,
+            owner_user_id="user-1",
+            target_persona_id="target",
+        )
+
+
+def test_import_preview_rejects_conflicting_artwork_carriers(
+    db_instance: CharactersRAGDB, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reject contradictory credit claims in otherwise valid carriers."""
+    archive = _credited_archive(
+        db_instance,
+        tmp_path,
+        monkeypatch,
+        ARTWORK_CREDITS,
+        extension={**ARTWORK_CREDITS, "creator": "different creator"},
+    )
+    with pytest.raises(PersonaArtworkValidationError, match="artwork_attribution_conflict"):
+        PersonaVisualPackImportPreviewer().create_preview(
+            archive_path=archive,
+            owner_user_id="user-1",
+            target_persona_id="target",
+        )
+
+
+def test_manifest_edits_cannot_bypass_artwork_validation() -> None:
+    """Apply the artwork contract to direct visual-manifest edits as well as imports."""
+    from tldw_Server_API.app.core.Persona.visuals import PersonaVisualManifestError, validate_visual_manifest
+
+    manifest = {**_valid_manifest("asset"), "tldw/artwork": {**ARTWORK_CREDITS, "policy": "run"}}
+    with pytest.raises(PersonaVisualManifestError, match="artwork"):
+        validate_visual_manifest(manifest, available_asset_ids={"asset"}, require_activatable=True)
+
+
+@pytest.mark.parametrize("context", [None, [], "legacy context", {"unrelated": "context"}])
+def test_credit_free_legacy_source_context_remains_importable(
+    db_instance: CharactersRAGDB, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, context: object
+) -> None:
+    """Keep unrelated legacy source context from preventing credit-free imports."""
+    archive = _credited_archive(db_instance, tmp_path, monkeypatch, ARTWORK_CREDITS, context=context)
+    target = db_instance.create_persona_profile({"user_id": "user-1", "name": "Credit-free import"})
+    pack = _commit_archive(db_instance, archive, target)
+    assert "tldw/artwork" not in pack["manifest"]
+
+
+def test_export_fingerprint_includes_artwork_credits(
+    db_instance: CharactersRAGDB, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Change export identity when only the authored credits change."""
+    archive = _credited_archive(db_instance, tmp_path, monkeypatch, ARTWORK_CREDITS)
+    target = db_instance.create_persona_profile({"user_id": "user-1", "name": "Credited fingerprint"})
+    pack = _commit_archive(db_instance, archive, target)
+    exporter = PersonaVisualPackExporter(db=db_instance, user_id="user-1", staging_root=tmp_path / "exports")
+    first = exporter.export_pack(persona_id=target, pack_id=pack["id"], options=PersonaVisualPackExportOptions())
+    manifest = {**pack["manifest"], "tldw/artwork": {**ARTWORK_CREDITS, "creator": "Updated attribution"}}
+    db_instance.update_persona_visual_pack_manifest(
+        pack_id=pack["id"],
+        persona_id=target,
+        user_id="user-1",
+        manifest=manifest,
+    )
+    second = exporter.export_pack(persona_id=target, pack_id=pack["id"], options=PersonaVisualPackExportOptions())
+    assert first.canonical_payload_fingerprint != second.canonical_payload_fingerprint
+
+
+@pytest.mark.integration
+def test_postgres_artwork_snapshot_and_native_export(
+    pg_database_config: DatabaseConfig,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Retain PostgreSQL snapshot credits and export JSON-compatible timestamps."""
+    from tldw_Server_API.app.api.v1.schemas.buddies import BuddyCreate
+    from tldw_Server_API.app.core.Buddy.service import BuddyService
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    db = CharactersRAGDB(":memory:", "artwork-pg-test", backend=backend)
+    try:
+        monkeypatch.setattr(DatabasePaths, "get_user_base_directory", staticmethod(lambda user_id: tmp_path))
+        persona, pack, asset = _create_pack_with_asset(db, visuals_root=tmp_path / "visuals", monkeypatch=monkeypatch)
+        manifest = {**_valid_manifest(asset["id"]), "tldw/artwork": ARTWORK_CREDITS}
+        db.update_persona_visual_pack_manifest(
+            pack_id=pack["id"], persona_id=persona, user_id="user-1", manifest=manifest
+        )
+        buddy = BuddyService(db, "user-1").create(
+            BuddyCreate(
+                name="PostgreSQL credited art",
+                source={"kind": "persona_pack", "persona_id": persona, "pack_id": pack["id"]},
+            )
+        )
+        assert buddy["attribution"]["artwork"] == ARTWORK_CREDITS
+        exported = PersonaVisualPackExporter(db=db, user_id="user-1", staging_root=tmp_path / "exports").export_pack(
+            persona_id=persona,
+            pack_id=pack["id"],
+            options=PersonaVisualPackExportOptions(),
+        )
+        with zipfile.ZipFile(exported.archive_path) as archive:
+            payload = json.loads(archive.read("metadata/pack.json"))["pack"]
+            assets = json.loads(archive.read("metadata/assets.json"))["assets"]
+            assert payload["source_context"] == {"artwork": _json_bytes(ARTWORK_CREDITS).decode()}
+            assert "tldw/artwork" not in payload["visual_manifest"]
+            assert isinstance(payload["created_at"], str)
+            assert isinstance(assets[0]["created_at"], str)
+            assert archive.read(assets[0]["asset_path"]) == _png_bytes()
+        assert (
+            PersonaVisualPackImportPreviewer().create_preview(
+                archive_path=exported.archive_path,
+                owner_user_id="user-1",
+                target_persona_id="target",
+            )["validation_warnings"]
+            == []
+        )
+    finally:
+        db.close_connection()
+
+
+@pytest.mark.parametrize("failure", ["validate_archive_members", "sha256_file", "completed"])
+def test_export_removes_staged_archive_on_final_failure(db_instance, tmp_path, monkeypatch, failure):
+    staging = tmp_path / "exports"
+    from tldw_Server_API.app.core.Persona.visual_portability import exporter as module
+
+    persona_id, pack, _ = _create_pack_with_asset(db_instance, visuals_root=tmp_path / "visuals", monkeypatch=monkeypatch)
+    exporter = PersonaVisualPackExporter(db=db_instance, user_id="user-1", staging_root=staging)
+
+    def fail(*args):
+        raise RuntimeError(failure)
+
+    def progress(stage, detail):
+        if stage == failure:
+            fail()
+
+    if failure != "completed":
+        monkeypatch.setattr(module, failure, fail)
+    with pytest.raises(RuntimeError, match=failure):
+        exporter.export_pack(
+            persona_id=persona_id, pack_id=str(pack["id"]), options=PersonaVisualPackExportOptions(), progress=progress,
+        )
+    assert list(staging.iterdir()) == []

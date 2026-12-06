@@ -11,18 +11,72 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from enum import Enum
+from functools import lru_cache
 from typing import Any, Optional, cast
 
-import nltk
 from loguru import logger
-from nltk.corpus import stopwords, wordnet
-from nltk.tokenize import word_tokenize
+
+# nltk is imported inside the functions that use it. Importing it here pulled
+# scipy, sklearn and pandas (~1.0 s, ~1,800 modules) into every process that
+# imported the RAG package -- which route registration does at startup, whether
+# or not any query-feature code ever runs.
 
 from tldw_Server_API.app.core.testing import (
     env_flag_enabled,
     is_explicit_pytest_runtime,
     is_test_mode,
 )
+
+
+
+# --- lazy nltk access -------------------------------------------------------
+# `import nltk` at module scope cost ~1.0 s and pulled scipy, sklearn and pandas
+# into every process that imported the RAG package, which route registration
+# does at startup regardless of whether any of this runs.
+#
+# Symbols are resolved on first use. Module globals are consulted first so that
+# `monkeypatch.setattr(query_features, "wordnet", ...)` keeps working, and
+# __getattr__ below keeps `query_features.nltk` readable from outside.
+_NLTK_SYMBOLS = ("nltk", "wordnet", "stopwords", "word_tokenize")
+
+
+def _import_nltk_symbol(name: str) -> Any:
+    """Import one nltk symbol by name, deferring the cost until first use."""
+    if name == "nltk":
+        import nltk
+
+        return nltk
+    if name == "wordnet":
+        from nltk.corpus import wordnet
+
+        return wordnet
+    if name == "stopwords":
+        from nltk.corpus import stopwords
+
+        return stopwords
+    if name == "word_tokenize":
+        from nltk.tokenize import word_tokenize
+
+        return word_tokenize
+    raise AttributeError(f"unknown nltk symbol {name!r}")
+
+
+def _lazy_nltk(name: str) -> Any:
+    """Return an nltk symbol, honouring a patched module global if present."""
+    value = globals().get(name)
+    if value is None:
+        value = _import_nltk_symbol(name)
+        globals()[name] = value
+    return value
+
+
+def __getattr__(name: str) -> Any:
+    """Resolve nltk symbols on first module-attribute access (PEP 562)."""
+    if name in _NLTK_SYMBOLS:
+        value = _import_nltk_symbol(name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # --- NLTK downloads guarded by timeout ---
@@ -37,10 +91,11 @@ def _download_with_timeout(resource: str, timeout_s: int = 60) -> bool:
 
     q: queue.Queue[bool] = queue.Queue(maxsize=1)
 
-    def _runner():
+    def _runner() -> None:
+        """Download the resource on the worker thread and report the outcome."""
         ok = False
         try:
-            ok = nltk.download(resource, quiet=True)
+            ok = _lazy_nltk("nltk").download(resource, quiet=True)
         except Exception:  # pragma: no cover - defensive
             logger.warning("NLTK download error; continuing without resource")
             ok = False
@@ -68,7 +123,7 @@ _ALLOW_NLTK_DOWNLOADS = _FORCE_ALLOW_NLTK or not (_TEST_MODE or _DISABLE_NLTK_DO
 
 def _ensure_resource(path: str, resource_key: str) -> bool:
     try:
-        nltk.data.find(path)
+        _lazy_nltk("nltk").data.find(path)
         return True
     except LookupError:
         if _ALLOW_NLTK_DOWNLOADS:
@@ -82,9 +137,30 @@ def _ensure_resource(path: str, resource_key: str) -> bool:
             )
             return False
 
-_HAS_PUNKT = _ensure_resource('tokenizers/punkt', 'punkt')
-_HAS_WORDNET = _ensure_resource('corpora/wordnet', 'wordnet')
-_HAS_STOPWORDS = _ensure_resource('corpora/stopwords', 'stopwords')
+@lru_cache(maxsize=None)
+def _has_punkt() -> bool:
+    return _ensure_resource('tokenizers/punkt', 'punkt')
+
+
+@lru_cache(maxsize=None)
+def _has_wordnet() -> bool:
+    return _ensure_resource('corpora/wordnet', 'wordnet')
+
+
+@lru_cache(maxsize=None)
+def _has_stopwords() -> bool:
+    return _ensure_resource('corpora/stopwords', 'stopwords')
+
+
+_TEMPORAL_PATTERNS = (
+    re.compile(r"\b(?:19|20)\d{2}\b"),
+    re.compile(
+        r"\b(?:January|February|March|April|May|June|July|August|September|October|November|December|"
+        r"Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b", re.I,
+    ),
+    re.compile(r"\b(?:yesterday|today|tomorrow|last\s+\w+|next\s+\w+|recent|recently)\b", re.I),
+)
+_TEMPORAL_ALTERNATIVES = "(?i:" + "|".join(pattern.pattern for pattern in _TEMPORAL_PATTERNS) + ")"
 
 
 class QueryIntent(Enum):
@@ -135,9 +211,12 @@ class QueryAnalyzer:
 
     def __init__(self):
         """Initialize query analyzer."""
-        # Stopwords may be unavailable if download failed; fall back gracefully
+        # Stopwords may be unavailable if download failed; fall back gracefully.
+        # _has_stopwords() runs the download path (when enabled) on first use --
+        # it used to run at import, which is what made the module expensive.
         try:
-            self.stop_words = set(stopwords.words('english'))
+            _has_stopwords()
+            self.stop_words = set(_lazy_nltk("stopwords").words('english'))
         except LookupError:
             logger.warning("NLTK stopwords not available; using minimal fallback set")
             self.stop_words = {
@@ -151,7 +230,9 @@ class QueryAnalyzer:
     def _safe_word_tokenize(text: str) -> list[str]:
         """Tokenize text, falling back if punkt is unavailable."""
         try:
-            return cast(list[str], word_tokenize(text))
+            # Resolves (and downloads, when enabled) punkt on first tokenization.
+            _has_punkt()
+            return cast(list[str], _lazy_nltk("word_tokenize")(text))
         except LookupError:
             import re
             # Simple fallback: split into words and punctuation
@@ -349,28 +430,7 @@ class QueryAnalyzer:
 
     def _extract_temporal_references(self, query: str) -> list[str]:
         """Extract temporal references from query."""
-        temporal_refs = []
-
-        # Year patterns
-        years = re.findall(r'\b(19|20)\d{2}\b', query)
-        temporal_refs.extend(years)
-
-        # Month patterns
-        months = re.findall(
-            r'\b(January|February|March|April|May|June|July|August|September|October|November|December|'
-            r'Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b',
-            query, re.I
-        )
-        temporal_refs.extend(months)
-
-        # Relative time patterns
-        relative = re.findall(
-            r'\b(yesterday|today|tomorrow|last\s+\w+|next\s+\w+|recent|recently)\b',
-            query, re.I
-        )
-        temporal_refs.extend(relative)
-
-        return temporal_refs
+        return [reference for pattern in _TEMPORAL_PATTERNS for reference in pattern.findall(query)]
 
     def _detect_question_type(self, query: str) -> Optional[str]:
         """Detect the type of question."""
@@ -519,14 +579,15 @@ class QueryRewriter:
         """Generalize specific query."""
         rewrites = []
 
-        # Remove specific entities
-        generalized = query
-        for entity in analysis.entities:
-            generalized = generalized.replace(entity, "[entity]")
-
-        # Remove temporal references
-        for temporal in analysis.temporal_refs:
-            generalized = generalized.replace(temporal, "[time]")
+        # Match the original query once. Substitutions must not create new token boundaries.
+        pattern = _TEMPORAL_ALTERNATIVES
+        entities = sorted({entity for entity in analysis.entities if entity}, key=len, reverse=True)
+        if entities:
+            names = "|".join(re.escape(entity) for entity in entities)
+            pattern = rf"(?P<entity>(?<!\w)(?:{names})(?!\w))|{pattern}"
+        generalized = re.sub(
+            pattern, lambda match: "[entity]" if match.lastgroup == "entity" else "[time]", query,
+        )
 
         if generalized != query:
             rewrites.append(QueryRewrite(
@@ -598,9 +659,21 @@ class QueryRewriter:
 
     def _get_synonyms(self, word: str) -> list[str]:
         """Get synonyms for a word using WordNet."""
+        if not _has_wordnet():
+            return []
         synonyms = set()
 
-        for synset in wordnet.synsets(word):
+        try:
+            synsets = _lazy_nltk("wordnet").synsets(word)
+        except LookupError as exc:
+            logger.debug(
+                "NLTK WordNet unavailable; skipping synonym expansion for '{}': {}",
+                word,
+                exc,
+            )
+            return []
+
+        for synset in synsets:
             for lemma in synset.lemmas():
                 synonym = lemma.name().replace('_', ' ')
                 if synonym.lower() != word.lower():
@@ -684,6 +757,16 @@ class QueryRewriter:
                 confidence=0.55,
                 explanation="Expanded with related concepts"
             ))
+
+        if not rewrites:
+            fallback = self._keyword_fallback_for_retrieval(query, analysis)
+            if fallback and fallback.lower() != query.lower():
+                rewrites.append(QueryRewrite(
+                    rewritten_query=fallback,
+                    rewrite_type="improve_for_retrieval",
+                    confidence=0.5,
+                    explanation="Generated keyword-focused fallback rewrite"
+                ))
 
         return rewrites
 
@@ -825,7 +908,7 @@ class QueryRewriter:
         expanded_terms = []
         for term in analysis.key_terms[:3]:  # Limit to first 3 key terms
             try:
-                synsets = wordnet.synsets(term)
+                synsets = _lazy_nltk("wordnet").synsets(term)
                 for syn in synsets[:1]:  # First synset
                     hypernyms = syn.hypernyms()
                     for hyp in hypernyms[:1]:  # First hypernym
@@ -846,6 +929,45 @@ class QueryRewriter:
 
         # Add the first expanded term
         return f"{query} ({expanded_terms[0]})"
+
+    def _keyword_fallback_for_retrieval(
+        self,
+        query: str,
+        analysis: QueryAnalysis,
+    ) -> Optional[str]:
+        """Create a deterministic retrieval rewrite when optional NLP data is unavailable."""
+        question_terms = {
+            "what",
+            "who",
+            "where",
+            "which",
+            "how",
+            "why",
+            "when",
+            "do",
+            "does",
+            "did",
+            "can",
+            "could",
+            "should",
+            "would",
+        }
+        terms = [term for term in analysis.key_terms if term not in question_terms]
+        if len(terms) >= 2:
+            fallback = " ".join(terms)
+            if len(fallback) >= 5:
+                return fallback
+
+        cleaned = re.sub(
+            r"^\s*(what|who|where|which|how|why|when)\s+"
+            r"(is|are|was|were|do|does|did|can|could|should|would)\s+",
+            "",
+            query,
+            flags=re.I,
+        ).strip(" ?")
+        if len(cleaned) >= 5:
+            return cleaned
+        return None
 
 
 class QueryRouter:

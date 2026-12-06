@@ -2,7 +2,6 @@
 # Description: Audio health endpoints.
 import asyncio
 import copy
-from dataclasses import asdict, is_dataclass
 import importlib.util
 import os
 import platform
@@ -10,23 +9,31 @@ import re
 import sys
 import time
 from ctypes.util import find_library as _ctypes_find_library
+from dataclasses import asdict, is_dataclass
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from loguru import logger
 from starlette import status
 
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import TokenScopeGuard, check_rate_limit
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    RequireRole,
+    TokenScopeGuard,
+    User,
+    check_rate_limit,
+    get_request_user,
+)
 from tldw_Server_API.app.api.v1.endpoints.audio.audio_tts import get_tts_service
 from tldw_Server_API.app.api.v1.schemas.audio_health import SttCapabilitiesResponse
 from tldw_Server_API.app.core.Audio.error_payloads import _http_error_detail
 from tldw_Server_API.app.core.Audio.transcription_service import _map_openai_audio_model_to_whisper
-from tldw_Server_API.app.core.Ingestion_Media_Processing.transcription_models import get_transcription_models_payload
-from tldw_Server_API.app.core.Logging.log_context import ensure_request_id
 from tldw_Server_API.app.core.TTS.circuit_breaker import build_qwen_runtime_breaker_key
-from tldw_Server_API.app.core.TTS.tts_config import get_tts_config_manager
 from tldw_Server_API.app.core.TTS.tts_service_v2 import TTSServiceV2
-from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.core.Ingestion_Media_Processing.transcription_models as _transcription_models
+import tldw_Server_API.app.core.Logging.log_context as _log_context
+import tldw_Server_API.app.core.TTS.tts_config as _tts_config
+import tldw_Server_API.app.core.Utils.pydantic_compat as _pydantic_compat
 
 router = APIRouter(
     tags=["Audio"],
@@ -139,7 +146,7 @@ def _serialize_tts_caps_for_health(tts_service: TTSServiceV2, caps: Any) -> Any:
     if isinstance(caps, dict):
         return dict(caps)
     try:
-        dumped = model_dump_compat(caps)
+        dumped = _pydantic_compat.model_dump_compat(caps)
         if isinstance(dumped, dict):
             return dumped
     except Exception:
@@ -248,7 +255,7 @@ def _normalize_provider_api_key(provider_name: str, raw_key: Any) -> Optional[st
 
 def _load_auth_provider_configs() -> tuple[bool, dict[str, Any]]:
     try:
-        config_manager = get_tts_config_manager()
+        config_manager = _tts_config.get_tts_config_manager()
         return True, {
             provider_name: config_manager.get_provider_config(provider_name) for provider_name in _AUTH_HEALTH_PROVIDERS
         }
@@ -491,7 +498,7 @@ def _sanitize_health_path_value(value: Any) -> Any:
     return text
 
 
-@router.get("/health")
+@router.get("/health", dependencies=[Depends(get_request_user)])
 async def get_tts_health(request: Request, tts_service: TTSServiceV2 = Depends(get_tts_service)):
     """
     Get health status of TTS providers.
@@ -679,10 +686,31 @@ async def get_tts_health(request: Request, tts_service: TTSServiceV2 = Depends(g
         except Exception:
             logger.debug("Kokoro health enrichment failed")
 
+        # Kitten registry availability means its lazy adapter can accept requests;
+        # only a successful selected-model load proves assets and dependencies ready.
+        kitten_detail = provider_details.get("kitten_tts")
+        if isinstance(kitten_detail, dict):
+            registry = getattr(factory, "registry", None)
+            cached_adapters = getattr(registry, "_adapters", {})
+            kitten_adapter = cached_adapters.get("kitten_tts")
+            if kitten_adapter is not None:
+                runtime_info = kitten_adapter.get_runtime_readiness()
+                kitten_detail.update(runtime_info)
+                if not runtime_info["runtime_ready"]:
+                    failed = runtime_info["runtime_reason"] == "model_load_failed"
+                    availability = "unhealthy" if failed else "unprepared"
+                    kitten_detail.update(status=availability, availability=availability, failed=failed)
+                for entry in capability_envelopes:
+                    if entry.get("provider") == "kitten_tts":
+                        entry.update(runtime_info)
+                        if not runtime_info["runtime_ready"]:
+                            entry["availability"] = kitten_detail["availability"]
+                _recompute_health_rollup(health, provider_details, capability_envelopes)
+
         return health
     except Exception as e:
         logger.exception("Error getting TTS health")
-        request_id = ensure_request_id(request)
+        request_id = _log_context.ensure_request_id(request)
         payload = _http_error_detail("TTS health check failed", request_id, exc=e)
         return {"status": "error", **payload, "timestamp": datetime.utcnow().isoformat()}
 
@@ -711,7 +739,7 @@ async def collect_setup_tts_health() -> dict[str, Any]:
         }
     except Exception as exc:  # noqa: BLE001
         logger.exception("TTS setup health collection failed")
-        request_id = ensure_request_id(request)
+        request_id = _log_context.ensure_request_id(request)
         payload = _http_error_detail("TTS health check failed", request_id, exc=exc)
         return {
             "status": "error",
@@ -768,7 +796,7 @@ def _set_cached_stt_capabilities(payload: dict[str, Any]) -> None:
 
 
 def _stt_catalog_entries() -> list[dict[str, Any]]:
-    catalog = get_transcription_models_payload()
+    catalog = _transcription_models.get_transcription_models_payload()
     categories = catalog.get("categories") if isinstance(catalog, dict) else {}
     all_models = catalog.get("all_models") if isinstance(catalog, dict) else []
     metadata_by_id: dict[str, dict[str, Any]] = {}
@@ -853,14 +881,23 @@ def _stt_provider_capability_metadata(registry: Any, provider: str | None) -> tu
         ),
     ],
 )
-def get_stt_capabilities(request: Request) -> dict[str, Any]:
+def get_stt_capabilities(
+    request: Request,
+    _current_user: User = Depends(get_request_user),
+) -> dict[str, Any]:
     """Return read-only STT capability metadata without warming models."""
     from datetime import datetime
 
-    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Files as audio_files
     from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import stt_provider_adapter
 
-    ensure_request_id(request)
+    try:
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Files as audio_files
+    except ImportError as exc:
+        # Missing optional STT/media deps: report every model's availability as unknown.
+        logger.warning("STT capabilities: transcription modules unavailable ({})", type(exc).__name__)
+        audio_files = None
+
+    _log_context.ensure_request_id(request)
     cached_payload = _get_cached_stt_capabilities()
     if cached_payload is not None:
         return cached_payload
@@ -881,7 +918,7 @@ def get_stt_capabilities(request: Request) -> dict[str, Any]:
             logger.debug("STT capability summary could not resolve provider for {}", model_id)
 
         try:
-            status_info = audio_files.check_transcription_model_status(model_id)
+            status_info = audio_files.check_transcription_model_status(model_id) if audio_files else {}
             if not isinstance(status_info, dict):
                 status_info = {}
         except Exception:
@@ -932,7 +969,18 @@ def get_stt_capabilities(request: Request) -> dict[str, Any]:
     return payload
 
 
-@router.get("/transcriptions/health", summary="Check STT transcription model health")
+async def _authorize_stt_health_warm(request: Request, warm: bool = Query(default=False)) -> None:
+    """Reserve model warm-up for admins; plain status needs any authenticated caller."""
+    if warm:
+        principal = await _auth_deps.get_auth_principal(request)
+        await RequireRole("admin")(principal)
+
+
+@router.get(
+    "/transcriptions/health",
+    summary="Check STT transcription model health",
+    dependencies=[Depends(get_request_user), Depends(_authorize_stt_health_warm)],
+)
 async def get_stt_health(
     request: Request,
     model: Optional[str] = Query(
@@ -952,10 +1000,26 @@ async def get_stt_health(
     """
     from datetime import datetime
 
-    import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib as stt_lib
-    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Files as audio_files
-
-    request_id = ensure_request_id(request)
+    request_id = _log_context.ensure_request_id(request)
+    try:
+        import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib as stt_lib
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import Audio_Files as audio_files
+    except ImportError as exc:
+        # A missing optional STT/media dependency means speech is not available here;
+        # report that as a well-formed unavailable status instead of a 500 on every
+        # client probe (the chat page probes this on each load).
+        logger.warning("STT health: transcription modules unavailable ({})", type(exc).__name__)
+        return {
+            "provider": None,
+            "alias": model,
+            "model": model,
+            "available": False,
+            "usable": False,
+            "on_demand": False,
+            "message": "Speech-to-text is not available: required dependencies are not installed.",
+            "estimated_size": None,
+            "timestamp": datetime.utcnow().isoformat(),
+        }
     raw_model = (model or "").strip()
     if not raw_model:
         from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_provider_adapter import (

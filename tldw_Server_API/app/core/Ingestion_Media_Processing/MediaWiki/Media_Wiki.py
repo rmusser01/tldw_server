@@ -6,6 +6,7 @@
 import bz2
 import contextlib
 import gzip
+import hashlib
 import json
 import os
 import re
@@ -27,8 +28,7 @@ import yaml
 from loguru import logger as _base_logger
 
 from tldw_Server_API.app.core.config import settings
-from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository
-from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_repository, managed_media_database
 
 #
 # Local Imports
@@ -321,12 +321,18 @@ def sanitize_wiki_name(wiki_name: str) -> str:
     return safe_name
 
 
-def get_safe_checkpoint_path(wiki_name: str, checkpoint_dir: Optional[Path] = None) -> Path:
+def get_safe_checkpoint_path(
+    wiki_name: str,
+    checkpoint_dir: Optional[Path] = None,
+    *,
+    identity_scope: Optional[str] = None,
+) -> Path:
     """Generate safe checkpoint file path.
 
     Args:
         wiki_name: Wiki name for checkpoint
         checkpoint_dir: Directory for checkpoint files (default: current directory)
+        identity_scope: Optional request identity used to isolate resumable state
 
     Returns:
         Safe Path object for checkpoint file
@@ -343,7 +349,12 @@ def get_safe_checkpoint_path(wiki_name: str, checkpoint_dir: Optional[Path] = No
         base_dir.mkdir(exist_ok=True)
 
     # Construct checkpoint filename
-    checkpoint_filename = f"{safe_wiki_name}_import_checkpoint.json"
+    scope_suffix = ""
+    normalized_scope = str(identity_scope).strip() if identity_scope is not None else ""
+    if normalized_scope:
+        scope_digest = hashlib.sha256(normalized_scope.encode("utf-8")).hexdigest()[:16]
+        scope_suffix = f"_{scope_digest}"
+    checkpoint_filename = f"{safe_wiki_name}{scope_suffix}_import_checkpoint.json"
     checkpoint_path = base_dir / checkpoint_filename
 
     # Verify the path is within the expected directory using secure method
@@ -602,6 +613,8 @@ def _store_mediawiki_chunks_in_vector_db(
     revision_id: Optional[int],
     api_name_vector_db: Optional[str],
     api_key_vector_db: Optional[str],
+    vector_user_id: Optional[str] = None,
+    chroma_manager: Any | None = None,
 ) -> tuple[bool, str]:
     if ChromaDBManager is None or create_embeddings_batch is None:
         return False, "Embeddings dependencies unavailable."
@@ -622,73 +635,87 @@ def _store_mediawiki_chunks_in_vector_db(
         "embedding_config": embedding_config,
     }
 
-    vector_user_id = settings.get("SINGLE_USER_FIXED_ID", 1)
+    resolved_vector_user_id = (
+        str(vector_user_id).strip() if vector_user_id is not None else ""
+    )
+    if not resolved_vector_user_id:
+        resolved_vector_user_id = str(settings.get("SINGLE_USER_FIXED_ID", 1))
+    owns_manager = chroma_manager is None
+    manager = chroma_manager
+    if manager is None:
+        try:
+            manager = ChromaDBManager(
+                user_id=resolved_vector_user_id,
+                user_embedding_config=user_embedding_config,
+            )
+        except MEDIAWIKI_EMBEDDING_EXCEPTIONS as exc:
+            return False, f"Vector store init failed: {exc}"
+
     try:
-        manager = ChromaDBManager(
-            user_id=str(vector_user_id),
-            user_embedding_config=user_embedding_config,
-        )
-    except MEDIAWIKI_EMBEDDING_EXCEPTIONS as exc:
-        return False, f"Vector store init failed: {exc}"
+        indexed_chunks = [
+            (idx, ch)
+            for idx, ch in enumerate(chunks)
+            if isinstance(ch, dict) and str(ch.get("text") or "").strip()
+        ]
+        if not indexed_chunks:
+            return False, "No chunk text available for embeddings."
 
-    indexed_chunks = [
-        (idx, ch)
-        for idx, ch in enumerate(chunks)
-        if isinstance(ch, dict) and str(ch.get("text") or "").strip()
-    ]
-    if not indexed_chunks:
-        return False, "No chunk text available for embeddings."
+        texts = [str(ch.get("text")) for _, ch in indexed_chunks]
+        model_id = embedding_config.get("default_model_id")
+        try:
+            embeddings = create_embeddings_batch(
+                texts=texts,
+                user_app_config=user_embedding_config,
+                model_id_override=model_id,
+            )
+        except MEDIAWIKI_EMBEDDING_EXCEPTIONS as exc:
+            return False, f"Embedding generation failed: {exc}"
 
-    texts = [str(ch.get("text")) for _, ch in indexed_chunks]
-    model_id = embedding_config.get("default_model_id")
-    try:
-        embeddings = create_embeddings_batch(
-            texts=texts,
-            user_app_config=user_embedding_config,
-            model_id_override=model_id,
-        )
-    except MEDIAWIKI_EMBEDDING_EXCEPTIONS as exc:
-        return False, f"Embedding generation failed: {exc}"
+        if not embeddings:
+            return False, "Embedding generation returned no vectors."
+        if len(embeddings) != len(texts):
+            return False, "Embedding generation returned a mismatched vector count."
 
-    if not embeddings:
-        return False, "Embedding generation returned no vectors."
-    if len(embeddings) != len(texts):
-        return False, "Embedding generation returned a mismatched vector count."
+        metadatas: list[dict[str, Any]] = []
+        ids: list[str] = []
+        for idx, ch in indexed_chunks:
+            section = None
+            metadata = ch.get("metadata") if isinstance(ch.get("metadata"), dict) else {}
+            if isinstance(metadata, dict):
+                section = metadata.get("section")
+            metadatas.append(
+                {
+                    "media_id": str(media_id),
+                    "page_id": page_id,
+                    "revision_id": revision_id,
+                    "wiki_name": wiki_name,
+                    "title": title,
+                    "chunk_index": idx,
+                    "section": section,
+                }
+            )
+            ids.append(f"mediawiki_{media_id}_chunk_{idx}")
 
-    metadatas: list[dict[str, Any]] = []
-    ids: list[str] = []
-    for idx, ch in indexed_chunks:
-        section = None
-        metadata = ch.get("metadata") if isinstance(ch.get("metadata"), dict) else {}
-        if isinstance(metadata, dict):
-            section = metadata.get("section")
-        metadatas.append(
-            {
-                "media_id": str(media_id),
-                "page_id": page_id,
-                "revision_id": revision_id,
-                "wiki_name": wiki_name,
-                "title": title,
-                "chunk_index": idx,
-                "section": section,
-            }
-        )
-        ids.append(f"mediawiki_{media_id}_chunk_{idx}")
+        collection_name = _mediawiki_collection_name(wiki_name)
+        try:
+            manager.store_in_chroma(
+                collection_name=collection_name,
+                texts=texts,
+                embeddings=embeddings,
+                ids=ids,
+                metadatas=metadatas,
+                embedding_model_id_for_dim_check=model_id,
+            )
+        except MEDIAWIKI_EMBEDDING_EXCEPTIONS as exc:
+            return False, f"Vector store write failed: {exc}"
 
-    collection_name = _mediawiki_collection_name(wiki_name)
-    try:
-        manager.store_in_chroma(
-            collection_name=collection_name,
-            texts=texts,
-            embeddings=embeddings,
-            ids=ids,
-            metadatas=metadatas,
-            embedding_model_id_for_dim_check=model_id,
-        )
-    except MEDIAWIKI_EMBEDDING_EXCEPTIONS as exc:
-        return False, f"Vector store write failed: {exc}"
-
-    return True, f"Stored {len(texts)} chunks in vector store '{collection_name}'."
+        return True, f"Stored {len(texts)} chunks in vector store '{collection_name}'."
+    finally:
+        if owns_manager:
+            close_fn = getattr(manager, "close", None)
+            if callable(close_fn):
+                with contextlib.suppress(*MEDIAWIKI_EMBEDDING_EXCEPTIONS):
+                    close_fn()
 
 
 def process_single_item(
@@ -702,6 +729,8 @@ def process_single_item(
         api_name_vector_db: Optional[str] = None,
         api_key_vector_db: Optional[str] = None,
         media_writer: Any | None = None,
+        vector_user_id: Optional[str] = None,
+        chroma_manager: Any | None = None,
 ) -> dict[str, Any]:
     try:
         logging.debug(
@@ -800,6 +829,8 @@ def process_single_item(
                 revision_id=item.get("revision_id"),
                 api_name_vector_db=api_name_vector_db,
                 api_key_vector_db=api_key_vector_db,
+                vector_user_id=vector_user_id,
+                chroma_manager=chroma_manager,
             )
             if success:
                 processed_data["message"] += f" {message}"
@@ -943,6 +974,9 @@ def import_mediawiki_dump(
         api_name_vector_db: Optional[str] = None,
         api_key_vector_db: Optional[str] = None,
         allowed_dir: Optional[Path] = None,
+        media_writer: Any | None = None,
+        vector_user_id: Optional[str] = None,
+        checkpoint_identity_scope: Optional[str] = None,
 ) -> Iterator[dict[str, Any]]:
     try:
         # Sanitize wiki_name and validate file_path
@@ -957,30 +991,75 @@ def import_mediawiki_dump(
         final_chunk_options = chunk_options_override if chunk_options_override else cfg.get('chunking', {})
 
         # Get safe checkpoint path
-        checkpoint_file = get_safe_checkpoint_path(safe_wiki_name)
+        normalized_vector_user_id = (
+            str(vector_user_id).strip() if vector_user_id is not None else ""
+        )
+        normalized_checkpoint_scope = (
+            str(checkpoint_identity_scope).strip()
+            if checkpoint_identity_scope is not None
+            else normalized_vector_user_id
+        )
+        checkpoint_file = (
+            get_safe_checkpoint_path(
+                safe_wiki_name,
+                identity_scope=normalized_checkpoint_scope,
+            )
+            if normalized_checkpoint_scope
+            else get_safe_checkpoint_path(safe_wiki_name)
+        )
         last_processed_id = 0
         if store_to_db:  # Checkpoints only make sense if we are saving progress to DB
             last_processed_id = load_checkpoint(str(checkpoint_file))
 
-        total_pages = count_pages(
-            safe_file_path,
-            namespaces,
-            skip_redirects,
-            allowed_dir=resolved_allowed_dir,
-            prevalidated_path=safe_file_path,
-        )
+        # Single-pass import: the pre-count decompressed+parsed the ENTIRE
+        # dump (up to 10GB) just to produce a progress denominator. Emit
+        # indeterminate progress (None) while streaming and finalize
+        # total_pages once the pass completes.
         processed_pages_count = 0
-
-        yield {"type": "progress_total", "total_pages": total_pages,
-               "message": f"Found {total_pages} pages to process for '{wiki_name}'."}
+        announced_total = False
 
         with contextlib.ExitStack() as stack:
-            shared_media_writer = None
-            if store_to_db:
+            shared_media_writer = media_writer
+            if store_to_db and shared_media_writer is None:
                 db_instance = stack.enter_context(
                     managed_media_database(client_id="mediawiki_import")
                 )
                 shared_media_writer = get_media_repository(db_instance)
+
+            shared_chroma_manager = None
+            if (
+                store_to_db
+                and store_to_vector_db
+                and ChromaDBManager is not None
+                and create_embeddings_batch is not None
+            ):
+                embedding_config = _build_mediawiki_embedding_config(
+                    api_name_vector_db=api_name_vector_db,
+                    api_key_vector_db=api_key_vector_db,
+                )
+                user_db_base_dir = settings.get("USER_DB_BASE_DIR")
+                if embedding_config and user_db_base_dir:
+                    resolved_vector_user_id = (
+                        normalized_vector_user_id
+                        or str(settings.get("SINGLE_USER_FIXED_ID", 1))
+                    )
+                    user_embedding_config: dict[str, Any] = {
+                        "USER_DB_BASE_DIR": user_db_base_dir,
+                        "embedding_config": embedding_config,
+                    }
+                    try:
+                        shared_chroma_manager = ChromaDBManager(
+                            user_id=resolved_vector_user_id,
+                            user_embedding_config=user_embedding_config,
+                        )
+                        close_manager = getattr(shared_chroma_manager, "close", None)
+                        if callable(close_manager):
+                            stack.callback(close_manager)
+                    except MEDIAWIKI_EMBEDDING_EXCEPTIONS as exc:
+                        logging.warning(
+                            "MediaWiki vector store initialization failed: %s", exc
+                        )
+                        shared_chroma_manager = None
 
             for item_dict in parse_mediawiki_dump(
                 safe_file_path,
@@ -990,16 +1069,26 @@ def import_mediawiki_dump(
                 prevalidated_path=safe_file_path,
             ):
                 current_page_id = item_dict.get('page_id', 0)
+                processed_pages_count += 1
+                if not announced_total:
+                    announced_total = True
+                    yield {
+                        "type": "progress_total",
+                        "total_pages": None,
+                        "message": f"Streaming import started for '{wiki_name}'.",
+                    }
                 current_title = item_dict.get('title', 'Unknown Title')
 
                 if store_to_db and current_page_id <= last_processed_id:
-                    processed_pages_count += 1
                     if progress_callback:
-                        progress_callback(processed_pages_count / total_pages if total_pages > 0 else 0,
-                                          f"Skipped (checkpoint): {current_title}")
-                    yield {"type": "progress_item", "status": "skipped_checkpoint", "title": current_title,
-                           "page_id": current_page_id,
-                           "progress_percent": processed_pages_count / total_pages if total_pages > 0 else 0}
+                        progress_callback(None, f"Skipped (checkpoint): {current_title}")
+                    yield {
+                        "type": "progress_item",
+                        "status": "skipped_checkpoint",
+                        "title": current_title,
+                        "page_id": current_page_id,
+                        "progress_percent": None,
+                    }
                     continue
 
                 processed_item_details = process_single_item(
@@ -1013,19 +1102,30 @@ def import_mediawiki_dump(
                     api_name_vector_db=api_name_vector_db,
                     api_key_vector_db=api_key_vector_db,
                     media_writer=shared_media_writer,
+                    vector_user_id=vector_user_id,
+                    chroma_manager=shared_chroma_manager,
                 )
 
                 if store_to_db and processed_item_details.get("status") == "Success" and processed_item_details.get(
                         "media_id") is not None:
                     save_checkpoint(str(checkpoint_file), current_page_id)
 
-                processed_pages_count += 1
-                current_progress_percent = processed_pages_count / total_pages if total_pages > 0 else 0
                 if progress_callback:
-                    progress_callback(current_progress_percent, f"Processed page: {current_title}")
+                    progress_callback(None, f"Processed page: {current_title}")
 
                 # Yield detailed result for each page, including its processing status
-                yield {"type": "item_result", "data": processed_item_details, "progress_percent": current_progress_percent}
+                yield {
+                    "type": "item_result",
+                    "data": processed_item_details,
+                    "progress_percent": None,
+                }
+
+        total_pages = processed_pages_count
+        if not announced_total:
+            # Zero-page dump (empty/filtered): preserve the contract of an
+            # integer announcement rather than no progress_total at all.
+            yield {"type": "progress_total", "total_pages": 0,
+                   "message": f"No pages matched for '{wiki_name}'."}
 
         if store_to_db and checkpoint_file.exists():
             try:
@@ -1047,8 +1147,11 @@ def import_mediawiki_dump(
             except OSError as e:
                 logging.warning(f"Could not remove checkpoint file {checkpoint_file}: {e}")
 
-        yield {"type": "summary",
-               "message": f"Successfully processed MediaWiki dump: {wiki_name}. Processed {processed_pages_count}/{total_pages} pages."}
+        yield {
+            "type": "summary",
+            "total_pages": total_pages,
+            "message": f"Successfully processed MediaWiki dump: {wiki_name}. Processed {processed_pages_count}/{total_pages} pages.",
+        }
 
     except FileNotFoundError:
         logger.exception(f"MediaWiki dump file not found: {file_path}")

@@ -2,8 +2,6 @@ import asyncio
 import contextlib
 import importlib
 import json
-import shutil
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,12 +10,12 @@ from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_u
 from tldw_Server_API.app.core.Collections.reading_import_jobs import (
     READING_IMPORT_DOMAIN,
     READING_IMPORT_JOB_TYPE,
-    ReadingImportJobError,
     handle_reading_import_job,
     reading_import_queue,
     resolve_reading_import_file,
     stage_reading_import_file,
 )
+import tldw_Server_API.app.core.Collections.reading_import_jobs as reading_import_jobs_module
 from tldw_Server_API.app.core.Collections.reading_importers import (
     parse_instapaper_export,
     parse_pocket_export,
@@ -67,6 +65,17 @@ def test_parse_instapaper_export():
     assert item.notes == "Note A"
 
 
+def test_reading_import_max_bytes_invalid_env_uses_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Invalid READING_IMPORT_MAX_BYTES falls back without import-time failure."""
+    monkeypatch.setenv("READING_IMPORT_MAX_BYTES", "not-an-int")
+    reloaded = importlib.reload(reading_import_jobs_module)
+    try:
+        assert reloaded.MAX_READING_IMPORT_BYTES == 10 * 1024 * 1024
+    finally:
+        monkeypatch.delenv("READING_IMPORT_MAX_BYTES", raising=False)
+        importlib.reload(reading_import_jobs_module)
+
+
 @pytest.mark.usefixtures("client_with_user")
 def test_stage_and_resolve_import_file():
     path = stage_reading_import_file(
@@ -84,12 +93,12 @@ def test_stage_and_resolve_import_file():
 
 @pytest.mark.usefixtures("client_with_user")
 def test_resolve_import_file_rejects_invalid_token():
-    with pytest.raises(ReadingImportJobError):
-        resolve_reading_import_file(222, "../evil.json")
+    with pytest.raises(reading_import_jobs_module.ReadingImportJobError):
+        reading_import_jobs_module.resolve_reading_import_file(222, "../evil.json")
 
 
 @pytest.fixture()
-def client_with_user(monkeypatch):
+def client_with_user(monkeypatch, tmp_path):
     async def override_user():
         return User(id=222, username="reader", email=None, is_active=True)
 
@@ -97,9 +106,7 @@ def client_with_user(monkeypatch):
     monkeypatch.setenv("ULTRA_MINIMAL_APP", "0")
     monkeypatch.setenv("ROUTES_ENABLE", "reading")
 
-    base_dir = Path.cwd() / "Databases" / "test_reading_import"
-    shutil.rmtree(base_dir, ignore_errors=True)
-    base_dir.mkdir(parents=True, exist_ok=True)
+    base_dir = tmp_path
     prev_base_dir = settings.get("USER_DB_BASE_DIR")
     settings.USER_DB_BASE_DIR = str(base_dir)
     monkeypatch.setenv("USER_DB_BASE_DIR", str(base_dir))
@@ -171,6 +178,31 @@ def _run_import_job(job_id: int) -> None:
         )
 
     asyncio.run(_runner())
+
+
+def test_import_and_job_status_honor_captured_reader(client_with_user, monkeypatch):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.api.v1.API_Deps import auth_deps
+
+    async def authenticated_reader(_request):
+        return SimpleNamespace(user_id=222)
+
+    monkeypatch.setattr(auth_deps, "get_auth_principal", authenticated_reader)
+    client = client_with_user
+    file = {"file": ("pocket.json", b'{"list": {}}', "application/json")}
+    wrong_reader = {"X-TLDW-Expected-User-ID": "223"}
+    current_reader = {"X-TLDW-Expected-User-ID": "222"}
+    rejected = client.post("/api/v1/reading/import", files=file, headers=wrong_reader)
+    assert rejected.status_code == 412
+    assert rejected.json()["detail"]["code"] == "request_config_scope_changed"
+    assert client.get("/api/v1/reading/import/jobs").json()["total"] == 0
+
+    accepted = client.post("/api/v1/reading/import", files=file, headers=current_reader)
+    assert accepted.status_code == 202
+    job_path = f"/api/v1/reading/import/jobs/{accepted.json()['job_id']}"
+    assert client.get(job_path, headers=wrong_reader).status_code == 412
+    assert client.get(job_path, headers=current_reader).json()["status"] == "queued"
 
 
 def test_reading_import_and_export(client_with_user):
@@ -354,3 +386,40 @@ def test_reading_archive_creates_output(client_with_user):
     download = client.get(body["download_url"])
     assert download.status_code == 200
     assert "Archive Article" in download.text
+
+
+@pytest.mark.parametrize("source", ["pocket", "instapaper"])
+def test_reading_upload_jobs_keep_case_distinct_articles(client_with_user, source):
+    rows = [
+        ("https://example.com/Story?id=Q", "", "first", False),
+        ("HTTPS://Example.COM:443/Story/?id=Q#section", "Merged", "alias", True),
+        ("https://example.com/story?id=Q", "Lower path", "path", False),
+        ("https://example.com/Story?id=q", "Lower query", "query", False),
+    ]
+    if source == "pocket":
+        entries = [
+            {"given_url": url, "given_title": title, "tags": {tag: {}}, "status": str(int(archive))}
+            for url, title, tag, archive in rows
+        ]
+        upload = ("pocket.json", json.dumps({"list": entries}).encode(), "application/json")
+    else:
+        lines = ["URL,Title,Tags,Folder"] + [
+            f"{url},{title},{tag},{'Archive' if archive else 'Unread'}" for url, title, tag, archive in rows
+        ]
+        upload = ("instapaper.csv", "\n".join(lines).encode(), "text/csv")
+
+    client = client_with_user
+    response = client.post("/api/v1/reading/import", files={"file": upload}, data={"source": "auto"})
+    assert response.status_code == 202, response.text  # nosec B101
+    job_id = response.json()["job_id"]
+    _run_import_job(job_id)
+    status = client.get(f"/api/v1/reading/import/jobs/{job_id}")
+    assert status.status_code == 200, status.text  # nosec B101
+    assert status.json()["result"] == {"source": source, "imported": 3, "updated": 0, "skipped": 0, "errors": []}  # nosec B101
+    listing = client.get("/api/v1/reading/items")
+    assert listing.status_code == 200, listing.text  # nosec B101
+    assert {row["url"]: (row["title"], row["status"], set(row["tags"])) for row in listing.json()["items"]} == {  # nosec B101
+        rows[0][0]: ("Merged", "archived", {"first", "alias"}),
+        rows[2][0]: ("Lower path", "saved", {"path"}),
+        rows[3][0]: ("Lower query", "saved", {"query"}),
+    }

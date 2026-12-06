@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -14,18 +15,61 @@ from tldw_Server_API.app.core.AuthNZ.database import (
     should_enforce_sqlite_schema_strictness,
     validate_required_sqlite_api_key_schema,
 )
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import affected_rows as _affected_row_count
+from tldw_Server_API.app.core.exceptions import APIKeyRotationRejected
+
+_SQLITE_API_KEY_LOOKUP_COLUMNS = (
+    ("id", "id", None),
+    ("user_id", "user_id", None),
+    ("name", "name", "NULL"),
+    ("scope", "scope", "'read'"),
+    ("status", "status", None),
+    ("expires_at", "expires_at", "NULL"),
+    ("rate_limit", "rate_limit", "NULL"),
+    ("allowed_ips", "allowed_ips", "NULL"),
+    ("usage_count", "usage_count", "0"),
+    ("key_hash", "key_hash", None),
+    ("is_virtual", "COALESCE(is_virtual, 0)", "0"),
+    ("parent_key_id", "parent_key_id", "NULL"),
+    ("org_id", "org_id", "NULL"),
+    ("team_id", "team_id", "NULL"),
+    ("llm_budget_day_tokens", "llm_budget_day_tokens", "NULL"),
+    ("llm_budget_month_tokens", "llm_budget_month_tokens", "NULL"),
+    ("llm_budget_day_usd", "llm_budget_day_usd", "NULL"),
+    ("llm_budget_month_usd", "llm_budget_month_usd", "NULL"),
+    ("llm_allowed_endpoints", "llm_allowed_endpoints", "NULL"),
+    ("llm_allowed_providers", "llm_allowed_providers", "NULL"),
+    ("llm_allowed_models", "llm_allowed_models", "NULL"),
+    ("metadata", "metadata", "NULL"),
+    ("suspended_at", "suspended_at", "NULL"),
+    ("owner_security_locked_at", "(SELECT security_locked_at FROM users WHERE users.id = api_keys.user_id)", None),
+    ("owner_is_active", "(SELECT is_active FROM users WHERE users.id = api_keys.user_id)", None),
+)
+
+_SQLITE_API_KEY_LIMIT_COLUMNS = (
+    ("id", "id", None),
+    ("is_virtual", "COALESCE(is_virtual, 0)", "0"),
+    ("org_id", "org_id", "NULL"),
+    ("team_id", "team_id", "NULL"),
+    ("llm_budget_day_tokens", "llm_budget_day_tokens", "NULL"),
+    ("llm_budget_month_tokens", "llm_budget_month_tokens", "NULL"),
+    ("llm_budget_day_usd", "llm_budget_day_usd", "NULL"),
+    ("llm_budget_month_usd", "llm_budget_month_usd", "NULL"),
+    ("llm_allowed_endpoints", "llm_allowed_endpoints", "NULL"),
+    ("llm_allowed_providers", "llm_allowed_providers", "NULL"),
+    ("llm_allowed_models", "llm_allowed_models", "NULL"),
+)
 
 
-def _affected_row_count(result: Any) -> int:
-    """Normalize SQLite cursor/asyncpg status values to an affected-row count."""
-    rowcount = getattr(result, "rowcount", None)
-    if isinstance(rowcount, int):
-        return rowcount
-    if isinstance(result, str):
-        parts = result.strip().split()
-        if parts and parts[-1].isdigit():
-            return int(parts[-1])
-    return 0
+def _row_value(row: Any, key: str, fallback_index: int) -> Any:
+    """Read a value from dict-like or tuple-like DB driver rows."""
+    if isinstance(row, dict):
+        return row.get(key)
+    with suppress(Exception):
+        return row[key]
+    with suppress(Exception):
+        return row[fallback_index]
+    return None
 
 
 @dataclass
@@ -50,6 +94,31 @@ class AuthnzApiKeysRepo:
         """
         return bool(getattr(self.db_pool, "pool", None))
 
+    async def _sqlite_api_key_columns(self) -> set[str]:
+        """Return the current SQLite api_keys columns for legacy-safe selects."""
+        fetchall = getattr(self.db_pool, "fetchall", None)
+        if not callable(fetchall):
+            return {alias for alias, _present_expr, _fallback_expr in _SQLITE_API_KEY_LOOKUP_COLUMNS}
+        rows = await fetchall("PRAGMA table_info(api_keys)")
+        columns: set[str] = set()
+        for row in rows:
+            name = _row_value(row, "name", 1)
+            if name:
+                columns.add(str(name))
+        return columns
+
+    async def _sqlite_api_key_select_list(
+        self,
+        column_specs: tuple[tuple[str, str, str | None], ...],
+    ) -> str:
+        """Build a static-column SQLite SELECT projection with legacy defaults."""
+        existing_columns = await self._sqlite_api_key_columns()
+        parts: list[str] = []
+        for alias, present_expr, fallback_expr in column_specs:
+            expression = present_expr if alias in existing_columns else (fallback_expr or present_expr)
+            parts.append(f"{expression} AS {alias}")
+        return ",\n                           ".join(parts)
+
     async def ensure_tables(self) -> None:
         """
         Ensure api_keys + api_key_audit_log schema exists.
@@ -62,7 +131,19 @@ class AuthnzApiKeysRepo:
                 from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import (
                     ensure_api_keys_tables_pg,
                 )
+                from tldw_Server_API.app.core.AuthNZ.postgres_runtime_schema import (
+                    POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL,
+                    validate_postgres_api_keys_runtime,
+                )
+                from tldw_Server_API.app.core.exceptions import SchemaReadinessError
 
+                async with self.db_pool.transaction() as conn:
+                    authority = await conn.fetchval(POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL)
+                    if authority is False:
+                        await validate_postgres_api_keys_runtime(conn)
+                        return
+                    if authority is not True:
+                        raise SchemaReadinessError("PostgreSQL AuthNZ migration authority is unavailable")
                 ok = await ensure_api_keys_tables_pg(self.db_pool)
                 if not ok:
                     raise RuntimeError("PostgreSQL api_keys schema ensure failed")
@@ -116,7 +197,9 @@ class AuthnzApiKeysRepo:
                            llm_budget_day_tokens, llm_budget_month_tokens,
                            llm_budget_day_usd, llm_budget_month_usd,
                            llm_allowed_endpoints, llm_allowed_providers, llm_allowed_models,
-                           metadata
+                           metadata, suspended_at,
+                           (SELECT security_locked_at FROM users WHERE users.id = api_keys.user_id) AS owner_security_locked_at,
+                           (SELECT is_active FROM users WHERE users.id = api_keys.user_id) AS owner_is_active
                     FROM api_keys
                     WHERE key_hash = ANY($1::text[]) AND status = $2
                     ORDER BY created_at DESC
@@ -131,15 +214,9 @@ class AuthnzApiKeysRepo:
                 # parameterized placeholders - see database.py for implementation details
                 placeholders, hash_params = build_sqlite_in_clause(hash_candidates)
                 hash_candidates_clause = f"({placeholders})"
+                select_list = await self._sqlite_api_key_select_list(_SQLITE_API_KEY_LOOKUP_COLUMNS)
                 query_template = """
-                    SELECT id, user_id, name, scope, status, expires_at,
-                           rate_limit, allowed_ips, usage_count, key_hash,
-                           COALESCE(is_virtual, 0) AS is_virtual,
-                           parent_key_id, org_id, team_id,
-                           llm_budget_day_tokens, llm_budget_month_tokens,
-                           llm_budget_day_usd, llm_budget_month_usd,
-                           llm_allowed_endpoints, llm_allowed_providers, llm_allowed_models,
-                           metadata
+                    SELECT {select_list}
                     FROM api_keys
                     WHERE key_hash IN {hash_candidates_clause} AND status = ?
                     ORDER BY created_at DESC
@@ -176,7 +253,9 @@ class AuthnzApiKeysRepo:
                            llm_budget_day_tokens, llm_budget_month_tokens,
                            llm_budget_day_usd, llm_budget_month_usd,
                            llm_allowed_endpoints, llm_allowed_providers, llm_allowed_models,
-                           metadata
+                           metadata, suspended_at,
+                           (SELECT security_locked_at FROM users WHERE users.id = api_keys.user_id) AS owner_security_locked_at,
+                           (SELECT is_active FROM users WHERE users.id = api_keys.user_id) AS owner_is_active
                     FROM api_keys
                     WHERE key_id = $1 AND status = $2
                     ORDER BY created_at DESC
@@ -186,23 +265,16 @@ class AuthnzApiKeysRepo:
                     "active",
                 )
             else:
-                row = await self.db_pool.fetchone(
-                    """
-                    SELECT id, user_id, name, scope, status, expires_at,
-                           rate_limit, allowed_ips, usage_count, key_hash,
-                           COALESCE(is_virtual, 0) AS is_virtual,
-                           parent_key_id, org_id, team_id,
-                           llm_budget_day_tokens, llm_budget_month_tokens,
-                           llm_budget_day_usd, llm_budget_month_usd,
-                           llm_allowed_endpoints, llm_allowed_providers, llm_allowed_models,
-                           metadata
+                select_list = await self._sqlite_api_key_select_list(_SQLITE_API_KEY_LOOKUP_COLUMNS)
+                query_template = """
+                    SELECT {select_list}
                     FROM api_keys
                     WHERE key_id = ? AND status = ?
                     ORDER BY created_at DESC
                     LIMIT 1
-                    """,
-                    (key_id, "active"),
-                )
+                    """
+                query = query_template.format(select_list=select_list)  # nosec B608
+                row = await self.db_pool.fetchone(query, (key_id, "active"))
 
             if not row:
                 return None
@@ -298,19 +370,14 @@ class AuthnzApiKeysRepo:
                 )
             else:
                 # SQLite: fall back to INTEGER-based COALESCE
-                row = await self.db_pool.fetchone(
-                    """
-                    SELECT id,
-                           COALESCE(is_virtual,0) AS is_virtual,
-                           org_id, team_id,
-                           llm_budget_day_tokens, llm_budget_month_tokens,
-                           llm_budget_day_usd, llm_budget_month_usd,
-                           llm_allowed_endpoints, llm_allowed_providers, llm_allowed_models
+                select_list = await self._sqlite_api_key_select_list(_SQLITE_API_KEY_LIMIT_COLUMNS)
+                query_template = """
+                    SELECT {select_list}
                     FROM api_keys
                     WHERE id = ?
-                    """,
-                    key_id,
-                )
+                    """
+                query = query_template.format(select_list=select_list)  # nosec B608
+                row = await self.db_pool.fetchone(query, key_id)
 
             if not row:
                 return None
@@ -733,9 +800,9 @@ class AuthnzApiKeysRepo:
                             llm_allowed_endpoints, llm_allowed_providers, llm_allowed_models,
                             metadata
                         ) VALUES (
-                            $1,$2,$3,$4,$5,$6,$7,'active',$8,
-                            TRUE,$9,$10,$11,
-                            $12,$13,$14,$15,$16::jsonb,$17::jsonb,$18::jsonb,
+                            $1, $2, $3, $4, $5, $6, $7, 'active', $8,
+                            TRUE, $9, $10, $11,
+                            $12, $13, $14, $15, $16::jsonb, $17::jsonb, $18::jsonb,
                             ($19)::jsonb
                         ) RETURNING id
                         """,
@@ -770,9 +837,9 @@ class AuthnzApiKeysRepo:
                             llm_allowed_endpoints, llm_allowed_providers, llm_allowed_models,
                             metadata
                         ) VALUES (
-                            $1,$2,$3,$4,$5,$6,$7,'active',$8,
-                            TRUE,$9,$10,$11,
-                            $12,$13,$14,$15,$16,$17,$18,
+                            $1, $2, $3, $4, $5, $6, $7, 'active', $8,
+                            TRUE, $9, $10, $11,
+                            $12, $13, $14, $15, $16, $17, $18,
                             $19
                         ) RETURNING id
                         """,
@@ -1159,7 +1226,7 @@ class AuthnzApiKeysRepo:
                     active_status,
                 )
                 if _affected_row_count(old_update_result) == 0:
-                    raise ValueError("API key not found or inactive")
+                    raise APIKeyRotationRejected()
                 await conn.execute(
                     "UPDATE api_keys SET rotated_from = $1 WHERE id = $2",
                     old_key_id,
@@ -1208,7 +1275,7 @@ class AuthnzApiKeysRepo:
                     ),
                 )
                 if _affected_row_count(old_update_cursor) == 0:
-                    raise ValueError("API key not found or inactive")
+                    raise APIKeyRotationRejected()
                 await conn.execute(
                     "UPDATE api_keys SET rotated_from = ? WHERE id = ?",
                     (old_key_id, new_key_id),
@@ -1424,6 +1491,51 @@ class AuthnzApiKeysRepo:
         except Exception as exc:  # pragma: no cover - surfaced via higher layers
             logger.error(f"AuthnzApiKeysRepo.mark_key_expired failed: {exc}")
             raise
+
+    async def suspend_keys_created_since(self, *, user_id: int, since: datetime, now: datetime) -> int:
+        """Suspend the user's active, unsuspended keys created after ``since``; return how many (TASK-15679).
+
+        ``created_at`` is written by the database default (UTC text on SQLite, a naive session-time-zone
+        TIMESTAMP on PostgreSQL), so the comparison happens in SQL on each backend.
+        """
+        if self._is_postgres_backend():
+            result = await self.db_pool.execute(
+                "UPDATE api_keys SET suspended_at = $1 WHERE user_id = $2 AND status = 'active' "
+                "AND suspended_at IS NULL AND created_at > $3::timestamptz",
+                now,
+                int(user_id),
+                since,
+            )
+        else:
+            result = await self.db_pool.execute(
+                "UPDATE api_keys SET suspended_at = ? WHERE user_id = ? AND status = 'active' "
+                "AND suspended_at IS NULL AND datetime(created_at) > datetime(?)",
+                now.isoformat(),
+                int(user_id),
+                since.isoformat(),
+            )
+        return _affected_row_count(result)
+
+    async def unsuspend_key_for_user(self, *, key_id: int, user_id: int, conn: Any | None = None) -> bool:
+        """Lift the suspension of one of the user's keys; True when it was suspended (TASK-15679).
+
+        With ``conn`` the update joins the caller's transaction; without it, it runs in its own.
+        """
+        if conn is None:
+            async with self.db_pool.transaction() as txn:
+                return await self.unsuspend_key_for_user(key_id=key_id, user_id=user_id, conn=txn)
+        if self._is_postgres_backend():
+            result = await conn.execute(
+                "UPDATE api_keys SET suspended_at = NULL WHERE id = $1 AND user_id = $2 AND suspended_at IS NOT NULL",
+                int(key_id),
+                int(user_id),
+            )
+            return _affected_row_count(result) > 0
+        cursor = await conn.execute(
+            "UPDATE api_keys SET suspended_at = NULL WHERE id = ? AND user_id = ? AND suspended_at IS NOT NULL",
+            (int(key_id), int(user_id)),
+        )
+        return getattr(cursor, "rowcount", 0) > 0
 
     async def insert_audit_log(
         self,

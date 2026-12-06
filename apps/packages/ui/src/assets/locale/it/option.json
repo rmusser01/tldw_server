@@ -514,7 +514,7 @@
     "emptyDescription": "Non ci sono ancora bozze. Usa Quick Ingest con Revisiona prima di salvare per creare bozze.",
     "openQuickIngest": "Apri Quick Ingest",
     "storeAfterReview": "Salva dopo la revisione",
-    "reviewBeforeStorage": "Rivedi prima di salvare",
+    "reviewBeforeStorage": "Rivedi il contenuto estratto prima di salvare",
     "reviewBeforeStorageHint": "Elabora ora e poi modifica le bozze localmente prima di salvarle sul server.",
     "reviewEnabled": "Modalità revisione",
     "reviewStorageCap": "Le bozze locali sono limitate a {{cap}}.",
@@ -778,7 +778,8 @@
     "collapseSidebar": "Comprimi barra laterale",
     "titlePlaceholder": "Titolo",
     "keywordsEditorPlaceholder": "Parole chiave (tag)",
-    "tagsHelp": "Le parole chiave ti aiutano a trovare questa nota usando il filtro per parole chiave sulla sinistra."
+    "tagsHelp": "Le parole chiave ti aiutano a trovare questa nota usando il filtro per parole chiave sulla sinistra.",
+    "offlineSaveUnavailable": "Il salvataggio offline non è disponibile finché il tuo account e l’archiviazione locale non sono confermati. Le tue modifiche restano non salvate."
   },
   "tts": {
     "playground": "Area di prova TTS"

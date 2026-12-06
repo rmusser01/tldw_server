@@ -7,6 +7,7 @@ import pytest
 from tldw_Server_API.app.core.Local_LLM.LlamaCpp_Handler import LlamaCppHandler
 from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Schemas import LlamaCppConfig
 from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Exceptions import ServerError
+from tldw_Server_API.app.core.Local_LLM.handler_utils import _port_probe_host
 
 
 class DummyProc:
@@ -211,8 +212,13 @@ async def test_port_autoselect(monkeypatch, tmp_path: Path):
     assert res["port"] == cfg.default_port + 1
 
 
+def test_port_probe_host_maps_full_ipv6_wildcard_to_loopback() -> None:
+    assert _port_probe_host("0:0:0:0:0:0:0:0") == "::1"
+
+
 @pytest.mark.asyncio
-async def test_streaming_inference_yields_sse(monkeypatch, tmp_path: Path):
+@pytest.mark.parametrize("done_line", ["data: [DONE]", "data: [done]", "data:[DONE]"])
+async def test_streaming_inference_yields_sse(monkeypatch, tmp_path: Path, done_line):
     exe = tmp_path / "llama_server"
     exe.write_text("#!/bin/sh\n")
     model_dir = tmp_path / "models"
@@ -237,7 +243,7 @@ async def test_streaming_inference_yields_sse(monkeypatch, tmp_path: Path):
 
         async def aiter_lines(self):
             yield 'data: {"choices":[{"delta":{"content":"Hi"}}]}'
-            yield "data: [DONE]"
+            yield done_line
 
     class FakeClient:
         def __init__(self, *a, **k):
@@ -259,7 +265,9 @@ async def test_streaming_inference_yields_sse(monkeypatch, tmp_path: Path):
     chunks = []
     async for line in handler.stream_inference(prompt="hello"):
         chunks.append(line)
-    assert any("data: [DONE]" in c for c in chunks)
+    from tldw_Server_API.app.core.LLM_Calls.sse import is_done_line
+
+    assert [c for c in chunks if is_done_line(c)] == ["data: [DONE]\n\n"]
 
 
 # --- Tests for symlink path traversal protection ---
@@ -401,11 +409,12 @@ async def test_model_swap_rollback_on_stop_failure(monkeypatch, tmp_path: Path):
     handler._active_server_port = 8080
     handler._active_server_host = "127.0.0.1"
 
-    # Make stop_server fail
-    async def failing_stop():
+    # start_server() already holds the lifecycle lock and calls the unlocked
+    # stop path directly during model swaps.
+    async def failing_stop(*_args, **_kwargs):
         raise ServerError("Failed to stop server")
 
-    monkeypatch.setattr(handler, "stop_server", failing_stop)
+    monkeypatch.setattr(handler, "_stop_server_unlocked", failing_stop)
 
     # Attempt to swap models - should fail and restore state
     with pytest.raises(ServerError, match="Model swap failed"):

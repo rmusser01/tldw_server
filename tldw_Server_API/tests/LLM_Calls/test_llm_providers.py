@@ -387,7 +387,7 @@ class TestMoonshotProvider:
                 model="moonshot-v1-8k",
             )
 
-        assert "Unauthorized" in str(exc_info.value)
+        assert str(exc_info.value) == "Authentication failed with the chat provider."
 
 
 # ---------------------------------------------------------------------------
@@ -680,6 +680,7 @@ class TestHuggingFaceAPI:
         mock_client = _mock_async_client()
         mock_response = Mock()
         mock_response.json = Mock(return_value=mock_files)
+        mock_response.links = {}
         mock_response.raise_for_status = Mock()
         mock_client.get = AsyncMock(return_value=mock_response)
 
@@ -697,12 +698,12 @@ class TestHuggingFaceAPI:
 
         mock_client = _mock_async_client()
         # Mock HEAD request for file size
-        mock_head_response = Mock()
+        mock_head_response = Mock(status_code=200)
         mock_head_response.headers = {"content-length": str(len(test_content))}
         mock_client.head = AsyncMock(return_value=mock_head_response)
 
         # Mock streaming download
-        mock_stream_response = Mock()
+        mock_stream_response = Mock(status_code=200, headers={})
         mock_stream_response.raise_for_status = Mock()
         async def _aiter_bytes(chunk_size=65536):
             yield test_content
@@ -735,11 +736,11 @@ class TestHuggingFaceAPI:
             progress_calls.append((downloaded, total))
 
         mock_client = _mock_async_client()
-        mock_head_response = Mock()
+        mock_head_response = Mock(status_code=200)
         mock_head_response.headers = {"content-length": "1000"}
         mock_client.head = AsyncMock(return_value=mock_head_response)
 
-        mock_stream_response = Mock()
+        mock_stream_response = Mock(status_code=200, headers={})
         mock_stream_response.raise_for_status = Mock()
         # Simulate chunked download
         async def _aiter_bytes2(chunk_size=65536):
@@ -764,6 +765,43 @@ class TestHuggingFaceAPI:
             assert success
             assert len(progress_calls) == 2
             assert progress_calls[-1] == (1000, 1000)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "filename",
+        [
+            "../evil.gguf",
+            "nested/model.gguf",
+            "model.bin",
+        ],
+    )
+    async def test_download_gguf_model_rejects_invalid_filename(self, monkeypatch, tmp_path, filename):
+        calls = []
+
+        async def fake_download_file(self, **kwargs):
+            calls.append(kwargs)
+            return True
+
+        monkeypatch.setattr(HuggingFaceAPI, "download_file", fake_download_file)
+
+        with pytest.raises(ValueError):
+            await download_gguf_model("TheBloke/Test-GGUF", filename, tmp_path)
+
+        assert calls == []
+
+    @pytest.mark.asyncio
+    async def test_download_gguf_model_accepts_simple_gguf_filename(self, monkeypatch, tmp_path):
+        calls = []
+
+        async def fake_download_file(self, **kwargs):
+            calls.append(kwargs)
+            return True
+
+        monkeypatch.setattr(HuggingFaceAPI, "download_file", fake_download_file)
+
+        assert await download_gguf_model("TheBloke/Test-GGUF", "model.Q4_K_M.gguf", tmp_path)
+        assert calls[0]["filename"] == "model.Q4_K_M.gguf"
+        assert calls[0]["destination"] == tmp_path / "model.Q4_K_M.gguf"
 
     @pytest.mark.asyncio
     async def test_find_best_gguf_model(self):

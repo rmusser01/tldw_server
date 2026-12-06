@@ -13,9 +13,12 @@ import {
 import { MessageSquare, FileText, Search, Plus } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useQuery } from "@tanstack/react-query"
+import { useDebounce } from "@/hooks/useDebounce"
 import { useDataTablesStore } from "@/store/data-tables"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
-import type { DataTableSource, DataTableSourceType } from "@/types/data-tables"
+import { dataTableSourceKey, type DataTableSource, type DataTableSourceType } from "@/types/data-tables"
+import { StatePanel } from "@/components/ui/state"
+import { sanitizeServerErrorMessage } from "@/utils/server-error-message"
 
 const DOCUMENT_MEDIA_TYPES = new Set([
   "document",
@@ -57,6 +60,9 @@ export const SourceSelector: React.FC = () => {
   const selectedSources = useDataTablesStore((s) => s.selectedSources)
   const activeSourceType = useDataTablesStore((s) => s.activeSourceType)
   const sourceSearchQuery = useDataTablesStore((s) => s.sourceSearchQuery)
+  const debouncedSearch = useDebounce(sourceSearchQuery, 300)
+  const search = sourceSearchQuery === "" ? "" : debouncedSearch
+  const waitingForSearch = search !== sourceSearchQuery
 
   // Store actions
   const addSource = useDataTablesStore((s) => s.addSource)
@@ -101,15 +107,15 @@ export const SourceSelector: React.FC = () => {
   )
 
   const sourcesQuery = useQuery<DataTableSource[]>({
-    queryKey: ["dataTables", "sources", activeSourceType, sourceSearchQuery],
-    enabled: activeSourceType !== "rag_query",
+    queryKey: ["dataTables", "sources", activeSourceType, search],
+    enabled: activeSourceType !== "rag_query" && !waitingForSearch,
     staleTime: 30 * 1000,
     queryFn: async ({ signal }) => {
       if (activeSourceType === "chat") {
         const chats = await tldwClient.listChats(
           {
             limit: 50,
-            search: sourceSearchQuery || undefined
+            search: search || undefined
           },
           { signal }
         )
@@ -121,21 +127,15 @@ export const SourceSelector: React.FC = () => {
         }))
       }
       if (activeSourceType === "document") {
-        const mediaTypes = Array.from(DOCUMENT_MEDIA_TYPES)
-        const response = sourceSearchQuery
-          ? await tldwClient.searchMedia(
-              {
-                query: sourceSearchQuery,
-                fields: ["title", "content"],
-                media_types: mediaTypes
-              },
-              { page: 1, results_per_page: 50 },
-              { signal }
-            )
-          : await tldwClient.listMedia(
-              { page: 1, results_per_page: 50 },
-              { signal }
-            )
+        const response = await tldwClient.searchMedia(
+          {
+            query: search || undefined,
+            fields: ["title", "content"],
+            media_types: Array.from(DOCUMENT_MEDIA_TYPES)
+          },
+          { page: 1, results_per_page: 50 },
+          { signal }
+        )
 
         const items = extractMediaItems(response)
         return items
@@ -171,7 +171,7 @@ export const SourceSelector: React.FC = () => {
   const lastErrorAtRef = useRef(0)
 
   useEffect(() => {
-    if (!sourcesQuery.isError || !sourcesQuery.error) return
+    if (waitingForSearch || !sourcesQuery.isError || !sourcesQuery.error) return
     if (sourcesQuery.errorUpdatedAt === lastErrorAtRef.current) return
     lastErrorAtRef.current = sourcesQuery.errorUpdatedAt
 
@@ -186,12 +186,13 @@ export const SourceSelector: React.FC = () => {
     console.error("[SourceSelector] Failed to fetch items", {
       error,
       activeSourceType,
-      sourceSearchQuery
+      sourceSearchQuery: search
     })
     message.error(t("dataTables:fetchError", "Failed to load items"))
   }, [
     activeSourceType,
-    sourceSearchQuery,
+    search,
+    waitingForSearch,
     sourcesQuery.error,
     sourcesQuery.errorUpdatedAt,
     sourcesQuery.isError,
@@ -200,9 +201,43 @@ export const SourceSelector: React.FC = () => {
 
   const availableItems =
     activeSourceType === "rag_query" ? [] : sourcesQuery.data ?? []
+  const sourcesError =
+    activeSourceType !== "rag_query" && !waitingForSearch && sourcesQuery.isError
+      ? sourcesQuery.error instanceof Error
+        ? sourcesQuery.error.message
+        : t("dataTables:sourceLoadErrorFallback", "Failed to load sources")
+      : null
+  const activeSourceTypeLabel =
+    activeSourceType === "chat"
+      ? t("dataTables:sourceTypes.chat", "Chats")
+      : t("dataTables:sourceTypes.document", "Documents")
+  const sourceDiagnostics = useMemo(() => {
+    if (!sourcesError) return []
+    return [
+      {
+        label: t("dataTables:sourceLoadErrorTypeLabel", "Source type"),
+        value: activeSourceTypeLabel
+      },
+      ...(search.trim()
+        ? [
+            {
+              label: t("dataTables:sourceLoadErrorSearchLabel", "Search"),
+              value: search.trim()
+            }
+          ]
+        : []),
+      {
+        label: t("dataTables:sourceLoadErrorDetailsLabel", "Details"),
+        value: sanitizeServerErrorMessage(
+          sourcesError,
+          t("dataTables:sourceLoadErrorFallback", "Failed to load sources")
+        )
+      }
+    ]
+  }, [activeSourceTypeLabel, search, sourcesError, t])
   const loading =
     activeSourceType !== "rag_query" &&
-    (sourcesQuery.isLoading || sourcesQuery.isFetching)
+    (waitingForSearch || sourcesQuery.isLoading || sourcesQuery.isFetching)
 
   // Handle RAG query submission
   const handleRagSearch = useCallback(() => {
@@ -220,8 +255,11 @@ export const SourceSelector: React.FC = () => {
     message.success(t("dataTables:ragAdded", "RAG query added as source"))
   }, [addSource, ragQuery, setRagQuery, t])
 
-  // Check if source is selected
-  const isSelected = (id: string) => selectedSources.some((s) => s.id === id)
+  const selectedKeys = useMemo(
+    () => new Set(selectedSources.map(dataTableSourceKey)),
+    [selectedSources]
+  )
+  const isSelected = (source: DataTableSource) => selectedKeys.has(dataTableSourceKey(source))
 
   return (
     <div className="space-y-4">
@@ -234,9 +272,9 @@ export const SourceSelector: React.FC = () => {
           <div className="flex flex-wrap gap-2">
             {selectedSources.map((source) => (
               <Tag
-                key={source.id}
+                key={dataTableSourceKey(source)}
                 closable
-                onClose={() => removeSource(source.id)}
+                onClose={() => removeSource(source)}
                 className="flex items-center gap-1"
               >
                 {source.type === "chat" && <MessageSquare className="h-3 w-3" />}
@@ -293,6 +331,27 @@ export const SourceSelector: React.FC = () => {
             <div className="flex justify-center py-8">
               <Spin />
             </div>
+          ) : sourcesError ? (
+            <StatePanel
+              state="unavailable"
+              title={t(
+                "dataTables:sourceLoadErrorTitle",
+                "Data sources could not load"
+              )}
+              message={t(
+                "dataTables:sourceLoadErrorBody",
+                "Try again after checking the server connection. Your selected sources are preserved."
+              )}
+              diagnostics={sourceDiagnostics}
+              primaryAction={{
+                label: t("common:tryAgain", "Try again"),
+                onClick: () => {
+                  void sourcesQuery.refetch()
+                },
+                loading
+              }}
+              data-testid="data-tables-source-load-recovery"
+            />
           ) : availableItems.length === 0 ? (
             <Empty
               description={t(
@@ -301,18 +360,19 @@ export const SourceSelector: React.FC = () => {
               )}
             />
           ) : (
-            <List
+            <List<DataTableSource>
               dataSource={availableItems}
+              rowKey={dataTableSourceKey}
               renderItem={(item) => (
                 <List.Item
                   className={`cursor-pointer hover:bg-surface rounded-lg transition-colors ${
-                    isSelected(item.id)
+                    isSelected(item)
                       ? "bg-primary/10 border-l-2 border-primary"
                       : ""
                   }`}
                   onClick={() => {
-                    if (isSelected(item.id)) {
-                      removeSource(item.id)
+                    if (isSelected(item)) {
+                      removeSource(item)
                     } else {
                       addSource(item)
                     }
@@ -339,7 +399,7 @@ export const SourceSelector: React.FC = () => {
                       )
                     }
                   />
-                  {isSelected(item.id) ? (
+                  {isSelected(item) ? (
                     <Tag color="blue">{t("common:selected", "Selected")}</Tag>
                   ) : (
                     <Button size="small" type="text" icon={<Plus className="h-4 w-4" />}>

@@ -1,4 +1,11 @@
 import React from "react"
+import { isSavedRoleplayConversation } from "@/hooks/chat/roleplay-resume-source"
+import { captureChatDispatchSource } from "@/hooks/chat/chat-dispatch-source"
+import { useStoreChatModelSettings } from "@/store/model"
+import { resolveModelSelectorSelection, type ModelSelectorDescriptor } from "@/hooks/playground/modelSelectorUtils"
+import { captureActorSceneSend } from "@/hooks/chat/actor-scene-source"
+import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition"
+import type { HistorySelectionController } from "@/hooks/chat/useHistorySelection"
 import {
   buildAvailableChatModelIds,
   findUnavailableChatModel,
@@ -16,6 +23,10 @@ import {
 import { projectTokenBudget } from "../usage-metrics"
 import type { QueuedRequest, QueuedRequestSnapshot } from "@/utils/chat-request-queue"
 import type { ChatDocuments } from "@/models/ChatTypes"
+import type { UploadedFile } from "@/db/dexie/types"
+import {
+  prepareChatDocumentAttachmentsForSend
+} from "@/services/chat-document-processing"
 
 // ---------------------------------------------------------------------------
 // Types
@@ -23,11 +34,10 @@ import type { ChatDocuments } from "@/models/ChatTypes"
 
 type PlaygroundQueuedSourceContext = {
   documents?: ChatDocuments
+  uploadedFiles?: UploadedFile[]
   imageBackendOverride?: string
   isImageCommand?: boolean
-  requestOverrides?: {
-    messageForModel?: string
-  }
+  requestOverrides?: Record<string, unknown>
 }
 
 type SubmissionIntent = {
@@ -45,8 +55,12 @@ type SubmissionIntent = {
 
 export interface UsePlaygroundQueueManagementDeps {
   composerModels: unknown[] | undefined
+  composerModelsLoading?: boolean
   isConnectionReady: boolean
   isSending: boolean
+  getDispatchDisabledReason?: () => string | null
+  captureDispatchFence?: () => () => boolean
+  historySelection?: HistorySelectionController | null
   selectedModel: string | null
   chatMode: string
   webSearch: boolean
@@ -83,13 +97,13 @@ export interface UsePlaygroundQueueManagementDeps {
   setCompareMode: (value: boolean) => void
   setCompareSelectedModels: (models: string[]) => void
   setSelectedSystemPrompt: (value: string) => void
-  setSelectedQuickPrompt: (value: string | null) => void
   setToolChoice: (value: string) => void
   setUseOCR: (value: boolean) => void
   compareModelsSupportCapability: (
     models: string[],
     capability: string
   ) => boolean
+  canCommitDispatchResult?: () => boolean
   sendMessage: (payload: Record<string, any>) => Promise<ChatSubmitResult | void>
   stopStreamingRequest: (options?: { discardTurn?: boolean }) => void
   form: {
@@ -99,12 +113,49 @@ export interface UsePlaygroundQueueManagementDeps {
   clearSelectedDocuments: () => void
   clearUploadedFiles: () => void
   textAreaFocus: () => void
+  onEnqueueSuccess?: () => void
   notificationApi: {
     error: (opts: Record<string, any>) => void
     warning: (opts: Record<string, any>) => void
     info: (opts: Record<string, any>) => void
   }
   t: (key: string, defaultValueOrOptions?: any, options?: any) => string
+}
+
+const mergePreparedDocumentOverrides = (
+  baseOverrides: Record<string, unknown>,
+  prepared: Awaited<ReturnType<typeof prepareChatDocumentAttachmentsForSend>>,
+  promptText: string
+) => {
+  const {
+    documentProcessing,
+    documentSnippetForModel,
+    userMetadataExtra,
+    ...preparedOverrides
+  } = (prepared.requestOverrides ?? {}) as Record<string, unknown>
+  const messageForModel =
+    typeof documentSnippetForModel === "string" && documentSnippetForModel.trim()
+      ? [
+          typeof baseOverrides.messageForModel === "string"
+            ? baseOverrides.messageForModel
+            : promptText,
+          documentSnippetForModel
+        ]
+          .filter(Boolean)
+          .join("\n\n")
+      : undefined
+  return {
+    ...baseOverrides,
+    ...preparedOverrides,
+    ...(typeof messageForModel === "string" ? { messageForModel } : {}),
+    userMetadataExtra: {
+      ...((baseOverrides.userMetadataExtra as Record<string, unknown> | undefined) ?? {}),
+      ...(userMetadataExtra && typeof userMetadataExtra === "object"
+        ? userMetadataExtra
+        : {}),
+      documentProcessing: documentProcessing ?? prepared.turnMetadata
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -116,8 +167,12 @@ export function usePlaygroundQueueManagement(
 ) {
   const {
     composerModels,
+    composerModelsLoading = false,
     isConnectionReady,
     isSending,
+    getDispatchDisabledReason,
+    captureDispatchFence,
+    historySelection,
     selectedModel,
     chatMode,
     webSearch,
@@ -146,16 +201,17 @@ export function usePlaygroundQueueManagement(
     setCompareMode,
     setCompareSelectedModels,
     setSelectedSystemPrompt,
-    setSelectedQuickPrompt,
     setToolChoice,
     setUseOCR,
     compareModelsSupportCapability,
     sendMessage,
+    canCommitDispatchResult,
     stopStreamingRequest,
     form,
     clearSelectedDocuments,
     clearUploadedFiles,
     textAreaFocus,
+    onEnqueueSuccess,
     notificationApi,
     t
   } = deps
@@ -206,13 +262,20 @@ export function usePlaygroundQueueManagement(
     ]
   )
 
-  const isQueuedDispatchBlockedByComposerState = React.useMemo(
-    () =>
-      uploadedFiles.length > 0 ||
-      contextFiles.length > 0 ||
-      (Array.isArray(documentContext) && documentContext.length > 0),
-    [contextFiles.length, documentContext, uploadedFiles.length]
-  )
+  const isQueuedDispatchBlockedByComposerState = React.useMemo(() => {
+    const uploadedFileIds = new Set(uploadedFiles.map((file) => file.id))
+    const hasUnreplayableUploads = uploadedFiles.some(
+      (file) => !file.content || !file.processingMode
+    )
+    const hasUntrackedContextFiles = contextFiles.some(
+      (file) => !uploadedFileIds.has(file.id)
+    )
+    return (
+      hasUnreplayableUploads ||
+      hasUntrackedContextFiles ||
+      (Array.isArray(documentContext) && documentContext.length > 0)
+    )
+  }, [contextFiles, documentContext, uploadedFiles])
 
   const validateQueuedRequest = React.useCallback(
     (item: QueuedRequest) => {
@@ -226,7 +289,8 @@ export function usePlaygroundQueueManagement(
       const sourceContext = (item.sourceContext ??
         null) as PlaygroundQueuedSourceContext | null
 
-      if (!sourceContext?.isImageCommand) {
+      if (!sourceContext?.isImageCommand && !isSavedRoleplayConversation(historySelection)) {
+        if (composerModelsLoading) return t("playground:composer.modelsLoading", "Loading models…")
         if (!item.snapshot.compareMode) {
           const normalizedSelectedModel = normalizeChatModelId(
             item.snapshot.selectedModel
@@ -236,7 +300,8 @@ export function usePlaygroundQueueManagement(
           }
           const unavailableModel = findUnavailableChatModel(
             [normalizedSelectedModel],
-            availableChatModelIds
+            availableChatModelIds,
+          true
           )
           if (unavailableModel) {
             return t(
@@ -255,7 +320,8 @@ export function usePlaygroundQueueManagement(
         } else {
           const unavailableModel = findUnavailableChatModel(
             item.snapshot.compareSelectedModels,
-            availableChatModelIds
+            availableChatModelIds,
+          true
           )
           if (unavailableModel) {
             return t(
@@ -284,41 +350,153 @@ export function usePlaygroundQueueManagement(
     },
     [
       availableChatModelIds,
+      composerModelsLoading,
       compareModelsSupportCapability,
+      historySelection,
       isQueuedDispatchBlockedByComposerState,
       t
     ]
   )
 
   const sendQueuedRequest = React.useCallback(
-    async (item: QueuedRequest) => {
+    async (item: QueuedRequest, assertDispatchReady: () => void) => {
+      let sceneCapture: ReturnType<typeof captureActorSceneSend> = null
+      let dispatchIsCurrent: (() => boolean) | null = null
+      const sourceIsCurrent = captureDispatchFence?.() ?? captureChatDraftSource().isCurrent
+      const assertReady = () => {
+        assertDispatchReady()
+        const reason = getDispatchDisabledReason?.()
+        if (reason || sourceIsCurrent?.() === false || dispatchIsCurrent?.() === false || sceneCapture?.isCurrent() === false) throw new Error(reason || t(
+          "playground:composer.queueChatChanged", "This chat or setup changed. Review the queued request before running it again."
+        ))
+      }
+      assertReady()
       const validationError = validateQueuedRequest(item)
       if (validationError) {
         form.setFieldError("message", validationError)
         throw new Error(validationError)
       }
 
+      const sourceContext = (item.sourceContext ??
+        null) as PlaygroundQueuedSourceContext | null
+      const documents = Array.isArray(sourceContext?.documents)
+        ? sourceContext.documents
+        : []
+      const queuedUploadedFiles = Array.isArray(sourceContext?.uploadedFiles)
+        ? sourceContext.uploadedFiles
+        : []
+
+      if (
+        isSavedRoleplayConversation(historySelection) &&
+        !sourceContext?.isImageCommand
+      ) {
+        if (
+          item.image ||
+          sourceContext?.documents?.length ||
+          sourceContext?.uploadedFiles?.length ||
+          sourceContext?.requestOverrides ||
+          item.snapshot.compareMode ||
+          item.snapshot.chatMode !== "normal" ||
+          item.snapshot.webSearch ||
+          item.snapshot.selectedSystemPrompt ||
+          item.snapshot.toolChoice === "required"
+        )
+          throw new Error(
+            t(
+              "playground:composer.roleplayResumeContext",
+              "This conversation uses its saved roleplay setup. Start a new chat to add extra context, tools or another mode. Your message is kept."
+            )
+          )
+        assertReady()
+        const result = await sendMessage({
+          message: item.promptText,
+          image: "",
+          docs: []
+        })
+        throwIfChatSubmitUnsuccessful(result)
+        return
+      }
+
+      const modelSettings = useStoreChatModelSettings.getState()
+      const queuedModelSelection = resolveModelSelectorSelection((composerModels ?? []) as ModelSelectorDescriptor[], item.snapshot.selectedModel, modelSettings.apiProvider, {
+        scope: modelSettings.activeSettingsScope,
+        providerOverride: modelSettings.activeSettingsScope ? modelSettings.scopedSettingsByModelKey[modelSettings.activeSettingsScope]?.apiProvider : undefined
+      })
       setSelectedModel(item.snapshot.selectedModel)
+      assertReady()
+      modelSettings.setActiveSettingsScope(queuedModelSelection.settingsScope ?? null)
+      assertReady()
+      if (useStoreChatModelSettings.getState().activeSettingsScope !== (queuedModelSelection.settingsScope ?? undefined)) throw new Error(t(
+        "playground:composer.queueChatChanged", "This chat or setup changed. Review the queued request before running it again."
+      ))
+      dispatchIsCurrent = captureChatDispatchSource({
+        selectedModel: item.snapshot.selectedModel ?? "",
+        toolChoice: item.snapshot.toolChoice === "auto" || item.snapshot.toolChoice === "required" || item.snapshot.toolChoice === "none" ? item.snapshot.toolChoice : undefined,
+        selectionSource: { model: "explicit", toolChoice: "explicit" }
+      })
+
+      sceneCapture = sourceContext?.isImageCommand ? null : captureActorSceneSend(historySelection ?? null, () => sourceIsCurrent?.() !== false && dispatchIsCurrent?.() !== false)
+      if (!sourceContext?.isImageCommand && !sceneCapture) throw new Error("actor_settings_unavailable")
+      const actorSceneSend = sceneCapture ? await sceneCapture.read() : undefined
+      assertReady()
+
+      let queuedRequestOverrides: Record<string, unknown> = {
+        ...(sourceContext?.requestOverrides ?? {})
+      }
+      if (queuedUploadedFiles.length > 0) {
+        const preparedDocuments = await prepareChatDocumentAttachmentsForSend({
+          files: queuedUploadedFiles,
+          historyId: historyId ?? undefined,
+          sessionId: serverChatId ?? undefined
+        })
+        assertReady()
+        const firstBlockedOrFailed =
+          preparedDocuments.blockedFiles[0] || preparedDocuments.failedFiles[0]
+        if (firstBlockedOrFailed || !preparedDocuments.requestOverrides) {
+          const message =
+            firstBlockedOrFailed?.processingBlockedReason ||
+            firstBlockedOrFailed?.processingError ||
+            t(
+              "playground:documentProcessing.sendBlockedBody",
+              "Resolve the document processing issue before sending."
+            )
+          notificationApi.error({
+            message: t(
+              "playground:documentProcessing.sendBlockedTitle",
+              "Document processing blocked"
+            ),
+            description: message
+          })
+          throw new Error(String(message))
+        }
+        queuedRequestOverrides = mergePreparedDocumentOverrides(
+          queuedRequestOverrides,
+          preparedDocuments,
+          item.promptText
+        )
+      }
+
+      assertReady()
       setChatMode(item.snapshot.chatMode)
+      assertReady()
       setWebSearch(item.snapshot.webSearch)
+      assertReady()
       setCompareMode(item.snapshot.compareMode)
+      assertReady()
       setCompareSelectedModels(item.snapshot.compareSelectedModels)
+      assertReady()
       setSelectedSystemPrompt(item.snapshot.selectedSystemPrompt ?? "")
-      setSelectedQuickPrompt(item.snapshot.selectedQuickPrompt ?? "")
+      assertReady()
       if (
         item.snapshot.toolChoice === "auto" ||
         item.snapshot.toolChoice === "required" ||
         item.snapshot.toolChoice === "none"
       ) {
         setToolChoice(item.snapshot.toolChoice)
+        assertReady()
       }
       setUseOCR(item.snapshot.useOCR)
-
-      const sourceContext = (item.sourceContext ??
-        null) as PlaygroundQueuedSourceContext | null
-      const documents = Array.isArray(sourceContext?.documents)
-        ? sourceContext.documents
-        : []
+      assertReady()
 
       const projectedForSubmission = projectTokenBudget({
         conversationTokens: conversationTokenCount,
@@ -347,14 +525,16 @@ export function usePlaygroundQueueManagement(
       }
 
       setLastSubmittedContext(currentContextSnapshot)
+      assertReady()
       const submitResult = await sendMessage({
+        actorSceneSend,
         image: sourceContext?.isImageCommand ? "" : item.image,
         message: item.promptText,
         docs: sourceContext?.isImageCommand ? [] : documents,
         requestOverrides: {
           selectedModel: item.snapshot.selectedModel,
           selectedSystemPrompt: item.snapshot.selectedSystemPrompt,
-          ...(sourceContext?.requestOverrides ?? {}),
+          ...queuedRequestOverrides,
           toolChoice:
             item.snapshot.toolChoice === "auto" ||
             item.snapshot.toolChoice === "required" ||
@@ -380,19 +560,24 @@ export function usePlaygroundQueueManagement(
       throwIfChatSubmitUnsuccessful(submitResult)
     },
     [
+      captureDispatchFence,
+      composerModels,
+      historySelection,
+      getDispatchDisabledReason,
       conversationTokenCount,
       currentContextSnapshot,
       estimateTokensForText,
       form,
+      historyId,
       notificationApi,
       resolvedMaxContext,
       sendMessage,
+      serverChatId,
       setChatMode,
       setCompareMode,
       setCompareSelectedModels,
       setLastSubmittedContext,
       setSelectedModel,
-      setSelectedQuickPrompt,
       setSelectedSystemPrompt,
       setToolChoice,
       setUseOCR,
@@ -422,7 +607,7 @@ export function usePlaygroundQueueManagement(
 
   const handleEnqueueSuccess = React.useCallback(
     (isStreamingAtEnqueue: boolean) => {
-      form.reset()
+      onEnqueueSuccess?.()
       clearSelectedDocuments()
       clearUploadedFiles()
       textAreaFocus()
@@ -447,6 +632,7 @@ export function usePlaygroundQueueManagement(
       clearUploadedFiles,
       form,
       notificationApi,
+      onEnqueueSuccess,
       t,
       textAreaFocus
     ]
@@ -461,6 +647,7 @@ export function usePlaygroundQueueManagement(
       : null
 
   const queue = useComposerQueue({
+    canCommitDispatchResult,
     isConnectionReady,
     isStreaming: isSending,
     queuedMessages,
@@ -470,7 +657,7 @@ export function usePlaygroundQueueManagement(
     resolveConversationId,
     buildQueuedDocuments,
     buildQueuedRequestSnapshot,
-    isQueuedDispatchBlocked: isQueuedDispatchBlockedByComposerState,
+    isQueuedDispatchBlocked: isQueuedDispatchBlockedByComposerState || Boolean(getDispatchDisabledReason?.()),
     onEnqueueBlocked: handleEnqueueBlocked,
     onEnqueueSuccess: handleEnqueueSuccess,
     cancelCurrentAndRunDisabledReasonText
@@ -488,7 +675,7 @@ export function usePlaygroundQueueManagement(
       intent: SubmissionIntent
       requestOverrides?: {
         messageForModel?: string
-      }
+      } & Record<string, unknown>
     }) => {
       const documents = buildQueuedDocuments()
       return queue.enqueue({
@@ -497,6 +684,7 @@ export function usePlaygroundQueueManagement(
         attachments: documents,
         sourceContext: {
           documents,
+          uploadedFiles: uploadedFiles.map((file) => ({ ...file })),
           imageBackendOverride: intent.isImageCommand
             ? intent.imageBackendOverride
             : undefined,
@@ -508,14 +696,24 @@ export function usePlaygroundQueueManagement(
           : null
       })
     },
-    [buildQueuedDocuments, isQueuedDispatchBlockedByComposerState, queue]
+    [
+      buildQueuedDocuments,
+      isQueuedDispatchBlockedByComposerState,
+      queue,
+      uploadedFiles
+    ]
   )
 
   const validateSelectedChatModelsAvailability = React.useCallback(
     (modelsToCheck: string[]) => {
+      if (composerModelsLoading) {
+        form.setFieldError("message", t("playground:composer.modelsLoading", "Loading models…"))
+        return false
+      }
       const unavailableModel = findUnavailableChatModel(
         modelsToCheck,
-        availableChatModelIds
+        availableChatModelIds,
+          true
       )
       if (!unavailableModel) return true
       form.setFieldError(
@@ -527,7 +725,7 @@ export function usePlaygroundQueueManagement(
       )
       return false
     },
-    [availableChatModelIds, form, t]
+    [availableChatModelIds, composerModelsLoading, form, t]
   )
 
   return {

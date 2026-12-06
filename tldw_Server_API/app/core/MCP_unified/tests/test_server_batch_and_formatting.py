@@ -9,6 +9,7 @@ from tldw_Server_API.app.core.MCP_unified.modules.base import BaseModule, Module
 from tldw_Server_API.app.core.MCP_unified.modules.registry import reset_module_registry
 from tldw_Server_API.app.core.MCP_unified.monitoring import metrics as metrics_module
 from tldw_Server_API.app.core.MCP_unified.protocol import MCPRequest
+from tldw_Server_API.app.core.MCP_unified.protocol_types import AuthenticatedExecutionScope
 from tldw_Server_API.app.core.MCP_unified.server import MCPServer
 
 
@@ -49,6 +50,45 @@ class DictResultModule(BaseModule):
 
 
 @pytest.mark.asyncio
+async def test_http_transports_propagate_only_explicit_authenticated_scope():
+    _ensure_env()
+    server = MCPServer()
+    contexts: list[Any] = []
+
+    async def _ping(params: dict[str, Any], context: Any) -> dict[str, bool]:
+        contexts.append(context)
+        return {"ok": True}
+
+    server.protocol.handlers["ping"] = _ping  # type: ignore[assignment]
+    trusted_scope = AuthenticatedExecutionScope(active_org_id=7, active_team_id=11)
+
+    await server.handle_http_request(
+        MCPRequest(method="ping", params={}, id="scoped-request"),
+        user_id="41",
+        metadata={"org_id": 999, "team_id": 998},
+        server_auth_scope=trusted_scope,
+    )
+    assert contexts[-1].server_auth_scope is trusted_scope
+
+    await server.handle_http_batch(
+        [MCPRequest(method="ping", params={}, id="scoped-batch")],
+        user_id="41",
+        metadata={"org_id": 999, "team_id": 998},
+        server_auth_scope=trusted_scope,
+    )
+    assert contexts[-1].server_auth_scope is trusted_scope
+
+    await server.handle_http_request(
+        MCPRequest(method="ping", params={}, id="metadata-only"),
+        user_id="41",
+        metadata={"active_org_id": 999, "active_team_id": 998},
+    )
+    assert contexts[-1].server_auth_scope is None
+
+    await server.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_tools_call_dict_result_is_json_content():
     _ensure_env()
     server = MCPServer()
@@ -68,13 +108,28 @@ async def test_tools_call_dict_result_is_json_content():
     content = resp.result.get("content")
     assert isinstance(content, list) and content
     assert content[0].get("type") == "json"
-    result_json = content[0].get("json")
-    assert isinstance(result_json, dict)
-    assert result_json["ok"] is True
-    assert result_json["x"] == 7
-    assert result_json["eval"]["tool_name"] == "dict.echo"
-    assert result_json["eval"]["result_kind"] == "dict_result"
-    assert resp.result["eval"]["tool_name"] == "dict.echo"
+
+    # The subject is that a dict result travels as type "json" rather than stringified,
+    # and that the module's own fields arrive intact.
+    payload = content[0].get("json")
+    assert isinstance(payload, dict)
+    assert payload["ok"] is True
+    assert payload["x"] == 7
+
+    # This was an exact-equality check against {"ok": True, "x": 7}, which broke when
+    # execution eval metadata was attached to tool results. Exact matching cannot work
+    # here at all now -- eval carries duration_ms, which differs every run. Assert the
+    # stable identity fields and ignore the timing. See TASK-13358.
+    eval_meta = payload["eval"]
+    assert eval_meta["tool_name"] == "dict.echo"
+    assert eval_meta["result_kind"] == "dict_result"
+    assert eval_meta["action_family"] == "dict"
+    assert eval_meta["truncated"] is False
+    assert isinstance(eval_meta["duration_ms"], (int, float))
+
+    # And nothing beyond the module's fields plus eval, so a future addition is a
+    # deliberate change to this assertion rather than a silent one.
+    assert set(payload) == {"ok", "x", "eval"}, sorted(payload)
 
     await server.shutdown()
     await reset_module_registry()

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import threading
@@ -19,7 +21,7 @@ from tldw_Server_API.app.core.config import settings as app_settings
 from tldw_Server_API.app.core.testing import is_truthy
 
 from .models import RunPhase, RunSpec, RunStatus, RuntimeType, Session, SessionSpec, TrustLevel
-from .policy import SandboxPolicy, SandboxPolicyConfig
+from .policy import SandboxPolicy, SandboxPolicyConfig, compute_policy_hash
 from .store import IdempotencyConflict as StoreIdemConflict
 from .store import get_store
 from .utils import coerce_optional_nonempty_string
@@ -42,8 +44,10 @@ _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS = (
     UnicodeDecodeError,
     json.JSONDecodeError,
 )
+_ARTIFACT_OPENAT_SUPPORTED = os.open in os.supports_dir_fd and os.mkdir in os.supports_dir_fd
 
 _OWNER_ONLY_DIR_MODE = stat.S_IRWXU
+_SAFE_LEGACY_WORKSPACE_COMPONENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 
 
 class IdempotencyConflict(Exception):
@@ -519,6 +523,17 @@ class SandboxOrchestrator:
             except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
                 pass
             # Otherwise synthesize minimal queued status
+            stored_policy_hash = stored.get("policy_hash")
+            policy_hash = (
+                stored_policy_hash.strip()
+                if isinstance(stored_policy_hash, str) and stored_policy_hash.strip()
+                else None
+            )
+            if policy_hash is None:
+                try:
+                    policy_hash = compute_policy_hash(self.policy.cfg)
+                except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
+                    policy_hash = None
             return RunStatus(
                 id=rid,
                 phase=RunPhase.queued,
@@ -530,6 +545,7 @@ class SandboxOrchestrator:
                 workspace_id=spec.workspace_id,
                 workspace_group_id=spec.workspace_group_id,
                 scope_snapshot_id=spec.scope_snapshot_id,
+                policy_hash=policy_hash,
             )
 
         # Enforce queue capacity: prune TTL then check max length
@@ -625,6 +641,10 @@ class SandboxOrchestrator:
 
         # Create new run in queued state
         rid = str(uuid.uuid4())
+        try:
+            policy_hash = compute_policy_hash(self.policy.cfg)
+        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
+            policy_hash = None
         status = RunStatus(
             id=rid,
             phase=RunPhase.queued,
@@ -636,6 +656,7 @@ class SandboxOrchestrator:
             workspace_id=spec.workspace_id,
             workspace_group_id=spec.workspace_group_id,
             scope_snapshot_id=spec.scope_snapshot_id,
+            policy_hash=policy_hash,
         )
         # Optional: estimated start time based on queue length and a per-run estimate
         try:
@@ -678,6 +699,7 @@ class SandboxOrchestrator:
             "workspace_id": spec.workspace_id,
             "workspace_group_id": spec.workspace_group_id,
             "scope_snapshot_id": spec.scope_snapshot_id,
+            "policy_hash": status.policy_hash,
             "exit_code": status.exit_code,
         })
         return status
@@ -1194,6 +1216,142 @@ class SandboxOrchestrator:
                 parts.append(comp)
         return "/".join(parts)
 
+    def _resolve_artifact_file(self, art_dir: Path, rel: str) -> Path | None:
+        try:
+            if self._artifact_path_has_symlink_ancestor(art_dir):
+                return None
+            root = art_dir.resolve()
+            full = art_dir / rel
+            if full.is_symlink():
+                return None
+            resolved = full.resolve(strict=True)
+            if resolved != root and root not in resolved.parents:
+                return None
+            if not resolved.is_file():
+                return None
+            return resolved
+        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
+            return None
+
+    def _artifact_path_has_symlink_ancestor(self, art_dir: Path) -> bool:
+        try:
+            root = self._artifact_root().absolute()
+            candidate = art_dir.absolute()
+            relative = candidate.relative_to(root)
+            current = root
+            if current.is_symlink():
+                return True
+            for part in relative.parts:
+                current = current / part
+                if current.is_symlink():
+                    return True
+            return False
+        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
+            return True
+
+    def _prepare_artifact_write_path(self, art_dir: Path, rel: str) -> Path | None:
+        try:
+            if self._artifact_path_has_symlink_ancestor(art_dir):
+                return None
+            root = art_dir.resolve()
+            parts = list(Path(rel).parts)
+            if not parts:
+                return None
+            current = art_dir
+            for part in parts[:-1]:
+                current = current / part
+                if current.is_symlink():
+                    return None
+                if current.exists():
+                    if not current.is_dir():
+                        return None
+                    resolved_current = current.resolve()
+                    if resolved_current != root and root not in resolved_current.parents:
+                        return None
+                    continue
+                current.mkdir(mode=_OWNER_ONLY_DIR_MODE, exist_ok=False)
+            full = current / parts[-1]
+            if full.is_symlink():
+                return None
+            parent_resolved = full.parent.resolve()
+            if parent_resolved != root and root not in parent_resolved.parents:
+                return None
+            return full
+        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
+            return None
+
+    def _open_artifact_file_for_write(self, art_dir: Path, rel: str) -> int | None:
+        parts = list(Path(rel).parts)
+        if not parts or any(part in ("", ".", "..") for part in parts):
+            return None
+        if self._artifact_path_has_symlink_ancestor(art_dir):
+            return None
+        if not _ARTIFACT_OPENAT_SUPPORTED:
+            return self._open_artifact_file_for_write_by_path(art_dir, rel)
+
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        directory = getattr(os, "O_DIRECTORY", 0)
+        dir_flags = os.O_RDONLY | directory | nofollow
+        current_fd: int | None = None
+        try:
+            if art_dir.is_symlink():
+                return None
+            art_dir.mkdir(mode=_OWNER_ONLY_DIR_MODE, parents=True, exist_ok=True)
+            current_fd = os.open(str(art_dir), dir_flags)
+            if not stat.S_ISDIR(os.fstat(current_fd).st_mode):
+                return None
+            for part in parts[:-1]:
+                try:
+                    os.mkdir(part, _OWNER_ONLY_DIR_MODE, dir_fd=current_fd)
+                except FileExistsError:
+                    pass
+                next_fd = os.open(part, dir_flags, dir_fd=current_fd)
+                if not stat.S_ISDIR(os.fstat(next_fd).st_mode):
+                    os.close(next_fd)
+                    return None
+                os.close(current_fd)
+                current_fd = next_fd
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | nofollow
+            return os.open(parts[-1], flags, 0o600, dir_fd=current_fd)
+        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
+            return None
+        finally:
+            if current_fd is not None:
+                with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
+                    os.close(current_fd)
+
+    def _open_artifact_file_for_write_by_path(self, art_dir: Path, rel: str) -> int | None:
+        full = self._prepare_artifact_write_path(art_dir, rel)
+        if full is None:
+            return None
+        try:
+            expected_parent = full.parent.resolve(strict=True)
+            resolved_root = art_dir.resolve(strict=True)
+            if expected_parent != resolved_root and resolved_root not in expected_parent.parents:
+                return None
+        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
+            return None
+
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        fd: int | None = None
+        try:
+            fd = os.open(str(full), flags, 0o600)
+            current_parent = full.parent.resolve(strict=True)
+            if current_parent != expected_parent:
+                os.close(fd)
+                fd = None
+                with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
+                    full.unlink()
+                return None
+            return fd
+        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
+            if fd is not None:
+                with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
+                    os.close(fd)
+            return None
+
     def store_artifacts(self, run_id: str, items: dict[str, bytes]) -> None:
         # Enforce caps and persist to filesystem under run's artifacts directory
         owner = None
@@ -1236,23 +1394,28 @@ class SandboxOrchestrator:
         persisted: dict[str, bytes] = {}
         for path, data in selected.items():
             rel = self._safe_rel(path)
-            full = art_dir / rel
             try:
-                full.parent.mkdir(parents=True, exist_ok=True)
-                with open(full, "wb") as f:
+                fd = self._open_artifact_file_for_write(art_dir, rel)
+                if fd is None:
+                    raise ValueError("artifact_path_rejected")
+                with os.fdopen(fd, "wb") as f:
                     f.write(data)
             except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Failed to persist artifact {rel}: {e}")
                 with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
                     self._store.increment_user_artifact_bytes(owner, -len(data))
                 continue
-            persisted[path] = data
+            persisted[rel] = data
 
         with self._lock:
             self._artifacts[run_id] = persisted
 
     def list_artifacts(self, run_id: str) -> dict[str, int]:
         self._maybe_prune_expired_artifacts()
+        with self._lock:
+            mapping = self._artifacts.get(run_id)
+            if mapping is not None:
+                return {k: len(v) for k, v in mapping.items()}
         # Try filesystem, fallback to memory
         owner = None
         try:
@@ -1261,13 +1424,33 @@ class SandboxOrchestrator:
             owner = None
         art_dir = self._artifact_dir((owner or "unknown"), run_id)
         result: dict[str, int] = {}
-        if art_dir.exists():
-            for root, _dirs, files in os.walk(art_dir):
+        if art_dir.exists() and not self._artifact_path_has_symlink_ancestor(art_dir):
+            try:
+                resolved_root = art_dir.resolve()
+            except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
+                return result
+            for root, dirs, files in os.walk(art_dir):
+                root_path = Path(root)
+                safe_dirs: list[str] = []
+                for dirname in dirs:
+                    dir_path = root_path / dirname
+                    try:
+                        if dir_path.is_symlink():
+                            continue
+                        resolved_dir = dir_path.resolve()
+                        if resolved_dir == resolved_root or resolved_root in resolved_dir.parents:
+                            safe_dirs.append(dirname)
+                    except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
+                        continue
+                dirs[:] = safe_dirs
                 for fn in files:
                     full = Path(root) / fn
                     rel = str(full.relative_to(art_dir)).replace(os.sep, "/")
                     try:
-                        result[rel] = full.stat().st_size
+                        safe_file = self._resolve_artifact_file(art_dir, rel)
+                        if safe_file is None:
+                            continue
+                        result[rel] = safe_file.stat().st_size
                     except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
                         result[rel] = 0
             if result:
@@ -1286,9 +1469,9 @@ class SandboxOrchestrator:
         art_dir = self._artifact_dir((owner or "unknown"), run_id)
         if path:
             rel = self._safe_rel(path)
-            full = art_dir / rel
+            full = self._resolve_artifact_file(art_dir, rel)
             try:
-                if full.exists():
+                if full is not None:
                     with open(full, "rb") as f:
                         return f.read()
             except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
@@ -1306,18 +1489,32 @@ class SandboxOrchestrator:
             owner = None
         art_dir = self._artifact_dir((owner or "unknown"), run_id)
         rel = self._safe_rel(path)
-        full = art_dir / rel
-        try:
-            if full.exists() and full.is_file():
-                return full
-        except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
-            return None
-        return None
+        return self._resolve_artifact_file(art_dir, rel)
 
     # -----------------
     # Workspaces
     # -----------------
-    def _workspace_path(self, user_id: Any, session_id: str) -> Path:
+    @staticmethod
+    def _safe_workspace_component(value: Any, *, label: str) -> str:
+        raw = str(value or "").strip()
+        if not raw:
+            raise ValueError(f"{label} is required")
+        safe = "".join(c if c.isalnum() or c in "_.-" else "_" for c in raw).strip("._")
+        if safe and safe == raw:
+            return safe
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+        return f"{label}_{digest}"
+
+    @staticmethod
+    def _legacy_workspace_component(value: Any, *, label: str) -> str:
+        raw = str(value or "").strip()
+        if not raw or "/" in raw or "\\" in raw:
+            raise ValueError(f"{label} is required")
+        if not _SAFE_LEGACY_WORKSPACE_COMPONENT_RE.fullmatch(raw):
+            raise ValueError(f"invalid {label}")
+        return raw
+
+    def _workspace_root(self) -> Path:
         try:
             root = getattr(app_settings, "SANDBOX_ROOT_DIR", None)
         except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
@@ -1328,7 +1525,45 @@ class SandboxOrchestrator:
             except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS:
                 proj = "."
             root = Path(str(proj)) / "tmp_dir" / "sandbox"
-        return Path(str(root)) / str(user_id) / "sessions" / str(session_id) / "workspace"
+        return Path(str(root)).resolve(strict=False)
+
+    def _workspace_path(self, user_id: Any, session_id: str) -> Path:
+        root = self._workspace_root()
+        user_component = self._safe_workspace_component(user_id, label="user")
+        session_component = self._safe_workspace_component(session_id, label="session")
+        path = (root / user_component / "sessions" / session_component / "workspace").resolve(strict=False)
+        try:
+            path.relative_to(root)
+        except ValueError as exc:
+            raise ValueError("workspace path escapes sandbox root") from exc
+        return path
+
+    def _legacy_workspace_path(self, user_id: Any, session_id: str) -> Path:
+        root = self._workspace_root()
+        user_component = self._legacy_workspace_component(user_id, label="user")
+        session_component = self._legacy_workspace_component(session_id, label="session")
+        path = (root / user_component / "sessions" / session_component / "workspace").resolve(strict=False)
+        try:
+            path.relative_to(root)
+        except ValueError as exc:
+            raise ValueError("workspace path escapes sandbox root") from exc
+        return path
+
+    def _resolve_workspace_path_from_store(self, workspace_path: Any) -> Path | None:
+        raw = str(workspace_path or "").strip()
+        if not raw:
+            return None
+        root = self._workspace_root()
+        path = Path(raw).resolve(strict=False)
+        try:
+            path.relative_to(root)
+        except ValueError:
+            logger.warning("Ignoring sandbox workspace path outside sandbox root: {}", raw)
+            return None
+        if path.name != "workspace":
+            logger.warning("Ignoring sandbox workspace path without workspace leaf: {}", raw)
+            return None
+        return path
 
     def _ensure_workspace(self, user_id: Any, session_id: str) -> str:
         ws = self._workspace_path(user_id, session_id)
@@ -1370,13 +1605,20 @@ class SandboxOrchestrator:
         if not ws_path:
             owner = row.get("user_id")
             if owner:
-                ws_path = str(self._workspace_path(owner, sid))
+                legacy_ws = None
+                with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
+                    legacy_ws = self._legacy_workspace_path(owner, sid)
+                ws_path = str(legacy_ws if legacy_ws and legacy_ws.exists() else self._workspace_path(owner, sid))
         if not ws_path:
             self._drop_cached_session(sid)
             return None
-        ws_str = str(ws_path)
+        resolved_ws = self._resolve_workspace_path_from_store(ws_path)
+        if resolved_ws is None:
+            self._drop_cached_session(sid)
+            return None
+        ws_str = str(resolved_ws)
         with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
-            Path(ws_str).mkdir(parents=True, exist_ok=True)
+            resolved_ws.mkdir(parents=True, exist_ok=True)
         with self._lock:
             self._session_roots[sid] = ws_str
         return ws_str
@@ -1399,10 +1641,16 @@ class SandboxOrchestrator:
         with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
             self._prune_expired_sessions()
         try:
-            return self._store.list_workspace_paths_for_user_workspace(
+            paths = self._store.list_workspace_paths_for_user_workspace(
                 user_id=owner_key,
                 workspace_id=workspace_key,
             )
+            resolved_paths = []
+            for path in paths:
+                resolved = self._resolve_workspace_path_from_store(path)
+                if resolved is not None:
+                    resolved_paths.append(str(resolved))
+            return resolved_paths
         except _SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(
                 "store.list_workspace_paths_for_user_workspace failed: {}",

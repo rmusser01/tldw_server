@@ -1,22 +1,24 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { tldwClient } from "@/services/tldw/TldwApiClient"
+import type { AddSourceTab } from "@/types/workspace"
 import { AddSourceModal } from "../SourcesPane/AddSourceModal"
 
 const {
   mockWebSearch,
+  mockUploadMedia,
   mockAddMedia,
-  mockAddSource,
-  mockMessageWarning
+  mockAddSource
 } = vi.hoisted(() => ({
   mockWebSearch: vi.fn(),
+  mockUploadMedia: vi.fn(),
   mockAddMedia: vi.fn(),
-  mockAddSource: vi.fn(),
-  mockMessageWarning: vi.fn()
+  mockAddSource: vi.fn()
 }))
 
 const workspaceStoreState = {
   addSourceModalOpen: true,
-  addSourceModalTab: "search" as const,
+  addSourceModalTab: "search" as AddSourceTab,
   addSourceProcessing: false,
   addSourceError: null as string | null,
   sources: [] as Array<{ mediaId: number }>,
@@ -67,7 +69,7 @@ vi.mock("@/store/workspace", () => ({
 
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
-    uploadMedia: vi.fn(),
+    uploadMedia: mockUploadMedia,
     addMedia: mockAddMedia,
     webSearch: mockWebSearch,
     searchMedia: vi.fn().mockResolvedValue({ results: [] }),
@@ -75,17 +77,6 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
     updateMediaKeywords: vi.fn().mockResolvedValue(undefined)
   }
 }))
-
-vi.mock("antd", async () => {
-  const actual = await vi.importActual<typeof import("antd")>("antd")
-  return {
-    ...actual,
-    message: {
-      ...actual.message,
-      warning: mockMessageWarning
-    }
-  }
-})
 
 describe("AddSourceModal Stage 1 error surfaces", () => {
   beforeEach(() => {
@@ -111,6 +102,10 @@ describe("AddSourceModal Stage 1 error surfaces", () => {
     mockAddMedia
       .mockResolvedValueOnce({ results: [{ media_id: 9001, title: "One" }] })
       .mockRejectedValueOnce(new Error("timeout"))
+    mockUploadMedia.mockResolvedValue({ media_id: 9100, title: "Pasted Source" })
+    workspaceStoreState.setAddSourceError.mockImplementation((error: string | null) => {
+      workspaceStoreState.addSourceError = error
+    })
   })
 
   it("reports partial batch URL ingestion failures with actionable summary", async () => {
@@ -128,14 +123,61 @@ describe("AddSourceModal Stage 1 error surfaces", () => {
     fireEvent.click(screen.getByText("Result Two"))
     fireEvent.click(screen.getByRole("button", { name: "Add 2 selected" }))
 
+    await waitFor(() => expect(mockAddSource).toHaveBeenCalledTimes(1))
+    expect(await screen.findByText("Queued as workspace source")).toBeInTheDocument()
+    expect(screen.getByText("Media #9001")).toBeInTheDocument()
+    expect(screen.getByText("Failed to import")).toBeInTheDocument()
+    expect(
+      screen.getByText("Request timed out. Retry, or try a smaller source.")
+    ).toBeInTheDocument()
+    expect(screen.getByText("Result Two").closest('[role="listitem"]')).toHaveClass(
+      "bg-primary/10"
+    )
+  })
+
+  it("keeps pasted text editable and gives an auth recovery path when paste upload is denied", async () => {
+    workspaceStoreState.addSourceModalTab = "paste"
+    const authError = new Error("Unauthorized")
+    ;(authError as { status?: number }).status = 401
+    mockUploadMedia.mockRejectedValueOnce(authError)
+
+    const { rerender } = render(<AddSourceModal />)
+
+    fireEvent.change(screen.getByPlaceholderText("Give your content a title"), {
+      target: { value: "Field notes" }
+    })
+    fireEvent.change(screen.getByPlaceholderText("Paste your text content here..."), {
+      target: { value: "Important pasted notes that should stay editable." }
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Add Text" }))
+
     await waitFor(() => {
-      expect(mockAddSource).toHaveBeenCalledTimes(1)
-      expect(mockMessageWarning).toHaveBeenCalledWith(
-        expect.stringContaining("Added 1 of 2 sources")
-      )
-      expect(mockMessageWarning).toHaveBeenCalledWith(
-        expect.stringContaining("https://example.com/two")
+      expect(workspaceStoreState.setAddSourceError).toHaveBeenCalledWith(
+        "You need to finish server setup or sign in before adding sources. Your pasted text is still here."
       )
     })
+    expect(screen.getByPlaceholderText("Give your content a title")).toHaveValue(
+      "Field notes"
+    )
+    expect(screen.getByPlaceholderText("Paste your text content here...")).toHaveValue(
+      "Important pasted notes that should stay editable."
+    )
+    rerender(<AddSourceModal />)
+    expect(screen.getByRole("button", { name: "Retry after setup" })).toBeInTheDocument()
+  })
+
+  it("shows an auth-specific recovery message instead of a generic media load error", async () => {
+    workspaceStoreState.addSourceModalTab = "existing"
+    const authError = new Error("Missing API key")
+    ;(authError as { status?: number }).status = 401
+    vi.mocked(tldwClient.listMedia).mockRejectedValueOnce(authError)
+
+    render(<AddSourceModal />)
+
+    expect(
+      await screen.findByText(
+        "Sign in or finish server setup to browse your media library."
+      )
+    ).toBeInTheDocument()
   })
 })

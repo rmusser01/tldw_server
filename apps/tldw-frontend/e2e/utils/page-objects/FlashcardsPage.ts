@@ -9,9 +9,237 @@
  *   /api/v1/flashcards        (cards CRUD, review, generate, import, export)
  *   /api/v1/flashcards/decks  (deck CRUD)
  */
-import { type Page, type Locator, expect } from '@playwright/test';
+import { type APIRequestContext, type Page, type Locator, expect } from '@playwright/test';
 import { BasePage, type InteractiveElement } from './BasePage';
-import { waitForAppShell, waitForConnection, dismissConnectionModals } from '../helpers';
+import {
+  waitForAppShell,
+  waitForConnection,
+  dismissConnectionModals,
+  TEST_CONFIG,
+} from '../helpers';
+
+export const FLASHCARDS_E2E_PREFIX = 'codex-flashcards-ux';
+
+function hashFlashcardsRunSeed(seed: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < seed.length; index += 1) {
+    hash ^= seed.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+export function makeFlashcardsRunId(seed: string): string {
+  const normalizedSeed = seed
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+  return `${FLASHCARDS_E2E_PREFIX}-${normalizedSeed || 'run'}-${hashFlashcardsRunSeed(seed)}`;
+}
+
+export type FlashcardsSeedRecord = {
+  runId: string;
+  deckName: string;
+  cardFront: string;
+  cardBack: string;
+};
+
+export function buildFlashcardsSeedRecord(
+  runId: string
+): FlashcardsSeedRecord {
+  return {
+    runId,
+    deckName: `${runId}-deck`,
+    cardFront: `${runId} front`,
+    cardBack: `${runId} back`,
+  };
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+type FlashcardsCleanupDeck = {
+  id?: number;
+  name?: string;
+  version?: number;
+};
+
+type FlashcardsCleanupCard = {
+  uuid?: string;
+  front?: string | null;
+  back?: string | null;
+  tags?: string[] | null;
+  version?: number;
+};
+
+function flashcardsApiUrl(path: string): string {
+  return `${TEST_CONFIG.serverUrl.replace(/\/$/, '')}${path}`;
+}
+
+function flashcardsApiHeaders(): Record<string, string> {
+  return {
+    'X-API-Key': TEST_CONFIG.apiKey,
+  };
+}
+
+export async function assertFlashcardsBackendReady(
+  request: APIRequestContext
+): Promise<void> {
+  const response = await request.get(flashcardsApiUrl('/api/v1/health'), {
+    headers: flashcardsApiHeaders(),
+  });
+
+  if (!response.ok()) {
+    throw new Error(
+      `Flashcards backend preflight failed: ${response.status()} ${await response.text()}`
+    );
+  }
+
+  const flashcardsResponse = await request.get(
+    flashcardsApiUrl('/api/v1/flashcards/decks?limit=1&include_deleted=false'),
+    { headers: flashcardsApiHeaders() }
+  );
+
+  if (!flashcardsResponse.ok()) {
+    throw new Error(
+      `Flashcards API preflight failed: ${flashcardsResponse.status()} ${await flashcardsResponse.text()}`
+    );
+  }
+}
+
+const startsWithFlashcardsRunId = (value: unknown, runId: string): boolean =>
+  typeof value === 'string' && value.startsWith(runId);
+
+function warnFlashcardsCleanup(message: string, error?: unknown): void {
+  if (error === undefined) {
+    console.warn(`[flashcards:e2e:cleanup] ${message}`);
+    return;
+  }
+  console.warn(`[flashcards:e2e:cleanup] ${message}`, error);
+}
+
+async function cleanupFlashcardCard(
+  request: APIRequestContext,
+  card: FlashcardsCleanupCard
+): Promise<void> {
+  if (!card.uuid || typeof card.version !== 'number') return;
+
+  try {
+    const response = await request.delete(
+      flashcardsApiUrl(
+        `/api/v1/flashcards/${encodeURIComponent(card.uuid)}?expected_version=${card.version}`
+      ),
+      { headers: flashcardsApiHeaders() }
+    );
+
+    if (!response.ok() && response.status() !== 404 && response.status() !== 409) {
+      warnFlashcardsCleanup(
+        `Failed to cleanup flashcard card ${card.uuid}: ${response.status()} ${await response.text()}`
+      );
+    }
+  } catch (error) {
+    warnFlashcardsCleanup(`Failed to cleanup flashcard card ${card.uuid}`, error);
+  }
+}
+
+async function cleanupFlashcardDeck(
+  request: APIRequestContext,
+  deck: FlashcardsCleanupDeck
+): Promise<void> {
+  if (typeof deck.id !== 'number' || typeof deck.version !== 'number') return;
+
+  try {
+    const response = await request.delete(
+      flashcardsApiUrl(
+        `/api/v1/flashcards/decks/${deck.id}?expected_version=${deck.version}`
+      ),
+      { headers: flashcardsApiHeaders() }
+    );
+
+    if (!response.ok() && response.status() !== 404 && response.status() !== 409) {
+      warnFlashcardsCleanup(
+        `Failed to cleanup flashcard deck ${deck.id}: ${response.status()} ${await response.text()}`
+      );
+    }
+  } catch (error) {
+    warnFlashcardsCleanup(`Failed to cleanup flashcard deck ${deck.id}`, error);
+  }
+}
+
+export async function cleanupFlashcardsRunRecords(
+  request: APIRequestContext,
+  runId: string
+): Promise<void> {
+  try {
+    await assertFlashcardsBackendReady(request);
+  } catch (error) {
+    warnFlashcardsCleanup(`Skipping cleanup for ${runId}; backend preflight failed`, error);
+    return;
+  }
+
+  let cardResponse;
+  try {
+    cardResponse = await request.get(
+      flashcardsApiUrl(
+        `/api/v1/flashcards?q=${encodeURIComponent(runId)}&limit=1000&due_status=all`
+      ),
+      { headers: flashcardsApiHeaders() }
+    );
+  } catch (error) {
+    warnFlashcardsCleanup(`Failed to list flashcards for cleanup run ${runId}`, error);
+    return;
+  }
+
+  if (cardResponse.ok()) {
+    const payload = (await cardResponse.json().catch(() => ({}))) as {
+      items?: FlashcardsCleanupCard[];
+    };
+    const cards = Array.isArray(payload.items) ? payload.items : [];
+    await Promise.allSettled(
+      cards
+        .filter(
+          card =>
+            startsWithFlashcardsRunId(card.front, runId) ||
+            startsWithFlashcardsRunId(card.back, runId) ||
+            card.tags?.some(tag => startsWithFlashcardsRunId(tag, runId))
+        )
+        .map(card => cleanupFlashcardCard(request, card))
+    );
+  } else {
+    warnFlashcardsCleanup(
+      `Failed to list flashcards for cleanup run ${runId}: ${cardResponse.status()} ${await cardResponse.text()}`
+    );
+  }
+
+  let deckResponse;
+  try {
+    deckResponse = await request.get(
+      flashcardsApiUrl('/api/v1/flashcards/decks?limit=1000&include_deleted=false'),
+      { headers: flashcardsApiHeaders() }
+    );
+  } catch (error) {
+    warnFlashcardsCleanup(`Failed to list decks for cleanup run ${runId}`, error);
+    return;
+  }
+
+  if (!deckResponse.ok()) {
+    warnFlashcardsCleanup(
+      `Failed to list decks for cleanup run ${runId}: ${deckResponse.status()} ${await deckResponse.text()}`
+    );
+    return;
+  }
+
+  const decks = (await deckResponse.json().catch(() => [])) as FlashcardsCleanupDeck[];
+  if (!Array.isArray(decks)) return;
+
+  await Promise.allSettled(
+    decks
+      .filter(deck => startsWithFlashcardsRunId(deck.name, runId))
+      .map(deck => cleanupFlashcardDeck(request, deck))
+  );
+}
 
 export class FlashcardsPage extends BasePage {
   constructor(page: Page) {
@@ -78,6 +306,10 @@ export class FlashcardsPage extends BasePage {
     return this.page.getByRole('tab', { name: /scheduler/i });
   }
 
+  get schedulerEmptyPreview(): Locator {
+    return this.page.locator('[data-testid="flashcards-scheduler-empty-preview"]');
+  }
+
   get templatesCreateButton(): Locator {
     return this.page.getByRole('button', { name: /create template/i });
   }
@@ -114,18 +346,6 @@ export class FlashcardsPage extends BasePage {
 
   get reviewModeToggle(): Locator {
     return this.page.locator('[data-testid="flashcards-review-mode-toggle"]');
-  }
-
-  get reviewModeCramOption(): Locator {
-    return this.reviewCramModeOption;
-  }
-
-  get reviewDueOnlyModeOption(): Locator {
-    return this.reviewModeToggle.getByText('Due only', { exact: true });
-  }
-
-  get reviewCramModeOption(): Locator {
-    return this.reviewModeToggle.getByText('Cram', { exact: true });
   }
 
   get reviewCramTagInput(): Locator {
@@ -317,7 +537,7 @@ export class FlashcardsPage extends BasePage {
   }
 
   get editDrawer(): Locator {
-    return this.page.getByRole('dialog', { name: 'Edit Flashcard' }).last();
+    return this.page.getByRole('dialog', { name: 'Edit Card' }).last();
   }
 
   get editDrawerAdditionalFieldsToggle(): Locator {
@@ -427,15 +647,19 @@ export class FlashcardsPage extends BasePage {
   }
 
   getActiveSelectOption(optionName: string, exact = false): Locator {
+    const optionText = exact
+      ? new RegExp(`^\\s*${escapeRegExp(optionName)}\\s*$`)
+      : optionName;
+
     return this.page
-      .locator('.ant-select-dropdown')
-      .filter({ has: this.page.getByRole('option', { name: optionName, exact }) })
-      .locator('[role="option"]')
-      .filter({ hasText: optionName })
+      .locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden):visible .ant-select-item-option-content')
+      .filter({ hasText: optionText })
       .first();
   }
 
   async selectManageDeckByName(deckName: string): Promise<void> {
+    const selectedDeck = this.manageDeckSelect.getByText(deckName, { exact: true });
+    if (await selectedDeck.isVisible().catch(() => false)) return;
     await this.manageDeckSelect.click({ force: true });
     const deckOption = this.getActiveSelectOption(deckName);
     await expect(deckOption).toBeVisible({ timeout: 10_000 });
@@ -443,10 +667,13 @@ export class FlashcardsPage extends BasePage {
   }
 
   async selectReviewDeckByName(deckName: string): Promise<void> {
-    await this.reviewDeckSelect.click({ force: true });
+    const selectedDeck = this.reviewDeckSelect.getByText(deckName, { exact: true });
+    if (await selectedDeck.isVisible()) return;
+    await this.reviewDeckSelect.click();
     const deckOption = this.getActiveSelectOption(deckName);
     await expect(deckOption).toBeVisible({ timeout: 10_000 });
     await deckOption.click();
+    await expect(selectedDeck).toBeVisible({ timeout: 10_000 });
   }
 
   async selectManageWorkspaceById(workspaceId: string): Promise<void> {
@@ -463,10 +690,19 @@ export class FlashcardsPage extends BasePage {
   }
 
   async selectCreateDrawerDeckByName(deckName: string): Promise<void> {
+    const selectedDeck = this.createDrawerDeckSelect.getByText(deckName, { exact: true });
+    if (await selectedDeck.isVisible().catch(() => false)) return;
+    await this.createDrawerDeckSelect.scrollIntoViewIfNeeded();
     await this.createDrawerDeckSelect.click({ force: true });
     const deckOption = this.getActiveSelectOption(deckName);
     await expect(deckOption).toBeVisible({ timeout: 10_000 });
     await deckOption.click();
+  }
+
+  async selectVisibleDropdownOption(optionName: string): Promise<void> {
+    const option = this.getActiveSelectOption(optionName, true);
+    await expect(option).toBeVisible({ timeout: 10_000 });
+    await option.click();
   }
 
   async selectImportFormat(formatLabel: string): Promise<void> {
@@ -488,11 +724,12 @@ export class FlashcardsPage extends BasePage {
   }
 
   async setReviewMode(mode: 'due' | 'cram'): Promise<void> {
-    if (mode === 'cram') {
-      await this.reviewCramModeOption.click({ force: true });
-    } else {
-      await this.reviewDueOnlyModeOption.click({ force: true });
-    }
+    const label = mode === 'cram' ? 'Cram' : 'Due only';
+    const radio = this.reviewModeToggle.getByRole('radio', { name: label, exact: true });
+    // A newly selected deck can still be moving the adjacent Browse cards button.
+    if (await radio.isChecked()) return;
+    await this.reviewModeToggle.getByText(label, { exact: true }).click();
+    await expect(radio).toBeChecked();
   }
 
   getReviewRatingButton(key: '1' | '2' | '3' | '4'): Locator {
@@ -500,7 +737,17 @@ export class FlashcardsPage extends BasePage {
   }
 
   async openManageFlashcardEdit(cardUuid: string): Promise<void> {
-    await this.getManageFlashcardEditButton(cardUuid).click({ force: true });
+    const editButton = this.getManageFlashcardEditButton(cardUuid);
+    await editButton.scrollIntoViewIfNeeded();
+    await editButton.click();
+    const drawerOpened = await this.editDrawer
+      .waitFor({ state: 'visible', timeout: 1_000 })
+      .then(() => true)
+      .catch(() => false);
+    if (drawerOpened) return;
+    await this.getManageFlashcardRow(cardUuid).click();
+    await this.page.keyboard.press('Enter');
+    await expect(this.editDrawer).toBeVisible({ timeout: 10_000 });
   }
 
   // -- Tab Navigation --------------------------------------------------------

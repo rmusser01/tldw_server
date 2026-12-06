@@ -1,13 +1,13 @@
 # Graphing-Notes-PRD
 
-Status: Draft (MVP scope agreed; partial implementation in progress)
+Status: Implemented (bounded graph workspace and reviewable suggestions)
 Owner: Notes/RAG Team
-Last updated: 2026-02-08 (review findings appended)
+Last updated: 2026-08-28
 Target Release: v0.2.x
 
 ## 1. Problem Statement
 
-Users want to visually explore how their notes relate to each other (links, tags, sources, and later similarity) to discover structure, navigate context, and spot clusters. Today there is no server-side API to compute and deliver a graph; clients must approximate via multiple calls and local joins.
+Users want to visually explore how their notes relate to each other (links, tags, sources, and later similarity) to discover structure, navigate context, and spot clusters. The product now provides bounded server-side graph APIs, a shared WebUI/extension graph workspace, and explicitly reviewable related-note and tag suggestions.
 
 ## 2. Goals
 
@@ -23,6 +23,10 @@ Users want to visually explore how their notes relate to each other (links, tags
 - Similarity edges (embedding kNN), NER/topic edges, or real-time graph streaming (WebSocket). These appear in Phase 2+.
 - Chunk/paragraph-level graphing; MVP is note-level only.
 - Cross-user graphs or public graph publishing.
+- Embedding indexing and semantic edges are deferred to TASK-13134.
+- Automatic background organization is deferred to TASK-13135.
+- Library-wide recurring themes are deferred to TASK-13136.
+- Saved graph views and layouts are deferred to TASK-13137.
 
 ## 4. Users and Use Cases
 
@@ -71,27 +75,20 @@ MVP includes:
 - Edge types: `manual` (explicit), `wikilink`, `backlink`, `tag_membership` (note↔tag), `source_membership` (note↔source).
 - Clique mode: Optional conversion of co-membership into note↔note edges (off by default in MVP).
 
-## 7a. Implementation Status (as of 2026-02-08)
+## 7a. Implementation Status (as of 2026-08-28)
 
 | Component | Status | Notes |
 |-----------|--------|-------|
-| DB table `note_edges` (V8→V9 migration) | **Done** | `ChaChaNotes_DB.py` — full schema, indexes, unique constraint |
-| DB methods (`create_manual_note_edge`, `delete_manual_note_edge`) | **Done** | Canonicalization, self-loop prevention, sync logging |
-| Pydantic schemas (`notes_graph.py`) | **Done** | All models defined: `NoteGraphRequest`, `NoteGraphResponse`, `NoteLinkCreate`, `GraphNode`, `GraphEdge`, enums |
-| Privilege catalog entries | **Done** | `notes.graph.read`, `.write`, `.suggest` in `privilege_catalog.yaml` |
-| Permission constants | **Done** | Exported from `permissions.py` |
-| Router registration in `main.py` | **Done** | Conditional inclusion in full app |
-| `POST /notes/{note_id}/links` | **Done** | Full implementation with RBAC, canonicalization, duplicate detection |
-| `DELETE /notes/links/{edge_id}` | **Stub** | Endpoint exists, returns placeholder response |
-| `GET /notes/graph` | **Stub** | Returns empty graph with limits metadata; no BFS/derived edges |
-| `GET /notes/{note_id}/neighbors` | **Stub** | Returns empty graph (radius=1 implied) |
-| BFS expansion / derived edge computation | **Not started** | Core graph generation logic |
-| Wikilink/backlink content parsing | **Not started** | No `[[id:UUID]]` or `[[Title]]` detection implemented |
-| Graph caching layer | **Not started** | No graph-specific cache |
-| Cytoscape format output | **Not started** | Schema exists but no formatter |
-| Tests | **Partial** | RBAC + link-create integration tests exist; no graph-generation tests |
+| Authoritative graph API | **Done** | Bounded default/Cytoscape responses, focused neighbors, filters, truncation, and revision-bound cursors |
+| Canonical manual links | **Done** | Owner-scoped create/list/detail/update/delete/restore through the Notes Sync mutation domain |
+| Derived projections | **Done** | Persisted wikilink/backlink projection, tag/source membership, rebuild readiness, and lifecycle hooks |
+| Cache and pruning | **Done** | Principal-free cache keys, deterministic expansion, degree/node/edge caps, and radius-2 limits |
+| Shared graph workspace | **Done** | One shared WebUI/extension Notes implementation with Canvas and accessible Relationships modes |
+| Reviewable suggestions | **Done** | Capability disclosure, bounded lexical grounding, one-attempt Jobs worker, provisional overlays, explicit decisions, and receipt-gated publication |
+| Authorization | **Done** | `notes.graph.read`, `notes.graph.write`, `notes.graph.suggest`, `notes` token scope, and owner/dataset isolation |
+| Verification | **Done** | Unit/integration/property/evaluation coverage plus desktop, 320px, high-scale, reflow, and extension browser gates |
 
-**Summary**: Plumbing (DB, schemas, auth, routing, manual link CRUD) is done. Core graph computation — BFS expansion, derived edge generation, pruning, pagination, caching — is entirely unimplemented.
+**Summary**: The bounded authoritative graph and reviewable suggestion rollout is implemented. Suggestions are provisional review state, never a new authoritative edge type. Accepting a suggestion delegates to the existing canonical link or keyword relationship coordinator.
 
 ## 8. Data Model Changes
 
@@ -237,6 +234,14 @@ Sane defaults (configurable):
 - `NOTES_GRAPH_MAX_DEGREE=40`
 - `NOTES_GRAPH_DEFAULT_RADIUS=1`
 - Per-type soft caps within max_nodes: note≤250, tag≤75, source≤50 (subject to tuning). These are ceilings within the global `max_nodes`.
+- `NOTES_GRAPH_ALL_NOTES_NOTE_CAP=500` (NL-11, 2026-11): the largest library, in active notes, that a graph with no `center_note_id` shows.
+
+Graphs with no focus note (All notes, or a `tag`/`source` filter), NL-11:
+- They may hold every note under the All-notes cap, so their node budget is the cap plus room for tags and sources (500 + 75 + 50 = 625 by default) and their edge budget is 4 links per node (2,500). The note soft cap of 250 does not apply to them.
+- A seedless request is refused when the library is over the cap (unless `allow_heavy`), or when its `max_nodes` is below the library size; the error says which.
+- A `tag` or `source` filter shows exactly the notes with that tag or source: the seeds are not expanded, so untagged neighbours never appear or push tagged notes out. Links among the seeds, and tag and source nodes, are kept.
+- An operator who sets `NOTES_GRAPH_MAX_NODES` or `NOTES_GRAPH_MAX_EDGES` below these budgets keeps that limit: the budgets shrink to it, and the All-notes cap shrinks to `NOTES_GRAPH_MAX_NODES`, which `all_notes_note_cap` reports.
+- `all_notes_note_cap` is the cap an All-notes request would honour. It is not clamped to the reporting response's own `max_nodes`.
 
 Enforcement model:
 - Expansion uses BFS layers from `center_note_id` (or a filtered seed set), enforcing `max_degree` per node at expansion time, with deterministic ordering.
@@ -245,6 +250,8 @@ Enforcement model:
 
 Pruning order when over limits:
 - Co-membership cliques (if enabled) → low-weight tag/source edges → older wikilinks → manual links last.
+- Each page reports degree, tag count and primary source from its retained edges. A page with `max_edges=0` contains nodes with degree zero. Tag count and primary source are absent or null when the page contains no corresponding membership.
+- A focused page repeats the center. Its cursor advances from the first neighbor that did not fit the page's note limit. If only the center fits, the response reports truncation and has no continuation. Each page contains edges between nodes present on that page.
 
 Cursor semantics:
 - Always return truncation metadata and a `cursor` when pruning occurs. The cursor encodes the last expanded layer and position, supporting stable continuation with the ordering above.
@@ -263,6 +270,7 @@ Config keys (env → config.txt → defaults):
 - `NOTES_GRAPH_MAX_NODES=300`
 - `NOTES_GRAPH_MAX_EDGES=1200`
 - `NOTES_GRAPH_MAX_DEGREE=40`
+- `NOTES_GRAPH_ALL_NOTES_NOTE_CAP=500` (the knob for graphs with no focus note; see section 10)
 - `NOTES_GRAPH_DEFAULT_RADIUS=1`
 - `NOTES_GRAPH_POPULAR_TAG_CUTOFF=0.15` (ignore tags used by >15% of notes for tag edges)
 - `NOTES_GRAPH_CLIQUE_MIN_SHARED_TAGS=2` (used only if clique mode is added later)
@@ -307,6 +315,7 @@ Token scopes:
 Resolution details:
 - Wikilinks: `[[id:UUID]]` resolves directly. `[[Title]]` resolution prefers (1) exact title match in the same notebook/folder, (2) most recently updated note with that title, then (3) lowest UUID as final tie-breaker. Unresolved titles do not emit edges in MVP.
   - **Review note**: The ChaChaNotes DB may not currently have a "notebook/folder" concept. If it does not, rule (1) is inapplicable. For MVP, consider requiring `[[id:UUID]]` for unambiguous linking and deferring title-based resolution (`[[Title]]`) until notebook scoping exists. Common titles like "TODO" or "Notes" would otherwise produce spurious edges.
+  - **As implemented (2026-10, UX review NE-02 / #3110, decision D2)**: both forms are accepted. `[[Title]]` matches the owner's live notes, ignoring case and extra whitespace, and never the linking note. Several matches resolve to an exact-case title, then the oldest note, then the lowest id. "Oldest" replaces "most recently updated" so that editing or creating a duplicate does not re-route existing links. Unresolved titles emit no edge. See `tldw_Server_API/app/core/Notes_Graph/README.md` ("Wikilink Resolution").
 - Popular tag cutoff: apply both relative and absolute thresholds. Ignore tags used by > `NOTES_GRAPH_POPULAR_TAG_CUTOFF` of notes AND with usage count ≥ 10 (default) to avoid over-pruning on small datasets.
   - **Review note**: For a user with 20 notes, a tag on 3 notes hits 15%. The absolute floor of 10 helps but consider raising it to ~25, or making `NOTES_GRAPH_POPULAR_TAG_ABSOLUTE_MIN` a separate config key (default 25) to avoid over-pruning on moderate datasets.
 - Source nodes: represent primary content origin (e.g., `source:yt:<video_id>`, `source:url:<domain>`). ID format is implementation-defined but must be stable; expose human-readable `label`.

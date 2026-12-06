@@ -23,9 +23,13 @@ class _NoopTelemetry:
         _operation_name: str,
         _attributes: dict[str, Any] | None = None,
     ) -> Any:
-        class _Context:
-            def __enter__(self) -> None:
+        class _Span:
+            def set_attribute(self, _key: str, _value: Any) -> None:
                 return None
+
+        class _Context:
+            def __enter__(self) -> _Span:
+                return _Span()
 
             def __exit__(self, *_exc_info: Any) -> None:
                 return None
@@ -42,6 +46,10 @@ def _protocol_dependencies(*, tool_catalog_provider: Any) -> SimpleNamespace:
         telemetry_provider=_NoopTelemetry(),
         redis_client_factory=lambda **_kwargs: None,
         tool_catalog_provider=tool_catalog_provider,
+        effective_policy_resolver=object(),
+        approval_evaluator=object(),
+        path_scope_enforcer=object(),
+        external_access_evaluator=object(),
     )
 
 
@@ -99,7 +107,7 @@ async def test_protocol_catalog_resolution_uses_injected_provider() -> None:
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_protocol_catalog_provider_failure_honors_strict_mode() -> None:
+async def test_protocol_catalog_provider_failure_fails_closed_by_default() -> None:
     from tldw_Server_API.app.core.MCP_unified.protocol import MCPProtocol, RequestContext
 
     class _FailingToolCatalogProvider:
@@ -123,13 +131,23 @@ async def test_protocol_catalog_provider_failure_honors_strict_mode() -> None:
         {"catalog": "A"},
         ctx,
     )
+    fail_open = await proto._resolve_catalog_tool_names(  # noqa: SLF001
+        {"catalog": "A", "catalog_fail_open": True},
+        ctx,
+    )
     strict = await proto._resolve_catalog_tool_names(  # noqa: SLF001
         {"catalog": "A", "catalog_strict": True},
         ctx,
     )
+    strict_fail_open = await proto._resolve_catalog_tool_names(  # noqa: SLF001
+        {"catalog": "A", "catalog_strict": True, "catalog_fail_open": True},
+        ctx,
+    )
 
-    assert non_strict is None
+    assert non_strict == set()
+    assert fail_open is None
     assert strict == set()
+    assert strict_fail_open == set()
 
 
 @pytest.mark.unit
@@ -264,6 +282,162 @@ async def test_protocol_tools_list_catalog_filter(monkeypatch):
     names = {t.get("name") for t in tools}
     assert "media.search" in names
     assert "ingest_media" not in names  # filtered out by catalog
+    assert result.get("_meta", {}).get("catalog", {}).get("status") == "resolved"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_protocol_tools_list_unresolved_catalog_returns_empty_with_meta(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unresolved catalog filters should return no tools and explicit metadata."""
+    os.environ["TEST_MODE"] = "true"
+
+    from tldw_Server_API.app.core.MCP_unified.protocol import MCPProtocol, RequestContext
+
+    class _ToolCatalogProvider:
+        """Catalog provider that simulates an unresolved catalog lookup."""
+
+        async def resolve_tool_names(
+            self,
+            *,
+            catalog_name: str | None,
+            catalog_id: Any,
+            metadata: dict[str, Any],
+            strict: bool,
+        ) -> set[str] | None:
+            del catalog_name, catalog_id, metadata, strict
+            return None
+
+    class _ModuleStub:
+        """Module stub with two discoverable media tools."""
+
+        name = "Media"
+
+        async def get_tools(self) -> list[dict[str, Any]]:
+            """Return tools that should be hidden when the catalog is unresolved."""
+            return [
+                {"name": "media.search", "inputSchema": {"type": "object"}},
+                {"name": "ingest_media", "inputSchema": {"type": "object"}},
+            ]
+
+    class _RegistryStub:
+        """Registry stub exposing the media module."""
+
+        async def get_all_modules(self) -> dict[str, Any]:
+            """Return registered modules for tools/list."""
+            return {"media": _ModuleStub()}
+
+    monkeypatch.setenv("MCP_ENABLE_MEDIA_MODULE", "false")
+    monkeypatch.setenv("MCP_MODULES", "")
+
+    proto = MCPProtocol(dependencies=_protocol_dependencies(tool_catalog_provider=_ToolCatalogProvider()))
+    proto.module_registry = _RegistryStub()
+
+    async def _allow_mod(*_args: Any, **_kwargs: Any) -> bool:
+        """Allow all module discovery in this test."""
+        return True
+
+    async def _allow_tool(*_args: Any, **_kwargs: Any) -> bool:
+        """Allow all tool discovery in this test."""
+        return True
+
+    proto._has_module_permission = _allow_mod  # type: ignore
+    proto._has_tool_permission = _allow_tool  # type: ignore
+
+    ctx = RequestContext(request_id="catalog-miss", user_id="1", client_id="unit", metadata={})
+    result = await proto._handle_tools_list({"catalog": "typo-catalog"}, ctx)
+
+    assert result.get("tools") == []
+    assert result.get("_meta", {}).get("catalog") == {
+        "status": "unresolved",
+        "filtered": True,
+        "toolCount": 0,
+        "hint": "Check catalog name/id or remove the catalog filter.",
+    }
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_protocol_catalog_strict_overrides_fail_open_for_unresolved_catalog(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Strict catalog lookup should still fail closed when fail-open is also requested."""
+    os.environ["TEST_MODE"] = "true"
+
+    from tldw_Server_API.app.core.MCP_unified.protocol import MCPProtocol, RequestContext
+
+    class _ToolCatalogProvider:
+        """Catalog provider that exposes whether strict was forwarded."""
+
+        def __init__(self) -> None:
+            """Track strict values passed by the protocol."""
+            self.strict_values: list[bool] = []
+
+        async def resolve_tool_names(
+            self,
+            *,
+            catalog_name: str | None,
+            catalog_id: Any,
+            metadata: dict[str, Any],
+            strict: bool,
+        ) -> set[str] | None:
+            """Return strict-mode empty sets and fail-open None otherwise."""
+            del catalog_name, catalog_id, metadata
+            self.strict_values.append(strict)
+            return set() if strict else None
+
+    class _ModuleStub:
+        """Module stub with tools that strict catalog lookup should hide."""
+
+        name = "Media"
+
+        async def get_tools(self) -> list[dict[str, Any]]:
+            """Return tools that should be hidden when strict lookup cannot resolve."""
+            return [
+                {"name": "media.search", "inputSchema": {"type": "object"}},
+                {"name": "ingest_media", "inputSchema": {"type": "object"}},
+            ]
+
+    class _RegistryStub:
+        """Registry stub exposing the media module."""
+
+        async def get_all_modules(self) -> dict[str, Any]:
+            """Return registered modules for tools/list."""
+            return {"media": _ModuleStub()}
+
+    monkeypatch.setenv("MCP_ENABLE_MEDIA_MODULE", "false")
+    monkeypatch.setenv("MCP_MODULES", "")
+
+    provider = _ToolCatalogProvider()
+    proto = MCPProtocol(dependencies=_protocol_dependencies(tool_catalog_provider=provider))
+    proto.module_registry = _RegistryStub()
+
+    async def _allow_mod(*_args: Any, **_kwargs: Any) -> bool:
+        """Allow all module discovery in this test."""
+        return True
+
+    async def _allow_tool(*_args: Any, **_kwargs: Any) -> bool:
+        """Allow all tool discovery in this test."""
+        return True
+
+    proto._has_module_permission = _allow_mod  # type: ignore
+    proto._has_tool_permission = _allow_tool  # type: ignore
+
+    ctx = RequestContext(request_id="catalog-fail-open", user_id="1", client_id="unit", metadata={})
+    result = await proto._handle_tools_list(
+        {"catalog": "typo-catalog", "catalog_strict": True, "catalog_fail_open": True},
+        ctx,
+    )
+
+    assert provider.strict_values == [True]
+    assert result.get("tools") == []
+    assert result.get("_meta", {}).get("catalog") == {
+        "status": "unresolved",
+        "filtered": True,
+        "toolCount": 0,
+        "hint": "Check catalog name/id or remove the catalog filter.",
+    }
 
 
 @pytest.mark.unit
@@ -436,7 +610,7 @@ async def test_protocol_catalog_resolution_precedence(monkeypatch):
     names_global = {t.get("name") for t in res_global.get("tools", [])}
     assert names_global == {"global.only"}
 
-    # unresolved catalog (fetchone returns None for all): fail-open (no filter)
+    # unresolved catalog (fetchone returns None for all): fail closed with explicit metadata
     class _PoolNone:
         async def fetchone(self, *a, **k):
             return None
@@ -446,7 +620,8 @@ async def test_protocol_catalog_resolution_precedence(monkeypatch):
     monkeypatch.setattr(db_mod, "get_db_pool", lambda: _PoolNone())
     res_unres = await proto._handle_tools_list({"catalog": "missing"}, ctx_global)
     names_unres = {t.get("name") for t in res_unres.get("tools", [])}
-    assert names_unres == {"team.only", "org.only", "global.only"}
+    assert names_unres == set()
+    assert res_unres.get("_meta", {}).get("catalog", {}).get("status") == "unresolved"
 
 
 @pytest.mark.unit
@@ -508,3 +683,92 @@ async def test_protocol_resources_list_uses_catalog_filter(monkeypatch):
     uris = {res.get("uri") for res in result.get("resources", [])}
     assert "allowed://one" in uris
     assert "blocked://one" not in uris
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_catalog_membership_does_not_grant_rag_execute_permission() -> None:
+    from tldw_Server_API.app.core.MCP_unified.modules.base import BaseModule, ModuleConfig, create_tool_definition
+    from tldw_Server_API.app.core.MCP_unified.modules.registry import ModuleRegistry
+    from tldw_Server_API.app.core.MCP_unified.protocol import MCPProtocol, MCPRequest, RequestContext
+
+    class _ToolCatalogProvider:
+        async def resolve_tool_names(
+            self,
+            *,
+            catalog_name: str | None,
+            catalog_id: Any,
+            metadata: dict[str, Any],
+            strict: bool,
+        ) -> set[str]:
+            del catalog_name, catalog_id, metadata, strict
+            return {"rag.search", "rag.answer", "knowledge.search"}
+
+    class _RagModuleStub(BaseModule):
+        async def on_initialize(self) -> None:
+            return None
+
+        async def on_shutdown(self) -> None:
+            return None
+
+        async def check_health(self) -> dict[str, bool]:
+            return {"ok": True}
+
+        async def get_tools(self) -> list[dict[str, Any]]:
+            return [
+                create_tool_definition(
+                    name="rag.search",
+                    description="RAG search",
+                    parameters={"properties": {"query": {"type": "string"}}, "required": ["query"]},
+                    metadata={"category": "search", "readOnlyHint": True},
+                ),
+                create_tool_definition(
+                    name="rag.answer",
+                    description="RAG answer",
+                    parameters={"properties": {"query": {"type": "string"}}, "required": ["query"]},
+                    metadata={"category": "rag_generation", "readOnlyHint": True},
+                ),
+            ]
+
+        def validate_tool_arguments(self, tool_name: str, arguments: dict[str, Any]) -> None:
+            del tool_name
+            if "query" not in arguments:
+                raise ValueError("query required")
+
+        async def execute_tool(
+            self,
+            tool_name: str,
+            arguments: dict[str, Any],
+            context: RequestContext | None = None,
+        ) -> dict[str, str]:
+            del arguments, context
+            return {"tool": tool_name}
+
+    registry = ModuleRegistry()
+    await registry.register_module("rag", _RagModuleStub, ModuleConfig(name="rag"))
+    proto = MCPProtocol(dependencies=_protocol_dependencies(tool_catalog_provider=_ToolCatalogProvider()))
+    proto.module_registry = registry
+
+    async def _allow_module(_context: RequestContext, _module_id: str) -> bool:
+        return True
+
+    async def _deny_answer(_context: RequestContext, tool_name: str, **_kwargs: Any) -> bool:
+        return tool_name != "rag.answer"
+
+    proto._has_module_permission = _allow_module  # type: ignore[method-assign]
+    proto._has_tool_permission = _deny_answer  # type: ignore[method-assign]
+
+    ctx = RequestContext(request_id="rag-catalog", user_id="1", client_id="unit")
+    listed = await proto._handle_tools_list({"catalog": "library-rag", "catalog_strict": True}, ctx)
+    by_name = {tool["name"]: tool for tool in listed["tools"]}
+
+    assert set(by_name) == {"rag.search", "rag.answer"}  # nosec B101
+    assert by_name["rag.search"]["canExecute"] is True  # nosec B101
+    assert by_name["rag.answer"]["canExecute"] is False  # nosec B101
+
+    denied = await proto.process_request(
+        MCPRequest(method="tools/call", params={"name": "rag.answer", "arguments": {"query": "q"}}, id=1),
+        ctx,
+    )
+
+    assert denied.error is not None  # nosec B101

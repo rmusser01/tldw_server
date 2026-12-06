@@ -7,7 +7,16 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from tldw_Server_API.app.core.http_client import fetch_json
+from tldw_Server_API.app.core.exceptions import ThirdPartyHTTPStatusError
+from tldw_Server_API.app.core.Third_Party._http_helpers import (
+    fetch_json_checked,
+)
+
+from ._publication_years import publication_year_bounds
+
+
+def fetch_json(**kwargs: Any) -> Any:
+    return fetch_json_checked(**kwargs)
 
 
 def _missing_key_error() -> str:
@@ -71,21 +80,22 @@ def search_springer(
         if journal:
             # Field often called 'journal' in examples; alternatively 'publicationName'
             q_parts.append(f"journal:\"{journal}\"")
-        if from_year or to_year:
-            lo = from_year or to_year
-            hi = to_year or from_year
-            if lo and hi and hi < lo:
-                lo, hi = hi, lo
-            if lo and hi:
-                q_parts.append(f"year:{lo}-{hi}")
-            elif lo:
-                q_parts.append(f"year:{lo}")
+        start, end = publication_year_bounds(from_year, to_year)
+        query = " AND ".join(q_parts)
+        if start is not None or end is not None:
+            # Springer accepts field constraints after a grouped Boolean search.
+            terms = [f"({query})"] if query else []
+            if start is not None:
+                terms.append(f"datefrom:{start:04d}-01-01")
+            if end is not None:
+                terms.append(f"dateto:{end:04d}-12-31")
+            query = " ".join(terms)
 
         params: dict[str, Any] = {
             "api_key": api_key,
             "p": limit,
             "s": offset,
-            "q": " AND ".join(q_parts) if q_parts else "*",
+            "q": query or "*",
         }
         data = fetch_json(method="GET", url=BASE_URL, params=params, timeout=20)
         message = data.get("result") or []
@@ -99,6 +109,8 @@ def search_springer(
         records = data.get("records") or []
         items = [_normalize_record(rec) for rec in records]
         return items, total, None
+    except ThirdPartyHTTPStatusError as exc:
+        return None, 0, f"Springer API HTTP Error: {exc.status_code}"
     except TimeoutError:
         return None, 0, "Springer request timed out."
     except Exception:
@@ -121,6 +133,10 @@ def get_springer_by_doi(doi: str) -> tuple[dict | None, str | None]:
         if not records:
             return None, None
         return _normalize_record(records[0]), None
+    except ThirdPartyHTTPStatusError as exc:
+        if exc.status_code == 404:
+            return None, None
+        return None, f"Springer API HTTP Error: {exc.status_code}"
     except TimeoutError:
         return None, "Springer request timed out."
     except Exception:

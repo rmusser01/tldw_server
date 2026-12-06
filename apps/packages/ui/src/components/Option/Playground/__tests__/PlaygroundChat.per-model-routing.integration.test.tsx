@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import React from "react"
-import { render, screen, within } from "@testing-library/react"
+import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { PlaygroundChat } from "../PlaygroundChat"
+
+const deleteCallbacks = vi.hoisted(() => new Map<string, () => unknown>())
 
 const useMessageOptionState = vi.hoisted(() => ({
   value: {
@@ -94,7 +96,11 @@ const useMessageOptionState = vi.hoisted(() => ({
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, defaultValue?: string, options?: Record<string, unknown>) => {
+    t: (
+      key: string,
+      defaultValue?: string,
+      options?: Record<string, unknown>
+    ) => {
       const template = defaultValue || key
       if (!options) {
         return template
@@ -107,9 +113,15 @@ vi.mock("react-i18next", () => ({
   })
 }))
 
-vi.mock("@tanstack/react-query", () => ({
-  useQuery: () => ({ data: [] })
-}))
+vi.mock("@tanstack/react-query", async (original) => {
+  const actual = await original<typeof import("@tanstack/react-query")>()
+  const queryClient = new actual.QueryClient()
+  return {
+    ...actual,
+    useQueryClient: () => queryClient,
+    useQuery: () => ({ data: [] })
+  }
+})
 
 vi.mock("@plasmohq/storage/hook", () => ({
   useStorage: () => [false]
@@ -141,14 +153,29 @@ vi.mock("./PlaygroundEmpty", () => ({
 }))
 
 vi.mock("@/components/Common/Playground/Message", () => ({
-  PlaygroundMessage: (props: { message: string }) => (
-    <div data-testid="playground-message-mock">{props.message}</div>
-  )
+  PlaygroundMessage: (props: {
+    message: string
+    onNewBranch?: () => void
+    onDeleteMessage?: () => unknown
+  }) => {
+    if (props.onDeleteMessage)
+      deleteCallbacks.set(props.message, props.onDeleteMessage)
+    return (
+      <div data-testid="playground-message-mock">
+        {props.message}
+        <button onClick={props.onNewBranch}>Fork this message</button>
+      </div>
+    )
+  }
 }))
 
 const getCardElements = async (modelKey: "model-a" | "model-b") => {
+  // The compare cluster is a lazy chunk; its first cold import can outlast
+  // findBy's 1s default on a loaded machine.
   const identity = await screen.findByTestId(
-    `compare-model-identity-cluster-1-${modelKey}`
+    `compare-model-identity-cluster-1-${modelKey}`,
+    {},
+    { timeout: 5_000 }
   )
   const card = identity.closest('[role="article"]') as HTMLElement | null
   if (!card) {
@@ -174,7 +201,9 @@ describe("PlaygroundChat per-model mini composer routing", () => {
     await user.type(input, "follow-up for model a")
     await user.click(send)
 
-    expect(useMessageOptionState.value.sendPerModelReply).toHaveBeenCalledTimes(1)
+    expect(useMessageOptionState.value.sendPerModelReply).toHaveBeenCalledTimes(
+      1
+    )
     expect(useMessageOptionState.value.sendPerModelReply).toHaveBeenCalledWith({
       clusterId: "cluster-1",
       modelId: "model-a",
@@ -196,7 +225,9 @@ describe("PlaygroundChat per-model mini composer routing", () => {
 
     await user.click(modelA.send)
 
-    expect(useMessageOptionState.value.sendPerModelReply).toHaveBeenNthCalledWith(1, {
+    expect(
+      useMessageOptionState.value.sendPerModelReply
+    ).toHaveBeenNthCalledWith(1, {
       clusterId: "cluster-1",
       modelId: "model-a",
       message: "alpha"
@@ -206,12 +237,126 @@ describe("PlaygroundChat per-model mini composer routing", () => {
 
     await user.click(modelB.send)
 
-    expect(useMessageOptionState.value.sendPerModelReply).toHaveBeenNthCalledWith(2, {
+    expect(
+      useMessageOptionState.value.sendPerModelReply
+    ).toHaveBeenNthCalledWith(2, {
       clusterId: "cluster-1",
       modelId: "model-b",
       message: "beta"
     })
-    expect(useMessageOptionState.value.sendPerModelReply).toHaveBeenCalledTimes(2)
+    expect(useMessageOptionState.value.sendPerModelReply).toHaveBeenCalledTimes(
+      2
+    )
     expect(modelB.input.value).toBe("")
   })
 })
+
+it("individual comparison response forks carry stable model-qualified boundaries", async () => {
+  const user = userEvent.setup()
+  render(<PlaygroundChat />)
+  const { card } = await getCardElements("model-a")
+  await user.click(
+    within(card).getByRole("button", { name: "Fork this message" })
+  )
+  expect(useMessageOptionState.value.createChatBranch).toHaveBeenCalledWith(
+    "c1-a",
+    { model_id: "model-a", cluster_id: "cluster-1" },
+    expect.any(Function)
+  )
+})
+it.each(["blocked", "partial", "unknown"])(
+  "%s comparison result does not leave compare mode or adopt a candidate child",
+  async (state) => {
+    useMessageOptionState.value.createCompareBranch.mockResolvedValue({
+      state,
+      operation_id: "op",
+      owner_key: "owner",
+      code: "failed",
+      candidate_child_id: "candidate"
+    })
+    useMessageOptionState.value.setCompareMode.mockClear()
+    useMessageOptionState.value.setCompareSplitChat.mockClear()
+    const user = userEvent.setup()
+    render(<PlaygroundChat />)
+    const { card } = await getCardElements("model-a")
+    await user.click(
+      within(card).getByRole("button", { name: "Open as full chat" })
+    )
+    expect(useMessageOptionState.value.setCompareMode).not.toHaveBeenCalled()
+    expect(
+      useMessageOptionState.value.setCompareSplitChat
+    ).not.toHaveBeenCalled()
+  }
+)
+it("child receipt callback leaves comparison mode without changing source split records", async () => {
+  useMessageOptionState.value.createCompareBranch.mockImplementation(
+    async ({ onOpened }: any) => {
+      onOpened("child")
+      return {
+        state: "committed",
+        operation_id: "op",
+        owner_key: "owner",
+        child_id: "child",
+        message_map: { "c1-a": "child-a" }
+      }
+    }
+  )
+  useMessageOptionState.value.setCompareSplitChat.mockClear()
+  useMessageOptionState.value.setCompareMode.mockClear()
+  const user = userEvent.setup()
+  render(<PlaygroundChat />)
+  const { card } = await getCardElements("model-a")
+  await user.click(
+    within(card).getByRole("button", { name: "Open as full chat" })
+  )
+  expect(useMessageOptionState.value.setCompareMode).toHaveBeenCalledWith(false)
+  expect(useMessageOptionState.value.setCompareSplitChat).not.toHaveBeenCalled()
+})
+
+it("creates a silent child for each selected model and keeps the comparison open", async () => {
+  vi.clearAllMocks()
+  const actions = useMessageOptionState.value
+  actions.createCompareBranch.mockImplementation(async ({ modelId }) => ({
+    state: "committed",
+    child_id: `child-${modelId}`
+  }))
+  const user = userEvent.setup()
+  render(<PlaygroundChat />)
+
+  await user.click(await screen.findByRole("button", { name: "Open each selected answer as its own chat" }))
+
+  await waitFor(() => expect(actions.setCompareSplitChat).toHaveBeenCalledTimes(2))
+  for (const modelId of ["model-a", "model-b"]) {
+    expect(actions.createCompareBranch).toHaveBeenCalledWith({ clusterId: "cluster-1", modelId, open: false })
+    expect(actions.setCompareParentForHistory).toHaveBeenCalledWith(`child-${modelId}`, {
+      parentHistoryId: "history-1", clusterId: "cluster-1"
+    })
+    expect(actions.setCompareSplitChat).toHaveBeenCalledWith("cluster-1", modelId, `child-${modelId}`)
+  }
+  expect(actions.setCompareMode).not.toHaveBeenCalled()
+})
+
+
+it.each(["Compare these two answers", "Model A response", "Model B response"])(
+  "message confirmation retains the pending Delete outcome for %s",
+  async (text) => {
+    vi.clearAllMocks()
+    deleteCallbacks.clear()
+    let release!: (value: boolean) => void
+    useMessageOptionState.value.deleteMessage.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          release = resolve
+        })
+    )
+    render(<PlaygroundChat />)
+    await waitFor(() =>
+      expect(deleteCallbacks.get(text)).toBeTypeOf("function")
+    )
+    const callback = deleteCallbacks.get(text)
+    const pending = callback!()
+    expect(pending).toBeInstanceOf(Promise)
+    release(false)
+    await expect(pending).resolves.toBe(false)
+  }
+)

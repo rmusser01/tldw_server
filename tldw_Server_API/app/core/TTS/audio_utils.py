@@ -6,16 +6,19 @@ import asyncio
 import base64
 import binascii
 import importlib.util
-import re
+import math
+import os
 import shutil
 import subprocess  # nosec B404
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Optional
 
 #
 # Third-party Imports
 import numpy as np
+import regex
 from loguru import logger
 
 _AUDIO_PROCESS_EXCEPTIONS = (
@@ -80,31 +83,36 @@ class AudioProcessor:
         }
     }
 
-    def __init__(self):
+    def __init__(self, ffmpeg_path: str | None = None):
         """Initialize audio processor"""
         self.ffmpeg_path: Optional[str] = None
-        self.ffmpeg_available = self._check_ffmpeg()
+        self.ffmpeg_available = self._check_ffmpeg(ffmpeg_path)
         self.librosa_available = self._check_librosa()
 
-    def _check_ffmpeg(self) -> bool:
-        """Check if ffmpeg is available"""
+    def _check_ffmpeg(self, ffmpeg_path: str | None = None) -> bool:
+        """Pin an injected or PATH-resolved ffmpeg identity without executing it."""
         try:
-            ffmpeg_path = shutil.which('ffmpeg')
-            if not ffmpeg_path:
+            candidate = ffmpeg_path if ffmpeg_path is not None else shutil.which('ffmpeg')
+            if not candidate:
                 return False
-            result = subprocess.run(  # nosec B603
-                [ffmpeg_path, '-version'],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.ffmpeg_path = ffmpeg_path
-            return result.returncode == 0
+            self.ffmpeg_path = str(Path(candidate).expanduser().resolve())
+            return True
         except _AUDIO_PROCESS_EXCEPTIONS as e:
             logger.warning(
-                "ffmpeg not found or not runnable; audio conversion limited ({})",
+                "ffmpeg path could not be resolved; audio conversion limited ({})",
                 type(e).__name__,
             )
+            return False
+
+    @staticmethod
+    def _is_executable_path(value: str | None) -> bool:
+        """Return whether value is an absolute, currently executable file path."""
+        if not value:
+            return False
+        path = Path(value)
+        try:
+            return path.is_absolute() and path.is_file() and os.access(path, os.X_OK)
+        except OSError:
             return False
 
     def _check_librosa(self) -> bool:
@@ -232,7 +240,11 @@ class AudioProcessor:
         audio_bytes: bytes,
         target_format: str = 'wav',
         target_sample_rate: Optional[int] = None,
-        provider: Optional[str] = None
+        provider: Optional[str] = None,
+        strict: bool = False,
+        timeout_seconds: float | None = None,
+        ffmpeg_path: str | None = None,
+        max_output_bytes: int | None = None,
     ) -> bytes:
         """
         Convert audio to target format and sample rate.
@@ -242,12 +254,47 @@ class AudioProcessor:
             target_format: Target format (wav, mp3, flac)
             target_sample_rate: Target sample rate (Hz)
             provider: Provider name for specific requirements
+            strict: Raise when conversion fails instead of returning original bytes
+            timeout_seconds: Optional finite positive ffmpeg subprocess timeout
+            ffmpeg_path: Optional pinned absolute ffmpeg executable identity
+            max_output_bytes: Optional positive bound for converted output bytes
 
         Returns:
             Converted audio bytes
         """
-        if not self.ffmpeg_available and not self.librosa_available:
+        if timeout_seconds is not None:
+            try:
+                invalid_timeout = (
+                    isinstance(timeout_seconds, bool)
+                    or not math.isfinite(timeout_seconds)
+                    or timeout_seconds <= 0
+                )
+            except (TypeError, ValueError):
+                invalid_timeout = True
+            if invalid_timeout:
+                raise ValueError("timeout_seconds must be a finite positive number")
+        if max_output_bytes is not None and (
+            isinstance(max_output_bytes, bool)
+            or not isinstance(max_output_bytes, int)
+            or max_output_bytes <= 0
+        ):
+            raise ValueError("max_output_bytes must be a positive integer")
+
+        def conversion_failure(error: Exception) -> bytes:
+            logger.error("Audio conversion failed ({})", type(error).__name__)
+            if strict:
+                raise RuntimeError("Audio conversion failed") from error
+            return audio_bytes
+
+        if (
+            timeout_seconds is None
+            and ffmpeg_path is None
+            and not self.ffmpeg_available
+            and not self.librosa_available
+        ):
             logger.warning("No audio conversion libraries available")
+            if strict:
+                raise RuntimeError("Audio conversion failed: no conversion libraries available")
             return audio_bytes
 
         # Get provider requirements if specified
@@ -256,103 +303,103 @@ class AudioProcessor:
             if not target_sample_rate:
                 target_sample_rate = requirements['preferred_sample_rate']
 
+        input_path: str | None = None
+        output_path: str | None = None
+        effective_ffmpeg_path = (
+            ffmpeg_path
+            if ffmpeg_path is not None
+            else getattr(self, 'ffmpeg_path', None)
+        )
         try:
-            if self.librosa_available:
+            use_ffmpeg = (
+                timeout_seconds is not None
+                or max_output_bytes is not None
+                or not self.librosa_available
+            )
+            if use_ffmpeg:
+                if effective_ffmpeg_path is None and timeout_seconds is None:
+                    discovered = shutil.which('ffmpeg')
+                    if discovered:
+                        effective_ffmpeg_path = str(Path(discovered).resolve())
+                if not self._is_executable_path(effective_ffmpeg_path):
+                    raise OSError("ffmpeg executable unavailable")
+
+            with tempfile.NamedTemporaryFile(suffix='.wav', delete=False) as input_file:
+                input_path = input_file.name
+                input_file.write(audio_bytes)
+
+            output_suffix = f'.{target_format.lower()}'
+            with tempfile.NamedTemporaryFile(suffix=output_suffix, delete=False) as output_file:
+                output_path = output_file.name
+
+            if not use_ffmpeg:
                 import librosa
                 import soundfile as sf
 
-                # Write input to temp file
-                with tempfile.NamedTemporaryFile(suffix='.wav', delete=False) as input_file:
-                    input_file.write(audio_bytes)
-                    input_path = input_file.name
+                audio_data, original_sr = librosa.load(input_path, sr=None)
 
-                # Output temp file
-                output_suffix = f'.{target_format.lower()}'
-                with tempfile.NamedTemporaryFile(suffix=output_suffix, delete=False) as output_file:
-                    output_path = output_file.name
-
-                try:
-                    # Load and resample
-                    audio_data, original_sr = librosa.load(input_path, sr=None)
-
-                    if target_sample_rate and target_sample_rate != original_sr:
-                        audio_data = librosa.resample(
-                            audio_data,
-                            orig_sr=original_sr,
-                            target_sr=target_sample_rate
-                        )
-                        sample_rate = target_sample_rate
-                    else:
-                        sample_rate = original_sr
-
-                    # Write output
-                    sf.write(output_path, audio_data, sample_rate, format=target_format.upper())
-
-                    # Read converted audio
-                    with open(output_path, 'rb') as f:
-                        converted_bytes = f.read()
-
-                    return converted_bytes
-
-                finally:
-                    # Clean up temp files
-                    Path(input_path).unlink(missing_ok=True)
-                    Path(output_path).unlink(missing_ok=True)
-
-            elif self.ffmpeg_available:
-                # Use ffmpeg for conversion
-                with tempfile.NamedTemporaryFile(suffix='.wav', delete=False) as input_file:
-                    input_file.write(audio_bytes)
-                    input_path = input_file.name
-
-                output_suffix = f'.{target_format.lower()}'
-                with tempfile.NamedTemporaryFile(suffix=output_suffix, delete=False) as output_file:
-                    output_path = output_file.name
-
-                try:
-                    ffmpeg_path = getattr(self, 'ffmpeg_path', None) or shutil.which('ffmpeg')
-                    if not ffmpeg_path:
-                        raise RuntimeError("ffmpeg executable not found")
-
-                    # Build ffmpeg command
-                    cmd = [ffmpeg_path, '-i', input_path, '-y']
-
-                    if target_sample_rate:
-                        cmd.extend(['-ar', str(target_sample_rate)])
-
-                    cmd.append(output_path)
-
-                    # Run conversion
-                    result = subprocess.run(  # nosec B603
-                        cmd,
-                        capture_output=True,
-                        text=True,
-                        check=False,
+                if target_sample_rate and target_sample_rate != original_sr:
+                    audio_data = librosa.resample(
+                        audio_data,
+                        orig_sr=original_sr,
+                        target_sr=target_sample_rate
                     )
-                    if result.returncode != 0:
-                        raise RuntimeError(f"ffmpeg conversion failed: {result.stderr}")
+                    sample_rate = target_sample_rate
+                else:
+                    sample_rate = original_sr
 
-                    # Read converted audio
-                    with open(output_path, 'rb') as f:
-                        converted_bytes = f.read()
+                sf.write(output_path, audio_data, sample_rate, format=target_format.upper())
+            else:
+                cmd = [effective_ffmpeg_path, '-i', input_path, '-y']
 
-                    return converted_bytes
+                if target_sample_rate:
+                    cmd.extend(['-ar', str(target_sample_rate)])
 
-                finally:
-                    # Clean up temp files
-                    Path(input_path).unlink(missing_ok=True)
-                    Path(output_path).unlink(missing_ok=True)
+                if max_output_bytes is not None:
+                    cmd.extend(['-fs', str(max_output_bytes + 1)])
+                cmd.append(output_path)
+                run_options: dict[str, Any] = {
+                    'capture_output': True,
+                    'text': True,
+                    'check': False,
+                }
+                if timeout_seconds is not None:
+                    run_options['timeout'] = timeout_seconds
 
+                result = subprocess.run(cmd, **run_options)  # nosec B603
+                if result.returncode != 0:
+                    raise RuntimeError(f"ffmpeg conversion failed: {result.stderr}")
+
+            with open(output_path, 'rb') as f:
+                converted = (
+                    f.read(max_output_bytes + 1)
+                    if max_output_bytes is not None
+                    else f.read()
+                )
+            if max_output_bytes is not None and len(converted) > max_output_bytes:
+                raise ValueError("converted audio exceeds max_output_bytes")
+            return converted
+
+        except subprocess.TimeoutExpired as e:
+            return conversion_failure(e)
         except _AUDIO_PROCESS_EXCEPTIONS as e:
-            logger.error(f"Audio conversion failed ({type(e).__name__})")
-            return audio_bytes  # Return original if conversion fails
+            return conversion_failure(e)
+        finally:
+            if input_path is not None:
+                Path(input_path).unlink(missing_ok=True)
+            if output_path is not None:
+                Path(output_path).unlink(missing_ok=True)
 
     async def convert_audio_async(
         self,
         audio_bytes: bytes,
         target_format: str = 'wav',
         target_sample_rate: Optional[int] = None,
-        provider: Optional[str] = None
+        provider: Optional[str] = None,
+        strict: bool = False,
+        timeout_seconds: float | None = None,
+        ffmpeg_path: str | None = None,
+        max_output_bytes: int | None = None,
     ) -> bytes:
         """
         Async-friendly wrapper around convert_audio.
@@ -369,6 +416,10 @@ class AudioProcessor:
                 target_format=target_format,
                 target_sample_rate=target_sample_rate,
                 provider=provider,
+                strict=strict,
+                timeout_seconds=timeout_seconds,
+                ffmpeg_path=ffmpeg_path,
+                max_output_bytes=max_output_bytes,
             ),
         )
 
@@ -475,7 +526,8 @@ def process_voice_reference(
             audio_bytes = processor.convert_audio(
                 audio_bytes,
                 target_format='wav',
-                provider=provider
+                provider=provider,
+                strict=True,
             )
             logger.info(f"Voice reference converted for {provider}")
 
@@ -524,6 +576,7 @@ async def process_voice_reference_async(
                 audio_bytes,
                 target_format='wav',
                 provider=provider,
+                strict=True,
             )
             logger.info(f"Voice reference converted for {provider}")
 
@@ -533,31 +586,59 @@ async def process_voice_reference_async(
         logger.error("Failed to process voice reference (async) ({})", type(e).__name__)
         return None, str(e)
 
+
+def _split_sentences(text: str) -> Iterator[str]:
+    """End a sentence after the entire punctuation grapheme, including any marks."""
+    start = 0
+    for punctuation in regex.finditer(r"(?=[.!?。！？])\X", text):
+        yield text[start:punctuation.end()].strip()
+        start = punctuation.end()
+    if tail := text[start:].strip():
+        yield tail
+
+
+def _split_long_word(word: str, limit: int) -> Iterator[str]:
+    """Keep graphemes intact unless one grapheme alone exceeds the provider limit."""
+    start = 0
+    for grapheme in regex.finditer(r"\X", word):
+        if grapheme.end() - start <= limit:
+            continue
+        if grapheme.start() > start:
+            yield word[start:grapheme.start()]
+            start = grapheme.start()
+        while grapheme.end() - start > limit:
+            yield word[start:start + limit]
+            start += limit
+    yield word[start:]
+
+
 def split_text_into_chunks(
     text: str,
     target_chars: int = 120,
     max_chars: int = 150,
     min_chars: int = 50,
 ) -> list[str]:
-    """Split text into sentence-based chunks with soft length targets."""
+    """Split at sentences and words within a hard code-point limit.
+
+    Oversize sentences collapse word separators to a space. Long tokens retain
+    their text, including clusters that require multiple code points.
+    """
     if not isinstance(text, str):
         text = str(text or "")
     text = text.strip()
     if not text:
         return []
 
+    if max_chars <= 0:
+        raise ValueError("max_chars must be positive")
+    target_chars = min(target_chars, max_chars)
     if len(text) <= max_chars:
-        return [text]
-
-    sentences = re.split(r"(?<=[.!?。！？])\s*", text)
-    sentences = [s.strip() for s in sentences if s and s.strip()]
-    if not sentences:
         return [text]
 
     chunks: list[str] = []
     current = ""
 
-    for sentence in sentences:
+    for sentence in _split_sentences(text):
         if len(sentence) > max_chars:
             if current:
                 chunks.append(current.strip())
@@ -565,7 +646,13 @@ def split_text_into_chunks(
             words = sentence.split()
             buf = ""
             for word in words:
-                if len(buf) + len(word) + 1 <= target_chars:
+                if len(word) > max_chars:
+                    if buf:
+                        chunks.append(buf)
+                    pieces = list(_split_long_word(word, max_chars))
+                    chunks.extend(pieces[:-1])
+                    buf = pieces[-1]
+                elif len(buf) + len(word) + 1 <= target_chars:
                     buf = f"{buf} {word}".strip()
                 else:
                     if buf:
@@ -585,11 +672,19 @@ def split_text_into_chunks(
     if current:
         chunks.append(current.strip())
 
-    if len(chunks) >= 2 and len(chunks[-1]) < min_chars:
+    if len(chunks) >= 2 and len(chunks[-1]) < min_chars and len(chunks[-2]) + 1 + len(chunks[-1]) <= max_chars:
         chunks[-2] = f"{chunks[-2]} {chunks[-1]}".strip()
         chunks.pop()
 
     return chunks
+
+
+def _fade_sample_count(sample_rate: int, crossfade_ms: int) -> int:
+    """Return the requested number of overlapping samples, or zero for no fade."""
+    try:
+        return max(0, int(sample_rate * (crossfade_ms / 1000.0)))
+    except _AUDIO_INT_PARSE_EXCEPTIONS:
+        return 0
 
 
 def crossfade_audio(
@@ -604,10 +699,7 @@ def crossfade_audio(
     if right is None or right.size == 0:
         return left
 
-    try:
-        fade_samples = int(sample_rate * (crossfade_ms / 1000.0))
-    except _AUDIO_INT_PARSE_EXCEPTIONS:
-        fade_samples = 0
+    fade_samples = _fade_sample_count(sample_rate, crossfade_ms)
     if fade_samples <= 0:
         return np.concatenate([left, right])
 
@@ -632,6 +724,48 @@ def crossfade_audio(
         merged = np.clip(merged, -1.0, 1.0) * max_val
         return merged.astype(left.dtype)
     return merged.astype(np.float32)
+
+
+def crossfade_audio_parts(parts: list[np.ndarray], sample_rate: int, crossfade_ms: int = 50) -> np.ndarray:
+    """Join mono segments with the sample values and dtype of successive two-part fades."""
+    audio = [part for part in parts if part.size]
+    if not audio:
+        return parts[-1] if parts else np.empty(0, dtype=np.float32)
+    if len(audio) == 1:
+        return audio[0]
+
+    fade = _fade_sample_count(sample_rate, crossfade_ms)
+    if not fade:
+        # Pairwise promotion can differ from taking a common dtype across all inputs.
+        dtype = audio[0].dtype
+        pending = [audio[0]]
+        for part in audio[1:]:
+            promoted = np.promote_types(dtype, part.dtype)
+            if promoted != dtype and len(pending) > 1:
+                pending = [np.concatenate(pending, dtype=dtype)]
+            pending.append(part)
+            dtype = promoted
+        return np.concatenate(pending, dtype=dtype)
+
+    first = audio[0]
+    size = first.size
+    for part in audio[1:]:
+        size += part.size - min(fade, size, part.size)
+    output_dtype = first.dtype if np.issubdtype(first.dtype, np.integer) else np.float32
+    output = np.empty(size, dtype=output_dtype)
+    used = first.size
+    output[:used] = first
+    pending_start = 0
+    for part in audio[1:]:
+        overlap_start = used - min(fade, used, part.size)
+        # The previous join's new samples must go through left-side quantization
+        # on this fade. Earlier finalized samples can stay in the output buffer.
+        start = min(pending_start, overlap_start)
+        joined = crossfade_audio(output[start:used], part, sample_rate, crossfade_ms)
+        used = start + joined.size
+        output[start:used] = joined
+        pending_start = overlap_start
+    return output
 
 
 def _to_float_mono(audio: np.ndarray) -> np.ndarray:

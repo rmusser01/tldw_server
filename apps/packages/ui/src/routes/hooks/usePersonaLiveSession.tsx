@@ -5,12 +5,16 @@ import {
   isCompanionConsentRequiredResponse,
 } from "@/services/companion"
 import { buildPersonaWebSocketUrl } from "@/services/persona-stream"
+import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { toAllowedPath } from "@/services/tldw/path-utils"
 import { downloadBlob } from "@/utils/download-blob"
 
 import type { PersonaGardenTabKey } from "@/utils/persona-garden-route"
 import type { PersonaVoiceDefaults } from "@/hooks/useResolvedPersonaVoiceDefaults"
+import type { SetupTestOutcome } from "@/components/PersonaGarden/SetupTestAndFinishStep"
 import type { PersonaRuntimeApprovalRequest } from "./usePersonaGovernanceContext"
+import type { SetupLiveAttempt } from "../personaTypes"
 
 // ── Internal types ──
 
@@ -38,6 +42,10 @@ type PersonaSessionPreferences = {
 }
 
 type PersonaSessionDetailResponse = {
+  session_id?: string
+  persona_id?: string
+  status?: string
+  pending_plan?: { plan_id: string; steps: PendingPlan["steps"] } | null
   preferences?: PersonaSessionPreferences
   turns?: Array<Record<string, unknown>>
 }
@@ -100,6 +108,7 @@ const formatMemoryResultsLabel = (count: number) => `Memory results: ${count}`
 // ── Deps interface ──
 
 export interface UsePersonaLiveSessionDeps {
+  historyScope: string | null
   isCompanionMode: boolean
   selectedPersonaId: string
   setSelectedPersonaId: React.Dispatch<React.SetStateAction<string>>
@@ -163,25 +172,27 @@ export interface UsePersonaLiveSessionDeps {
   /** Setup wizard context */
   personaSetupWizardCurrentStep: string
   personaSetupWizardIsSetupRequired: boolean
-  setSetupTestOutcome: React.Dispatch<React.SetStateAction<any>>
+  setSetupTestOutcome: React.Dispatch<React.SetStateAction<SetupTestOutcome | null>>
   setupLiveDetour: unknown
   setupWizardAwaitingLiveResponseRef: React.MutableRefObject<boolean>
   setupWizardLastLiveTextRef: React.MutableRefObject<string>
+  setupLiveAttemptRef: React.MutableRefObject<SetupLiveAttempt | null>
   clearSetupStepError: (step: string) => void
   /** Pending plan */
   setPendingPlan: React.Dispatch<React.SetStateAction<PendingPlan | null>>
   pendingPlan: PendingPlan | null
   /** Capabilities */
-  capabilities: { hasPersonalization?: boolean; hasAudio?: boolean } | null
+  capabilities: { hasPersonalization?: boolean; hasCompanion?: boolean; hasAudio?: boolean } | null
   capsLoading: boolean
   /** Route bootstrap */
-  routeBootstrapPersonaId: string | undefined
+  routeBootstrapSessionId?: string | null
 }
 
 // ── Hook ──
 
 export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
   const {
+    historyScope,
     isCompanionMode,
     selectedPersonaId,
     setSelectedPersonaId,
@@ -198,6 +209,7 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
     setInput,
     setLogs,
     appendLog,
+    activeSessionPersonaId,
     setActiveSessionPersonaId,
     wsRef,
     manuallyClosingRef,
@@ -226,19 +238,23 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
     setupLiveDetour,
     setupWizardAwaitingLiveResponseRef,
     setupWizardLastLiveTextRef,
+    setupLiveAttemptRef,
     clearSetupStepError,
     setPendingPlan,
     pendingPlan,
     capabilities,
     capsLoading,
-    routeBootstrapPersonaId,
+    routeBootstrapSessionId,
   } = deps
 
   // ── Session state ──
   const [sessionHistory, setSessionHistory] = React.useState<
     PersonaSessionSummary[]
   >([])
-  const [resumeSessionId, setResumeSessionId] = React.useState<string>("")
+  const [resumeSessionId, setResumeSessionId] = React.useState<string>(
+    isCompanionMode ? "" : routeBootstrapSessionId || ""
+  )
+  const appliedRouteSessionRef = React.useRef(routeBootstrapSessionId)
   const [memoryEnabled, setMemoryEnabled] = React.useState(true)
   const [memoryTopK, setMemoryTopK] = React.useState<number>(3)
   const [companionContextEnabled, setCompanionContextEnabled] =
@@ -258,6 +274,28 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
   const [pendingRecoveryReconnectToken, setPendingRecoveryReconnectToken] =
     React.useState(0)
 
+  // Guards for the multi-await connect(): a superseding connect or an unmount
+  // during the awaits must prevent the pending attempt from creating a socket
+  // that nothing will ever close (mirrors useVoiceChatStream's attempt guard).
+  const connectAttemptRef = React.useRef(0)
+  const messageSequenceRef = React.useRef(0)
+  const mountedRef = React.useRef(true)
+  const retireSetupLiveAttempt = React.useCallback(() => {
+    setupLiveAttemptRef.current = null
+    setupWizardAwaitingLiveResponseRef.current = false
+    setSetupTestOutcome((current) =>
+      current?.kind?.startsWith("live_") ? null : current
+    )
+  }, [setSetupTestOutcome, setupLiveAttemptRef, setupWizardAwaitingLiveResponseRef])
+  React.useEffect(() => watchChatAccountChanges((invalidated) => {
+    if (invalidated) retireSetupLiveAttempt()
+  }), [retireSetupLiveAttempt])
+  React.useEffect(() => {
+    if (setupLiveAttemptRef.current && setupLiveAttemptRef.current.sessionId !== sessionId) {
+      retireSetupLiveAttempt()
+    }
+  }, [retireSetupLiveAttempt, sessionId, setupLiveAttemptRef])
+
   // ── Companion mode side-effects ──
   React.useEffect(() => {
     if (!isCompanionMode) return
@@ -268,7 +306,7 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
 
   // ── Companion prompts loader ──
   React.useEffect(() => {
-    if (!isCompanionMode || capsLoading || !capabilities?.hasPersonalization) {
+    if (!isCompanionMode || capsLoading || !capabilities?.hasPersonalization || !capabilities?.hasCompanion) {
       setCompanionPrompts([])
       return
     }
@@ -309,7 +347,7 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
       cancelled = true
       window.clearTimeout(timeoutId)
     }
-  }, [capabilities?.hasPersonalization, capsLoading, input, isCompanionMode])
+  }, [capabilities?.hasPersonalization, capabilities?.hasCompanion, capsLoading, input, isCompanionMode])
 
   // ── Session preferences applicator ──
   const applySessionPreferences = React.useCallback(
@@ -349,6 +387,7 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
         return false
       }
       flushLiveVoiceSessionAnalytics({ finalize: true })
+      retireSetupLiveAttempt()
       const ws = wsRef.current
       if (!ws) {
         setConnected(false)
@@ -395,6 +434,7 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
       liveVoiceAnalyticsSnapshotRef,
       manuallyClosingRef,
       resetApprovalHighlightMotion,
+      retireSetupLiveAttempt,
       runtimeApprovalRowRefs,
       setActiveApprovalKey,
       setActiveSessionPersonaId,
@@ -408,12 +448,51 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
     ]
   )
 
+  React.useEffect(() => {
+    if (
+      isCompanionMode ||
+      !routeBootstrapSessionId ||
+      appliedRouteSessionRef.current === routeBootstrapSessionId
+    )
+      return
+    appliedRouteSessionRef.current = routeBootstrapSessionId
+    if (!confirmDiscardUnsavedStateDrafts("session_switch")) return
+    // A second Buddy handoff selects its session and invalidates any earlier
+    // hydration. It still requires an explicit Connect, never an auto-resume.
+    connectAttemptRef.current += 1
+    const previousSocket = wsRef.current
+    if (previousSocket) {
+      previousSocket.onopen = null
+      previousSocket.onmessage = null
+      previousSocket.onerror = null
+      previousSocket.onclose = null
+    }
+    disconnect({ force: true })
+    setConnecting(false)
+    setSessionId(null)
+    setPendingPlan(null)
+    setApprovedStepMap({})
+    setResumeSessionId(routeBootstrapSessionId)
+  }, [
+    confirmDiscardUnsavedStateDrafts,
+    disconnect,
+    isCompanionMode,
+    routeBootstrapSessionId,
+    setApprovedStepMap,
+    setConnecting,
+    setPendingPlan,
+    setSessionId,
+    wsRef
+  ])
+
   // ── Connect ──
   const connect = React.useCallback(async () => {
     if (connecting || connected) return
     if (!confirmDiscardUnsavedStateDrafts("connect")) return
     setConnecting(true)
     setError(null)
+    const attemptId = connectAttemptRef.current + 1
+    connectAttemptRef.current = attemptId
 
     try {
       disconnect({ force: true })
@@ -451,7 +530,7 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
 
       const preferredPersonaId = isCompanionMode
         ? DEFAULT_PERSONA_ID
-        : routeBootstrapPersonaId || selectedPersonaId
+        : selectedPersonaId
       const selectedPersonaIsValid = personas.some(
         (persona) => String(persona.id || "") === preferredPersonaId
       )
@@ -521,6 +600,7 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
           ? (sessionsJson as PersonaSessionSummary[])
           : []
       }
+      if (!mountedRef.current || connectAttemptRef.current !== attemptId) return
       setSessionHistory(sessionsPayload)
 
       const sessionResp = await tldwClient.fetchWithAuth(
@@ -548,6 +628,10 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
       if (!nextSessionId) {
         throw new Error("Persona session response missing session_id")
       }
+      if (!mountedRef.current || connectAttemptRef.current !== attemptId) return
+      if (resumeSessionId && nextSessionId !== resumeSessionId) {
+        throw new Error("The server did not resume the selected Persona session.")
+      }
       const connectedPersonaId =
         String(
           sessionPayload?.persona?.id || resolvedPersonaId || ""
@@ -571,11 +655,38 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
         if (sessionDetailResp.ok) {
           const sessionDetailPayload =
             (await sessionDetailResp.json()) as PersonaSessionDetailResponse
+          if (!mountedRef.current || connectAttemptRef.current !== attemptId) return
           applySessionPreferences(sessionDetailPayload?.preferences)
+          const review = sessionDetailPayload?.pending_plan
+          if (
+            review?.plan_id &&
+            Array.isArray(review.steps) &&
+            review.steps.length > 0 &&
+            sessionDetailPayload.session_id === nextSessionId &&
+            sessionDetailPayload.persona_id === connectedPersonaId &&
+            sessionDetailPayload.status === "active"
+          ) {
+            // A restored plan carries no remembered grant. Every step needs a
+            // new explicit selection; the server rechecks policy on confirm.
+            const steps = review.steps.map(
+              ({ idx, tool, args, description, why }) => ({
+                idx,
+                tool,
+                args,
+                description,
+                why
+              })
+            )
+            setApprovedStepMap(
+              Object.fromEntries(steps.map((step) => [step.idx, false]))
+            )
+            setPendingPlan({ planId: review.plan_id, steps })
+          }
         }
       } catch {
         // session detail hydration is best-effort during connect
       }
+      if (!mountedRef.current || connectAttemptRef.current !== attemptId) return
       if (
         !sessionsPayload.some(
           (item) => item.session_id === nextSessionId
@@ -587,7 +698,15 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
         ])
       }
 
-      const ws = new WebSocket(buildPersonaWebSocketUrl(config))
+      // If this attempt was superseded by a newer connect() or the hook
+      // unmounted during the awaits above, don't open a socket that nothing
+      // will ever close.
+      if (!mountedRef.current || connectAttemptRef.current !== attemptId) {
+        return
+      }
+
+      const { url, protocols } = buildPersonaWebSocketUrl(config)
+      const ws = new WebSocket(url, protocols)
       ws.binaryType = "arraybuffer"
       wsRef.current = ws
       manuallyClosingRef.current = false
@@ -598,6 +717,7 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
       }
 
       ws.onmessage = (event) => {
+        if (!mountedRef.current || wsRef.current !== ws) return
         if (typeof event.data !== "string") {
           if (event.data instanceof ArrayBuffer) {
             liveVoiceControllerRef.current?.handleBinaryPayload(
@@ -621,9 +741,18 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
 
       ws.onerror = () => {
         setError("Persona stream error")
+        // Close the half-broken socket so we don't leave it in a "connected"
+        // limbo; onclose then runs the normal teardown.
+        try {
+          ws.close()
+        } catch {
+          // ignore close errors
+        }
       }
 
       ws.onclose = () => {
+        if (wsRef.current !== ws) return
+        retireSetupLiveAttempt()
         wsRef.current = null
         setConnected(false)
         const manual = manuallyClosingRef.current
@@ -633,6 +762,7 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
         }
       }
     } catch (err: any) {
+      if (!mountedRef.current || connectAttemptRef.current !== attemptId) return
       const message = String(
         err?.message || "Failed to connect persona stream"
       )
@@ -646,7 +776,9 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
       setError(message)
       appendLog("notice", message)
     } finally {
-      setConnecting(false)
+      if (mountedRef.current && connectAttemptRef.current === attemptId) {
+        setConnecting(false)
+      }
     }
   }, [
     appendLog,
@@ -664,8 +796,8 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
     personaSetupWizardCurrentStep,
     personaSetupWizardIsSetupRequired,
     resetApprovalHighlightMotion,
+    retireSetupLiveAttempt,
     resumeSessionId,
-    routeBootstrapPersonaId,
     runtimeApprovalRowRefs,
     savedPersonaVoiceDefaults,
     selectedPersonaId,
@@ -700,11 +832,25 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
 
   // ── Cleanup on unmount ──
   React.useEffect(() => {
+    // StrictMode replays setup after cleanup on the same hook instance.
+    mountedRef.current = true
     return () => {
+      // Supersede any in-flight connect() so it can't create a socket after we
+      // unmount.
+      mountedRef.current = false
+      setupLiveAttemptRef.current = null
+      setupWizardAwaitingLiveResponseRef.current = false
+      connectAttemptRef.current += 1
       const ws = wsRef.current
       flushLiveVoiceSessionAnalytics({ finalize: true })
       if (!ws) return
       manuallyClosingRef.current = true
+      // Detach handlers so a late onclose/onerror can't fire state updates after
+      // unmount.
+      ws.onopen = null
+      ws.onmessage = null
+      ws.onerror = null
+      ws.onclose = null
       try {
         ws.close()
       } catch {
@@ -722,6 +868,8 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
     flushLiveVoiceSessionAnalytics,
     liveVoiceAnalyticsSnapshotRef,
     manuallyClosingRef,
+    setupLiveAttemptRef,
+    setupWizardAwaitingLiveResponseRef,
     wsRef,
   ])
 
@@ -729,19 +877,26 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
   const canSend = connected && Boolean(sessionId) && Boolean(input.trim())
   const canSaveCompanionCheckIn =
     Boolean(input.trim()) &&
-    Boolean(capabilities?.hasPersonalization) &&
+    Boolean(capabilities?.hasPersonalization && capabilities?.hasCompanion) &&
     !savingCompanionCheckIn
 
   // ── sendUserMessage ──
   const sendUserMessage = React.useCallback(
     () => {
       if (!canSend || !sessionId || !wsRef.current) return
+      const canArmSetup = personaSetupWizardIsSetupRequired && Boolean(setupLiveDetour) &&
+        activeSessionPersonaId === selectedPersonaId
+      if (canArmSetup && setupLiveAttemptRef.current) return
       const trimmed = input.trim()
+      const socket = wsRef.current
+      const clientMessageId = globalThis.crypto?.randomUUID?.() ||
+        `persona-${Date.now()}-${++messageSequenceRef.current}`
       try {
-        wsRef.current.send(
+        socket.send(
           JSON.stringify({
             type: "user_message",
             session_id: sessionId,
+            client_message_id: clientMessageId,
             text: trimmed,
             use_memory_context: memoryEnabled,
             use_companion_context: companionContextEnabled,
@@ -749,12 +904,10 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
             memory_top_k: memoryTopK,
           })
         )
-        if (
-          personaSetupWizardIsSetupRequired &&
-          setupLiveDetour
-        ) {
+        if (canArmSetup) {
           setupWizardAwaitingLiveResponseRef.current = true
           setupWizardLastLiveTextRef.current = trimmed
+          setupLiveAttemptRef.current = { personaId: selectedPersonaId, clientMessageId, sessionId, text: trimmed, responseText: "", socket }
         }
         appendLog("user", trimmed)
         setInput("")
@@ -764,6 +917,7 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
     },
     [
       appendLog,
+      activeSessionPersonaId,
       canSend,
       companionContextEnabled,
       input,
@@ -774,7 +928,9 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
       sessionId,
       setError,
       setInput,
+      selectedPersonaId,
       setupLiveDetour,
+      setupLiveAttemptRef,
       setupWizardAwaitingLiveResponseRef,
       setupWizardLastLiveTextRef,
       wsRef,
@@ -786,16 +942,21 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
     (text: string) => {
       const trimmed = String(text || "").trim()
       if (!trimmed) return
+      if (setupLiveAttemptRef.current) return
       clearSetupStepError("test")
-      if (!connected || !sessionId || !wsRef.current) {
+      if (!connected || !sessionId || !wsRef.current || activeSessionPersonaId !== selectedPersonaId) {
         setSetupTestOutcome({ kind: "live_unavailable" })
         return
       }
+      const socket = wsRef.current
+      const clientMessageId = globalThis.crypto?.randomUUID?.() ||
+        `persona-${Date.now()}-${++messageSequenceRef.current}`
       try {
-        wsRef.current.send(
+        socket.send(
           JSON.stringify({
             type: "user_message",
             session_id: sessionId,
+            client_message_id: clientMessageId,
             text: trimmed,
             use_memory_context: memoryEnabled,
             use_companion_context: companionContextEnabled,
@@ -805,6 +966,7 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
         )
         setupWizardAwaitingLiveResponseRef.current = true
         setupWizardLastLiveTextRef.current = trimmed
+        setupLiveAttemptRef.current = { personaId: selectedPersonaId, clientMessageId, sessionId, text: trimmed, responseText: "", socket }
         setSetupTestOutcome({
           kind: "live_sent",
           text: trimmed,
@@ -822,6 +984,7 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
     },
     [
       appendLog,
+      activeSessionPersonaId,
       clearSetupStepError,
       companionContextEnabled,
       connected,
@@ -829,14 +992,70 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
       memoryTopK,
       personaStateContextEnabled,
       sessionId,
+      selectedPersonaId,
       setSetupTestOutcome,
       setupWizardAwaitingLiveResponseRef,
       setupWizardLastLiveTextRef,
+      setupLiveAttemptRef,
       wsRef,
     ]
   )
 
   // ── loadSessionHistory ──
+  const historyOwnerRef = React.useRef<string | null>(null)
+  const clearResumeSelection = React.useCallback(() => {
+    setResumeSessionId("")
+    setSessionHistory([])
+  }, [])
+
+  React.useEffect(() => {
+    const personaId = isCompanionMode ? DEFAULT_PERSONA_ID : selectedPersonaId
+    const owner = historyScope ? JSON.stringify([historyScope, personaId, isCompanionMode]) : null
+    if (!owner) {
+      setSessionHistory([])
+      if (historyOwnerRef.current) setResumeSessionId("")
+      return
+    }
+    if (historyOwnerRef.current && historyOwnerRef.current !== owner) clearResumeSelection()
+    historyOwnerRef.current = owner
+    if (connected || connecting || wsRef.current) return
+
+    setSessionHistory([])
+    const controller = new AbortController()
+    const stopWatching = watchChatAccountChanges((invalidated) => {
+      if (!invalidated) return
+      controller.abort()
+      clearResumeSelection()
+      setError("Saved conversations could not be loaded. Reload this page to retry.")
+    })
+    const attempt = connectAttemptRef.current
+    const current = () => !controller.signal.aborted && mountedRef.current &&
+      connectAttemptRef.current === attempt
+    void (async () => {
+      try {
+        const response = await tldwClient.fetchWithAuth(
+          toAllowedPath(
+            "/api/v1/persona/sessions?persona_id=" + encodeURIComponent(personaId) +
+              (isCompanionMode ? "&surface=companion.conversation" : "") + "&limit=50"
+          ),
+          { method: "GET", signal: controller.signal }
+        )
+        if (!current()) return
+        if (!response?.ok) throw new Error("Saved conversations unavailable")
+        const sessions = await response.json()
+        if (!current()) return
+        if (!Array.isArray(sessions)) throw new Error("Invalid saved conversations")
+        setSessionHistory(sessions)
+      } catch {
+        if (current()) setError("Saved conversations could not be loaded. Reload this page to retry.")
+      }
+    })()
+    return () => {
+      controller.abort()
+      stopWatching()
+    }
+  }, [clearResumeSelection, connected, connecting, historyScope, isCompanionMode, selectedPersonaId, setError, wsRef])
+
   const loadSessionHistory = React.useCallback(async () => {
     if (!sessionId) return
     const resp = await tldwClient.fetchWithAuth(
@@ -1016,7 +1235,7 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
     if (
       !trimmed ||
       savingCompanionCheckIn ||
-      !capabilities?.hasPersonalization
+      (!capabilities?.hasPersonalization || !capabilities?.hasCompanion)
     )
       return
     setSavingCompanionCheckIn(true)
@@ -1055,6 +1274,7 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
   }, [
     appendLog,
     capabilities?.hasPersonalization,
+    capabilities?.hasCompanion,
     input,
     isCompanionMode,
     savingCompanionCheckIn,
@@ -1137,20 +1357,59 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
     ]
   )
 
-  // ── handlePersonaSelectionChange ──
-  const handlePersonaSelectionChange = React.useCallback(
+  // Both setup and Live selection retire the previous Persona's authority.
+  // Callers perform the unsaved-draft confirmation before applying selection.
+  const applyPersonaSelection = React.useCallback(
     (value: string) => {
       const nextPersonaId = String(value || "").trim()
       if (!nextPersonaId || nextPersonaId === selectedPersonaId)
         return
-      if (!confirmDiscardUnsavedStateDrafts("persona_switch")) return
+      connectAttemptRef.current += 1
+      const previousSocket = wsRef.current
+      if (previousSocket) {
+        previousSocket.onopen = null
+        previousSocket.onmessage = null
+        previousSocket.onerror = null
+        previousSocket.onclose = null
+      }
+      liveVoiceControllerRef.current?.resetTurn()
+      disconnect({ force: true })
+      setConnecting(false)
+      setSessionId(null)
+      setResumeSessionId("")
+      setSessionHistory([])
+      setPendingRecoveryReconnectToken(0)
+      setPendingPlan(null)
+      setPendingApprovals([])
+      setApprovedStepMap({})
+      setLogs([])
+      setError(null)
       setSelectedPersonaId(nextPersonaId)
     },
     [
-      confirmDiscardUnsavedStateDrafts,
+      disconnect,
+      liveVoiceControllerRef,
       selectedPersonaId,
+      setApprovedStepMap,
+      setConnecting,
+      setError,
+      setLogs,
+      setPendingApprovals,
+      setPendingPlan,
       setSelectedPersonaId,
+      setSessionId,
+      wsRef,
     ]
+  )
+
+  const handlePersonaSelectionChange = React.useCallback(
+    (value: string) => {
+      const nextPersonaId = String(value || "").trim()
+      if (!nextPersonaId || nextPersonaId === selectedPersonaId) return
+      if (!confirmDiscardUnsavedStateDrafts("persona_switch")) return
+      applyPersonaSelection(nextPersonaId)
+    },
+    [applyPersonaSelection, confirmDiscardUnsavedStateDrafts, selectedPersonaId]
   )
 
   // ── handleReconnectPersonaSessionFromRecovery ──
@@ -1209,6 +1468,7 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
     sendUserMessage,
     sendSetupLiveTestMessage,
     loadSessionHistory,
+    clearResumeSelection,
     exportSelectedSessionTranscript,
     confirmPlanWithMap,
     cancelPlan,
@@ -1216,6 +1476,7 @@ export function usePersonaLiveSession(deps: UsePersonaLiveSessionDeps) {
     handleReconnectPersonaSessionFromRecovery,
     handleCopyLastVoiceCommandToComposer,
     handlePersonaSelectionChange,
+    applyPersonaSelection,
     triggerRecoveryReconnect,
     saveCompanionCheckIn,
     updatePersonaStateContextDefault,

@@ -1,9 +1,39 @@
+import type { ScopedRequestOptions } from "../TldwApiClient"
+import { requestScopeFields } from "./service-prompts"
 import { bgRequest } from "@/services/background-proxy"
 import { buildQuery } from "../client-utils"
 import { appendPathQuery } from "../path-utils"
 import type { AllowedPath } from "@/services/tldw/openapi-guard"
 import type { OffsetPaginationMeta } from "@/services/response-envelope"
-import type { SkillsListParams, SkillsListResponse } from "@/types/skill"
+import type {
+  SkillBulkDeleteItem,
+  SkillBulkDeleteResponse,
+  SkillExecutionResult,
+  SkillImportPreviewResponse,
+  SkillResponse,
+  SkillsTrashListParams,
+  SkillsTrashListResponse,
+  SkillsListParams,
+  SkillsListResponse
+} from "@/types/skill"
+import type {
+  EffectiveWorkspaceAssistantDefault,
+  EffectiveWorkspaceAssistantDefaultSource,
+  EffectiveWorkspaceAssistantDefaultStatus,
+  WorkspaceAssistantDefaultDegradedReason,
+  WorkspaceAssistantDefaults,
+  WorkspaceAssistantKind,
+  WorkspacePersonaMemoryMode,
+  WorkspaceSourceReviewState
+} from "@/types/workspace"
+import type {
+  WorkspaceSourceSavedViewInvalidReason,
+  WorkspaceSourceSavedViewStateV1
+} from "@/types/workspace-source-saved-view"
+import {
+  normalizeEffectiveWorkspaceAssistantDefault,
+  normalizeWorkspaceAssistantDefaults
+} from "@/types/workspace-assistant-defaults"
 
 /**
  * Minimal interface for the TldwApiClient methods referenced via `this`.
@@ -18,6 +48,34 @@ export interface TldwApiClientCore {
 
 type SkillsListPayload = SkillsListResponse & {
   pagination?: OffsetPaginationMeta
+}
+
+export interface ExecuteSkillOptions {
+  dryRun?: boolean
+  signal?: AbortSignal
+}
+
+interface SkillRequestOptions {
+  signal?: AbortSignal
+}
+
+const throwIfSkillRequestAborted = (signal?: AbortSignal): void => {
+  if (!signal?.aborted) return
+  const error = new Error("Skills request was cancelled")
+  error.name = "AbortError"
+  throw error
+}
+
+const resolveSkillApiPath = async (
+  client: TldwApiClientCore,
+  key: string,
+  candidates: string[],
+  signal?: AbortSignal
+): Promise<AllowedPath> => {
+  throwIfSkillRequestAborted(signal)
+  const path = await client.resolveApiPath(key, candidates)
+  throwIfSkillRequestAborted(signal)
+  return path
 }
 
 export type WorkspaceArtifactJsonRecord = Record<string, unknown>
@@ -53,6 +111,25 @@ export type WorkspaceProjectRootState =
 
 export type WorkspaceResolutionStatus = "complete" | "partial" | "failed"
 
+export interface WorkspaceAssistantDefaultsApiPayload {
+  assistant_kind: WorkspaceAssistantKind
+  assistant_id: string
+  persona_memory_mode?: WorkspacePersonaMemoryMode
+  voice?: null
+  style?: null
+  tool_policy_profile_id?: null
+}
+
+export interface WorkspaceEffectiveAssistantDefaultApiPayload {
+  status: EffectiveWorkspaceAssistantDefaultStatus
+  source: EffectiveWorkspaceAssistantDefaultSource
+  assistant_kind?: WorkspaceAssistantKind | null
+  assistant_id?: string | null
+  label?: string | null
+  persona_memory_mode?: WorkspacePersonaMemoryMode | null
+  degraded_reason?: WorkspaceAssistantDefaultDegradedReason | null
+}
+
 export interface WorkspaceApiResponse {
   id: string
   name: string | null
@@ -70,6 +147,10 @@ export interface WorkspaceApiResponse {
   created_at: string
   last_modified: string
   version: number
+  assistant_defaults?: WorkspaceAssistantDefaultsApiPayload | null
+  effective_assistant_default?: WorkspaceEffectiveAssistantDefaultApiPayload | null
+  assistantDefaults?: WorkspaceAssistantDefaults | null
+  effectiveAssistantDefault?: EffectiveWorkspaceAssistantDefault
 }
 
 export interface WorkspaceListApiResponse {
@@ -87,6 +168,10 @@ export interface WorkspaceSourceApiResponse {
   position: number
   selected: boolean
   added_at: string
+  review_state?: WorkspaceSourceReviewState
+  review_state_updated_at?: string | null
+  reviewed_at?: string | null
+  reviewed_by_user_id?: string | null
   version: number
 }
 
@@ -132,12 +217,19 @@ export interface WorkspaceSourceStatusApiResponse {
   source_type: string
   url: string | null
   selected: boolean
+  review_state?: WorkspaceSourceReviewState
+  review_state_updated_at?: string | null
+  reviewed_at?: string | null
+  reviewed_by_user_id?: string | null
   state: WorkspaceSourceLifecycleState
   status_reason: string
   readiness: WorkspaceSourceReadiness
   progress_percent: number | null
   progress_message: string | null
   job: WorkspaceSourceJobStatus | null
+  next_action?: string | null
+  retry_eligible?: boolean
+  stale?: boolean
   updated_at: string | null
 }
 
@@ -155,6 +247,82 @@ export interface WorkspaceSourceStatusListResponse {
   workspace_id: string
   sources: WorkspaceSourceStatusApiResponse[]
   summary: WorkspaceSourceStatusSummary
+}
+
+interface WorkspaceSourceSavedViewResponseBase {
+  id: string
+  workspace_id: string
+  name: string
+  schema_version: number
+  version: number
+  created_at: string
+  updated_at: string
+}
+
+export interface WorkspaceSourceSavedViewValidResponse extends WorkspaceSourceSavedViewResponseBase {
+  state: WorkspaceSourceSavedViewStateV1
+  valid: true
+  invalid_reason: null
+}
+
+export interface WorkspaceSourceSavedViewInvalidResponse extends WorkspaceSourceSavedViewResponseBase {
+  state: null
+  valid: false
+  invalid_reason: WorkspaceSourceSavedViewInvalidReason
+}
+
+export type WorkspaceSourceSavedViewResponse =
+  | WorkspaceSourceSavedViewValidResponse
+  | WorkspaceSourceSavedViewInvalidResponse
+
+export interface WorkspaceSourceSavedViewListResponse {
+  items: WorkspaceSourceSavedViewResponse[]
+}
+
+export interface WorkspaceSourceSavedViewCreateRequest {
+  name: string
+  schema_version: 1
+  state: WorkspaceSourceSavedViewStateV1
+}
+
+export type WorkspaceSourceSavedViewPatchRequest =
+  | { version: number; name: string }
+  | {
+      version: number
+      schema_version: 1
+      state: WorkspaceSourceSavedViewStateV1
+    }
+  | {
+      version: number
+      name: string
+      schema_version: 1
+      state: WorkspaceSourceSavedViewStateV1
+    }
+
+export interface WorkspaceSourceSavedViewNameExistsDetail {
+  code: "source_view_name_exists"
+  view_id: string
+  version: number
+}
+
+export interface WorkspaceSourceSavedViewLimitReachedDetail {
+  code: "source_view_limit_reached"
+  limit: 100
+}
+
+export interface WorkspaceSourceSavedViewVersionConflictDetail {
+  code: "source_view_version_conflict"
+  view_id: string
+  current_version: number
+}
+
+export type WorkspaceSourceSavedViewConflictDetail =
+  | WorkspaceSourceSavedViewNameExistsDetail
+  | WorkspaceSourceSavedViewLimitReachedDetail
+  | WorkspaceSourceSavedViewVersionConflictDetail
+
+export interface WorkspaceSourceSavedViewConflictResponse {
+  detail: WorkspaceSourceSavedViewConflictDetail
 }
 
 export type WorkspaceCapabilityServiceState =
@@ -299,6 +467,7 @@ export interface WorkspaceSourcePreviewSnippet {
 }
 
 export interface WorkspaceSourcePreviewResponse {
+  document_version_number?: number | null
   workspace_id: string
   source_id: string
   media_id: number | null
@@ -417,6 +586,40 @@ export interface WorkspaceArtifactApiResponse {
   version: number
 }
 
+export type ResearchWorkspaceOutputArtifactType =
+  | "video_overview"
+  | "infographic"
+
+export type ResearchWorkspaceOutputStatus =
+  | "queued"
+  | "processing"
+  | "completed"
+  | "failed"
+  | "cancelled"
+
+export interface ResearchWorkspaceOutputSubmitRequest {
+  artifact_type: ResearchWorkspaceOutputArtifactType
+  source_ids: string[]
+  settings?: Record<string, unknown>
+}
+
+export interface ResearchWorkspaceOutputSubmitResponse {
+  job_id: number
+  status: ResearchWorkspaceOutputStatus
+  workspace_id: string
+  artifact_id: string
+  artifact_type: ResearchWorkspaceOutputArtifactType
+}
+
+export interface ResearchWorkspaceOutputStatusResponse
+  extends ResearchWorkspaceOutputSubmitResponse {
+  progress_percent?: number | null
+  progress_message?: string | null
+  artifact?: WorkspaceArtifactApiResponse | null
+  error?: string | null
+  result?: Record<string, unknown>
+}
+
 export interface WorkspaceNoteApiResponse {
   id: number
   workspace_id: string
@@ -446,6 +649,10 @@ export interface WorkspacePatchRequest {
   audio_model?: string | null
   audio_voice?: string | null
   audio_speed?: number | null
+  assistant_defaults?: WorkspaceAssistantDefaultsApiPayload | null
+  assistantDefaults?: WorkspaceAssistantDefaults | null
+  confirm_read_write_assistant_default?: boolean | null
+  confirmReadWriteAssistantDefault?: boolean | null
   version: number
 }
 
@@ -591,6 +798,7 @@ export interface WorkspaceSourceCreateRequest {
   url?: string | null
   position?: number
   selected?: boolean
+  review_state?: Exclude<WorkspaceSourceReviewState, "reviewed">
 }
 
 export interface WorkspaceSourceUpdateRequest {
@@ -599,7 +807,13 @@ export interface WorkspaceSourceUpdateRequest {
   url?: string | null
   position?: number
   selected?: boolean
+  review_state?: WorkspaceSourceReviewState | null
   version: number
+}
+
+export interface WorkspaceSourceReviewStateBatchRequest {
+  source_ids: string[]
+  review_state: WorkspaceSourceReviewState
 }
 
 export type WorkspaceArtifactReviewState =
@@ -708,6 +922,157 @@ const trimmedOptionalString = (value: string | undefined): string | undefined =>
   return trimmed.length > 0 ? trimmed : undefined
 }
 
+const isValidSkillVersion = (version: number | undefined): version is number =>
+  Number.isSafeInteger(version) && Number(version) > 0
+
+export interface SkillExportDownload {
+  blob: Blob
+  filename: string
+}
+
+type SkillExportPayload = ArrayBuffer | ArrayBufferView<ArrayBuffer> | Blob
+
+type BinaryResponsePayload = {
+  ok: boolean
+  status: number
+  data?: SkillExportPayload
+  error?: string
+  headers?: Record<string, string>
+}
+
+const getSkillExportFallbackFilename = (skillName: string): string => {
+  const trimmedName = skillName.trim()
+  const safeName = trimmedName
+    .replace(/[^a-zA-Z0-9_-]/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64)
+  return `${safeName || "skill"}.zip`
+}
+
+const isSkillExportPayload = (value: unknown): value is SkillExportPayload => {
+  if (!value) return false
+  if (value instanceof ArrayBuffer) return true
+  if (ArrayBuffer.isView?.(value)) {
+    return value.buffer instanceof ArrayBuffer
+  }
+  if (typeof Blob !== "undefined" && value instanceof Blob) return true
+  return false
+}
+
+const isSafeDownloadFilename = (filename: string | undefined): filename is string => {
+  if (!filename) return false
+  const trimmedFilename = filename.trim()
+  if (!trimmedFilename || trimmedFilename === "." || trimmedFilename === "..") {
+    return false
+  }
+  return !Array.from(trimmedFilename).some(
+    (character) =>
+      character === "/" ||
+      character === "\\" ||
+      character.charCodeAt(0) < 32 ||
+      character.charCodeAt(0) === 127,
+  );
+}
+
+const getContentDispositionFilename = (disposition: string | null): string | undefined => {
+  if (!disposition) return undefined
+
+  const encodedMatch = disposition.match(/filename\*\s*=\s*UTF-8'[^']*'([^;]+)/i)
+  const plainMatch = disposition.match(/filename\s*=\s*"?([^";]+)"?/i);
+  const rawFilename = encodedMatch?.[1] || plainMatch?.[1]
+  if (!rawFilename) return undefined
+
+  try {
+    return decodeURIComponent(rawFilename.trim())
+  } catch {
+    // Export filenames are optional, untrusted metadata; keep the raw token so
+    // safety validation can either accept it or fall back to the skill name.
+    return rawFilename.trim()
+  }
+}
+
+const resolveSkillExportFilename = (
+  skillName: string,
+  headers: Headers
+): string => {
+  const fallbackFilename = getSkillExportFallbackFilename(skillName)
+  const headerFilename = getContentDispositionFilename(headers.get("content-disposition"))
+  return isSafeDownloadFilename(headerFilename)
+    ? headerFilename.trim()
+    : fallbackFilename
+}
+
+const describeWorkspaceAssistantDefaultsPayload = (value: unknown): string => {
+  try {
+    return JSON.stringify(value)
+  } catch {
+    return Object.prototype.toString.call(value)
+  }
+}
+
+export const serializeWorkspaceAssistantDefaults = (
+  value: WorkspaceAssistantDefaults | WorkspaceAssistantDefaultsApiPayload | null
+): WorkspaceAssistantDefaultsApiPayload | null => {
+  if (value === null) return null
+  const normalized = normalizeWorkspaceAssistantDefaults(value)
+  if (!normalized) {
+    throw new Error(
+      `Invalid assistant_defaults payload: expected persona assistant_kind and non-empty assistant_id; received ${describeWorkspaceAssistantDefaultsPayload(
+        value
+      )}.`
+    )
+  }
+  return {
+    assistant_kind: normalized.assistantKind,
+    assistant_id: normalized.assistantId,
+    persona_memory_mode: normalized.personaMemoryMode,
+    voice: null,
+    style: null,
+    tool_policy_profile_id: null
+  }
+}
+
+export const normalizeWorkspaceApiResponse = (
+  workspace: WorkspaceApiResponse
+): WorkspaceApiResponse => ({
+  ...workspace,
+  assistantDefaults: normalizeWorkspaceAssistantDefaults(
+    workspace.assistant_defaults ?? workspace.assistantDefaults ?? null
+  ),
+  effectiveAssistantDefault: normalizeEffectiveWorkspaceAssistantDefault(
+    workspace.effective_assistant_default ??
+      workspace.effectiveAssistantDefault ??
+      null
+  )
+})
+
+const serializeWorkspacePatchRequest = (
+  data: WorkspacePatchRequest
+): WorkspacePatchRequest => {
+  const body: WorkspacePatchRequest = { ...data }
+
+  if ("assistantDefaults" in body) {
+    body.assistant_defaults =
+      body.assistantDefaults === undefined
+        ? undefined
+        : serializeWorkspaceAssistantDefaults(body.assistantDefaults)
+    delete body.assistantDefaults
+  } else if ("assistant_defaults" in body && body.assistant_defaults !== undefined) {
+    body.assistant_defaults = serializeWorkspaceAssistantDefaults(
+      body.assistant_defaults
+    )
+  }
+
+  if ("confirmReadWriteAssistantDefault" in body) {
+    body.confirm_read_write_assistant_default =
+      body.confirmReadWriteAssistantDefault ?? null
+    delete body.confirmReadWriteAssistantDefault
+  }
+
+  return body
+}
+
 export const workspaceApiMethods = {
   // ── Skills API ──
 
@@ -733,10 +1098,10 @@ export const workspaceApiMethods = {
         }
       : undefined
     const query = buildQuery(normalizedParams)
-    const base = await this.resolveApiPath("skills.list", [
+    const base = await resolveSkillApiPath(this, "skills.list", [
       "/api/v1/skills",
       "/api/v1/skills/"
-    ])
+    ], abortSignal)
     return await bgRequest<SkillsListPayload>({
       path: appendPathQuery(base, query),
       method: "GET",
@@ -746,14 +1111,19 @@ export const workspaceApiMethods = {
 
   async getSkill(
     this: TldwApiClientCore,
-    name: string
+    name: string,
+    options: SkillRequestOptions = {}
   ): Promise<any> {
-    const base = await this.resolveApiPath("skills.get", [
+    const base = await resolveSkillApiPath(this, "skills.get", [
       "/api/v1/skills/{name}",
       "/api/v1/skills/{name}/"
-    ])
+    ], options.signal)
     const path = this.fillPathParams(base, name)
-    return await bgRequest<any>({ path, method: "GET" })
+    return await bgRequest<any>({
+      path,
+      method: "GET",
+      ...(options.signal ? { abortSignal: options.signal } : {})
+    })
   },
 
   async createSkill(
@@ -762,17 +1132,19 @@ export const workspaceApiMethods = {
       name: string
       content: string
       supporting_files?: Record<string, string> | null
-    }
+    },
+    options: SkillRequestOptions = {}
   ): Promise<any> {
-    const base = await this.resolveApiPath("skills.create", [
+    const base = await resolveSkillApiPath(this, "skills.create", [
       "/api/v1/skills",
       "/api/v1/skills/"
-    ])
+    ], options.signal)
     return await bgRequest<any>({
       path: base,
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: payload
+      body: payload,
+      ...(options.signal ? { abortSignal: options.signal } : {})
     })
   },
 
@@ -783,30 +1155,130 @@ export const workspaceApiMethods = {
       content?: string
       supporting_files?: Record<string, string | null> | null
     },
-    version?: number
+    version?: number,
+    options: SkillRequestOptions = {}
   ): Promise<any> {
-    const base = await this.resolveApiPath("skills.update", [
+    const base = await resolveSkillApiPath(this, "skills.update", [
       "/api/v1/skills/{name}",
       "/api/v1/skills/{name}/"
-    ])
+    ], options.signal)
     const path = this.fillPathParams(base, name)
     const headers: Record<string, string> = { "Content-Type": "application/json" }
     if (version != null) {
       headers["If-Match"] = String(version)
     }
-    return await bgRequest<any>({ path, method: "PUT", headers, body: payload })
+    return await bgRequest<any>({
+      path,
+      method: "PUT",
+      headers,
+      body: payload,
+      ...(options.signal ? { abortSignal: options.signal } : {})
+    })
   },
 
   async deleteSkill(
     this: TldwApiClientCore,
-    name: string
+    name: string,
+    version?: number,
+    options: SkillRequestOptions = {}
   ): Promise<void> {
-    const base = await this.resolveApiPath("skills.delete", [
+    const base = await resolveSkillApiPath(this, "skills.delete", [
       "/api/v1/skills/{name}",
       "/api/v1/skills/{name}/"
-    ])
+    ], options.signal)
     const path = this.fillPathParams(base, name)
-    await bgRequest<any>({ path, method: "DELETE" })
+    const headers = isValidSkillVersion(version)
+      ? { "If-Match": String(version) }
+      : undefined
+    await bgRequest<any>({
+      path,
+      method: "DELETE",
+      ...(headers ? { headers } : {}),
+      ...(options.signal ? { abortSignal: options.signal } : {})
+    })
+  },
+
+  async bulkDeleteSkills(
+    this: TldwApiClientCore,
+    skills: SkillBulkDeleteItem[],
+    options: SkillRequestOptions = {}
+  ): Promise<SkillBulkDeleteResponse> {
+    const base = await resolveSkillApiPath(this, "skills.bulkDelete", [
+      "/api/v1/skills/bulk-delete",
+      "/api/v1/skills/bulk-delete/"
+    ], options.signal)
+    return await bgRequest<SkillBulkDeleteResponse>({
+      path: base,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: {
+        skills: skills.map(({ name, version }) => ({
+          name,
+          ...(isValidSkillVersion(version) ? { version } : {})
+        }))
+      },
+      ...(options.signal ? { abortSignal: options.signal } : {})
+    })
+  },
+
+  async listSkillTrash(
+    this: TldwApiClientCore,
+    params?: SkillsTrashListParams
+  ): Promise<SkillsTrashListResponse> {
+    const { abortSignal, ...queryParams } = params ?? {}
+    const base = await resolveSkillApiPath(this, "skills.trash.list", [
+      "/api/v1/skills/trash",
+      "/api/v1/skills/trash/"
+    ], abortSignal)
+    return await bgRequest<SkillsTrashListResponse>({
+      path: appendPathQuery(base, buildQuery(queryParams)),
+      method: "GET",
+      abortSignal
+    })
+  },
+
+  async restoreSkill(
+    this: TldwApiClientCore,
+    name: string,
+    version?: number,
+    options: SkillRequestOptions = {}
+  ): Promise<SkillResponse> {
+    const base = await resolveSkillApiPath(this, "skills.trash.restore", [
+      "/api/v1/skills/{name}/restore",
+      "/api/v1/skills/{name}/restore/"
+    ], options.signal)
+    const path = this.fillPathParams(base, name)
+    const headers = isValidSkillVersion(version)
+      ? { "If-Match": String(version) }
+      : undefined
+    return await bgRequest<SkillResponse>({
+      path,
+      method: "POST",
+      ...(headers ? { headers } : {}),
+      ...(options.signal ? { abortSignal: options.signal } : {})
+    })
+  },
+
+  async purgeSkill(
+    this: TldwApiClientCore,
+    name: string,
+    version?: number,
+    options: SkillRequestOptions = {}
+  ): Promise<void> {
+    const base = await resolveSkillApiPath(this, "skills.trash.purge", [
+      "/api/v1/skills/{name}/purge",
+      "/api/v1/skills/{name}/purge/"
+    ], options.signal)
+    const path = this.fillPathParams(base, name)
+    const headers = isValidSkillVersion(version)
+      ? { "If-Match": String(version) }
+      : undefined
+    await bgRequest<unknown>({
+      path,
+      method: "DELETE",
+      ...(headers ? { headers } : {}),
+      ...(options.signal ? { abortSignal: options.signal } : {})
+    })
   },
 
   async importSkill(
@@ -816,28 +1288,86 @@ export const workspaceApiMethods = {
       content: string
       supporting_files?: Record<string, string> | null
       overwrite?: boolean
-    }
+      expected_version?: number
+    },
+    options: SkillRequestOptions = {}
   ): Promise<any> {
-    const base = await this.resolveApiPath("skills.import", [
+    const base = await resolveSkillApiPath(this, "skills.import", [
       "/api/v1/skills/import",
       "/api/v1/skills/import/"
-    ])
+    ], options.signal)
     return await bgRequest<any>({
       path: base,
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: payload
+      body: payload,
+      ...(options.signal ? { abortSignal: options.signal } : {})
+    })
+  },
+
+  async previewSkillImport(
+    this: TldwApiClientCore,
+    payload: {
+      name?: string
+      content: string
+      supporting_files?: Record<string, string> | null
+    },
+    options: { signal?: AbortSignal } = {}
+  ): Promise<SkillImportPreviewResponse> {
+    const base = await resolveSkillApiPath(this, "skills.import.preview", [
+      "/api/v1/skills/import/preview",
+      "/api/v1/skills/import/preview/"
+    ], options.signal)
+    return await bgRequest<SkillImportPreviewResponse>({
+      path: base,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: payload,
+      ...(options.signal ? { abortSignal: options.signal } : {})
+    })
+  },
+
+  async previewSkillImportFile(
+    this: TldwApiClientCore,
+    file: File,
+    options: SkillRequestOptions = {}
+  ): Promise<SkillImportPreviewResponse> {
+    throwIfSkillRequestAborted(options.signal)
+    const data = await file.arrayBuffer()
+    throwIfSkillRequestAborted(options.signal)
+    return await this.upload<SkillImportPreviewResponse>({
+      path: "/api/v1/skills/import/file/preview" as AllowedPath,
+      method: "POST",
+      ...(options.signal ? { abortSignal: options.signal } : {}),
+      fileFieldName: "file",
+      file: {
+        name: file.name || "skill-import",
+        type: file.type || "application/octet-stream",
+        data
+      }
     })
   },
 
   async importSkillFile(
     this: TldwApiClientCore,
-    file: File
+    file: File,
+    options?: {
+      overwrite?: boolean
+      expectedVersion?: number
+      signal?: AbortSignal
+    }
   ): Promise<any> {
+    throwIfSkillRequestAborted(options?.signal)
     const data = await file.arrayBuffer()
+    throwIfSkillRequestAborted(options?.signal)
+    const query = buildQuery({
+      overwrite: options?.overwrite,
+      expected_version: options?.expectedVersion
+    })
     return await this.upload<any>({
-      path: "/api/v1/skills/import/file" as AllowedPath,
+      path: appendPathQuery("/api/v1/skills/import/file" as AllowedPath, query),
       method: "POST",
+      ...(options?.signal ? { abortSignal: options.signal } : {}),
       fileFieldName: "file",
       file: {
         name: file.name || "skill-import",
@@ -851,47 +1381,83 @@ export const workspaceApiMethods = {
     this: TldwApiClientCore,
     params?: {
       overwrite?: boolean
-    }
+    },
+    options: SkillRequestOptions = {}
   ): Promise<any> {
     const query = buildQuery(params)
-    const base = await this.resolveApiPath("skills.seed", [
+    const base = await resolveSkillApiPath(this, "skills.seed", [
       "/api/v1/skills/seed",
       "/api/v1/skills/seed/"
-    ])
+    ], options.signal)
     return await bgRequest<any>({
       path: appendPathQuery(base, query),
-      method: "POST"
+      method: "POST",
+      ...(options.signal ? { abortSignal: options.signal } : {})
     })
   },
 
   async exportSkill(
     this: TldwApiClientCore,
-    name: string
-  ): Promise<Blob> {
+    name: string,
+    options: SkillRequestOptions = {}
+  ): Promise<SkillExportDownload> {
+    throwIfSkillRequestAborted(options.signal)
     await this.ensureConfigForRequest(true)
-    const res = await bgRequest<ArrayBuffer, AllowedPath>({
+    throwIfSkillRequestAborted(options.signal)
+    const response = await bgRequest<BinaryResponsePayload, AllowedPath>({
       path: `/api/v1/skills/${encodeURIComponent(name)}/export` as AllowedPath,
       method: "GET",
-      responseType: "arrayBuffer"
+      responseType: "arrayBuffer",
+      returnResponse: true,
+      ...(options.signal ? { abortSignal: options.signal } : {})
     })
-    return new Blob([res], { type: "application/zip" })
+    throwIfSkillRequestAborted(options.signal)
+    const exportErrorContext = `Export failed for skill ${name}`
+    if (!response) {
+      throw new Error(`${exportErrorContext}: missing response`)
+    }
+    if (!response.ok) {
+      throw new Error(
+        response.error || `${exportErrorContext}: request failed with status ${response.status}`
+      )
+    }
+    if (!response.data) {
+      throw new Error(`${exportErrorContext}: missing export payload`)
+    }
+    if (!isSkillExportPayload(response.data)) {
+      throw new Error(`${exportErrorContext}: invalid export payload`)
+    }
+
+    const headers = new Headers(response.headers || {})
+    const blob = new Blob([response.data], {
+      type: headers.get("content-type") || "application/zip"
+    })
+    return {
+      blob,
+      filename: resolveSkillExportFilename(name, headers)
+    }
   },
 
   async executeSkill(
     this: TldwApiClientCore,
     name: string,
-    args?: string
-  ): Promise<any> {
-    const base = await this.resolveApiPath("skills.execute", [
+    args?: string,
+    options?: ExecuteSkillOptions
+  ): Promise<SkillExecutionResult> {
+    const base = await resolveSkillApiPath(this, "skills.execute", [
       "/api/v1/skills/{name}/execute",
       "/api/v1/skills/{name}/execute/"
-    ])
+    ], options?.signal)
     const path = this.fillPathParams(base, name)
-    return await bgRequest<any>({
+    return await bgRequest<SkillExecutionResult>({
       path,
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: { args: args || "" }
+      body: {
+        args: args || "",
+        dry_run: Boolean(options?.dryRun)
+      },
+      abortSignal: options?.signal
     })
   },
 
@@ -907,42 +1473,54 @@ export const workspaceApiMethods = {
 
   // ── Workspace sub-resource methods ──
 
-  async listWorkspaces(): Promise<WorkspaceListApiResponse> {
-    return await bgRequest<WorkspaceListApiResponse>({
-      path: "/api/v1/workspaces",
-      method: "GET"
+  async listWorkspaces(options?: ScopedRequestOptions): Promise<WorkspaceListApiResponse> {
+    const response = await bgRequest<WorkspaceListApiResponse>({
+      path: "/api/v1/workspaces/",
+      method: "GET",
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal
     })
+    return {
+      ...response,
+      items: response.items.map(normalizeWorkspaceApiResponse)
+    }
   },
 
   async upsertWorkspace(
     workspaceId: string,
-    data: WorkspaceUpsertRequest
+    data: WorkspaceUpsertRequest,
+    options?: ScopedRequestOptions
   ): Promise<WorkspaceApiResponse> {
-    return await bgRequest<WorkspaceApiResponse>({
+    const response = await bgRequest<WorkspaceApiResponse>({
       path: workspacePath(workspaceId),
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal,
+      headers: { "Content-Type": "application/json", ...requestScopeFields(options?.requestScope).headers },
       body: data
     })
+    return normalizeWorkspaceApiResponse(response)
   },
 
   async getWorkspace(workspaceId: string): Promise<WorkspaceApiResponse> {
-    return await bgRequest<WorkspaceApiResponse>({
+    const response = await bgRequest<WorkspaceApiResponse>({
       path: workspacePath(workspaceId),
       method: "GET"
     })
+    return normalizeWorkspaceApiResponse(response)
   },
 
   async patchWorkspace(
     workspaceId: string,
     data: WorkspacePatchRequest
   ): Promise<WorkspaceApiResponse> {
-    return await bgRequest<WorkspaceApiResponse>({
+    const response = await bgRequest<WorkspaceApiResponse>({
       path: workspacePath(workspaceId),
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: data
+      body: serializeWorkspacePatchRequest(data)
     })
+    return normalizeWorkspaceApiResponse(response)
   },
 
   async deleteWorkspace(workspaceId: string): Promise<void> {
@@ -1115,11 +1693,76 @@ export const workspaceApiMethods = {
   },
 
   async getWorkspaceSources(
-    workspaceId: string
+    workspaceId: string,
+    options?: ScopedRequestOptions
   ): Promise<WorkspaceSourceApiResponse[]> {
     return await bgRequest<WorkspaceSourceApiResponse[]>({
       path: workspacePath(workspaceId, "/sources"),
-      method: "GET"
+      method: "GET",
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal
+    })
+  },
+
+  async listWorkspaceSourceViews(
+    workspaceId: string,
+    options?: ScopedRequestOptions
+  ): Promise<WorkspaceSourceSavedViewListResponse> {
+    return await bgRequest<WorkspaceSourceSavedViewListResponse>({
+      path: workspacePath(workspaceId, "/source-views"),
+      method: "GET",
+      // Reconciliation must not join an older in-flight list request.
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal ?? new AbortController().signal
+    })
+  },
+
+  async createWorkspaceSourceView(
+    workspaceId: string,
+    data: WorkspaceSourceSavedViewCreateRequest,
+    options?: ScopedRequestOptions
+  ): Promise<WorkspaceSourceSavedViewResponse> {
+    return await bgRequest<WorkspaceSourceSavedViewResponse>({
+      path: workspacePath(workspaceId, "/source-views"),
+      method: "POST",
+      ...requestScopeFields(options?.requestScope),
+      ...(options?.signal ? { abortSignal: options.signal } : {}),
+      headers: { ...requestScopeFields(options?.requestScope).headers, "Content-Type": "application/json" },
+      body: data,
+      expectedStatuses: [409]
+    })
+  },
+
+  async updateWorkspaceSourceView(
+    workspaceId: string,
+    viewId: string,
+    data: WorkspaceSourceSavedViewPatchRequest,
+    options?: ScopedRequestOptions
+  ): Promise<WorkspaceSourceSavedViewResponse> {
+    const encodedViewId = encodeWorkspacePathSegment(viewId, "viewId")
+    return await bgRequest<WorkspaceSourceSavedViewResponse>({
+      path: workspacePath(workspaceId, `/source-views/${encodedViewId}`),
+      method: "PATCH",
+      ...requestScopeFields(options?.requestScope),
+      ...(options?.signal ? { abortSignal: options.signal } : {}),
+      headers: { ...requestScopeFields(options?.requestScope).headers, "Content-Type": "application/json" },
+      body: data,
+      expectedStatuses: [404, 409]
+    })
+  },
+
+  async deleteWorkspaceSourceView(
+    workspaceId: string,
+    viewId: string,
+    options?: ScopedRequestOptions
+  ): Promise<void> {
+    const encodedViewId = encodeWorkspacePathSegment(viewId, "viewId")
+    await bgRequest<unknown>({
+      path: workspacePath(workspaceId, `/source-views/${encodedViewId}`),
+      method: "DELETE",
+      ...requestScopeFields(options?.requestScope),
+      ...(options?.signal ? { abortSignal: options.signal } : {}),
+      expectedStatuses: [404]
     })
   },
 
@@ -1142,11 +1785,43 @@ export const workspaceApiMethods = {
   },
 
   async getWorkspaceContext(
-    workspaceId: string
+    workspaceId: string,
+    options?: ScopedRequestOptions
   ): Promise<WorkspaceContextResponse> {
     return await bgRequest<WorkspaceContextResponse>({
       path: workspacePath(workspaceId, "/context"),
-      method: "GET"
+      method: "GET",
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal
+    })
+  },
+
+  async submitWorkspaceOutput(
+    workspaceId: string,
+    data: ResearchWorkspaceOutputSubmitRequest,
+    options?: ScopedRequestOptions
+  ): Promise<ResearchWorkspaceOutputSubmitResponse> {
+    return await bgRequest<ResearchWorkspaceOutputSubmitResponse>({
+      path: workspacePath(workspaceId, "/outputs"),
+      method: "POST",
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal,
+      headers: { "Content-Type": "application/json", ...requestScopeFields(options?.requestScope).headers },
+      body: data
+    })
+  },
+
+  async getWorkspaceOutputStatus(
+    workspaceId: string,
+    jobId: number | string,
+    options?: ScopedRequestOptions
+  ): Promise<ResearchWorkspaceOutputStatusResponse> {
+    const encodedJobId = encodeWorkspacePathSegment(String(jobId), "jobId")
+    return await bgRequest<ResearchWorkspaceOutputStatusResponse>({
+      path: workspacePath(workspaceId, `/outputs/${encodedJobId}`),
+      method: "GET",
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal
     })
   },
 
@@ -1156,7 +1831,9 @@ export const workspaceApiMethods = {
     params?: {
       max_chars?: number
       chunk_limit?: number
-    }
+      version_number?: number
+    },
+    options?: ScopedRequestOptions
   ): Promise<WorkspaceSourcePreviewResponse> {
     const query = buildQuery(params)
     const encodedSourceId = encodeWorkspacePathSegment(sourceId, "sourceId")
@@ -1165,7 +1842,9 @@ export const workspaceApiMethods = {
         workspacePath(workspaceId, `/sources/${encodedSourceId}/preview`),
         query
       ),
-      method: "GET"
+      method: "GET",
+      ...requestScopeFields(options?.requestScope),
+      abortSignal: options?.signal
     })
   },
 
@@ -1192,6 +1871,23 @@ export const workspaceApiMethods = {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: data
+    })
+  },
+
+  async updateWorkspaceSourceReviewState(
+    workspaceId: string,
+    sourceIds: string[],
+    reviewState: WorkspaceSourceReviewState
+  ): Promise<WorkspaceSourceApiResponse[]> {
+    const body: WorkspaceSourceReviewStateBatchRequest = {
+      source_ids: sourceIds,
+      review_state: reviewState
+    }
+    return await bgRequest<WorkspaceSourceApiResponse[]>({
+      path: workspacePath(workspaceId, "/sources/review-state"),
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body
     })
   },
 
@@ -1377,8 +2073,16 @@ export const workspaceApiMethods = {
     return await bgRequest<any>({ path: "/api/v1/resource-governor/policy", method: "GET" })
   },
 
-  async getGovernorCoverage(): Promise<any> {
-    return await bgRequest<any>({ path: "/api/v1/diag/coverage", method: "GET" })
+  async getGovernorCoverage(params?: { limit?: number }): Promise<any> {
+    const limit = params?.limit
+    const query =
+      typeof limit === "number" && Number.isFinite(limit)
+        ? `?limit=${Math.max(1, Math.floor(limit))}`
+        : ""
+    return await bgRequest<any>({
+      path: `/api/v1/diag/coverage${query}`,
+      method: "GET"
+    })
   },
 
   async listAdminRateLimits(): Promise<any[]> {

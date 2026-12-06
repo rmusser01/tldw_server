@@ -9,10 +9,8 @@ async def _init_authnz_sqlite(db_path, monkeypatch) -> None:
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
     monkeypatch.setenv("AUTH_MODE", "multi_user")
     try:
-        from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool
         from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 
-        await reset_db_pool()
         reset_settings()
     except Exception:
         _ = None
@@ -29,6 +27,7 @@ async def _create_admin_user_and_key(*, username: str, email: str) -> str:
 
     from tldw_Server_API.app.core.AuthNZ.api_key_manager import APIKeyManager
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
     from tldw_Server_API.app.core.DB_Management.Users_DB import UsersDB
 
     pool = await get_db_pool()
@@ -45,6 +44,10 @@ async def _create_admin_user_and_key(*, username: str, email: str) -> str:
         uuid_value=uuid4(),
     )
     user_id = int(created_user["id"])
+    await AuthnzUsersRepo(db_pool=pool).assign_role_if_missing(
+        user_id=user_id,
+        role_name="admin",
+    )
     mgr = APIKeyManager(pool)
     await mgr.initialize()
     key_rec = await mgr.create_api_key(user_id=user_id, name=f"{username}-key")
@@ -52,7 +55,7 @@ async def _create_admin_user_and_key(*, username: str, email: str) -> str:
 
 
 @pytest.mark.asyncio
-async def test_rg_capabilities_endpoint_admin(monkeypatch, tmp_path):
+async def test_rg_capabilities_endpoint_admin(monkeypatch, tmp_path, fresh_services):
     db_path = tmp_path / "authnz_rg_caps_admin.db"
     await _init_authnz_sqlite(db_path, monkeypatch)
     api_key = await _create_admin_user_and_key(username="rg-caps-admin", email="rg-caps-admin@example.com")
@@ -82,7 +85,7 @@ async def test_rg_capabilities_endpoint_admin(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_rg_capabilities_endpoint_redis_stub(monkeypatch, tmp_path):
+async def test_rg_capabilities_endpoint_redis_stub(monkeypatch, tmp_path, fresh_services):
     db_path = tmp_path / "authnz_rg_caps_redis.db"
     await _init_authnz_sqlite(db_path, monkeypatch)
     api_key = await _create_admin_user_and_key(username="rg-caps-redis", email="rg-caps-redis@example.com")

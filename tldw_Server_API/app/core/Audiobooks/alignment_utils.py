@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.schemas.audiobook_schemas import AlignmentPayload, AlignmentWord
+from tldw_Server_API.app.core.Audiobooks.audiobook_schemas import AlignmentPayload, AlignmentWord
 
 
 @dataclass(frozen=True)
@@ -20,33 +20,25 @@ def apply_alignment_anchors(
     words: Sequence[AlignmentWord],
     anchors: Sequence[AlignmentAnchor],
 ) -> list[AlignmentWord]:
+    """Apply each anchor to the first word at or beyond its source offset."""
     if not anchors:
         return list(words)
     if not words:
         return []
 
     ordered = sorted(anchors, key=lambda a: a.offset)
-    valid_pairs: list[tuple[AlignmentAnchor, int]] = []
-    for anchor in ordered:
-        idx = _find_anchor_word_index(words, anchor.offset)
-        if idx is None:
-            logger.warning("alignment anchor ignored: no word at offset {}", anchor.offset)
-            continue
-        valid_pairs.append((anchor, idx))
-
     adjusted: list[AlignmentWord] = []
     active_delta = 0
+    last_adjusted_end: int | None = None
     next_anchor_idx = 0
-    next_word_boundary = len(words)
-    if valid_pairs:
-        next_word_boundary = valid_pairs[0][1]
-
-    for i, word in enumerate(words):
-        while next_anchor_idx < len(valid_pairs) and i == next_word_boundary:
-            anchor, word_index = valid_pairs[next_anchor_idx]
+    for word in words:
+        char_start = word.char_start
+        while char_start is not None and next_anchor_idx < len(ordered):
+            anchor = ordered[next_anchor_idx]
+            if anchor.offset > char_start:
+                break
             next_anchor_idx += 1
-            next_word_boundary = valid_pairs[next_anchor_idx][1] if next_anchor_idx < len(valid_pairs) else len(words)
-            if i > 0 and anchor.time_ms < words[i - 1].end_ms:
+            if last_adjusted_end is not None and anchor.time_ms < last_adjusted_end:
                 logger.warning("alignment anchor ignored: non-monotonic at {}", anchor.offset)
                 continue
             active_delta = anchor.time_ms - word.start_ms
@@ -58,7 +50,10 @@ def apply_alignment_anchors(
             new_start = max(0, new_start)
             new_end = max(new_start, new_end)
         adjusted.append(word.model_copy(update={"start_ms": new_start, "end_ms": new_end}))
+        last_adjusted_end = new_end
 
+    for anchor in ordered[next_anchor_idx:]:
+        logger.warning("alignment anchor ignored: no word at offset {}", anchor.offset)
     return adjusted
 
 
@@ -124,12 +119,3 @@ def stitch_alignment_payloads(
                 )
             )
     return AlignmentPayload(engine=engine, sample_rate=sample_rate, words=words)
-
-
-def _find_anchor_word_index(words: Sequence[AlignmentWord], offset: int) -> int | None:
-    for i, word in enumerate(words):
-        if word.char_start is None:
-            continue
-        if word.char_start >= offset:
-            return i
-    return None

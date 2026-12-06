@@ -17,10 +17,13 @@ import {
 } from '../../../packages/ui/src/routes/route-metadata';
 
 const RESPONSIVE_ROUTE_PATHS = [
+  '/',
   '/chat',
   '/media',
   '/settings',
+  '/settings/health',
   '/settings/model',
+  '/admin/server',
   '/prompts',
   '/research-workspace',
   '/setup',
@@ -29,6 +32,7 @@ const RESPONSIVE_ROUTE_PATHS = [
   '/stt',
   '/tts',
   '/chat-workspace',
+  '/scheduled-tasks',
 ] as const;
 
 const SIDEPANEL_ROUTE_PATHS = ['/chat', '/flashcards', '/companion', '/persona'] as const;
@@ -280,6 +284,12 @@ test.describe('responsive route governance', () => {
 
   test('sidepanel-width routes are backed by extension sidepanel metadata', () => {
     expect(getSidepanelMetadataProblems()).toEqual([]);
+  });
+
+  test('a web-only settings page cannot stand in for a sidepanel surface', () => {
+    const path = '/settings/model';
+    expect(getMetadataProblem(path, getRouteMetadata(path), 'extension_sidepanel'))
+      .toBe(`${path} metadata does not include extension_sidepanel availability`);
   });
 
   for (const route of responsiveRoutes) {

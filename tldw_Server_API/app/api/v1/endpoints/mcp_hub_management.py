@@ -6,7 +6,7 @@ import json
 import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -69,6 +69,8 @@ from tldw_Server_API.app.api.v1.schemas.mcp_hub_schemas import (
     GovernanceAuditFindingListResponse,
     MCPHubDeleteResponse,
     McpCredentialSlotStatusResponse,
+    McpHubReadinessResponse,
+    McpServerReadinessResponse,
     PathScopeObjectCreateRequest,
     PathScopeObjectResponse,
     PathScopeObjectUpdateRequest,
@@ -101,7 +103,12 @@ from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
 from tldw_Server_API.app.core.config import config
 from tldw_Server_API.app.core.exceptions import BadRequestError, ResourceNotFoundError
-from tldw_Server_API.app.core.MCP_unified.server import get_mcp_server
+from tldw_Server_API.app.core.MCP_unified.mcp_hub_readiness import (
+    build_hub_readiness_payload,
+    build_server_readiness_payload,
+    is_available_for_discovery_refresh,
+    sanitize_discovery_refresh_result_payload,
+)
 from tldw_Server_API.app.services.mcp_hub_external_legacy_inventory import (
     McpHubExternalLegacyInventoryService,
 )
@@ -132,10 +139,10 @@ from tldw_Server_API.app.services.mcp_hub_policy_resolver import McpHubPolicyRes
 from tldw_Server_API.app.services.mcp_hub_service import (
     McpHubConflictError,
     McpHubService,
-    get_mcp_hub_event_bus,
-    replay_mcp_hub_audit_events,
 )
 from tldw_Server_API.app.services.mcp_hub_tool_registry import McpHubToolRegistryService
+import tldw_Server_API.app.core.MCP_unified.server as _server
+import tldw_Server_API.app.services.mcp_hub_service as _mcp_hub_service
 
 router = APIRouter(prefix="/mcp/hub", tags=["mcp-hub"], dependencies=[Depends(check_rate_limit)])
 
@@ -166,6 +173,10 @@ _DEFAULT_SCOPED_APPROVAL_TTL_MINUTES = 480
 _PATH_SCOPE_BREADTH_RANK = {"cwd_descendants": 0, "workspace_root": 1, "none": 2}
 _WINDOWS_ABSOLUTE_PATH_RE = re.compile(r"^[A-Za-z]:[\\/]")
 _PATH_SCOPE_DOCUMENT_KEYS = {"path_scope_mode", "path_scope_enforcement", "path_allowlist_prefixes"}
+_MCP_HUB_REFRESH_TOOL_NAME = "external.tools.refresh"
+_MCP_HUB_REFRESH_LOCK_TIMEOUT_SECONDS = 30.0
+_mcp_hub_refresh_locks: dict[str, asyncio.Lock] = {}
+_mcp_hub_refresh_locks_guard = asyncio.Lock()
 
 
 async def get_mcp_hub_service() -> McpHubService:
@@ -232,6 +243,26 @@ async def get_mcp_hub_path_enforcement_service_dep() -> McpHubPathEnforcementSer
 async def get_mcp_hub_tool_registry_dep() -> McpHubToolRegistryService:
     """Resolve the derived MCP Hub tool registry service."""
     return McpHubToolRegistryService()
+
+
+async def _execute_external_refresh_tool(server_id: str | None) -> dict[str, Any]:
+    """Execute the existing external federation discovery refresh tool."""
+    server = _server.get_mcp_server()
+    if not getattr(server, "initialized", False):
+        await server.initialize()
+    module = await server.module_registry.find_module_for_tool(_MCP_HUB_REFRESH_TOOL_NAME)
+    if module is None:
+        raise HTTPException(status_code=503, detail="External discovery refresh tool is unavailable")
+    result = await module.execute_with_circuit_breaker(
+        _refresh_external_server_discovery_runtime,
+        server_id=server_id,
+    )
+    return result.model_dump()
+
+
+async def get_mcp_hub_external_refresh_executor() -> Callable[[str | None], Awaitable[dict[str, Any]]]:
+    """Resolve the external discovery refresh executor for route dependency overrides."""
+    return _execute_external_refresh_tool
 
 
 async def get_mcp_credential_broker_service() -> McpCredentialBrokerService:
@@ -320,7 +351,7 @@ async def _resolve_external_federation_runtime() -> tuple[Any, Any, str]:
     """Resolve the live MCP external federation module and its registry."""
 
     try:
-        server = get_mcp_server()
+        server = _server.get_mcp_server()
         if not getattr(server, "initialized", False):
             await server.initialize()
     except Exception as exc:
@@ -1087,6 +1118,50 @@ def _external_row_to_response(row: dict[str, Any]) -> ExternalServerResponse:
     )
 
 
+async def _list_visible_external_server_rows(
+    *,
+    principal: AuthPrincipal,
+    svc: McpHubService,
+    owner_scope_type: str | None = None,
+    owner_scope_id: int | None = None,
+) -> list[dict[str, Any]]:
+    filters = _resolve_visible_scope_filters(
+        principal=principal,
+        owner_scope_type=owner_scope_type,
+        owner_scope_id=owner_scope_id,
+    )
+    rows: list[dict[str, Any]] = []
+    for scope_type, scope_id in filters:
+        rows.extend(
+            await svc.list_external_servers(
+                owner_scope_type=scope_type,
+                owner_scope_id=scope_id,
+            )
+        )
+    return _dedupe_rows(rows)
+
+
+async def _get_visible_external_server_row_or_404(
+    *,
+    server_id: str,
+    principal: AuthPrincipal,
+    svc: McpHubService,
+) -> dict[str, Any]:
+    for row in await _list_visible_external_server_rows(principal=principal, svc=svc):
+        if str(row.get("id") or "") == server_id:
+            return row
+    raise HTTPException(status_code=404, detail="External server not found")
+
+
+async def _get_refresh_lock(server_id: str) -> asyncio.Lock:
+    async with _mcp_hub_refresh_locks_guard:
+        lock = _mcp_hub_refresh_locks.get(server_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            _mcp_hub_refresh_locks[server_id] = lock
+        return lock
+
+
 def _permission_profile_row_to_response(row: dict[str, Any]) -> PermissionProfileResponse:
     return PermissionProfileResponse(
         id=int(row.get("id")),
@@ -1148,7 +1223,9 @@ def _path_scope_object_row_to_response(row: dict[str, Any]) -> PathScopeObjectRe
     )
 
 
-def _workspace_set_object_row_to_response(row: dict[str, Any]) -> WorkspaceSetObjectResponse:
+def _workspace_set_object_row_to_response(
+    row: dict[str, Any], *, include_members: bool = False,
+) -> WorkspaceSetObjectResponse:
     return WorkspaceSetObjectResponse(
         id=int(row.get("id")),
         name=str(row.get("name") or ""),
@@ -1156,6 +1233,7 @@ def _workspace_set_object_row_to_response(row: dict[str, Any]) -> WorkspaceSetOb
         owner_scope_type=str(row.get("owner_scope_type") or "user"),
         owner_scope_id=row.get("owner_scope_id"),
         is_active=bool(row.get("is_active")),
+        member_workspace_ids=row.get("member_workspace_ids") if include_members else None,
         readiness_summary=row.get("readiness_summary"),
         created_by=row.get("created_by"),
         updated_by=row.get("updated_by"),
@@ -1514,6 +1592,100 @@ async def get_tool_registry_summary(
     return ToolRegistrySummaryResponse(
         entries=[ToolRegistryEntryResponse.model_validate(row) for row in summary.get("entries", [])],
         modules=[ToolRegistryModuleResponse.model_validate(row) for row in summary.get("modules", [])],
+    )
+
+
+@router.get("/readiness", response_model=McpHubReadinessResponse)
+async def get_mcp_hub_readiness(
+    owner_scope_type: str | None = None,
+    owner_scope_id: int | None = None,
+    principal: AuthPrincipal = Depends(get_auth_principal),
+    svc: McpHubService = Depends(get_mcp_hub_service),
+    registry: McpHubToolRegistryService = Depends(get_mcp_hub_tool_registry_dep),
+) -> McpHubReadinessResponse:
+    """Return sanitized MCP Hub setup readiness for visible external servers."""
+    rows = await _list_visible_external_server_rows(
+        principal=principal,
+        svc=svc,
+        owner_scope_type=owner_scope_type,
+        owner_scope_id=owner_scope_id,
+    )
+    registry_entries = await registry.list_entries()
+    return McpHubReadinessResponse.model_validate(
+        build_hub_readiness_payload(rows, registry_entries)
+    )
+
+
+@router.post(
+    "/external-servers/{server_id}/validate",
+    response_model=McpServerReadinessResponse,
+)
+async def validate_external_server(
+    server_id: str,
+    principal: AuthPrincipal = Depends(get_auth_principal),
+    svc: McpHubService = Depends(get_mcp_hub_service),
+    registry: McpHubToolRegistryService = Depends(get_mcp_hub_tool_registry_dep),
+) -> McpServerReadinessResponse:
+    """Return the current server readiness snapshot after visibility checks."""
+    row = await _get_visible_external_server_row_or_404(
+        server_id=server_id,
+        principal=principal,
+        svc=svc,
+    )
+    registry_entries = await registry.list_entries()
+    return McpServerReadinessResponse.model_validate(
+        build_server_readiness_payload(row, registry_entries=registry_entries)
+    )
+
+
+@router.post(
+    "/external-servers/{server_id}/refresh-discovery",
+    response_model=McpServerReadinessResponse,
+)
+async def refresh_single_external_server_discovery(
+    server_id: str,
+    principal: AuthPrincipal = Depends(get_auth_principal),
+    svc: McpHubService = Depends(get_mcp_hub_service),
+    registry: McpHubToolRegistryService = Depends(get_mcp_hub_tool_registry_dep),
+    refresh_executor: Callable[[str | None], Awaitable[dict[str, Any]]] = Depends(
+        get_mcp_hub_external_refresh_executor
+    ),
+) -> McpServerReadinessResponse:
+    """Refresh external-server tool discovery through the existing federation runtime."""
+    _require_mutation_permission(principal)
+    row = await _get_visible_external_server_row_or_404(
+        server_id=server_id,
+        principal=principal,
+        svc=svc,
+    )
+    if not is_available_for_discovery_refresh(row):
+        raise HTTPException(status_code=409, detail="External server is not available for discovery refresh")
+    lock = await _get_refresh_lock(server_id)
+    try:
+        await asyncio.wait_for(lock.acquire(), timeout=_MCP_HUB_REFRESH_LOCK_TIMEOUT_SECONDS)
+    except TimeoutError as exc:
+        raise HTTPException(status_code=409, detail="Discovery refresh is already running") from exc
+    try:
+        try:
+            raw_result = await svc.refresh_external_server_discovery(server_id, refresh_executor)
+        except McpHubConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+    finally:
+        lock.release()
+
+    refresh_result = sanitize_discovery_refresh_result_payload(raw_result)
+    row = await _get_visible_external_server_row_or_404(
+        server_id=server_id,
+        principal=principal,
+        svc=svc,
+    )
+    registry_entries = await registry.list_entries()
+    return McpServerReadinessResponse.model_validate(
+        build_server_readiness_payload(
+            row,
+            registry_entries=registry_entries,
+            refresh_result=refresh_result,
+        )
     )
 
 
@@ -2501,6 +2673,7 @@ async def create_workspace_set_object(
 async def list_workspace_set_objects(
     owner_scope_type: str | None = None,
     owner_scope_id: int | None = None,
+    include_members: bool = False,
     principal: AuthPrincipal = Depends(get_auth_principal),
     svc: McpHubService = Depends(get_mcp_hub_service),
 ) -> list[WorkspaceSetObjectResponse]:
@@ -2517,15 +2690,10 @@ async def list_workspace_set_objects(
                 owner_scope_id=scope_id,
             )
         )
-    rows = _dedupe_rows(rows)
-    rows_with_readiness: list[dict[str, Any]] = []
-    for row in rows:
-        enriched = dict(row)
-        enriched["readiness_summary"] = await svc.get_workspace_set_readiness_summary(
-            workspace_set_object_id=int(row.get("id") or 0)
-        )
-        rows_with_readiness.append(enriched)
-    return [_workspace_set_object_row_to_response(row) for row in rows_with_readiness]
+    return [
+        _workspace_set_object_row_to_response(row, include_members=include_members)
+        for row in _dedupe_rows(rows)
+    ]
 
 
 @router.put("/workspace-set-objects/{workspace_set_object_id}", response_model=WorkspaceSetObjectResponse)
@@ -2817,7 +2985,7 @@ async def stream_mcp_hub_events(
     records. Replay reads unified audit first and then falls back to the bounded
     in-process ring for process-local events that were not audit-backed.
     """
-    bus = await get_mcp_hub_event_bus()
+    bus = await _mcp_hub_service.get_mcp_hub_event_bus()
     event_types = _normalize_event_type_filter(event_type)
     visible_scopes = _resolve_visible_scope_filters(
         principal=principal,
@@ -2838,7 +3006,7 @@ async def stream_mcp_hub_events(
         try:
             queue = await bus.subscribe()
             if replay:
-                durable_replayed = await replay_mcp_hub_audit_events(
+                durable_replayed = await _mcp_hub_service.replay_mcp_hub_audit_events(
                     principal_user_id=principal.user_id,
                     user_id=replay_user_id,
                     after_event_id=after_event_id,
@@ -3644,10 +3812,11 @@ async def create_external_server(
     "/external-servers/refresh-discovery",
     response_model=ExternalServerDiscoveryRefreshResponse,
 )
-async def refresh_external_server_discovery(
+async def refresh_external_servers_discovery(
     payload: ExternalServerDiscoveryRefreshRequest | None = Body(default=None),
     server_id: str | None = Query(default=None),
     principal: AuthPrincipal = Depends(get_auth_principal),
+    svc: McpHubService = Depends(get_mcp_hub_service),
 ) -> ExternalServerDiscoveryRefreshResponse:
     """Reconcile live MCP external federation discovery with managed storage."""
     _require_mutation_permission(principal)
@@ -3659,7 +3828,15 @@ async def refresh_external_server_discovery(
             detail="server_id query parameter conflicts with request body server_id",
         )
     effective_server_id = query_server_id if query_server_id is not None else body_server_id
-    return await _refresh_external_server_discovery_runtime(server_id=effective_server_id)
+
+    async def execute_refresh(target_id: str | None) -> dict[str, Any]:
+        return (await _refresh_external_server_discovery_runtime(server_id=target_id)).model_dump()
+
+    try:
+        result = await svc.refresh_external_server_discovery(effective_server_id, execute_refresh)
+    except McpHubConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return ExternalServerDiscoveryRefreshResponse.model_validate(result)
 
 
 @router.post("/external-servers/{server_id}/import", response_model=ExternalServerResponse, status_code=201)

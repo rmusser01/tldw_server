@@ -7,8 +7,13 @@ import re
 import zipfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
+from tldw_Server_API.app.core.Persona.companion_behavior import (
+    CompanionBehaviorValidationError,
+    normalize_companion_behavior,
+)
+from tldw_Server_API.app.core.Persona.visual_artwork import artwork_manifest_for_import
 from tldw_Server_API.app.core.Persona.visual_import_preview_validators import (
     preview_renderer_import,
 )
@@ -20,10 +25,17 @@ from tldw_Server_API.app.core.Persona.visual_starter_recipe_taxonomy import (
 )
 from tldw_Server_API.app.core.Persona.visuals import (
     PersonaVisualManifestError,
+    resolved_visual_state_ids,
     validate_visual_manifest,
 )
 
 from .archive import normalize_member_name, validate_archive_members
+from .codex_pet import (
+    CODEX_PET_ASSET_ID,
+    CODEX_PET_SCHEMA_VERSION,
+    is_codex_pet_archive,
+    load_codex_pet_archive,
+)
 from .constants import (
     ASSET_BYTES_STATUS_MISSING,
     ASSET_BYTES_STATUS_PRESENT,
@@ -33,15 +45,49 @@ from .constants import (
     TRUST_MODE_TRUSTED_RESTORE,
     TRUST_MODE_UNTRUSTED_IMPORT,
 )
-from .codex_pet import (
-    CODEX_PET_ASSET_ID,
-    CODEX_PET_SCHEMA_VERSION,
-    is_codex_pet_archive,
-    load_codex_pet_archive,
-)
 from .fingerprints import canonical_payload_fingerprint, sha256_file, sha256_stream
 
 _INTEGER_TEXT_RE = re.compile(r"^[+-]?[0-9]+$")
+
+
+class NativeVisualContents(NamedTuple):
+    """Metadata and lookup for a native archive whose ZIP members were checked."""
+
+    manifest: Mapping[str, Any]
+    pack: dict[str, Any]
+    assets: list[dict[str, Any]]
+    members: dict[str, zipfile.ZipInfo]
+    asset_summary: dict[str, int]
+
+
+def read_native_visual_contents(
+    archive: zipfile.ZipFile,
+    *,
+    progress: Callable[[str, dict[str, Any]], None] | None = None,
+    max_asset_items: int | None = None,
+    max_asset_bytes: int | None = None,
+) -> NativeVisualContents:
+    """Read the native metadata and verify the declared archive and asset checksums."""
+    members = _archive_members_by_normalized_name(archive)
+    manifest = _require_mapping(_read_required_json(archive, members, MANIFEST_PATH), MANIFEST_PATH)
+    if manifest.get("schema_version") != PERSONA_VISUAL_PACK_SCHEMA_VERSION:
+        raise ValueError("unsupported_persona_visual_pack_schema")
+    checksums = _require_mapping(_read_required_json(archive, members, CHECKSUMS_PATH), CHECKSUMS_PATH)
+    if progress is not None:
+        progress("validating_checksums", {"member_count": len(members)})
+    _validate_checksums(archive, members, checksums)
+    pack = _section_record(
+        _read_required_json(archive, members, "metadata/pack.json"), key="pack", path="metadata/pack.json"
+    )
+    assets = _section_list(
+        _read_required_json(archive, members, "metadata/assets.json"), key="assets", path="metadata/assets.json"
+    )
+    if max_asset_items is not None and len(assets) > max_asset_items:
+        raise ValueError("too_many_archive_assets")
+    if progress is not None:
+        progress("validating_assets", {"asset_count": len(assets)})
+    asset_summary = _validate_assets(archive, members, assets=assets, max_present_bytes=max_asset_bytes)
+    return NativeVisualContents(manifest, pack, assets, members, asset_summary)
 
 
 class PersonaVisualPackImportPreviewer:
@@ -69,29 +115,11 @@ class PersonaVisualPackImportPreviewer:
         archive_sha256 = sha256_file(archive_path)
 
         with zipfile.ZipFile(archive_path, "r") as archive:
-            members = _archive_members_by_normalized_name(archive)
-            manifest = _read_required_json(archive, members, MANIFEST_PATH)
-            _require_mapping(manifest, MANIFEST_PATH)
-            if manifest.get("schema_version") != PERSONA_VISUAL_PACK_SCHEMA_VERSION:
-                raise ValueError("unsupported_persona_visual_pack_schema")
-
-            checksums = _read_required_json(archive, members, CHECKSUMS_PATH)
-            _require_mapping(checksums, CHECKSUMS_PATH)
-            self._progress(progress, "validating_checksums", {"member_count": len(members)})
-            _validate_checksums(archive, members, checksums)
-
-            pack_payload = _read_required_json(archive, members, "metadata/pack.json")
-            assets_payload = _read_required_json(archive, members, "metadata/assets.json")
-            pack = _section_record(pack_payload, key="pack", path="metadata/pack.json")
-            assets = _section_list(assets_payload, key="assets", path="metadata/assets.json")
-
-            self._progress(progress, "validating_assets", {"asset_count": len(assets)})
-            asset_summary = _validate_assets(archive, members, assets=assets)
-            visual_manifest = pack.get("visual_manifest")
-            if not isinstance(visual_manifest, dict):
-                raise ValueError("malformed_metadata: metadata/pack.json")
+            manifest, pack, assets, _, asset_summary = read_native_visual_contents(archive, progress=progress)
+            visual_manifest = artwork_manifest_for_import(pack)
             renderer_import_preview: dict[str, Any] | None = None
             resolved_required_states: Mapping[str, str] = {}
+            behavior_state_ids: set[str] = set()
             if _uses_renderer_import_preview(visual_manifest):
                 renderer_import_preview = preview_renderer_import(
                     manifest=visual_manifest,
@@ -99,9 +127,7 @@ class PersonaVisualPackImportPreviewer:
                 ).to_dict()
             else:
                 available_asset_ids = {
-                    str(asset["source_asset_id"])
-                    for asset in assets
-                    if asset.get("source_asset_id") not in (None, "")
+                    str(asset["source_asset_id"]) for asset in assets if asset.get("source_asset_id") not in (None, "")
                 }
                 available_dimensions = {
                     str(asset["source_asset_id"]): (int(asset["width"]), int(asset["height"]))
@@ -120,6 +146,14 @@ class PersonaVisualPackImportPreviewer:
                 except PersonaVisualManifestError as exc:
                     raise ValueError("malformed_visual_manifest") from exc
                 resolved_required_states = manifest_validation.resolved_required_states
+                behavior_state_ids = resolved_visual_state_ids(manifest_validation.manifest)
+            try:
+                pack["companion_behavior"] = normalize_companion_behavior(
+                    pack.get("companion_behavior"),
+                    resolvable_state_ids=behavior_state_ids,
+                )
+            except CompanionBehaviorValidationError as exc:
+                raise ValueError("malformed_companion_behavior") from exc
 
         validation_warnings = _validation_warnings(assets)
         source_persona_id = str(pack.get("source_persona_id") or "")
@@ -164,9 +198,7 @@ class PersonaVisualPackImportPreviewer:
         if renderer_import_preview is not None:
             proposed_plan["renderer_import_preview"] = renderer_import_preview
             proposed_plan["commit_eligible"] = bool(renderer_import_preview.get("can_commit"))
-            proposed_plan["activation_eligible"] = bool(
-                renderer_import_preview.get("activation_eligible")
-            )
+            proposed_plan["activation_eligible"] = bool(renderer_import_preview.get("activation_eligible"))
             proposed_plan["commit_blockers"] = list(renderer_import_preview.get("blockers") or [])
             if not proposed_plan["commit_eligible"]:
                 preview_status = "blocked"
@@ -312,7 +344,8 @@ class PersonaVisualPackImportPreviewer:
 def _archive_members_by_normalized_name(archive: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
     members: dict[str, zipfile.ZipInfo] = {}
     for info in archive.infolist():
-        members[normalize_member_name(info.filename)] = info
+        if not info.is_dir():
+            members[normalize_member_name(info.filename)] = info
     return members
 
 
@@ -383,8 +416,12 @@ def _validate_checksums(
     members: Mapping[str, zipfile.ZipInfo],
     checksums: Mapping[str, Any],
 ) -> None:
+    seen_paths: set[str] = set()
     for path, expected in sorted(checksums.items()):
         normalized_path = normalize_member_name(str(path))
+        if normalized_path in seen_paths:
+            raise ValueError("duplicate_checksum_path")
+        seen_paths.add(normalized_path)
         if normalized_path == CHECKSUMS_PATH:
             continue
         if normalized_path not in members:
@@ -402,6 +439,7 @@ def _validate_assets(
     members: Mapping[str, zipfile.ZipInfo],
     *,
     assets: list[dict[str, Any]],
+    max_present_bytes: int | None = None,
 ) -> dict[str, int]:
     present_asset_items = 0
     missing_asset_items = 0
@@ -419,13 +457,15 @@ def _validate_assets(
             if normalized_path not in members:
                 raise ValueError(f"missing_asset_file: {normalized_path}")
             asset_info = members[normalized_path]
+            present_asset_bytes += asset_info.file_size
+            if max_present_bytes is not None and present_asset_bytes > max_present_bytes:
+                raise ValueError("archive_assets_too_large")
             asset_sha256 = asset.get("asset_sha256")
             if asset_sha256:
                 with archive.open(asset_info) as stream:
                     if sha256_stream(stream) != str(asset_sha256):
                         raise ValueError(f"asset_checksum_mismatch: {normalized_path}")
             present_asset_items += 1
-            present_asset_bytes += int(asset_info.file_size)
         else:
             asset["asset_bytes_status"] = ASSET_BYTES_STATUS_MISSING
             asset.pop("asset_path", None)
@@ -490,9 +530,7 @@ def _bundle_asset_summary(
         "mime_type": asset.get("mime_type"),
         "width": asset.get("width"),
         "height": asset.get("height"),
-        "manifest_referenced": bool(
-            source_asset_id and source_asset_id in manifest_asset_references
-        ),
+        "manifest_referenced": bool(source_asset_id and source_asset_id in manifest_asset_references),
     }
 
 
@@ -511,10 +549,7 @@ def _validation_warnings(assets: list[Mapping[str, Any]]) -> list[str]:
     warnings: list[str] = []
     for asset in assets:
         if asset.get("asset_bytes_status") == ASSET_BYTES_STATUS_MISSING:
-            warnings.append(
-                "missing_asset_bytes:"
-                f"{asset.get('asset_role')}:{asset.get('source_asset_id')}"
-            )
+            warnings.append("missing_asset_bytes:" f"{asset.get('asset_role')}:{asset.get('source_asset_id')}")
     return warnings
 
 
@@ -548,10 +583,7 @@ def _target_pack_conflicts(
                 "conflict_id": f"target_pack_title_match:{pack_id}",
                 "type": "target_pack_title_match",
                 "severity": "warning",
-                "message": (
-                    f"Target persona already has a {pack_status} visual pack "
-                    f"named {incoming_title}."
-                ),
+                "message": (f"Target persona already has a {pack_status} visual pack " f"named {incoming_title}."),
                 "pack_id": pack_id,
                 "pack_title": target_title,
                 "pack_status": pack_status,
@@ -591,9 +623,7 @@ def _required_choices(
                     "reason": "target_pack_conflicts",
                     "default_target_mode": "create_new",
                     "allowed_target_modes": (
-                        ["create_new", "replace_draft"]
-                        if replaceable_pack_ids
-                        else ["create_new"]
+                        ["create_new", "replace_draft"] if replaceable_pack_ids else ["create_new"]
                     ),
                     "replaceable_pack_ids": list(replaceable_pack_ids),
                 }

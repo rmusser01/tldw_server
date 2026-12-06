@@ -111,6 +111,50 @@ for raw in sys.stdin:
         })
         continue
 
+    if method == "resources/list":
+        send({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "result": {
+                "resources": [
+                    {
+                        "uri": "resource://docs/readme",
+                        "name": "Docs README",
+                        "description": "Documentation entry",
+                        "mimeType": "text/markdown",
+                        "metadata": {"category": "read"},
+                    },
+                    {"uri": "resource://docs/defaulted", "name": 7, "metadata": []},
+                    {"uri": 42, "name": "invalid"},
+                ]
+            },
+        })
+        continue
+
+    if method == "resources/read":
+        uri = str(params.get("uri") or "")
+        if uri == "resource://docs/readme":
+            send({
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": {
+                    "contents": [
+                        {
+                            "uri": "resource://docs/readme",
+                            "mimeType": "text/markdown",
+                            "text": "# Docs",
+                        }
+                    ]
+                },
+            })
+            continue
+        send({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "error": {"code": -32601, "message": f"unknown resource: {uri}"},
+        })
+        continue
+
     if method == "tools/call":
         tool_name = str(params.get("name") or "")
         arguments = params.get("arguments") or {}
@@ -320,6 +364,21 @@ def test_stdio_process_policy_defaults_block_shell_wrappers() -> None:
     assert exc_info.value.reason_code == "process_policy_shell_denied"
     assert secret_arg not in str(exc_info.value)
     assert secret_arg not in repr(exc_info.value.details)
+
+
+@pytest.mark.parametrize("shell", ["bash.exe", "sh.exe", "zsh.exe", "fish.exe"])
+def test_stdio_process_policy_blocks_windows_shell_wrappers(shell: str) -> None:
+    """Windows shell executable suffixes cannot bypass the default policy."""
+    with pytest.raises(StdioProcessPolicyViolation) as exc_info:
+        validate_stdio_process_policy(
+            server_id="docs",
+            command=(f"C:\\Git\\bin\\{shell}", "-lc", "echo unsafe"),
+            cwd=None,
+            env_allowlist=(),
+            policy=StdioProcessPolicy(),
+        )
+
+    assert exc_info.value.reason_code == "process_policy_shell_denied"
 
 
 def test_stdio_process_policy_allows_explicit_shell_executable() -> None:
@@ -539,6 +598,29 @@ async def test_stdio_transport_connect_list_call_and_close(tmp_path: Path) -> No
         assert tools[1].input_schema == {"type": "object"}
         assert tools[1].metadata == {}
 
+        resources = await transport.list_resources()
+        assert resources == [
+            {
+                "uri": "resource://docs/readme",
+                "name": "Docs README",
+                "description": "Documentation entry",
+                "mimeType": "text/markdown",
+                "metadata": {"category": "read"},
+            },
+            {
+                "uri": "resource://docs/defaulted",
+                "name": "",
+                "description": "",
+                "mimeType": None,
+                "metadata": {},
+            },
+        ]
+        resource = await transport.read_resource("resource://docs/readme")
+        assert resource["contents"][0]["text"] == "# Docs"
+
+        with pytest.raises(Exception):
+            await transport.read_resource("resource://docs/missing")
+
         ok = await transport.call_tool("docs.search", {"q": "hello"})
         assert ok.is_error is False
         assert ok.content == [{"type": "text", "text": "search:hello"}]
@@ -653,8 +735,12 @@ async def test_stdio_transport_health_marks_exited_process_disconnected(tmp_path
 
     try:
         await transport.connect()
+        process = transport._proc
+        assert process is not None
         result = await transport.call_tool("docs.exit", {})
         assert result.content == {"exiting": True}
+
+        await asyncio.wait_for(process.wait(), timeout=2.0)
 
         health = await transport.health_check()
         assert health["connected"] is False

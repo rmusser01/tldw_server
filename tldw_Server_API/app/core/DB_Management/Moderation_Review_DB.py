@@ -12,7 +12,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
+from tldw_Server_API.app.core.DB_Management.sqlite_policy import begin_immediate_if_needed, configure_sqlite_connection
 from tldw_Server_API.app.core.Utils.Utils import get_project_root
 
 
@@ -150,9 +150,6 @@ class ModerationReviewStore:
                     );
                 CREATE INDEX IF NOT EXISTS idx_moderation_review_decisions_item
                     ON moderation_review_decisions(item_id, decided_at DESC);
-                CREATE UNIQUE INDEX IF NOT EXISTS idx_moderation_review_decisions_undo_hash
-                    ON moderation_review_decisions(undo_token_hash)
-                    WHERE undo_token_hash IS NOT NULL;
 
                 CREATE TABLE IF NOT EXISTS moderation_review_audit_events (
                     id TEXT PRIMARY KEY,
@@ -182,8 +179,12 @@ class ModerationReviewStore:
             conn.commit()
 
     def _ensure_column(self, conn: sqlite3.Connection, table: str, column: str, sql_type: str) -> None:
-        rows = conn.execute(f"PRAGMA table_info({table})").fetchall()  # nosec B608
-        if column not in {row["name"] for row in rows}:
+        lookup = "SELECT 1 FROM pragma_table_info(?) WHERE name = ?"
+        if conn.execute(lookup, (table, column)).fetchone():
+            return
+        # Another opener may add the column while we wait for the write lock.
+        begin_immediate_if_needed(conn)
+        if conn.execute(lookup, (table, column)).fetchone() is None:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}")  # nosec B608
 
     def _row_to_item(self, row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -305,7 +306,7 @@ class ModerationReviewStore:
         ).fetchone()
         return self._row_to_audit(row)
 
-    def upsert_item(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def upsert_item(self, payload: dict[str, Any], *, actor_id: str | None = None) -> dict[str, Any]:
         """Insert a sanitized review item or return the existing idempotent row."""
         now = _utc_now()
         item_id = str(payload.get("id") or uuid.uuid4())
@@ -353,7 +354,7 @@ class ModerationReviewStore:
                     conn,
                     item_id=item["id"],
                     decision_id=None,
-                    actor_id=None,
+                    actor_id=actor_id,
                     action="item.created",
                     summary="Moderation review item created",
                     metadata={"source_type": item.get("source_type"), "phase": item.get("phase")},
@@ -663,7 +664,7 @@ class ModerationReviewStore:
                 f"""
                 SELECT * FROM moderation_review_audit_events
                 {where}
-                ORDER BY created_at DESC, id DESC
+                ORDER BY created_at DESC, rowid DESC
                 LIMIT ? OFFSET ?
                 """,  # nosec B608
                 tuple(params + [safe_limit + 1, offset]),

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -197,6 +196,31 @@ def test_candidate_hints_mark_missing_key_for_remote_provider(monkeypatch) -> No
     assert result["candidates"][0]["status"] == "missing_key"
 
 
+def test_candidate_hints_mark_unimplemented_provider(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Evaluations.recipes.embeddings_recipe_hints.get_simplified_embeddings_config",
+        lambda: {
+            "default_provider": "voyage",
+            "default_model": "voyage-3",
+            "providers": [{"name": "voyage", "models": ["voyage-3"], "api_key": "sk-present"}],
+        },
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Evaluations.recipes.embeddings_recipe_hints.get_allowed_embedding_providers",
+        lambda: None,
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Evaluations.recipes.embeddings_recipe_hints.get_allowed_embedding_models",
+        lambda: None,
+    )
+
+    result = build_embedding_recipe_candidate_hints(user=None)
+
+    candidate = result["candidates"][0]
+    assert candidate["status"] == "disallowed_provider"
+    assert "Provider 'voyage' not implemented for embeddings." in repr(candidate)
+
+
 def test_candidate_hints_include_current_model_when_provider_models_drift(monkeypatch) -> None:
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Evaluations.recipes.embeddings_recipe_hints.get_simplified_embeddings_config",
@@ -344,22 +368,10 @@ def test_apply_recommendation_updates_only_embedding_defaults_and_audits(monkeyp
     )
     update_config_spy = MagicMock(return_value=Path("/tmp/config.txt.pre-setup-test.bak"))
 
-    class FakeDB:
-        def __init__(self) -> None:
-            self.metadata: dict[str, object] | None = None
-
-        def update_recipe_run(self, run_id: str, *, metadata: dict[str, object]) -> bool:
-            assert run_id == "recipe-run-1"
-            self.metadata = metadata
-            return True
-
     class FakeService:
-        def __init__(self) -> None:
-            self.db = FakeDB()
-            self.run = SimpleNamespace(metadata={"owner_user_id": "user_123"})
-
-        def get_run(self, _run_id: str):
-            return self.run
+        def record_embedding_apply_audit(self, run_id, audit):
+            assert run_id == "recipe-run-1"
+            self.audit = audit
 
         def get_report(self, _run_id: str):
             return {
@@ -401,9 +413,9 @@ def test_apply_recommendation_updates_only_embedding_defaults_and_audits(monkeyp
     }
     assert update_config_spy.call_args.kwargs == {"create_backup": True}
     assert result["applied"] is True
-    assert result["backup_path"] == "/tmp/config.txt.pre-setup-test.bak"
+    assert Path(result["backup_path"]) == update_config_spy.return_value
     assert result["audit_ref"] == "embedding_recipe_apply_audit"
-    audit = service.db.metadata["embedding_recipe_apply_audit"]
+    audit = service.audit
     assert audit["slot"] == "best_overall"
     assert audit["candidate_run_id"] == "arm-1"
     assert audit["previous"] == {
@@ -415,7 +427,7 @@ def test_apply_recommendation_updates_only_embedding_defaults_and_audits(monkeyp
         "model": "text-embedding-3-small",
     }
     assert audit["new"] == audit["proposed"]
-    assert audit["backup_path"] == "/tmp/config.txt.pre-setup-test.bak"
+    assert Path(audit["backup_path"]) == update_config_spy.return_value
     assert audit["status"] == "applied"
     assert audit["timestamp"]
 
@@ -431,19 +443,11 @@ def test_apply_recommendation_requires_pending_audit_before_config_mutation(monk
     )
     update_config_spy = MagicMock(return_value=Path("/tmp/config.txt.pre-setup-test.bak"))
 
-    class FailingDB:
-        def update_recipe_run(self, run_id: str, *, metadata: dict[str, object]) -> bool:
-            assert run_id == "recipe-run-1"
-            assert metadata["embedding_recipe_apply_audit"]["status"] == "pending"
-            return False
-
     class FakeService:
-        def __init__(self) -> None:
-            self.db = FailingDB()
-            self.run = SimpleNamespace(metadata={"owner_user_id": "user_123"})
-
-        def get_run(self, _run_id: str):
-            return self.run
+        def record_embedding_apply_audit(self, run_id, audit):
+            assert run_id == "recipe-run-1"
+            assert audit["status"] == "pending"
+            raise RuntimeError("Failed to persist audit metadata.")
 
         def get_report(self, _run_id: str):
             return {
@@ -516,3 +520,53 @@ def test_apply_recommendation_refuses_env_override_without_mutation(monkeypatch)
         )
 
     update_config_spy.assert_not_called()
+
+
+def _single_candidate(monkeypatch, provider: str, model: str):
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Evaluations.recipes.embeddings_recipe_hints.get_simplified_embeddings_config",
+        lambda: {
+            "default_provider": provider,
+            "default_model": model,
+            "providers": [{"name": provider, "models": [model], "api_key": "sk-present"}],
+        },
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Evaluations.recipes.embeddings_recipe_hints.get_allowed_embedding_providers",
+        lambda: None,
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Evaluations.recipes.embeddings_recipe_hints.get_allowed_embedding_models",
+        lambda: None,
+    )
+    return build_embedding_recipe_candidate_hints(user=None)["candidates"][0]
+
+
+@pytest.mark.parametrize(("provider", "model"), [("jina", "jina-embeddings-v3"), ("azure", "text-embedding-3-small"), ("llamacpp", "nomic")])
+def test_candidate_hints_mark_providers_the_runtime_lacks(monkeypatch, provider, model) -> None:
+    candidate = _single_candidate(monkeypatch, provider, model)
+
+    assert candidate["status"] == "disallowed_provider"
+    assert candidate["status_reason"] == f"Provider '{provider}' not implemented for embeddings."
+
+
+def test_candidate_hints_keep_the_unimplemented_check_without_the_runtime_list(monkeypatch) -> None:
+    monkeypatch.setattr(embeddings_recipe_hints, "_implemented_embedding_providers", lambda: None)
+
+    candidate = _single_candidate(monkeypatch, "voyage", "voyage-3")
+
+    assert candidate["status"] == "disallowed_provider"
+    assert candidate["status_reason"] == "Provider 'voyage' not implemented for embeddings."
+
+
+@pytest.mark.parametrize(("provider", "status"), [("jina", "ready"), ("cohere", "disallowed_provider")])
+def test_candidate_hints_follow_the_runtime_provider_list(monkeypatch, provider, status) -> None:
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Embeddings.request_policy.IMPLEMENTED_PROVIDERS",
+        {"openai", "jina"},
+        raising=True,
+    )
+
+    candidate = _single_candidate(monkeypatch, provider, "some-model")
+
+    assert candidate["status"] == status

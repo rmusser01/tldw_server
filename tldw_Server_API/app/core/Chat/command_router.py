@@ -22,18 +22,25 @@ Env flags:
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
+import inspect
 import os
 import re
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Chat.command_authorization import (
+    authorize_command,
+    build_command_authorization_context,
+)
 from tldw_Server_API.app.core.Chat.rate_limiter import TokenBucket
 from tldw_Server_API.app.core.config import load_comprehensive_config
+from tldw_Server_API.app.core.config_sections.auth import load_auth_config
+from tldw_Server_API.app.core.Context_Integrity.resolver import ContextIntegrityBlocked
 from tldw_Server_API.app.core.Integrations import weather_providers
 from tldw_Server_API.app.core.Metrics import increment_counter
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter
@@ -60,11 +67,14 @@ _COMMAND_ROUTER_NONCRITICAL_EXCEPTIONS = (
 try:
     from tldw_Server_API.app.core.AuthNZ.rbac import user_has_permission as _user_has_permission
 except ImportError:  # pragma: no cover - fallback if AuthNZ is trimmed in tests
+
     def _user_has_permission(user_id: int, permission: str) -> bool:  # type: ignore
-        return True
+        return False
 
 
-SLASH_RE = re.compile(r"^/(\w+)(?:\s+(.*))?$")
+# Callers strip the message, so arguments start with a non-whitespace character.
+# Keep that boundary explicit to prevent backtracking over long separators.
+SLASH_RE = re.compile(r"^/(\w+)(?:\s+(\S.*))?$")
 RPM_VALUE_RE = re.compile(
     r"^\s*(?P<value>\d+)\s*(?:$|/(?P<unit>m|min|minute|minutes)|\s+per\s+(?P<unit_per>m|min|minute|minutes))\s*$",
     re.IGNORECASE,
@@ -83,9 +93,9 @@ def _cfg_bool(env_name: str, cfg_key: str, fallback: bool) -> bool:
     if isinstance(v, str) and v.strip():
         return is_truthy(v)
     cp = _cfg()
-    if cp and cp.has_section('Chat-Commands'):
+    if cp and cp.has_section("Chat-Commands"):
         try:
-            raw = cp.get('Chat-Commands', cfg_key, fallback=str(fallback))
+            raw = cp.get("Chat-Commands", cfg_key, fallback=str(fallback))
             return is_truthy(raw)
         except _COMMAND_ROUTER_NONCRITICAL_EXCEPTIONS:
             return fallback
@@ -100,9 +110,9 @@ def _cfg_int(env_name: str, cfg_key: str, fallback: int) -> int:
         except (TypeError, ValueError):
             return fallback
     cp = _cfg()
-    if cp and cp.has_section('Chat-Commands'):
+    if cp and cp.has_section("Chat-Commands"):
         try:
-            raw = cp.get('Chat-Commands', cfg_key, fallback=str(fallback))
+            raw = cp.get("Chat-Commands", cfg_key, fallback=str(fallback))
             return max(1, int(str(raw)))
         except (TypeError, ValueError):
             return fallback
@@ -114,9 +124,9 @@ def _cfg_str(env_name: str, cfg_key: str, fallback: str) -> str:
     if isinstance(v, str) and v.strip():
         return v.strip()
     cp = _cfg()
-    if cp and cp.has_section('Chat-Commands'):
+    if cp and cp.has_section("Chat-Commands"):
         try:
-            raw = cp.get('Chat-Commands', cfg_key, fallback=fallback)
+            raw = cp.get("Chat-Commands", cfg_key, fallback=fallback)
             return str(raw).strip()
         except _COMMAND_ROUTER_NONCRITICAL_EXCEPTIONS:
             return fallback
@@ -183,7 +193,7 @@ def is_single_user_mode() -> bool:
     code should prefer env/config-driven enforcement.
     """
     try:
-        return str(os.getenv("AUTH_MODE", "")).strip().lower() == "single_user"
+        return str(load_auth_config().mode).strip().lower() == "single_user"
     except _COMMAND_ROUTER_NONCRITICAL_EXCEPTIONS:
         return False
 
@@ -287,6 +297,7 @@ class CommandSpec:
 _registry: dict[str, CommandSpec] = {}
 _buckets: dict[tuple[str, str], TokenBucket] = {}
 _global_buckets: dict[str, TokenBucket] = {}
+_bucket_registry_lock = threading.RLock()
 
 
 def register_command(
@@ -328,13 +339,28 @@ def list_commands() -> list[dict[str, Any]]:
             "requires_api_key": bool(spec.requires_api_key),
             "rate_limit": spec.rate_limit or default_rate_limit,
             "rbac_required": (
-                bool(spec.required_permission)
-                if spec.rbac_required is None
-                else bool(spec.rbac_required)
+                bool(spec.required_permission) if spec.rbac_required is None else bool(spec.rbac_required)
             ),
         }
         for spec in _registry.values()
     ]
+
+
+def reserved_core_command_names() -> set[str]:
+    """Return names reserved by the built-in slash command registry."""
+    return set(_registry)
+
+
+def extract_slash_candidate(message: str) -> tuple[str, str | None] | None:
+    """Parse any slash-shaped message without requiring a registered command."""
+    if not isinstance(message, str):
+        return None
+    m = SLASH_RE.match(message.strip())
+    if not m:
+        return None
+    cmd = (m.group(1) or "").lower()
+    args = (m.group(2) or "").strip() or None
+    return cmd, args
 
 
 def parse_slash_command(message: str) -> tuple[str, str | None] | None:
@@ -352,18 +378,26 @@ def parse_slash_command(message: str) -> tuple[str, str | None] | None:
 
 def _acquire_bucket(user_id: str, command: str) -> TokenBucket:
     key = (user_id or "anonymous", command)
-    if key not in _buckets:
+    with _bucket_registry_lock:
+        bucket = _buckets.get(key)
+        if bucket is not None:
+            return bucket
         rpm = _per_command_user_rpm()
-        _buckets[key] = TokenBucket(capacity=rpm, refill_rate=rpm / 60.0)
-    return _buckets[key]
+        bucket = TokenBucket(capacity=rpm, refill_rate=rpm / 60.0)
+        _buckets[key] = bucket
+        return bucket
 
 
 def _acquire_global_bucket(command: str) -> TokenBucket:
     key = command
-    if key not in _global_buckets:
+    with _bucket_registry_lock:
+        bucket = _global_buckets.get(key)
+        if bucket is not None:
+            return bucket
         rpm = _per_command_global_rpm()
-        _global_buckets[key] = TokenBucket(capacity=rpm, refill_rate=rpm / 60.0)
-    return _global_buckets[key]
+        bucket = TokenBucket(capacity=rpm, refill_rate=rpm / 60.0)
+        _global_buckets[key] = bucket
+        return bucket
 
 
 def _finalize_result(result: CommandResult) -> CommandResult:
@@ -419,34 +453,26 @@ async def async_dispatch_command(ctx: CommandContext, command: str, args: str | 
             )
         )
 
-    # RBAC: optional enforcement via env flag
-    rbac_enforced = _cfg_bool("CHAT_COMMANDS_REQUIRE_PERMISSIONS", "require_permissions", False)
-    if rbac_enforced and spec.required_permission:
-        permitted = False
-        details = {"checked": True, "required_permission": spec.required_permission}
+    decision = authorize_command(
+        spec=spec,
+        context=build_command_authorization_context(ctx),
+        permission_checker=_user_has_permission,
+    )
+    if not decision.allowed:
+        log_counter("chat_command_error", labels={"command": cmd, "reason": "permission_denied"})
         try:
-            if ctx.auth_user_id is not None:
-                permitted = bool(_user_has_permission(int(ctx.auth_user_id), spec.required_permission))
-            else:
-                permitted = False
+            increment_counter("chat_command_errors_total", labels={"command": cmd, "reason": "permission_denied"})
+            increment_counter("chat_command_invoked_total", labels={"command": cmd, "status": "denied"})
         except _COMMAND_ROUTER_NONCRITICAL_EXCEPTIONS:
-            permitted = False
-        if not permitted:
-            log_counter("chat_command_error", labels={"command": cmd, "reason": "permission_denied"})
-            try:
-                increment_counter("chat_command_errors_total", labels={"command": cmd, "reason": "permission_denied"})
-                increment_counter("chat_command_invoked_total", labels={"command": cmd, "status": "denied"})
-            except _COMMAND_ROUTER_NONCRITICAL_EXCEPTIONS:
-                pass
-            details.update({"permitted": False})
-            return _finalize_result(
-                CommandResult(
-                    ok=False,
-                    command=cmd,
-                    content=f"Permission denied for /{cmd}",
-                    metadata={"error": "permission_denied", **details},
-                )
+            pass
+        return _finalize_result(
+            CommandResult(
+                ok=False,
+                command=cmd,
+                content=f"Permission denied for /{cmd}",
+                metadata={"error": "permission_denied", **decision.metadata},
             )
+        )
 
     # Global per-command and per-user per-command rate limiting (safe, lock-respecting)
     global_bucket = _acquire_global_bucket(cmd)
@@ -489,18 +515,17 @@ async def async_dispatch_command(ctx: CommandContext, command: str, args: str | 
 
     try:
         res = spec.handler(ctx, args)
-        if asyncio.iscoroutine(res):  # future-proof if handlers become async
+        if inspect.isawaitable(res):  # future-proof if handlers become async
             res = await res  # type: ignore[assignment]
         if not isinstance(res, CommandResult):
             raise TypeError(f"Command handler for /{cmd} returned {type(res)}")
         # annotate result metadata with RBAC info when applicable
-        if rbac_enforced and spec.required_permission:
+        if decision.metadata.get("checked"):
             with contextlib.suppress(_COMMAND_ROUTER_NONCRITICAL_EXCEPTIONS):
                 res.metadata = {
                     **(res.metadata or {}),
                     "rbac": {
-                        "checked": True,
-                        "required_permission": spec.required_permission,
+                        **decision.metadata,
                         "permitted": True,
                     },
                 }
@@ -530,8 +555,10 @@ async def async_dispatch_command(ctx: CommandContext, command: str, args: str | 
 # Built-in command handlers
 # -----------------------------
 
+
 def _time_handler(ctx: CommandContext, args: str | None) -> CommandResult:
     from datetime import datetime
+
     try:
         # Optional timezone support via zoneinfo
         tzlabel = (args or "").strip() if args else None
@@ -540,6 +567,7 @@ def _time_handler(ctx: CommandContext, args: str | None) -> CommandResult:
         if tzlabel:
             try:
                 from zoneinfo import ZoneInfo  # Python 3.9+
+
                 dt = datetime.now(ZoneInfo(tzlabel))
                 tzused = tzlabel
             except _COMMAND_ROUTER_NONCRITICAL_EXCEPTIONS:
@@ -555,7 +583,9 @@ def _time_handler(ctx: CommandContext, args: str | None) -> CommandResult:
             metadata={"tz": tzused},
         )
     except _COMMAND_ROUTER_NONCRITICAL_EXCEPTIONS as e:
-        return CommandResult(ok=False, command="time", content=f"Time lookup failed: {e}", metadata={"error": "time_error"})
+        return CommandResult(
+            ok=False, command="time", content=f"Time lookup failed: {e}", metadata={"error": "time_error"}
+        )
 
 
 def _weather_handler(ctx: CommandContext, args: str | None) -> CommandResult:
@@ -577,7 +607,9 @@ def _weather_handler(ctx: CommandContext, args: str | None) -> CommandResult:
         return CommandResult(ok=False, command="weather", content=result.summary, metadata=metadata)
     except _COMMAND_ROUTER_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"Weather provider error: {e}", exc_info=True)
-        return CommandResult(ok=False, command="weather", content=f"Weather unavailable: {e}", metadata={"error": "exception"})
+        return CommandResult(
+            ok=False, command="weather", content=f"Weather unavailable: {e}", metadata={"error": "exception"}
+        )
 
 
 def _request_meta(ctx: CommandContext) -> dict[str, Any]:
@@ -626,7 +658,7 @@ async def _resolve_skills_runtime(ctx: CommandContext) -> tuple[int, Path, Any]:
 
     db = meta.get("chat_db")
     if db is None:
-        from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user_id
+        from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import get_chacha_db_for_user_id
 
         db = await get_chacha_db_for_user_id(user_id, client_id=str(ctx.user_id or user_id))
 
@@ -640,7 +672,8 @@ def _filter_skills_for_query(skills: list[dict[str, Any]], query: str | None) ->
     if not q:
         return list(skills)
     return [
-        skill for skill in skills
+        skill
+        for skill in skills
         if (
             q in str(skill.get("name") or "").lower()
             or q in str(skill.get("description") or "").lower()
@@ -726,6 +759,8 @@ async def _execute_skill(ctx: CommandContext, skill_name: str, skill_args: str) 
         user_id, base_path, db = await _resolve_skills_runtime(ctx)
         service = SkillsService(user_id=user_id, base_path=base_path, db=db)
         skill_data = await service.get_skill(normalized_name)
+    except ContextIntegrityBlocked:
+        return {"success": False, "error": "context_integrity_blocked"}
     except SkillNotFoundError:
         return {"success": False, "error": "skill_not_found"}
     except SkillsError as e:
@@ -839,6 +874,8 @@ async def _skill_handler(ctx: CommandContext, args: str | None) -> CommandResult
             message = f"Skill '{skill_name}' not found."
         elif error == "skill_not_invocable":
             message = f"Skill '{skill_name}' is not invocable."
+        elif error == "context_integrity_blocked":
+            message = "Skill is quarantined pending admin review."
         else:
             detail = str(result.get("detail") or "Skill execution failed.")
             message = f"Skill execution failed: {detail}"
@@ -906,6 +943,7 @@ register_command(
     requires_api_key=True,
     rbac_required=True,
 )
+
 
 # --- Test seam helpers ---
 def get_weather_client(ctx: CommandContext | None = None):

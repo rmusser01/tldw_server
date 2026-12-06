@@ -62,3 +62,26 @@ async def test_session_manager_evicts_idle_sessions(tmp_path: Path):
 
     assert manager.active_session_count == 0
     assert session.backend.closed is True
+
+
+async def test_session_manager_serializes_concurrent_get_session(tmp_path: Path):
+    import asyncio
+
+    created = 0
+
+    async def factory(backend_id: str, workspace_root: Path, config: LspRuntimeConfig) -> _FakeSessionBackend:
+        nonlocal created
+        await asyncio.sleep(0.02)
+        created += 1
+        return _FakeSessionBackend()
+
+    manager = LspSessionManager(config=LspRuntimeConfig(), backend_factory=factory)
+
+    first, second = await asyncio.gather(
+        manager.get_session("ruff", workspace_root=tmp_path),
+        manager.get_session("ruff", workspace_root=tmp_path),
+    )
+
+    assert first is second
+    assert created == 1
+    assert manager.active_session_count == 1

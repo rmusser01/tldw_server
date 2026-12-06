@@ -1,7 +1,8 @@
+import asyncio
 from datetime import datetime, timezone
 
 import pytest
-pytestmark = pytest.mark.rate_limit
+pytestmark = [pytest.mark.rate_limit, pytest.mark.unit]
 
 from tldw_Server_API.app.core.Resource_Governance import RedisResourceGovernor, RGRequest
 from tldw_Server_API.app.core.DB_Management.Resource_Daily_Ledger import ResourceDailyLedger, LedgerEntry
@@ -57,6 +58,26 @@ async def test_requests_sliding_window_with_stub_redis():
 
 
 @pytest.mark.asyncio
+async def test_commit_with_same_op_id_does_not_corrupt_redis_reserve_replay():
+    class _Loader:
+        def get_policy(self, pid):
+            return {"requests": {"rpm": 5}, "scopes": ["user"]}
+
+    ft = FakeTime(0.0)
+    rg = RedisResourceGovernor(policy_loader=_Loader(), time_source=ft, ns="rg_t_idempotency")
+    req = RGRequest(entity="user:idem", categories={"requests": {"units": 1}}, tags={"policy_id": "pidem"})
+
+    decision, handle_id = await rg.reserve(req, op_id="shared-op")
+    assert decision.allowed and handle_id
+
+    await rg.commit(handle_id, op_id="shared-op")
+
+    replay_decision, replay_handle = await rg.reserve(req, op_id="shared-op")
+    assert replay_decision.allowed is True
+    assert replay_handle == handle_id
+
+
+@pytest.mark.asyncio
 async def test_tokens_lua_script_retry_after():
     class _Loader:
         def get_policy(self, pid):
@@ -97,6 +118,30 @@ async def test_tokens_lua_script_retry_after():
 
 
 @pytest.mark.asyncio
+async def test_tokens_oversized_single_reservation_is_admitted_clamped_to_capacity():
+    # A reservation larger than bucket capacity is clamped and admitted rather
+    # than denied forever (safety-net rule, spec §4).
+    class _Loader:
+        def get_policy(self, pid):
+            return {"tokens": {"per_min": 2, "burst": 1.0}, "scopes": ["global", "user"]}
+
+    from tldw_Server_API.app.core.Infrastructure.redis_factory import InMemoryAsyncRedis
+
+    ft = FakeTime(0.0)
+    rg = RedisResourceGovernor(policy_loader=_Loader(), time_source=ft, ns="rg_t_tokens_oversized")
+    # Inject the in-process stub so this test never reaches a real Redis on :6379
+    # (the fixed op_id would otherwise replay a cached decision from a prior run).
+    rg._client = InMemoryAsyncRedis()
+    req = RGRequest(entity="user:oversized", categories={"tokens": {"units": 3}}, tags={"policy_id": "ptok_big"})
+
+    decision, handle_id = await rg.reserve(req, op_id="oversized-1")
+
+    assert decision.allowed is True
+    assert handle_id is not None
+    assert decision.details["categories"]["tokens"]["limit"] == 2
+
+
+@pytest.mark.asyncio
 async def test_tokens_per_min_zero_is_unbounded_in_reserve():
     class _Loader:
         def get_policy(self, pid):
@@ -121,14 +166,12 @@ async def test_tokens_per_min_zero_is_unbounded_in_reserve():
 
 
 @pytest.mark.asyncio
-async def test_tokens_daily_cap_denial_short_circuits_reserve(monkeypatch, tmp_path):
+async def test_tokens_daily_cap_denial_short_circuits_reserve(monkeypatch, tmp_path, fresh_services):
     db_path = tmp_path / "authnz_tokens_daily.db"
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
     monkeypatch.setenv("AUTH_MODE", "multi_user")
     try:
-        from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool
         from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
-        await reset_db_pool()
         reset_settings()
     except Exception:
         _ = None
@@ -199,6 +242,41 @@ async def test_concurrency_leases_with_zrem_capability():
 
 
 @pytest.mark.asyncio
+async def test_concurrency_parallel_reserve_does_not_overbook_after_separate_checks():
+    class _Loader:
+        def get_policy(self, pid):
+            return {"streams": {"max_concurrent": 1, "ttl_sec": 60}, "scopes": ["user"]}
+
+    class _BarrierRedisGovernor(RedisResourceGovernor):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self._barrier_seen = 0
+            self._barrier = asyncio.Event()
+
+        async def check(self, req: RGRequest):
+            decision = await super().check(req)
+            if decision.allowed and "streams" in req.categories:
+                self._barrier_seen += 1
+                if self._barrier_seen == 2:
+                    self._barrier.set()
+                await asyncio.wait_for(self._barrier.wait(), timeout=2)
+            return decision
+
+    ft = FakeTime(0.0)
+    rg = _BarrierRedisGovernor(policy_loader=_Loader(), time_source=ft, ns="rg_t_conc_race")
+    req = RGRequest(entity="user:race", categories={"streams": {"units": 1}}, tags={"policy_id": "pcon_race"})
+
+    results = await asyncio.gather(
+        rg.reserve(req, op_id="race-1"),
+        rg.reserve(req, op_id="race-2"),
+    )
+
+    allowed = [decision.allowed for decision, _handle in results]
+    assert allowed.count(True) == 1
+    assert allowed.count(False) == 1
+
+
+@pytest.mark.asyncio
 async def test_concurrency_streams_units_enforced():
     class _Loader:
         def get_policy(self, pid):
@@ -234,6 +312,33 @@ async def test_concurrency_streams_units_enforced():
 
     d4, h4 = await rg.reserve(req_two)
     assert d4.allowed and h4
+
+
+@pytest.mark.asyncio
+async def test_concurrency_retry_after_waits_for_deficit_expiry():
+    class _Loader:
+        def get_policy(self, pid):
+            return {"streams": {"max_concurrent": 2, "ttl_sec": 60}, "scopes": ["user"]}
+
+    ft = FakeTime(10.0)
+    ns = "rg_t_conc_retry_deficit"
+    rg = RedisResourceGovernor(policy_loader=_Loader(), time_source=ft, ns=ns)
+    client = await rg._client_get()
+    key = rg._keys.lease("pdeficit", "streams", "user", "deficit")
+    try:
+        await client.delete(key)
+    except Exception:
+        _ = None
+    rg._stub_leases.pop(key, None)
+    rg._stub_leases[key] = {"old": 20.0, "late": 90.0}
+    await client.zadd(key, {"old": 20.0, "late": 90.0})
+
+    req_two = RGRequest(entity="user:deficit", categories={"streams": {"units": 2}}, tags={"policy_id": "pdeficit"})
+
+    decision = await rg.check(req_two)
+
+    assert decision.allowed is False
+    assert decision.details["categories"]["streams"]["retry_after"] == 80
 
 
 @pytest.mark.asyncio
@@ -426,3 +531,57 @@ async def test_tokens_refund_allows_additional_within_window():
     await rg.refund(h1, deltas={"tokens": 1})
     d3, h3 = await rg.reserve(RGRequest(entity=e, categories={"tokens": {"units": 1}}, tags={"policy_id": "pref"}))
     assert d3.allowed and h3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("policy", "category", "window"),
+    [
+        ({"requests": {"rpm": 5}}, "requests", 60),
+        ({"tokens": {"per_min": 100}}, "tokens", 60),
+        # rpm < 1 holds floor(0.3 * 10) = 3 requests per 60 * 3 / 0.3 = 600 s.
+        ({"requests": {"rpm": 0.3, "burst": 10}}, "requests", 600),
+    ],
+)
+async def test_window_keys_expire_after_their_window_on_stub(policy, category, window):
+    # An idle entity's window keys must expire, never before their window ends (TASK-13430).
+    from tldw_Server_API.app.core.Infrastructure.redis_factory import InMemoryAsyncRedis
+    from tldw_Server_API.app.core.Resource_Governance.governor_redis import _WINDOW_TTL_MARGIN_S
+
+    class _Loader:
+        def get_policy(self, pid):
+            return {**policy, "scopes": ["global", "user"]}
+
+    ns = "rg_t_win_ttl"
+    rg = RedisResourceGovernor(policy_loader=_Loader(), ns=ns)
+    rg._client = InMemoryAsyncRedis()
+    req = RGRequest(entity="user:idle", categories={category: {"units": 1}}, tags={"policy_id": "pttl"})
+
+    decision, handle_id = await rg.reserve(req)
+    assert decision.allowed and handle_id
+
+    keys = await rg._client.keys(f"{ns}:win:*")
+    assert len(keys) == 2  # global and user scope
+    for key in keys:
+        assert window <= await rg._client.ttl(key) <= window + _WINDOW_TTL_MARGIN_S
+
+
+@pytest.mark.asyncio
+async def test_tokens_lua_add_sets_window_ttl_on_stub():
+    # The stub reimplements the tokens Lua script, so it must mirror its EXPIRE.
+    import time
+
+    from tldw_Server_API.app.core.Infrastructure.redis_factory import InMemoryAsyncRedis
+    from tldw_Server_API.app.core.Resource_Governance.governor_redis import _window_ttl
+
+    class _Loader:
+        def get_policy(self, pid):
+            return {}
+
+    rg = RedisResourceGovernor(policy_loader=_Loader(), ns="rg_t_tokens_lua_ttl")
+    rg._client = InMemoryAsyncRedis()
+    key = "rg_t_tokens_lua_ttl:win:p:tokens:user:1"
+
+    sha = await rg._ensure_tokens_lua()
+    assert await rg._client.evalsha(sha, 1, key, 10, 60, time.time(), _window_ttl(60)) == [1, 0]
+    assert 60 <= await rg._client.ttl(key) <= _window_ttl(60)

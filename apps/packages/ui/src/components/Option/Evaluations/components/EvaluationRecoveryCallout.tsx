@@ -1,6 +1,10 @@
 import React from "react"
 import { useTranslation } from "react-i18next"
-import { RecoveryCallout, type StateAction } from "@/components/ui/state"
+import {
+  RecoveryCallout,
+  buildCapabilityState,
+  type StateAction
+} from "@/components/ui/state"
 
 type ApiResponseLike = {
   ok?: boolean
@@ -71,7 +75,7 @@ export const EvaluationRecoveryCallout: React.FC<EvaluationRecoveryCalloutProps>
   title,
   endpoint,
   error,
-  response,
+  response: explicitResponse,
   message,
   primaryAction,
   secondaryActions,
@@ -79,7 +83,17 @@ export const EvaluationRecoveryCallout: React.FC<EvaluationRecoveryCalloutProps>
   "data-testid": dataTestId
 }) => {
   const { t } = useTranslation()
+  const response =
+    explicitResponse ?? (error as (Error & { resp?: ApiResponseLike }) | null)?.resp
   const detail = getEvaluationRecoveryDetail(error, response)
+  const capabilityState = buildCapabilityState({
+    featureName: "Evaluations",
+    capabilityName: "Evaluations API",
+    endpoint,
+    status: response?.status,
+    error,
+    rawMessage: detail ?? undefined
+  })
   const diagnostics = [
     {
       label: t("evaluations:recoveryRequestPathLabel", {
@@ -101,14 +115,18 @@ export const EvaluationRecoveryCallout: React.FC<EvaluationRecoveryCalloutProps>
 
   return (
     <RecoveryCallout
-      state="unavailable"
+      state={capabilityState.state}
       title={title}
       message={
         message ??
-        t("evaluations:recoveryDefaultMessage", {
-          defaultValue:
-            "Check server connection and try again. Open Health & diagnostics if this continues."
-        })
+        (capabilityState.state === "permission_denied"
+          ? t("evaluations:recoveryPermissionMessage", {
+              defaultValue: capabilityState.message
+            })
+          : t("evaluations:recoveryDefaultMessage", {
+              defaultValue:
+                "Check server connection and try again. Open Health & diagnostics if this continues."
+            }))
       }
       diagnostics={diagnostics}
       primaryAction={primaryAction}

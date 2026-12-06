@@ -45,6 +45,7 @@ import yt_dlp
 from loguru import logger
 
 # Import Local
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
 
 
@@ -55,13 +56,20 @@ def perform_transcription(*args, **kwargs):
     )
     return _perform_transcription(*args, **kwargs)
 from tldw_Server_API.app.core.Chunking import improved_chunking_process
-from tldw_Server_API.app.core.config import loaded_config_data
+from tldw_Server_API.app.core.config import MAX_STANDARD_MEDIA_UPLOAD_MIB, loaded_config_data
 from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_api_key_env_keys,
     custom_openai_provider_number,
     custom_openai_section_name,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import (
+    redact_url_for_log,
+    redact_urls_for_log,
+)
 from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import resolve_safe_local_path
+from tldw_Server_API.app.core.Ingestion_Media_Processing.yt_dlp_support import (
+    warn_if_yt_dlp_is_stale,
+)
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Security.egress import evaluate_url_policy
@@ -135,7 +143,7 @@ _PROVIDER_ENV_MAP: dict[str, str] = {
 }
 
 media_config = loaded_config_data.get('media_processing', {}) if loaded_config_data else {}
-DEFAULT_MAX_VIDEO_FILE_SIZE_MB = media_config.get('max_video_file_size_mb', 1000)
+DEFAULT_MAX_VIDEO_FILE_SIZE_MB = media_config.get('max_video_file_size_mb', MAX_STANDARD_MEDIA_UPLOAD_MIB)
 DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES = DEFAULT_MAX_VIDEO_FILE_SIZE_MB * 1024 * 1024
 _TRANSCRIPTION_EXTRACTION_ERROR_SENTINEL = "Error: Unable to extract transcription"
 _KEEP_VIDEO_MAX_FILES = max(0, int(media_config.get('kept_video_max_files', 5)))  # per-user file cap
@@ -161,25 +169,43 @@ _VIDEO_NONCRITICAL_EXCEPTIONS = (
     TypeError,
     UnicodeDecodeError,
     ValueError,
+    LLMPolicyRefusal,  # a blocked analysis is recorded on the item like any failed analysis, never retried
 )
 
 
-def _validate_downloaded_url_video_file(downloaded_path: Path) -> None:
-    """
-    Apply upload-equivalent validation to URL-downloaded video payloads.
-    """
+def _raise_if_url_blocked(url: str) -> None:
+    policy_result = evaluate_url_policy(url)
+    if not getattr(policy_result, "allowed", False):
+        reason = policy_result.reason or "URL blocked by security policy"
+        raise ValueError(f"URL blocked by security policy: {reason}")
+
+
+def _validate_downloaded_url_video_file(
+    downloaded_path: Path, *, retained_url_path: str = ""
+) -> Path:
+    """Apply upload validation and preserve the suffix of a retained OGM."""
     from tldw_Server_API.app.core.Ingestion_Media_Processing.persistence import (  # type: ignore  # noqa: E501
         _validate_downloaded_url_file,
     )
 
+    retained_path = downloaded_path
+    # yt-dlp may use this placeholder for uppercase OGM links with a generic Content-Type.
+    if downloaded_path.suffix == ".unknown_video" and Path(retained_url_path).suffix.lower() == ".ogm":
+        retained_path = downloaded_path.with_suffix(".ogm")
+
     _validate_downloaded_url_file(
         downloaded_path=downloaded_path,
-        processing_filename=downloaded_path.name,
+        processing_filename=retained_path.name,
         media_type="video",
         form_data=None,
-        media_mod=None,
+        file_validator=None,
         allowed_extensions=None,
     )
+    if retained_path != downloaded_path:
+        if os.path.lexists(retained_path):
+            raise FileExistsError("Cannot normalize the retained video name because it already exists.")
+        downloaded_path.rename(retained_path)
+    return retained_path
 
 
 def _enforce_download_quota(user_id: Optional[int], downloaded_path: Path) -> None:
@@ -427,6 +453,7 @@ def normalize_title(title):
     return title
 
 def get_video_info(url: str, *, use_cookies: bool = False, cookies: Optional[dict[str, Any] | str] = None) -> dict:
+    _raise_if_url_blocked(url)
     ydl_opts = {
         'quiet': True,
         'no_warnings': True,
@@ -439,6 +466,7 @@ def get_video_info(url: str, *, use_cookies: bool = False, cookies: Optional[dic
                 ydl_opts.setdefault('http_headers', {})['Cookie'] = cookie_header
         except _VIDEO_NONCRITICAL_EXCEPTIONS:
             pass
+    warn_if_yt_dlp_is_stale()
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         try:
             info_dict = ydl.extract_info(url, download=False)
@@ -449,6 +477,7 @@ def get_video_info(url: str, *, use_cookies: bool = False, cookies: Optional[dic
 
 
 def get_youtube(video_url: str, *, use_cookies: bool = False, cookies: Optional[dict[str, Any] | str] = None):
+    _raise_if_url_blocked(video_url)
     ydl_opts = {
         'format': 'bestaudio[ext=m4a]',
         'noplaylist': False,
@@ -462,6 +491,7 @@ def get_youtube(video_url: str, *, use_cookies: bool = False, cookies: Optional[
                 ydl_opts.setdefault('http_headers', {})['Cookie'] = cookie_header
         except _VIDEO_NONCRITICAL_EXCEPTIONS:
             pass
+    warn_if_yt_dlp_is_stale()
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         logging.debug("About to extract youtube info")
         info_dict = ydl.extract_info(video_url, download=False)
@@ -470,6 +500,7 @@ def get_youtube(video_url: str, *, use_cookies: bool = False, cookies: Optional[
 
 
 def get_playlist_videos(playlist_url: str, *, use_cookies: bool = False, cookies: Optional[dict[str, Any] | str] = None):
+    _raise_if_url_blocked(playlist_url)
     ydl_opts = {
         'extract_flat': True,
         'skip_download': True,
@@ -483,6 +514,7 @@ def get_playlist_videos(playlist_url: str, *, use_cookies: bool = False, cookies
         except _VIDEO_NONCRITICAL_EXCEPTIONS:
             pass
 
+    warn_if_yt_dlp_is_stale()
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(playlist_url, download=False)
 
@@ -511,13 +543,7 @@ def download_video(
     When ``download_video_flag`` is True, the best muxed audio+video stream is
     downloaded instead so the original media can be retained.
     """
-    block_override: Optional[bool] = None
-    if os.getenv("PYTEST_CURRENT_TEST") or os.getenv("TESTING"):
-        block_override = False
-    policy_result = evaluate_url_policy(video_url, block_private_override=block_override)
-    if not getattr(policy_result, "allowed", False):
-        reason = policy_result.reason or "URL blocked by security policy"
-        raise ValueError(f"URL blocked by security policy: {reason}")
+    _raise_if_url_blocked(video_url)
     download_dir = Path(download_path)
     download_dir.mkdir(parents=True, exist_ok=True)
 
@@ -570,6 +596,7 @@ def download_video(
     downloaded_path: Optional[Path] = None
 
     try:
+        warn_if_yt_dlp_is_stale()
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             result = ydl.extract_info(video_url, download=True)
 
@@ -611,11 +638,13 @@ def download_video(
         return str(downloaded_path)
 
     except _VIDEO_NONCRITICAL_EXCEPTIONS as exc:
-        logging.exception(f"Failed to download media from {video_url}: {exc}")
+        logging.exception(f"Failed to download media from {redact_url_for_log(video_url)}: {exc}")
         raise
 
 def extract_video_info(url):
+    _raise_if_url_blocked(url)
     try:
+        warn_if_yt_dlp_is_stale()
         with yt_dlp.YoutubeDL({'quiet': True}) as ydl:
             info = ydl.extract_info(url, download=False)
 
@@ -625,72 +654,70 @@ def extract_video_info(url):
                 'duration': info.get('duration'),
                 'upload_date': info.get('upload_date')
             }
-            logging.debug(f"Extracted info for {url}: {log_info}")
+            logging.debug(f"Extracted info for {redact_url_for_log(url)}: {log_info}")
 
             return info
     except _VIDEO_NONCRITICAL_EXCEPTIONS as e:
-        logging.exception(f"Error extracting video info for {url}: {str(e)}")
+        logging.exception(f"Error extracting video info for {redact_url_for_log(url)}: {str(e)}")
         return None
 
 
 def get_youtube_playlist_urls(playlist_id):
+    playlist_url = f'https://www.youtube.com/playlist?list={playlist_id}'
+    _raise_if_url_blocked(playlist_url)
     ydl_opts = {
         'extract_flat': True,
         'quiet': True,
     }
 
+    warn_if_yt_dlp_is_stale()
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        result = ydl.extract_info(f'https://www.youtube.com/playlist?list={playlist_id}', download=False)
+        result = ydl.extract_info(playlist_url, download=False)
         return [entry['url'] for entry in result['entries'] if entry.get('url')]
 
 
+def youtube_playlist_id(url: str) -> str | None:
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return None
+    host = (parsed.netloc or "").lower().split(":", 1)[0]
+    if host not in {"youtube.com", "youtube-nocookie.com"} and not host.endswith(
+        (".youtube.com", ".youtube-nocookie.com")
+    ):
+        return None
+    ids = parse_qs(parsed.query).get("list")
+    return ids[0] if ids else None
+
+
 def parse_and_expand_urls(urls):
-    logging.info(f"Starting parse_and_expand_urls with input: {urls}")
+    logging.info(f"Starting parse_and_expand_urls with input: {redact_urls_for_log(urls)}")
     expanded_urls = []
 
     for url in urls:
+        safe_url = redact_url_for_log(url)
         try:
-            logging.info(f"Processing URL: {url}")
+            logging.info(f"Processing URL: {safe_url}")
             parsed_url = urlparse(url)
             logging.debug(f"Parsed URL components: {parsed_url}")
 
-            # YouTube playlist handling
-            netloc_lower = (parsed_url.netloc or "").lower()
-            host_without_port = netloc_lower.split(":", 1)[0]
-            query_params = parse_qs(parsed_url.query)
-            youtube_playlist_hosts = (
-                "youtube.com",
-                "www.youtube.com",
-                "m.youtube.com",
-                "music.youtube.com",
-                "youtube-nocookie.com",
-            )
-
-            def _matches_youtube_host(hostname: str, _hwp=host_without_port) -> bool:
-                return (
-                    _hwp == hostname
-                    or _hwp.endswith(f".{hostname}")
-                )
-
-            if any(_matches_youtube_host(host) for host in youtube_playlist_hosts):
-                playlist_ids = query_params.get("list")
-                if playlist_ids:
-                    playlist_id = playlist_ids[0]
-                    logging.info(f"Detected YouTube playlist with ID: {playlist_id}")
-                    playlist_urls = get_youtube_playlist_urls(playlist_id)
-                    logging.info(f"Expanded playlist URLs: {playlist_urls}")
-                    if playlist_urls:
-                        expanded_urls.extend(playlist_urls)
-                    else:
-                        logging.warning(f"No entries found for playlist '{url}'. Keeping original URL.")
-                        expanded_urls.append(url)
-                    continue
+            playlist_id = youtube_playlist_id(url)
+            if playlist_id:
+                logging.info(f"Detected YouTube playlist with ID: {playlist_id}")
+                playlist_urls = get_youtube_playlist_urls(playlist_id)
+                logging.info(f"Expanded playlist URLs: {redact_urls_for_log(playlist_urls)}")
+                if playlist_urls:
+                    expanded_urls.extend(playlist_urls)
+                else:
+                    logging.warning(f"No entries found for playlist '{safe_url}'. Keeping original URL.")
+                    expanded_urls.append(url)
+                continue
 
             # YouTube short URL handling
             if 'youtu.be' in parsed_url.netloc:
                 video_id = parsed_url.path.lstrip('/')
                 full_url = f'https://www.youtube.com/watch?v={video_id}'
-                logging.info(f"Expanded YouTube short URL to: {full_url}")
+                logging.info(f"Expanded YouTube short URL to: {redact_url_for_log(full_url)}")
                 expanded_urls.append(full_url)
 
             # Vimeo handling
@@ -714,20 +741,20 @@ def parse_and_expand_urls(urls):
                     scheme = 'https'
 
                 full_url = urlunparse((scheme, netloc, normalized_path, '', parsed_url.query, parsed_url.fragment))
-                logging.info(f"Processed Vimeo URL: {full_url}")
+                logging.info(f"Processed Vimeo URL: {redact_url_for_log(full_url)}")
                 expanded_urls.append(full_url)
 
             # Add more platform-specific handling here
 
             else:
-                logging.info(f"URL not recognized as special case, adding as-is: {url}")
+                logging.info(f"URL not recognized as special case, adding as-is: {safe_url}")
                 expanded_urls.append(url)
 
         except _VIDEO_NONCRITICAL_EXCEPTIONS as e:
-            logging.exception(f"Error processing URL {url}: {str(e)}")
+            logging.exception(f"Error processing URL {safe_url}: {str(e)}")
             expanded_urls.append(url)
 
-    logging.info(f"Final expanded URLs: {expanded_urls}")
+    logging.info(f"Final expanded URLs: {redact_urls_for_log(expanded_urls)}")
     return expanded_urls
 
 
@@ -791,6 +818,7 @@ def _cookies_to_header_value(cookies) -> Optional[str]:
 
 
 def extract_metadata(url, use_cookies=False, cookies=None):
+    _raise_if_url_blocked(url)
     ydl_opts = {
         'quiet': True,
         'no_warnings': True,
@@ -805,6 +833,7 @@ def extract_metadata(url, use_cookies=False, cookies=None):
         else:
             logging.warning("Invalid cookie input provided; continuing without cookies header.")
 
+    warn_if_yt_dlp_is_stale()
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         try:
             info = ydl.extract_info(url, download=False)
@@ -827,10 +856,10 @@ def extract_metadata(url, use_cookies=False, cookies=None):
                 'uploader': metadata.get('uploader', 'Unknown uploader')
             }
 
-            logging.info(f"Successfully extracted metadata for {url}: {safe_metadata}")
+            logging.info(f"Successfully extracted metadata for {redact_url_for_log(url)}: {safe_metadata}")
             return metadata
         except _VIDEO_NONCRITICAL_EXCEPTIONS as e:
-            logging.exception(f"Error extracting metadata for {url}: {str(e)}")
+            logging.exception(f"Error extracting metadata for {redact_url_for_log(url)}: {str(e)}")
             return None
 
 
@@ -883,13 +912,13 @@ def process_videos(
     perform_diarization:bool = False,
     user_id: Optional[int] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
+    final_summary_prompt: Optional[str] = None,
 ) -> dict[str, Any]:
     """
     Processes multiple videos or local file paths, transcribes, summarizes,
     and optionally stores in the DB (if store_in_db=True).
 
-    This function was adapted from your old `process_videos_with_error_handling()`
-    but with Gradio references removed.
+    This function was adapted from `process_videos_with_error_handling()`.
 
     :param inputs: A list of either URLs or local file paths.
     :param start_time: Start time for partial transcription (e.g. "1:30" or "90").
@@ -903,6 +932,7 @@ def process_videos(
     :param perform_analysis: If True, perform analysis on the transcript.
     :param custom_prompt: The user’s custom text prompt for summarization.
     :param system_prompt: The system prompt for the LLM.
+    :param final_summary_prompt: Resolved recursive synthesis instructions; None preserves legacy defaults.
     :param perform_chunking: If True, break transcripts into chunks before summarizing.
     :param chunk_method: "words", "sentences", etc.
     :param max_chunk_size: Maximum chunk size for chunking.
@@ -1067,6 +1097,7 @@ def process_videos(
                 perform_analysis=perform_analysis,
                 custom_prompt=custom_prompt,
                 system_prompt=system_prompt,
+                final_summary_prompt=final_summary_prompt,
                 perform_chunking=perform_chunking,
                 chunk_method=chunk_method,
                 max_chunk_size=max_chunk_size,
@@ -1203,9 +1234,10 @@ def process_videos(
                 confab_results = []
                 user_identifier = str(user_id) if user_id is not None else None
                 for url, transcript in all_transcripts_for_confab.items():
+                    safe_url = redact_url_for_log(url)
                     summary_text = all_summaries_for_confab.get(url)
                     if not summary_text:
-                        logging.warning(f"Confabulation check skipped for {url}: missing summary text.")
+                        logging.warning(f"Confabulation check skipped for {safe_url}: missing summary text.")
                         continue
                     try:
                         pair_result = run_geval(
@@ -1217,7 +1249,7 @@ def process_videos(
                         )
                         confab_results.append(f"URL: {url} - {pair_result}")
                     except _VIDEO_NONCRITICAL_EXCEPTIONS as confab_err:
-                        logging.exception(f"Confabulation check failed for {url}: {confab_err}")
+                        logging.exception(f"Confabulation check failed for {safe_url}: {confab_err}")
                         confab_results.append(f"URL: {url} - Confabulation error: {confab_err}")
 
                 if confab_results:
@@ -1275,6 +1307,7 @@ def process_single_video(
     keep_original: bool = False,
     user_id: Optional[int] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
+    final_summary_prompt: Optional[str] = None,
 ) -> dict[str, Any]:
     """
     Processes a single video/file: Extracts metadata, downloads if URL,
@@ -1283,6 +1316,7 @@ def process_single_video(
     'input_ref' should hold the original URL/path passed in video_input.
     'processing_source' should hold the path of the file actually processed.
     cancel_check: Optional callable that returns True when processing should be cancelled.
+    final_summary_prompt: Recursive synthesis instructions; None preserves legacy custom/default selection.
     Hotwords are forwarded to STT providers that support them (for example
     VibeVoice-ASR) and ignored elsewhere.
     """
@@ -1334,7 +1368,7 @@ def process_single_video(
             video_input = f"https://{video_input}"
             parsed_url = urlparse(video_input)
             is_remote = True
-            logger.info(f"Added https:// prefix to URL: {video_input}")
+            logger.info(f"Added https:// prefix to URL: {redact_url_for_log(video_input)}")
             # Update the processing result with the corrected URL
             processing_result["input_ref"] = video_input
             processing_result["processing_source"] = video_input
@@ -1343,10 +1377,7 @@ def process_single_video(
 
         # 1. Get Metadata & Determine LOCAL Processing Path
         if is_remote:
-            block_override: Optional[bool] = None
-            if os.getenv("PYTEST_CURRENT_TEST") or os.getenv("TESTING"):
-                block_override = False
-            policy_result = evaluate_url_policy(video_input, block_private_override=block_override)
+            policy_result = evaluate_url_policy(video_input)
             if not getattr(policy_result, "allowed", False):
                 reason = policy_result.reason or "URL blocked by security policy"
                 err_msg = f"URL blocked by security policy: {reason}"
@@ -1357,7 +1388,7 @@ def process_single_video(
             if not info_dict:
                 raise ValueError(f"Failed to extract metadata for URL: {video_input}")
             processing_result["metadata"] = info_dict
-            logger.debug(f"Metadata extracted for {video_input}")
+            logger.debug(f"Metadata extracted for {redact_url_for_log(video_input)}")
 
             download_target_dir_str = str(processing_temp_dir)
             logger.info(f"Downloading URL to directory: {download_target_dir_str}")
@@ -1392,7 +1423,9 @@ def process_single_video(
                 raise FileNotFoundError(
                     "Downloaded file path rejected outside temp directory."
                 )
-            _validate_downloaded_url_video_file(safe_downloaded)
+            safe_downloaded = _validate_downloaded_url_video_file(
+                safe_downloaded, retained_url_path=parsed_url.path if keep_original else ""
+            )
             _enforce_download_quota(user_id, safe_downloaded)
             local_file_path_for_transcription = str(safe_downloaded)
             # *** Update only the processing_source, keep original input_ref ***
@@ -1595,7 +1628,10 @@ def process_single_video(
                                  logger.info("Performing recursive summarization on chunk summaries.")
                                  combined_chunk_summaries = "\n\n---\n\n".join(chunk_summaries) # Use separator
                                  try:
-                                     analysis_text = analyze(api_name, combined_chunk_summaries, custom_prompt or "Summarize the key points from the preceding text sections.", None, system_message=system_prompt)  # Pass None for api_key
+                                     synthesis_prompt = final_summary_prompt if final_summary_prompt is not None else (
+                                         custom_prompt or "Summarize the key points from the preceding text sections."
+                                     )
+                                     analysis_text = analyze(api_name, combined_chunk_summaries, synthesis_prompt, None, system_message=system_prompt)  # Pass None for api_key
                                  except _VIDEO_NONCRITICAL_EXCEPTIONS as rec_summ_err:
                                      warn_msg = f"Recursive summarization failed: {rec_summ_err}"
                                      logging.warning(warn_msg)

@@ -6,8 +6,8 @@
     <a href="https://github.com/rmusser01/tldw_server">
       <img alt="Made with love" src="https://img.shields.io/badge/made_with-love-red?style=for-the-badge&labelColor=orange" />
     </a>
-    <a href="https://www.gnu.org/licenses/old-licenses/gpl-3.0.en.html">
-      <img alt="License: GPLv3" src="https://img.shields.io/badge/license-GPLv3-blue.svg" />
+    <a href="LICENSE">
+      <img alt="License: multi-license" src="https://img.shields.io/badge/license-multi--license-blue.svg" />
     </a>
     <a href="https://github.com/rmusser01/tldw_server/actions/workflows/e2e-smoke.yml">
       <img alt="E2E Critical Smoke" src="https://github.com/rmusser01/tldw_server/actions/workflows/e2e-smoke.yml/badge.svg" />
@@ -16,7 +16,13 @@
 
   <p>Process media with 16+ LLM providers and OpenAI-compatible APIs for Chat, Embeddings, and Evals.</p>
   <p>Browser extension support is included in-repo; hosted deployment tooling is still evolving.</p>
-  <p><strong>Your local open-source platform for media analysis, knowledge work, and LLM-backed creation.</strong></p>
+  <p><strong>Your local platform for media analysis, knowledge work, and LLM-backed creation.</strong></p>
+  <p>
+    Server: GPL-3.0-only<br />
+    Frontend: source-available under PolyForm Perimeter 1.0.1<br />
+    OpenAPI contract: Apache-2.0<br />
+    <a href="LICENSE">Detailed licensing scope and terms</a>
+  </p>
 </div>
 
 ---
@@ -70,7 +76,7 @@
 </details>
 
 ## Overview
-**tldw_server** is an open-source, API-first platform for ingesting media, transcribing, analyzing, and retrieving knowledge from video, audio, documents, websites, and more.
+**tldw_server** is an API-first platform for ingesting media, transcribing, analyzing, and retrieving knowledge from video, audio, documents, websites, and more.
 It runs a FastAPI server with OpenAI-compatible Chat, Audio, Embeddings, and Evals APIs, a unified RAG pipeline, and integrations with local or hosted LLM providers.
 The primary clients are the Next.js WebUI and Admin UI, with browser-extension support in the repo as well.
 Long-term vision: a personal research assistant inspired by "The Young Lady's Illustrated Primer" that helps people learn, reason about, and retain what they watch or read.
@@ -82,8 +88,7 @@ Good fit for:
 
 ## Start Here
 
-1. **Check prerequisites:** `make quickstart-prereqs` (or verify Python 3.10+, ffmpeg, and Docker manually for your chosen profile)
-2. **Pick one peer setup profile:**
+1. **Clone this repository and pick one peer setup profile.**
 
 | Profile | Best for | Prepare | Start | Verify |
 |---------|----------|---------|-------|--------|
@@ -93,9 +98,11 @@ Good fit for:
 
 `make quickstart` remains the shortest Docker single-user + WebUI alias. It runs setup, start, and verification for the first profile.
 
-For a user-facing map of key workflows across the server API, WebUI, and browser extension, start with the [User Guides documentation map](Docs/User_Guides/index.md).
+For user-facing workflows across setup, the WebUI, browser extension, local models, APIs, and administration, start with the [User Wiki](Docs/Wiki/User_Wiki.md). Contributors should start with the [Developer Wiki](Docs/Wiki/Developer_Wiki.md).
 
-1. **Follow your profile guide** end-to-end. It covers prepare, start, verify, first value, audio path, troubleshoot, and optional add-ons.
+After cloning, you can run the optional Makefile helper checks with `make quickstart-prereqs`, or verify Python 3.11+, ffmpeg, and Docker manually for your chosen profile. On a fresh checkout, the setup targets are still the source of truth because they create the lightweight setup environment they need.
+
+2. **Follow your profile guide** end-to-end. It covers prepare, start, verify, first value, audio path, troubleshoot, and optional add-ons.
 
 Developers working on the WebUI, extension, or shared app packages should also start with [apps/DEVELOPMENT.md](apps/DEVELOPMENT.md).
 
@@ -107,9 +114,11 @@ Optional add-ons (apply AFTER your base profile is healthy):
 ## Current Status
 
 Current release line:
-- `0.1.31` Beta status. Expect rough edges and please report issues.
+- `0.1.47` Beta status. Expect rough edges and please report issues.
 - Primary client surfaces are the Next.js WebUI, Admin UI, and browser extension.
-- The `dev` branch currently contains additional unreleased work beyond `0.1.31`; see [CHANGELOG.md](CHANGELOG.md) for branch-level detail and [Docs/Published/RELEASE_NOTES.md](Docs/Published/RELEASE_NOTES.md) for the published release entry point.
+- Package metadata is prepared under the canonical PyPI name `tldw-server`; use a repository checkout until publishing is complete.
+- The `dev` branch remains the home for ongoing work beyond `0.1.47`.
+- This release includes merged development changes since `v0.1.46` through PR #3443, retains the main-branch dependency updates, and requires Python 3.12 or newer. See [CHANGELOG.md](CHANGELOG.md) for the PR rollup and [Docs/Published/RELEASE_NOTES.md](Docs/Published/RELEASE_NOTES.md) for the published release entry point.
 
 <details>
 <summary>Current focus and migration notes from the old Gradio version</summary>
@@ -143,27 +152,175 @@ Current release line:
 
 ## What's New (in the last few releases)
 
-Recently shipped:
-- Evaluations Recipe Framework for guided retrieval tuning, answer-quality runs, and recipe-first eval workflows.
-- MCP Virtual CLI plus follow-on hardening for governed, workspace-bounded command execution.
-- Writing Suite Phase 1 with manuscript CRUD, TipTap editor surfaces, tree/focus mode, and reorder support.
-- Study Packs Phase 1 for jobs-backed study-material generation and remediation handoffs.
-- Container snapshot publishing to GHCR with a unified `container-build-check` rollup job.
-- FTUE / FTUX expansion across onboarding, LLM setup, chat, watchlists, MCP Hub, moderation, quiz, and flashcards.
-- Deep Research with jobs-backed runs, SSE progress, checkpoint review, and chat handoffs.
-- Shared workspace cloning plus "Shared With Me" flows and privilege-aware sharing rules.
-- Companion Home dashboard, notifications surfaces, and integrations / scheduled-task management.
-- MCP Hub governance pack management and broader ACP workspace discovery/health support.
-- Audio installer and bundle follow-through, including curated `kitten_tts` and `pocket_tts_cpp` paths.
+<details>
+<summary>0.1.44 release candidate</summary>
 
-Currently landing on `dev` (post-`0.1.31` branch work):
-- Writing Suite Phases 2-4 with characters, world info, plot/research tools, AI analysis, agent chat, and live writing feedback.
-- Persona-routed onboarding, Mission Control home flows, and storage quota warnings.
-- Browser web clipper support for capturing pages into the research workflow.
-- Study suggestions for quiz and flashcard workflows.
-- Additional sandbox / ACP ergonomics and `llama.cpp` / `chatllm` OCR backend expansion.
+- Chat Macros v1.1 authoring/output profiles, local Workspace Persona provenance and owner-validated Chat history selection.
+- Reproducible VN failed-slot recipes; native-fork projection/storage groundwork (public native forks are not enabled yet).
+- PostgreSQL tenant isolation, authenticated diagnostic access, core reliability, Sync/OCR/cancellation and post-0.1.43 review repairs.
+- All 272 commits and 37 merged PRs are listed in the [change inventory](Docs/Development/releases/0.1.44-change-inventory.md).
+- Back up and drain all database writers before migrating. PostgreSQL needs a dedicated NOSUPERUSER/NOBYPASSRLS application role that does not own content tables. Mixed-version rolling upgrades and old-binary rollback are unsupported.
+- See [release notes](Docs/Published/RELEASE_NOTES.md) and the [release plan](Docs/superpowers/plans/2026-09-27-release-0.1.44-plan.md) for migration details, limits and pending final release/date approval.
+
+</details>
+
+<details>
+<summary>0.1.43 release</summary>
+
+- OSCE practice, advanced quiz metrics, structured prompt recipes and Writing Predict/Fill service prompts.
+- Usable-provider scheduled-task overrides, Explainer navigation and visual-novel generation recovery.
+- Fresh-install and post-merge repairs across Chat, Notes, Study, World Books, account isolation and PostgreSQL lifecycle handling.
+- macOS guest mismatch, timeout and launchd recovery drills.
+- All 616 commits through PR #2970 are listed in the [change inventory](Docs/Development/releases/0.1.43-change-inventory.md).
+- Published and verified; main-to-dev synchronization and post-publication review repairs are complete. See the [release plan](Docs/superpowers/plans/2026-09-20-release-0.1.43-plan.md).
+- Back up persistent data before upgrading. UAT261 remains open and a fresh complete UAT matrix is outstanding.
+
+</details>
+
+<details>
+<summary>0.1.42 release</summary>
+
+Included in the `0.1.42` release candidate (frozen through PR #2941):
+- Chat macros and service prompts, notes/personal-context sync, Research Workspace improvements, and standalone HTML presentations.
+- Audio/persona and buddy workflows, MCP HTTP/SSE transports, durable webhooks, administration improvements, and production backup/rollback checks.
+- Provider credential resolution is shared across Chat, RAG, embeddings, and audio, with fail-closed BYOK handling and safer streaming.
+- Inline embeddings workflows, Jobs admission transactions and quotas, and strict Skills live-integration certification were hardened.
+- The protected frontend source-available boundary, trusted license gate, protected-branch prerequisites, and license-first PR sequencing were established.
+- Package, FastAPI, README, release-note, and MkDocs metadata were bumped to `0.1.42`.
+- Protected frontend source remains under PolyForm Perimeter 1.0.1; the `0.1.42` Countdown grant adds `AGPL-3.0-only` on September 10, 2028 at 12:00 UTC. See [the immutable release record](LICENSES/releases/0.1.42/release.json). No protected frontend binary is published.
+
+Still active on `dev`:
+- Treat [CHANGELOG.md](CHANGELOG.md) as the authoritative branch-level history for work after this frozen release.
+
+License-first CI follow-ups are merged and included in the 0.1.44 candidate.
+
+Currently landing on `dev` (post-`0.1.47` branch work):
+- Follow the backlog for separately tracked UAT, native-fork recovery/synchronization and certification work.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full running history and [Docs/Published/RELEASE_NOTES.md](Docs/Published/RELEASE_NOTES.md) for published release notes.
+
+</details>
+
+<details>
+<summary>0.1.41 release</summary>
+
+Included in the `0.1.41` release:
+- Research and source-grounded learning expanded through spaced repetition, advanced quizzes, Paperless source workflows, Research Workspace discovery/PDF handoff foundations, beginner UAT, and status/reconciliation work.
+- Skills gained MCP catalog rendering, render-tool binding, UX and extension parity, and focused UAT gates, with service-prompt customization groundwork documented for follow-on delivery.
+- Quick Ingest, Chatbooks, authentication recovery, Parakeet ONNX configuration, extension launch behavior, frontend CodeQL paths, Watchlists briefings, Jobs operations, and local/custom provider egress were hardened.
+- Package, FastAPI, README, release-note, and MkDocs metadata were bumped to `0.1.41`.
+
+Still active on `dev`:
+- `0.1.41` is superseded by the `0.1.42` release metadata above.
+- Treat [CHANGELOG.md](CHANGELOG.md) as the authoritative branch-level history for what has entered the release train.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full running history and [Docs/Published/RELEASE_NOTES.md](Docs/Published/RELEASE_NOTES.md) for published release notes.
+
+</details>
+
+<details>
+<summary>0.1.40 release</summary>
+
+Included in the `0.1.40` release:
+- Chatbooks Backup & Import now covers full user-account backup/restore flows with redacted inventory previews, bundled tldw-stored artifacts, embeddings, generated documents, OpenWebUI hydration reuse, and post-write verification metadata.
+- Chat document uploads gained explicit processing choices, queue replay support, sidepanel/WebUI handoff plumbing, backend preflight contracts, and client/service coverage.
+- Release hardening fixed Guardian timestamp mutation, visual identity ZIP path validation on Windows, legacy audio WebSocket config handling, macOS PyAudio setup, sandbox concurrency tests, CodeQL alert paths, and YouTube/media ingest worker startup defaults.
+- Package, FastAPI, README, and MkDocs metadata were bumped to `0.1.40`.
+
+Still active on `dev`:
+- `0.1.40` is superseded by the `0.1.41` release metadata above.
+- Treat [CHANGELOG.md](CHANGELOG.md) as the authoritative branch-level history for what has entered the release train.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full running history and [Docs/Published/RELEASE_NOTES.md](Docs/Published/RELEASE_NOTES.md) for published release notes.
+
+</details>
+
+<details>
+<summary>0.1.39 release</summary>
+
+Included in the `0.1.39` release:
+- Character expression images and emote directives landed across backend metadata, streaming recovery, WebUI editing, onboarding nudges, and sidepanel/chat rendering.
+- Settings UX follow-ups added the split settings IA, chat backdrop transparency controls, setup/recovery hardening, and TTS voice preview.
+- Release hardening stabilized chat cockpit CI gates, strict audio stream protocol flows, OpenAPI fingerprints, frontend review fixes, and notification timestamp handling.
+- Package, FastAPI, README, and MkDocs metadata were bumped to `0.1.39`.
+
+Still active on `dev`:
+- `0.1.39` is superseded by the `0.1.40` release metadata above.
+- Treat [CHANGELOG.md](CHANGELOG.md) as the authoritative branch-level history for what has entered the release train.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full running history and [Docs/Published/RELEASE_NOTES.md](Docs/Published/RELEASE_NOTES.md) for published release notes.
+
+</details>
+
+<details>
+<summary>0.1.38 corrective release</summary>
+
+Included in the `0.1.38` corrective release:
+- Docker release publishing now targets GitHub Container Registry only and no longer attempts a Docker Hub login.
+- PyPI release gating installs PortAudio before installing development dependencies, fixing the PyAudio build failure on hosted Linux runners.
+- Package, FastAPI, README, and MkDocs metadata were bumped to `0.1.38`.
+
+Still active on `dev`:
+- `0.1.38` is superseded by the `0.1.39` release metadata above.
+- Treat [CHANGELOG.md](CHANGELOG.md) as the authoritative branch-level history for what has entered the release train.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full running history and [Docs/Published/RELEASE_NOTES.md](Docs/Published/RELEASE_NOTES.md) for published release notes.
+
+</details>
+
+<details>
+<summary>0.1.37 release</summary>
+
+Included in the `0.1.37` release:
+- Research Workspace media outputs landed with media capabilities, output job APIs, worker startup contracts, persisted artifacts, infographic generation, video overview generation, frontend client contracts, and rendered output surfaces.
+- Research output handling was hardened for owner isolation, status lookup failures, worker errors, artifact persistence, context excerpts, PNG byte validation, and encoded/embedded/delimited metadata path rejection.
+- Package, FastAPI, README, and MkDocs metadata were bumped to `0.1.37`.
+
+Still active on `dev`:
+- `0.1.37` is superseded by the `0.1.38` corrective release metadata above.
+- Treat [CHANGELOG.md](CHANGELOG.md) as the authoritative branch-level history for what has entered the release train.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full running history and [Docs/Published/RELEASE_NOTES.md](Docs/Published/RELEASE_NOTES.md) for published release notes.
+
+</details>
+
+<details>
+<summary>0.1.36 corrective release</summary>
+
+Included in the `0.1.36` corrective release:
+- MCP external resource discovery/read parity landed for external servers, including redacted `external://` resource URIs, profile-aware grants, gateway bootstrap wiring, and stdio/websocket list/read support.
+- The `0.1.35` release merge was synced back into `dev` so `main` remains the release branch and `dev` remains the forward working branch.
+- Package, FastAPI, README, and MkDocs metadata were bumped to `0.1.36` for a clean patch release after `0.1.35`.
+
+Still active on `dev`:
+- `0.1.36` is superseded by the `0.1.37` release metadata above.
+- Treat [CHANGELOG.md](CHANGELOG.md) as the authoritative branch-level history for what has entered the release train.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full running history and [Docs/Published/RELEASE_NOTES.md](Docs/Published/RELEASE_NOTES.md) for published release notes.
+
+</details>
+
+<details>
+<summary>0.1.35 release-prep rollup</summary>
+
+Included in the `0.1.35` release-prep rollup:
+- Visual identity expression packs added backend storage, APIs, import jobs, chat runtime integration, frontend management surfaces, provenance bridging, and casting resolver controls.
+- MCP docs source synchronization added local and URL source registries, source sync tools, approved URL tracking, redirect handling, tombstone cleanup, and privacy redaction hardening.
+- Research workspace source-worker follow-ups surfaced ingest failure codes, while backend PyPI auto-publish wiring was prepared for main-branch releases.
+- User/developer documentation wikis were split, Docker publishing actions were updated, llama.cpp character-chat provider aliases were fixed, and TTS/Embeddings/Character_Chat_NEW suites were unquarantined.
+- Post-PR #2571 CI follow-ups fixed Guardian notification payload timestamp mutation and retargeted a stale UX smoke assertion to a current shell route.
+- Chat Workspace live flow, WebUI setup handoff, first-run MCP tool packs, RAG MCP module, Research Workspace share/UAT/NotebookLM parity, and API/WebUI/extension docs landed in the release train.
+- CI/release gates were expanded with OpenAPI drift checks, env/minimal startup smokes, property/contract coverage, singleton/isolation guards, test-quality triage, and PyPI test-suite gating/fail-closed detection.
+- Hardening landed for audio transcription inputs, Parakeet ONNX dependencies, runtime auth persistence, integrations egress, redirect credential stripping, ACP reconnect cleanup, VZ guest validation, PostgreSQL setup timestamps, and tracked `node_modules` cleanup.
+- Current release branch follow-ups moved Visual Identity idempotency workflow logic into core service code and kept main-only `node_modules` cleanup in the merge path.
+
+Still active on `dev`:
+- `0.1.35` is superseded by the `0.1.36` corrective release metadata above.
+- Treat [CHANGELOG.md](CHANGELOG.md) as the authoritative branch-level history for what has entered the release train.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full running history and [Docs/Published/RELEASE_NOTES.md](Docs/Published/RELEASE_NOTES.md) for published release notes.
+
+</details>
 
 ## Privacy & Security
 
@@ -209,24 +366,34 @@ See the full [Feature Status Matrix at `Docs/Published/Overview/Feature_Status.m
 
 ## Quickstart
 
-`pip install tldw_server` is not generally available yet (PyPI publishing is in progress).
+`pip install tldw-server` is not generally available yet; the package metadata and artifact checks are prepared, but PyPI publishing is still in progress.
 For now, use this repository checkout and the setup paths below (`make` and no-`make`).
 
 ### Preflight Check (Recommended)
 
-If you plan to use Makefile quickstart targets:
+<details>
+<summary>Host prerequisite checks</summary>
+
+After cloning the repository, you can run the optional Makefile helper checks:
 ```bash
 make quickstart-prereqs
 ```
 
-If `make` is unavailable (common on Windows), run the equivalent checks manually:
+This helper checks your host Python and optional media tooling. If it reports missing project Python packages on a fresh checkout, continue with the selected setup profile; `make setup-docker-single`, `make setup-docker-multi`, and `make install-local` create the setup environments they need.
+
+If `make` is unavailable (common on Windows), run equivalent host checks manually:
 ```powershell
-py -3.12 --version  # or py -3.13 / -3.11 / -3.10
+py -3.12 --version  # or py -3.13 / -3.11
 ffmpeg -version
 docker --version    # only if using Docker paths
 ```
 
+</details>
+
 ### At-a-Glance Commands
+
+<details>
+<summary>Public setup profiles and command shortcuts</summary>
 
 Choose one public setup profile:
 
@@ -264,8 +431,8 @@ make verify-local-single
 # make quickstart-docker-webui  # same as make quickstart
 # make quickstart-docker        # Docker single-user API only
 # make quickstart-install       # local install only; does not start the server
-# If `python3` is older than 3.10 on your machine:
-# make install-local PYTHON=python3.13  # or python3.12 / python3.11 / python3.10
+# If `python3` is older than 3.11 on your machine:
+# make install-local PYTHON=python3.13  # or python3.12 / python3.11
 
 # Force a full image rebuild when needed:
 # make start-docker-single DOCKER_BUILD=true
@@ -273,7 +440,12 @@ make verify-local-single
 
 If `make` is unavailable, use [No-Make Path (Windows-Friendly)](#no-make-path-windows-friendly).
 
+</details>
+
 ### Default Docker Path (Makefile)
+
+<details>
+<summary>Docker single-user + WebUI quickstart details</summary>
 
 ```bash
 # from repo root
@@ -291,15 +463,20 @@ Want a more advanced deployment?
 - API-only Docker deployment: `make quickstart-docker`
 - Use the advanced/custom-host path for LAN, reverse-proxy, or custom-domain browser access only when you need browsers to call a non-default host.
 
+</details>
+
 ### No-Docker Path (Makefile, Development)
+
+<details>
+<summary>Local single-user setup with Makefile targets</summary>
 
 ```bash
 # from repo root
 make install-local
 make setup-local-single
 make start-local-single
-# If `python3` is older than 3.10 on your machine:
-# make install-local PYTHON=python3.13  # or python3.12 / python3.11 / python3.10
+# If `python3` is older than 3.11 on your machine:
+# make install-local PYTHON=python3.13  # or python3.12 / python3.11
 ```
 
 These targets:
@@ -315,7 +492,12 @@ make verify-local-single
 
 `make quickstart-install` remains a compatibility alias for local installation only. It does not start the server.
 
+</details>
+
 ### No-Make Path (Windows-Friendly)
+
+<details>
+<summary>Shortcut scripts and manual compose commands</summary>
 
 Use these paths when `make` is not available.
 
@@ -325,6 +507,7 @@ Local single-user:
   - macOS Finder: double-click `quick-launch.command` for the default `all` mode.
   - Windows PowerShell: `.\quick-launch.ps1 [api|webui|all]`
 - These scripts create or update `.venv`, run the `local-single` setup wizard when the API is started, and default to `all`: API at `http://127.0.0.1:8000` plus WebUI at `http://127.0.0.1:8080`.
+- The WebUI is served from a production build, as in the Docker quickstart: the first launch builds it (a few minutes), and later launches reuse it until `apps/` changes in git or the API address changes (delete `apps/tldw-frontend/.next` to force a rebuild, e.g. after changing other `NEXT_PUBLIC_*` values or updating a zip download). In this default mode the browser signs in with the local single-user key without a manual step; programs on the same computer can sign in too while it runs, so on a shared computer set `TLDW_WEBUI_EXPOSE_RUNTIME_AUTH=0` and paste the key instead. `NEXT_PUBLIC_API_URL` (shell or `apps/tldw-frontend/.env*`) and `TLDW_WEBUI_DEV=1` (hot-reloading dev server, several GB of RAM) still need the key. In `all` mode on a loopback API host the API's cookies drop the `Secure` flag so sign-in works over plain http; set `SESSION_COOKIE_SECURE=1` to keep it (e.g. behind a TLS proxy).
 - Use `api` for backend-only startup or `webui` when the API is already running.
 - For manual control, follow [Manual Setup](#manual-setup) below, then start with `python -m uvicorn tldw_Server_API.app.main:app --reload`.
 
@@ -350,11 +533,16 @@ $env:TLDW_ENV_FILE=(Resolve-Path "tldw_Server_API/Config_Files/.env").Path
 docker compose -f Dockerfiles/docker-compose.multi-user-postgres.yml up -d --build
 ```
 
+</details>
+
 ### Manual Setup
 
+<details>
+<summary>Manual virtualenv, environment, auth, and startup steps</summary>
+
 Supported Python versions:
-- Minimum: Python 3.10+
-- CI-tested: Python 3.11, 3.12, and 3.13
+- Minimum: Python 3.12+
+- CI configurations use Python 3.12 and 3.13
 - Recommended for local development: Python 3.12
 
 Prerequisites:
@@ -381,11 +569,11 @@ Windows notes:
 1) **Create and activate a virtual environment**
 ```bash
 # macOS/Linux: choose a supported interpreter explicitly (3.12 recommended)
-python3.12 -m venv .venv  # or python3.13 / python3.11 / python3.10
+python3.12 -m venv .venv  # or python3.13
 source .venv/bin/activate
 
 # Windows (PowerShell)
-py -3.12 -m venv .venv  # or -3.13 / -3.11 / -3.10
+py -3.12 -m venv .venv  # or -3.13
 .venv\Scripts\Activate.ps1
 
 # Confirm venv interpreter version
@@ -459,7 +647,12 @@ openssl rand -base64 32   # paste the output as the value for MCP_API_KEY_SALT
 See [MCP System Admin Guide](Docs/MCP/Unified/System_Admin_Guide.md) for details.
 </details>
 
+</details>
+
 ### Next Steps by Goal
+
+<details>
+<summary>Goal-oriented guide links</summary>
 
 | I want to... | Guide |
 |--------------|-------|
@@ -471,7 +664,12 @@ See [MCP System Admin Guide](Docs/MCP/Unified/System_Admin_Guide.md) for details
 | Deploy for a team with proper security | [Docker Multi-User + Postgres Profile](Docs/Getting_Started/Profile_Docker_Multi_User_Postgres.md) |
 | Develop the WebUI or browser extension | [Extension & Web UI Development Guide](apps/DEVELOPMENT.md) |
 
+</details>
+
 ### Local Profile: Add the WebUI
+
+<details>
+<summary>Launch the WebUI alongside a local API</summary>
 
 The repo-root quick-launch scripts start the local API and WebUI together by default:
 
@@ -543,7 +741,12 @@ Notes:
 - Container names are whatever Docker reports via `docker ps --format '{{.Names}}'`.
 </details>
 
+</details>
+
 ### Run the Web UI (WIP)
+
+<details>
+<summary>WebUI quickstart, development server, and LAN notes</summary>
 
 The current Next.js UI is a work in progress and may be unstable, buggy, or rough around the edges.
 Use Bun (recommended) or Node.js with npm/yarn/pnpm.
@@ -561,6 +764,10 @@ make quickstart-docker-webui
 No-`make` equivalent: use [No-Make Path (Windows-Friendly)](#no-make-path-windows-friendly).
 
 Default quickstart behavior keeps same-origin browser API requests through the WebUI proxy. When you intentionally move the browser onto an advanced/custom-host path for LAN, reverse-proxy, or custom-domain browser access, set both `NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE=advanced` and `NEXT_PUBLIC_API_URL`.
+
+For the Docker single-user WebUI quickstart, the WebUI container reads `AUTH_MODE` and `SINGLE_USER_API_KEY` at runtime and exposes the key to the browser only through the local runtime bootstrap path. You do not need to rebuild the WebUI image when the single-user key changes.
+
+`NEXT_PUBLIC_X_API_KEY` remains available for advanced/static WebUI builds where the operator deliberately wants to bake a public browser credential into the client bundle. Do not use it for the normal Docker quickstart path.
 
 Local WebUI development (API should already be running, for example via `make quickstart`):
 
@@ -625,7 +832,12 @@ Tip: http://127.0.0.1:8000/api/v1/config/quickstart redirects to your configured
 
 Security note: avoid exposing this quickstart setup directly to the public internet. For internet-facing access, use HTTPS with a reverse proxy and follow `Docs/Deployment/First_Time_Production_Setup.md`.
 
+</details>
+
 ### Docker Compose
+
+<details>
+<summary>Manual Docker Compose reference</summary>
 
 For the fastest Docker path, use the quickstart targets in [At-a-Glance Commands](#at-a-glance-commands).
 This section is the canonical manual/no-`make` compose reference.
@@ -681,11 +893,13 @@ docker compose -f Dockerfiles/docker-compose.yml -f Dockerfiles/docker-compose.p
 Notes
 - Run compose commands from the repository root. The public profile compose files are `Dockerfiles/docker-compose.single-user.yml` and `Dockerfiles/docker-compose.multi-user-postgres.yml`.
 - For `Dockerfiles/docker-compose.webui.yml`, the default quickstart leaves `NEXT_PUBLIC_API_URL` empty so browsers stay on same-origin browser API requests through the WebUI proxy. Set `NEXT_PUBLIC_API_URL` only for the advanced/custom-host path for LAN, reverse-proxy, or custom-domain browser access.
-- `NEXT_PUBLIC_API_VERSION` and `NEXT_PUBLIC_X_API_KEY` are also build-time public values in the client bundle; set them explicitly for your target deployment/auth mode.
-- If you need per-environment API URLs without rebuilding the WebUI image, switch to a runtime env-substitution strategy instead of compile-time `NEXT_PUBLIC_*` build args.
+- Single-user WebUI auth is runtime-configured in the default Docker quickstart. The `webui` service receives `AUTH_MODE`, `SINGLE_USER_API_KEY`, and the explicit local-quickstart `TLDW_WEBUI_EXPOSE_RUNTIME_AUTH=1` opt-in written by setup; browsers do not require `NEXT_PUBLIC_X_API_KEY`. The shared WebUI compose overlay defaults runtime-auth exposure to disabled when this opt-in is absent.
+- `NEXT_PUBLIC_API_VERSION` and `NEXT_PUBLIC_X_API_KEY` are build-time public values in the client bundle for advanced/static WebUI builds only.
 - The primary UI is the Next.js WebUI in `apps/tldw-frontend/`.
   - Run it separately for development, or use `Dockerfiles/docker-compose.webui.yml` for a containerized WebUI.
   - For unified streaming validation in non-prod, prefer the dev overlay above. You can also export `STREAMS_UNIFIED=1` directly in your environment.
+
+</details>
 
 ### Supporting Services via Docker
 
@@ -939,11 +1153,16 @@ Notes
 
 ## Architecture Diagram
 
+Start with the [C4 architecture reference](Docs/Architecture/c4.md) for system, container and component views of the server, WebUI and Admin Panel. The [subsystem index](Docs/Architecture/README.md) links to detailed module guides.
+
 Two views are provided: a **high-level overview** of how clients, the FastAPI app, the core
 module layers, and external providers fit together; and a detailed **module → database map** that
 shows every backend datastore as its own node (no single icon stands in for multiple databases).
 
 ### High-Level Overview
+
+<details>
+<summary>High-level Mermaid architecture diagram</summary>
 
 ```mermaid
 flowchart TB
@@ -1132,7 +1351,12 @@ flowchart TB
   classDef ext fill:#fff0f0,stroke:#e57373,color:#7b1f1f;
 ```
 
+</details>
+
 ### Core Modules → Databases
+
+<details>
+<summary>Module-to-database Mermaid map</summary>
 
 Each backend datastore is a separate node. Content DBs are **per-user** (under
 `Databases/user_databases/<user_id>/`); platform DBs are **shared/global** (under `Databases/`).
@@ -1140,7 +1364,7 @@ SQLite is the default; PostgreSQL is supported for AuthNZ, the content DBs (Medi
 `TLDW_CONTENT_DB_BACKEND=postgresql`), Jobs, and the Scheduler. Redis is an optional backend for
 caching, queues, and rate limiting.
 
-> Note: Collections, Watchlists, and Meetings persist **inside `Media_DB_v2.db`**, and VN Assets /
+> Note: Collections, Watchlists, and Meetings persist **inside the per-user media content DB**, and VN Assets /
 > VN Play persist **inside `ChaChaNotes.db`** — they are modules that write to those DBs, not
 > separate database files.
 
@@ -1185,7 +1409,7 @@ flowchart LR
   ResourceGov["Resource Governance"]:::core
 
   subgraph PERUSER["Per-user SQLite (Databases/user_databases/<user_id>/)"]
-    dbMedia[("Media_DB_v2.db")]:::db
+    dbMedia[("Media content DB")]:::db
     dbChaCha[("ChaChaNotes.db")]:::db
     dbPrompts[("prompts_user_dbs/user_prompts_v2.sqlite")]:::db
     dbPromptStudio[("prompt_studio_dbs/prompt_studio.db")]:::db
@@ -1295,7 +1519,12 @@ flowchart LR
   classDef ext fill:#fff0f0,stroke:#e57373,color:#7b1f1f;
 ```
 
+</details>
+
 ## Networking & Limits
+
+<details>
+<summary>HTTP client, egress, and rate-limit references</summary>
 
 - HTTP client and TLS/pinning configuration: `tldw_Server_API/Config_Files/README.md` (timeouts, retries, redirects/proxies, JSON limits, TLS min version, cert pinning, SSE/download helpers).
 - Egress/SSRF policy and security middleware: `tldw_Server_API/app/core/Security/README.md`.
@@ -1323,6 +1552,8 @@ flowchart LR
 
 All limits are designed to be conservative by default and can be tuned using the various `*_RATE_LIMIT_*`, `MAX_*`, and RG policy settings in `Config_Files/` and environment variables.
 
+</details>
+
 ## Running Tests
 
 <details>
@@ -1338,6 +1569,9 @@ All limits are designed to be conservative by default and can be tuned using the
 
 ## Frontend Integration Testing
 
+<details>
+<summary>Frontend integration test helper</summary>
+
 Use the helper script to run frontend unit tests plus smoke checks against a live backend:
 
 ```bash
@@ -1350,6 +1584,8 @@ Notes:
 - Set `TLDW_X_API_KEY=...` for single-user mode (a temporary key is generated if missing).
 - Use `--backend-docker` to start the backend via Docker Compose, or `--skip-backend` if you already have it running.
 - Use `--no-backend-tests` to skip backend integration tests.
+
+</details>
 
 ## CI Status & Smoke Tests
 
@@ -1383,6 +1619,9 @@ Run locally
 <summary>Documentation and resources</summary>
 
 **Getting Started Guides:**
+- [Public documentation site](https://tldwproject.com/server/docs/) - canonical docs hosted on tldwproject.com
+- [User Wiki](Docs/Wiki/User_Wiki.md) - install, run, configure, and use tldw_server
+- [Developer Wiki](Docs/Wiki/Developer_Wiki.md) - contribute to, test, package, and understand the codebase
 - [User Guides Documentation Map](Docs/User_Guides/index.md) - task-oriented map for setup, WebUI, extension, API, and admin workflows
 - [Getting Started Index](Docs/Getting_Started/README.md) - choose the right setup path
 - [Docker Single-User + WebUI Profile](Docs/Getting_Started/Profile_Docker_Single_User.md) - self-host with Docker and the WebUI
@@ -1434,6 +1673,7 @@ Some self-hosted OpenAI-compatible servers reject unknown fields (like `top_k`).
 
 <details>
 <summary>Deployment resources</summary>
+
 - Dockerfiles and compose templates live under `Dockerfiles/` (see `Dockerfiles/README.md`).
 - Reverse proxy samples: `Helper_Scripts/Samples/Nginx/`, `Helper_Scripts/Samples/Caddy/`.
 - Monitoring: `Docs/Deployment/Monitoring/` and `Helper_Scripts/Samples/Grafana/`.
@@ -1459,6 +1699,9 @@ Some self-hosted OpenAI-compatible servers reject unknown fields (like `top_k`).
 
 ## Troubleshooting
 
+<details>
+<summary>Common setup and runtime fixes</summary>
+
 | Issue | Solution |
 |-------|----------|
 | `Connection refused` | Server not running - check `uvicorn` or `docker compose ps` |
@@ -1471,6 +1714,8 @@ Some self-hosted OpenAI-compatible servers reject unknown fields (like `top_k`).
 | Docker issues | Check `docker compose ps` and `docker compose logs -f` |
 
 Quick verify: `curl http://localhost:8000/health` (no auth needed)
+
+</details>
 
 ## Contributing & Support
 
@@ -1505,6 +1750,9 @@ Quick verify: `curl http://localhost:8000/health` (no auth needed)
 
 ## About
 
+<details>
+<summary>Project background and support links</summary>
+
 tldw_server started as a tool to transcribe and summarize YouTube videos and has evolved into a comprehensive media analysis and knowledge management platform for researchers, students, and professionals.
 For extended background and vision, see `Docs/About.md`.
 
@@ -1518,6 +1766,8 @@ See `SECURITY.md` for reporting guidelines and disclosures.
 
 ### Project Guidelines
 See [Project_Guidelines.md](Project_Guidelines.md) for development philosophy and contribution guidelines.
+
+</details>
 
 ## Appendix (Optional)
 
@@ -1641,7 +1891,11 @@ None of these companies exist to provide AI services in 2024. They’re only doi
 
 ## License
 
-GNU General Public License v3.0 - see `LICENSE` for details.
+- Server: GPL-3.0-only
+- Frontend: source-available under PolyForm Perimeter 1.0.1
+- OpenAPI contract: Apache-2.0
+
+See the root [LICENSE](LICENSE) for the authoritative scope map and detailed terms.
 
 ---
 

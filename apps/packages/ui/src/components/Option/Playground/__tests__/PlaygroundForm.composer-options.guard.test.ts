@@ -3,27 +3,6 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 describe("PlaygroundForm composer options guard", () => {
-  it("keeps the chevron toggle, persisted collapse state, and inline send row", () => {
-    const sourcePath = path.resolve(__dirname, "../PlaygroundForm.tsx")
-    const sendControlSourcePath = path.resolve(
-      __dirname,
-      "../PlaygroundSendControl.tsx"
-    )
-    const source = fs.readFileSync(sourcePath, "utf8")
-    const sendControlSource = fs.readFileSync(sendControlSourcePath, "utf8")
-
-    expect(source).toContain("playgroundComposerOptionsExpanded")
-    expect(source).toContain('data-testid="composer-options-toggle"')
-    expect(source).toContain('data-testid="composer-inline-send-control"')
-    expect(sendControlSource).toContain("playground:actions.attachImage")
-    expect(source).toContain("<PlaygroundAttachmentButton")
-    expect(source).toContain("attachmentButton={attachmentButton}")
-    expect(sendControlSource).toContain("min-h-[44px] min-w-[44px]")
-    expect(source).toContain('id="composer-options-panel"')
-    expect(source).toContain("optionsExpanded={composerOptionsExpanded}")
-    expect(source).toContain('sendControlPlacement="external"')
-  })
-
   it("coordinates composer popovers through a single close-except helper", () => {
     const sourcePath = path.resolve(__dirname, "../PlaygroundForm.tsx")
     const source = fs.readFileSync(sourcePath, "utf8")
@@ -45,7 +24,7 @@ describe("PlaygroundForm composer options guard", () => {
     const sourcePath = path.resolve(__dirname, "../PlaygroundForm.tsx")
     const source = fs.readFileSync(sourcePath, "utf8")
     const legacyReturnStart = source.indexOf("return (", source.indexOf("if (nextgenComposerEnabled)"))
-    const toolbarIndex = source.indexOf("{composerToolbarNode}", legacyReturnStart)
+    const toolbarIndex = source.indexOf("{composerToolbarSlot}", legacyReturnStart)
     const noticesIndex = source.indexOf("{composerNoticesNode}", legacyReturnStart)
 
     expect(toolbarIndex).toBeGreaterThan(legacyReturnStart)

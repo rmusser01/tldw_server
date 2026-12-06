@@ -11,14 +11,10 @@ To compare parity, you can re-run with STREAMS_UNIFIED=0 to exercise the
 non-unified path and compare benchmark results across runs.
 """
 
-from typing import Iterator
+from collections.abc import Iterator
 
 import pytest
-
-# Ensure the pytest-benchmark plugin is available before defining tests that
-# require its 'benchmark' fixture. This skips the entire module cleanly when
-# the plugin isn't installed, avoiding a collection-time missing-fixture error.
-pytest.importorskip("pytest_benchmark", reason="pytest-benchmark plugin not installed")
+from _pytest.fixtures import FixtureLookupError
 
 # Register chat fixtures (authenticated_client)
 from tldw_Server_API.tests._plugins import chat_fixtures as _chat_pl  # noqa: F401
@@ -52,16 +48,20 @@ def _payload() -> dict:
 
 
 @pytest.mark.benchmark
-def test_streaming_unified_throughput_benchmark(monkeypatch, authenticated_client, benchmark):
-    import tldw_Server_API.app.api.v1.endpoints.chat as chat_endpoint
-    chat_endpoint.API_KEYS = {**(chat_endpoint.API_KEYS or {}), "openai": "sk-openai-test"}
+def test_streaming_unified_throughput_benchmark(monkeypatch, request):
+    try:
+        benchmark = request.getfixturevalue("benchmark")
+    except FixtureLookupError:
+        pytest.skip("pytest-benchmark fixture is not available")
+    authenticated_client = request.getfixturevalue("authenticated_client")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-test")
 
     # Patch OpenAIAdapter.stream to emit N chunks quickly
     import tldw_Server_API.app.core.LLM_Calls.providers.openai_adapter as openai_mod
     N = 300
 
     def _fast_stream(*args, **kwargs) -> Iterator[str]:
-        for i in range(N):
+        for _i in range(N):
             yield "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n"
         yield "data: [DONE]\n\n"
 

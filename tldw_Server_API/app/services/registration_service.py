@@ -9,7 +9,7 @@ import secrets
 import shutil
 import stat
 import string
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 from uuid import uuid4
@@ -28,14 +28,30 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import (
     RegistrationDisabledError,
     RegistrationError,
 )
+from tldw_Server_API.app.core.AuthNZ.membership_writer import (
+    AnchorOwnership,
+    TrustedMembershipReason,
+    TrustedMembershipWriteContext,
+)
 from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService, get_password_service
+from tldw_Server_API.app.core.AuthNZ.profile_version import VersionedUserWriteGateway
+from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import (
+    AuthnzOrgsTeamsRepo,
+)
 
 #
 # Local imports
 from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
+from tldw_Server_API.app.core.AuthNZ.transaction_policy import (
+    get_authnz_transaction_policy,
+)
 from tldw_Server_API.app.core.testing import is_test_mode
+from tldw_Server_API.app.core.UserProfiles.overrides_repo import UserProfileOverridesRepo
 
 _OWNER_ONLY_DIR_MODE = stat.S_IRWXU
+_REGISTRATION_MEMBERSHIP_CONTEXT = TrustedMembershipWriteContext(
+    trusted_reason=TrustedMembershipReason.REGISTRATION,
+)
 
 #######################################################################################################################
 #
@@ -204,58 +220,49 @@ class RegistrationService:
         org_role_value = (org_role or "member").lower()
         if org_role_value not in {"owner", "admin", "lead", "member"}:
             org_role_value = "member"
+        result = await AuthnzOrgsTeamsRepo(
+            self.db_pool
+        ).provision_org_membership_on_connection(
+            conn=conn,
+            org_id=org_id,
+            user_id=user_id,
+            org_role=org_role_value,
+            team_id=team_id,
+            team_role="member" if team_id is not None else None,
+            team_failure_is_best_effort=False,
+            context=_REGISTRATION_MEMBERSHIP_CONTEXT,
+            anchor_ownership=AnchorOwnership.WRITER_OWNS_ANCHOR,
+            operation_time=datetime.now(timezone.utc),
+        )
+        return not result.org_membership.changed
 
-        was_already_member = False
+    async def _insert_role_membership(self, conn, *, user_id: int, role_name: str) -> None:
+        """Resolve a role by name and persist the user's canonical membership."""
         if self._is_postgres_backend():
-            existing = await conn.fetchrow(
-                "SELECT 1 FROM org_members WHERE org_id = $1 AND user_id = $2",
-                org_id,
+            role_id = await conn.fetchval(
+                "SELECT id FROM roles WHERE name = $1",
+                role_name,
+            )
+            if role_id is None:
+                raise RegistrationError(f"Registration role '{role_name}' does not exist")
+            await conn.execute(
+                "INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)",
                 user_id,
+                role_id,
             )
-            if existing:
-                was_already_member = True
-            else:
-                await conn.execute(
-                    """
-                    INSERT INTO org_members (org_id, user_id, role)
-                    VALUES ($1, $2, $3)
-                    ON CONFLICT (org_id, user_id) DO NOTHING
-                    """,
-                    org_id,
-                    user_id,
-                    org_role_value,
-                )
-            if team_id is not None:
-                await conn.execute(
-                    """
-                    INSERT INTO team_members (team_id, user_id, role)
-                    VALUES ($1, $2, $3)
-                    ON CONFLICT (team_id, user_id) DO NOTHING
-                    """,
-                    team_id,
-                    user_id,
-                    "member",
-                )
-        else:
-            cursor = await conn.execute(
-                "SELECT 1 FROM org_members WHERE org_id = ? AND user_id = ?",
-                (org_id, user_id),
-            )
-            existing = await cursor.fetchone()
-            if existing:
-                was_already_member = True
-            else:
-                await conn.execute(
-                    "INSERT OR IGNORE INTO org_members (org_id, user_id, role) VALUES (?, ?, ?)",
-                    (org_id, user_id, org_role_value),
-                )
-            if team_id is not None:
-                await conn.execute(
-                    "INSERT OR IGNORE INTO team_members (team_id, user_id, role) VALUES (?, ?, ?)",
-                    (team_id, user_id, "member"),
-                )
+            return
 
-        return was_already_member
+        cursor = await conn.execute(
+            "SELECT id FROM roles WHERE name = ?",
+            (role_name,),
+        )
+        role_row = await cursor.fetchone()
+        if not role_row:
+            raise RegistrationError(f"Registration role '{role_name}' does not exist")
+        await conn.execute(
+            "INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)",
+            (user_id, role_row[0]),
+        )
 
     async def register_user(
         self,
@@ -309,7 +316,11 @@ class RegistrationService:
         code_info: Optional[dict[str, Any]] = None
 
         try:
-            async with self.db_pool.transaction() as conn:
+            async with self.db_pool.transaction(
+                acquire_timeout_seconds=(
+                    get_authnz_transaction_policy().db_pool_acquire_timeout_seconds
+                ),
+            ) as conn:
                 # Check for duplicate username/email
                 if self._is_postgres_backend():
                     # PostgreSQL
@@ -346,10 +357,8 @@ class RegistrationService:
                 if privileged_creation:
                     if role_override:
                         role = role_override
-                    if storage_quota_override is not None:
-                        if int(storage_quota_override) < 0:
-                            raise ValueError("storage_quota_override must be non-negative")
-                        storage_quota = storage_quota_override
+                    if storage_quota_override is not None and int(storage_quota_override) < 0:
+                        raise ValueError("storage_quota_override must be non-negative")
 
                 if registration_code and not privileged_creation:
                     # Validate and use registration code (optional when not required)
@@ -359,15 +368,13 @@ class RegistrationService:
                         user_email=email,
                     )
                     role = code_info.get('role_to_grant', role)
-
-                    # Check if code specifies storage quota
-                    if 'storage_quota_mb' in code_info:
-                        storage_quota = code_info['storage_quota_mb']
                 elif self.require_code and not privileged_creation:
                     raise InvalidRegistrationCodeError("Registration code required")
 
                 # Hash the password
-                password_hash = self.password_service.hash_password(password)
+                password_hash = await asyncio.to_thread(
+                    self.password_service.hash_password, password
+                )
 
                 # Generate UUID
                 user_uuid = str(uuid4())
@@ -381,34 +388,41 @@ class RegistrationService:
                 if privileged_creation:
                     is_verified = bool(is_verified_override) if is_verified_override is not None else True
 
-                if self._is_postgres_backend():
-                    # PostgreSQL
-                    user_id = await conn.fetchval(
-                        """
-                        INSERT INTO users (
-                            uuid, username, email, password_hash, role,
-                            is_active, is_verified, created_by, storage_quota_mb
-                        )
-                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-                        RETURNING id
-                        """,
-                        user_uuid, username, email, password_hash, role,
-                        is_active, is_verified, created_by, storage_quota
+                gateway = VersionedUserWriteGateway(
+                    "postgres" if self._is_postgres_backend() else "sqlite"
+                )
+                insert_result = await gateway.insert_user(
+                    conn,
+                    values={
+                        "uuid": user_uuid,
+                        "username": username,
+                        "email": email,
+                        "password_hash": password_hash,
+                        "role": role,
+                        "is_active": is_active if self._is_postgres_backend() else int(is_active),
+                        "is_verified": (
+                            is_verified if self._is_postgres_backend() else int(is_verified)
+                        ),
+                        "created_by": created_by,
+                        "storage_quota_mb": storage_quota,
+                    },
+                )
+                user_id = insert_result.affected_user_ids[0]
+
+                if privileged_creation and storage_quota_override is not None:
+                    await UserProfileOverridesRepo(self.db_pool).upsert_override(
+                        user_id=int(user_id),
+                        key="limits.storage_quota_mb",
+                        value=int(storage_quota_override),
+                        updated_by=created_by,
+                        db_conn=conn,
                     )
-                else:
-                    # SQLite
-                    cursor = await conn.execute(
-                        """
-                        INSERT INTO users (
-                            uuid, username, email, password_hash, role,
-                            is_active, is_verified, created_by, storage_quota_mb
-                        )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (user_uuid, username, email, password_hash, role,
-                         int(is_active), int(is_verified), created_by, storage_quota)
-                    )
-                    user_id = cursor.lastrowid
+
+                await self._insert_role_membership(
+                    conn,
+                    user_id=user_id,
+                    role_name=role,
+                )
 
                 # Add password to history
                 await self._add_password_to_history(user_id, password_hash, conn)
@@ -471,7 +485,11 @@ class RegistrationService:
                     "role": role,
                     "is_active": is_active,
                     "is_verified": is_verified,
-                    "storage_quota_mb": storage_quota,
+                    "storage_quota_mb": (
+                        int(storage_quota_override)
+                        if privileged_creation and storage_quota_override is not None
+                        else None
+                    ),
                     "registration_code_id": code_info.get("id") if code_info else None,
                     "registration_code_org_id": code_info.get("org_id") if code_info else None,
                     "registration_code_org_role": code_info.get("org_role") if code_info else None,
@@ -483,15 +501,7 @@ class RegistrationService:
             if user_id and directories_created:
                 await asyncio.to_thread(self._cleanup_user_directories, user_id)
 
-            # Log the error
-            try:
-                _s = get_settings()
-                if getattr(_s, 'PII_REDACT_LOGS', False):
-                    logger.error(f"Registration failed [redacted]: {e}")
-                else:
-                    logger.error(f"Registration failed for {username}: {e}")
-            except Exception:
-                logger.error(f"Registration failed for {username}: {e}")
+            logger.bind(error_type=type(e).__name__).error("Registration failed")
 
             # Re-raise the exception
             raise
@@ -506,11 +516,23 @@ class RegistrationService:
 
         try:
             async with self.db_pool.transaction() as conn:
+                gateway = VersionedUserWriteGateway(
+                    "postgres" if self._is_postgres_backend() else "sqlite"
+                )
                 if self._is_postgres_backend():
                     existing = await conn.fetchrow("SELECT id FROM users WHERE id = $1", user_id)
                     if not existing:
                         return False
-                    await conn.execute(
+                    await gateway.execute_update(
+                        conn,
+                        user_id=user_id,
+                        profile_visible_fields=(
+                            "username",
+                            "email",
+                            "is_active",
+                            "is_verified",
+                        ),
+                        statement=
                         """
                         UPDATE users
                         SET username = $2,
@@ -520,16 +542,23 @@ class RegistrationService:
                             updated_at = CURRENT_TIMESTAMP
                         WHERE id = $1
                         """,
-                        user_id,
-                        tombstone,
-                        tombstone_email,
+                        parameters=(user_id, tombstone, tombstone_email),
                     )
                 else:
                     cursor = await conn.execute("SELECT id FROM users WHERE id = ?", (user_id,))
                     existing = await cursor.fetchone()
                     if not existing:
                         return False
-                    await conn.execute(
+                    await gateway.execute_update(
+                        conn,
+                        user_id=user_id,
+                        profile_visible_fields=(
+                            "username",
+                            "email",
+                            "is_active",
+                            "is_verified",
+                        ),
+                        statement=
                         """
                         UPDATE users
                         SET username = ?,
@@ -539,7 +568,7 @@ class RegistrationService:
                             updated_at = datetime('now')
                         WHERE id = ?
                         """,
-                        (tombstone, tombstone_email, user_id),
+                        parameters=(tombstone, tombstone_email, user_id),
                     )
 
             await asyncio.to_thread(self._cleanup_user_directories, user_id)
@@ -549,7 +578,7 @@ class RegistrationService:
             )
             return True
         except Exception as exc:
-            logger.opt(exception=exc).error(
+            logger.bind(error_type=type(exc).__name__).error(
                 "Failed to roll back partially registered user {}",
                 user_id,
             )
@@ -568,7 +597,11 @@ class RegistrationService:
         if not self.db_pool:
             await self.initialize()
 
-        async with self.db_pool.transaction() as conn:
+        async with self.db_pool.transaction(
+            acquire_timeout_seconds=(
+                get_authnz_transaction_policy().db_pool_acquire_timeout_seconds
+            ),
+        ) as conn:
             user_email = None
             if self._is_postgres_backend():
                 user_row = await conn.fetchrow("SELECT email FROM users WHERE id = $1", user_id)
@@ -820,27 +853,27 @@ class RegistrationService:
                 # PostgreSQL
                 await conn.execute(
                     """
-                    INSERT INTO audit_log (
-                        user_id, action, target_type, target_id,
-                        success, details
+                    INSERT INTO audit_logs (
+                        user_id, action, resource_type, resource_id,
+                        status, details
                     )
                     VALUES ($1, $2, $3, $4, $5, $6)
                     """,
                     user_id, 'user_registered', 'user', user_id,
-                    True, json.dumps(details)
+                    'success', json.dumps(details)
                 )
             else:
                 # SQLite
                 await conn.execute(
                     """
-                    INSERT INTO audit_log (
-                        user_id, action, target_type, target_id,
-                        success, details
+                    INSERT INTO audit_logs (
+                        user_id, action, resource_type, resource_id,
+                        status, details
                     )
                     VALUES (?, ?, ?, ?, ?, ?)
                     """,
                     (user_id, 'user_registered', 'user', user_id,
-                     1, json.dumps(details))
+                     'success', json.dumps(details))
                 )
         except Exception as e:
             logger.error(f"Failed to log registration: {e}")

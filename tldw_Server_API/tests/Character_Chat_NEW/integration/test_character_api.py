@@ -10,6 +10,8 @@ pytestmark = pytest.mark.integration
 import json
 from datetime import datetime
 from fastapi.testclient import TestClient
+from tldw_Server_API.app.core.Chat.assistant_startup import AssistantStartup
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 # ========================================================================
 # Character Card Endpoint Tests
@@ -338,6 +340,50 @@ class TestChatSessionEndpoints:
 
         assert delete_response.status_code == 204  # No Content status
         # 204 No Content doesn't have a response body
+
+    # CS-N2 (#3104, fixed): delete_chat_session used to soft-delete every message, and restore only undeleted the conversation row.
+    @pytest.mark.integration
+    def test_restore_chat_from_trash_restores_its_messages(self, test_client, auth_headers):
+        """UX review 2026-10 contract reproduction: Trash -> Restore must bring the messages back."""
+        char_response = test_client.post(
+            "/api/v1/characters/",
+            json={
+                'name': 'Restore Test',
+                'description': 'Test',
+                'personality': 'Test',
+                'first_message': 'Hi!'
+            },
+            headers=auth_headers
+        )
+        assert char_response.status_code == 201, char_response.text
+        chat_response = test_client.post(
+            "/api/v1/chats/",
+            json={'character_id': char_response.json()['id'], 'title': 'To Restore'},
+            headers=auth_headers
+        )
+        assert chat_response.status_code == 201, chat_response.text
+        chat_id = chat_response.json()['id']
+        for index, role in enumerate(('user', 'assistant', 'user')):
+            sent = test_client.post(
+                f"/api/v1/chats/{chat_id}/messages",
+                json={'role': role, 'content': f'Restore message {index}'},
+                headers=auth_headers
+            )
+            assert sent.status_code == 201, sent.text
+
+        before = test_client.get(f"/api/v1/chats/{chat_id}/messages", headers=auth_headers)
+        assert before.status_code == 200, before.text
+        message_ids_before = [message['id'] for message in before.json()['messages']]
+        assert len(message_ids_before) >= 3
+
+        deleted = test_client.delete(f"/api/v1/chats/{chat_id}", headers=auth_headers)
+        assert deleted.status_code == 204, deleted.text
+        restored = test_client.post(f"/api/v1/chats/{chat_id}/restore", headers=auth_headers)
+        assert restored.status_code == 200, restored.text
+
+        after = test_client.get(f"/api/v1/chats/{chat_id}/messages", headers=auth_headers)
+        assert after.status_code == 200, after.text
+        assert [message['id'] for message in after.json()['messages']] == message_ids_before
 
 
 class TestWorldBookEndpoints:
@@ -809,6 +855,33 @@ class TestImportExportEndpoints:
         data = response.json()
         assert 'messages' in data
         assert len(data['messages']) >= 2
+
+@pytest.mark.integration
+@pytest.mark.parametrize("export_format", ["json", "text"])
+def test_chat_export_omits_private_local_startup(
+    test_client: TestClient, auth_headers: dict[str, str], character_db: CharactersRAGDB, export_format: str,
+) -> None:
+    """Actual metadata-enabled exports omit stored origin in both supported formats."""
+    db = character_db
+    db.workspace_store.upsert_workspace("http-export-private-origin", "Private origin")
+    character_id = db.add_character_card({"name": "Export boundary", "system_prompt": "Help."})
+    cid = db.add_conversation(
+        {"title": "Export boundary", "character_id": character_id, "client_id": db.client_id},
+        assistant_startup=AssistantStartup(
+            source="workspace_default", workspace_id="http-export-private-origin", workspace_version=1,
+        ),
+    )
+    db.add_message({"conversation_id": cid, "sender": "user", "content": "Export this message."})
+    before = db.get_conversation_by_id(cid)["assistant_startup_json"]
+    response = test_client.get(
+        f"/api/v1/chats/{cid}/export", params={"format": export_format, "include_metadata": True}, headers=auth_headers,
+    )
+    assert response.status_code == 200, response.text
+    assert "Export this message." in response.text
+    for forbidden in ("assistant_startup", "assistant_startup_json", "http-export-private-origin"):
+        assert forbidden not in response.text
+    assert db.get_conversation_by_id(cid)["assistant_startup_json"] == before
+
 
 # ========================================================================
 # Rate Limiting Tests

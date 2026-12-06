@@ -1,15 +1,45 @@
 import { browser } from "wxt/browser"
-import { Storage } from "@plasmohq/storage"
+import { isAccountLockedError, noteAccountLocked, noteSessionReplaced } from "@/services/tldw/session-identity"
+import { captureDocumentGetSignal } from "./document-get-scope"
 import { createSafeStorage } from "@/utils/safe-storage"
 import { formatErrorMessage } from "@/utils/format-error-message"
+import { sanitizeServerErrorMessage } from "@/utils/server-error-message"
+import { sanitizeResponseData } from "./sanitize-response-data"
 import {
+  isUnsafeMethod,
+  parseRetryAfter,
+  readBrowserCookie,
   resolveBrowserRequestTransport,
+  waitForAuthRefresh,
   tldwRequest
 } from "@/services/tldw/request-core"
+import { createTokenRefreshError } from "@/services/tldw/auth-refresh-error"
+import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
+import {
+  isCookieSessionBrowserTransport,
+  resolveAdvancedRequestTransportGuard
+} from "@/services/tldw/browser-networking"
+import { getRuntimeSingleUserApiKeyOverride } from "@/services/tldw/runtime-auth-override"
+import {
+  resolveDirectBrowserConfig as resolveDirectConfig,
+  type DirectRuntimeStorage
+} from "@/services/tldw/direct-browser-config"
+import {
+  hasNewerCurrentAccessToken,
+  hasInvalidatedRefreshSession,
+  invalidateRefreshSessionIfCurrent,
+  storeRefreshRotationIfCurrent,
+  waitForNewerCurrentAccessToken
+} from "@/services/tldw/single-user-credential"
 import {
   BACKEND_UNREACHABLE_EVENT,
+  isExplicitRequestCancellation,
   type BackendUnreachableDetail
 } from "@/services/request-events"
+import {
+  asValidatedHttpStatus,
+  sanitizeRagProviderFailure
+} from "@/services/rag/provider-error-contract"
 import type {
   AllowedMethodFor,
   AllowedPath,
@@ -18,6 +48,26 @@ import type {
   PathOrUrl,
   UpperLower
 } from "@/services/tldw/openapi-guard"
+import {
+  isAbsoluteUrlAllowlisted,
+  isSameOriginAbsoluteUrlForConfiguredServer
+} from "@/utils/absolute-url-guard"
+import type {
+  ServicePromptTargetConfig,
+  TldwConfig
+} from "@/services/tldw/TldwApiClient"
+import {
+  createServicePromptScopeChangedError,
+  isRequestConfigScopeChangedError,
+  isServicePromptRequestPath,
+  servicePromptPrincipalMatches,
+  servicePromptRefreshLineageMatches,
+  servicePromptSingleUserApiKeyScopeMatches,
+  servicePromptTargetsMatch
+} from "@/services/tldw/service-prompt-scope-error"
+import { deriveScopedUserId } from "@/utils/media-navigation-scope"
+import { deriveConnectionAuthorityId } from "@/services/chat-surface-scope"
+import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 
 const ERROR_LOG_THROTTLE_MS = 15_000
 const RATE_LIMIT_LOG_THROTTLE_MS = 60_000
@@ -29,15 +79,62 @@ const STREAM_QUEUE_DRAIN_BATCH_LIMIT = 32
 const STREAM_QUEUE_DRAIN_SLICE_MS = 12
 const SAFE_RUNTIME_MESSAGE_TIMEOUT_MS = 3_000
 const UNSAFE_RUNTIME_MESSAGE_TIMEOUT_FLOOR_MS = 5_000
-const DEFAULT_UNSAFE_RUNTIME_MESSAGE_TIMEOUT_MS = 10_000
+const RAG_STREAM_ABORT_MESSAGE = "RAG stream request was aborted."
+// The MV3 worker only replies to an unsafe (write) request once the whole
+// server operation finishes, so this messaging-ack timeout must cover the
+// longest normal generation/ingest (non-stream chat, media kickoff, export)
+// rather than the ~10s it used to be — a 10s cap killed in-flight writes that
+// the worker had actually completed, losing the result. A genuinely dead
+// worker still rejects fast (connection errors), so this only affects the
+// slow-but-alive case. Keep it above the generation request-timeout default.
+const DEFAULT_UNSAFE_RUNTIME_MESSAGE_TIMEOUT_MS = 130_000
+const DEFAULT_UPLOAD_RUNTIME_MESSAGE_TIMEOUT_MS = 130_000
 const ABSOLUTE_URL_BLOCK_ERROR =
   "Direct stream fallback is allowed only for allowlisted absolute URLs."
 const BACKEND_UNREACHABLE_PATTERN =
   /(networkerror|failed to fetch|network error|load failed|err_connection|could not establish connection|receiving end does not exist)/i
+const WORKSPACE_MIGRATION_CHUNK_PATH_PATTERN =
+  /\/api\/v1\/workspaces\/migrations\/[^/?#]+\/chunks\/[^/?#]+/
+const WORKSPACE_CONTEXT_REFRESH_PATH_PATTERN =
+  /\/api\/v1\/workspaces\/(?!migrations(?:\/|$))[^/?#]+\/(?:context|sources)(?:[?#]|$)/
+const WORKSPACE_UPSERT_RECONCILE_PATH_PATTERN =
+  /\/api\/v1\/workspaces\/(?!migrations(?:[/?#]|$))[^/?#]+(?:[?#]|$)/
+const RESEARCH_WORKSPACE_CHAT_COMMANDS_BOOTSTRAP_PATH_PATTERN =
+  /\/api\/v1\/chat\/commands(?:[?#]|$)/
+const OPTIONAL_AUDIO_VOICE_BOOTSTRAP_PATH_PATTERN =
+  /\/api\/v1\/audio\/voices(?:\/catalog)?(?:[?#]|$)/
+const OPTIONAL_INGESTION_SOURCE_CAPABILITIES_PATH_PATTERN =
+  /\/api\/v1\/ingestion-sources\/capabilities(?:[?#]|$)/
 const errorLogHistory = new Map<string, number>()
 let lastBackendUnreachableEventAt = 0
 let lastStreamRuntimeHealthCheckAt = 0
 let streamRuntimePortUsable: boolean | null = null
+let runtimeRequestSequence = 0
+
+const createRuntimeRequestId = (): string => {
+  try {
+    const randomId = globalThis.crypto?.randomUUID?.()
+    if (randomId) return randomId
+  } catch {
+    // Fall back to a locally unique id when randomUUID is unavailable.
+  }
+  runtimeRequestSequence += 1
+  return `tldw-${Date.now()}-${runtimeRequestSequence}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+const cancelRuntimeWorkerRequest = (requestId?: string): void => {
+  if (!requestId) return
+  try {
+    void Promise.resolve(
+      browser.runtime.sendMessage({
+        type: "tldw:cancel-request",
+        payload: { requestId }
+      })
+    ).catch(() => undefined)
+  } catch {
+    // Cancellation is best effort when the extension context is closing.
+  }
+}
 
 const normalizeKnownPathQuirks = <P extends PathOrUrl>(rawPath: P): P => {
   if (typeof rawPath !== "string") return rawPath
@@ -46,81 +143,28 @@ const normalizeKnownPathQuirks = <P extends PathOrUrl>(rawPath: P): P => {
     .replace("/api/v1/files/?", "/api/v1/files?") as P
 }
 
-const parseHttpOrigin = (value: unknown): string | null => {
-  const raw = String(value || "").trim()
-  if (!raw) return null
-  try {
-    const parsed = new URL(raw)
-    if (!/^https?:$/i.test(parsed.protocol)) return null
-    return parsed.origin.toLowerCase()
-  } catch {
-    return null
-  }
+const isAudioStudioArtifactMediaPath = (path: string): boolean =>
+  /\/api\/v1\/audio-studio\/projects\/[^/?#]+\/artifacts\/[^/?#]+\/media(?:[?#]|$)/.test(path)
+
+const normalizeExpectedStatuses = (statuses: unknown): Set<number> => {
+  if (!Array.isArray(statuses)) return new Set()
+  return new Set(
+    statuses
+      .map((status) => Number(status))
+      .filter(
+        (status) =>
+          Number.isFinite(status) &&
+          status >= 100 &&
+          status <= 599
+      )
+      .map((status) => Math.trunc(status))
+  )
 }
 
-const toAllowlistEntries = (value: unknown): string[] => {
-  if (Array.isArray(value)) {
-    return value
-      .map((entry) => String(entry || "").trim())
-      .filter((entry) => entry.length > 0)
-  }
-  if (typeof value === "string") {
-    const trimmed = value.trim()
-    if (!trimmed) return []
-    if (!trimmed.includes(",")) return [trimmed]
-    return trimmed
-      .split(",")
-      .map((entry) => entry.trim())
-      .filter((entry) => entry.length > 0)
-  }
-  return []
-}
-
-const configuredServerOrigin = (cfg: Record<string, unknown> | null): string | null => {
-  return parseHttpOrigin(cfg?.serverUrl)
-}
-
-const absoluteOriginAllowlistFromConfig = (
-  cfg: Record<string, unknown> | null
-): Set<string> => {
-  const out = new Set<string>()
-  const serverOrigin = configuredServerOrigin(cfg)
-  if (serverOrigin) out.add(serverOrigin)
-  for (const entry of toAllowlistEntries(cfg?.absoluteUrlAllowlist)) {
-    const parsedOrigin = parseHttpOrigin(entry)
-    if (parsedOrigin) out.add(parsedOrigin)
-  }
-  return out
-}
-
-const isAbsoluteUrlAllowlisted = (
-  absoluteUrl: string,
-  cfg: Record<string, unknown> | null
-): boolean => {
-  try {
-    const target = new URL(absoluteUrl)
-    if (!/^https?:$/i.test(target.protocol)) return false
-    const allowlistedOrigins = absoluteOriginAllowlistFromConfig(cfg)
-    return allowlistedOrigins.has(target.origin.toLowerCase())
-  } catch {
-    return false
-  }
-}
-
-const isSameOriginAbsoluteUrlForConfiguredServer = (
-  absoluteUrl: string,
-  cfg: Record<string, unknown> | null
-): boolean => {
-  const serverOrigin = configuredServerOrigin(cfg)
-  if (!serverOrigin) return false
-  try {
-    const target = new URL(absoluteUrl)
-    if (!/^https?:$/i.test(target.protocol)) return false
-    return target.origin.toLowerCase() === serverOrigin
-  } catch {
-    return false
-  }
-}
+// Origin-allowlist / same-origin helpers (parseHttpOrigin,
+// isAbsoluteUrlAllowlisted, isSameOriginAbsoluteUrlForConfiguredServer) are
+// imported from the canonical utils/absolute-url-guard module — behaviour is
+// unchanged (this file's copies were byte-for-byte identical to the guard's).
 
 const extractHttpStatus = (value: unknown): number | null => {
   const statusCandidate = (value as { status?: unknown } | null)?.status
@@ -166,59 +210,6 @@ const shouldRecordRequestError = (entry: {
   return true
 }
 
-const REDACTED_VALUE = "[REDACTED]"
-const SENSITIVE_KEY_FRAGMENTS = [
-  "stack",
-  "trace",
-  "sql",
-  "query",
-  "password",
-  "passwd",
-  "token",
-  "secret",
-  "path",
-  "headers",
-  "internalid",
-  "authorization",
-  "cookie",
-  "api_key",
-  "apikey",
-  "access_key",
-  "accesskey",
-  "private",
-  "credential",
-  "session",
-  "bearer"
-]
-
-const isSensitiveKey = (key: string): boolean => {
-  const normalized = key.toLowerCase().replace(/[\s-]/g, "_")
-  return SENSITIVE_KEY_FRAGMENTS.some((fragment) => normalized.includes(fragment))
-}
-
-// Redact known sensitive fields (stack/trace/sql/query/secret/headers/etc.) recursively.
-const sanitizeResponseData = (
-  value: unknown,
-  seen: WeakSet<object> = new WeakSet()
-): unknown => {
-  if (value == null || typeof value !== "object") return value
-  if (seen.has(value as object)) return REDACTED_VALUE
-  seen.add(value as object)
-
-  if (Array.isArray(value)) {
-    return value.map((entry) => sanitizeResponseData(entry, seen))
-  }
-
-  const result: Record<string, unknown> = {}
-  Object.entries(value as Record<string, unknown>).forEach(([key, entry]) => {
-    if (isSensitiveKey(key)) {
-      result[key] = REDACTED_VALUE
-      return
-    }
-    result[key] = sanitizeResponseData(entry, seen)
-  })
-  return result
-}
 
 type NoFallbackError = Error & {
   __tldwNoDirectFallback?: true
@@ -297,14 +288,18 @@ const isExtensionTransportFailure = (error: unknown): boolean => {
   )
 }
 
+const isProvenNoReceiverError = (error: unknown): boolean => {
+  const message = error instanceof Error ? error.message : String(error || "")
+  const normalized = message.toLowerCase()
+  return normalized.includes("receiving end does not exist") ||
+    normalized.includes("could not establish connection")
+}
+
 type RequestAbortError = Error & {
   status?: number
   code?: string
   details?: unknown
 }
-
-const isAbortErrorMessage = (value?: string) =>
-  typeof value === "string" && value.toLowerCase().includes("abort")
 
 const readErrorMessage = (error: unknown, fallback = "Aborted") =>
   error instanceof Error && error.message ? error.message : fallback
@@ -323,30 +318,64 @@ const createAbortError = (
   return abortError
 }
 
+type StreamInterruptedError = Error & { code?: string; interrupted?: true }
+
+// Surfaced when a non-idempotent streamed request (chat completions,
+// complete-v2) loses its extension port before/around the first token. We must
+// NOT replay it (that would double-generate and persist a duplicate message),
+// so instead we raise a clear error the caller can show as an interruption.
+const createStreamInterruptedError = (message: string): StreamInterruptedError => {
+  const error = new Error(message) as StreamInterruptedError
+  error.name = "StreamInterruptedError"
+  error.code = "STREAM_INTERRUPTED"
+  error.interrupted = true
+  return error
+}
+
 const shouldNotifyBackendUnavailable = (entry: {
   method: string
   path: string
   status?: number
+  code?: string
   error?: string
 }): boolean => {
+  if (entry.code === "RESPONSE_TOO_LARGE") return false
   const path = String(entry.path || "")
   // Restrict notifications to API requests only.
   if (!path.includes("/api/")) return false
+  if (WORKSPACE_MIGRATION_CHUNK_PATH_PATTERN.test(path)) return false
+  const method = String(entry.method || "GET").toUpperCase()
+  if (
+    (method === "GET" && WORKSPACE_CONTEXT_REFRESH_PATH_PATTERN.test(path)) ||
+    (method === "GET" &&
+      RESEARCH_WORKSPACE_CHAT_COMMANDS_BOOTSTRAP_PATH_PATTERN.test(path)) ||
+    (method === "GET" &&
+      OPTIONAL_AUDIO_VOICE_BOOTSTRAP_PATH_PATTERN.test(path)) ||
+    (method === "GET" &&
+      OPTIONAL_INGESTION_SOURCE_CAPABILITIES_PATH_PATTERN.test(path)) ||
+    (method === "PUT" && WORKSPACE_UPSERT_RECONCILE_PATH_PATTERN.test(path))
+  ) {
+    return false
+  }
   if (entry.status === 0) return true
   return BACKEND_UNREACHABLE_PATTERN.test(String(entry.error || ""))
 }
 
-const notifyBackendUnavailable = (entry: {
-  method: string
-  path: string
-  status?: number
-  error?: string
-  source: "background" | "direct"
-}) => {
+const notifyBackendUnavailable = (
+  entry: {
+    method: string
+    path: string
+    status?: number
+    code?: string
+    error?: string
+    source: "background" | "direct"
+  },
+  eligible?: boolean
+) => {
   if (typeof window === "undefined" || typeof window.dispatchEvent !== "function") {
     return
   }
-  if (!shouldNotifyBackendUnavailable(entry)) return
+  if (!(eligible ?? shouldNotifyBackendUnavailable(entry))) return
   const now = Date.now()
   if (now - lastBackendUnreachableEventAt < BACKEND_UNREACHABLE_EVENT_THROTTLE_MS) {
     return
@@ -357,6 +386,7 @@ const notifyBackendUnavailable = (entry: {
     method: entry.method,
     path: entry.path,
     status: entry.status,
+    code: entry.code,
     message: String(entry.error || "Network error"),
     source: entry.source,
     timestamp: now
@@ -383,17 +413,385 @@ export interface BgRequestInit<
   noAuth?: boolean
   timeoutMs?: number
   abortSignal?: AbortSignal
+  maxResponseBytes?: number
   responseType?: "json" | "text" | "arrayBuffer"
   returnResponse?: boolean
   preferDirect?: boolean
+  suppressBackendUnavailableEvent?: boolean
+  expectedStatuses?: number[]
+  sanitizeRagProviderError?: boolean
+  servicePromptConfig?: ServicePromptTargetConfig
+  configSnapshot?: TldwConfig | null
+  onDispatch?: () => void
+}
+
+const resolveCurrentServicePromptConfig = async (
+  storage: DirectRuntimeStorage,
+  checked: ServicePromptTargetConfig
+): Promise<TldwConfig> => {
+  const stored = await resolveDirectConfig(storage)
+  const runtimeApiKey = !isHostedTldwDeployment() &&
+    checked.authMode === "single-user"
+    ? String(getRuntimeSingleUserApiKeyOverride() || "").trim()
+    : ""
+  const current = runtimeApiKey
+    ? { ...(stored ?? checked), apiKey: runtimeApiKey }
+    : stored
+  const singleUserApiKeyScopeMatches = current
+    ? servicePromptSingleUserApiKeyScopeMatches(
+        current,
+        checked.expectedSingleUserApiKeyScope
+      )
+    : true
+  if ((!current && !isHostedTldwDeployment()) ||
+    (current && !servicePromptTargetsMatch(current, checked)) ||
+    (current &&
+      checked.expectedUserId !== null &&
+      checked.expectedUserId !== undefined &&
+      current.authMode === "multi-user" &&
+      !isHostedTldwDeployment() &&
+      current.authSource !== "cookie-session" &&
+      !servicePromptPrincipalMatches(current, checked.expectedUserId)) ||
+    (current &&
+      !servicePromptRefreshLineageMatches(
+        current,
+        checked.expectedRefreshToken
+      )) ||
+    !singleUserApiKeyScopeMatches ||
+    (current?.authMode === "multi-user" &&
+      !isHostedTldwDeployment() &&
+      current.authSource !== "cookie-session" &&
+      !String(current.accessToken || "").trim())
+  ) {
+    throw createServicePromptScopeChangedError()
+  }
+  const effective = current ?? checked
+  return {
+    ...effective,
+    serverUrl: checked.serverUrl,
+    authMode: checked.authMode,
+    authSource: checked.authSource,
+    orgId: checked.orgId,
+    apiKey: current?.apiKey,
+    accessToken: current?.accessToken,
+    refreshToken: current?.refreshToken
+  }
 }
 
 // In-flight coalescing for idempotent GET requests: when several callers issue
 // the same GET concurrently (a common pattern when many components mount on a
 // page load and each fetches the same resource), share a single network request
-// instead of firing N identical ones. Only concurrent requests are shared — once
-// the promise settles it is removed, so caching/staleness semantics are unchanged.
-const inFlightGetRequests = new Map<string, Promise<unknown>>()
+// instead of firing N identical ones. Successful requests are not cached; 429s
+// get a brief per-key cooldown so remount/retry loops do not hammer the server.
+const inFlightGetRequests = new Map<string, { promise: Promise<unknown>; documentSignal?: AbortSignal }>()
+const rateLimitedGetResults = new Map<
+  string,
+  { expiresAt: number; rejected: boolean; value: unknown }
+>()
+const DEFAULT_RATE_LIMIT_GET_COOLDOWN_MS = 2_000
+const MAX_RATE_LIMIT_GET_COOLDOWN_MS = 60_000
+
+const normalizeGetScopeServer = (value: string): string | null => {
+  try {
+    const parsed = new URL(String(value || "").trim())
+    if (!/^https?:$/.test(parsed.protocol)) return null
+    return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${parsed.pathname.replace(/\/+$/, "")}`
+  } catch {
+    return null
+  }
+}
+
+type DirectConfigSnapshot = Awaited<ReturnType<typeof resolveDirectConfig>>
+
+interface DirectRequestContext {
+  config: DirectConfigSnapshot
+  scope: string
+  storage: DirectRuntimeStorage
+}
+
+const snapshotDirectConfig = (
+  config: DirectConfigSnapshot
+): DirectConfigSnapshot => (config ? Object.freeze({ ...config }) : null)
+
+const resolveDirectGetRequestContext = async (
+  noAuthExplicit: boolean,
+  storage: DirectRuntimeStorage,
+  getConfig: () => Promise<DirectConfigSnapshot>
+): Promise<DirectRequestContext | null> => {
+  const config = snapshotDirectConfig(await getConfig())
+  if (!config) return null
+  const server = normalizeGetScopeServer(config.serverUrl)
+  if (!server) return null
+  if (noAuthExplicit) {
+    return {
+      config,
+      scope: `${server}:auth:no-auth`,
+      storage
+    }
+  }
+  if (config.authSource === "cookie-session") return null
+  const authMode = String(config?.authMode || "unknown")
+    .trim()
+    .toLowerCase()
+  const org = config?.orgId == null ? "none" : String(config.orgId)
+  const principal = deriveScopedUserId({
+    accessToken: config.accessToken,
+    authMode: config.authMode
+  })
+  if (principal === "user:anonymous") return null
+  return {
+    config,
+    scope: `${server}:auth:${authMode}:org:${org}:${principal}`,
+    storage
+  }
+}
+
+const isRateLimitedResult = (value: unknown): boolean => {
+  const status = extractHttpStatus(value)
+  if (status === 429) return true
+  if (!(value instanceof Error)) return false
+  const message = value.message
+  return /(?:\b429\b|rate limit|too many requests)/i.test(message)
+}
+
+const readRateLimitCooldownMs = (value: unknown): number => {
+  const candidate = value as
+    | {
+        retryAfterMs?: unknown
+        headers?: Record<string, string | undefined>
+      }
+    | null
+    | undefined
+  const retryAfterMs = Number(candidate?.retryAfterMs)
+  if (Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
+    return Math.min(MAX_RATE_LIMIT_GET_COOLDOWN_MS, Math.max(500, retryAfterMs))
+  }
+  const retryAfterHeader =
+    candidate?.headers?.["retry-after"] ?? candidate?.headers?.["Retry-After"]
+  const parsedRetryAfter = parseRetryAfter(retryAfterHeader)
+  if (typeof parsedRetryAfter === "number" && parsedRetryAfter > 0) {
+    return Math.min(
+      MAX_RATE_LIMIT_GET_COOLDOWN_MS,
+      Math.max(500, parsedRetryAfter)
+    )
+  }
+  return DEFAULT_RATE_LIMIT_GET_COOLDOWN_MS
+}
+
+const pruneRateLimitedGetResults = () => {
+  const now = Date.now()
+  for (const [key, entry] of rateLimitedGetResults) {
+    if (entry.expiresAt <= now) {
+      rateLimitedGetResults.delete(key)
+    }
+  }
+  while (rateLimitedGetResults.size > ERROR_LOG_MAX_ENTRIES) {
+    const oldestKey = rateLimitedGetResults.keys().next().value
+    if (!oldestKey) break
+    rateLimitedGetResults.delete(oldestKey)
+  }
+}
+
+// Module-level single-flight for the web/direct fallback token refresh. Mirrors
+// the extension worker's `refreshInFlight`: concurrent 401s (a common pattern
+// when many components refetch on a page load) trigger exactly ONE refresh
+// instead of a stampede that would each spend and rotate the refresh token,
+// persisting a dead one.
+const scopedWebRefreshes = new Map<string, { promise: Promise<void>; controller: AbortController }>()
+
+const scopedRefreshKey = (
+  checked: ServicePromptTargetConfig,
+  refreshToken: string
+): string => JSON.stringify([
+  checked.serverUrl ?? null,
+  checked.authMode ?? null,
+  checked.authSource ?? null,
+  checked.orgId ?? null,
+  refreshToken
+])
+
+const refreshAuthDirect = async (
+  storage: DirectRuntimeStorage,
+  checked: ServicePromptTargetConfig,
+  originalConfig?: TldwConfig,
+  callerSignal?: AbortSignal,
+  assertRequestCurrent: () => void = () => {}
+): Promise<void> => {
+  const controller = new AbortController()
+  const releaseAccount = watchChatAccountChanges(invalidated => {
+    if (invalidated) controller.abort(createServicePromptScopeChangedError())
+  })
+  const assertCurrent = () => {
+    assertRequestCurrent()
+    controller.signal.throwIfAborted()
+  }
+  try {
+    callerSignal?.throwIfAborted()
+    const cfg = originalConfig ??
+      await resolveCurrentServicePromptConfig(storage, checked)
+    assertCurrent()
+    callerSignal?.throwIfAborted()
+    const refreshToken = String(cfg.refreshToken || "").trim()
+    const capturedAccessToken = String(cfg.accessToken || "").trim()
+    if (!refreshToken) {
+      throw new Error("Token refresh failed: no refresh token available")
+    }
+    if (originalConfig && await hasNewerCurrentAccessToken(storage, checked, capturedAccessToken)) {
+      assertCurrent()
+      callerSignal?.throwIfAborted()
+      return
+    }
+    assertCurrent()
+    callerSignal?.throwIfAborted()
+    const current = originalConfig
+      ? await resolveCurrentServicePromptConfig(storage, checked)
+      : cfg
+    assertCurrent()
+    callerSignal?.throwIfAborted()
+    if (String(current.refreshToken || "").trim() !== refreshToken) {
+      throw createServicePromptScopeChangedError()
+    }
+    const key = scopedRefreshKey(checked, refreshToken)
+    let flight = scopedWebRefreshes.get(key)
+    if (flight?.controller.signal.aborted) flight = undefined
+    if (!flight) {
+      const promise = Promise.resolve().then(async () => {
+        try {
+          assertCurrent()
+          const resp = await tldwRequest(
+            {
+              path: "/api/v1/auth/refresh",
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: { refresh_token: refreshToken },
+              noAuth: true,
+              abortSignal: controller.signal
+            },
+            {
+              getConfig: async () => cfg,
+              useRuntimeAuthOverride: false,
+              fetchFn: (input, init) => {
+                assertCurrent()
+                return fetch(input, init)
+              }
+            }
+          )
+          assertCurrent()
+          const tokens = (resp?.ok ? resp.data : null) as
+            | { access_token?: string; refresh_token?: string }
+            | null
+          if (!tokens?.access_token) throw createTokenRefreshError(resp)
+          const stored = await storeRefreshRotationIfCurrent(
+            storage,
+            { ...checked, accessToken: capturedAccessToken },
+            refreshToken,
+            { accessToken: tokens.access_token, refreshToken: tokens.refresh_token || refreshToken },
+            assertCurrent
+          )
+          assertCurrent()
+          if (!stored) throw createServicePromptScopeChangedError()
+        } catch (error) {
+          assertCurrent()
+          if (isRequestConfigScopeChangedError(error)) throw error
+          if (originalConfig && await waitForNewerCurrentAccessToken(storage, checked, capturedAccessToken)) {
+            assertCurrent()
+            return
+          }
+          assertCurrent()
+          if ((error as { status?: number } | null)?.status === 401) {
+            if (!await invalidateRefreshSessionIfCurrent(storage, cfg, assertCurrent)) {
+              throw createServicePromptScopeChangedError()
+            }
+            noteSessionReplaced(error)
+          } else if (isAccountLockedError(error)) {
+            if (!await invalidateRefreshSessionIfCurrent(storage, cfg, assertCurrent)) {
+              throw createServicePromptScopeChangedError()
+            }
+            noteAccountLocked()
+          }
+          throw error
+        } finally {
+          if (scopedWebRefreshes.get(key)?.promise === promise) scopedWebRefreshes.delete(key)
+        }
+      })
+      flight = { promise, controller }
+      scopedWebRefreshes.set(key, flight)
+    }
+    await flight.promise
+    assertCurrent()
+  } finally {
+    releaseAccount()
+  }
+}
+
+// Runtime for the web/direct fallback. Supplies a working `refreshAuth` so
+// request-core's 401 refresh-and-retry runs in the browser (not just inside the
+// extension worker), and single-flights it across concurrent callers.
+export const createDirectRuntime = (
+  storage: DirectRuntimeStorage,
+  servicePromptConfig?: ServicePromptTargetConfig,
+  initialConfig?: DirectConfigSnapshot,
+  onDispatch?: () => void,
+  documentSignal?: AbortSignal
+) => {
+  let originalConfig: TldwConfig | undefined = initialConfig ? { ...initialConfig } : undefined
+  let hasInitialConfig = typeof initialConfig !== "undefined"
+  // The config the request was last handed: the one it began with, then the rotated one after a refresh.
+  let lastConfig: TldwConfig | undefined = originalConfig
+  const account = new AbortController()
+  const releaseAccount = watchChatAccountChanges(invalidated => {
+    if (invalidated) account.abort(createServicePromptScopeChangedError())
+  })
+  const assertCurrent = () => account.signal.throwIfAborted()
+  return {
+    requestScopeSignal: documentSignal ? AbortSignal.any([account.signal, documentSignal]) : account.signal,
+    assertRequestCurrent: () => { assertCurrent(); documentSignal?.throwIfAborted() },
+    releaseRequest: releaseAccount,
+    ...(onDispatch ? { fetchFn: (input: RequestInfo | URL, init?: RequestInit) => {
+      init?.signal?.throwIfAborted()
+      onDispatch()
+      return fetch(input, init)
+    } } : {}),
+    ...(servicePromptConfig ? { useRuntimeAuthOverride: false } : {}),
+    getConfig: async () => {
+      const current = servicePromptConfig
+        ? await resolveCurrentServicePromptConfig(storage, servicePromptConfig)
+        : hasInitialConfig
+          ? initialConfig || null
+          : await resolveDirectConfig(storage)
+      hasInitialConfig = false
+      originalConfig ??= current ?? undefined
+      lastConfig = current ?? lastConfig
+      return current
+    },
+    refreshAuth: async (signal?: AbortSignal) => {
+      if (!originalConfig) throw new Error("Token refresh failed: account configuration unavailable")
+      const principal = deriveScopedUserId({ authMode: originalConfig.authMode, accessToken: originalConfig.accessToken })
+      await refreshAuthDirect(
+        storage,
+        servicePromptConfig ?? {
+          serverUrl: originalConfig.serverUrl, authMode: originalConfig.authMode,
+          authSource: originalConfig.authSource, orgId: originalConfig.orgId,
+          expectedUserId: principal === "user:anonymous" ? null : principal.slice("user:".length)
+        },
+        originalConfig,
+        signal,
+        assertCurrent
+      )
+    },
+    // Signs this browser out: the marker drops the tokens at config resolution
+    // and its config-updated event sends the shell to /login.
+    // It ends the session whose tokens the refused attempt was sent with: after a refresh
+    // those are the rotated ones, not the ones this request began with. The marker is
+    // written only while exactly those tokens are still the stored ones, so another
+    // user's sign-in, another server's, or a newer sign-in of this account is left alone.
+    onAccountLocked: async () => {
+      const used = lastConfig
+      if (!used || await hasInvalidatedRefreshSession(storage, used)) return
+      if (await invalidateRefreshSessionIfCurrent(storage, used, assertCurrent)) noteAccountLocked()
+    }
+  }
+}
 
 export async function bgRequest<
   T = any,
@@ -401,58 +799,140 @@ export async function bgRequest<
   M extends AllowedMethodFor<P> = AllowedMethodFor<P>
 >(init: BgRequestInit<P, M>): Promise<T> {
   const method = String(init.method || "GET").toUpperCase()
+  const hasRuntimeMessage =
+    !init.preferDirect &&
+    Boolean(browser?.runtime?.sendMessage && browser?.runtime?.id)
+  const documentSignal = !hasRuntimeMessage ? captureDocumentGetSignal(method) : undefined
+  documentSignal?.throwIfAborted()
   const coalescable =
     method === "GET" &&
     !init.body &&
+    (!init.headers || Object.keys(init.headers).length === 0) &&
     !init.abortSignal &&
-    !init.returnResponse &&
     !init.responseType &&
-    !init.preferDirect
+    !init.suppressBackendUnavailableEvent &&
+    !init.sanitizeRagProviderError &&
+    !init.servicePromptConfig &&
+    init.configSnapshot === undefined &&
+    !init.onDispatch &&
+    !hasRuntimeMessage
   if (!coalescable) {
-    return bgRequestImpl<T, P, M>(init)
+    const value = await bgRequestImpl<T, P, M>(init, undefined, undefined, documentSignal)
+    documentSignal?.throwIfAborted()
+    return value
   }
-  // Header keys are case-insensitive and object key order is not meaningful, so
-  // normalize (lowercase + sort) for a stable key. Keep timeoutMs in the key so
-  // GETs with different timeouts are not merged, and preserve the distinction
-  // between "noAuth omitted" and "noAuth: false" (bgRequestImpl uses
-  // hasOwnProperty(noAuth) to decide cross-origin auth suppression).
-  const initHeaders = init.headers as Record<string, string> | undefined
-  const normalizedHeaders = initHeaders
-    ? Object.keys(initHeaders)
-        .sort()
-        .reduce<Record<string, string>>((acc, headerKey) => {
-          acc[headerKey.toLowerCase()] = initHeaders[headerKey]
-          return acc
-        }, {})
-    : null
-  const key = JSON.stringify({
-    p: String(init.path),
-    h: normalizedHeaders,
-    noAuth: Object.prototype.hasOwnProperty.call(init, "noAuth")
-      ? Boolean(init.noAuth)
-      : "__unset__",
-    timeoutMs: typeof init.timeoutMs === "number" ? init.timeoutMs : null
-  })
-  const existing = inFlightGetRequests.get(key)
-  if (existing) {
-    return existing as Promise<T>
-  }
-  const promise = bgRequestImpl<T, P, M>(init).finally(() => {
-    // Only clear the entry if it is still the promise we created — defensive in
-    // case the map handling changes to allow overwrites in the future.
-    if (inFlightGetRequests.get(key) === promise) {
-      inFlightGetRequests.delete(key)
+  const storage = createSafeStorage({ area: "local" })
+  const runtime = createDirectRuntime(storage, undefined, undefined, undefined, documentSignal)
+  // The outer caller retains observation through its coalesced result publication.
+  const requestRuntime = { ...runtime, releaseRequest: undefined }
+  try {
+    const directContext = await resolveDirectGetRequestContext(
+      Object.prototype.hasOwnProperty.call(init, "noAuth") && init.noAuth === true,
+      storage,
+      runtime.getConfig
+    )
+    runtime.assertRequestCurrent()
+    if (!directContext) {
+      const value = await bgRequestImpl<T, P, M>(init, undefined, requestRuntime, documentSignal)
+      runtime.assertRequestCurrent()
+      return value
     }
-  })
-  inFlightGetRequests.set(key, promise)
-  return promise as Promise<T>
+    // Keep timeoutMs in the key so GETs with different timeouts are not merged,
+    // and preserve the distinction between "noAuth omitted" and "noAuth: false"
+    // (bgRequestImpl uses hasOwnProperty(noAuth) to decide cross-origin auth
+    // suppression). Requests with caller headers are excluded above so secret
+    // header values can never enter this module-level key.
+    const expectedStatuses = Array.from(
+      normalizeExpectedStatuses(init.expectedStatuses)
+    ).sort((left, right) => left - right)
+    const key = JSON.stringify({
+      scope: directContext.scope,
+      p: String(init.path),
+      noAuth: Object.prototype.hasOwnProperty.call(init, "noAuth")
+        ? Boolean(init.noAuth)
+        : "__unset__",
+      returnResponse: Boolean(init.returnResponse),
+      expectedStatuses,
+      suppressBackendUnavailableEvent: Boolean(
+        init.suppressBackendUnavailableEvent
+      ),
+      timeoutMs: typeof init.timeoutMs === "number" ? init.timeoutMs : null
+    })
+    const existing = inFlightGetRequests.get(key)
+    if (existing && !existing.documentSignal?.aborted) {
+      const value = await existing.promise as T
+      runtime.assertRequestCurrent()
+      return value
+    }
+    const rateLimited = rateLimitedGetResults.get(key)
+    if (rateLimited) {
+      if (rateLimited.expiresAt > Date.now()) {
+        try {
+          return await (rateLimited.rejected
+            ? Promise.reject(rateLimited.value)
+            : Promise.resolve(rateLimited.value as T))
+        } finally {
+          runtime.assertRequestCurrent()
+        }
+      }
+      rateLimitedGetResults.delete(key)
+    }
+    let executionConfigPending = true
+    requestRuntime.getConfig = async () => {
+      if (executionConfigPending) {
+        executionConfigPending = false
+        return directContext.config
+      }
+      return runtime.getConfig()
+    }
+    const rememberRateLimit = (value: unknown, rejected: boolean) => {
+      if (!isRateLimitedResult(value)) return
+      pruneRateLimitedGetResults()
+      rateLimitedGetResults.set(key, {
+        expiresAt: Date.now() + readRateLimitCooldownMs(value),
+        rejected,
+        value
+      })
+    }
+    const promise = bgRequestImpl<T, P, M>(init, directContext, requestRuntime, documentSignal)
+      .then(
+        (value) => {
+          runtime.assertRequestCurrent()
+          rememberRateLimit(value, false)
+          return value
+        },
+        (error) => {
+          runtime.assertRequestCurrent()
+          rememberRateLimit(error, true)
+          throw error
+        }
+      )
+      .finally(() => {
+        // Only clear the entry if it is still the promise we created — defensive in
+        // case the map handling changes to allow overwrites in the future.
+        if (inFlightGetRequests.get(key)?.promise === promise) {
+          inFlightGetRequests.delete(key)
+        }
+      })
+    inFlightGetRequests.set(key, { promise, documentSignal })
+    const value = await promise as T
+    runtime.assertRequestCurrent()
+    return value
+  } finally {
+    runtime.releaseRequest()
+  }
 }
 
 async function bgRequestImpl<
   T = any,
   P extends PathOrUrl = AllowedPath,
   M extends AllowedMethodFor<P> = AllowedMethodFor<P>
->(init: BgRequestInit<P, M>): Promise<T> {
+>(
+  init: BgRequestInit<P, M>,
+  directContext?: DirectRequestContext,
+  directRuntime?: Parameters<typeof tldwRequest>[1],
+  documentSignal?: AbortSignal
+): Promise<T> {
   const {
     path: rawPath,
     method = 'GET' as UpperLower<M>,
@@ -462,19 +942,48 @@ async function bgRequestImpl<
     timeoutMs,
     abortSignal,
     responseType,
+    maxResponseBytes,
     returnResponse,
-    preferDirect = false
+    preferDirect = false,
+    suppressBackendUnavailableEvent = false,
+    expectedStatuses,
+    sanitizeRagProviderError = false,
+    servicePromptConfig,
+    configSnapshot,
+    onDispatch
   } = init
+  let dispatched = false
+  const notifyDispatch = () => {
+    if (dispatched) return
+    dispatched = true
+    onDispatch?.()
+  }
+  abortSignal?.throwIfAborted()
+  if (servicePromptConfig) {
+    if (!isServicePromptRequestPath(rawPath, method)) {
+      throw new Error(
+        "A Service Prompt config can only be used with Service Prompt requests."
+      )
+    }
+  }
   const path = normalizeKnownPathQuirks(rawPath)
+  const sanitizeChatCompletionError = String(method).toUpperCase() === "POST" &&
+    /^\/api\/v1\/chat\/completions\/?(?:[?#]|$)/.test(String(path))
+  const expectedStatusSet = normalizeExpectedStatuses(expectedStatuses)
+  const isExpectedStatus = (status: unknown): boolean =>
+    typeof status === "number" && expectedStatusSet.has(Math.trunc(status))
   const isAbsoluteUrl = typeof path === "string" && /^https?:/i.test(path)
   const noAuthExplicit = Object.prototype.hasOwnProperty.call(init, "noAuth")
   let resolvedNoAuth = noAuthExplicit ? noAuth : (noAuth || isAbsoluteUrl)
   if (!noAuthExplicit && isAbsoluteUrl) {
-    const storage = createSafeStorage()
-    const cfg = (await storage.get<Record<string, unknown>>("tldwConfig").catch(() => null)) || null
+    const storage =
+      directContext?.storage || createSafeStorage({ area: "local" })
+    const cfg = directContext
+      ? directContext.config
+      : servicePromptConfig ?? await resolveDirectConfig(storage)
     const sameOriginAbsolute = isSameOriginAbsoluteUrlForConfiguredServer(
       String(path),
-      cfg
+      cfg as unknown as Record<string, unknown>
     )
     resolvedNoAuth = noAuth || !sameOriginAbsolute
   }
@@ -483,6 +992,7 @@ async function bgRequestImpl<
     method: string
     path: string
     status?: number
+    code?: string
     error?: string
     source: "background" | "direct"
   }) => {
@@ -504,9 +1014,10 @@ async function bgRequestImpl<
   const buildRequestError = (
     msg: string,
     status?: number,
-    details?: unknown
+    details?: unknown,
+    code?: string
   ): (Error & { status?: number; code?: string; details?: unknown }) => {
-    if (isAbortErrorMessage(msg)) {
+    if (isExplicitRequestCancellation({ message: msg, code })) {
       return createAbortError(msg, status, details)
     }
     const error = new Error(`${msg} (${method} ${path})`) as Error & {
@@ -515,6 +1026,9 @@ async function bgRequestImpl<
       details?: unknown
     }
     error.status = status
+    if (code) {
+      error.code = code
+    }
     if (typeof details !== "undefined") {
       error.details = sanitizeResponseData(details)
     }
@@ -523,7 +1037,8 @@ async function bgRequestImpl<
   const shouldBypassBackground =
     responseType === "arrayBuffer" &&
     typeof path === "string" &&
-    path.includes("/api/v1/audio/")
+    (maxResponseBytes !== undefined || path.includes("/api/v1/audio/") ||
+      isAudioStudioArtifactMediaPath(path))
   const isArrayBufferLike = (value: unknown): boolean => {
     if (!value) return false
     if (value instanceof ArrayBuffer) return true
@@ -534,7 +1049,181 @@ async function bgRequestImpl<
     if (typeof Blob !== "undefined" && value instanceof Blob) return true
     return false
   }
+  type RuntimeResponsePayload = {
+    ok: boolean
+    error?: string
+    code?: string
+    status?: number
+    data?: unknown
+    headers?: Record<string, string>
+    retryAfterMs?: number | null
+  }
+  type NormalizedRequestFailure = {
+    message: string
+    status?: number
+    code?: string
+    details?: unknown
+  }
+  const handleFailedResponse = async (
+    resp: RuntimeResponsePayload,
+    source: "background" | "direct"
+  ): Promise<{
+    error: Error & { status?: number; code?: string; details?: unknown }
+    response: RuntimeResponsePayload
+  }> => {
+    const rawMessage = formatErrorMessage(
+      resp?.error,
+      `Request failed: ${resp?.status}`
+    )
+    const explicitCancellation = isExplicitRequestCancellation(rawMessage) ||
+      isExplicitRequestCancellation(resp)
+    const eligibleForBackendUnavailableEvent = !explicitCancellation &&
+      shouldNotifyBackendUnavailable({
+        method: String(method),
+        path: String(path),
+        status: resp?.status,
+        code: resp?.code,
+        error: rawMessage
+      })
+    const scopedError =
+      servicePromptConfig &&
+      isRequestConfigScopeChangedError({
+        status: resp?.status,
+        details: resp?.data
+      })
+        ? createServicePromptScopeChangedError()
+        : null
+    const sanitized: NormalizedRequestFailure = scopedError
+      ? {
+          message: scopedError.message,
+          status: scopedError.status,
+          details: scopedError.details
+        }
+      : sanitizeRagProviderError
+      ? explicitCancellation
+        ? {
+            message: "Aborted",
+            status: asValidatedHttpStatus(resp?.status),
+            code: "REQUEST_ABORTED"
+          }
+        : sanitizeRagProviderFailure({
+            status: resp?.status,
+            error: rawMessage,
+            data: resp?.data
+          })
+      : {
+          message: sanitizeChatCompletionError
+            ? explicitCancellation
+              ? "Aborted"
+              : sanitizeServerErrorMessage(rawMessage, "Chat completion failed.")
+            : rawMessage,
+          status: resp?.status,
+          code: resp?.code,
+          details: sanitizeChatCompletionError
+            ? sanitizeResponseData(resp?.data, new WeakSet(), true)
+            : resp?.data
+        }
+    const diagnosticEntry = {
+      method: String(method),
+      path: String(path),
+      status: sanitized.status,
+      code: sanitized.code,
+      error: sanitized.message,
+      source
+    }
+
+    if (
+      !isExplicitRequestCancellation({
+        message: sanitized.message,
+        code: sanitized.code
+      }) &&
+      !isExpectedStatus(resp?.status)
+    ) {
+      if (sanitized.code) {
+        console.warn(
+          "[tldw:request]",
+          method,
+          path,
+          sanitized.status,
+          sanitized.message,
+          sanitized.code
+        )
+      } else {
+        console.warn(
+          "[tldw:request]",
+          method,
+          path,
+          sanitized.status,
+          sanitized.message
+        )
+      }
+      await recordRequestError(diagnosticEntry)
+      if (!suppressBackendUnavailableEvent) {
+        notifyBackendUnavailable(
+          diagnosticEntry,
+          eligibleForBackendUnavailableEvent
+        )
+      }
+    }
+
+    return {
+      error: Object.assign(buildRequestError(
+        sanitized.message,
+        sanitized.status,
+        sanitized.details,
+        sanitized.code
+      ), { headers: resp.headers, retryAfterMs: resp.retryAfterMs }),
+      response: sanitizeRagProviderError || sanitizeChatCompletionError || scopedError
+        ? {
+            ...resp,
+            error: sanitized.message,
+            status: sanitized.status,
+            data: sanitized.details
+          }
+        : resp
+    }
+  }
+  const requestDirectArrayBufferFallback = async () => {
+    const storage = createSafeStorage({ area: "local" })
+    return await tldwRequest(
+      {
+        path,
+        method,
+        headers: resolvedHeaders,
+        body,
+        noAuth: resolvedNoAuth,
+        timeoutMs,
+        abortSignal,
+        responseType,
+        maxResponseBytes
+      },
+      createDirectRuntime(storage, servicePromptConfig, configSnapshot, notifyDispatch, documentSignal)
+    )
+  }
+  const resolveArrayBufferResponse = async (
+    resp: RuntimeResponsePayload
+  ): Promise<T> => {
+    if (!resp?.ok || responseType !== "arrayBuffer" || isArrayBufferLike(resp.data)) {
+      return (returnResponse ? resp : resp.data) as T
+    }
+
+    const fallback = await requestDirectArrayBufferFallback()
+    if (!fallback) {
+      const error = buildRequestError("Request failed: missing fallback response")
+      throw error
+    }
+    if (!fallback.ok && !returnResponse) {
+      const msg = formatErrorMessage(
+        fallback.error,
+        `Request failed: ${fallback.status}`
+      )
+      const error = buildRequestError(msg, fallback.status, fallback.data)
+      throw error
+    }
+    return (returnResponse ? fallback : fallback.data) as T
+  }
   const hasRuntimeMessage =
+    !directContext &&
     !preferDirect &&
     Boolean(browser?.runtime?.sendMessage && browser?.runtime?.id)
   const methodIsSafeFallback = isSafeFallbackMethod(method)
@@ -550,7 +1239,7 @@ async function bgRequestImpl<
 
   // Some binary responses do not survive extension message serialization.
   if (shouldBypassBackground) {
-    const storage = createSafeStorage()
+    const storage = createSafeStorage({ area: "local" })
     const resp = await tldwRequest(
       {
         path,
@@ -560,43 +1249,70 @@ async function bgRequestImpl<
         noAuth: resolvedNoAuth,
         timeoutMs,
         abortSignal,
-        responseType
+        responseType,
+        maxResponseBytes
       },
-      { getConfig: () => storage.get("tldwConfig").catch(() => null) }
+      createDirectRuntime(storage, servicePromptConfig, configSnapshot, notifyDispatch, documentSignal)
     )
     if (!resp?.ok) {
-      const msg = formatErrorMessage(
-        resp?.error,
-        `Request failed: ${resp?.status}`
-      )
-      if (!isAbortErrorMessage(msg)) {
-        console.warn("[tldw:request]", method, path, resp?.status, msg)
-        await recordRequestError({
-          method: String(method),
-          path: String(path),
-          status: resp?.status,
-          error: msg,
-          source: "direct"
-        })
-        notifyBackendUnavailable({
-          method: String(method),
-          path: String(path),
-          status: resp?.status,
-          error: msg,
-          source: "direct"
-        })
-      }
-      const error = buildRequestError(msg, resp?.status, resp?.data)
+      const failure = await handleFailedResponse(resp, "direct")
       if (!returnResponse) {
-        throw error
+        throw failure.error
       }
+      return failure.response as T
     }
     return (returnResponse ? resp : resp.data) as T
   }
 
+  // Validate the captured target before the worker handoff as well as inside it.
+  if (hasRuntimeMessage && servicePromptConfig) {
+    await resolveCurrentServicePromptConfig(createSafeStorage({ area: "local" }), servicePromptConfig)
+  }
+  abortSignal?.throwIfAborted()
   // If extension messaging is available, use it (extension context)
   try {
     if (hasRuntimeMessage) {
+      const expectedConnectionAuthority = configSnapshot !== undefined
+        ? deriveConnectionAuthorityId(configSnapshot)
+        : undefined
+      let expectedConnectionEpoch: string | undefined
+      if (expectedConnectionAuthority) {
+        // Bind the checked authority to this worker lifetime/account epoch.
+        let checkTimeout: ReturnType<typeof setTimeout> | undefined
+        let onCheckAbort: (() => void) | undefined
+        try {
+          if (abortSignal?.aborted) throw createAbortError()
+          const checked = await new Promise<{ ok?: boolean; epoch?: unknown } | null>((resolve, reject) => {
+            onCheckAbort = () => reject(createAbortError())
+            abortSignal?.addEventListener("abort", onCheckAbort, { once: true })
+            if (abortSignal?.aborted) {
+              onCheckAbort()
+              return
+            }
+            checkTimeout = setTimeout(() => reject(markNoFallbackError(
+              new Error("Extension messaging timeout"), { timeout: true }
+            )), runtimeMessageTimeoutMs)
+            browser.runtime.sendMessage({
+              type: "tldw:connection-authority",
+              payload: { expectedConnectionAuthority }
+            }).then(resolve, reject)
+          })
+          if (abortSignal?.aborted) throw createAbortError()
+          if (!checked?.ok || typeof checked?.epoch !== "string") {
+            throw createServicePromptScopeChangedError()
+          }
+          expectedConnectionEpoch = checked.epoch
+        } catch (error) {
+          throw markNoFallbackError(error)
+        } finally {
+          if (checkTimeout !== undefined) clearTimeout(checkTimeout)
+          if (onCheckAbort) abortSignal?.removeEventListener("abort", onCheckAbort)
+        }
+      }
+      const requestId =
+        (servicePromptConfig || configSnapshot !== undefined) && abortSignal
+          ? createRuntimeRequestId()
+          : undefined
       const payload = {
         type: 'tldw:request',
         payload: {
@@ -606,12 +1322,19 @@ async function bgRequestImpl<
           body,
           noAuth: resolvedNoAuth,
           timeoutMs,
-          responseType
+          responseType,
+          servicePromptConfig,
+          ...(expectedConnectionAuthority ? {
+            expectedConnectionAuthority,
+            expectedConnectionEpoch
+          } : {}),
+          ...(requestId ? { requestId } : {})
         }
       }
 
       if (!abortSignal) {
         // Add timeout to extension messaging - if service worker doesn't respond, fall back to direct request
+        notifyDispatch()
         const messagePromiseNoSignal = browser.runtime.sendMessage(payload)
         const timeoutPromiseNoSignal = new Promise<null>((resolve) =>
           setTimeout(() => resolve(null), runtimeMessageTimeoutMs)
@@ -627,67 +1350,20 @@ async function bgRequestImpl<
           throw new Error(`Background request failed (${method} ${path})`)
         }
         if (!resp.ok) {
-          const msg = formatErrorMessage(
-            resp?.error,
-            `Request failed: ${resp?.status}`
-          )
-          if (!isAbortErrorMessage(msg)) {
-            console.warn("[tldw:request]", method, path, resp?.status, msg)
-            await recordRequestError({
-              method: String(method),
-              path: String(path),
-              status: resp?.status,
-              error: msg,
-              source: "background"
-            })
-            notifyBackendUnavailable({
-              method: String(method),
-              path: String(path),
-              status: resp?.status,
-              error: msg,
-              source: "background"
-            })
-          }
-          const error = buildRequestError(msg, resp?.status, resp?.data)
+          const failure = await handleFailedResponse(resp, "background")
           if (!returnResponse) {
-            throw markNoFallbackError(error)
+            throw markNoFallbackError(failure.error)
           }
+          return await resolveArrayBufferResponse(failure.response)
         }
-        if (!returnResponse && responseType === "arrayBuffer") {
-          const raw = (resp as any)?.data
-          if (!isArrayBufferLike(raw)) {
-            const storage = createSafeStorage()
-            const fallback = await tldwRequest(
-              {
-                path,
-                method,
-                headers: resolvedHeaders,
-                body,
-                noAuth: resolvedNoAuth,
-                timeoutMs,
-                abortSignal,
-                responseType
-              },
-              { getConfig: () => storage.get("tldwConfig").catch(() => null) }
-            )
-            if (!fallback?.ok) {
-              const msg = formatErrorMessage(
-                fallback?.error,
-                `Request failed: ${fallback?.status}`
-              )
-              const error = buildRequestError(msg, fallback?.status, fallback?.data)
-              throw error
-            }
-            return fallback.data as T
-          }
-        }
-        return (returnResponse ? resp : resp.data) as T
+        return await resolveArrayBufferResponse(resp as RuntimeResponsePayload)
       }
 
       if (abortSignal.aborted) {
-        throw markNoFallbackError(new Error("Aborted"))
+        throw markNoFallbackError(createAbortError())
       }
 
+      notifyDispatch()
       const messagePromise = browser.runtime.sendMessage(payload) as Promise<
         { ok: boolean; error?: string; status?: number; data: T } | undefined
       >
@@ -696,23 +1372,30 @@ async function bgRequestImpl<
       const resp = await new Promise<
         { ok: boolean; error?: string; status?: number; data: T } | undefined | null
       >((resolve, reject) => {
-        const onAbort = () => {
-          reject(new Error('Aborted'))
-        }
-        const timeoutId = setTimeout(() => {
+        let timeoutId: ReturnType<typeof setTimeout>
+        const cleanup = () => {
+          clearTimeout(timeoutId)
           abortSignal.removeEventListener('abort', onAbort)
-          resolve(null) // timeout - fall through to direct request
+        }
+        const onAbort = () => {
+          cleanup()
+          cancelRuntimeWorkerRequest(requestId)
+          reject(markNoFallbackError(createAbortError()))
+        }
+        timeoutId = setTimeout(() => {
+          abortSignal.removeEventListener('abort', onAbort)
+          cancelRuntimeWorkerRequest(requestId)
+          resolve(null)
         }, runtimeMessageTimeoutMs)
         abortSignal.addEventListener('abort', onAbort, { once: true })
+        if (abortSignal.aborted) onAbort()
         messagePromise
           .then((r) => {
-            clearTimeout(timeoutId)
-            abortSignal.removeEventListener('abort', onAbort)
+            cleanup()
             resolve(r)
           })
           .catch((e) => {
-            clearTimeout(timeoutId)
-            abortSignal.removeEventListener('abort', onAbort)
+            cleanup()
             reject(e)
           })
       })
@@ -727,63 +1410,17 @@ async function bgRequestImpl<
         throw new Error(`Background request failed (${method} ${path})`)
       }
       if (!resp.ok) {
-        const msg = formatErrorMessage(
-          resp?.error,
-          `Request failed: ${resp?.status}`
-        )
-        if (!isAbortErrorMessage(msg)) {
-          console.warn("[tldw:request]", method, path, resp?.status, msg)
-          await recordRequestError({
-            method: String(method),
-            path: String(path),
-            status: resp?.status,
-            error: msg,
-            source: "background"
-          })
-          notifyBackendUnavailable({
-            method: String(method),
-            path: String(path),
-            status: resp?.status,
-            error: msg,
-            source: "background"
-          })
-        }
-        const error = buildRequestError(msg, resp?.status, resp?.data)
+        const failure = await handleFailedResponse(resp, "background")
         if (!returnResponse) {
-          throw markNoFallbackError(error)
+          throw markNoFallbackError(failure.error)
         }
+        return await resolveArrayBufferResponse(failure.response)
       }
-      if (!returnResponse && responseType === "arrayBuffer") {
-        const raw = (resp as any)?.data
-        if (!isArrayBufferLike(raw)) {
-          const storage = createSafeStorage()
-          const fallback = await tldwRequest(
-            {
-              path,
-              method,
-              headers: resolvedHeaders,
-              body,
-              noAuth: resolvedNoAuth,
-              timeoutMs,
-              abortSignal,
-              responseType
-            },
-            { getConfig: () => storage.get("tldwConfig").catch(() => null) }
-          )
-          if (!fallback?.ok) {
-            const msg = formatErrorMessage(
-              fallback?.error,
-              `Request failed: ${fallback?.status}`
-            )
-            const error = buildRequestError(msg, fallback?.status, fallback?.data)
-            throw error
-          }
-          return fallback.data as T
-        }
-      }
-      return (returnResponse ? resp : resp.data) as T
+      return await resolveArrayBufferResponse(resp as RuntimeResponsePayload)
     }
   } catch (e) {
+    // Direct transport cannot preserve a checked extension worker epoch.
+    if (configSnapshot !== undefined) throw e
     if (isNoFallbackError(e)) {
       if (
         isExtensionTimeoutError(e) &&
@@ -794,13 +1431,21 @@ async function bgRequestImpl<
       } else {
         throw e
       }
-    } else if (!methodIsSafeFallback && !isExtensionTransportFailure(e)) {
-      throw e
+    } else if (!methodIsSafeFallback) {
+      const canReplayIdempotentWrite =
+        allowIdempotentWriteFallback && isExtensionTransportFailure(e)
+      if (!isProvenNoReceiverError(e) && !canReplayIdempotentWrite) {
+        throw e
+      }
     }
   }
 
   // Fallback: direct fetch (web/dev context)
-  const storage = createSafeStorage()
+  const storage =
+    directContext?.storage || createSafeStorage({ area: "local" })
+  if (servicePromptConfig) {
+    await resolveCurrentServicePromptConfig(storage, servicePromptConfig)
+  }
   const resp = await tldwRequest(
     {
       path,
@@ -810,36 +1455,23 @@ async function bgRequestImpl<
       noAuth: resolvedNoAuth,
       timeoutMs,
       abortSignal,
-      responseType
+      responseType,
+      maxResponseBytes
     },
-    { getConfig: () => storage.get("tldwConfig").catch(() => null) }
+    directRuntime ?? createDirectRuntime(
+      storage,
+      servicePromptConfig,
+      directContext ? directContext.config : configSnapshot,
+      notifyDispatch,
+      documentSignal
+    )
   )
   if (!resp?.ok) {
-    const msg = formatErrorMessage(
-      resp?.error,
-      `Request failed: ${resp?.status}`
-    )
-    if (!isAbortErrorMessage(msg)) {
-      console.warn("[tldw:request]", method, path, resp?.status, msg)
-      await recordRequestError({
-        method: String(method),
-        path: String(path),
-        status: resp?.status,
-        error: msg,
-        source: "direct"
-      })
-      notifyBackendUnavailable({
-        method: String(method),
-        path: String(path),
-        status: resp?.status,
-        error: msg,
-        source: "direct"
-      })
-    }
-    const error = buildRequestError(msg, resp?.status, resp?.data)
+    const failure = await handleFailedResponse(resp, "direct")
     if (!returnResponse) {
-      throw error
+      throw failure.error
     }
+    return failure.response as T
   }
   return (returnResponse ? resp : resp.data) as T
 }
@@ -854,7 +1486,29 @@ export interface BgStreamInit<
   body?: any
   streamIdleTimeoutMs?: number
   abortSignal?: AbortSignal
+  onOpen?: () => void
+  onDispatch?: () => void
+  sanitizeRagProviderStreamError?: boolean
+  servicePromptConfig?: ServicePromptTargetConfig
+  /**
+   * The response always ends with `data: [DONE]` (tldw chat completions). When
+   * it ends without one after some data arrived, the connection dropped
+   * mid-reply: the stream then yields a `stream_transport_interrupted` event
+   * instead of ending as if the reply were complete (CM-03).
+   */
+  expectDoneSentinel?: boolean
 }
+
+/** Detail of the event yielded when an expected `[DONE]` never arrived. */
+export const STREAM_ENDED_WITHOUT_DONE_DETAIL =
+  "The connection closed before the reply finished."
+
+const streamEndedWithoutDoneEvent = () =>
+  JSON.stringify({
+    event: "stream_transport_interrupted",
+    detail: STREAM_ENDED_WITHOUT_DONE_DETAIL,
+    partial_response_saved: true
+  })
 
 const deriveStreamIdleTimeout = (cfg: any, path: string, override?: number) => {
   if (override && override > 0) return override
@@ -891,6 +1545,36 @@ const parseStreamError = async (resp: Response): Promise<StreamErrorInfo> => {
   return { message: resp.statusText }
 }
 
+type SanitizedRagStreamError = Error & {
+  status?: number
+  code?: string
+  details?: unknown
+}
+
+const buildSanitizedRagStreamError = (
+  error: unknown
+): SanitizedRagStreamError => {
+  const sanitized = sanitizeRagProviderFailure(error)
+  const streamError = new Error(sanitized.message) as SanitizedRagStreamError
+  if (typeof sanitized.status === "number") {
+    streamError.status = sanitized.status
+  }
+  if (sanitized.code) {
+    streamError.code = sanitized.code
+  }
+  if (sanitized.details) {
+    streamError.details = sanitized.details
+  }
+  return streamError
+}
+
+const createSanitizedRagStreamAbortError = (): RequestAbortError =>
+  createAbortError(RAG_STREAM_ABORT_MESSAGE)
+
+const isRequestAbort = (error: unknown, signal?: AbortSignal): boolean =>
+  Boolean(signal?.aborted) ||
+  isExplicitRequestCancellation(error)
+
 const yieldToBrowser = async (): Promise<void> => {
   if (typeof requestAnimationFrame === "function") {
     await new Promise<void>((resolve) => {
@@ -902,16 +1586,26 @@ const yieldToBrowser = async (): Promise<void> => {
 }
 
 /**
- * Direct fetch streaming implementation - used as fallback when extension messaging is unavailable or times out
+ * Direct streaming fallback used before handoff, or for safe/idempotent replay.
  */
-async function* bgStreamDirect<
+async function* bgStreamDirectUnsafe<
   P extends AllowedPath = AllowedPath,
   M extends AllowedMethodFor<P> = AllowedMethodFor<P>
 >(
-  { path, method = 'POST' as UpperLower<M>, headers = {}, body, streamIdleTimeoutMs, abortSignal }: BgStreamInit<P, M>
+  { path, method = 'POST' as UpperLower<M>, headers = {}, body, streamIdleTimeoutMs, abortSignal, onOpen, onDispatch, servicePromptConfig, expectDoneSentinel = false }: BgStreamInit<P, M>,
+  accountSignal: AbortSignal
 ): AsyncGenerator<string> {
-  const storage = createSafeStorage()
-  const cfg = (await storage.get<Record<string, unknown>>("tldwConfig").catch(() => null)) || null
+  accountSignal.throwIfAborted()
+  if (servicePromptConfig && !isServicePromptRequestPath(path, method)) {
+    throw new Error(
+      "A Service Prompt config can only be used with Service Prompt requests."
+    )
+  }
+  const storage = createSafeStorage({ area: "local" })
+  const cfg = servicePromptConfig
+    ? await resolveCurrentServicePromptConfig(storage, servicePromptConfig)
+    : (await resolveDirectConfig(storage)) || null
+  accountSignal.throwIfAborted()
   const normalizedPath = normalizeKnownPathQuirks(path)
   const isAbsolute = typeof normalizedPath === "string" && /^https?:/i.test(normalizedPath)
   const absolutePath = isAbsolute ? String(normalizedPath) : ""
@@ -923,38 +1617,82 @@ async function* bgStreamDirect<
         })
       : null
   const hostedMode = transport?.mode === "hosted"
-  const advancedTransportOrigin =
-    transport?.mode === "advanced" ? parseHttpOrigin(transport?.url) : null
-  if (isAbsolute && !isAbsoluteUrlAllowlisted(absolutePath, cfg)) {
+  const advancedTransportGuard = resolveAdvancedRequestTransportGuard({
+    transport,
+    hasConfiguredServerUrl: Boolean(cfg?.serverUrl),
+    isAbsolute
+  })
+  if (
+    isAbsolute &&
+    !isAbsoluteUrlAllowlisted(
+      absolutePath,
+      cfg as unknown as Record<string, unknown>
+    )
+  ) {
     throw new Error(ABSOLUTE_URL_BLOCK_ERROR)
   }
-  if (
-    !cfg?.serverUrl &&
-    !isAbsolute &&
-    transport?.mode === "advanced" &&
-    !advancedTransportOrigin
-  ) {
+  if (advancedTransportGuard.isUnconfigured) {
     throw new Error("tldw server not configured")
   }
   const baseUrl =
-    advancedTransportOrigin ||
+    advancedTransportGuard.origin ||
     (cfg?.serverUrl ? String(cfg.serverUrl).replace(/\/$/, "") : "")
   const url = isAbsolute
     ? absolutePath
     : transport?.url ||
       `${baseUrl}${String(normalizedPath).startsWith("/") ? "" : "/"}${String(normalizedPath)}`
   const sameOriginAbsolute = isAbsolute
-    ? isSameOriginAbsoluteUrlForConfiguredServer(absolutePath, cfg)
+    ? isSameOriginAbsoluteUrlForConfiguredServer(
+        absolutePath,
+        cfg as unknown as Record<string, unknown>
+      )
     : false
   const shouldSkipAuth = isAbsolute && !sameOriginAbsolute
+  const pageOrigin =
+    typeof window === "undefined" ? null : String(window.location?.origin || "")
+  const samePageOriginAbsolute =
+    isAbsolute && pageOrigin
+      ? isSameOriginAbsoluteUrlForConfiguredServer(absolutePath, {
+          serverUrl: pageOrigin
+        })
+      : false
+  const absoluteCookieTransport =
+    isAbsolute && sameOriginAbsolute && samePageOriginAbsolute
+      ? resolveBrowserRequestTransport({
+          config: cfg,
+          path: absolutePath,
+          pageOrigin
+        })
+      : null
+  const cookieSession = isCookieSessionBrowserTransport({
+    authMode: cfg?.authMode,
+    authSource: cfg?.authSource,
+    transportMode: absoluteCookieTransport?.mode || transport?.mode,
+    transportKind: absoluteCookieTransport?.kind || transport?.kind,
+    pageOrigin
+  })
   const resolvedHeaders: Record<string, string> = { ...(headers || {}) }
   for (const k of Object.keys(resolvedHeaders)) {
     const kl = k.toLowerCase()
-    if (kl === "x-api-key" || kl === "authorization") delete resolvedHeaders[k]
+    if (
+      kl === "x-api-key" ||
+      kl === "authorization" ||
+      (cookieSession && kl === "x-csrf-token")
+    ) {
+      delete resolvedHeaders[k]
+    }
   }
 
-  if (!shouldSkipAuth && !hostedMode && cfg?.authMode === "single-user") {
-    const key = String(cfg?.apiKey || "").trim()
+  if (cookieSession) {
+    if (!shouldSkipAuth && isUnsafeMethod(String(method))) {
+      const csrfToken = readBrowserCookie("csrf_token")
+      if (csrfToken) resolvedHeaders["X-CSRF-Token"] = csrfToken
+    }
+  } else if (!shouldSkipAuth && !hostedMode && cfg?.authMode === "single-user") {
+    const runtimeApiKey = servicePromptConfig
+      ? ""
+      : String(getRuntimeSingleUserApiKeyOverride() || "").trim()
+    const key = runtimeApiKey || String(cfg?.apiKey || "").trim()
     if (!key) {
       throw new Error(
         "Add or update your API key in Settings -> tldw server, then try again."
@@ -980,6 +1718,9 @@ async function* bgStreamDirect<
     resolvedHeaders["Connection"] || "keep-alive"
 
   const controller = new AbortController()
+  const onAccountAbort = () => controller.abort(accountSignal.reason)
+  accountSignal.throwIfAborted()
+  accountSignal.addEventListener("abort", onAccountAbort, { once: true })
   const idleMs = deriveStreamIdleTimeout(
     cfg,
     normalizedPath as string,
@@ -1008,7 +1749,7 @@ async function* bgStreamDirect<
   }
 
   const fetchStream = async (): Promise<Response> => {
-    return await fetch(url, {
+    const init: RequestInit = {
       method,
       headers: resolvedHeaders,
       body:
@@ -1018,68 +1759,80 @@ async function* bgStreamDirect<
             : JSON.stringify(body)
           : undefined,
       signal: controller.signal
-    })
-  }
-
-  let resp = await fetchStream()
-  if (
-    !shouldSkipAuth &&
-    !hostedMode &&
-    resp.status === 401 &&
-    cfg?.authMode === "multi-user" &&
-    cfg?.refreshToken
-  ) {
-    try {
-      const refreshResp = await fetch(`${baseUrl}/api/v1/auth/refresh`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refresh_token: cfg.refreshToken })
-      })
-      if (refreshResp.ok) {
-        const tokens = await refreshResp.json().catch(() => null)
-        if (tokens?.access_token) {
-          const latestCfg =
-            (await storage
-              .get<Record<string, unknown>>("tldwConfig")
-              .catch(() => null)) || null
-          const updated = {
-            ...(latestCfg || cfg || {}),
-            accessToken: tokens.access_token,
-            refreshToken:
-              tokens?.refresh_token ||
-              latestCfg?.refreshToken ||
-              cfg?.refreshToken
-          }
-          await storage.set("tldwConfig", updated)
-          resolvedHeaders["Authorization"] = `Bearer ${tokens.access_token}`
-          resp = await fetchStream()
-        }
-      }
-    } catch {
-      // ignore refresh failures and continue with original response
     }
+    accountSignal.throwIfAborted()
+    controller.signal.throwIfAborted()
+    onDispatch?.()
+    return await fetch(url, init)
   }
 
-  if (!resp.ok) {
-    const errorInfo = await parseStreamError(resp)
-    const error = new Error(
-      formatErrorMessage(errorInfo.message, `HTTP ${resp.status}`)
-    ) as Error & { status?: number; details?: unknown }
-    error.status = resp.status
-    if (errorInfo.details) error.details = errorInfo.details
-    throw error
-  }
-  if (!resp.body) {
-    throw new Error("No response body")
-  }
-
-  const reader = resp.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ""
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
   resetIdle()
   try {
+    let resp = await fetchStream()
+    accountSignal.throwIfAborted()
+    if (
+      !shouldSkipAuth &&
+      !hostedMode &&
+      resp.status === 401 &&
+      cfg?.authMode === "multi-user" &&
+      cfg?.refreshToken
+    ) {
+      try {
+        const principal = deriveScopedUserId({ authMode: cfg.authMode, accessToken: cfg.accessToken })
+        const checked = servicePromptConfig ?? {
+          serverUrl: cfg.serverUrl, authMode: cfg.authMode,
+          authSource: cfg.authSource, orgId: cfg.orgId,
+          expectedUserId: principal === "user:anonymous" ? null : principal.slice("user:".length)
+        }
+        await waitForAuthRefresh(
+          () => refreshAuthDirect(storage, checked, cfg, controller.signal, () => accountSignal.throwIfAborted()),
+          controller.signal
+        )
+        accountSignal.throwIfAborted()
+        controller.signal.throwIfAborted()
+        const latestCfg = await resolveCurrentServicePromptConfig(storage, checked)
+        accountSignal.throwIfAborted()
+        if (latestCfg.accessToken) {
+          resolvedHeaders["Authorization"] = `Bearer ${latestCfg.accessToken}`
+          resp = await fetchStream()
+        }
+      } catch (error) {
+        accountSignal.throwIfAborted()
+        if (isRequestAbort(error, controller.signal)) {
+          throw createAbortError(readErrorMessage(error))
+        }
+        throw error
+      }
+    }
+
+    accountSignal.throwIfAborted()
+    if (!resp.ok) {
+      const errorInfo = await parseStreamError(resp)
+      const error = new Error(
+        formatErrorMessage(errorInfo.message, `HTTP ${resp.status}`)
+      ) as Error & { status?: number; details?: unknown; retryAfter?: number }
+      error.status = resp.status
+      if (errorInfo.details) error.details = errorInfo.details
+      const retryAfterMs = parseRetryAfter(resp.headers.get("retry-after"))
+      if (typeof retryAfterMs === "number" && retryAfterMs > 0) {
+        error.retryAfter = retryAfterMs / 1_000
+      }
+      throw error
+    }
+    if (!resp.body) {
+      throw new Error("No response body")
+    }
+
+    onOpen?.()
+    reader = resp.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ""
+    let yieldedData = false
+    resetIdle()
     while (true) {
       const { done, value } = await reader.read()
+      accountSignal.throwIfAborted()
       if (done) break
       resetIdle()
       buffer += decoder.decode(value, { stream: true })
@@ -1088,6 +1841,8 @@ async function* bgStreamDirect<
       for (const line of lines) {
         const trimmed = line.trim()
         if (!trimmed) continue
+        accountSignal.throwIfAborted()
+        controller.signal.throwIfAborted()
         resetIdle()
         if (trimmed.startsWith("data:")) {
           const data = trimmed.slice(5).trim()
@@ -1095,24 +1850,34 @@ async function* bgStreamDirect<
             if (idleTimer) clearTimeout(idleTimer)
             return
           }
+          yieldedData = true
           yield data
         } else if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+          yieldedData = true
           yield trimmed
         }
       }
     }
     const tail = buffer.trim()
     if (tail) {
+      accountSignal.throwIfAborted()
+      controller.signal.throwIfAborted()
       if (tail.startsWith("data:")) {
         const data = tail.slice(5).trim()
-        if (data !== "[DONE]") {
-          yield data
-        }
+        if (data === "[DONE]") return
+        yieldedData = true
+        yield data
       } else if (tail.startsWith("{") || tail.startsWith("[")) {
+        yieldedData = true
         yield tail
       }
     }
+    accountSignal.throwIfAborted()
+    controller.signal.throwIfAborted()
+    // CM-03: the body ended without [DONE]; the reply was cut off.
+    if (expectDoneSentinel && yieldedData) yield streamEndedWithoutDoneEvent()
   } catch (e: any) {
+    accountSignal.throwIfAborted()
     if (idleError) {
       throw idleError
     }
@@ -1121,9 +1886,11 @@ async function* bgStreamDirect<
     }
     throw e
   } finally {
+    accountSignal.removeEventListener("abort", onAccountAbort)
     if (idleTimer) clearTimeout(idleTimer)
     try {
-      reader.cancel()
+      // An errored response body rejects cancellation too; preserve the primary error.
+      await reader?.cancel()
     } catch {}
     if (abortSignal) {
       try {
@@ -1133,14 +1900,61 @@ async function* bgStreamDirect<
   }
 }
 
+async function* bgStreamDirect<
+  P extends AllowedPath = AllowedPath,
+  M extends AllowedMethodFor<P> = AllowedMethodFor<P>
+>(init: BgStreamInit<P, M>): AsyncGenerator<string> {
+  const account = new AbortController()
+  const releaseAccount = watchChatAccountChanges((invalidated) => {
+    if (invalidated) account.abort(createServicePromptScopeChangedError())
+  })
+  try {
+    yield* bgStreamDirectUnsafe(init, account.signal)
+  } catch (error) {
+    if (!init.sanitizeRagProviderStreamError) {
+      throw error
+    }
+    if (isRequestAbort(error, init.abortSignal)) {
+      throw createSanitizedRagStreamAbortError()
+    }
+    throw buildSanitizedRagStreamError(error)
+  } finally {
+    releaseAccount()
+  }
+}
+
 export async function* bgStream<
   P extends AllowedPath = AllowedPath,
   M extends AllowedMethodFor<P> = AllowedMethodFor<P>
 >(
-  { path, method = 'POST' as UpperLower<M>, headers = {}, body, streamIdleTimeoutMs, abortSignal }: BgStreamInit<P, M>
+  {
+    path,
+    method = 'POST' as UpperLower<M>,
+    headers = {},
+    body,
+    streamIdleTimeoutMs,
+    abortSignal,
+    onOpen,
+    onDispatch,
+    sanitizeRagProviderStreamError = false,
+    servicePromptConfig,
+    expectDoneSentinel = false
+  }: BgStreamInit<P, M>
 ): AsyncGenerator<string> {
   const hasHttpStatus = (value: unknown): boolean =>
     extractHttpStatus(value) !== null
+  let dispatchNotified = false
+  const notifyDispatch = () => {
+    if (dispatchNotified) return
+    dispatchNotified = true
+    onDispatch?.()
+  }
+  let openNotified = false
+  const notifyOpen = () => {
+    if (openNotified) return
+    openNotified = true
+    onOpen?.()
+  }
 
   const canUseRuntimePortTransport = async (): Promise<boolean> => {
     const hasRuntimePort = Boolean(browser?.runtime?.connect && browser?.runtime?.id)
@@ -1178,56 +1992,145 @@ export async function* bgStream<
 
   const hasRuntimePort = await canUseRuntimePortTransport()
   if (!hasRuntimePort) {
-    yield* bgStreamDirect({ path, method, headers, body, streamIdleTimeoutMs, abortSignal })
+    yield* bgStreamDirect({
+      path,
+      method,
+      headers,
+      body,
+      streamIdleTimeoutMs,
+      abortSignal,
+      onOpen: notifyOpen,
+      onDispatch: notifyDispatch,
+      sanitizeRagProviderStreamError,
+      servicePromptConfig,
+      expectDoneSentinel
+    })
     return
   }
+  const mayReplayAfterHandoff =
+    isSafeFallbackMethod(method) ||
+    isIdempotentWriteFallbackAllowed(method, path, body)
 
-  // Extension port-based streaming with connection-time and connection-establish fallback.
+  // Derive the response-acquisition timeout from config instead of a hard-coded
+  // 5s. Time-to-response over 5s is normal for large prompts, RAG,
+  // or a cold local model, and a premature disconnect used to replay the whole
+  // request. Reuse the stream idle-timeout budget (chat default 45s).
+  const streamStorage = createSafeStorage({ area: "local" })
+  const streamCfg =
+    (await streamStorage
+      .get<Record<string, unknown>>("tldwConfig")
+      .catch(() => null)) || null
+  if (servicePromptConfig) {
+    await resolveCurrentServicePromptConfig(streamStorage, servicePromptConfig)
+  }
+  abortSignal?.throwIfAborted()
+  const connectionTimeoutMs = deriveStreamIdleTimeout(
+    streamCfg,
+    String(path),
+    Number(streamIdleTimeoutMs)
+  )
+  // Extension streaming permits direct fallback before postMessage handoff.
   let port: ReturnType<typeof browser.runtime.connect>
   try {
     port = browser.runtime.connect({ name: 'tldw:stream' })
   } catch (connectError) {
     if (!abortSignal?.aborted) {
-      yield* bgStreamDirect({ path, method, headers, body, streamIdleTimeoutMs, abortSignal })
+      yield* bgStreamDirect({
+        path,
+        method,
+        headers,
+        body,
+        streamIdleTimeoutMs,
+        abortSignal,
+        onOpen: notifyOpen,
+        onDispatch: notifyDispatch,
+        sanitizeRagProviderStreamError,
+        servicePromptConfig,
+        expectDoneSentinel
+      })
       return
+    }
+    if (sanitizeRagProviderStreamError) {
+      throw createSanitizedRagStreamAbortError()
     }
     throw connectError
   }
   const queue: string[] = []
   let done = false
+  let endedWithoutDone = false
   let error: any = null
   let firstDataReceived = false
+  let streamOpened = false
   let connectionTimedOut = false
+  let handoffAttempted = false
 
-  // Connection timeout - if no data arrives within 5s, fall back to direct fetch
-  const CONNECTION_TIMEOUT_MS = 5000
+  // Connection timeout - if no response body is acquired within the derived window,
+  // give up on the port. After handoff, replay requires explicit idempotency.
   const connectionTimer = setTimeout(() => {
-    if (!firstDataReceived && !done) {
+    if (!streamOpened && !done) {
       connectionTimedOut = true
       done = true
       try { port.disconnect() } catch {}
     }
-  }, CONNECTION_TIMEOUT_MS)
+  }, connectionTimeoutMs)
 
   const onMessage = (msg: any) => {
-    if (msg?.event === 'data') {
+    if (msg?.event === 'open') {
+      streamOpened = true
+      clearTimeout(connectionTimer)
+      notifyOpen()
+    } else if (msg?.event === 'data') {
+      if (!streamOpened) {
+        streamOpened = true
+        clearTimeout(connectionTimer)
+        notifyOpen()
+      }
       if (!firstDataReceived) {
         firstDataReceived = true
         clearTimeout(connectionTimer)
       }
       queue.push(msg.data as string)
     } else if (msg?.event === 'done') {
+      // The background reader reached the end of the body without [DONE].
+      endedWithoutDone = msg?.incomplete === true
       done = true
     } else if (msg?.event === 'error') {
-      const streamError = new Error(msg.message || 'Stream error') as Error & {
-        status?: number
-        details?: unknown
-      }
-      if (typeof msg.status === "number" && Number.isFinite(msg.status)) {
-        streamError.status = Math.trunc(msg.status)
-      }
-      if (typeof msg.details !== "undefined" && msg.details !== null) {
-        streamError.details = sanitizeResponseData(msg.details)
+      const streamError = sanitizeRagProviderStreamError
+        ? buildSanitizedRagStreamError({
+            status: msg.status,
+            error: msg.message,
+            data:
+              msg.details ??
+              (msg.code
+                ? {
+                    detail: {
+                      error_code: msg.code,
+                      message: msg.message
+                    }
+                  }
+                : undefined)
+          })
+        : (new Error(msg.message || 'Stream error') as Error & {
+            status?: number
+            details?: unknown
+            retryAfter?: number
+          })
+      if (!sanitizeRagProviderStreamError) {
+        if (typeof msg.status === "number" && Number.isFinite(msg.status)) {
+          streamError.status = Math.trunc(msg.status)
+        }
+        if (typeof msg.details !== "undefined" && msg.details !== null) {
+          streamError.details = sanitizeResponseData(msg.details)
+        }
+        const retryAfterMs = parseRetryAfter(
+          typeof msg.retryAfter === "string" ? msg.retryAfter : null
+        )
+        if (typeof retryAfterMs === "number" && retryAfterMs > 0) {
+          const retryableError = streamError as Error & {
+            retryAfter?: number
+          }
+          retryableError.retryAfter = retryAfterMs / 1_000
+        }
       }
       error = streamError
       done = true
@@ -1254,7 +2157,25 @@ export async function* bgStream<
   }
   if (!done) {
     try {
-      port.postMessage({ path, method, headers, body, streamIdleTimeoutMs })
+      // postMessage may throw after delivery. Once attempted, dispatch is
+      // unknown and therefore conservatively treated as having occurred.
+      handoffAttempted = true
+      const portPayload: Record<string, unknown> = {
+        path,
+        method,
+        headers,
+        body,
+        streamIdleTimeoutMs
+      }
+      if (sanitizeRagProviderStreamError) {
+        portPayload.sanitizeRagProviderStreamError = true
+      }
+      if (servicePromptConfig) {
+        portPayload.servicePromptConfig = servicePromptConfig
+      }
+      abortSignal?.throwIfAborted()
+      notifyDispatch()
+      port.postMessage(portPayload)
     } catch (e) {
       clearTimeout(connectionTimer)
       if (!error) error = e
@@ -1266,6 +2187,10 @@ export async function* bgStream<
     let drainedSinceYield = 0
     let sliceStartedAt = Date.now()
     while (!done || queue.length > 0) {
+      if (abortSignal?.aborted) {
+        if (sanitizeRagProviderStreamError) throw createSanitizedRagStreamAbortError();
+        throw createAbortError("Aborted");
+      }
       if (queue.length > 0) {
         yield queue.shift() as string
         drainedSinceYield += 1
@@ -1284,10 +2209,33 @@ export async function* bgStream<
         sliceStartedAt = Date.now()
       }
     }
-    // If connection timed out before receiving any data, fall back to direct fetch
+    if (sanitizeRagProviderStreamError && abortSignal?.aborted) {
+      throw createSanitizedRagStreamAbortError()
+    }
+    // Resolve a response-acquisition timeout without replaying ambiguous dispatch.
     if (connectionTimedOut) {
-      yield* bgStreamDirect({ path, method, headers, body, streamIdleTimeoutMs, abortSignal })
-      return
+      if (!handoffAttempted || mayReplayAfterHandoff) {
+        yield* bgStreamDirect({
+          path,
+          method,
+          headers,
+          body,
+          streamIdleTimeoutMs,
+          abortSignal,
+          onOpen: notifyOpen,
+        onDispatch: notifyDispatch,
+          sanitizeRagProviderStreamError,
+          servicePromptConfig,
+          expectDoneSentinel
+        })
+        return
+      }
+      const timeoutMessage = `Stream connection timed out after ${connectionTimeoutMs}ms before response acquisition`
+      throw createStreamInterruptedError(
+        sanitizeRagProviderStreamError
+          ? sanitizeRagProviderFailure(new Error(timeoutMessage)).message
+          : timeoutMessage
+      )
     }
     const shouldFallbackAfterEarlyError =
       !firstDataReceived &&
@@ -1295,8 +2243,31 @@ export async function* bgStream<
       Boolean(error) &&
       (isExtensionTransportFailure(error) || !hasHttpStatus(error))
     if (shouldFallbackAfterEarlyError) {
-      yield* bgStreamDirect({ path, method, headers, body, streamIdleTimeoutMs, abortSignal })
-      return
+      if (!handoffAttempted || mayReplayAfterHandoff) {
+        yield* bgStreamDirect({
+          path,
+          method,
+          headers,
+          body,
+          streamIdleTimeoutMs,
+          abortSignal,
+          onOpen: notifyOpen,
+        onDispatch: notifyDispatch,
+          sanitizeRagProviderStreamError,
+          servicePromptConfig,
+          expectDoneSentinel
+        })
+        return
+      }
+      const interruptionMessage =
+        error instanceof Error
+          ? error.message
+          : String(error || "Stream transport interrupted")
+      throw createStreamInterruptedError(
+        sanitizeRagProviderStreamError
+          ? sanitizeRagProviderFailure(error).message
+          : interruptionMessage
+      )
     }
     const shouldGracefullyEndAfterPartialStreamError =
       firstDataReceived &&
@@ -1306,16 +2277,34 @@ export async function* bgStream<
     if (shouldGracefullyEndAfterPartialStreamError) {
       // We already delivered data to the caller; avoid replaying non-idempotent
       // streamed requests after transport loss and let caller finalize partial output.
-      const interruptionDetail =
-        error instanceof Error ? error.message : String(error || "Stream transport interrupted")
-      yield JSON.stringify({
+      const rawInterruptionDetail =
+        error instanceof Error
+          ? error.message
+          : String(error || "Stream transport interrupted")
+      const sanitizedInterruption = sanitizeRagProviderStreamError
+        ? sanitizeRagProviderFailure(error)
+        : null
+      const interruption: Record<string, unknown> = {
         event: "stream_transport_interrupted",
-        detail: interruptionDetail,
+        detail: sanitizedInterruption?.message ?? rawInterruptionDetail,
         partial_response_saved: true
-      })
+      }
+      if (sanitizedInterruption?.status) {
+        interruption.status = sanitizedInterruption.status
+      }
+      if (sanitizedInterruption?.code) {
+        interruption.code = sanitizedInterruption.code
+      }
+      if (sanitizedInterruption?.details) {
+        interruption.details = sanitizedInterruption.details
+      }
+      yield JSON.stringify(interruption)
       return
     }
     if (error) throw error
+    // CM-03: the response body ended without [DONE] after some data arrived.
+    if (expectDoneSentinel && endedWithoutDone && firstDataReceived && !abortSignal?.aborted)
+      yield streamEndedWithoutDoneEvent()
   } finally {
     clearTimeout(connectionTimer)
     try { port.onMessage.removeListener(onMessage); } catch {}
@@ -1337,49 +2326,123 @@ export type BgUploadFile = {
 export interface BgUploadInit<P extends AllowedPath = AllowedPath, M extends AllowedMethodFor<P> = AllowedMethodFor<P>> {
   path: P
   method?: UpperLower<M>
+  headers?: Record<string, string>
   // key/value fields to include alongside file in FormData
   fields?: Record<string, any>
   // File payload as raw bytes with metadata (structured-cloneable)
   file?: Omit<BgUploadFile, "fieldName">
   files?: BgUploadFile[]
+  // Native browser uploads stay in the direct runtime.
+  directFile?: File
   // Optional override for the multipart file field name
   fileFieldName?: string
   // Optional timeout override for upload requests
   timeoutMs?: number
+  abortSignal?: AbortSignal
   responseType?: "json" | "text" | "arrayBuffer"
   preferDirect?: boolean
+  servicePromptConfig?: ServicePromptTargetConfig
 }
 
 export async function bgUpload<T = any, P extends AllowedPath = AllowedPath, M extends AllowedMethodFor<P> = AllowedMethodFor<P>>(
   {
     path,
     method = 'POST' as UpperLower<M>,
+    headers = {},
     fields = {},
     file,
     files,
+    directFile,
     fileFieldName,
     timeoutMs,
+    abortSignal,
     responseType,
-    preferDirect = false
+    preferDirect = false,
+    servicePromptConfig
   }: BgUploadInit<P, M>
 ): Promise<T> {
+  if (servicePromptConfig && !isServicePromptRequestPath(path, method)) {
+    throw new Error(
+      "A Service Prompt config can only be used with Service Prompt requests."
+    )
+  }
   const hasRuntimeMessage =
+    !directFile &&
     !preferDirect &&
     Boolean(browser?.runtime?.sendMessage && browser?.runtime?.id)
   const methodIsSafeFallback = isSafeFallbackMethod(method)
   if (hasRuntimeMessage) {
     try {
-      // Add timeout to extension messaging for uploads
-      const resolvedTimeout = typeof timeoutMs === "number" && timeoutMs > 0 ? timeoutMs : 60000
+      // Add timeout to extension messaging for uploads. The worker only acks
+      // after the upload (and any synchronous processing kickoff) completes, so
+      // a short cap would abort large-but-progressing uploads the worker is
+      // still finishing.
+      const resolvedTimeout =
+        typeof timeoutMs === "number" && timeoutMs > 0
+          ? timeoutMs
+          : DEFAULT_UPLOAD_RUNTIME_MESSAGE_TIMEOUT_MS
       const uploadTimeout = Math.max(5000, resolvedTimeout)
+      if (abortSignal?.aborted) {
+        throw markNoFallbackError(createAbortError())
+      }
+      const requestId =
+        servicePromptConfig && abortSignal
+          ? createRuntimeRequestId()
+          : undefined
       const uploadPromise = browser.runtime.sendMessage({
         type: 'tldw:upload',
-        payload: { path, method, fields, file, files, fileFieldName, timeoutMs: resolvedTimeout, responseType }
+        payload: {
+          path,
+          method,
+          headers,
+          fields,
+          file,
+          files,
+          fileFieldName,
+          timeoutMs: resolvedTimeout,
+          responseType,
+          servicePromptConfig,
+          ...(requestId ? { requestId } : {})
+        }
       })
-      const uploadTimeoutPromise = new Promise<null>((resolve) =>
-        setTimeout(() => resolve(null), uploadTimeout)
-      )
-      const resp = await Promise.race([uploadPromise, uploadTimeoutPromise]) as { ok: boolean; error?: string; status?: number; data: T } | undefined | null
+      const resp = await new Promise<{
+        ok: boolean
+        error?: string
+        status?: number
+        data: T
+      } | undefined | null>((resolve, reject) => {
+        let timeoutId: ReturnType<typeof setTimeout>
+        const onAbort = () => {
+          clearTimeout(timeoutId)
+          abortSignal?.removeEventListener('abort', onAbort)
+          cancelRuntimeWorkerRequest(requestId)
+          reject(markNoFallbackError(createAbortError()))
+        }
+        timeoutId = setTimeout(() => {
+          abortSignal?.removeEventListener('abort', onAbort)
+          cancelRuntimeWorkerRequest(requestId)
+          resolve(null)
+        }, uploadTimeout)
+        abortSignal?.addEventListener('abort', onAbort, { once: true })
+        if (abortSignal?.aborted) onAbort()
+        uploadPromise.then(
+          (response) => {
+            clearTimeout(timeoutId)
+            abortSignal?.removeEventListener('abort', onAbort)
+            resolve(response as {
+              ok: boolean
+              error?: string
+              status?: number
+              data: T
+            } | undefined)
+          },
+          (error) => {
+            clearTimeout(timeoutId)
+            abortSignal?.removeEventListener('abort', onAbort)
+            reject(error)
+          }
+        )
+      })
       if (resp === null) {
         throw markNoFallbackError(
           new Error("Extension messaging timeout"),
@@ -1406,7 +2469,7 @@ export async function bgUpload<T = any, P extends AllowedPath = AllowedPath, M e
         } else {
           throw e
         }
-      } else if (!methodIsSafeFallback && !isExtensionTransportFailure(e)) {
+      } else if (!methodIsSafeFallback && !isProvenNoReceiverError(e)) {
         throw e
       }
     }
@@ -1451,7 +2514,10 @@ export async function bgUpload<T = any, P extends AllowedPath = AllowedPath, M e
       formData.append("file", blob, name)
     }
   }
-  if (Array.isArray(files) && files.length > 0) {
+  if (directFile) {
+    formData.append(fileFieldName || "files", directFile)
+    if (!fileFieldName) formData.append("file", directFile)
+  } else if (Array.isArray(files) && files.length > 0) {
     files.forEach((item) => {
       appendFile(item, item.fieldName || "files")
     })
@@ -1467,10 +2533,18 @@ export async function bgUpload<T = any, P extends AllowedPath = AllowedPath, M e
     )
   }
 
-  const storage = createSafeStorage()
+  const storage = createSafeStorage({ area: "local" })
   const resp = await tldwRequest(
-    { path, method, body: formData, timeoutMs, responseType },
-    { getConfig: () => storage.get("tldwConfig").catch(() => null) }
+    {
+      path,
+      method,
+      headers,
+      body: formData,
+      timeoutMs,
+      abortSignal,
+      responseType
+    },
+    createDirectRuntime(storage, servicePromptConfig)
   )
   if (!resp?.ok) {
     const msg = formatErrorMessage(
@@ -1516,3 +2590,5 @@ export async function* bgStreamClient<
     yield chunk
   }
 }
+
+export { sanitizeResponseData }

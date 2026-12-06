@@ -11,6 +11,8 @@ from tldw_Server_API.app.core.AuthNZ.database import (
     build_postgres_in_clause,
     build_sqlite_in_clause,
 )
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import row_dict
+from tldw_Server_API.app.core.DB_Management.sqlite_schema_helpers import ensure_sqlite_column_exists
 
 
 def _normalize_optional_text(value: Any) -> str | None:
@@ -37,6 +39,7 @@ class MediaIngestDedupeRepo:
                         source_media_id BIGINT NOT NULL,
                         source_url TEXT NULL,
                         source_hash TEXT NULL,
+                        source_db_path TEXT NULL,
                         created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
                         updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
                     )
@@ -47,6 +50,9 @@ class MediaIngestDedupeRepo:
                     CREATE INDEX IF NOT EXISTS idx_media_ingest_dedupe_media_type
                     ON media_ingest_dedupe_entries (media_type, updated_at DESC)
                     """
+                )
+                await self.db_pool.execute(
+                    "ALTER TABLE media_ingest_dedupe_entries ADD COLUMN IF NOT EXISTS source_db_path TEXT NULL"
                 )
                 return
 
@@ -60,6 +66,7 @@ class MediaIngestDedupeRepo:
                     source_media_id INTEGER NOT NULL,
                     source_url TEXT NULL,
                     source_hash TEXT NULL,
+                    source_db_path TEXT NULL,
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )
@@ -71,6 +78,13 @@ class MediaIngestDedupeRepo:
                 ON media_ingest_dedupe_entries (media_type, updated_at DESC)
                 """
             )
+            await ensure_sqlite_column_exists(
+                fetchall=self.db_pool.fetchall,
+                execute=self.db_pool.execute,
+                table_name="media_ingest_dedupe_entries",
+                column_name="source_db_path",
+                column_definition="TEXT NULL",
+            )
         except Exception as exc:
             logger.error("MediaIngestDedupeRepo.ensure_tables failed: {}", exc)
             raise
@@ -81,20 +95,7 @@ class MediaIngestDedupeRepo:
             return value
         return value.astimezone(timezone.utc).replace(tzinfo=None)
 
-    @staticmethod
-    def _row_to_dict(row: Any) -> dict[str, Any]:
-        if row is None:
-            return {}
-        if isinstance(row, dict):
-            return dict(row)
-        try:
-            return dict(row)
-        except Exception:
-            try:
-                keys = row.keys()
-                return {key: row[key] for key in keys}
-            except Exception:
-                return {}
+    _row_to_dict = staticmethod(row_dict)
 
     async def lookup_source(
         self,
@@ -111,7 +112,7 @@ class MediaIngestDedupeRepo:
                 placeholders, params = build_postgres_in_clause(keys, start_param=2)
                 query = f"""
                     SELECT dedupe_key, key_type, media_type, source_user_id, source_media_id,
-                           source_url, source_hash, created_at, updated_at
+                           source_url, source_hash, source_db_path, created_at, updated_at
                     FROM media_ingest_dedupe_entries
                     WHERE media_type = $1
                       AND dedupe_key IN ({placeholders})
@@ -124,7 +125,7 @@ class MediaIngestDedupeRepo:
             placeholders, params = build_sqlite_in_clause(keys)
             query = f"""
                 SELECT dedupe_key, key_type, media_type, source_user_id, source_media_id,
-                       source_url, source_hash, created_at, updated_at
+                       source_url, source_hash, source_db_path, created_at, updated_at
                 FROM media_ingest_dedupe_entries
                 WHERE media_type = ?
                   AND dedupe_key IN ({placeholders})
@@ -147,6 +148,7 @@ class MediaIngestDedupeRepo:
         source_media_id: int,
         source_url: str | None = None,
         source_hash: str | None = None,
+        source_db_path: str | None = None,
     ) -> None:
         now = datetime.now(timezone.utc)
         dedupe_key_value = str(dedupe_key or "").strip()
@@ -165,8 +167,8 @@ class MediaIngestDedupeRepo:
                     """
                     INSERT INTO media_ingest_dedupe_entries (
                         dedupe_key, key_type, media_type, source_user_id, source_media_id,
-                        source_url, source_hash, created_at, updated_at
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
+                        source_url, source_hash, source_db_path, created_at, updated_at
+                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
                     ON CONFLICT (dedupe_key) DO UPDATE SET
                         key_type = EXCLUDED.key_type,
                         media_type = EXCLUDED.media_type,
@@ -174,6 +176,7 @@ class MediaIngestDedupeRepo:
                         source_media_id = EXCLUDED.source_media_id,
                         source_url = EXCLUDED.source_url,
                         source_hash = EXCLUDED.source_hash,
+                        source_db_path = EXCLUDED.source_db_path,
                         updated_at = EXCLUDED.updated_at
                     """,
                     dedupe_key_value,
@@ -183,6 +186,7 @@ class MediaIngestDedupeRepo:
                     int(source_media_id),
                     _normalize_optional_text(source_url),
                     _normalize_optional_text(source_hash),
+                    _normalize_optional_text(source_db_path),
                     self._normalize_datetime_for_postgres(now),
                 )
                 return
@@ -191,8 +195,8 @@ class MediaIngestDedupeRepo:
                 """
                 INSERT INTO media_ingest_dedupe_entries (
                     dedupe_key, key_type, media_type, source_user_id, source_media_id,
-                    source_url, source_hash, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    source_url, source_hash, source_db_path, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(dedupe_key) DO UPDATE SET
                     key_type = excluded.key_type,
                     media_type = excluded.media_type,
@@ -200,6 +204,7 @@ class MediaIngestDedupeRepo:
                     source_media_id = excluded.source_media_id,
                     source_url = excluded.source_url,
                     source_hash = excluded.source_hash,
+                    source_db_path = excluded.source_db_path,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -210,6 +215,7 @@ class MediaIngestDedupeRepo:
                     int(source_media_id),
                     _normalize_optional_text(source_url),
                     _normalize_optional_text(source_hash),
+                    _normalize_optional_text(source_db_path),
                     now.isoformat(),
                     now.isoformat(),
                 ),

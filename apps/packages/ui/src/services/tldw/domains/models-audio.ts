@@ -1,4 +1,9 @@
-import { bgRequest } from "@/services/background-proxy"
+import { requestScopeFields, type ServicePromptRequestScope } from "./service-prompts"
+import {
+  bgRequest,
+  sanitizeResponseData
+} from "@/services/background-proxy"
+import { sanitizeServerErrorMessage } from "@/utils/server-error-message"
 import { buildQuery } from "../client-utils"
 import { getNormalizedTldwModels } from "../model-normalization"
 import { appendPathQuery } from "../path-utils"
@@ -39,6 +44,7 @@ import type {
   MlxLoadRequest,
   MlxUnloadRequest,
   TtsProviderUnloadResponse,
+  TldwConfig,
 } from "../TldwApiClient"
 import type {
   AudioPresetCreatePayload,
@@ -58,8 +64,382 @@ export interface TldwApiClientCore {
   createImageArtifact(request: any): Promise<any>
   ensureConfigForRequest(requireAuth: boolean): Promise<any>
   request<T>(init: any, requireAuth?: boolean): Promise<T>
-  requestWithCurrentConfig<T>(init: any, requireAuth?: boolean): Promise<T>
+  requestWithCurrentConfig<T>(
+    init: any | ((config: TldwConfig) => any),
+    requireAuth?: boolean
+  ): Promise<T>
   upload<T>(init: any, requireAuth?: boolean): Promise<T>
+}
+
+export type LlamacppRequestOptions = { configSnapshot?: TldwConfig; abortSignal?: AbortSignal }
+
+export type TldwSpeechOptions = {
+  voice?: string
+  model?: string
+  responseFormat?: string
+  speed?: number
+  language?: string
+  normalizationOptions?: Record<string, unknown>
+  extraParams?: Record<string, unknown>
+  backend?: string
+  allowFallback?: boolean
+  stream?: boolean
+  returnDownloadLink?: boolean
+  requestScope?: ServicePromptRequestScope
+  signal?: AbortSignal
+  timeoutMs?: number
+}
+
+export type TldwSpeechDetailedResult = {
+  buffer: ArrayBuffer
+  generatedFileId?: number
+  actualBackend?: string
+  fallbackUsed: boolean
+}
+
+const TTS_CAPABILITY_TTL_MS = 30_000
+const TTS_CAPABILITY_MAX_SCOPES = 64
+const ttsCapabilityCache = new Map<
+  string,
+  { supported: boolean; expiresAt: number }
+>()
+const ttsCapabilityInFlight = new Map<
+  string,
+  Promise<{ supported: boolean; cacheable: boolean }>
+>()
+let lastFallbackClock = 0
+
+const monotonicNow = (): number => {
+  if (
+    typeof performance !== "undefined" &&
+    typeof performance.now === "function"
+  ) {
+    const value = performance.now()
+    if (Number.isFinite(value)) return value
+  }
+  lastFallbackClock = Math.max(lastFallbackClock, Date.now())
+  return lastFallbackClock
+}
+
+const pruneTtsCapabilityCache = (now: number): void => {
+  for (const [scope, entry] of ttsCapabilityCache) {
+    if (entry.expiresAt <= now) ttsCapabilityCache.delete(scope)
+  }
+}
+
+const cacheTtsCapability = (
+  scope: string,
+  supported: boolean,
+  now: number
+): void => {
+  pruneTtsCapabilityCache(now)
+  ttsCapabilityCache.delete(scope)
+  while (ttsCapabilityCache.size >= TTS_CAPABILITY_MAX_SCOPES) {
+    const oldest = ttsCapabilityCache.keys().next().value
+    if (oldest === undefined) break
+    ttsCapabilityCache.delete(oldest)
+  }
+  ttsCapabilityCache.set(scope, {
+    supported,
+    expiresAt: now + TTS_CAPABILITY_TTL_MS
+  })
+}
+
+const sanitizeServerUrlForScope = (value: unknown): string => {
+  const raw = typeof value === "string" ? value.trim() : ""
+  if (!raw) return "same-origin"
+  try {
+    const url = new URL(raw)
+    url.username = ""
+    url.password = ""
+    url.search = ""
+    url.hash = ""
+    const path = url.pathname.replace(/\/+$/, "")
+    return `${url.protocol}//${url.host}${path}`
+  } catch {
+    let hash = 2166136261
+    for (let index = 0; index < raw.length; index += 1) {
+      hash = Math.imul(hash ^ raw.charCodeAt(index), 16777619)
+    }
+    return `invalid:${(hash >>> 0).toString(16)}`
+  }
+}
+
+const getTtsCapabilityScope = (config: unknown): string => {
+  const record = (config && typeof config === "object"
+    ? config
+    : {}) as Record<string, unknown>
+  const authMode = record.authMode === "multi-user" ? "multi-user" : "single-user"
+  const orgId = record.orgId == null ? "none" : String(record.orgId)
+  return `${sanitizeServerUrlForScope(record.serverUrl)}|${authMode}|${orgId}`
+}
+
+const supportsExplicitTtsBackend = async (
+  client: TldwApiClientCore,
+  config: unknown,
+  options?: { requestScope?: ServicePromptRequestScope; signal?: AbortSignal }
+): Promise<boolean> => {
+  if (options?.requestScope) {
+    options.signal?.throwIfAborted()
+    const response = await bgRequest<{ supports_explicit_backend?: boolean }>({
+      path: "/api/v1/audio/providers", method: "GET",
+      ...requestScopeFields(options.requestScope), abortSignal: options.signal, timeoutMs: 15000,
+    })
+    options.signal?.throwIfAborted()
+    return response?.supports_explicit_backend === true
+  }
+  const scope = getTtsCapabilityScope(config)
+  const now = monotonicNow()
+  pruneTtsCapabilityCache(now)
+  const cached = ttsCapabilityCache.get(scope)
+  if (cached) {
+    ttsCapabilityCache.delete(scope)
+    ttsCapabilityCache.set(scope, cached)
+    return cached.supported
+  }
+
+  const existing = ttsCapabilityInFlight.get(scope)
+  if (existing) return (await existing).supported
+
+  const query = (async (): Promise<{
+    supported: boolean
+    cacheable: boolean
+  }> => {
+    const beforeConfig = await client.ensureConfigForRequest(true)
+    if (getTtsCapabilityScope(beforeConfig) !== scope) {
+      return { supported: false, cacheable: false }
+    }
+
+    let supported = false
+    try {
+      const response = await client.requestWithCurrentConfig<unknown>({
+        path: "/api/v1/audio/providers",
+        method: "GET",
+        returnResponse: true
+      })
+      const responseRecord =
+        response && typeof response === "object"
+          ? (response as Record<string, unknown>)
+          : null
+      const failedEnvelope =
+        responseRecord &&
+        Object.prototype.hasOwnProperty.call(responseRecord, "ok") &&
+        responseRecord.ok !== true
+      const payload =
+        responseRecord?.data && typeof responseRecord.data === "object"
+          ? (responseRecord.data as Record<string, unknown>)
+          : responseRecord
+      supported = !failedEnvelope && payload?.supports_explicit_backend === true
+    } catch {
+      supported = false
+    }
+
+    const afterConfig = await client.ensureConfigForRequest(true)
+    const cacheable = getTtsCapabilityScope(afterConfig) === scope
+    return {
+      supported: cacheable ? supported : false,
+      cacheable
+    }
+  })()
+
+  const shouldTrack = ttsCapabilityInFlight.size < TTS_CAPABILITY_MAX_SCOPES
+  if (shouldTrack) ttsCapabilityInFlight.set(scope, query)
+  try {
+    const result = await query
+    if (result.cacheable) {
+      cacheTtsCapability(scope, result.supported, monotonicNow())
+    }
+    return result.supported
+  } finally {
+    if (ttsCapabilityInFlight.get(scope) === query) {
+      ttsCapabilityInFlight.delete(scope)
+    }
+  }
+}
+
+const normalizeArrayBuffer = async (value: unknown): Promise<ArrayBuffer | null> => {
+  if (!value) return null
+  if (value instanceof ArrayBuffer) return value
+  if (typeof SharedArrayBuffer !== "undefined" && value instanceof SharedArrayBuffer) {
+    return new Uint8Array(value).slice(0).buffer
+  }
+  if (ArrayBuffer.isView(value)) {
+    const view = value as ArrayBufferView
+    if (
+      typeof SharedArrayBuffer !== "undefined" &&
+      view.buffer instanceof SharedArrayBuffer
+    ) {
+      const copy = new Uint8Array(view.byteLength)
+      copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength))
+      return copy.buffer
+    }
+    if (view.buffer instanceof ArrayBuffer) {
+      return view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength)
+    }
+  }
+  if (typeof Blob !== "undefined" && value instanceof Blob) {
+    const blob = value as Blob & {
+      arrayBuffer?: () => Promise<ArrayBuffer>
+    }
+    if (typeof blob.arrayBuffer === "function") {
+      return await blob.arrayBuffer()
+    }
+    if (typeof FileReader !== "undefined") {
+      return await new Promise<ArrayBuffer | null>((resolve) => {
+        const reader = new FileReader()
+        reader.onload = () =>
+          resolve(reader.result instanceof ArrayBuffer ? reader.result : null)
+        reader.onerror = () => resolve(null)
+        reader.readAsArrayBuffer(blob)
+      })
+    }
+    if (typeof Response !== "undefined") {
+      return await new Response(blob).arrayBuffer()
+    }
+    return null
+  }
+  const tag = Object.prototype.toString.call(value)
+  if (tag === "[object ArrayBuffer]" && typeof (value as any).slice === "function") {
+    return (value as any).slice(0)
+  }
+  if (Array.isArray(value) && value.every((entry) => typeof entry === "number")) {
+    return new Uint8Array(value).buffer
+  }
+  if (typeof value === "object") {
+    const record = value as Record<string, any>
+    if (
+      typeof record.type === "string" &&
+      record.type.toLowerCase() === "buffer" &&
+      Array.isArray(record.data)
+    ) {
+      return new Uint8Array(record.data).buffer
+    }
+    if (
+      typeof record.ok === "boolean" &&
+      Object.prototype.hasOwnProperty.call(record, "data")
+    ) {
+      const nested = await normalizeArrayBuffer(record.data)
+      if (nested) return nested
+    }
+    if (
+      typeof record.byteLength === "number" &&
+      typeof record.slice === "function"
+    ) {
+      try {
+        const sliced = record.slice(0)
+        if (
+          typeof SharedArrayBuffer !== "undefined" &&
+          sliced instanceof SharedArrayBuffer
+        ) {
+          return new Uint8Array(sliced).slice(0).buffer
+        }
+        return sliced
+      } catch {
+        // ignore and continue
+      }
+    }
+    if (typeof record.arrayBuffer === "function") {
+      return await record.arrayBuffer()
+    }
+    if (record.data !== undefined) {
+      const nested = await normalizeArrayBuffer(record.data)
+      if (nested) return nested
+    }
+    if (record.buffer !== undefined) {
+      const nested = await normalizeArrayBuffer(record.buffer)
+      if (nested) return nested
+    }
+    if (typeof record.length === "number") {
+      const maybeArray = Array.from(record as ArrayLike<unknown>)
+      if (maybeArray.length > 0 && maybeArray.every((entry) => typeof entry === "number")) {
+        return new Uint8Array(maybeArray).buffer
+      }
+    }
+  }
+  return null
+}
+
+type TldwSpeechTransportError = Error & {
+  status?: number
+  code?: string
+  details?: unknown
+}
+
+const readErrorMetadata = (
+  response: Record<string, any>,
+  key: "code" | "name"
+): string | undefined => {
+  const details = response.details ?? response.data
+  const nested =
+    details && typeof details === "object"
+      ? (details as Record<string, unknown>)[key]
+      : undefined
+  const value = response[key] ?? nested
+  if (typeof value !== "string") return undefined
+  const trimmed = value.trim()
+  return /^[A-Za-z][A-Za-z0-9_.-]{0,79}$/.test(trimmed)
+    ? trimmed
+    : undefined
+}
+
+const createSpeechTransportError = (
+  response: Record<string, any>
+): TldwSpeechTransportError => {
+  const status =
+    typeof response.status === "number" && Number.isFinite(response.status)
+      ? response.status
+      : undefined
+  const fallback = `TTS request failed: ${status ?? 0}`
+  const rawMessage =
+    typeof response.error === "string" && response.error.trim()
+      ? response.error
+      : fallback
+  const message = sanitizeServerErrorMessage(rawMessage, fallback)
+  const suppliedName = readErrorMetadata(response, "name")
+  const suppliedCode = readErrorMetadata(response, "code")
+  const isAbort =
+    suppliedName === "AbortError" ||
+    suppliedCode === "REQUEST_ABORTED" ||
+    rawMessage.toLowerCase().includes("abort")
+  const error = new Error(message) as TldwSpeechTransportError
+  error.name = isAbort ? "AbortError" : suppliedName || error.name
+  error.status = isAbort ? status ?? 0 : status
+  error.code = isAbort ? "REQUEST_ABORTED" : suppliedCode
+  const rawDetails = Object.prototype.hasOwnProperty.call(response, "details")
+    ? response.details
+    : response.data
+  if (rawDetails !== undefined) {
+    error.details = sanitizeResponseData(rawDetails)
+  }
+  return error
+}
+
+export const readResponseHeader = (headers: unknown, name: string): string | undefined => {
+  if (!headers) return undefined
+  const getter = (headers as { get?: (key: string) => unknown }).get
+  if (typeof getter === "function") {
+    const value = getter.call(headers, name) ?? getter.call(headers, name.toLowerCase())
+    if (value != null) return String(value)
+  }
+  if (Array.isArray(headers)) {
+    for (const entry of headers) {
+      if (
+        Array.isArray(entry) &&
+        String(entry[0]).toLowerCase() === name.toLowerCase()
+      ) {
+        return entry[1] == null ? undefined : String(entry[1])
+      }
+    }
+    return undefined
+  }
+  if (typeof headers === "object") {
+    for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
+      if (key.toLowerCase() === name.toLowerCase()) {
+        return value == null ? undefined : String(value)
+      }
+    }
+  }
+  return undefined
 }
 
 export const modelsAudioMethods = {
@@ -210,12 +590,18 @@ export const modelsAudioMethods = {
   },
 
   // Admin / diagnostics helpers
-  async getSystemStats(options?: { timeoutMs?: number }): Promise<any> {
+  async getSystemStats(options?: {
+    timeoutMs?: number;
+    configSnapshot?: TldwConfig;
+    abortSignal?: AbortSignal;
+  }): Promise<any> {
     return await bgRequest<any>({
       path: "/api/v1/admin/stats",
       method: "GET",
-      timeoutMs: options?.timeoutMs
-    })
+      ...(options?.configSnapshot ? { configSnapshot: options.configSnapshot } : {}),
+      ...(options?.abortSignal ? { abortSignal: options.abortSignal } : {}),
+      ...(options?.timeoutMs ? { timeoutMs: options.timeoutMs } : {})
+    });
   },
 
   async getMediaIngestionBudgetDiagnostics(params: {
@@ -232,31 +618,38 @@ export const modelsAudioMethods = {
     })
   },
 
-  async getLlamacppStatus(): Promise<any> {
+  async getLlamacppStatus(options?: LlamacppRequestOptions): Promise<any> {
     return await bgRequest<any>({
+      ...options,
       path: "/api/v1/llamacpp/status",
-      method: "GET"
+      method: "GET",
+      // 503 means the managed backend is deliberately not configured -
+      // callers surface that state in the UI; no console noise (#2896).
+      expectedStatuses: [503]
     })
   },
 
-  async listLlamacppModels(): Promise<any> {
+  async listLlamacppModels(options?: LlamacppRequestOptions): Promise<any> {
     return await bgRequest<any>({
+      ...options,
       path: "/api/v1/llamacpp/models",
       method: "GET"
     })
   },
 
-  async getLlamacppConfig(): Promise<LlamacppConfigResponse> {
+  async getLlamacppConfig(options?: LlamacppRequestOptions): Promise<LlamacppConfigResponse> {
     return await bgRequest<LlamacppConfigResponse>({
+      ...options,
       path: "/api/v1/llamacpp/config",
       method: "GET"
     })
   },
 
   async updateLlamacppConfig(
-    payload: LlamacppConfigUpdateRequest
+    payload: LlamacppConfigUpdateRequest, options?: LlamacppRequestOptions
   ): Promise<LlamacppConfigResponse> {
     return await bgRequest<LlamacppConfigResponse>({
+      ...options,
       path: "/api/v1/llamacpp/config",
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -265,9 +658,10 @@ export const modelsAudioMethods = {
   },
 
   async validateLlamacpp(
-    payload: LlamacppValidationRequest
+    payload: LlamacppValidationRequest, options?: LlamacppRequestOptions
   ): Promise<LlamacppValidationResponse> {
     return await bgRequest<LlamacppValidationResponse>({
+      ...options,
       path: "/api/v1/llamacpp/validate",
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -275,22 +669,25 @@ export const modelsAudioMethods = {
     })
   },
 
-  async getLlamacppInventory(): Promise<LlamacppInventoryResponse> {
+  async getLlamacppInventory(options?: LlamacppRequestOptions): Promise<LlamacppInventoryResponse> {
     return await bgRequest<LlamacppInventoryResponse>({
+      ...options,
       path: "/api/v1/llamacpp/inventory",
       method: "GET"
     })
   },
 
-  async getLlamacppAssets(): Promise<LlamacppAssetsResponse> {
+  async getLlamacppAssets(options?: LlamacppRequestOptions): Promise<LlamacppAssetsResponse> {
     return await bgRequest<LlamacppAssetsResponse>({
+      ...options,
       path: "/api/v1/llamacpp/assets",
       method: "GET"
     })
   },
 
-  async registerLlamacppModelPath(path: string): Promise<LlamacppInventoryItem> {
+  async registerLlamacppModelPath(path: string, options?: LlamacppRequestOptions): Promise<LlamacppInventoryItem> {
     return await bgRequest<LlamacppInventoryItem>({
+      ...options,
       path: "/api/v1/llamacpp/models/register-path",
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -298,8 +695,9 @@ export const modelsAudioMethods = {
     })
   },
 
-  async registerLlamacppAssetPath(path: string): Promise<LlamacppAsset> {
+  async registerLlamacppAssetPath(path: string, options?: LlamacppRequestOptions): Promise<LlamacppAsset> {
     return await bgRequest<LlamacppAsset>({
+      ...options,
       path: "/api/v1/llamacpp/assets/register-path",
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -307,8 +705,9 @@ export const modelsAudioMethods = {
     })
   },
 
-  async importLlamacppAssetFolder(path: string): Promise<LlamacppAsset> {
+  async importLlamacppAssetFolder(path: string, options?: LlamacppRequestOptions): Promise<LlamacppAsset> {
     return await bgRequest<LlamacppAsset>({
+      ...options,
       path: "/api/v1/llamacpp/assets/import-folder",
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -317,9 +716,10 @@ export const modelsAudioMethods = {
   },
 
   async previewLlamacppAssetFolder(
-    path: string
+    path: string, options?: LlamacppRequestOptions
   ): Promise<LlamacppAssetImportPreviewResponse> {
     return await bgRequest<LlamacppAssetImportPreviewResponse>({
+      ...options,
       path: "/api/v1/llamacpp/assets/import-folder/preview",
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -328,9 +728,10 @@ export const modelsAudioMethods = {
   },
 
   async startLlamacppAssetDownload(
-    payload: LlamacppAssetDownloadRequest
+    payload: LlamacppAssetDownloadRequest, options?: LlamacppRequestOptions
   ): Promise<LlamacppAcquisitionJobResponse> {
     return await bgRequest<LlamacppAcquisitionJobResponse>({
+      ...options,
       path: "/api/v1/llamacpp/assets/downloads",
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -338,26 +739,29 @@ export const modelsAudioMethods = {
     })
   },
 
-  async listLlamacppAssetDownloads(): Promise<LlamacppAcquisitionJobListResponse> {
+  async listLlamacppAssetDownloads(options?: LlamacppRequestOptions): Promise<LlamacppAcquisitionJobListResponse> {
     return await bgRequest<LlamacppAcquisitionJobListResponse>({
+      ...options,
       path: "/api/v1/llamacpp/assets/downloads",
       method: "GET"
     })
   },
 
   async getLlamacppAssetDownload(
-    jobId: string | number
+    jobId: string | number, options?: LlamacppRequestOptions
   ): Promise<LlamacppAcquisitionJobResponse> {
     return await bgRequest<LlamacppAcquisitionJobResponse>({
+      ...options,
       path: `/api/v1/llamacpp/assets/downloads/${encodeURIComponent(String(jobId))}`,
       method: "GET"
     })
   },
 
   async cancelLlamacppAssetDownload(
-    jobId: string | number
+    jobId: string | number, options?: LlamacppRequestOptions
   ): Promise<LlamacppAcquisitionJobResponse> {
     return await bgRequest<LlamacppAcquisitionJobResponse>({
+      ...options,
       path: `/api/v1/llamacpp/assets/downloads/${encodeURIComponent(String(jobId))}`,
       method: "DELETE"
     })
@@ -365,9 +769,10 @@ export const modelsAudioMethods = {
 
   async startLlamacppServer(
     modelFilename: string,
-    serverArgs?: Record<string, any>
+    serverArgs?: Record<string, any>, options?: LlamacppRequestOptions
   ): Promise<any> {
     return await bgRequest<any>({
+      ...options,
       path: "/api/v1/llamacpp/start_server",
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -380,9 +785,10 @@ export const modelsAudioMethods = {
 
   async startLlamacppModel(
     modelId: string,
-    serverArgs?: Record<string, unknown>
+    serverArgs?: Record<string, unknown>, options?: LlamacppRequestOptions
   ): Promise<Record<string, unknown>> {
     return await bgRequest<Record<string, unknown>>({
+      ...options,
       path: "/api/v1/llamacpp/start-by-model",
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -393,8 +799,9 @@ export const modelsAudioMethods = {
     })
   },
 
-  async stopLlamacppServer(): Promise<any> {
+  async stopLlamacppServer(options?: LlamacppRequestOptions): Promise<any> {
     return await bgRequest<any>({
+      ...options,
       path: "/api/v1/llamacpp/stop_server",
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -402,8 +809,9 @@ export const modelsAudioMethods = {
     })
   },
 
-  async useLlamacppInChat(): Promise<LlamacppUseInChatResponse> {
+  async useLlamacppInChat(options?: LlamacppRequestOptions): Promise<LlamacppUseInChatResponse> {
     return await bgRequest<LlamacppUseInChatResponse>({
+      ...options,
       path: "/api/v1/llamacpp/use-in-chat",
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -411,25 +819,28 @@ export const modelsAudioMethods = {
     })
   },
 
-  async tailLlamacppLogs(lines?: number): Promise<LlamacppLogTailResponse> {
+  async tailLlamacppLogs(lines?: number, options?: LlamacppRequestOptions): Promise<LlamacppLogTailResponse> {
     const query = buildQuery(lines === undefined ? {} : { lines })
     return await bgRequest<LlamacppLogTailResponse>({
+      ...options,
       path: `/api/v1/llamacpp/logs/tail${query}`,
       method: "GET"
     })
   },
 
-  async listLlamacppProfiles(): Promise<LlamacppProfileListResponse> {
+  async listLlamacppProfiles(options?: LlamacppRequestOptions): Promise<LlamacppProfileListResponse> {
     return await bgRequest<LlamacppProfileListResponse>({
+      ...options,
       path: "/api/v1/llamacpp/profiles",
       method: "GET"
     })
   },
 
   async createLlamacppProfile(
-    payload: LlamacppProfileCreateRequest
+    payload: LlamacppProfileCreateRequest, options?: LlamacppRequestOptions
   ): Promise<LlamacppProfile> {
     return await bgRequest<LlamacppProfile>({
+      ...options,
       path: "/api/v1/llamacpp/profiles",
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -439,9 +850,10 @@ export const modelsAudioMethods = {
 
   async updateLlamacppProfile(
     profileId: string,
-    payload: LlamacppProfileUpdateRequest
+    payload: LlamacppProfileUpdateRequest, options?: LlamacppRequestOptions
   ): Promise<LlamacppProfile> {
     return await bgRequest<LlamacppProfile>({
+      ...options,
       path: `/api/v1/llamacpp/profiles/${encodeURIComponent(profileId)}`,
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -450,18 +862,20 @@ export const modelsAudioMethods = {
   },
 
   async deleteLlamacppProfile(
-    profileId: string
+    profileId: string, options?: LlamacppRequestOptions
   ): Promise<{ profile_id: string; deleted: boolean }> {
     return await bgRequest<{ profile_id: string; deleted: boolean }>({
+      ...options,
       path: `/api/v1/llamacpp/profiles/${encodeURIComponent(profileId)}`,
       method: "DELETE"
     })
   },
 
   async startLlamacppProfile(
-    profileId: string
+    profileId: string, options?: LlamacppRequestOptions
   ): Promise<LlamacppLifecycleActionResponse> {
     return await bgRequest<LlamacppLifecycleActionResponse>({
+      ...options,
       path: `/api/v1/llamacpp/profiles/${encodeURIComponent(profileId)}/start`,
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -470,9 +884,10 @@ export const modelsAudioMethods = {
   },
 
   async stopLlamacppProfile(
-    profileId: string
+    profileId: string, options?: LlamacppRequestOptions
   ): Promise<LlamacppLifecycleActionResponse> {
     return await bgRequest<LlamacppLifecycleActionResponse>({
+      ...options,
       path: `/api/v1/llamacpp/profiles/${encodeURIComponent(profileId)}/stop`,
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -481,9 +896,10 @@ export const modelsAudioMethods = {
   },
 
   async pauseLlamacppProfile(
-    profileId: string
+    profileId: string, options?: LlamacppRequestOptions
   ): Promise<LlamacppLifecycleActionResponse> {
     return await bgRequest<LlamacppLifecycleActionResponse>({
+      ...options,
       path: `/api/v1/llamacpp/profiles/${encodeURIComponent(profileId)}/pause`,
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -492,9 +908,10 @@ export const modelsAudioMethods = {
   },
 
   async resumeLlamacppProfile(
-    profileId: string
+    profileId: string, options?: LlamacppRequestOptions
   ): Promise<LlamacppLifecycleActionResponse> {
     return await bgRequest<LlamacppLifecycleActionResponse>({
+      ...options,
       path: `/api/v1/llamacpp/profiles/${encodeURIComponent(profileId)}/resume`,
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -503,9 +920,10 @@ export const modelsAudioMethods = {
   },
 
   async useLlamacppProfileInChat(
-    profileId: string
+    profileId: string, options?: LlamacppRequestOptions
   ): Promise<LlamacppUseInChatResponse> {
     return await bgRequest<LlamacppUseInChatResponse>({
+      ...options,
       path: `/api/v1/llamacpp/profiles/${encodeURIComponent(profileId)}/use-in-chat`,
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -513,8 +931,9 @@ export const modelsAudioMethods = {
     })
   },
 
-  async listLlamacppInstances(): Promise<LlamacppRuntimeListResponse> {
+  async listLlamacppInstances(options?: LlamacppRequestOptions): Promise<LlamacppRuntimeListResponse> {
     return await bgRequest<LlamacppRuntimeListResponse>({
+      ...options,
       path: "/api/v1/llamacpp/instances",
       method: "GET"
     })
@@ -522,17 +941,19 @@ export const modelsAudioMethods = {
 
   async tailLlamacppInstanceLogs(
     profileId: string,
-    lines?: number
+    lines?: number, options?: LlamacppRequestOptions
   ): Promise<LlamacppLogTailResponse> {
     const query = buildQuery(lines === undefined ? {} : { lines })
     return await bgRequest<LlamacppLogTailResponse>({
+      ...options,
       path: `/api/v1/llamacpp/instances/${encodeURIComponent(profileId)}/logs/tail${query}`,
       method: "GET"
     })
   },
 
-  async getLlamacppHardware(): Promise<LlamacppHardwareSnapshotResponse> {
+  async getLlamacppHardware(options?: LlamacppRequestOptions): Promise<LlamacppHardwareSnapshotResponse> {
     return await bgRequest<LlamacppHardwareSnapshotResponse>({
+      ...options,
       path: "/api/v1/llamacpp/hardware",
       method: "GET"
     })
@@ -704,7 +1125,9 @@ export const modelsAudioMethods = {
     audioFile: File | Blob,
     options?: any
   ): Promise<any> {
+    options?.signal?.throwIfAborted()
     await this.ensureConfigForRequest(true)
+    options?.signal?.throwIfAborted()
     const fields: Record<string, any> = {}
     if (options) {
       if (options.model != null) fields.model = options.model
@@ -735,27 +1158,35 @@ export const modelsAudioMethods = {
       }
     }
     const data = await audioFile.arrayBuffer()
+    options?.signal?.throwIfAborted()
     const name = (typeof File !== 'undefined' && audioFile instanceof File && (audioFile as File).name) ? (audioFile as File).name : 'audio'
     const type = (audioFile as any)?.type || 'application/octet-stream'
-    return await this.upload<any>({ path: '/api/v1/audio/transcriptions', method: 'POST', fields, file: { name, type, data } })
+    // Local ASR can exceed the generic ten-second request budget.
+    return await this.upload<any>({ path: '/api/v1/audio/transcriptions', method: 'POST', ...requestScopeFields(options?.requestScope), abortSignal: options?.signal, timeoutMs: options?.timeoutMs ?? 180000, fields, file: { name, type, data } })
   },
 
   async synthesizeSpeech(
     this: TldwApiClientCore,
     text: string,
-    options?: {
-      voice?: string
-      model?: string
-      responseFormat?: string
-      speed?: number
-      language?: string
-      normalizationOptions?: Record<string, any>
-      extraParams?: Record<string, any>
-      stream?: boolean
-      signal?: AbortSignal
-    }
+    options?: TldwSpeechOptions
   ): Promise<ArrayBuffer> {
-    await this.ensureConfigForRequest(true)
+    const result = await modelsAudioMethods.synthesizeSpeechDetailed.call(
+      this,
+      text,
+      options
+    )
+    return result.buffer
+  },
+
+  async synthesizeSpeechDetailed(
+    this: TldwApiClientCore,
+    text: string,
+    options?: TldwSpeechOptions
+  ): Promise<TldwSpeechDetailedResult> {
+    if (options?.returnDownloadLink && options.stream === true) {
+      throw new Error("Stored speech requires non-streaming audio.")
+    }
+    const config = options?.requestScope?.config ?? await this.ensureConfigForRequest(true)
     const body: Record<string, any> = { input: text, text }
     if (options?.voice) body.voice = options.voice
     if (options?.model) body.model = options.model
@@ -767,6 +1198,14 @@ export const modelsAudioMethods = {
     }
     if (options?.extraParams) body.extra_params = options.extraParams
     if (options?.stream != null) body.stream = options.stream
+    if (options?.returnDownloadLink) {
+      body.return_download_link = true
+      body.stream = false
+    }
+    const negotiatedScope =
+      options?.backend && await supportsExplicitTtsBackend(this, config, options)
+        ? getTtsCapabilityScope(config)
+        : undefined
     const accept = (() => {
       switch ((options?.responseFormat || "").trim().toLowerCase()) {
         case "wav":
@@ -790,99 +1229,54 @@ export const modelsAudioMethods = {
           return "audio/mpeg"
       }
     })()
-    const data = await this.request<any>({
-      path: "/api/v1/audio/speech",
-      method: "POST",
-      headers: { Accept: accept },
-      body,
-      responseType: "arrayBuffer",
-      abortSignal: options?.signal
-    })
-
-    const normalizeArrayBuffer = async (value: unknown): Promise<ArrayBuffer | null> => {
-      if (!value) return null
-      if (value instanceof ArrayBuffer) return value
-      if (typeof SharedArrayBuffer !== "undefined" && value instanceof SharedArrayBuffer) {
-        return new Uint8Array(value).slice(0).buffer
-      }
-      if (ArrayBuffer.isView(value)) {
-        const view = value as ArrayBufferView
+    const buildRequest = (dispatchConfig: TldwConfig) => {
+        const dispatchBody = { ...body }
         if (
-          typeof SharedArrayBuffer !== "undefined" &&
-          view.buffer instanceof SharedArrayBuffer
+          negotiatedScope &&
+          getTtsCapabilityScope(dispatchConfig) === negotiatedScope
         ) {
-          const copy = new Uint8Array(view.byteLength)
-          copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength))
-          return copy.buffer
+          dispatchBody.backend = options?.backend
+          dispatchBody.allow_fallback = options?.allowFallback ?? true
         }
-        if (view.buffer instanceof ArrayBuffer) {
-          return view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength)
-        }
-      }
-      if (typeof Blob !== "undefined" && value instanceof Blob) {
-        return await value.arrayBuffer()
-      }
-      const tag = Object.prototype.toString.call(value)
-      if (tag === "[object ArrayBuffer]" && typeof (value as any).slice === "function") {
-        return (value as any).slice(0)
-      }
-      if (Array.isArray(value) && value.every((entry) => typeof entry === "number")) {
-        return new Uint8Array(value).buffer
-      }
-      if (typeof value === "object") {
-        const record = value as Record<string, any>
-        if (
-          typeof record.type === "string" &&
-          record.type.toLowerCase() === "buffer" &&
-          Array.isArray(record.data)
-        ) {
-          return new Uint8Array(record.data).buffer
-        }
-        if (
-          typeof record.ok === "boolean" &&
-          Object.prototype.hasOwnProperty.call(record, "data")
-        ) {
-          const nested = await normalizeArrayBuffer(record.data)
-          if (nested) return nested
-        }
-        if (
-          typeof record.byteLength === "number" &&
-          typeof record.slice === "function"
-        ) {
-          try {
-            const sliced = record.slice(0)
-            if (
-              typeof SharedArrayBuffer !== "undefined" &&
-              sliced instanceof SharedArrayBuffer
-            ) {
-              return new Uint8Array(sliced).slice(0).buffer
-            }
-            return sliced
-          } catch {
-            // ignore and continue
-          }
-        }
-        if (typeof record.arrayBuffer === "function") {
-          return await record.arrayBuffer()
-        }
-        if (record.data !== undefined) {
-          const nested = await normalizeArrayBuffer(record.data)
-          if (nested) return nested
-        }
-        if (record.buffer !== undefined) {
-          const nested = await normalizeArrayBuffer(record.buffer)
-          if (nested) return nested
-        }
-        if (typeof record.length === "number") {
-          const maybeArray = Array.from(record as ArrayLike<unknown>)
-          if (maybeArray.length > 0 && maybeArray.every((entry) => typeof entry === "number")) {
-            return new Uint8Array(maybeArray).buffer
-          }
+        const cfgTtsTimeout = Number(
+          (dispatchConfig as any)?.ttsRequestTimeoutMs
+        )
+        const timeoutMs =
+          options?.timeoutMs ??
+          (Number.isFinite(cfgTtsTimeout) && cfgTtsTimeout > 0
+            ? cfgTtsTimeout
+            : 120000)
+        return {
+          path: "/api/v1/audio/speech",
+          method: "POST",
+          headers: { Accept: accept },
+          body: dispatchBody,
+          responseType: "arrayBuffer" as const,
+          abortSignal: options?.signal,
+          timeoutMs,
+          returnResponse: true
         }
       }
-      return null
+    const response = options?.requestScope
+      ? await bgRequest<unknown>({ ...buildRequest(config), ...requestScopeFields(options.requestScope),
+          path: "/api/v1/audio/speech", method: "POST",
+          headers: { Accept: accept, ...requestScopeFields(options.requestScope).headers } })
+      : await this.requestWithCurrentConfig<any>(buildRequest, true)
+    const responseRecord =
+      response &&
+      typeof response === "object" &&
+      !ArrayBuffer.isView(response) &&
+      !(response instanceof ArrayBuffer) &&
+      !(typeof Blob !== "undefined" && response instanceof Blob) &&
+      (Object.prototype.hasOwnProperty.call(response, "data") ||
+        Object.prototype.hasOwnProperty.call(response, "headers") ||
+        Object.prototype.hasOwnProperty.call(response, "ok"))
+        ? (response as Record<string, any>)
+        : null
+    if (responseRecord?.ok === false) {
+      throw createSpeechTransportError(responseRecord)
     }
-
+    const data = responseRecord ? responseRecord.data : response
     const normalized = await normalizeArrayBuffer(data)
     if (!normalized) {
       // eslint-disable-next-line no-console
@@ -920,7 +1314,32 @@ export const modelsAudioMethods = {
       }
       throw new Error("TTS returned an invalid audio buffer.")
     }
-    return normalized
+    const actualBackend = readResponseHeader(
+      responseRecord?.headers,
+      "X-TLDW-TTS-Backend"
+    )?.trim() || undefined
+    const fallbackHeader = readResponseHeader(
+      responseRecord?.headers,
+      "X-TLDW-TTS-Fallback-Used"
+    )
+    let generatedFileId: number | undefined
+    if (options?.returnDownloadLink) {
+      const id = readResponseHeader(responseRecord?.headers, "X-Generated-File-Id")?.trim() || ""
+      generatedFileId = Number(id)
+      if (!/^[1-9][0-9]*$/.test(id) || !Number.isSafeInteger(generatedFileId)) {
+        throw new Error("Speech audio was not acknowledged as a saved file.")
+      }
+      const contentType = readResponseHeader(responseRecord?.headers, "Content-Type")?.trim().toLowerCase()
+      if (!normalized.byteLength || !contentType?.startsWith("audio/")) {
+        throw new Error("Stored speech did not return usable audio.")
+      }
+    }
+    return {
+      buffer: normalized,
+      actualBackend,
+      fallbackUsed: fallbackHeader?.trim().toLowerCase() === "true",
+      ...(options?.returnDownloadLink ? { generatedFileId } : {})
+    }
   },
 
   async createTtsJob(payload: {
@@ -932,6 +1351,8 @@ export const modelsAudioMethods = {
     lang_code?: string
     normalization_options?: Record<string, any>
     extra_params?: Record<string, any>
+    backend?: string
+    allow_fallback?: boolean
   }): Promise<{ job_id: number; status: string }> {
     return await bgRequest<{ job_id: number; status: string }>({
       path: "/api/v1/audio/speech/jobs",

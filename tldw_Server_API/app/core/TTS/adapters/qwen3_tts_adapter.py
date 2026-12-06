@@ -19,7 +19,7 @@ from loguru import logger
 
 from ..audio_utils import (
     analyze_audio_signal,
-    crossfade_audio,
+    crossfade_audio_parts,
     split_text_into_chunks,
     trim_trailing_silence,
 )
@@ -32,7 +32,7 @@ from ..tts_exceptions import (
     TTSStreamingError,
     TTSValidationError,
 )
-from ..utils import parse_bool, resolve_qwen3_runtime_name
+from ..utils import hold_tts_engine, parse_bool, resolve_qwen3_runtime_name, tts_model_load_lock
 from .base import (
     AudioFormat,
     TTSAdapter,
@@ -175,7 +175,6 @@ class Qwen3TTSAdapter(TTSAdapter):
         self._runtime_impl: Qwen3Runtime | None = None
         self._pipeline_builders: list[tuple[str, Callable[[str], Any]]] = []
         self._pipelines: dict[str, Any] = {}
-        self._pipeline_lock = asyncio.Lock()
         self._audio_normalizer = AudioNormalizer()
         self._model_aliases = {
             self.MODEL_CUSTOMVOICE_17B.lower(): self.MODEL_CUSTOMVOICE_17B,
@@ -384,7 +383,9 @@ class Qwen3TTSAdapter(TTSAdapter):
 
     def _should_chunk_text(self, text: str, extras: dict[str, Any]) -> tuple[bool, int, int, int, int]:
         enabled, target, max_chars, min_chars, crossfade_ms = self._resolve_chunking_params(extras)
-        if not enabled:
+        if self._capabilities and self._capabilities.max_text_length > 0:
+            max_chars = min(max_chars, self._capabilities.max_text_length)
+        if not enabled or max_chars <= 0:
             return False, target, max_chars, min_chars, crossfade_ms
         if not text:
             return False, target, max_chars, min_chars, crossfade_ms
@@ -486,13 +487,14 @@ class Qwen3TTSAdapter(TTSAdapter):
         except ImportError:
             return self.dtype
         mapping = {
-            "float16": torch.float16,
-            "fp16": torch.float16,
-            "bfloat16": torch.bfloat16,
-            "bf16": torch.bfloat16,
-            "float32": torch.float32,
-            "fp32": torch.float32,
+            "float16": getattr(torch, "float16", None),
+            "fp16": getattr(torch, "float16", None),
+            "bfloat16": getattr(torch, "bfloat16", None),
+            "bf16": getattr(torch, "bfloat16", None),
+            "float32": getattr(torch, "float32", None),
+            "fp32": getattr(torch, "float32", None),
         }
+        mapping = {key: value for key, value in mapping.items() if value is not None}
         return mapping.get(dtype, self.dtype)
 
     def _build_model_kwargs(self, model_id: str) -> dict[str, Any]:
@@ -634,10 +636,10 @@ class Qwen3TTSAdapter(TTSAdapter):
         load_id = self.model_path or model_id
         if load_id in self._pipelines:
             return self._pipelines[load_id]
-        async with self._pipeline_lock:
+        async with hold_tts_engine(tts_model_load_lock(self.provider_key, str(load_id))) as run:
             if load_id in self._pipelines:
                 return self._pipelines[load_id]
-            pipeline = await asyncio.to_thread(self._build_pipeline, load_id)
+            pipeline = await run(self._build_pipeline, load_id)
             self._pipelines[load_id] = pipeline
             # Register pipeline with resource manager for cache tracking (best-effort)
             try:
@@ -1267,11 +1269,7 @@ class Qwen3TTSAdapter(TTSAdapter):
                             params=check_params,
                         )
                     audio_parts.append(part)
-                merged = audio_parts[0]
-                for part in audio_parts[1:]:
-                    merged = crossfade_audio(
-                        merged, part, sample_rate=self.sample_rate, crossfade_ms=crossfade_ms
-                    )
+                merged = crossfade_audio_parts(audio_parts, self.sample_rate, crossfade_ms)
                 return self._apply_audio_checks(
                     merged,
                     request.text,
@@ -1519,7 +1517,6 @@ class Qwen3TTSAdapter(TTSAdapter):
                 pcm_audio = await self._generate_pcm(request, resolved_model)
                 audio_bytes = await self.convert_audio_format(
                     pcm_audio,
-                    source_format=AudioFormat.PCM,
                     target_format=request.format,
                     sample_rate=self.sample_rate,
                 )
@@ -1546,7 +1543,6 @@ class Qwen3TTSAdapter(TTSAdapter):
         pcm_audio = await self._generate_pcm(request, resolved_model)
         audio_bytes = await self.convert_audio_format(
             pcm_audio,
-            source_format=AudioFormat.PCM,
             target_format=request.format,
             sample_rate=self.sample_rate,
         )

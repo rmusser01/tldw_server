@@ -319,7 +319,7 @@ def finalize_session(
         artifacts = artifact_service.generate_final_artifacts(
             session_id=session_id,
             transcript_text=payload.transcript_text,
-            include=list(payload.include) if payload.include else None,
+            include=list(payload.include) if payload.include is not None else None,
         )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Meeting session not found") from exc
@@ -474,6 +474,8 @@ async def stream_session_ws(
     session_id: str,
     meetings_db: MeetingsDatabase = Depends(get_meetings_db_for_websocket),
 ) -> None:
+    # Authentication, including the shared cookie WebSocket resolver, runs in
+    # get_meetings_db_for_websocket before this handler can accept the socket.
     session_service = MeetingSessionService(db=meetings_db)
     events_service = MeetingEventsService(db=meetings_db)
 

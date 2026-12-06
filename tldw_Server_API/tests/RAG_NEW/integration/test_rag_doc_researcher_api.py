@@ -61,13 +61,50 @@ def client_with_overrides(monkeypatch, auth_headers):
         fastapi_app.dependency_overrides.clear()
 
 
+def test_ieee_references_number_sources_while_inline_markers_identify_chunks(client_with_overrides, monkeypatch):
+    from tldw_Server_API.app.api.v1.endpoints import rag_unified
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
+    from tldw_Server_API.app.core.RAG.rag_service.types import Document
+
+    documents = [
+        Document(id=chunk, source_document_id=source, content=f"Evidence from {chunk}.",
+                 score=1 - i / 10, metadata={"title": source.title()})
+        for i, (chunk, source) in enumerate([
+            ("map-2", "atlas"), ("book-1", "handbook"), ("map-7", "atlas"), ("letter-3", "archive")
+        ])
+    ]
+
+    class Retriever:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def retrieve(self, *args, **kwargs):
+            return documents
+
+    monkeypatch.setattr(rag_unified, "MultiDatabaseRetriever", Retriever)
+    monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", Retriever)
+    response = client_with_overrides.post("/api/v1/rag/search", json={
+        "query": "evidence", "sources": ["media_db"], "search_mode": "fts", "top_k": 4,
+        "enable_cache": False, "enable_citations": True, "citation_style": "ieee",
+        "enable_chunk_citations": True, "enable_evidence_chains": False,
+        "enable_generation": False, "enable_query_classification": False,
+        "enable_pre_retrieval_clarification": False, "enable_reranking": False,
+    })
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["academic_citations"] == ['[1] "Atlas".', '[2] "Handbook".', '[3] "Archive".']
+    assert result["metadata"]["citation_map"] == {"atlas": ["map-2", "map-7"], "handbook": ["book-1"], "archive": ["letter-3"]}
+    assert result["metadata"]["inline_citations"] == {"[1]": "map-2", "[2]": "book-1", "[3]": "map-7", "[4]": "letter-3"}
+
+
 def test_rag_search_doc_researcher_flags(client_with_overrides, monkeypatch):
     import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
     from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import UnifiedSearchResult
 
     captured: dict[str, object] = {}
 
-    async def _fake_unified_pipeline(**kwargs):  # noqa: ARG001
+    async def _fake_unified_pipeline(rcfg):  # noqa: ARG001
+        kwargs = rcfg.as_kwargs()
         captured.update(kwargs)
         return UnifiedSearchResult(
             documents=[],
@@ -88,7 +125,7 @@ def test_rag_search_doc_researcher_flags(client_with_overrides, monkeypatch):
             total_time=0.0,
         )
 
-    monkeypatch.setattr(rag_ep, "unified_rag_pipeline", _fake_unified_pipeline)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.run_rag_pipeline", _fake_unified_pipeline)
 
     payload = {
         "query": "alpha beta gamma",
@@ -366,7 +403,8 @@ def test_rag_search_endpoint_applies_search_agent_config_defaults(client_with_ov
 
     captured: dict[str, object] = {}
 
-    async def _fake_unified_pipeline(**kwargs):  # noqa: ARG001
+    async def _fake_unified_pipeline(rcfg):  # noqa: ARG001
+        kwargs = rcfg.as_kwargs()
         captured.update(kwargs)
         return UnifiedSearchResult(
             documents=[],
@@ -403,8 +441,8 @@ def test_rag_search_endpoint_applies_search_agent_config_defaults(client_with_ov
         }
         return values.get(key, default)
 
-    monkeypatch.setattr(rag_ep, "get_config_value", _fake_get_config_value)
-    monkeypatch.setattr(rag_ep, "unified_rag_pipeline", _fake_unified_pipeline)
+    monkeypatch.setattr("tldw_Server_API.app.core.config.get_config_value", _fake_get_config_value)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.run_rag_pipeline", _fake_unified_pipeline)
 
     for env_key in (
         "SEARCH_QUERY_CLASSIFICATION",

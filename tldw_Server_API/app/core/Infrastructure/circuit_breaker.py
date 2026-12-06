@@ -129,6 +129,10 @@ class CircuitBreakerConfig:
     """Exception type(s) that count as circuit-breaker failures.
     Exceptions *not* matching this are always re-raised without recording."""
 
+    ignored_exceptions: type | tuple = ()
+    """Exception type(s) re-raised without being recorded as a failure or a success:
+    they say nothing about the dependency's health (a per-user quota refusal, say)."""
+
     # Rolling-window mode (disabled when window_size == 0)
     window_size: int = 0
     """Rolling-window size.  ``0`` = counter mode; ``>0`` = rolling-window."""
@@ -314,6 +318,11 @@ class CircuitBreaker:
 
         self.name = name
         self.config = config
+        if state_store is not None and config.window_size > 0:
+            raise ValueError(
+                "Persistent rolling-window circuit breakers are not supported "
+                "until window state is stored in the shared registry"
+            )
 
         # Resolve metrics labels
         self._category = config.category or ""
@@ -344,9 +353,6 @@ class CircuitBreaker:
 
         # Thread safety (sync path)
         self._lock = threading.RLock()
-
-        # Async lock (lazy-initialized per event-loop)
-        self._async_lock: asyncio.Lock | None = None
 
         # Optional persistent shared storage state
         self._state_store: _RegistryDB | None = state_store
@@ -745,6 +751,11 @@ class CircuitBreaker:
 
     def _attach_state_store(self, state_store: _RegistryDB, *, sync_interval: float = 0.0) -> None:
         with self._lock:
+            if self.config.window_size > 0:
+                raise ValueError(
+                    "Persistent rolling-window circuit breakers are not supported "
+                    "until window state is stored in the shared registry"
+                )
             self._state_store = state_store
             self._store_sync_interval = max(0.0, float(sync_interval))
             self._state_store_version = 0
@@ -813,7 +824,9 @@ class CircuitBreaker:
         try:
             result = func(*args, **kwargs)
         except BaseException as exc:
-            if isinstance(exc, self.config.expected_exception):
+            if isinstance(exc, self.config.expected_exception) and not isinstance(
+                exc, self.config.ignored_exceptions
+            ):
                 with self._lock:
                     self._on_failure(exc)
             raise
@@ -858,7 +871,9 @@ class CircuitBreaker:
                 self._emit_timeout()
             raise
         except BaseException as exc:
-            if isinstance(exc, self.config.expected_exception):
+            if isinstance(exc, self.config.expected_exception) and not isinstance(
+                exc, self.config.ignored_exceptions
+            ):
                 with self._lock:
                     self._on_failure(exc)
             raise

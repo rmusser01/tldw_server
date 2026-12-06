@@ -6,7 +6,8 @@ const mocks = vi.hoisted(() => ({
   fetchWatchlistJobs: vi.fn(),
   fetchWatchlistOutputs: vi.fn(),
   fetchWatchlistRuns: vi.fn(),
-  fetchWatchlistSources: vi.fn()
+  fetchWatchlistSources: vi.fn(),
+  getLatestWatchlistBriefing: vi.fn()
 }))
 
 vi.mock("@/services/watchlists", () => ({
@@ -15,7 +16,8 @@ vi.mock("@/services/watchlists", () => ({
   fetchWatchlistJobs: (...args: unknown[]) => mocks.fetchWatchlistJobs(...args),
   fetchWatchlistOutputs: (...args: unknown[]) => mocks.fetchWatchlistOutputs(...args),
   fetchWatchlistRuns: (...args: unknown[]) => mocks.fetchWatchlistRuns(...args),
-  fetchWatchlistSources: (...args: unknown[]) => mocks.fetchWatchlistSources(...args)
+  fetchWatchlistSources: (...args: unknown[]) => mocks.fetchWatchlistSources(...args),
+  getLatestWatchlistBriefing: (...args: unknown[]) => mocks.getLatestWatchlistBriefing(...args)
 }))
 
 import {
@@ -29,6 +31,28 @@ import {
 describe("watchlists overview service", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.getLatestWatchlistBriefing.mockResolvedValue(null)
+  })
+
+  it.each([
+    ["paused:404", false, "degraded"],
+    ["error:404", false, "inactive"],
+    ["partial:extraction", true, "degraded"],
+    ["not_modified", true, "healthy"],
+    ["not_modified_backoff:3600", true, "healthy"]
+  ])("classifies %s (active %s) as %s", (status, active, bucket) => {
+    expect(
+      classifySourceHealth({
+        id: 9,
+        name: "Feed",
+        url: "https://feed.example",
+        source_type: "rss",
+        active,
+        tags: [],
+        status,
+        created_at: "2026-02-18T00:00:00Z"
+      })
+    ).toBe(bucket)
   })
 
   it("classifies source health from active flag and status", () => {
@@ -138,6 +162,7 @@ describe("watchlists overview service", () => {
           name: "Morning Digest",
           scope: {},
           active: true,
+          timezone: "America/Los_Angeles",
           created_at: "2026-02-18T00:00:00Z",
           next_run_at: "2026-02-20T08:00:00Z"
         },
@@ -223,6 +248,11 @@ describe("watchlists overview service", () => {
     expect(result.jobs.total).toBe(2)
     expect(result.jobs.active).toBe(1)
     expect(result.jobs.nextRunAt).toBe("2026-02-20T08:00:00Z")
+    expect(result.jobs.nextActiveJob).toEqual({
+      id: 10,
+      nextRunAt: "2026-02-20T08:00:00Z",
+      timezone: "America/Los_Angeles"
+    })
     expect(result.jobs.attention).toBe(0)
     expect(result.items.unread).toBe(42)
     expect(result.alerts.unread).toBe(3)
@@ -258,6 +288,7 @@ describe("watchlists overview service", () => {
       })
     ])
     expect(result.systemHealth).toBe("degraded")
+    expect(result.latestBriefing).toBeNull()
   })
 
   it("forwards selected Watchlist scope into aggregate fetches", async () => {
@@ -295,51 +326,87 @@ describe("watchlists overview service", () => {
       watchlist_id: 42,
       page: 1,
       size: 200
-    })
+    }, undefined)
     expect(mocks.fetchWatchlistJobs).toHaveBeenCalledWith({
       watchlist_id: 42,
       page: 1,
       size: 200
-    })
+    }, undefined)
     expect(mocks.fetchScrapedItems).toHaveBeenCalledWith({
       watchlist_id: 42,
       reviewed: false,
       page: 1,
       size: 1
-    })
+    }, undefined)
     expect(mocks.fetchWatchlistContentAlerts).toHaveBeenCalledWith(42, {
       status: "unread",
       page: 1,
       size: 1
-    })
+    }, undefined)
     expect(mocks.fetchWatchlistRuns).toHaveBeenNthCalledWith(1, {
       watchlist_id: 42,
       q: "running",
       page: 1,
       size: 1
-    })
+    }, undefined)
     expect(mocks.fetchWatchlistRuns).toHaveBeenNthCalledWith(2, {
       watchlist_id: 42,
       q: "pending",
       page: 1,
       size: 1
-    })
+    }, undefined)
     expect(mocks.fetchWatchlistRuns).toHaveBeenNthCalledWith(3, {
       watchlist_id: 42,
       q: "failed",
       page: 1,
       size: 5
-    })
+    }, undefined)
     expect(mocks.fetchWatchlistRuns).toHaveBeenNthCalledWith(4, {
       watchlist_id: 42,
       page: 1,
       size: 10
-    })
+    }, undefined)
     expect(mocks.fetchWatchlistOutputs).toHaveBeenCalledWith({
       watchlist_id: 42,
       page: 1,
       size: 100
-    })
+    }, undefined)
+    expect(mocks.getLatestWatchlistBriefing).toHaveBeenCalledWith({
+      watchlist_id: 42
+    }, undefined)
+  })
+
+  it("includes the latest briefing projection and surfaces request errors", async () => {
+    const emptyPage = { items: [], total: 0, has_more: false }
+    mocks.fetchWatchlistSources.mockResolvedValue(emptyPage)
+    mocks.fetchWatchlistJobs.mockResolvedValue(emptyPage)
+    mocks.fetchScrapedItems.mockResolvedValue(emptyPage)
+    mocks.fetchWatchlistContentAlerts.mockResolvedValue(emptyPage)
+    mocks.fetchWatchlistRuns.mockResolvedValue(emptyPage)
+    mocks.fetchWatchlistOutputs.mockResolvedValue(emptyPage)
+    const latestBriefing = {
+      occurrence_id: 31,
+      run_id: 123,
+      job_id: 7,
+      artifact_status: "ready",
+      delivery_status: "failed",
+      stages: {},
+      output: null,
+      audio: null,
+      editorial: {},
+      selection: {},
+      next_run_at: null,
+      recovery: { can_retry_delivery: true }
+    }
+    mocks.getLatestWatchlistBriefing.mockResolvedValueOnce(latestBriefing)
+
+    await expect(fetchWatchlistsOverviewData({ watchlist_id: 42 })).resolves.toEqual(
+      expect.objectContaining({ latestBriefing })
+    )
+
+    const networkError = new Error("offline")
+    mocks.getLatestWatchlistBriefing.mockRejectedValueOnce(networkError)
+    await expect(fetchWatchlistsOverviewData({ watchlist_id: 42 })).rejects.toBe(networkError)
   })
 
   it("marks source-error zero-item runs and failed audio outputs as attention", async () => {

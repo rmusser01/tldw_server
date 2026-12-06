@@ -1,12 +1,23 @@
 import React, { useState, useEffect, useRef } from "react"
+import { hasResearchWorkspaceMigrationTombstone, useWorkspaceStore } from "@/store/workspace"
+import { watchChatAccountChanges } from "@/services/chat-account-boundary"
+import { getStoredWorkspaceAudioRef, bindWorkspaceArtifactOrigin, hasWorkspaceArtifactOrigin, sameWorkspaceArtifactPayload, workspaceArtifactDraftPayload } from "@/store/workspace-artifact-codec"
+import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/services/service-prompts"
+import { persistWorkspaceArtifact, hasCanonicalArtifactWorkspace } from "@/services/workspace-artifact-persistence"
+import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
 import type { MessageInstance } from "antd/es/message/interface"
 import { tldwClient, type VisualStyleRecord } from "@/services/tldw/TldwApiClient"
+import type {
+  ResearchWorkspaceOutputStatusResponse,
+  WorkspaceArtifactApiResponse
+} from "@/services/tldw/domains/workspace-api"
 import { tldwModels, type ModelInfo } from "@/services/tldw"
 import { trackResearchWorkspaceTelemetry } from "@/utils/research-workspace-telemetry"
+import { parseProviderQualifiedModelSelection } from "@/utils/resolve-api-provider"
 import {
-  createQuestion,
-  createQuiz,
+  generateQuiz as generateQuizDrafts,
   type QuestionType,
+  type QuestionAdmin,
   type QuizGenerateSource
 } from "@/services/quizzes"
 import {
@@ -18,6 +29,10 @@ import {
   type FlashcardCreate,
   type FlashcardsGenerateRequest
 } from "@/services/flashcards"
+import {
+  generateResearchWorkspaceArtifact,
+  type ResearchWorkspaceArtifactType
+} from "@/services/researchWorkspaceArtifacts"
 import type { TFunction } from "i18next"
 import type {
   ArtifactReviewChecklistItem,
@@ -35,6 +50,7 @@ import {
   getWorkProductTemplate,
   type WorkProductTemplate
 } from "@/workspace-templates/work-product-templates"
+import { resolveSourceContentText } from "../../source-content-text"
 import {
   formatQuizQuestionsContent,
   type FlashcardDraft,
@@ -64,9 +80,12 @@ import {
 // ─────────────────────────────────────────────────────────────────────────────
 
 const STUDIO_GENERATION_RAG_TIMEOUT_MS = 120000
+const STUDIO_GENERATION_CHAT_TIMEOUT_MS = 180000
 const STUDIO_SOURCE_CHAR_LIMIT = 6000
 const STUDIO_TOTAL_SOURCE_CHAR_LIMIT = 18000
 const FLASHCARD_GENERATION_TEXT_LIMIT = 8000
+const MEDIA_OUTPUT_POLL_INTERVAL_MS = 1500
+const MEDIA_OUTPUT_POLL_TIMEOUT_MS = 5 * 60 * 1000
 
 const TEXT_FAILURE_SENTINELS: Partial<Record<ArtifactType, string[]>> = {
   summary: ["Summary generation failed"],
@@ -76,6 +95,82 @@ const TEXT_FAILURE_SENTINELS: Partial<Record<ArtifactType, string[]>> = {
   mindmap: ["Mind map generation failed"],
   slides: ["Slides generation failed"],
   data_table: ["Data table generation failed"]
+}
+
+const SLIDES_UNUSABLE_PRESENTATION_MESSAGE =
+  "Slides generation failed because the Slides API did not return a usable presentation."
+
+const GENERATED_ARTIFACT_PLACEHOLDER_TEXTS = new Set([
+  "invalid",
+  "slide goes here",
+  "slides go here",
+  "content goes here",
+  "this is a test",
+  "output goes here",
+  "text goes here",
+  "title goes here",
+  "summary goes here",
+  "report goes here",
+  "question goes here",
+  "answer goes here",
+  "front goes here",
+  "back goes here",
+  "term goes here",
+  "definition goes here",
+  "flashcard goes here",
+  "quiz goes here",
+  "option a",
+  "option b",
+  "option c",
+  "option d",
+  "choice a",
+  "choice b",
+  "choice c",
+  "choice d",
+  "table goes here",
+  "data goes here",
+  "script goes here",
+  "audio goes here",
+  "todo",
+  "tbd"
+])
+
+const isPlaceholderGeneratedText = (value: unknown): boolean => {
+  if (typeof value !== "string") return true
+  const normalized = value.trim().toLowerCase().replace(/\s+/g, " ")
+  return !normalized || GENERATED_ARTIFACT_PLACEHOLDER_TEXTS.has(normalized)
+}
+
+const isUsableGeneratedSlide = (slide: unknown): boolean => {
+  if (!isRecord(slide)) return false
+  const layout = typeof slide.layout === "string" ? slide.layout.toLowerCase() : ""
+  const titleOk = !isPlaceholderGeneratedText(slide.title)
+  const contentOk = !isPlaceholderGeneratedText(slide.content)
+  const notesOk = !isPlaceholderGeneratedText(slide.speaker_notes)
+  return layout === "title" ? titleOk || contentOk || notesOk : contentOk || notesOk
+}
+
+const requireUsableSlidesPresentation = (presentation: unknown): void => {
+  const presentationId =
+    isRecord(presentation) && typeof presentation.id === "string"
+      ? presentation.id.trim()
+      : ""
+  const slides =
+    isRecord(presentation) && Array.isArray(presentation.slides)
+      ? presentation.slides
+      : []
+  if (!presentationId || slides.length === 0 || !slides.every(isUsableGeneratedSlide)) {
+    throw new Error(SLIDES_UNUSABLE_PRESENTATION_MESSAGE)
+  }
+}
+
+const normalizeStudioChatModelId = (value: unknown): string => {
+  if (typeof value !== "string") return ""
+  const trimmed = value.trim()
+  if (trimmed.toLowerCase().startsWith("tldw:")) {
+    return trimmed.slice(5).trim()
+  }
+  return trimmed
 }
 
 const KNOWN_ERROR_RESPONSE_TEXTS = new Set([
@@ -125,6 +220,17 @@ const normalizeStudioApiProviderForRequest = (
   return rawProvider
 }
 
+const resolveStudioModelSelection = (value: unknown) => {
+  const normalized = normalizeStudioChatModelId(value)
+  const parsed = parseProviderQualifiedModelSelection(normalized)
+  const modelId = normalizeStudioChatModelId(parsed.modelId || normalized)
+  return {
+    rawModelId: normalized,
+    modelId,
+    provider: parsed.provider
+  }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
 // ─────────────────────────────────────────────────────────────────────────────
@@ -160,12 +266,22 @@ type UsageMetrics = {
 }
 
 type GenerationResult = {
+  workspaceArtifactId?: string
+  workspaceArtifactVersion?: number
   serverId?: number | string
   content?: string
+  contentType?: string
+  previewText?: string
+  summary?: string
   audioUrl?: string
   audioFormat?: string
   presentationId?: string
   presentationVersion?: number
+  producerMetadata?: GeneratedArtifact["producerMetadata"]
+  sourceLineage?: GeneratedArtifact["sourceLineage"]
+  exportRefs?: GeneratedArtifact["exportRefs"]
+  version?: number
+  completedAt?: Date
   totalTokens?: number
   totalCostUsd?: number
   data?: Record<string, unknown>
@@ -221,12 +337,15 @@ const ensureWorkspaceRecordForOwnership = async (options: {
   workspaceId?: string
   workspaceName?: string
   studyMaterialsPolicy?: WorkspaceStudyMaterialsMode
+  requestScope?: ServicePromptRequestScope
+  abortSignal?: AbortSignal
 }): Promise<string | null> => {
   const workspaceId = typeof options.workspaceId === "string" ? options.workspaceId.trim() : ""
   if (!workspaceId) {
     return null
   }
 
+  if (options.requestScope) return workspaceId
   await tldwClient.upsertWorkspace(workspaceId, {
     name:
       typeof options.workspaceName === "string" && options.workspaceName.trim()
@@ -235,7 +354,7 @@ const ensureWorkspaceRecordForOwnership = async (options: {
     study_materials_policy: normalizeStudyMaterialsPolicyForServer(
       options.studyMaterialsPolicy
     )
-  })
+  }, { requestScope: options.requestScope, signal: options.abortSignal })
 
   return workspaceId
 }
@@ -253,6 +372,11 @@ const buildQuizSourceBundle = (
 const buildBundledQuizQuestionCount = (mediaCount: number): number => {
   const normalizedMediaCount = Math.max(1, mediaCount)
   return Math.min(8, Math.max(6, normalizedMediaCount * 3))
+}
+
+const buildBundledFlashcardCount = (sourceCount: number): number => {
+  const normalizedSourceCount = Math.max(1, sourceCount)
+  return Math.min(10, Math.max(6, normalizedSourceCount * 3))
 }
 
 const extractJsonPayloadText = (value: string): string => {
@@ -345,13 +469,15 @@ const normalizeGeneratedQuizQuestions = (
       const requestedType =
         normalizeQuizQuestionType(candidate.question_type) ||
         normalizeQuizQuestionType(candidate.type)
-      const rawOptions = normalizeQuizOptionList(candidate.options)
+      const rawOptions = normalizeQuizOptionList(candidate.options).filter(
+        (option) => !isPlaceholderGeneratedText(option)
+      )
       const explanation =
         typeof candidate.explanation === "string" && candidate.explanation.trim()
           ? candidate.explanation.trim()
           : undefined
 
-      if (!questionText) {
+      if (isPlaceholderGeneratedText(questionText)) {
         return null
       }
 
@@ -378,7 +504,7 @@ const normalizeGeneratedQuizQuestions = (
       }
 
       const correctAnswer = resolveQuizCorrectAnswer(candidate.correct_answer, options)
-      if (!options.includes(correctAnswer)) {
+      if (!options.includes(correctAnswer) || isPlaceholderGeneratedText(correctAnswer)) {
         return null
       }
 
@@ -391,6 +517,48 @@ const normalizeGeneratedQuizQuestions = (
       }
     })
     .filter((question): question is GeneratedQuizQuestionDraft => question !== null)
+}
+
+const normalizeQuizQuestionOptions = (question: QuestionAdmin): string[] => {
+  const options = normalizeQuizOptionList(question.options)
+  if (question.question_type === "true_false" && options.length === 0) {
+    return ["True", "False"]
+  }
+  return options
+}
+
+const normalizeQuizQuestionAnswer = (question: QuestionAdmin): string => {
+  const options = normalizeQuizQuestionOptions(question)
+  const answer = resolveQuizCorrectAnswer(question.correct_answer, options)
+  if (answer) return answer
+  return typeof question.correct_answer === "string"
+    ? question.correct_answer.trim()
+    : String(question.correct_answer ?? "").trim()
+}
+
+const resolveQuizQuestionSourceMediaId = (
+  question: QuestionAdmin | undefined,
+  fallbackMediaIds: number[]
+): number | undefined => {
+  const citations = Array.isArray(question?.source_citations)
+    ? question.source_citations
+    : []
+  for (const citation of citations) {
+    if (
+      typeof citation.media_id === "number" &&
+      Number.isFinite(citation.media_id) &&
+      citation.media_id > 0
+    ) {
+      return citation.media_id
+    }
+    if (citation.source_type === "media") {
+      const parsed = Number(citation.source_id)
+      if (Number.isFinite(parsed) && parsed > 0) {
+        return parsed
+      }
+    }
+  }
+  return fallbackMediaIds.length === 1 ? fallbackMediaIds[0] : undefined
 }
 
 const buildFlashcardDeckName = (
@@ -421,6 +589,7 @@ type SourceContentGenerationOptions = {
   topP: number
   maxTokens: number
   abortSignal?: AbortSignal
+  requestScope?: ServicePromptRequestScope
 }
 
 type SummaryGenerationOptions = SourceContentGenerationOptions & {
@@ -440,6 +609,13 @@ type FlashcardsGenerationOptions = SourceContentGenerationOptions & {
   workspaceName?: string
   workspaceTag?: string
   studyMaterialsPolicy?: WorkspaceStudyMaterialsMode
+  claimsVerificationProvider?: string
+  claimsVerificationModel?: string
+}
+
+type VerifiedWorkspaceArtifactOptions = SourceContentGenerationOptions & {
+  claimsVerificationProvider?: string
+  claimsVerificationModel?: string
 }
 
 type StudioRagGenerationRequest = {
@@ -448,6 +624,7 @@ type StudioRagGenerationRequest = {
   mediaIds: number[]
   topK: number
   abortSignal?: AbortSignal
+  requestScope?: ServicePromptRequestScope
   enableCitations?: boolean
 }
 
@@ -457,6 +634,43 @@ type StudioRagGenerationRequest = {
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null
+
+const readNonEmptyString = (value: unknown): string | undefined => {
+  if (typeof value !== "string") return undefined
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
+const buildClaimVerificationProducerMetadata = (
+  claimVerification: unknown
+): GeneratedArtifact["producerMetadata"] | undefined => {
+  if (!isRecord(claimVerification)) return undefined
+  const metadata = isRecord(claimVerification.metadata)
+    ? claimVerification.metadata
+    : {}
+  const verificationProvider = readNonEmptyString(
+    metadata.verification_provider
+  )
+  const verificationModel = readNonEmptyString(metadata.verification_model)
+  if (!verificationProvider && !verificationModel) return undefined
+
+  return {
+    producerType: "research_workspace_claim_verification",
+    provider: readNonEmptyString(metadata.generation_provider),
+    model: readNonEmptyString(metadata.generation_model),
+    claimsVerificationProvider: verificationProvider,
+    claimsVerificationModel: verificationModel,
+    claimsVerificationUsesDefault:
+      typeof metadata.verification_llm_is_default === "boolean"
+        ? metadata.verification_llm_is_default
+        : undefined,
+    claimsVerificationDiffersFromGeneration:
+      typeof metadata.verification_llm_differs_from_generation === "boolean"
+        ? metadata.verification_llm_differs_from_generation
+        : undefined,
+    claimsVerificationVerdict: readNonEmptyString(claimVerification.verdict)
+  }
+}
 
 export const isAbortLikeError = (error: unknown): boolean => {
   const candidate = (error as {
@@ -494,6 +708,8 @@ export const estimateGenerationSeconds = (
     flashcards: 10,
     mindmap: 12,
     audio_overview: 24,
+    video_overview: 45,
+    infographic: 28,
     slides: 20,
     data_table: 14
   }
@@ -506,6 +722,8 @@ export const estimateGenerationSeconds = (
     flashcards: 2,
     mindmap: 3,
     audio_overview: 5,
+    video_overview: 9,
+    infographic: 4,
     slides: 4,
     data_table: 3
   }
@@ -528,6 +746,8 @@ export const estimateGenerationTokens = (
     flashcards: 1300,
     mindmap: 1500,
     audio_overview: 2600,
+    video_overview: 3200,
+    infographic: 2200,
     slides: 2400,
     data_table: 1800
   }
@@ -540,6 +760,8 @@ export const estimateGenerationTokens = (
     flashcards: 350,
     mindmap: 450,
     audio_overview: 900,
+    video_overview: 1100,
+    infographic: 650,
     slides: 800,
     data_table: 550
   }
@@ -623,24 +845,6 @@ const extractChatCompletionText = (payload: unknown): string => {
   return extractNestedText(
     record.message ?? record.content ?? record.text ?? record.output_text
   ).trim()
-}
-
-const extractMediaDetailText = (payload: unknown): string => {
-  if (!isRecord(payload)) {
-    return ""
-  }
-  if (typeof payload.content === "string" && payload.content.trim()) {
-    return payload.content.trim()
-  }
-  const content = isRecord(payload.content) ? payload.content : null
-  if (typeof content?.text === "string" && content.text.trim()) {
-    return content.text.trim()
-  }
-  const processing = isRecord(payload.processing) ? payload.processing : null
-  if (typeof processing?.analysis === "string" && processing.analysis.trim()) {
-    return processing.analysis.trim()
-  }
-  return ""
 }
 
 const readChatCompletionResponseText = async (response: Response): Promise<string> => {
@@ -760,23 +964,20 @@ const loadStudioSourceContextBundle = async (
   )
   const mediaDetails = await Promise.all(
     options.mediaIds.map(async (mediaId) => {
-      const detail = await tldwClient.getMediaDetails(mediaId, {
-        include_content: true,
-        include_versions: false,
-        include_version_content: false,
+      // WP-45: reuse already-ingested source text from the workspace store
+      // (shared with ChatPane's "ask with sources"); only misses fetch.
+      const resolvedContent = await resolveSourceContentText(mediaId, {
+        requestScope: options.requestScope,
         signal: options.abortSignal
       })
       const source = sourceByMediaId.get(mediaId)
-      const sourceMeta = isRecord(detail) && isRecord(detail.source) ? detail.source : null
       return {
         sourceId: source?.id || `media-${mediaId}`,
         mediaId,
         sourceStatus: source?.status,
         title:
-          source?.title ||
-          (typeof sourceMeta?.title === "string" ? sourceMeta.title : "") ||
-          `Source ${mediaId}`,
-        text: extractMediaDetailText(detail)
+          source?.title || resolvedContent.title || `Source ${mediaId}`,
+        text: resolvedContent.text
       }
     })
   )
@@ -873,6 +1074,7 @@ const requestStudioRagGeneration = async ({
   mediaIds,
   topK,
   abortSignal,
+  requestScope,
   enableCitations = false
 }: StudioRagGenerationRequest): Promise<any> =>
   tldwClient.ragSearch(query, {
@@ -882,7 +1084,8 @@ const requestStudioRagGeneration = async ({
     enable_citations: enableCitations,
     generation_prompt: generationPrompt,
     timeoutMs: STUDIO_GENERATION_RAG_TIMEOUT_MS,
-    signal: abortSignal
+    signal: abortSignal,
+    requestScope
   })
 
 const requireUsableTextResult = (
@@ -896,6 +1099,7 @@ const requireUsableTextResult = (
 
   if (
     !content ||
+    isPlaceholderGeneratedText(content) ||
     sentinels.includes(content) ||
     KNOWN_ERROR_RESPONSE_TEXTS.has(normalizedContent)
   ) {
@@ -957,30 +1161,272 @@ const finalizeGenerationResult = (
     case "data_table": {
       const normalized = requireUsableTextResult(type, result, "data table")
       const table =
-        isRecord(normalized.data) && normalized.data.table ? normalized.data.table : null
-      if (!table) {
+        isRecord(normalized.data) && isMarkdownTableData(normalized.data.table)
+          ? normalized.data.table
+          : null
+      if (!table || !hasUsableTableData(table)) {
         throw buildMissingContentError("data table")
       }
       return normalized
     }
-    case "slides":
-      if (result.presentationId) {
-        return result
-      }
+    case "slides": {
       return requireUsableTextResult(type, result, "slide")
+    }
+    case "quiz": {
+      const normalized = requireUsableTextResult(type, result, "quiz")
+      const questions =
+        isRecord(normalized.data) && Array.isArray(normalized.data.questions)
+          ? normalized.data.questions
+          : []
+      if (questions.length === 0) {
+        throw buildMissingContentError("quiz questions")
+      }
+      return normalized
+    }
+    case "flashcards": {
+      const normalized = requireUsableTextResult(type, result, "flashcard")
+      const flashcards =
+        isRecord(normalized.data) && Array.isArray(normalized.data.flashcards)
+          ? normalized.data.flashcards
+          : []
+      if (flashcards.length === 0) {
+        throw buildMissingContentError("flashcard")
+      }
+      return normalized
+    }
     case "audio_overview": {
       const normalized = requireUsableTextResult(type, result, "audio")
       if (options?.audioProvider === "browser") {
         return normalized
       }
       if (!result.audioUrl) {
-        throw new Error("No usable audio output was returned.")
+        getStoredWorkspaceAudioRef({ type: "audio_overview", audioFormat: result.audioFormat, exportRefs: result.exportRefs })
       }
       return normalized
     }
     default:
       return result
   }
+}
+
+type BackendMediaOutputType = Extract<
+  ArtifactType,
+  "video_overview" | "infographic"
+>
+
+const buildAbortError = () => {
+  const error = new Error("Aborted")
+  error.name = "AbortError"
+  return error
+}
+
+const throwIfAborted = (signal?: AbortSignal) => {
+  if (signal?.aborted) {
+    throw buildAbortError()
+  }
+}
+
+const waitForMediaOutputPoll = (
+  delayMs: number,
+  signal?: AbortSignal
+): Promise<void> =>
+  new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(buildAbortError())
+      return
+    }
+    let timeoutId: number
+    const finish = () => {
+      signal?.removeEventListener("abort", handleAbort)
+      resolve()
+    }
+    const handleAbort = () => {
+      window.clearTimeout(timeoutId)
+      reject(buildAbortError())
+    }
+    timeoutId = window.setTimeout(finish, delayMs)
+    signal?.addEventListener("abort", handleAbort, { once: true })
+  })
+
+const getWorkspaceArtifactReadyExportRef = (
+  artifact: WorkspaceArtifactApiResponse,
+  formats: string[]
+) => {
+  const normalizedFormats = new Set(
+    formats.map((format) => format.trim().toLowerCase()).filter(Boolean)
+  )
+  return artifact.export_refs?.find((ref) => {
+    const format = String(ref.format || "").trim().toLowerCase()
+    const status = String(ref.status || "ready").trim().toLowerCase()
+    return normalizedFormats.has(format) && status !== "failed"
+  })
+}
+
+const normalizeWorkspaceArtifactSourceLineage = (
+  value: WorkspaceArtifactApiResponse["source_lineage"]
+): GeneratedArtifact["sourceLineage"] | undefined => {
+  if (Array.isArray(value)) {
+    return value as GeneratedArtifact["sourceLineage"]
+  }
+  if (isRecord(value) && Array.isArray(value.sources)) {
+    return value.sources as GeneratedArtifact["sourceLineage"]
+  }
+  if (isRecord(value) && Array.isArray(value.source_refs)) {
+    return value.source_refs as GeneratedArtifact["sourceLineage"]
+  }
+  if (isRecord(value)) {
+    const sourceIds = (
+      Array.isArray(value.usable_source_ids)
+        ? value.usable_source_ids
+        : Array.isArray(value.selected_source_ids)
+          ? value.selected_source_ids
+          : []
+    )
+      .map((sourceId) => String(sourceId || "").trim())
+      .filter(Boolean)
+    if (sourceIds.length > 0) {
+      const mediaIds = Array.isArray(value.media_ids) ? value.media_ids : []
+      return sourceIds.map((sourceId, index) => {
+        const rawMediaId = mediaIds[index]
+        const mediaId =
+          typeof rawMediaId === "number" && Number.isFinite(rawMediaId)
+            ? rawMediaId
+            : typeof rawMediaId === "string" && Number.isFinite(Number(rawMediaId))
+              ? Number(rawMediaId)
+              : undefined
+        return mediaId === undefined ? { sourceId } : { sourceId, mediaId }
+      })
+    }
+  }
+  return undefined
+}
+
+const toGeneratedArtifactFromWorkspaceArtifact = (
+  response: WorkspaceArtifactApiResponse,
+  fallbackType: BackendMediaOutputType
+): GenerationResult => {
+  const exportFormats =
+    fallbackType === "video_overview" ? ["mp4"] : ["png"]
+  const exportRef = getWorkspaceArtifactReadyExportRef(response, exportFormats)
+  const exportRefId = exportRef?.fileId ?? exportRef?.id
+  const serverId =
+    typeof exportRefId === "string" || typeof exportRefId === "number"
+      ? exportRefId
+      : response.id
+  const status = String(response.status || "").trim().toLowerCase()
+  if (status !== "completed" && status !== "complete") {
+    throw new Error("Media output completed without a completed artifact.")
+  }
+
+  return {
+    workspaceArtifactId: response.id,
+    workspaceArtifactVersion: response.version,
+    serverId,
+    content: response.content ?? undefined,
+    contentType: response.content_type ?? undefined,
+    previewText: response.preview_text ?? undefined,
+    summary: response.summary ?? undefined,
+    producerMetadata: isRecord(response.producer_metadata)
+      ? response.producer_metadata
+      : undefined,
+    sourceLineage: normalizeWorkspaceArtifactSourceLineage(
+      response.source_lineage
+    ),
+    exportRefs: Array.isArray(response.export_refs)
+      ? (response.export_refs as GeneratedArtifact["exportRefs"])
+      : undefined,
+    totalTokens: response.total_tokens ?? undefined,
+    totalCostUsd: response.total_cost_usd ?? undefined,
+    version: response.version,
+    completedAt: response.completed_at
+      ? new Date(response.completed_at)
+      : undefined
+  }
+}
+
+const generateBackendMediaOutput = async (
+  type: BackendMediaOutputType,
+  options: SourceContentGenerationOptions & {
+    workspaceId?: string
+    workspaceName?: string
+    audioSettings: AudioGenerationSettings
+    slidesVisualStyleValue?: string
+    onProgress?: (status: ResearchWorkspaceOutputStatusResponse) => void
+  }
+): Promise<GenerationResult> => {
+  const workspaceId = typeof options.workspaceId === "string"
+    ? options.workspaceId.trim()
+    : ""
+  if (!workspaceId) {
+    throw new Error("Open a workspace before generating media outputs.")
+  }
+
+  const sourceIds = options.selectedSources
+    .map((source) => source.id)
+    .filter(Boolean)
+  if (sourceIds.length === 0) {
+    throw new Error("Select sources before generating media outputs.")
+  }
+
+  const { visualStyleId } = parseSlidesVisualStyleValue(
+    options.slidesVisualStyleValue || ""
+  )
+  const submitResponse = await tldwClient.submitWorkspaceOutput(workspaceId, {
+    artifact_type: type,
+    source_ids: sourceIds,
+    settings: {
+      provider: options.apiProvider,
+      model: options.model,
+      title_hint:
+        typeof options.workspaceName === "string" && options.workspaceName.trim()
+          ? options.workspaceName.trim()
+          : undefined,
+      slides_visual_style_id:
+        type === "video_overview" ? visualStyleId || undefined : undefined,
+      tts_provider:
+        type === "video_overview" ? options.audioSettings.provider : undefined,
+      tts_model:
+        type === "video_overview" ? options.audioSettings.model : undefined,
+      tts_voice:
+        type === "video_overview" ? options.audioSettings.voice : undefined
+    }
+  }, { signal: options.abortSignal, requestScope: options.requestScope })
+
+  const startedAt = Date.now()
+  while (Date.now() - startedAt < MEDIA_OUTPUT_POLL_TIMEOUT_MS) {
+    throwIfAborted(options.abortSignal)
+    const status = await tldwClient.getWorkspaceOutputStatus(
+      workspaceId,
+      submitResponse.job_id,
+      { signal: options.abortSignal, requestScope: options.requestScope }
+    )
+    options.onProgress?.(status)
+
+    if (status.status === "completed") {
+      if (!status.artifact) {
+        throw new Error("Media output completed without an artifact.")
+      }
+      if (status.artifact.workspace_id !== workspaceId ||
+          !status.artifact.id || !Number.isSafeInteger(status.artifact.version) ||
+          status.artifact.version < 1) throw new Error("Media output has an invalid workspace identity.")
+      return toGeneratedArtifactFromWorkspaceArtifact(status.artifact, type)
+    }
+
+    if (status.status === "failed") {
+      throw new Error(status.error || "Media output generation failed.")
+    }
+
+    if (status.status === "cancelled") {
+      throw new Error("Media output generation was cancelled.")
+    }
+
+    await waitForMediaOutputPoll(
+      MEDIA_OUTPUT_POLL_INTERVAL_MS,
+      options.abortSignal
+    )
+  }
+
+  throw new Error("Media output generation timed out.")
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1030,7 +1476,11 @@ ${sourceText}`
       top_p: options.topP,
       max_tokens: options.maxTokens
     },
-    { signal: options.abortSignal }
+    {
+      requestScope: options.requestScope,
+        signal: options.abortSignal,
+      timeoutMs: STUDIO_GENERATION_CHAT_TIMEOUT_MS
+    }
   )
 
   const { content: rawContent, usage } =
@@ -1081,7 +1531,11 @@ ${sourceText}`
           ? Math.min(options.maxTokens, options.maxOutputTokens)
           : options.maxTokens
     },
-    { signal: options.abortSignal }
+    {
+      requestScope: options.requestScope,
+        signal: options.abortSignal,
+      timeoutMs: STUDIO_GENERATION_CHAT_TIMEOUT_MS
+    }
   )
 
   const { content: rawContent, usage } =
@@ -1202,6 +1656,8 @@ async function generateQuizFromMedia(
   options: SourceContentGenerationOptions & {
     model?: string
     apiProvider?: string
+    claimsVerificationProvider?: string
+    claimsVerificationModel?: string
     workspaceId?: string
     workspaceName?: string
     workspaceTag?: string
@@ -1223,130 +1679,64 @@ async function generateQuizFromMedia(
       ? await ensureWorkspaceRecordForOwnership({
           workspaceId: options.workspaceId,
           workspaceName: options.workspaceName,
-          studyMaterialsPolicy: options.studyMaterialsPolicy
+          studyMaterialsPolicy: options.studyMaterialsPolicy,
+          requestScope: options.requestScope, abortSignal: options.abortSignal
         })
       : null
   const useWorkspaceOwnership = shouldAttachWorkspaceOwnership(
     workspaceOwnershipId ?? undefined,
     options.studyMaterialsPolicy
   )
-  const sourceContexts = await loadStudioSourceContexts(options)
-  const sourceText = formatStudioSourceContexts(sourceContexts)
-  if (!sourceText) {
-    throw new Error("No usable quiz source content was found.")
-  }
 
   const requestedQuestionCount = buildBundledQuizQuestionCount(uniqueMediaIds.length)
-  const quizMaxTokens = Math.max(
-    estimateGenerationTokens("quiz", uniqueMediaIds.length),
-    typeof options.maxTokens === "number" ? options.maxTokens : 0,
-    1400
-  )
-  const response = await tldwClient.createChatCompletion(
+  const generatedQuiz = await generateQuizDrafts(
     {
+      num_questions: requestedQuestionCount,
+      question_types: ["multiple_choice", "true_false"],
+      difficulty: "mixed",
       model,
       api_provider: options.apiProvider,
-      response_format: { type: "json_object" },
-      messages: [
-        {
-          role: "system",
-          content:
-            "You are a source-grounded quiz writer. Use only the provided source content. Return strict JSON only. Do not invent facts. Every question must be answerable from the sources."
-        },
-        {
-          role: "user",
-          content: `Create ${requestedQuestionCount} quiz questions using only these question types: multiple_choice and true_false.
-
-Return a JSON object with this shape:
-{
-  "title": "Short quiz title",
-  "description": "One sentence description",
-  "questions": [
-    {
-      "question_type": "multiple_choice" | "true_false",
-      "question_text": "Question text",
-      "options": ["Option A", "Option B"],
-      "correct_answer": "Exact matching option text",
-      "explanation": "Short explanation"
-    }
-  ]
-}
-
-Rules:
-- Keep questions grounded in the sources below.
-- For true_false questions, options must be ["True", "False"] and correct_answer must be either "True" or "False".
-- For multiple_choice questions, provide 3-4 options and make correct_answer exactly match one option.
-- Keep explanations brief and factual.
-- Do not include markdown fences or commentary outside the JSON object.
-
-Selected sources:
-${sourceText}`
-        }
-      ],
-      temperature: options.temperature,
-      top_p: options.topP,
-      max_tokens: quizMaxTokens
+      claims_verification_provider: options.claimsVerificationProvider,
+      claims_verification_model: options.claimsVerificationModel,
+      sources: sourceBundle,
+      ...(useWorkspaceOwnership && workspaceOwnershipId
+        ? { workspace_id: workspaceOwnershipId }
+        : {}),
+      ...(useWorkspaceOwnership && options.workspaceTag
+        ? { workspace_tag: options.workspaceTag }
+        : {})
     },
-    { signal: options.abortSignal }
+    {
+      requestScope: options.requestScope,
+        signal: options.abortSignal,
+      timeoutMs: STUDIO_GENERATION_CHAT_TIMEOUT_MS
+    }
   )
 
-  const { content: rawContent, usage } = await readChatCompletionResponsePayload(response)
-  let parsedPayload: Record<string, unknown>
-  try {
-    parsedPayload = JSON.parse(extractJsonPayloadText(rawContent || ""))
-  } catch (error) {
-    throw new Error(
-      `Failed to parse quiz JSON from chat response: ${
-        error instanceof Error ? error.message : String(error)
-      }`
-    )
-  }
-  const quizTitle =
-    typeof parsedPayload?.title === "string" && parsedPayload.title.trim()
-      ? parsedPayload.title.trim()
-      : "Workspace Quiz"
-  const quizDescription =
-    typeof parsedPayload?.description === "string" && parsedPayload.description.trim()
-      ? parsedPayload.description.trim()
-      : undefined
-  const questions = normalizeGeneratedQuizQuestions(parsedPayload?.questions).slice(0, 20)
-  if (!questions.length) {
+  const questionPairs = generatedQuiz.questions
+    .flatMap((sourceQuestion) => {
+      const [question] = normalizeGeneratedQuizQuestions([
+        {
+          question_type: sourceQuestion.question_type,
+          question_text: sourceQuestion.question_text,
+          options: normalizeQuizQuestionOptions(sourceQuestion),
+          correct_answer: normalizeQuizQuestionAnswer(sourceQuestion),
+          explanation: sourceQuestion.explanation
+        }
+      ])
+      return question ? [{ question, sourceQuestion }] : []
+    })
+    .slice(0, 20)
+  if (!questionPairs.length) {
     throw new Error("Quiz generation returned no usable questions")
   }
 
-  const createdQuiz = await createQuiz({
-    name: quizTitle,
-    description: quizDescription,
-    ...(useWorkspaceOwnership && workspaceOwnershipId
-      ? { workspace_id: workspaceOwnershipId }
-      : {}),
-    ...(useWorkspaceOwnership && options.workspaceTag
-      ? { workspace_tag: options.workspaceTag }
-      : {}),
-    media_id: uniqueMediaIds[0],
-    source_bundle_json: sourceBundle
-  })
-
-  await Promise.all(
-    questions.map((question, index) =>
-      createQuestion(createdQuiz.id, {
-        question_type: question.questionType,
-        question_text: question.questionText,
-        options: question.options,
-        correct_answer: question.correctAnswer,
-        explanation: question.explanation,
-        order_index: index
-      })
-    )
-  )
-
-  const limitedQuestions = questions.map((question) => ({
+  const limitedQuestions = questionPairs.map(({ question, sourceQuestion }) => ({
     question: question.questionText,
     options: question.options,
     answer: question.correctAnswer,
     explanation: question.explanation,
-    sourceMediaId:
-      uniqueMediaIds.length === 1 ? uniqueMediaIds[0] : undefined
+    sourceMediaId: resolveQuizQuestionSourceMediaId(sourceQuestion, uniqueMediaIds)
   }))
   const content = formatQuizQuestionsContent(
     limitedQuestions.map((question) => ({
@@ -1355,34 +1745,80 @@ ${sourceText}`
       answer: question.answer,
       explanation: question.explanation
     })),
-    createdQuiz.name || "Workspace Quiz"
+    generatedQuiz.quiz.name || "Workspace Quiz"
   )
+  const claimVerification = isRecord(generatedQuiz.claim_verification)
+    ? generatedQuiz.claim_verification
+    : null
 
   return {
-    serverId: createdQuiz.id,
+    serverId: generatedQuiz.quiz.id,
     content,
-    totalTokens: usage.totalTokens,
-    totalCostUsd:
-      typeof usage.totalCostUsd === "number"
-        ? Number(usage.totalCostUsd.toFixed(4))
-        : undefined,
+    producerMetadata: buildClaimVerificationProducerMetadata(claimVerification),
     data: {
-      quizId: createdQuiz.id,
+      quizId: generatedQuiz.quiz.id,
       questions: limitedQuestions,
       sourceBundle,
       sourceMediaIds: uniqueMediaIds,
-      workspaceId: useWorkspaceOwnership ? workspaceOwnershipId : null
+      workspaceId: useWorkspaceOwnership ? workspaceOwnershipId : null,
+      claimVerification
     }
+  }
+}
+
+async function generateVerifiedWorkspaceDraft(
+  artifactType: ResearchWorkspaceArtifactType,
+  options: VerifiedWorkspaceArtifactOptions
+): Promise<GenerationResult> {
+  const uniqueMediaIds = Array.from(new Set(options.mediaIds))
+  if (uniqueMediaIds.length === 0) {
+    throw buildMissingContentError(artifactType)
+  }
+  const model = typeof options.model === "string" ? options.model.trim() : ""
+  if (!model) {
+    throw new Error(`No model available for ${artifactType} generation`)
+  }
+
+  const generated = await generateResearchWorkspaceArtifact(
+    {
+      artifact_type: artifactType,
+      media_ids: uniqueMediaIds,
+      model,
+      api_provider: options.apiProvider,
+      claims_verification_provider: options.claimsVerificationProvider,
+      claims_verification_model: options.claimsVerificationModel,
+      temperature: options.temperature,
+      top_p: options.topP,
+      max_tokens: options.maxTokens
+    },
+    {
+      requestScope: options.requestScope,
+        signal: options.abortSignal,
+      timeoutMs: STUDIO_GENERATION_CHAT_TIMEOUT_MS
+    }
+  )
+  const claimVerification = isRecord(generated.claim_verification)
+    ? generated.claim_verification
+    : null
+  return {
+    content: String(generated.content || "").trim(),
+    data: {
+      ...(isRecord(generated.data) ? generated.data : {}),
+      sourceMediaIds: uniqueMediaIds,
+      claimVerification
+    },
+    producerMetadata: buildClaimVerificationProducerMetadata(claimVerification)
   }
 }
 
 const saveFlashcardsWithFallback = async (
   flashcardInputs: FlashcardCreate[],
-  abortSignal?: AbortSignal
+  abortSignal?: AbortSignal,
+  requestScope?: ServicePromptRequestScope
 ): Promise<{ createdCount: number; failedCount: number }> => {
   try {
     const bulkResponse = await createFlashcardsBulk(flashcardInputs, {
-      signal: abortSignal
+      signal: abortSignal, requestScope
     })
     const createdCount = Array.isArray(bulkResponse.items)
       ? bulkResponse.items.length
@@ -1393,16 +1829,20 @@ const saveFlashcardsWithFallback = async (
         failedCount: Math.max(0, flashcardInputs.length - createdCount)
       }
     }
+    throw new Error("Flashcard saving was not confirmed.")
   } catch (bulkError) {
-    if (isAbortLikeError(bulkError)) {
-      throw bulkError
-    }
-    console.warn("Bulk flashcard save failed, falling back to per-card saves:", bulkError)
+    if (isAbortLikeError(bulkError)) throw bulkError
+    const status = isRecord(bulkError) ? bulkError.status : undefined
+    const detail = isRecord(bulkError) && isRecord(bulkError.details) ? bulkError.details.detail : undefined
+    // An unknown write may already have committed; only a missing route permits new creates.
+    if (!(status === 404 && detail === "Not Found") && status !== 405 && status !== 501)
+      throw new Error("Flashcard saving was not confirmed. Check the deck before generating again.")
+    console.warn("Bulk flashcard route unavailable; using per-card saves.")
   }
 
   const settledResults = await Promise.allSettled(
     flashcardInputs.map((input) =>
-      createFlashcard(input, { signal: abortSignal })
+      createFlashcard(input, { signal: abortSignal, requestScope })
     )
   )
   const createdCount = settledResults.filter(
@@ -1433,13 +1873,15 @@ async function generateFlashcards(
 
   const generationRequest: FlashcardsGenerateRequest = {
     text: sourceText,
-    num_cards: 12,
+    num_cards: buildBundledFlashcardCount(sourceContexts.length),
     difficulty: "mixed",
     provider: options.apiProvider,
     model:
       typeof options.model === "string" && options.model.trim().length > 0
         ? options.model.trim()
-        : undefined
+        : undefined,
+    claims_verification_provider: options.claimsVerificationProvider,
+    claims_verification_model: options.claimsVerificationModel
   }
   const normalizeGeneratedFlashcards = (
     drafts: unknown
@@ -1464,29 +1906,38 @@ async function generateFlashcards(
       }
     })
     .filter((card) => card.front && card.back)
+    .filter(
+      (card) =>
+        !isPlaceholderGeneratedText(card.front) &&
+        !isPlaceholderGeneratedText(card.back)
+    )
 
-  let generated = await generateFlashcardDrafts(generationRequest)
+  let generated = await generateFlashcardDrafts(generationRequest, { signal: options.abortSignal, requestScope: options.requestScope })
   let flashcards = normalizeGeneratedFlashcards(generated.flashcards)
   if (flashcards.length === 0) {
     generated = await generateFlashcardDrafts({
       ...generationRequest,
       num_cards: 8,
       difficulty: "easy"
-    })
+    }, { signal: options.abortSignal, requestScope: options.requestScope })
     flashcards = normalizeGeneratedFlashcards(generated.flashcards)
   }
   if (!flashcards.length) {
     throw new Error("Flashcard generation returned no usable cards")
   }
+  const claimVerification = isRecord(generated.claim_verification)
+    ? generated.claim_verification
+    : null
 
-  const decks = await listDecks({ signal: options.abortSignal })
+  const decks = await listDecks({ signal: options.abortSignal }, { requestScope: options.requestScope, signal: options.abortSignal })
   let deckId: number | undefined
   const workspaceOwnershipId =
     shouldAttachWorkspaceOwnership(options.workspaceId, options.studyMaterialsPolicy)
       ? await ensureWorkspaceRecordForOwnership({
           workspaceId: options.workspaceId,
           workspaceName: options.workspaceName,
-          studyMaterialsPolicy: options.studyMaterialsPolicy
+          studyMaterialsPolicy: options.studyMaterialsPolicy,
+          requestScope: options.requestScope, abortSignal: options.abortSignal
         })
       : null
   const useWorkspaceOwnership = shouldAttachWorkspaceOwnership(
@@ -1507,7 +1958,8 @@ async function generateFlashcards(
           ? { workspace_id: workspaceOwnershipId }
           : {})
       },
-      { signal: options.abortSignal }
+      { requestScope: options.requestScope,
+        signal: options.abortSignal }
     )
     deckId = newDeck.id
   }
@@ -1528,7 +1980,8 @@ async function generateFlashcards(
 
   const { createdCount, failedCount } = await saveFlashcardsWithFallback(
     flashcardInputs,
-    options.abortSignal
+    options.abortSignal,
+    options.requestScope
   )
   const summaryLine =
     failedCount > 0
@@ -1541,6 +1994,7 @@ async function generateFlashcards(
   return {
     serverId: deckId,
     content: `${summaryLine}\n\n${content}`,
+    producerMetadata: buildClaimVerificationProducerMetadata(claimVerification),
     data: {
       flashcards: flashcards.map((card) => ({
         front: card.front,
@@ -1548,134 +2002,71 @@ async function generateFlashcards(
       })),
       deckId,
       sourceMediaIds: options.mediaIds,
+      claimVerification,
       workspaceId: useWorkspaceOwnership ? workspaceOwnershipId : null
     }
   }
 }
 
 async function generateMindMap(
-  options: SourceContentGenerationOptions
+  options: VerifiedWorkspaceArtifactOptions
 ): Promise<GenerationResult> {
-  const model = typeof options.model === "string" ? options.model.trim() : ""
-  if (!model) {
-    throw new Error("Select a chat model before generating a mind map.")
-  }
-
-  const sourceContexts = await loadStudioSourceContexts(options)
-  if (sourceContexts.length === 0) {
-    throw buildMissingContentError("mind map")
-  }
-
-  const response = await tldwClient.createChatCompletion({
-    model,
-    api_provider: options.apiProvider,
-    messages: [
-      {
-        role: "system",
-        content:
-          "You are a mind map generator. Return ONLY Mermaid mindmap syntax. You may wrap the result in a ```mermaid code fence, but do not include commentary, explanations, or prose outside the diagram."
-      },
-      {
-        role: "user",
-        content: `Analyze the provided sources and create a Mermaid mindmap that captures the central theme, 3-5 major branches, and the most important subtopics.
-
-Sources:
-${sourceContexts
-  .map(
-    (source, index) =>
-      `Source ${index + 1}: ${source.title}\n${source.text}`
-  )
-  .join("\n\n")}`
-      }
-    ],
-    temperature: options.temperature,
-    top_p: options.topP,
-    max_tokens: options.maxTokens
-  }, { signal: options.abortSignal })
-
-  const content = (await readChatCompletionResponseText(response)).trim()
+  const result = await generateVerifiedWorkspaceDraft("mindmap", options)
+  const content = String(result.content || "").trim()
   if (!content) {
     throw buildMissingContentError("mind map")
   }
 
   return {
+    ...result,
     content,
     data: {
-      mermaid: extractMermaidCode(content)
+      ...(result.data || {}),
+      mermaid:
+        typeof result.data?.mermaid === "string"
+          ? result.data.mermaid
+          : extractMermaidCode(content)
     }
   }
 }
 
 async function generateAudioOverview(
-  options: SourceContentGenerationOptions & {
+  options: VerifiedWorkspaceArtifactOptions & {
     audioSettings: AudioGenerationSettings
   }
 ): Promise<GenerationResult> {
-  const model = typeof options.model === "string" ? options.model.trim() : ""
-  if (!model) {
-    throw new Error("No model available for audio summary generation")
-  }
+  const verifiedScript = await generateVerifiedWorkspaceDraft("audio_overview", options)
+  const script = String(verifiedScript.content || "").trim()
 
-  const sourceContexts = await loadStudioSourceContexts(options)
-  const sourceText = formatStudioSourceContexts(sourceContexts)
-  if (!sourceText) {
-    throw new Error("No usable audio source content was found.")
-  }
-
-  const response = await tldwClient.createChatCompletion(
-    {
-      model,
-      api_provider: options.apiProvider,
-      messages: [
-        {
-          role: "system",
-          content:
-            "You are a source-grounded audio script writer. Use only the provided source content. Do not invent facts. Write plain spoken prose without speaker labels, bullets, or stage directions."
-        },
-        {
-          role: "user",
-          content: `Create a spoken overview script (2-3 minutes when read aloud) that:
-1. Introduces the topic
-2. Covers the main points
-3. Concludes with key takeaways
-
-Write in a conversational, easy-to-listen style. Do not include any stage directions, speaker labels, or formatting - just the spoken text.
-
-Selected sources:
-${sourceText}`
-        }
-      ],
-      temperature: options.temperature,
-      top_p: options.topP,
-      max_tokens: options.maxTokens
-    },
-    { signal: options.abortSignal }
-  )
-  const { content: rawScript, usage } = await readChatCompletionResponsePayload(response)
-  const script = rawScript.trim()
-
-  if (!script.trim()) {
-    throw new Error("Failed to generate audio script")
+  if (isPlaceholderGeneratedText(script)) {
+    throw buildMissingContentError("audio")
   }
 
   // Use browser TTS if selected
   if (options.audioSettings.provider === "browser") {
     return {
+      ...verifiedScript,
       content: script,
-      audioFormat: "browser",
-      ...usage
+      audioFormat: "browser"
     }
   }
 
   // Generate audio using TTS API with user settings
   try {
-    const audioBuffer = await tldwClient.synthesizeSpeech(script, {
+    const result = await tldwClient.synthesizeSpeechDetailed(script, {
       model: options.audioSettings.model,
       voice: options.audioSettings.voice,
       responseFormat: options.audioSettings.format,
       speed: options.audioSettings.speed,
-      signal: options.abortSignal
+      backend: options.audioSettings.backend || undefined,
+      allowFallback: options.audioSettings.allowFallback ?? true,
+      ...(options.requestScope ? { returnDownloadLink: true } : {}),
+      requestScope: options.requestScope,
+        signal: options.abortSignal
     })
+    if (!(result.buffer instanceof ArrayBuffer) || result.buffer.byteLength === 0) {
+      throw new Error("Audio generation failed because speech synthesis did not return audio.")
+    }
 
     // Determine MIME type based on format
     const mimeTypes: Record<string, string> = {
@@ -1686,17 +2077,32 @@ ${sourceText}`
       flac: "audio/flac"
     }
 
-    // Create a blob URL for playback
-    const audioBlob = new Blob([audioBuffer], {
-      type: mimeTypes[options.audioSettings.format] || "audio/mpeg"
-    })
-    const audioUrl = URL.createObjectURL(audioBlob)
+    const exportRefs = options.requestScope ? [{
+      sourceType: "storage_file", fileId: result.generatedFileId,
+      format: options.audioSettings.format, status: "ready"
+    }] : undefined
+    let audioUrl: string | undefined
+    if (exportRefs) {
+      getStoredWorkspaceAudioRef({ type: "audio_overview", audioFormat: options.audioSettings.format, exportRefs })
+    } else {
+      // Legacy local workspaces retain their existing playback without minting a stored-file witness.
+      audioUrl = URL.createObjectURL(new Blob([result.buffer], {
+        type: mimeTypes[options.audioSettings.format] || "audio/mpeg"
+      }))
+    }
 
     return {
+      ...verifiedScript,
       content: script,
       audioUrl,
+      ...(exportRefs ? { exportRefs } : {}),
       audioFormat: options.audioSettings.format,
-      ...usage
+      data: {
+        ...(verifiedScript.data || {}),
+        requestedBackend: options.audioSettings.backend || undefined,
+        actualBackend: result.actualBackend,
+        fallbackUsed: result.fallbackUsed
+      }
     }
   } catch (ttsError) {
     if (isAbortLikeError(ttsError)) {
@@ -1714,19 +2120,32 @@ async function generateSlidesFromApi(
     abortSignal?: AbortSignal
     visualStyleId?: string | null
     visualStyleScope?: string | null
+    claimsVerificationProvider?: string
+    claimsVerificationModel?: string
   }
 ): Promise<GenerationResult> {
   try {
     // Use the Slides API to generate a real presentation
     const presentation = await tldwClient.generateSlidesFromMedia(mediaId, {
-      signal: options?.abortSignal,
+      signal: options?.abortSignal ?? fallbackOptions.abortSignal,
+      requestScope: fallbackOptions.requestScope,
       visualStyleId: options?.visualStyleId ?? undefined,
       visualStyleScope: options?.visualStyleScope ?? undefined,
       provider: fallbackOptions.apiProvider,
       model: fallbackOptions.model,
-      temperature: fallbackOptions.temperature
+      claimsVerificationProvider: options?.claimsVerificationProvider,
+      claimsVerificationModel: options?.claimsVerificationModel,
+      temperature: fallbackOptions.temperature,
+      maxTokens: fallbackOptions.maxTokens
     })
+    requireUsableSlidesPresentation(presentation)
     const usage = extractUsageMetrics(presentation)
+    const studioData = isRecord(presentation.studio_data)
+      ? presentation.studio_data
+      : null
+    const claimVerification = isRecord(studioData?.claimVerification)
+      ? studioData.claimVerification
+      : null
 
     // Format slides as readable content
     let content = `# ${presentation.title}\n\n`
@@ -1750,13 +2169,27 @@ async function generateSlidesFromApi(
       content,
       presentationId: presentation.id,
       presentationVersion: presentation.version,
+      data: claimVerification
+        ? {
+            claimVerification
+          }
+        : undefined,
+      producerMetadata: buildClaimVerificationProducerMetadata(claimVerification),
       ...usage
     }
   } catch (error) {
     if (isAbortLikeError(error)) {
       throw error
     }
-    // Fallback to RAG-based generation if API fails
+    if (error instanceof Error && error.message === SLIDES_UNUSABLE_PRESENTATION_MESSAGE) {
+      throw error
+    }
+    // Only an unsupported route permits a second generation through the legacy path.
+    const status = isRecord(error) ? error.status : undefined
+    const detail = isRecord(error) && isRecord(error.details) ? error.details.detail : undefined
+    if (!(status === 404 && detail === "Not Found") && status !== 405 && status !== 501) {
+      throw error
+    }
     console.warn(
       "Slides API failed, falling back to grounded source generation:",
       error instanceof Error ? error.message : String(error)
@@ -1843,7 +2276,11 @@ async function generateLiteratureMatrix(
       max_tokens: options.maxTokens,
       response_format: { type: "json_object" }
     },
-    { signal: options.abortSignal }
+    {
+      requestScope: options.requestScope,
+        signal: options.abortSignal,
+      timeoutMs: STUDIO_GENERATION_CHAT_TIMEOUT_MS
+    }
   )
 
   const { content: rawContent, usage } =
@@ -1916,7 +2353,11 @@ async function generateCorpusGapFinder(
       max_tokens: options.maxTokens,
       response_format: { type: "json_object" }
     },
-    { signal: options.abortSignal }
+    {
+      requestScope: options.requestScope,
+        signal: options.abortSignal,
+      timeoutMs: STUDIO_GENERATION_CHAT_TIMEOUT_MS
+    }
   )
 
   const { content: rawContent, usage } =
@@ -2010,7 +2451,11 @@ async function generateEvidenceBoundHypotheses(
       max_tokens: options.maxTokens,
       response_format: { type: "json_object" }
     },
-    { signal: options.abortSignal }
+    {
+      requestScope: options.requestScope,
+        signal: options.abortSignal,
+      timeoutMs: STUDIO_GENERATION_CHAT_TIMEOUT_MS
+    }
   )
 
   const { content: rawContent, usage } =
@@ -2113,7 +2558,11 @@ async function generateResearchProposalPack(
       top_p: options.topP,
       max_tokens: options.maxTokens
     },
-    { signal: options.abortSignal }
+    {
+      requestScope: options.requestScope,
+        signal: options.abortSignal,
+      timeoutMs: STUDIO_GENERATION_CHAT_TIMEOUT_MS
+    }
   )
 
   const { content: rawContent, usage } =
@@ -2127,58 +2576,22 @@ async function generateResearchProposalPack(
 }
 
 async function generateDataTable(
-  options: SourceContentGenerationOptions
+  options: VerifiedWorkspaceArtifactOptions
 ): Promise<GenerationResult> {
-  const model = typeof options.model === "string" ? options.model.trim() : ""
-  if (!model) {
-    throw new Error("Select a chat model before generating a data table.")
-  }
-  const sourceContexts = await loadStudioSourceContexts(options)
-  if (sourceContexts.length === 0) {
-    throw buildMissingContentError("data table")
-  }
-
-  const response = await tldwClient.createChatCompletion({
-    model,
-    api_provider: options.apiProvider,
-    messages: [
-      {
-        role: "system",
-        content:
-          "You are a data table generator. Return ONLY a markdown table with pipe delimiters, a header row, and a separator row. Do not include commentary or code fences."
-      },
-      {
-        role: "user",
-        content: `Extract structured data from the provided sources and format it as a markdown table.
-
-Include:
-- Key entities, people, organizations, places, or products when present
-- Important attributes and values
-- Relationships or comparisons when they are supported by the source text
-
-Sources:
-${sourceContexts
-  .map(
-    (source, index) =>
-      `Source ${index + 1}: ${source.title}\n${source.text}`
-  )
-  .join("\n\n")}`
-      }
-    ],
-    temperature: options.temperature,
-    top_p: options.topP,
-    max_tokens: options.maxTokens
-  })
-
-  const content = (await readChatCompletionResponseText(response)).trim()
+  const result = await generateVerifiedWorkspaceDraft("data_table", options)
+  const content = String(result.content || "").trim()
   if (!content) {
     throw buildMissingContentError("data table")
   }
   const parsedTable = parseMarkdownTable(content)
 
   return {
+    ...result,
     content,
-    data: parsedTable ? { table: parsedTable } : undefined
+    data: {
+      ...(result.data || {}),
+      ...(parsedTable ? { table: parsedTable } : {})
+    }
   }
 }
 
@@ -2230,6 +2643,14 @@ export function parseMarkdownTable(content: string): MarkdownTableData | null {
   if (rows.length === 0) return null
   return { headers, rows }
 }
+
+const isMarkdownTableData = (value: unknown): value is MarkdownTableData =>
+  isRecord(value) && Array.isArray(value.headers) && Array.isArray(value.rows)
+
+const hasUsableTableData = (table: MarkdownTableData): boolean =>
+  table.rows
+    .flat()
+    .some((cell) => typeof cell === "string" && !isPlaceholderGeneratedText(cell))
 
 export function markdownTableToCsv(table: MarkdownTableData): string {
   const escapeCsv = (value: string) => {
@@ -2313,6 +2734,8 @@ export interface UseArtifactGenerationDeps {
   // Model settings
   selectedModel: string | null
   normalizedApiProvider: string
+  claimsVerificationProvider?: string
+  claimsVerificationModel?: string
   resolvedTemperature: number
   resolvedTopP: number
   resolvedNumPredict: number
@@ -2325,6 +2748,16 @@ export interface UseArtifactGenerationDeps {
   ragAdvancedOptions: Record<string, unknown>
   // i18n
   t: TFunction
+}
+
+const isVisibleArtifactDraft = (artifact: GeneratedArtifact): boolean => {
+  const current = useWorkspaceStore.getState().generatedArtifacts.find(entry => entry.id === artifact.id)
+  if (!current) return false
+  try {
+    return sameWorkspaceArtifactPayload(
+      workspaceArtifactDraftPayload(current), workspaceArtifactDraftPayload(artifact)
+    )
+  } catch { return false }
 }
 
 export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
@@ -2348,6 +2781,8 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
     setIsGeneratingOutput,
     selectedModel,
     normalizedApiProvider,
+    claimsVerificationProvider,
+    claimsVerificationModel,
     resolvedTemperature,
     resolvedTopP,
     resolvedNumPredict,
@@ -2358,6 +2793,89 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
   } = deps
 
   const generationAbortRef = useRef<AbortController | null>(null)
+  const generationSavingRef = useRef(false)
+  const currentWorkspaceRef = useRef(workspaceId)
+  currentWorkspaceRef.current = workspaceId
+  const pendingSaveRef = useRef<{
+    artifact: GeneratedArtifact
+    scope: ServicePromptSnapshot
+    controller: AbortController
+    workspaceId: string
+    release: () => void
+    updateOnly?: "client"
+  } | null>(null)
+  const [unsavedArtifact, setUnsavedArtifact] = useState<GeneratedArtifact | null>(null)
+  const [isSavingArtifact, setIsSavingArtifact] = useState(false)
+  const savingArtifactRef = useRef(false)
+
+  const handleRetryArtifactSave = React.useCallback(async () => {
+    const pending = pendingSaveRef.current
+    if (!pending || savingArtifactRef.current) return
+    const isCurrent = () => pendingSaveRef.current === pending &&
+      currentWorkspaceRef.current === pending.workspaceId &&
+      useWorkspaceStore.getState().workspaceId === pending.workspaceId &&
+      !pending.controller.signal.aborted && !pending.scope.scopeInvalidatedSignal.aborted &&
+      isVisibleArtifactDraft(pending.artifact)
+    if (!isCurrent()) {
+      pendingSaveRef.current = null
+      pending.release()
+      setUnsavedArtifact(null)
+      return
+    }
+    savingArtifactRef.current = true
+    setIsSavingArtifact(true)
+    try {
+      const saved = await persistWorkspaceArtifact(pending.artifact, {
+        workspaceId: pending.workspaceId, scope: pending.scope, isCurrent, updateOnly: pending.updateOnly,
+      })
+      if (!isCurrent()) return
+      updateArtifactStatus(saved.id, saved.status, { ...saved, errorMessage: undefined })
+      pendingSaveRef.current = null
+      setUnsavedArtifact(null)
+      pending.release()
+      messageApi.success(t("playground:studio.outputSaved", "Output saved."))
+    } catch {
+      if (isCurrent()) messageApi.error(t("playground:studio.outputSaveFailed",
+        "Output is generated but could not be saved. Retry saving without generating again."))
+    } finally {
+      if (pendingSaveRef.current === pending && !isCurrent()) {
+        pendingSaveRef.current = null
+        pending.controller.abort()
+        pending.release()
+        setUnsavedArtifact(null)
+      }
+      savingArtifactRef.current = false
+      setIsSavingArtifact(false)
+    }
+  }, [messageApi, t, updateArtifactStatus])
+
+  useEffect(() => {
+    const pending = pendingSaveRef.current
+    if (pending && !isVisibleArtifactDraft(pending.artifact)) {
+      pendingSaveRef.current = null
+      pending.controller.abort()
+      pending.release()
+      setUnsavedArtifact(null)
+    }
+  }, [generatedArtifacts])
+
+  useEffect(() => {
+    const pending = pendingSaveRef.current
+    if (pending && pending.workspaceId !== workspaceId) {
+      pending.controller.abort()
+      pending.release()
+      pendingSaveRef.current = null
+      setUnsavedArtifact(null)
+    }
+    return () => {
+      generationAbortRef.current?.abort()
+      const held = pendingSaveRef.current
+      held?.controller.abort()
+      held?.release()
+      pendingSaveRef.current = null
+    }
+  }, [workspaceId])
+  const generationRollbackRef = useRef<(() => void) | null>(null)
   const [generationPhase, setGenerationPhase] = useState<
     "preparing" | "retrieving" | "generating" | "finalizing" | null
   >(null)
@@ -2365,6 +2883,8 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
   // Chat models state
   const [chatModels, setChatModels] = useState<ModelInfo[]>([])
   const [loadingChatModels, setLoadingChatModels] = useState(false)
+  const [selectedUnavailableModel, setSelectedUnavailableModel] =
+    useState<ModelInfo | null>(null)
 
   // Slides visual styles state
   const [slidesVisualStyles, setSlidesVisualStyles] = useState<VisualStyleRecord[]>([])
@@ -2403,6 +2923,65 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
       cancelled = true
     }
   }, [])
+
+  useEffect(() => {
+    const selectedModelRaw =
+      typeof selectedModel === "string" ? selectedModel.trim() : ""
+    const selectedModelId = normalizeStudioChatModelId(selectedModelRaw)
+    if (!selectedModelId) {
+      setSelectedUnavailableModel(null)
+      return
+    }
+
+    const selectedMatchesSelectableModel = chatModels.some((model) => {
+      const modelId = normalizeStudioChatModelId(model.id)
+      return modelId.length > 0 && modelId === selectedModelId
+    })
+    if (selectedMatchesSelectableModel) {
+      setSelectedUnavailableModel(null)
+      return
+    }
+
+    const isUnavailableModel = (model: ModelInfo | null): model is ModelInfo => {
+      if (!model) return false
+      if (model.isConfigured === false) return true
+      if (model.providerEnabled === false) return true
+      const availability = model.availability?.trim().toLowerCase()
+      return Boolean(
+        availability &&
+          ["disabled", "failed", "not-configured", "unavailable"].includes(
+            availability
+          )
+      )
+    }
+
+    let cancelled = false
+    const candidateIds = Array.from(
+      new Set([selectedModelRaw, selectedModelId].filter(Boolean))
+    )
+
+    void (async () => {
+      for (const candidateId of candidateIds) {
+        try {
+          const model = await tldwModels.getModel(candidateId)
+          if (cancelled) return
+          if (isUnavailableModel(model)) {
+            setSelectedUnavailableModel(model)
+            return
+          }
+        } catch {
+          if (cancelled) return
+        }
+      }
+      if (!cancelled) {
+        setSelectedUnavailableModel(null)
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [chatModels, selectedModel])
 
   // Load slides visual styles on mount
   useEffect(() => {
@@ -2465,9 +3044,12 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
   useEffect(() => {
     return () => {
       generationAbortRef.current?.abort()
+      generationRollbackRef.current?.()
+      if (generationAbortRef.current) setIsGeneratingOutput(false)
       generationAbortRef.current = null
+      generationRollbackRef.current = null
     }
-  }, [])
+  }, [setIsGeneratingOutput])
 
   // Resolve chat runtime
   const resolveStudioChatRuntime = React.useCallback(async () => {
@@ -2475,31 +3057,42 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
       typeof value === "string" && value.trim().length > 0
         ? normalizeStudioApiProviderForRequest(value)
         : undefined
+    const providerCandidatesForModel = (model: ModelInfo | undefined) =>
+      [
+        normalizeProviderValue(model?.chatProvider),
+        normalizeProviderValue(model?.provider)
+      ].filter((provider): provider is string => Boolean(provider))
+    const providerForModel = (model: ModelInfo | undefined) =>
+      providerCandidatesForModel(model)[0]
+    const normalizedProviderOverride =
+      normalizedApiProvider !== "__auto__"
+        ? normalizeStudioApiProviderForRequest(normalizedApiProvider)
+        : undefined
 
     const pickRuntime = (models: ModelInfo[]) => {
-      const selectedModelId =
-        typeof selectedModel === "string" && selectedModel.trim().length > 0
-          ? selectedModel.trim()
-          : undefined
+      const selectedModelSelection = resolveStudioModelSelection(selectedModel)
+      const selectedModelId = selectedModelSelection.modelId || undefined
       const providerFiltered =
-        normalizedApiProvider === "__auto__"
+        !normalizedProviderOverride
           ? models
           : models.filter(
               (model) =>
-                String(model.provider || "").trim().toLowerCase() ===
-                normalizedApiProvider
+                providerCandidatesForModel(model).includes(normalizedProviderOverride)
             )
       if (selectedModelId) {
         const matchedModel = models.find(
           (model) =>
-            typeof model.id === "string" && model.id.trim() === selectedModelId
+            typeof model.id === "string" &&
+            [selectedModelId, selectedModelSelection.rawModelId].includes(
+              normalizeStudioChatModelId(model.id)
+            )
         )
         return {
           model: selectedModelId,
           provider:
-            normalizedApiProvider !== "__auto__"
-              ? normalizeStudioApiProviderForRequest(normalizedApiProvider)
-              : normalizeProviderValue(matchedModel?.provider)
+            normalizedProviderOverride ||
+            normalizeProviderValue(selectedModelSelection.provider) ||
+            providerForModel(matchedModel)
         }
       }
 
@@ -2513,10 +3106,8 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
       return {
         model: fallbackModel?.id?.trim() || undefined,
         provider:
-          normalizeProviderValue(fallbackModel?.provider) ||
-          (normalizedApiProvider !== "__auto__"
-            ? normalizeStudioApiProviderForRequest(normalizedApiProvider)
-            : undefined)
+          providerForModel(fallbackModel) ||
+          normalizedProviderOverride
       }
     }
 
@@ -2634,7 +3225,7 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
   // Cancel
   const handleCancelGeneration = React.useCallback(() => {
     const activeAbort = generationAbortRef.current
-    if (!activeAbort) return
+    if (!activeAbort || generationSavingRef.current) return
     void trackResearchWorkspaceTelemetry({
       type: "operation_cancelled",
       workspace_id: workspaceTag || null,
@@ -2650,10 +3241,18 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
       type: ArtifactType,
       options: ArtifactGenerationOptions = {}
     ) => {
+      if (generationAbortRef.current) return
+      if (pendingSaveRef.current) {
+        messageApi.warning(t("playground:studio.saveBeforeGenerating",
+          "Save the generated output before generating another."))
+        return
+      }
       setRecentOutputTypes(recordRecentOutputType(type))
       if (!hasSelectedSources) return
 
-      const mediaIds = selectedMediaIds
+      const mediaIds = [...selectedMediaIds]
+      let operationSources = selectedSources.map(source => ({ ...source }))
+      let operationArtifacts = [...generatedArtifacts]
       if (mediaIds.length === 0) return
       if (type === "compare_sources" && mediaIds.length < 2) {
         messageApi.warning(
@@ -2666,6 +3265,13 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
       }
 
       const activeAbort = new AbortController()
+      let accountRetired = false
+      const stopAccountWatch = watchChatAccountChanges((invalidated) => {
+        if (invalidated) {
+          accountRetired = true
+          activeAbort.abort()
+        }
+      })
       generationAbortRef.current = activeAbort
 
       // Start generation with phased progress
@@ -2675,8 +3281,75 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
       const estimatedCostUsd = estimateGenerationCostUsd(estimatedTokens)
 
       let artifact: GeneratedArtifact | null = null
+      let previousArtifact: GeneratedArtifact | null = null
+      let scope: ServicePromptSnapshot | null = null
+      let releaseScope: (() => void) | undefined
+      let requestScope: ServicePromptRequestScope | undefined
+      let operationSignal = activeAbort.signal
+      const isCurrent = () => generationAbortRef.current === activeAbort &&
+        currentWorkspaceRef.current === workspaceId &&
+        useWorkspaceStore.getState().workspaceId === workspaceId &&
+        !activeAbort.signal.aborted && !scope?.scopeInvalidatedSignal.aborted
+      const assertCurrent = () => {
+        if (!isCurrent()) throw new DOMException("Workspace or account changed.", "AbortError")
+      }
 
       try {
+        const enrolled = generatedArtifacts.find(entry => entry.id === options.targetArtifactId)?.workspaceArtifactId
+        if (workspaceId && (hasResearchWorkspaceMigrationTombstone(workspaceId) ||
+            hasCanonicalArtifactWorkspace(workspaceId) || enrolled ||
+            type === "video_overview" || type === "infographic")) {
+          const preflightTimeout = setTimeout(() => activeAbort.abort(), 15000)
+          try {
+            scope = await loadServicePromptSnapshot([], { signal: activeAbort.signal })
+            const ownedScope = scope
+            const retire = () => {
+              activeAbort.abort()
+              if (pendingSaveRef.current?.scope === ownedScope) {
+                pendingSaveRef.current = null
+                setUnsavedArtifact(null)
+                releaseScope?.()
+              }
+            }
+            ownedScope.scopeInvalidatedSignal.addEventListener("abort", retire, { once: true })
+            releaseScope = () => {
+              ownedScope.scopeInvalidatedSignal.removeEventListener("abort", retire)
+              ownedScope.release()
+            }
+            assertCurrent()
+            if (hasCanonicalArtifactWorkspace(workspaceId) &&
+                !hasCanonicalArtifactWorkspace(workspaceId, scope.scopeKey))
+              throw new Error("Reopen this workspace in the current account before generating.")
+            operationArtifacts = operationArtifacts.filter(artifact =>
+              hasWorkspaceArtifactOrigin(artifact, scope!.scopeKey, workspaceId))
+            const previous = generatedArtifacts.find(entry => entry.id === options.targetArtifactId)
+            if (previous && !hasWorkspaceArtifactOrigin(previous, scope.scopeKey, workspaceId))
+              throw new Error("Reload this saved output before replacing it.")
+            requestScope = scope.requestScope
+            operationSignal = AbortSignal.any([
+              activeAbort.signal, scope.scopeSignal, scope.scopeInvalidatedSignal,
+            ])
+            const canonicalSources = await tldwClient.getWorkspaceSources(workspaceId, {
+              signal: operationSignal, requestScope,
+            })
+            assertCurrent()
+            if (!Array.isArray(canonicalSources) ||
+                canonicalSources.some(source => source.workspace_id !== workspaceId))
+              throw new Error("Selected sources belong to another workspace.")
+            if (new Set(mediaIds).size !== mediaIds.length ||
+                operationSources.length !== mediaIds.length ||
+                mediaIds.some(id => !operationSources.some(source => source.mediaId === id)))
+              throw new Error("Reload the selected sources before generating.")
+            operationSources = operationSources.map(source => {
+              const matches = canonicalSources.filter(row => row.id === source.id && row.media_id === source.mediaId)
+              if (matches.length !== 1) throw new Error("Reload the selected sources before generating.")
+              return { ...source, title: matches[0].title }
+            })
+          } finally {
+            clearTimeout(preflightTimeout)
+          }
+        }
+        assertCurrent()
         const workProductTemplate = options.templateId
           ? getWorkProductTemplate(options.templateId)
           : null
@@ -2689,7 +3362,7 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
         const templateMetadata = workProductTemplate
           ? {
               templateId: workProductTemplate.id,
-              sourceLineage: buildTemplateSourceLineage(selectedSources),
+              sourceLineage: buildTemplateSourceLineage(operationSources),
               reviewChecklist: buildTemplateReviewChecklist(workProductTemplate)
             }
           : {}
@@ -2698,28 +3371,16 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
           outputButtons.find((b) => b.type === type)?.label ||
           type
         const shouldReplaceExisting =
-          options.mode === "replace" && Boolean(options.targetArtifactId)
+          options.mode === "replace" && Boolean(options.targetArtifactId) &&
+          type !== "video_overview" && type !== "infographic"
 
         if (shouldReplaceExisting) {
           const existingArtifact = generatedArtifacts.find(
             (entry) => entry.id === options.targetArtifactId
           )
           if (existingArtifact) {
+            previousArtifact = existingArtifact
             updateArtifactStatus(existingArtifact.id, "generating", {
-              createdAt: new Date(),
-              completedAt: undefined,
-              estimatedTokens,
-              estimatedCostUsd,
-              totalTokens: undefined,
-              totalCostUsd: undefined,
-              serverId: undefined,
-              content: undefined,
-              audioUrl: undefined,
-              audioFormat: undefined,
-              presentationId: undefined,
-              presentationVersion: undefined,
-              data: undefined,
-              sourceCoverage: undefined,
               errorMessage: undefined,
               ...templateMetadata
             })
@@ -2743,7 +3404,19 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
             estimatedCostUsd,
             ...templateMetadata,
             previousVersionId:
-              options.mode === "new_version" ? options.targetArtifactId : undefined
+              options.mode === "new_version" || options.mode === "replace"
+                ? options.targetArtifactId : undefined
+          })
+        }
+
+        generationRollbackRef.current = () => {
+          if (generationAbortRef.current !== activeAbort || !artifact ||
+              currentWorkspaceRef.current !== workspaceId ||
+              useWorkspaceStore.getState().workspaceId !== workspaceId ||
+              scope?.scopeInvalidatedSignal.aborted || accountRetired) return
+          updateArtifactStatus(artifact.id, previousArtifact?.status ?? "failed", {
+            ...(previousArtifact ?? {}),
+            errorMessage: t("playground:studio.generateCancelled", "Generation canceled before completion.")
           })
         }
 
@@ -2754,6 +3427,8 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
 
         // Small delay to ensure UI updates before heavy work
         await new Promise((resolve) => setTimeout(resolve, 50))
+        throwIfAborted(operationSignal)
+        assertCurrent()
 
         // Phase: generating output
         setGenerationPhase("generating")
@@ -2763,13 +3438,14 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
             const summaryRuntime = await resolveStudioChatRuntime()
             result = await generateSummary({
               mediaIds,
-              selectedSources,
+              selectedSources: operationSources,
               model: summaryRuntime.model,
               apiProvider: summaryRuntime.provider,
               temperature: resolvedTemperature,
               topP: resolvedTopP,
               maxTokens: resolvedNumPredict,
-              abortSignal: activeAbort.signal,
+              abortSignal: operationSignal,
+              requestScope,
               summaryInstruction: resolvedSummaryInstruction
             })
             break
@@ -2778,13 +3454,14 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
             const reportRuntime = await resolveStudioChatRuntime()
             const reportOptions = {
               mediaIds,
-              selectedSources,
+              selectedSources: operationSources,
               model: reportRuntime.model,
               apiProvider: reportRuntime.provider,
               temperature: resolvedTemperature,
               topP: resolvedTopP,
               maxTokens: resolvedNumPredict,
-              abortSignal: activeAbort.signal
+              abortSignal: operationSignal,
+              requestScope
             }
             if (isExecutiveBriefTemplate && workProductTemplate) {
               result = await generateExecutiveBrief({
@@ -2795,13 +3472,13 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
               result = await generateEvidenceBoundHypotheses({
                 ...reportOptions,
                 template: workProductTemplate,
-                generatedArtifacts
+                generatedArtifacts: operationArtifacts
               })
             } else if (isResearchProposalTemplate && workProductTemplate) {
               result = await generateResearchProposalPack({
                 ...reportOptions,
                 template: workProductTemplate,
-                generatedArtifacts
+                generatedArtifacts: operationArtifacts
               })
             } else {
               result = await generateReport(reportOptions)
@@ -2814,13 +3491,14 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
             result = await generateCompareSources(
               {
                 mediaIds,
-                selectedSources,
+                selectedSources: operationSources,
                 model: compareRuntime.model,
                 apiProvider: compareRuntime.provider,
                 temperature: resolvedTemperature,
                 topP: resolvedTopP,
                 maxTokens: resolvedNumPredict,
-                abortSignal: activeAbort.signal,
+                abortSignal: operationSignal,
+                requestScope,
                 workspaceTag
               }
             )
@@ -2831,13 +3509,14 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
               const timelineRuntime = await resolveStudioChatRuntime()
             result = await generateTimeline({
               mediaIds,
-              selectedSources,
+              selectedSources: operationSources,
               model: timelineRuntime.model,
               apiProvider: timelineRuntime.provider,
               temperature: resolvedTemperature,
               topP: resolvedTopP,
               maxTokens: resolvedNumPredict,
-              abortSignal: activeAbort.signal
+              abortSignal: operationSignal,
+              requestScope
             })
             break
             }
@@ -2847,9 +3526,11 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
             result = await generateQuizFromMedia(
               {
                 mediaIds,
-                selectedSources,
+                selectedSources: operationSources,
                 model: quizRuntime.model,
                 apiProvider: quizRuntime.provider,
+                claimsVerificationProvider,
+                claimsVerificationModel,
                 workspaceId,
                 workspaceName,
                 workspaceTag,
@@ -2857,7 +3538,8 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
                 temperature: resolvedTemperature,
                 topP: resolvedTopP,
                 maxTokens: resolvedNumPredict,
-                abortSignal: activeAbort.signal
+                abortSignal: operationSignal,
+                requestScope
               }
             )
             break
@@ -2866,53 +3548,92 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
             const flashcardRuntime = await resolveStudioChatRuntime()
             result = await generateFlashcards({
               mediaIds,
-              selectedSources,
+              selectedSources: operationSources,
               workspaceId,
               workspaceName,
               workspaceTag,
               studyMaterialsPolicy,
               model: flashcardRuntime.model,
               apiProvider: flashcardRuntime.provider,
+              claimsVerificationProvider,
+              claimsVerificationModel,
               temperature: resolvedTemperature,
               topP: resolvedTopP,
               maxTokens: resolvedNumPredict,
               preferredDeckId:
                 selectedFlashcardDeck === "auto" ? undefined : selectedFlashcardDeck,
-              abortSignal: activeAbort.signal
+              abortSignal: operationSignal,
+              requestScope
             })
             break
           }
-          case "mindmap":
+          case "mindmap": {
+            const mindmapRuntime = await resolveStudioChatRuntime()
             result = await generateMindMap({
               mediaIds,
-              selectedSources,
-              model: await resolveStudioChatModel(),
-              apiProvider:
-                normalizedApiProvider !== "__auto__"
-                  ? normalizeStudioApiProviderForRequest(normalizedApiProvider)
-                  : undefined,
+              selectedSources: operationSources,
+              model: mindmapRuntime.model,
+              apiProvider: mindmapRuntime.provider,
+              claimsVerificationProvider,
+              claimsVerificationModel,
               temperature: resolvedTemperature,
               topP: resolvedTopP,
               maxTokens: resolvedNumPredict,
-              abortSignal: activeAbort.signal
+              abortSignal: operationSignal,
+              requestScope
             })
             break
-          case "audio_overview":
+          }
+          case "audio_overview": {
+            const audioRuntime = await resolveStudioChatRuntime()
             result = await generateAudioOverview({
               mediaIds,
-              selectedSources,
-              model: await resolveStudioChatModel(),
-              apiProvider:
-                normalizedApiProvider !== "__auto__"
-                  ? normalizeStudioApiProviderForRequest(normalizedApiProvider)
-                  : undefined,
+              selectedSources: operationSources,
+              model: audioRuntime.model,
+              apiProvider: audioRuntime.provider,
+              claimsVerificationProvider,
+              claimsVerificationModel,
               temperature: resolvedTemperature,
               topP: resolvedTopP,
               maxTokens: resolvedNumPredict,
               audioSettings,
-              abortSignal: activeAbort.signal
+              abortSignal: operationSignal,
+              requestScope
             })
             break
+          }
+          case "video_overview":
+          case "infographic": {
+            const mediaRuntime = await resolveStudioChatRuntime()
+            result = await generateBackendMediaOutput(type, {
+              mediaIds,
+              selectedSources: operationSources,
+              model: mediaRuntime.model,
+              apiProvider: mediaRuntime.provider,
+              temperature: resolvedTemperature,
+              topP: resolvedTopP,
+              maxTokens: resolvedNumPredict,
+              audioSettings,
+              workspaceId,
+              workspaceName,
+              slidesVisualStyleValue: effectiveSlidesVisualStyleValue,
+              abortSignal: operationSignal,
+              requestScope,
+              onProgress: (status) => {
+                if (!artifact || !isCurrent()) return
+                updateArtifactStatus(artifact.id, "generating", {
+                  producerMetadata: {
+                    ...(artifact.producerMetadata || {}),
+                    producerType: "research_workspace_output_job",
+                    runId: String(status.job_id),
+                    progressPercent: status.progress_percent ?? undefined,
+                    progressMessage: status.progress_message ?? undefined
+                  }
+                })
+              }
+            })
+            break
+          }
           case "slides": {
             const slidesRuntime = await resolveStudioChatRuntime()
             const { visualStyleId, visualStyleScope } = parseSlidesVisualStyleValue(
@@ -2922,18 +3643,21 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
               mediaIds[0],
               {
                 mediaIds,
-                selectedSources,
+                selectedSources: operationSources,
                 model: slidesRuntime.model,
                 apiProvider: slidesRuntime.provider,
                 temperature: resolvedTemperature,
                 topP: resolvedTopP,
                 maxTokens: resolvedNumPredict,
-                abortSignal: activeAbort.signal
+                abortSignal: operationSignal,
+                requestScope
               },
               {
-                abortSignal: activeAbort.signal,
+                abortSignal: operationSignal,
                 visualStyleId,
-                visualStyleScope
+                visualStyleScope,
+                claimsVerificationProvider,
+                claimsVerificationModel
               }
             )
             break
@@ -2943,48 +3667,55 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
               const matrixRuntime = await resolveStudioChatRuntime()
               result = await generateLiteratureMatrix({
                 mediaIds,
-                selectedSources,
+                selectedSources: operationSources,
                 model: matrixRuntime.model,
                 apiProvider: matrixRuntime.provider,
                 temperature: resolvedTemperature,
                 topP: resolvedTopP,
                 maxTokens: resolvedNumPredict,
-                abortSignal: activeAbort.signal,
+                abortSignal: operationSignal,
+                requestScope,
                 template: workProductTemplate
               })
             } else if (workProductTemplate?.id === "corpus_gap_finder") {
               const gapRuntime = await resolveStudioChatRuntime()
               result = await generateCorpusGapFinder({
                 mediaIds,
-                selectedSources,
+                selectedSources: operationSources,
                 model: gapRuntime.model,
                 apiProvider: gapRuntime.provider,
                 temperature: resolvedTemperature,
                 topP: resolvedTopP,
                 maxTokens: resolvedNumPredict,
-                abortSignal: activeAbort.signal,
+                abortSignal: operationSignal,
+                requestScope,
                 template: workProductTemplate,
-                generatedArtifacts
+                generatedArtifacts: operationArtifacts
               })
             } else {
+              const dataTableRuntime = await resolveStudioChatRuntime()
               result = await generateDataTable({
                 mediaIds,
-                selectedSources,
-                model: await resolveStudioChatModel(),
-                apiProvider:
-                  normalizedApiProvider !== "__auto__"
-                    ? normalizeStudioApiProviderForRequest(normalizedApiProvider)
-                    : undefined,
+                selectedSources: operationSources,
+                model: dataTableRuntime.model,
+                apiProvider: dataTableRuntime.provider,
+                claimsVerificationProvider,
+                claimsVerificationModel,
                 temperature: resolvedTemperature,
                 topP: resolvedTopP,
                 maxTokens: resolvedNumPredict,
-                abortSignal: activeAbort.signal
+                abortSignal: operationSignal,
+                requestScope
               })
             }
             break
           default:
             throw new Error(`Unsupported output type: ${type}`)
         }
+
+        throwIfAborted(operationSignal)
+        assertCurrent()
+        if (!isCurrent()) return
 
         // Phase: finalizing
         setGenerationPhase("finalizing")
@@ -2998,13 +3729,23 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
           audioProvider: audioSettings.provider
         })
 
-        updateArtifactStatus(artifact.id, "completed", {
+        const completed: GeneratedArtifact = { ...artifact, status: "completed",
+          workspaceArtifactId: result.workspaceArtifactId ?? artifact.workspaceArtifactId,
+          workspaceArtifactVersion: result.workspaceArtifactVersion ?? artifact.workspaceArtifactVersion,
           serverId: result.serverId,
           content: result.content,
           audioUrl: result.audioUrl,
           audioFormat: result.audioFormat,
           presentationId: result.presentationId,
           presentationVersion: result.presentationVersion,
+          contentType: result.contentType,
+          previewText: result.previewText,
+          summary: result.summary,
+          producerMetadata: result.producerMetadata,
+          sourceLineage: result.sourceLineage,
+          exportRefs: result.exportRefs,
+          version: result.version,
+          completedAt: result.completedAt,
           sourceCoverage: result.sourceCoverage,
           totalTokens:
             result.totalTokens ||
@@ -3020,13 +3761,53 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
                   : estimatedTokens)
             ),
           data: result.data,
+          ...(result.producerMetadata
+            ? {
+                producerMetadata: result.producerMetadata
+              }
+            : {}),
           ...(workProductTemplate
             ? {
                 ...templateMetadata,
                 reviewStatus: "draft" as const
               }
             : {})
-        })
+        }
+        generationRollbackRef.current = null
+        generationSavingRef.current = true
+        if (!completed.sourceLineage) completed.sourceLineage = buildTemplateSourceLineage(operationSources)
+        if (scope && workspaceId) {
+          if (!previousArtifact?.workspaceArtifactId)
+            bindWorkspaceArtifactOrigin(completed, scope.scopeKey, workspaceId)
+        }
+        assertCurrent()
+        updateArtifactStatus(completed.id, "completed", completed)
+        if (scope && workspaceId) {
+          try {
+            const saveIsCurrent = () => isCurrent() && isVisibleArtifactDraft(completed)
+            const saved = await persistWorkspaceArtifact(completed, {
+              workspaceId, scope, isCurrent: saveIsCurrent,
+              updateOnly: result.workspaceArtifactId ? "client" : undefined,
+            })
+            if (!saveIsCurrent()) return
+            updateArtifactStatus(saved.id, saved.status, { ...saved, errorMessage: undefined })
+          } catch {
+            if (!isCurrent() || !isVisibleArtifactDraft(completed)) return
+            pendingSaveRef.current = {
+              artifact: completed, scope, controller: activeAbort, workspaceId,
+              release: releaseScope!,
+              updateOnly: result.workspaceArtifactId ? "client" : undefined,
+            }
+            setUnsavedArtifact(completed)
+            updateArtifactStatus(completed.id, "completed", {
+              errorMessage: t("playground:studio.outputSaveFailed",
+                "Output is generated but could not be saved. Retry saving without generating again.")
+            })
+            messageApi.error(t("playground:studio.outputSaveFailed",
+              "Output is generated but could not be saved. Retry saving without generating again."))
+            return
+          }
+        }
 
         messageApi.success(
           t("playground:studio.generateSuccess", "{{type}} generated successfully", {
@@ -3034,13 +3815,17 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
           })
         )
       } catch (error) {
-        const generationWasAborted = isAbortLikeError(error)
+        if (generationAbortRef.current !== activeAbort ||
+            currentWorkspaceRef.current !== workspaceId ||
+            useWorkspaceStore.getState().workspaceId !== workspaceId ||
+            scope?.scopeInvalidatedSignal.aborted || accountRetired) return
+        const generationWasAborted = activeAbort.signal.aborted || isAbortLikeError(error)
         const sourceCoverage = isLiteratureSourceCoverageError(error)
           ? error.sourceCoverage
           : undefined
         if (artifact) {
-          updateArtifactStatus(artifact.id, "failed", {
-            sourceCoverage,
+          updateArtifactStatus(artifact.id, previousArtifact?.status ?? "failed", {
+            ...(previousArtifact ?? { sourceCoverage }),
             errorMessage: generationWasAborted
               ? t(
                   "playground:studio.generateCancelled",
@@ -3064,17 +3849,23 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
           )
         }
       } finally {
+        generationSavingRef.current = false
+        stopAccountWatch()
+        if (pendingSaveRef.current?.scope !== scope) releaseScope?.()
         if (generationAbortRef.current === activeAbort) {
           generationAbortRef.current = null
+          generationRollbackRef.current = null
+          setIsGeneratingOutput(false)
+          setGenerationPhase(null)
         }
-        setIsGeneratingOutput(false)
-        setGenerationPhase(null)
       }
     },
     [
       addArtifact,
       audioSettings,
       effectiveSlidesVisualStyleValue,
+      claimsVerificationModel,
+      claimsVerificationProvider,
       generatedArtifacts,
       hasSelectedSources,
       messageApi,
@@ -3104,6 +3895,7 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
     generationPhase,
     chatModels,
     loadingChatModels,
+    selectedUnavailableModel,
     recentOutputTypes,
     slidesVisualStyles,
     slidesVisualStylesLoading,
@@ -3122,6 +3914,9 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
     // callbacks
     handleGenerateOutput,
     handleCancelGeneration,
+    unsavedArtifact,
+    isSavingArtifact,
+    handleRetryArtifactSave,
     loadFlashcardDecks,
     resolveStudioChatRuntime,
     resolveStudioChatModel,

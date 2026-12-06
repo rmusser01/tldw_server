@@ -1,5 +1,6 @@
 import importlib.machinery
 import sys
+import time
 import types
 
 import pytest
@@ -46,21 +47,57 @@ if "transformers" not in sys.modules:
 from tldw_Server_API.app.main import app
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.api.v1.endpoints import workflows as wf_mod
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
+from tldw_Server_API.app.core.AuthNZ.permissions import (
+    WORKFLOWS_RUNS_CONTROL,
+    WORKFLOWS_RUNS_READ,
+)
+from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+
+
+def _get_until_visible(client: TestClient, path: str, timeout: float = 3.0):
+    deadline = time.monotonic() + timeout
+    response = client.get(path)
+    while response.status_code == 404 and time.monotonic() < deadline:
+        time.sleep(0.05)
+        response = client.get(path)
+    return response
 
 
 @pytest.fixture()
 def client(tmp_path, auth_headers) -> TestClient:
     db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    permissions = [WORKFLOWS_RUNS_READ, WORKFLOWS_RUNS_CONTROL]
 
     async def override_user():
-        return User(id=1, username="tester", email="t@e.com", is_active=True, is_admin=True)
+        return User(
+            id=1,
+            username="tester",
+            email="t@e.com",
+            is_active=True,
+            is_admin=True,
+            tenant_id="default",
+            roles=["admin"],
+            permissions=permissions,
+        )
+
+    async def override_principal():
+        return AuthPrincipal(
+            kind="user",
+            user_id=1,
+            username="tester",
+            email="t@e.com",
+            roles=["admin"],
+            permissions=permissions,
+        )
 
     def override_db():
 
         return db
 
     app.dependency_overrides[get_request_user] = override_user
+    app.dependency_overrides[get_auth_principal] = override_principal
     app.dependency_overrides[wf_mod._get_db] = override_db
 
     with TestClient(app, headers=auth_headers) as c:
@@ -118,7 +155,7 @@ def test_template_create_and_run_flow(client: TestClient):
     assert run_id, run.text
 
     # Fetch status at least once and verify shape
-    st = client.get(f"/api/v1/workflows/runs/{run_id}")
+    st = _get_until_visible(client, f"/api/v1/workflows/runs/{run_id}")
     assert st.status_code == 200, st.text
     sj = st.json()
     assert isinstance(sj, dict) and sj.get("id") == run_id and sj.get("status")

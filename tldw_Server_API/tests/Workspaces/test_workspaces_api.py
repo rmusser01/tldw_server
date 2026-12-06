@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import FastAPI
@@ -12,14 +13,14 @@ from httpx import Response
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import try_get_media_db_for_user
-from tldw_Server_API.app.api.v1.endpoints.workspaces_rate_limit_policy import (
+from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
+from tldw_Server_API.app.api.v1.endpoints import workspaces as workspaces_endpoint
+from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
     WORKSPACES_DELETE_RATE_LIMIT,
     WORKSPACES_READ_RATE_LIMIT,
     WORKSPACES_WRITE_RATE_LIMIT,
 )
-from tldw_Server_API.app.api.v1.endpoints import workspaces as workspaces_endpoint
-from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -64,6 +65,43 @@ def workspace_fastapi_app() -> FastAPI:
     app = FastAPI()
     app.include_router(workspaces_endpoint.router, prefix="/api/v1/workspaces")
     return app
+
+
+def _create_workspace_test_persona(
+    db: CharactersRAGDB,
+    *,
+    persona_id: str = "persona-1",
+    user_id: str = "1",
+    name: str = "Workspace Persona",
+) -> str:
+    """Create a test Persona profile for workspace endpoint tests.
+
+    Args:
+        db: CharactersRAGDB test database that already contains "Test Char".
+        persona_id: Stable Persona id to write into the profile row.
+        user_id: Owner user id for permission-scoped Persona lookups.
+        name: Display name to store on the Persona profile.
+
+    Returns:
+        The Persona id returned by ``db.create_persona_profile``.
+
+    Side Effects:
+        Asserts that the "Test Char" character card exists, then creates a
+        session-scoped Persona profile linked to that character.
+    """
+    character = db.get_character_card_by_name("Test Char")
+    assert character is not None  # nosec B101
+    return db.create_persona_profile(
+        {
+            "id": persona_id,
+            "user_id": user_id,
+            "name": name,
+            "character_card_id": int(character["id"]),
+            "mode": "session_scoped",
+            "system_prompt": "You support workspace tests.",
+            "is_active": True,
+        }
+    )
 
 
 def _get_workspace_roots_response(
@@ -232,44 +270,44 @@ def test_root_path_hint_redacts_relative_path_segments() -> None:
 
 class TestWorkspaceLifecycle:
     def test_upsert_then_get(self, db):
-        ws = db.upsert_workspace("ws-1", "My Workspace", study_materials_policy="workspace")
+        ws = db.workspace_store.upsert_workspace("ws-1", "My Workspace", study_materials_policy="workspace")
         assert ws["id"] == "ws-1"
         assert ws["study_materials_policy"] == "workspace"
-        fetched = db.get_workspace("ws-1")
+        fetched = db.workspace_store.get_workspace("ws-1")
         assert fetched["name"] == "My Workspace"
         assert fetched["study_materials_policy"] == "workspace"
 
     def test_upsert_workspace_updates_existing_policy(self, db):
-        original = db.upsert_workspace("ws-1", "Original Name", study_materials_policy="general")
-        updated = db.upsert_workspace("ws-1", "Renamed Workspace", study_materials_policy="workspace")
+        original = db.workspace_store.upsert_workspace("ws-1", "Original Name", study_materials_policy="general")
+        updated = db.workspace_store.upsert_workspace("ws-1", "Renamed Workspace", study_materials_policy="workspace")
         assert updated["id"] == original["id"]
         assert updated["name"] == "Renamed Workspace"
         assert updated["study_materials_policy"] == "workspace"
         assert updated["version"] == original["version"] + 1
 
     def test_patch_workspace_name(self, db):
-        db.upsert_workspace("ws-1", "Old")
-        ws = db.update_workspace("ws-1", {"name": "New"}, expected_version=1)
+        db.workspace_store.upsert_workspace("ws-1", "Old")
+        ws = db.workspace_store.update_workspace("ws-1", {"name": "New"}, expected_version=1)
         assert ws["name"] == "New"
         assert ws["version"] == 2
 
     def test_archive_workspace(self, db):
-        db.upsert_workspace("ws-1", "WS")
-        ws = db.update_workspace("ws-1", {"archived": True}, expected_version=1)
+        db.workspace_store.upsert_workspace("ws-1", "WS")
+        ws = db.workspace_store.update_workspace("ws-1", {"archived": True}, expected_version=1)
         assert ws["archived"] in (True, 1)
 
     def test_delete_workspace_cascade(self, db):
-        db.upsert_workspace("ws-1", "WS")
+        db.workspace_store.upsert_workspace("ws-1", "WS")
         conv_id = db.add_conversation({
             "title": "WS chat", "character_id": 1,
             "scope_type": "workspace", "workspace_id": "ws-1",
         })
         quiz_id = db.create_quiz(name="Workspace Quiz", workspace_id="ws-1")
-        deck_id = db.add_deck("Workspace Deck", workspace_id="ws-1")
-        db.delete_workspace("ws-1", expected_version=1)
+        deck_id = db.flashcard_store.add_deck("Workspace Deck", workspace_id="ws-1")
+        db.workspace_store.delete_workspace("ws-1", expected_version=1)
 
         # Workspace is soft-deleted
-        ws = db.get_workspace("ws-1")
+        ws = db.workspace_store.get_workspace("ws-1")
         assert ws is None  # get_workspace excludes deleted
 
         # Conversation is also soft-deleted
@@ -277,7 +315,7 @@ class TestWorkspaceLifecycle:
         assert conv is None
 
         quiz = db.get_quiz(quiz_id)
-        deck = db.get_deck(deck_id)
+        deck = db.flashcard_store.get_deck(deck_id)
         assert quiz is not None
         assert deck is not None
         assert quiz["workspace_id"] is None
@@ -285,25 +323,25 @@ class TestWorkspaceLifecycle:
 
     def test_list_workspaces(self, db):
         for i in range(5):
-            db.upsert_workspace(f"ws-{i}", f"WS {i}")
-        result = db.list_workspaces()
+            db.workspace_store.upsert_workspace(f"ws-{i}", f"WS {i}")
+        result = db.workspace_store.list_workspaces()
         assert len(result) == 5
 
     def test_version_conflict_returns_error(self, db):
-        db.upsert_workspace("ws-1", "WS")
-        db.update_workspace("ws-1", {"name": "V2"}, expected_version=1)
+        db.workspace_store.upsert_workspace("ws-1", "WS")
+        db.workspace_store.update_workspace("ws-1", {"name": "V2"}, expected_version=1)
         with pytest.raises((ConflictError, Exception)):
-            db.update_workspace("ws-1", {"name": "V3"}, expected_version=1)
+            db.workspace_store.update_workspace("ws-1", {"name": "V3"}, expected_version=1)
 
     def test_workspace_policy_updates(self, db):
-        db.upsert_workspace("ws-1", "WS")
-        ws = db.update_workspace("ws-1", {"study_materials_policy": "workspace"}, expected_version=1)
+        db.workspace_store.upsert_workspace("ws-1", "WS")
+        ws = db.workspace_store.update_workspace("ws-1", {"study_materials_policy": "workspace"}, expected_version=1)
         assert ws["study_materials_policy"] == "workspace"
 
 
 @pytest.mark.integration
-def test_workspace_api_accepts_and_returns_study_materials_policy(workspace_fastapi_app, db):
-    from tldw_Server_API.app.api.v1.endpoints.workspaces_rate_limit_policy import (
+def test_workspace_api_accepts_and_returns_study_materials_policy(workspace_fastapi_app, db: CharactersRAGDB):
+    from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
         WORKSPACES_READ_RATE_LIMIT,
         WORKSPACES_WRITE_RATE_LIMIT,
     )
@@ -372,6 +410,78 @@ def test_workspace_api_accepts_and_returns_study_materials_policy(workspace_fast
 
 
 @pytest.mark.integration
+def test_delete_workspace_invokes_sharing_cleanup_hook(
+    workspace_fastapi_app,
+    db,
+    monkeypatch,
+):
+    async def _allow_rate_limit() -> None:
+        return None
+
+    cleanup_calls: list[tuple[str, int]] = []
+
+    async def _record_cleanup(workspace_id: str, owner_user_id: int) -> None:
+        cleanup_calls.append((workspace_id, owner_user_id))
+
+    db.workspace_store.upsert_workspace("ws-delete-hook", "Delete Hook")
+    workspace_fastapi_app.dependency_overrides[get_request_user] = lambda: User(id=1, username="owner")
+    workspace_fastapi_app.dependency_overrides[get_chacha_db_for_user] = lambda: db
+    workspace_fastapi_app.dependency_overrides[WORKSPACES_DELETE_RATE_LIMIT] = _allow_rate_limit
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Sharing.workspace_deletion_hook.on_workspace_deleted",
+        _record_cleanup,
+        raising=False,
+    )
+    try:
+        with TestClient(workspace_fastapi_app, raise_server_exceptions=False) as client:
+            response = client.delete("/api/v1/workspaces/ws-delete-hook")
+    finally:
+        workspace_fastapi_app.dependency_overrides.pop(get_request_user, None)
+        workspace_fastapi_app.dependency_overrides.pop(get_chacha_db_for_user, None)
+        workspace_fastapi_app.dependency_overrides.pop(WORKSPACES_DELETE_RATE_LIMIT, None)
+
+    assert response.status_code == 204, response.text
+    assert cleanup_calls == [("ws-delete-hook", 1)]
+
+
+@pytest.mark.integration
+def test_delete_workspace_cleanup_failure_log_includes_context(
+    workspace_fastapi_app,
+    db,
+    monkeypatch,
+):
+    async def _allow_rate_limit() -> None:
+        return None
+
+    async def _fail_cleanup(workspace_id: str, owner_user_id: int) -> None:
+        raise RuntimeError("cleanup backend unavailable")
+
+    fake_logger = MagicMock()
+    db.workspace_store.upsert_workspace("ws-delete-log", "Delete Log")
+    workspace_fastapi_app.dependency_overrides[get_request_user] = lambda: User(id=1, username="owner")
+    workspace_fastapi_app.dependency_overrides[get_chacha_db_for_user] = lambda: db
+    workspace_fastapi_app.dependency_overrides[WORKSPACES_DELETE_RATE_LIMIT] = _allow_rate_limit
+    monkeypatch.setattr("tldw_Server_API.app.core.Sharing.workspace_deletion_hook.on_workspace_deleted", _fail_cleanup)
+    monkeypatch.setattr(workspaces_endpoint, "logger", fake_logger)
+    try:
+        with TestClient(workspace_fastapi_app, raise_server_exceptions=False) as client:
+            response = client.delete("/api/v1/workspaces/ws-delete-log")
+    finally:
+        workspace_fastapi_app.dependency_overrides.pop(get_request_user, None)
+        workspace_fastapi_app.dependency_overrides.pop(get_chacha_db_for_user, None)
+        workspace_fastapi_app.dependency_overrides.pop(WORKSPACES_DELETE_RATE_LIMIT, None)
+
+    assert response.status_code == 204, response.text
+    fake_logger.warning.assert_called_once()
+    assert fake_logger.warning.call_args.args == (
+        "Workspace sharing cleanup hook failed after workspace deletion; "
+        "workspace_id={} owner_user_id={}",
+        "ws-delete-log",
+        1,
+    )
+
+
+@pytest.mark.integration
 def test_workspace_api_patches_assistant_defaults(workspace_fastapi_app, db):
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
@@ -388,7 +498,8 @@ def test_workspace_api_patches_assistant_defaults(workspace_fastapi_app, db):
             is_admin=True,
         )
 
-    workspace = db.upsert_workspace("ws-assistant", "Assistant Defaults")
+    workspace = db.workspace_store.upsert_workspace("ws-assistant", "Assistant Defaults")
+    _create_workspace_test_persona(db)
     workspace_fastapi_app.dependency_overrides[get_request_user] = _user
     workspace_fastapi_app.dependency_overrides[get_chacha_db_for_user] = lambda: db
     workspace_fastapi_app.dependency_overrides[WORKSPACES_WRITE_RATE_LIMIT] = _allow_rate_limit
@@ -413,7 +524,7 @@ def test_workspace_api_patches_assistant_defaults(workspace_fastapi_app, db):
         assert payload["assistant_defaults"]["voice"] is None
         assert payload["assistant_defaults"]["style"] is None
         assert payload["assistant_defaults"]["tool_policy_profile_id"] is None
-        persisted = db.get_workspace("ws-assistant")
+        persisted = db.workspace_store.get_workspace("ws-assistant")
         assert persisted is not None
         assert persisted["assistant_defaults_json"] == {
             "assistant_kind": "persona",
@@ -443,7 +554,8 @@ def test_workspace_api_requires_confirmation_for_read_write_assistant_default(wo
             is_admin=True,
         )
 
-    workspace = db.upsert_workspace("ws-assistant", "Assistant Defaults")
+    workspace = db.workspace_store.upsert_workspace("ws-assistant", "Assistant Defaults")
+    _create_workspace_test_persona(db)
     workspace_fastapi_app.dependency_overrides[get_request_user] = _user
     workspace_fastapi_app.dependency_overrides[get_chacha_db_for_user] = lambda: db
     workspace_fastapi_app.dependency_overrides[WORKSPACES_WRITE_RATE_LIMIT] = _allow_rate_limit
@@ -499,7 +611,7 @@ def test_workspace_api_rejects_confirmation_only_patch(workspace_fastapi_app, db
             is_admin=True,
         )
 
-    workspace = db.upsert_workspace("ws-assistant", "Assistant Defaults")
+    workspace = db.workspace_store.upsert_workspace("ws-assistant", "Assistant Defaults")
     workspace_fastapi_app.dependency_overrides[get_request_user] = _user
     workspace_fastapi_app.dependency_overrides[get_chacha_db_for_user] = lambda: db
     workspace_fastapi_app.dependency_overrides[WORKSPACES_WRITE_RATE_LIMIT] = _allow_rate_limit
@@ -520,7 +632,7 @@ def test_workspace_api_rejects_confirmation_only_patch(workspace_fastapi_app, db
 
 
 @pytest.mark.integration
-def test_workspace_root_endpoints_happy_path(workspace_fastapi_app, db):
+def test_workspace_root_endpoints_happy_path(workspace_fastapi_app, db: CharactersRAGDB):
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
     async def _allow_rate_limit() -> None:
@@ -577,8 +689,8 @@ def test_workspace_roots_endpoint_returns_primary_root_contract(workspace_fastap
     async def _allow_rate_limit() -> None:
         return None
 
-    db.upsert_workspace("ws-root", "Rooted Workspace")
-    db.upsert_workspace_primary_root(
+    db.workspace_store.upsert_workspace("ws-root", "Rooted Workspace")
+    db.workspace_store.upsert_workspace_primary_root(
         "ws-root",
         {
             "root_id": "root-1",
@@ -616,6 +728,7 @@ def test_workspace_roots_endpoint_returns_primary_root_contract(workspace_fastap
 @pytest.mark.integration
 def test_list_workspace_roots_maps_database_error_to_contextual_500(workspace_fastapi_app):
     class _DatabaseErrorDB:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             return {"id": workspace_id, "workspace_profile": "project"}
 
@@ -644,6 +757,7 @@ def test_list_workspace_roots_maps_database_error_to_contextual_500(workspace_fa
 @pytest.mark.integration
 def test_list_workspace_roots_maps_workspace_lookup_error_to_contextual_500(workspace_fastapi_app):
     class _DatabaseErrorDB:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             _ = workspace_id
             raise CharactersRAGDBError("sqlite backend unavailable")
@@ -661,6 +775,7 @@ def test_list_workspace_roots_maps_workspace_lookup_error_to_contextual_500(work
 @pytest.mark.integration
 def test_workspace_roots_endpoint_fails_closed_for_unknown_root_state_and_backend(workspace_fastapi_app):
     class _InvalidRootDB:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             return {"id": workspace_id, "workspace_profile": "project"}
 
@@ -706,6 +821,7 @@ def test_workspace_roots_endpoint_redacts_absolute_root_fallback(
     expected_hint,
 ):
     class _RootPathDB:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             return {"id": workspace_id, "workspace_profile": "project"}
 
@@ -740,7 +856,7 @@ def test_attach_workspace_primary_host_local_root_returns_redacted_roots_respons
     allowed = tmp_path / "allowed"
     project = allowed / "project"
     project.mkdir(parents=True)
-    db.upsert_workspace("ws-root", "Rooted Workspace")
+    db.workspace_store.upsert_workspace("ws-root", "Rooted Workspace")
     monkeypatch.setattr(
         root_binding_service.config,
         "get_workspace_project_root_allowed_roots",
@@ -775,7 +891,7 @@ def test_attach_workspace_primary_host_local_root_outside_allowed_returns_servic
     outside = tmp_path / "outside" / "project"
     allowed.mkdir()
     outside.mkdir(parents=True)
-    db.upsert_workspace("ws-root", "Rooted Workspace")
+    db.workspace_store.upsert_workspace("ws-root", "Rooted Workspace")
     monkeypatch.setattr(
         root_binding_service.config,
         "get_workspace_project_root_allowed_roots",
@@ -802,7 +918,7 @@ def test_attach_workspace_primary_host_local_root_without_configured_roots_retur
 ):
     project = tmp_path / "project"
     project.mkdir()
-    db.upsert_workspace("ws-root", "Rooted Workspace")
+    db.workspace_store.upsert_workspace("ws-root", "Rooted Workspace")
     monkeypatch.setattr(
         root_binding_service.config,
         "get_workspace_project_root_allowed_roots",
@@ -832,8 +948,8 @@ def test_attach_workspace_primary_different_root_without_replace_returns_409(
     replacement = allowed / "replacement"
     original.mkdir(parents=True)
     replacement.mkdir()
-    db.upsert_workspace("ws-root", "Rooted Workspace")
-    db.upsert_workspace_primary_root(
+    db.workspace_store.upsert_workspace("ws-root", "Rooted Workspace")
+    db.workspace_store.upsert_workspace_primary_root(
         "ws-root",
         {
             "root_id": "primary",
@@ -872,8 +988,8 @@ def test_attach_workspace_primary_replacement_with_replace_existing_returns_new_
     replacement = allowed / "replacement"
     original.mkdir(parents=True)
     replacement.mkdir()
-    db.upsert_workspace("ws-root", "Rooted Workspace")
-    db.upsert_workspace_primary_root(
+    db.workspace_store.upsert_workspace("ws-root", "Rooted Workspace")
+    db.workspace_store.upsert_workspace_primary_root(
         "ws-root",
         {
             "root_id": "primary",
@@ -913,7 +1029,7 @@ def test_attach_workspace_primary_sandbox_volume_returns_not_configured_mount_st
     workspace_fastapi_app,
     db,
 ):
-    db.upsert_workspace("ws-root", "Rooted Workspace")
+    db.workspace_store.upsert_workspace("ws-root", "Rooted Workspace")
 
     response = _put_workspace_primary_root_response(
         workspace_fastapi_app,
@@ -935,7 +1051,7 @@ def test_attach_workspace_primary_sandbox_volume_returns_not_configured_mount_st
 
 @pytest.mark.integration
 def test_provision_workspace_sandbox_root_requires_idempotency_key(workspace_fastapi_app, db):
-    db.upsert_workspace("ws-root", "Rooted Workspace")
+    db.workspace_store.upsert_workspace("ws-root", "Rooted Workspace")
 
     response = _post_workspace_sandbox_root_response(
         workspace_fastapi_app,
@@ -953,7 +1069,7 @@ def test_provision_workspace_sandbox_root_returns_active_operation_and_pollable_
     workspace_fastapi_app,
     db,
 ):
-    db.upsert_workspace("ws-root", "Rooted Workspace")
+    db.workspace_store.upsert_workspace("ws-root", "Rooted Workspace")
     sandbox_service = SandboxWorkspaceVolumeService(store=InMemoryStore())
 
     response = _post_workspace_sandbox_root_response(
@@ -1003,7 +1119,7 @@ def test_provision_workspace_sandbox_root_conflicts_for_changed_idempotent_reque
     workspace_fastapi_app,
     db,
 ):
-    db.upsert_workspace("ws-root", "Rooted Workspace")
+    db.workspace_store.upsert_workspace("ws-root", "Rooted Workspace")
     sandbox_service = SandboxWorkspaceVolumeService(store=InMemoryStore())
     first = _post_workspace_sandbox_root_response(
         workspace_fastapi_app,
@@ -1030,7 +1146,7 @@ def test_provision_workspace_sandbox_root_maps_volume_idempotency_conflict_to_40
     workspace_fastapi_app: FastAPI,
     db: CharactersRAGDB,
 ) -> None:
-    db.upsert_workspace("ws-root", "Rooted Workspace")
+    db.workspace_store.upsert_workspace("ws-root", "Rooted Workspace")
 
     response = _post_workspace_sandbox_root_response(
         workspace_fastapi_app,
@@ -1041,7 +1157,7 @@ def test_provision_workspace_sandbox_root_maps_volume_idempotency_conflict_to_40
     )
 
     assert response.status_code == 409, response.text
-    operation = db.get_workspace_operation_by_idempotency(
+    operation = db.workspace_store.get_workspace_operation_by_idempotency(
         workspace_id="ws-root",
         user_id="1",
         command="provision_sandbox_root",
@@ -1063,7 +1179,7 @@ def test_attached_host_local_primary_root_is_redacted_across_read_contracts(
     allowed = secret_parent / "allowed-project-roots"
     project = allowed / "public-project"
     project.mkdir(parents=True)
-    db.upsert_workspace("ws-root", "Rooted Workspace")
+    db.workspace_store.upsert_workspace("ws-root", "Rooted Workspace")
     monkeypatch.setattr(
         root_binding_service.config,
         "get_workspace_project_root_allowed_roots",
@@ -1139,7 +1255,7 @@ def test_workspace_capabilities_and_context_include_file_inventory_summary(
     allowed = tmp_path / "allowed-project-roots"
     project = allowed / "public-project"
     project.mkdir(parents=True)
-    db.upsert_workspace("ws-root", "Rooted Workspace")
+    db.workspace_store.upsert_workspace("ws-root", "Rooted Workspace")
     monkeypatch.setattr(
         root_binding_service.config,
         "get_workspace_project_root_allowed_roots",
@@ -1153,16 +1269,16 @@ def test_workspace_capabilities_and_context_include_file_inventory_summary(
         {"backend": "host_local", "absolute_root": str(project)},
     )
     assert attach_response.status_code == 200, attach_response.text
-    root = db.get_workspace_primary_root("ws-root")
+    root = db.workspace_store.get_workspace_primary_root("ws-root")
     assert root is not None
-    scan = db.begin_workspace_file_inventory_scan(
+    scan = db.workspace_store.begin_workspace_file_inventory_scan(
         "ws-root",
         str(root["root_id"]),
         int(root["version"]),
         "policy-fingerprint",
         requested_by="test-user",
     )
-    db.complete_workspace_file_inventory_scan(
+    db.workspace_store.complete_workspace_file_inventory_scan(
         str(scan["scan_id"]),
         "current",
         {
@@ -1212,7 +1328,7 @@ def test_sandbox_volume_primary_root_fails_closed_across_read_contracts(
     db,
 ):
     volume_id = "volume-123"
-    db.upsert_workspace("ws-root", "Rooted Workspace")
+    db.workspace_store.upsert_workspace("ws-root", "Rooted Workspace")
 
     attach_response = _put_workspace_primary_root_response(
         workspace_fastapi_app,
@@ -1265,7 +1381,7 @@ def test_workspace_context_manager_defaults_for_research_workspace(
     workspace_fastapi_app,
     db,
 ):
-    db.upsert_workspace("ws-root", "Research Workspace", workspace_profile="research")
+    db.workspace_store.upsert_workspace("ws-root", "Research Workspace", workspace_profile="research")
 
     context_response = _get_workspace_context_response(workspace_fastapi_app, db)
 
@@ -1283,7 +1399,7 @@ def test_workspace_context_project_shell_without_root_is_setup_pending(
     workspace_fastapi_app,
     db,
 ):
-    db.upsert_workspace("ws-root", "Project Workspace", workspace_profile="project")
+    db.workspace_store.upsert_workspace("ws-root", "Project Workspace", workspace_profile="project")
 
     context_response = _get_workspace_context_response(workspace_fastapi_app, db)
 
@@ -1306,7 +1422,7 @@ def test_workspace_context_project_inventory_scan_is_working(
     allowed = tmp_path / "allowed-project-roots"
     project = allowed / "active-inventory"
     project.mkdir(parents=True)
-    db.upsert_workspace("ws-root", "Project Workspace", workspace_profile="project")
+    db.workspace_store.upsert_workspace("ws-root", "Project Workspace", workspace_profile="project")
     monkeypatch.setattr(
         root_binding_service.config,
         "get_workspace_project_root_allowed_roots",
@@ -1319,9 +1435,9 @@ def test_workspace_context_project_inventory_scan_is_working(
         {"backend": "host_local", "absolute_root": str(project)},
     )
     assert attach_response.status_code == 200, attach_response.text
-    root = db.get_workspace_primary_root("ws-root")
+    root = db.workspace_store.get_workspace_primary_root("ws-root")
     assert root is not None
-    db.begin_workspace_file_inventory_scan(
+    db.workspace_store.begin_workspace_file_inventory_scan(
         "ws-root",
         str(root["root_id"]),
         int(root["version"]),
@@ -1344,8 +1460,8 @@ def test_workspace_context_archived_workspace_attention_state(
     workspace_fastapi_app,
     db,
 ):
-    workspace = db.upsert_workspace("ws-root", "Archived Project", workspace_profile="project")
-    db.update_workspace("ws-root", {"archived": True}, expected_version=int(workspace["version"]))
+    workspace = db.workspace_store.upsert_workspace("ws-root", "Archived Project", workspace_profile="project")
+    db.workspace_store.update_workspace("ws-root", {"archived": True}, expected_version=int(workspace["version"]))
 
     context_response = _get_workspace_context_response(workspace_fastapi_app, db)
 
@@ -1366,7 +1482,7 @@ def test_attach_workspace_primary_stale_expected_workspace_version_returns_409(
     allowed = tmp_path / "allowed"
     project = allowed / "project"
     project.mkdir(parents=True)
-    workspace = db.upsert_workspace("ws-root", "Rooted Workspace")
+    workspace = db.workspace_store.upsert_workspace("ws-root", "Rooted Workspace")
     monkeypatch.setattr(
         root_binding_service.config,
         "get_workspace_project_root_allowed_roots",
@@ -1391,6 +1507,7 @@ def test_attach_workspace_primary_stale_expected_workspace_version_returns_409(
 @pytest.mark.integration
 def test_list_workspaces_maps_database_error_to_contextual_500(workspace_fastapi_app):
     class _DatabaseErrorDB:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def list_workspaces(self):
             raise CharactersRAGDBError("sqlite backend unavailable")
 
@@ -1415,6 +1532,7 @@ def test_list_workspaces_maps_database_error_to_contextual_500(workspace_fastapi
 @pytest.mark.integration
 def test_get_workspace_maps_database_error_to_contextual_500(workspace_fastapi_app):
     class _DatabaseErrorDB:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             _ = workspace_id
             raise CharactersRAGDBError("sqlite backend unavailable")
@@ -1440,6 +1558,7 @@ def test_get_workspace_maps_database_error_to_contextual_500(workspace_fastapi_a
 @pytest.mark.integration
 def test_upsert_workspace_maps_input_error_to_400(workspace_fastapi_app):
     class _InputErrorDB:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def upsert_workspace(
             self,
             workspace_id: str,
@@ -1475,6 +1594,7 @@ def test_upsert_workspace_maps_input_error_to_400(workspace_fastapi_app):
 @pytest.mark.integration
 def test_upsert_workspace_maps_database_error_to_contextual_500(workspace_fastapi_app):
     class _DatabaseErrorDB:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def upsert_workspace(
             self,
             workspace_id: str,
@@ -1509,7 +1629,7 @@ def test_upsert_workspace_maps_database_error_to_contextual_500(workspace_fastap
 
 class TestScopedChatSessions:
     def test_workspace_chat_not_visible_in_global_list(self, db):
-        db.upsert_workspace("ws-1", "WS")
+        db.workspace_store.upsert_workspace("ws-1", "WS")
         db.add_conversation({"title": "Global", "character_id": 1})
         db.add_conversation({
             "title": "WS Chat", "character_id": 1,
@@ -1519,7 +1639,7 @@ class TestScopedChatSessions:
         assert all(r["scope_type"] == "global" for r in global_results)
 
     def test_global_chat_not_visible_in_workspace_list(self, db):
-        db.upsert_workspace("ws-1", "WS")
+        db.workspace_store.upsert_workspace("ws-1", "WS")
         db.add_conversation({"title": "Global", "character_id": 1})
         ws_results = db.search_conversations(None, scope_type="workspace", workspace_id="ws-1")
         assert len(ws_results) == 0
@@ -1528,6 +1648,7 @@ class TestScopedChatSessions:
 @pytest.mark.integration
 def test_delete_workspace_maps_conflict_to_409(workspace_fastapi_app):
     class _ConflictDB:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             return {"id": workspace_id, "version": 1}
 
@@ -1538,7 +1659,7 @@ def test_delete_workspace_maps_conflict_to_409(workspace_fastapi_app):
     async def _allow_rate_limit() -> None:
         return None
 
-    workspace_fastapi_app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id=1)
+    workspace_fastapi_app.dependency_overrides[get_request_user] = lambda: User(id=1, username="owner")
     workspace_fastapi_app.dependency_overrides[get_chacha_db_for_user] = lambda: _ConflictDB()
     workspace_fastapi_app.dependency_overrides[WORKSPACES_DELETE_RATE_LIMIT] = _allow_rate_limit
     try:
@@ -1555,6 +1676,7 @@ def test_delete_workspace_maps_conflict_to_409(workspace_fastapi_app):
 @pytest.mark.integration
 def test_patch_workspace_maps_input_error_to_400(workspace_fastapi_app):
     class _InputErrorDB:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def update_workspace(self, workspace_id: str, updates: dict, expected_version: int):
             _ = (workspace_id, updates, expected_version)
             raise InputError("invalid workspace patch")
@@ -1583,6 +1705,7 @@ def test_patch_workspace_maps_input_error_to_400(workspace_fastapi_app):
 @pytest.mark.integration
 def test_delete_workspace_maps_database_error_to_contextual_500(workspace_fastapi_app):
     class _DatabaseErrorDB:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             return {"id": workspace_id, "version": 1}
 
@@ -1593,7 +1716,7 @@ def test_delete_workspace_maps_database_error_to_contextual_500(workspace_fastap
     async def _allow_rate_limit() -> None:
         return None
 
-    workspace_fastapi_app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id=1)
+    workspace_fastapi_app.dependency_overrides[get_request_user] = lambda: User(id=1, username="owner")
     workspace_fastapi_app.dependency_overrides[get_chacha_db_for_user] = lambda: _DatabaseErrorDB()
     workspace_fastapi_app.dependency_overrides[WORKSPACES_DELETE_RATE_LIMIT] = _allow_rate_limit
     try:
@@ -1611,6 +1734,7 @@ def test_delete_workspace_maps_database_error_to_contextual_500(workspace_fastap
 @pytest.mark.integration
 def test_update_workspace_source_maps_input_error_to_400(workspace_fastapi_app):
     class _InputErrorDB:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             return {"id": workspace_id, "version": 1}
 
@@ -1647,7 +1771,7 @@ def test_update_workspace_source_maps_input_error_to_400(workspace_fastapi_app):
 
 
 @pytest.mark.integration
-def test_workspace_artifact_endpoints_happy_path(workspace_fastapi_app, db):
+def test_workspace_artifact_endpoints_happy_path(workspace_fastapi_app, db: CharactersRAGDB):
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
     async def _allow_rate_limit() -> None:
@@ -1672,7 +1796,7 @@ def test_workspace_artifact_endpoints_happy_path(workspace_fastapi_app, db):
     workspace_fastapi_app.dependency_overrides[WORKSPACES_WRITE_RATE_LIMIT] = _allow_rate_limit
     workspace_fastapi_app.dependency_overrides[WORKSPACES_DELETE_RATE_LIMIT] = _allow_rate_limit
     try:
-        db.upsert_workspace("ws-art-api", "Workspace Artifacts")
+        db.workspace_store.upsert_workspace("ws-art-api", "Workspace Artifacts")
 
         with TestClient(workspace_fastapi_app, raise_server_exceptions=False) as client:
             add_response = client.post(
@@ -1752,11 +1876,13 @@ def test_workspace_artifact_redaction_schema_requires_typed_posture():
     )
 
     with pytest.raises(ValidationError):
-        WorkspaceArtifactCreateRequest(
-            id="brief-1",
-            artifact_type="workspace_brief",
-            title="Brief",
-            redaction={"support_safe": "yes", "redacted": False},
+        WorkspaceArtifactCreateRequest.model_validate(
+            {
+                "id": "brief-1",
+                "artifact_type": "workspace_brief",
+                "title": "Brief",
+                "redaction": {"support_safe": "yes", "redacted": False},
+            }
         )
 
     schema = WorkspaceArtifactResponse.model_json_schema()
@@ -1767,7 +1893,9 @@ def test_workspace_artifact_redaction_schema_requires_typed_posture():
 
 
 @pytest.mark.integration
-def test_workspace_artifact_export_accepted_version_preserves_identity_and_refs(workspace_fastapi_app, db):
+def test_workspace_artifact_export_accepted_version_preserves_identity_and_refs(
+    workspace_fastapi_app, db: CharactersRAGDB
+):
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
     async def _allow_rate_limit() -> None:
@@ -1791,8 +1919,8 @@ def test_workspace_artifact_export_accepted_version_preserves_identity_and_refs(
     workspace_fastapi_app.dependency_overrides[WORKSPACES_READ_RATE_LIMIT] = _allow_rate_limit
     workspace_fastapi_app.dependency_overrides[WORKSPACES_WRITE_RATE_LIMIT] = _allow_rate_limit
     try:
-        db.upsert_workspace("ws-export-api", "Workspace Exports")
-        db.add_workspace_artifact(
+        db.workspace_store.upsert_workspace("ws-export-api", "Workspace Exports")
+        db.workspace_store.add_workspace_artifact(
             "ws-export-api",
             {
                 "id": "brief-1",
@@ -1875,7 +2003,7 @@ def test_workspace_artifact_export_accepted_version_preserves_identity_and_refs(
 
 
 @pytest.mark.integration
-def test_workspace_artifact_export_missing_version_snapshot_fails_loudly(workspace_fastapi_app, db):
+def test_workspace_artifact_export_missing_version_snapshot_fails_loudly(workspace_fastapi_app, db: CharactersRAGDB):
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
     async def _allow_rate_limit() -> None:
@@ -1899,8 +2027,8 @@ def test_workspace_artifact_export_missing_version_snapshot_fails_loudly(workspa
     workspace_fastapi_app.dependency_overrides[WORKSPACES_READ_RATE_LIMIT] = _allow_rate_limit
     workspace_fastapi_app.dependency_overrides[WORKSPACES_WRITE_RATE_LIMIT] = _allow_rate_limit
     try:
-        db.upsert_workspace("ws-export-api", "Workspace Exports")
-        db.add_workspace_artifact(
+        db.workspace_store.upsert_workspace("ws-export-api", "Workspace Exports")
+        db.workspace_store.add_workspace_artifact(
             "ws-export-api",
             {
                 "id": "brief-1",
@@ -1937,7 +2065,7 @@ def test_workspace_artifact_export_missing_version_snapshot_fails_loudly(workspa
 
 
 @pytest.mark.integration
-def test_workspace_artifact_export_rejects_non_accepted_state(workspace_fastapi_app, db):
+def test_workspace_artifact_export_rejects_non_accepted_state(workspace_fastapi_app, db: CharactersRAGDB):
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
     async def _allow_rate_limit() -> None:
@@ -1961,8 +2089,8 @@ def test_workspace_artifact_export_rejects_non_accepted_state(workspace_fastapi_
     workspace_fastapi_app.dependency_overrides[WORKSPACES_READ_RATE_LIMIT] = _allow_rate_limit
     workspace_fastapi_app.dependency_overrides[WORKSPACES_WRITE_RATE_LIMIT] = _allow_rate_limit
     try:
-        db.upsert_workspace("ws-export-api", "Workspace Exports")
-        db.add_workspace_artifact(
+        db.workspace_store.upsert_workspace("ws-export-api", "Workspace Exports")
+        db.workspace_store.add_workspace_artifact(
             "ws-export-api",
             {
                 "id": "brief-1",
@@ -1993,7 +2121,63 @@ def test_workspace_artifact_export_rejects_non_accepted_state(workspace_fastapi_
 
 
 @pytest.mark.integration
-def test_workspace_artifact_api_exposes_traceable_contract_fields(workspace_fastapi_app, db):
+def test_workspace_artifact_export_rejects_placeholder_generated_artifact(workspace_fastapi_app, db: CharactersRAGDB):
+    from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+
+    async def _allow_rate_limit() -> None:
+        return None
+
+    async def _user() -> User:
+        return User(
+            id=1,
+            username="testuser",
+            email="test@example.com",
+            is_active=True,
+            roles=["admin"],
+            is_admin=True,
+        )
+
+    def _db() -> CharactersRAGDB:
+        return db
+
+    workspace_fastapi_app.dependency_overrides[get_request_user] = _user
+    workspace_fastapi_app.dependency_overrides[get_chacha_db_for_user] = _db
+    workspace_fastapi_app.dependency_overrides[WORKSPACES_READ_RATE_LIMIT] = _allow_rate_limit
+    workspace_fastapi_app.dependency_overrides[WORKSPACES_WRITE_RATE_LIMIT] = _allow_rate_limit
+    try:
+        db.workspace_store.upsert_workspace("ws-export-api", "Workspace Exports")
+        db.workspace_store.add_workspace_artifact(
+            "ws-export-api",
+            {
+                "id": "slides-1",
+                "artifact_type": "slides",
+                "title": "Generated Slides",
+                "content": "slides go here",
+                "review_state": "accepted",
+                "source_lineage": {"sources": [{"source_id": "src-1"}]},
+            },
+        )
+
+        with TestClient(workspace_fastapi_app, raise_server_exceptions=False) as client:
+            response = client.post(
+                "/api/v1/workspaces/ws-export-api/artifacts/slides-1/exports",
+                json={"format": "md"},
+            )
+            assert response.status_code == 409, response.text
+            assert response.json()["detail"] == "workspace_artifact_placeholder_content"
+
+            fetch_response = client.get("/api/v1/workspaces/ws-export-api/artifacts")
+            assert fetch_response.status_code == 200, fetch_response.text
+            assert fetch_response.json()[0]["export_refs"] == []
+    finally:
+        workspace_fastapi_app.dependency_overrides.pop(get_request_user, None)
+        workspace_fastapi_app.dependency_overrides.pop(get_chacha_db_for_user, None)
+        workspace_fastapi_app.dependency_overrides.pop(WORKSPACES_READ_RATE_LIMIT, None)
+        workspace_fastapi_app.dependency_overrides.pop(WORKSPACES_WRITE_RATE_LIMIT, None)
+
+
+@pytest.mark.integration
+def test_workspace_artifact_api_exposes_traceable_contract_fields(workspace_fastapi_app, db: CharactersRAGDB):
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
     async def _allow_rate_limit() -> None:
@@ -2018,7 +2202,7 @@ def test_workspace_artifact_api_exposes_traceable_contract_fields(workspace_fast
     workspace_fastapi_app.dependency_overrides[WORKSPACES_WRITE_RATE_LIMIT] = _allow_rate_limit
     workspace_fastapi_app.dependency_overrides[WORKSPACES_DELETE_RATE_LIMIT] = _allow_rate_limit
     try:
-        db.upsert_workspace("ws-art-api", "Workspace Artifacts")
+        db.workspace_store.upsert_workspace("ws-art-api", "Workspace Artifacts")
 
         with TestClient(workspace_fastapi_app, raise_server_exceptions=False) as client:
             add_response = client.post(
@@ -2082,6 +2266,7 @@ def test_workspace_artifact_api_exposes_traceable_contract_fields(workspace_fast
 @pytest.mark.integration
 def test_list_workspace_artifacts_maps_database_error_to_contextual_500(workspace_fastapi_app):
     class _DatabaseErrorDB:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             return {"id": workspace_id, "version": 1}
 
@@ -2110,6 +2295,7 @@ def test_list_workspace_artifacts_maps_database_error_to_contextual_500(workspac
 @pytest.mark.integration
 def test_add_workspace_artifact_maps_input_error_to_400(workspace_fastapi_app):
     class _InputErrorDB:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             return {"id": workspace_id, "version": 1}
 
@@ -2145,6 +2331,7 @@ def test_add_workspace_artifact_maps_input_error_to_400(workspace_fastapi_app):
 @pytest.mark.integration
 def test_delete_workspace_artifact_maps_database_error_to_contextual_500(workspace_fastapi_app):
     class _DatabaseErrorDB:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             return {"id": workspace_id, "version": 1}
 
@@ -2173,6 +2360,7 @@ def test_delete_workspace_artifact_maps_database_error_to_contextual_500(workspa
 @pytest.mark.integration
 def test_update_workspace_artifact_maps_database_error_to_contextual_500(workspace_fastapi_app):
     class _DatabaseErrorDB:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             return {"id": workspace_id, "version": 1}
 
@@ -2211,6 +2399,7 @@ def test_update_workspace_artifact_maps_database_error_to_contextual_500(workspa
 @pytest.mark.integration
 def test_update_workspace_note_maps_input_error_to_400(workspace_fastapi_app):
     class _InputErrorDB:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             return {"id": workspace_id, "version": 1}
 
@@ -2247,7 +2436,7 @@ def test_update_workspace_note_maps_input_error_to_400(workspace_fastapi_app):
 
 
 @pytest.mark.integration
-def test_workspace_note_endpoints_happy_path(workspace_fastapi_app, db):
+def test_workspace_note_endpoints_happy_path(workspace_fastapi_app, db: CharactersRAGDB):
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
     async def _allow_rate_limit() -> None:
@@ -2272,7 +2461,7 @@ def test_workspace_note_endpoints_happy_path(workspace_fastapi_app, db):
     workspace_fastapi_app.dependency_overrides[WORKSPACES_WRITE_RATE_LIMIT] = _allow_rate_limit
     workspace_fastapi_app.dependency_overrides[WORKSPACES_DELETE_RATE_LIMIT] = _allow_rate_limit
     try:
-        db.upsert_workspace("ws-note-api", "Workspace Notes")
+        db.workspace_store.upsert_workspace("ws-note-api", "Workspace Notes")
 
         with TestClient(workspace_fastapi_app, raise_server_exceptions=False) as client:
             add_response = client.post(
@@ -2329,6 +2518,7 @@ def test_workspace_note_endpoints_happy_path(workspace_fastapi_app, db):
 @pytest.mark.integration
 def test_list_workspace_notes_maps_database_error_to_contextual_500(workspace_fastapi_app):
     class _DatabaseErrorDB:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             return {"id": workspace_id, "version": 1}
 
@@ -2357,6 +2547,7 @@ def test_list_workspace_notes_maps_database_error_to_contextual_500(workspace_fa
 @pytest.mark.integration
 def test_add_workspace_note_maps_input_error_to_400(workspace_fastapi_app):
     class _InputErrorDB:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             return {"id": workspace_id, "version": 1}
 
@@ -2392,6 +2583,7 @@ def test_add_workspace_note_maps_input_error_to_400(workspace_fastapi_app):
 @pytest.mark.integration
 def test_delete_workspace_note_maps_database_error_to_contextual_500(workspace_fastapi_app):
     class _DatabaseErrorDB:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             return {"id": workspace_id, "version": 1}
 
@@ -2418,7 +2610,7 @@ def test_delete_workspace_note_maps_database_error_to_contextual_500(workspace_f
 
 
 @pytest.mark.integration
-def test_workspace_source_endpoints_happy_path(workspace_fastapi_app, db):
+def test_workspace_source_endpoints_happy_path(workspace_fastapi_app, db: CharactersRAGDB):
     from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 
     async def _allow_rate_limit() -> None:
@@ -2445,7 +2637,7 @@ def test_workspace_source_endpoints_happy_path(workspace_fastapi_app, db):
     workspace_fastapi_app.dependency_overrides[WORKSPACES_WRITE_RATE_LIMIT] = _allow_rate_limit
     workspace_fastapi_app.dependency_overrides[WORKSPACES_DELETE_RATE_LIMIT] = _allow_rate_limit
     try:
-        db.upsert_workspace("ws-src-api", "Workspace Sources")
+        db.workspace_store.upsert_workspace("ws-src-api", "Workspace Sources")
 
         with TestClient(workspace_fastapi_app, raise_server_exceptions=False) as client:
             add_response = client.post(
@@ -2543,7 +2735,7 @@ def test_add_workspace_source_enqueues_workspace_ingest_job(workspace_fastapi_ap
         )
 
     job_manager = _CapturingJobManager()
-    db.upsert_workspace("ws-job-api", "Workspace Source Jobs")
+    db.workspace_store.upsert_workspace("ws-job-api", "Workspace Source Jobs")
     workspace_fastapi_app.dependency_overrides[get_request_user] = _user
     workspace_fastapi_app.dependency_overrides[get_chacha_db_for_user] = lambda: db
     workspace_fastapi_app.dependency_overrides[workspaces_endpoint.try_get_workspace_job_manager] = lambda: job_manager
@@ -2604,7 +2796,7 @@ def test_add_workspace_source_ignores_unused_job_manager_override(workspace_fast
     async def _allow_rate_limit() -> None:
         return None
 
-    db.upsert_workspace("ws-job-fail-api", "Workspace Source Job Failure")
+    db.workspace_store.upsert_workspace("ws-job-fail-api", "Workspace Source Job Failure")
     workspace_fastapi_app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id=8)
     workspace_fastapi_app.dependency_overrides[get_chacha_db_for_user] = lambda: db
     workspace_fastapi_app.dependency_overrides[workspaces_endpoint.try_get_workspace_job_manager] = (
@@ -2631,7 +2823,7 @@ def test_add_workspace_source_ignores_unused_job_manager_override(workspace_fast
 
     assert response.status_code == 201, response.text
     assert response.json()["id"] == "src-job-fail"
-    assert [src["id"] for src in db.list_workspace_sources("ws-job-fail-api")] == ["src-job-fail"]
+    assert [src["id"] for src in db.workspace_store.list_workspace_sources("ws-job-fail-api")] == ["src-job-fail"]
 
 
 @pytest.mark.integration
@@ -2642,7 +2834,7 @@ def test_add_workspace_source_does_not_construct_job_manager(workspace_fastapi_a
     def _raise_job_manager() -> None:
         raise RuntimeError("jobs manager construction failed")
 
-    db.upsert_workspace("ws-job-dep-fail-api", "Workspace Source Job Dependency Failure")
+    db.workspace_store.upsert_workspace("ws-job-dep-fail-api", "Workspace Source Job Dependency Failure")
     workspace_fastapi_app.dependency_overrides[get_request_user] = lambda: SimpleNamespace(id=9)
     workspace_fastapi_app.dependency_overrides[get_chacha_db_for_user] = lambda: db
     workspace_fastapi_app.dependency_overrides[get_job_manager] = _raise_job_manager
@@ -2666,12 +2858,13 @@ def test_add_workspace_source_does_not_construct_job_manager(workspace_fastapi_a
 
     assert response.status_code == 201, response.text
     assert response.json()["id"] == "src-job-dep-fail"
-    assert [src["id"] for src in db.list_workspace_sources("ws-job-dep-fail-api")] == ["src-job-dep-fail"]
+    assert [src["id"] for src in db.workspace_store.list_workspace_sources("ws-job-dep-fail-api")] == ["src-job-dep-fail"]
 
 
 @pytest.mark.integration
 def test_list_workspace_sources_maps_database_error_to_contextual_500(workspace_fastapi_app):
     class _DatabaseErrorDB:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             return {"id": workspace_id, "version": 1}
 
@@ -2700,6 +2893,7 @@ def test_list_workspace_sources_maps_database_error_to_contextual_500(workspace_
 @pytest.mark.integration
 def test_add_workspace_source_maps_input_error_to_400(workspace_fastapi_app):
     class _InputErrorDB:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             return {"id": workspace_id, "version": 1}
 
@@ -2731,6 +2925,7 @@ def test_add_workspace_source_maps_input_error_to_400(workspace_fastapi_app):
 @pytest.mark.integration
 def test_delete_workspace_source_maps_database_error_to_contextual_500(workspace_fastapi_app):
     class _DatabaseErrorDB:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             return {"id": workspace_id, "version": 1}
 
@@ -2759,6 +2954,7 @@ def test_delete_workspace_source_maps_database_error_to_contextual_500(workspace
 @pytest.mark.integration
 def test_update_workspace_source_selection_maps_input_error_to_400(workspace_fastapi_app):
     class _InputErrorDB:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             return {"id": workspace_id, "version": 1}
 
@@ -2790,6 +2986,7 @@ def test_update_workspace_source_selection_maps_input_error_to_400(workspace_fas
 @pytest.mark.integration
 def test_reorder_workspace_sources_maps_database_error_to_contextual_500(workspace_fastapi_app):
     class _DatabaseErrorDB:
+        workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             return {"id": workspace_id, "version": 1}
 
@@ -2816,3 +3013,39 @@ def test_reorder_workspace_sources_maps_database_error_to_contextual_500(workspa
 
     assert response.status_code == 500, response.text
     assert response.json()["detail"] == "Failed to reorder workspace sources"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("owner_id", [1, "1", "tenant-private-id"])
+def test_delete_workspace_validates_sharing_owner_before_mutation(workspace_fastapi_app, db, monkeypatch, owner_id):
+    async def allow_rate_limit() -> None:
+        return None
+
+    cleanup_calls = []
+
+    async def record_cleanup(workspace_id: str, owner_user_id: int) -> None:
+        cleanup_calls.append((workspace_id, owner_user_id))
+
+    workspace_id = "ws-delete-owner-contract"
+    db.workspace_store.upsert_workspace(workspace_id, "Owner contract")
+    workspace_fastapi_app.dependency_overrides[get_request_user] = lambda: User(id=owner_id, username="owner")
+    workspace_fastapi_app.dependency_overrides[get_chacha_db_for_user] = lambda: db
+    workspace_fastapi_app.dependency_overrides[WORKSPACES_DELETE_RATE_LIMIT] = allow_rate_limit
+    monkeypatch.setattr("tldw_Server_API.app.core.Sharing.workspace_deletion_hook.on_workspace_deleted", record_cleanup)
+    try:
+        with TestClient(workspace_fastapi_app, raise_server_exceptions=False) as client:
+            response = client.delete(f"/api/v1/workspaces/{workspace_id}")
+    finally:
+        workspace_fastapi_app.dependency_overrides.pop(get_request_user, None)
+        workspace_fastapi_app.dependency_overrides.pop(get_chacha_db_for_user, None)
+        workspace_fastapi_app.dependency_overrides.pop(WORKSPACES_DELETE_RATE_LIMIT, None)
+
+    if owner_id == "tenant-private-id":
+        assert response.status_code == 400, response.text
+        assert response.json() == {"detail": "invalid_user_id"}
+        assert db.workspace_store.get_workspace(workspace_id) is not None
+        assert cleanup_calls == []
+    else:
+        assert response.status_code == 204, response.text
+        assert cleanup_calls == [(workspace_id, 1)]
+        assert db.workspace_store.get_workspace(workspace_id) is None

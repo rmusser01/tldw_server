@@ -1,8 +1,10 @@
 """
 Integration tests for /api/v1/research/websearch with specific engines.
-Monkeypatch provider layer to avoid network.
+The endpoint calls the facade; replace the workflow's dispatch collaborator to avoid network.
 """
 import os
+from unittest.mock import Mock
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -29,6 +31,7 @@ def _mini_app_with_user():
 
 def test_websearch_searx_engine(monkeypatch):
     from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+    from tldw_Server_API.app.core.Web_Scraping.search import workflow
 
     def fake_perform_websearch(search_engine, search_query, *args, **kwargs):
         assert search_engine == "searx"
@@ -45,7 +48,9 @@ def test_websearch_searx_engine(monkeypatch):
             "search_time": 0.01,
         }
 
-    monkeypatch.setattr(ws, "perform_websearch", fake_perform_websearch)
+    monkeypatch.setattr(workflow, "perform_websearch", fake_perform_websearch)
+    producer = Mock(wraps=ws.generate_and_search)
+    monkeypatch.setattr(ws, "generate_and_search", producer)
 
     app = _mini_app_with_user()
     with TestClient(app) as client:
@@ -57,10 +62,11 @@ def test_websearch_searx_engine(monkeypatch):
         data = resp.json()
         assert "web_search_results_dict" in data
         assert data["web_search_results_dict"]["results"]
+    producer.assert_called_once()
 
 
 def test_websearch_searxng_engine_alias(monkeypatch):
-    from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+    from tldw_Server_API.app.core.Web_Scraping.search import workflow
 
     def fake_perform_websearch(search_engine, search_query, *args, **kwargs):
         assert search_engine == "searx"
@@ -77,7 +83,7 @@ def test_websearch_searxng_engine_alias(monkeypatch):
             "search_time": 0.01,
         }
 
-    monkeypatch.setattr(ws, "perform_websearch", fake_perform_websearch)
+    monkeypatch.setattr(workflow, "perform_websearch", fake_perform_websearch)
 
     app = _mini_app_with_user()
     with TestClient(app) as client:
@@ -92,7 +98,7 @@ def test_websearch_searxng_engine_alias(monkeypatch):
 
 
 def test_websearch_tavily_engine(monkeypatch):
-    from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+    from tldw_Server_API.app.core.Web_Scraping.search import workflow
 
     def fake_perform_websearch(search_engine, search_query, *args, **kwargs):
         assert search_engine == "tavily"
@@ -109,7 +115,7 @@ def test_websearch_tavily_engine(monkeypatch):
             "search_time": 0.02,
         }
 
-    monkeypatch.setattr(ws, "perform_websearch", fake_perform_websearch)
+    monkeypatch.setattr(workflow, "perform_websearch", fake_perform_websearch)
 
     app = _mini_app_with_user()
     with TestClient(app) as client:
@@ -124,7 +130,7 @@ def test_websearch_tavily_engine(monkeypatch):
 
 
 def test_websearch_kagi_engine(monkeypatch):
-    from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+    from tldw_Server_API.app.core.Web_Scraping.search import workflow
 
     def fake_perform_websearch(search_engine, search_query, *args, **kwargs):
         assert search_engine == "kagi"
@@ -141,7 +147,7 @@ def test_websearch_kagi_engine(monkeypatch):
             "search_time": 0.01,
         }
 
-    monkeypatch.setattr(ws, "perform_websearch", fake_perform_websearch)
+    monkeypatch.setattr(workflow, "perform_websearch", fake_perform_websearch)
 
     app = _mini_app_with_user()
     with TestClient(app) as client:
@@ -156,7 +162,7 @@ def test_websearch_kagi_engine(monkeypatch):
 
 
 def test_websearch_exa_engine(monkeypatch):
-    from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+    from tldw_Server_API.app.core.Web_Scraping.search import workflow
 
     def fake_perform_websearch(search_engine, search_query, *args, **kwargs):
         assert search_engine == "exa"
@@ -173,7 +179,7 @@ def test_websearch_exa_engine(monkeypatch):
             "search_time": 0.01,
         }
 
-    monkeypatch.setattr(ws, "perform_websearch", fake_perform_websearch)
+    monkeypatch.setattr(workflow, "perform_websearch", fake_perform_websearch)
 
     app = _mini_app_with_user()
     with TestClient(app) as client:
@@ -188,7 +194,7 @@ def test_websearch_exa_engine(monkeypatch):
 
 
 def test_websearch_firecrawl_engine(monkeypatch):
-    from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+    from tldw_Server_API.app.core.Web_Scraping.search import workflow
 
     def fake_perform_websearch(search_engine, search_query, *args, **kwargs):
         assert search_engine == "firecrawl"
@@ -205,7 +211,7 @@ def test_websearch_firecrawl_engine(monkeypatch):
             "search_time": 0.02,
         }
 
-    monkeypatch.setattr(ws, "perform_websearch", fake_perform_websearch)
+    monkeypatch.setattr(workflow, "perform_websearch", fake_perform_websearch)
 
     app = _mini_app_with_user()
     with TestClient(app) as client:
@@ -220,7 +226,7 @@ def test_websearch_firecrawl_engine(monkeypatch):
 
 
 def test_websearch_serper_engine(monkeypatch):
-    from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+    from tldw_Server_API.app.core.Web_Scraping.search import workflow
 
     def fake_perform_websearch(search_engine, search_query, *args, **kwargs):
         assert search_engine == "serper"
@@ -237,7 +243,7 @@ def test_websearch_serper_engine(monkeypatch):
             "search_time": 0.02,
         }
 
-    monkeypatch.setattr(ws, "perform_websearch", fake_perform_websearch)
+    monkeypatch.setattr(workflow, "perform_websearch", fake_perform_websearch)
 
     app = _mini_app_with_user()
     with TestClient(app) as client:
@@ -252,7 +258,7 @@ def test_websearch_serper_engine(monkeypatch):
 
 
 def test_websearch_4chan_engine(monkeypatch):
-    from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+    from tldw_Server_API.app.core.Web_Scraping.search import workflow
 
     captured: dict[str, object] = {}
 
@@ -272,7 +278,7 @@ def test_websearch_4chan_engine(monkeypatch):
             "search_time": 0.02,
         }
 
-    monkeypatch.setattr(ws, "perform_websearch", fake_perform_websearch)
+    monkeypatch.setattr(workflow, "perform_websearch", fake_perform_websearch)
 
     app = _mini_app_with_user()
     with TestClient(app) as client:
@@ -303,7 +309,7 @@ def test_websearch_4chan_engine(monkeypatch):
 
 
 def test_websearch_4chan_engine_omitted_max_archived_threads_is_backward_compatible(monkeypatch):
-    from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+    from tldw_Server_API.app.core.Web_Scraping.search import workflow
 
     captured: dict[str, object] = {}
 
@@ -324,7 +330,7 @@ def test_websearch_4chan_engine_omitted_max_archived_threads_is_backward_compati
             "processing_error": None,
         }
 
-    monkeypatch.setattr(ws, "perform_websearch", fake_perform_websearch)
+    monkeypatch.setattr(workflow, "perform_websearch", fake_perform_websearch)
 
     app = _mini_app_with_user()
     with TestClient(app) as client:
@@ -351,8 +357,8 @@ def test_websearch_4chan_engine_omitted_max_archived_threads_is_backward_compati
     assert search_params.get("max_archived_threads_per_board") is None
 
 
-def test_websearch_4chan_engine_surfaces_all_board_failure_diagnostics(monkeypatch):
-    from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+def test_websearch_4chan_engine_returns_sanitized_all_board_failure(monkeypatch):
+    from tldw_Server_API.app.core.Web_Scraping.search import workflow
 
     def fake_perform_websearch(search_engine, search_query, *args, **kwargs):
         assert search_engine == "4chan"
@@ -368,7 +374,7 @@ def test_websearch_4chan_engine_surfaces_all_board_failure_diagnostics(monkeypat
             "processing_error": None,
         }
 
-    monkeypatch.setattr(ws, "perform_websearch", fake_perform_websearch)
+    monkeypatch.setattr(workflow, "perform_websearch", fake_perform_websearch)
 
     app = _mini_app_with_user()
     with TestClient(app) as client:
@@ -384,11 +390,11 @@ def test_websearch_4chan_engine_surfaces_all_board_failure_diagnostics(monkeypat
             },
         )
         assert resp.status_code == 502
-        assert "4chan search failed for all requested boards." in resp.json()["detail"]
+        assert resp.json()["detail"] == "Websearch failed"
 
 
 def test_websearch_4chan_engine_surfaces_partial_failure_warnings(monkeypatch):
-    from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+    from tldw_Server_API.app.core.Web_Scraping.search import workflow
 
     def fake_perform_websearch(search_engine, search_query, *args, **kwargs):
         assert search_engine == "4chan"
@@ -409,7 +415,7 @@ def test_websearch_4chan_engine_surfaces_partial_failure_warnings(monkeypatch):
             "processing_error": None,
         }
 
-    monkeypatch.setattr(ws, "perform_websearch", fake_perform_websearch)
+    monkeypatch.setattr(workflow, "perform_websearch", fake_perform_websearch)
 
     app = _mini_app_with_user()
     with TestClient(app) as client:

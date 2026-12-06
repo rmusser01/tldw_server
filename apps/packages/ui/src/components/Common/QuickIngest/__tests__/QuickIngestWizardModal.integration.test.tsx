@@ -1,8 +1,8 @@
 import React from "react"
 import { existsSync, readFileSync } from "node:fs"
 import path from "node:path"
-import { describe, it, expect, vi, beforeEach } from "vitest"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 // ---------------------------------------------------------------------------
@@ -11,26 +11,28 @@ import userEvent from "@testing-library/user-event"
 const getTranscriptionModelsMock = vi.hoisted(() =>
   vi.fn().mockResolvedValue({ all_models: [] })
 )
+const getProvidersStatusMock = vi.hoisted(() =>
+  vi.fn().mockResolvedValue({ providers: [], any_configured: false })
+)
 
 const capabilityMocks = vi.hoisted(() => ({
   useServerCapabilities: vi.fn(),
 }))
 
 // react-i18next
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: (key: string, defaultOrOpts?: any) => {
-      if (typeof defaultOrOpts === "string") return defaultOrOpts
-      if (defaultOrOpts?.defaultValue) {
-        return defaultOrOpts.defaultValue.replace(
-          /\{\{(\w+)\}\}/g,
-          (_: string, token: string) => String(defaultOrOpts[token] ?? "")
-        )
-      }
-      return key
-    },
-  }),
-}))
+vi.mock("react-i18next", async () => {
+  const { createInstance } = await import("i18next")
+  const { default: ICU } = await import("@/i18n/icu-format")
+  const { default: option } = await import("@/assets/locale/en/option.json")
+  const i18n = createInstance().use(ICU)
+  await i18n.init({
+    lng: "en",
+    defaultNS: "option",
+    resources: { en: { option } },
+    interpolation: { escapeValue: false },
+  })
+  return { useTranslation: () => ({ t: i18n.t.bind(i18n) }) }
+})
 
 // antd — mock to simple HTML elements
 vi.mock("antd", () => ({
@@ -126,6 +128,61 @@ vi.mock("antd", () => ({
       </React.Fragment>
     )
   },
+  AutoComplete: React.forwardRef(function AutoComplete(
+    {
+      value,
+      onChange,
+      options,
+      allowClear,
+      onClear,
+      children,
+      loading,
+      notFoundContent,
+      ...props
+    }: any,
+    ref: React.ForwardedRef<{ focus: () => void }>
+  ) {
+    const inputRef = React.useRef<HTMLInputElement>(null)
+    React.useImperativeHandle(ref, () => ({
+      focus: () => inputRef.current?.focus(),
+    }))
+    return (
+      <React.Fragment>
+        <input
+          ref={inputRef}
+          role="combobox"
+          value={value || ""}
+          onChange={(event) => onChange?.(event.target.value)}
+          {...props}
+        />
+        <div role="listbox">
+          {options?.map((option: any) => (
+            <div key={option.value} role="option" aria-selected="false">
+              {option.label}
+            </div>
+          ))}
+        </div>
+        {loading || options?.length === 0 ? (
+          <span data-testid="analysis-provider-catalog-status">
+            {notFoundContent}
+          </span>
+        ) : null}
+        {allowClear ? (
+          <button
+            type="button"
+            aria-label="Clear analysis provider"
+            onClick={() => {
+              onClear?.()
+              onChange?.("")
+            }}
+          >
+            Clear
+          </button>
+        ) : null}
+        {children ? <span hidden>{children}</span> : null}
+      </React.Fragment>
+    )
+  }),
   Segmented: ({ options, value, onChange, ...props }: any) => (
     <div role="group" {...props}>
       {options?.map((option: any) => {
@@ -299,7 +356,7 @@ vi.mock(
               onFilesAdded?.([
                 {
                   name: "large-audio.mp3",
-                  size: 45 * 1024 * 1024,
+                  size: 850 * 1024 * 1024,
                   type: "audio/mpeg",
                 },
               ])
@@ -310,7 +367,7 @@ vi.mock(
         </div>
       )
     },
-    default: ({ onFilesAdded, autoFocus }: any) => {
+    default: function MockFileDropZone({ onFilesAdded, autoFocus }: any) {
       const ref = React.useRef<HTMLDivElement>(null)
       React.useEffect(() => {
         if (autoFocus) ref.current?.focus()
@@ -324,7 +381,7 @@ vi.mock(
               onFilesAdded?.([
                 {
                   name: "large-audio.mp3",
-                  size: 45 * 1024 * 1024,
+                  size: 850 * 1024 * 1024,
                   type: "audio/mpeg",
                 },
               ])
@@ -343,7 +400,8 @@ vi.mock("@/services/background-proxy", () => ({
   bgRequest: vi.fn().mockResolvedValue({}),
 }))
 
-vi.mock("@/services/tldw/quick-ingest-batch", () => ({
+vi.mock("@/services/tldw/quick-ingest-batch", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/services/tldw/quick-ingest-batch")>()),
   cancelQuickIngestSession: vi.fn().mockResolvedValue({ ok: true }),
   startQuickIngestSession: vi.fn().mockResolvedValue({ ok: true, sessionId: "qi-test" }),
   submitQuickIngestBatch: vi.fn().mockResolvedValue({ ok: true, results: [] }),
@@ -352,7 +410,9 @@ vi.mock("@/services/tldw/quick-ingest-batch", () => ({
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
     initialize: vi.fn().mockResolvedValue(undefined),
+    ensureConfigForRequest: async () => JSON.parse(localStorage.getItem("tldwConfig") || "null"),
     getTranscriptionModels: getTranscriptionModelsMock,
+    getProvidersStatus: getProvidersStatusMock,
   },
 }))
 
@@ -369,6 +429,10 @@ let uuidCounter = 0
 beforeEach(() => {
   uuidCounter = 0
   getTranscriptionModelsMock.mockReset().mockResolvedValue({ all_models: [] })
+  getProvidersStatusMock.mockReset().mockResolvedValue({
+    providers: [],
+    any_configured: false,
+  })
   capabilityMocks.useServerCapabilities.mockReset()
   capabilityMocks.useServerCapabilities.mockReturnValue({
     capabilities: { ffmpegAvailable: true },
@@ -393,9 +457,11 @@ import {
 import { AddContentStep } from "@/components/Common/QuickIngest/AddContentStep"
 import { WizardConfigureStep } from "@/components/Common/QuickIngest/WizardConfigureStep"
 import { ReviewStep } from "@/components/Common/QuickIngest/ReviewStep"
+import { IngestWizardStepper } from "@/components/Common/QuickIngest/IngestWizardStepper"
 import { ProcessingStep } from "@/components/Common/QuickIngest/ProcessingStep"
 import { WizardResultsStep } from "@/components/Common/QuickIngest/WizardResultsStep"
 import { useQuickIngestSessionStore } from "@/store/quick-ingest-session"
+import { resolvePresetMap } from "@/components/Common/QuickIngest/presets"
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -429,6 +495,8 @@ const InnerWizardContent: React.FC<{
   isCheckingConnection?: boolean
   onRetryConnection?: () => void
   onQuickProcess?: () => void
+  analysisProviderWarning?: string | null
+  focusAnalysisProvider?: boolean
 }> = ({
   onClose,
   isStepVisible = true,
@@ -437,6 +505,8 @@ const InnerWizardContent: React.FC<{
   isCheckingConnection,
   onRetryConnection,
   onQuickProcess,
+  analysisProviderWarning,
+  focusAnalysisProvider,
 }) => {
   const ctx = useIngestWizard()
   const { currentStep } = ctx.state
@@ -462,7 +532,11 @@ const InnerWizardContent: React.FC<{
         />
       )}
       {currentStep === 2 && (
-        <WizardConfigureStep isStepVisible={isStepVisible} />
+        <WizardConfigureStep
+          isStepVisible={isStepVisible}
+          analysisProviderWarning={analysisProviderWarning}
+          focusAnalysisProvider={focusAnalysisProvider}
+        />
       )}
       {currentStep === 3 && (
         <ReviewStep
@@ -487,6 +561,8 @@ const WizardTestHarness: React.FC<{
   onRetryConnection?: () => void
   onQuickProcess?: () => void
   initialState?: Partial<IngestWizardState>
+  analysisProviderWarning?: string | null
+  focusAnalysisProvider?: boolean
 }> = ({
   onClose,
   isOnlineForIngest,
@@ -495,6 +571,8 @@ const WizardTestHarness: React.FC<{
   onRetryConnection,
   onQuickProcess,
   initialState,
+  analysisProviderWarning,
+  focusAnalysisProvider,
 }) => {
   return (
     <IngestWizardProvider initialState={initialState}>
@@ -506,6 +584,8 @@ const WizardTestHarness: React.FC<{
         isCheckingConnection={isCheckingConnection}
         onRetryConnection={onRetryConnection}
         onQuickProcess={onQuickProcess}
+        analysisProviderWarning={analysisProviderWarning}
+        focusAnalysisProvider={focusAnalysisProvider}
       />
     </IngestWizardProvider>
   )
@@ -592,6 +672,30 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
     expect(screen.getByText(/Add URLs or files/i)).toBeInTheDocument()
     expect(screen.getByText(/Media/i)).toBeInTheDocument()
     expect(screen.getByText(/Knowledge/i)).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Configure 0 items" })).toBeDisabled()
+  })
+
+  it.each([
+    { count: 1, items: "1 item", summary: "1 item | Standard preset" },
+    { count: 2, items: "2 items", summary: "2 items | Standard preset" },
+  ])("uses consistent count wording in completed Add and Review for $count", ({ count, items, summary }) => {
+    const queueItems = Array.from({ length: count }, (_, index) => ({
+      id: `source-${index}`,
+      kind: "url" as const,
+      url: `https://example.com/source-${index}`,
+      detectedType: "web" as const,
+      icon: "Globe",
+      fileSize: 0,
+      validation: { valid: true },
+    }))
+    render(
+      <IngestWizardProvider initialState={{ currentStep: 3, highestStep: 3, queueItems }}>
+        <IngestWizardStepper />
+        <ReviewStep />
+      </IngestWizardProvider>
+    )
+    expect(screen.getByRole("button", { name: "Step 1: Add (completed)" })).toHaveTextContent(new RegExp(`${items}$`))
+    expect(screen.getByText(summary, { exact: true })).toBeInTheDocument()
   })
 
   it("Step 1 — focuses file upload when first-source file choice opens quick ingest", async () => {
@@ -681,8 +785,8 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
     // The textarea should be cleared after adding
     expect(textarea).toHaveValue("")
 
-    // "Configure 1 items >" button should appear
-    const configureButton = screen.getByText(/Configure 1 items/i)
+    // The single queued source uses the singular accessible action label.
+    const configureButton = screen.getByRole("button", { name: "Configure 1 item" })
     expect(configureButton).toBeTruthy()
     expect(configureButton).not.toBeDisabled()
   })
@@ -719,7 +823,7 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
     expect(retryConnection).toHaveBeenCalledTimes(1)
 
     const configureButton = screen.getByRole("button", {
-      name: /configure 1 items/i,
+      name: /configure 1 item\b/i,
     })
     expect(configureButton).not.toBeDisabled()
     await user.click(processButton)
@@ -814,6 +918,19 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
   // -------------------------------------------------------------------------
   // Step 1 -> Step 2: Advance to Configure
   // -------------------------------------------------------------------------
+  it("keeps eligible counts aligned and explains every excluded source in Review", async () => {
+    const user = userEvent.setup()
+    render(<WizardTestHarness onClose={onClose} initialState={{ selectedPreset: "quick", customBasePreset: "quick", presetConfig: resolvePresetMap().quick }} />)
+    await user.type(screen.getByPlaceholderText(/https:\/\/example\.com/i), "https://example.com/a\nhttps://example.com/a\ninvalid")
+    await user.click(screen.getByRole("button", { name: /Add URLs to queue/i }))
+    await user.click(screen.getByText(/Configure 1 item\b/i))
+    expect(screen.getByText("1 eligible item in this run")).toBeInTheDocument()
+    expect(screen.getByText(/Settings apply to all eligible items in this run/)).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Next" }))
+    expect(screen.getByText(/Already queued — excluded/)).toBeInTheDocument()
+    expect(screen.getByText(/Invalid — excluded/)).toBeInTheDocument()
+  })
+
   it("Step 1 -> Step 2 — clicking configure advances to preset selector", async () => {
     const user = userEvent.setup()
     render(<WizardTestHarness onClose={onClose} />)
@@ -828,7 +945,7 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
     })
 
     // Click configure button to go to step 2
-    const configureButton = screen.getByText(/Configure 1 items/i)
+    const configureButton = screen.getByText(/Configure 1 item\b/i)
     await user.click(configureButton)
 
     // Step 2: Preset cards should be visible (Quick, Standard, Deep)
@@ -848,9 +965,258 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
     ).toBeTruthy()
   })
 
+  it("Step 2 — offers configured providers and accepts session-scoped free text", async () => {
+    getProvidersStatusMock.mockResolvedValue({
+      providers: [
+        { name: " openai ", configured: true, requires_api_key: true },
+        { name: "openai", configured: true, requires_api_key: true },
+        { name: "anthropic", configured: false, requires_api_key: true },
+        { name: "ollama", configured: true, requires_api_key: false },
+        { name: " ", configured: true, requires_api_key: false },
+      ],
+      any_configured: true,
+    })
+    const user = userEvent.setup()
+    render(
+      <WizardTestHarness
+        onClose={onClose}
+        initialState={{
+          currentStep: 2,
+          highestStep: 2,
+          selectedPreset: "standard",
+          customBasePreset: "standard",
+          presetConfig: resolvePresetMap().standard,
+        }}
+      />
+    )
+
+    const provider = await screen.findByRole("combobox", {
+      name: "Analysis provider",
+    })
+    await waitFor(() => expect(getProvidersStatusMock).toHaveBeenCalledTimes(1))
+    expect(screen.getAllByRole("option", { name: "openai" })).toHaveLength(1)
+    expect(screen.getByRole("option", { name: "ollama" })).toBeInTheDocument()
+    expect(screen.queryByRole("option", { name: "anthropic" })).toBeNull()
+
+    await user.type(provider, "custom-local")
+    await user.keyboard("{Enter}")
+
+    expect(ctxRef?.state.presetConfig.advancedValues?.api_name).toBe(
+      "custom-local"
+    )
+
+    await user.click(screen.getByRole("button", { name: "Clear analysis provider" }))
+    expect(ctxRef?.state.presetConfig.advancedValues?.api_name).toBeUndefined()
+  })
+
+  it("Step 2 — focuses and describes the localized provider warning", async () => {
+    render(
+      <WizardTestHarness
+        onClose={onClose}
+        initialState={{
+          currentStep: 2,
+          highestStep: 2,
+          selectedPreset: "standard",
+          customBasePreset: "standard",
+          presetConfig: resolvePresetMap().standard,
+        }}
+        analysisProviderWarning="Choose an analysis provider before running ingest analysis."
+        focusAnalysisProvider
+      />
+    )
+
+    const provider = await screen.findByRole("combobox", {
+      name: "Analysis provider",
+    })
+    const warning = screen.getByRole("alert")
+
+    expect(provider).toHaveFocus()
+    expect(provider).toHaveAttribute("aria-describedby")
+    expect(provider.getAttribute("aria-describedby")).toContain(warning.id)
+    expect(warning).toHaveAttribute("aria-live", "assertive")
+    expect(warning).toHaveTextContent(
+      "Choose an analysis provider before running ingest analysis."
+    )
+  })
+
+  it("Step 2 — remains editable when provider discovery fails", async () => {
+    const catalogError = new Error("catalog unavailable")
+    const originalWarn = console.warn
+    const warn = vi.spyOn(console, "warn").mockImplementation((...args) => {
+      if (args[0] !== "[QuickIngest] Failed to load analysis providers" || args[1] !== catalogError) originalWarn(...args)
+    })
+    getProvidersStatusMock.mockRejectedValue(catalogError)
+    const user = userEvent.setup()
+    try {
+      render(
+        <WizardTestHarness
+          onClose={onClose}
+          initialState={{
+            currentStep: 2,
+            highestStep: 2,
+            selectedPreset: "standard",
+            customBasePreset: "standard",
+            presetConfig: resolvePresetMap().standard,
+          }}
+        />
+      )
+
+      const provider = await screen.findByRole("combobox", {
+        name: "Analysis provider",
+      })
+      await waitFor(() => {
+        expect(warn).toHaveBeenCalledWith(
+          "[QuickIngest] Failed to load analysis providers",
+          catalogError
+        )
+      })
+      await user.type(provider, "local-provider")
+
+      expect(ctxRef?.state.presetConfig.advancedValues?.api_name).toBe(
+        "local-provider"
+      )
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
   // -------------------------------------------------------------------------
   // Step 2 -> Step 3: Advance to Review
   // -------------------------------------------------------------------------
+  it.each(["", "   ", "none"])(
+    "keeps Configure open for required analysis provider %j and advances after correction",
+    async (invalidProvider) => {
+      const user = userEvent.setup()
+      render(
+        <WizardTestHarness
+          onClose={onClose}
+          initialState={{ currentStep: 2, highestStep: 2 }}
+        />
+      )
+      const provider = await screen.findByRole("combobox", {
+        name: "Analysis provider",
+      })
+      if (invalidProvider) {
+        await user.type(provider, invalidProvider)
+      }
+      await user.click(screen.getByRole("button", { name: "Next" }))
+
+      expect(screen.queryByText("Ready to Process")).not.toBeInTheDocument()
+      expect(provider).toHaveFocus()
+      expect(provider).toHaveAttribute("aria-invalid", "true")
+      expect(provider).toHaveAccessibleDescription(
+        /Choose an analysis provider before running ingest analysis/
+      )
+
+      await user.clear(provider)
+      await user.type(provider, "llama.cpp")
+      expect(provider).not.toHaveAttribute("aria-invalid", "true")
+      await user.click(screen.getByRole("button", { name: "Next" }))
+      expect(screen.getByText("Ready to Process")).toBeInTheDocument()
+    }
+  )
+
+  it("allows the analysis-disabled Quick preset to reach Review without a provider", async () => {
+    const user = userEvent.setup()
+    render(
+      <WizardTestHarness
+        onClose={onClose}
+        initialState={{ currentStep: 2, highestStep: 2 }}
+      />
+    )
+    await user.click(screen.getByRole("button", { name: /quick preset/i }))
+    await user.click(screen.getByRole("button", { name: "Next" }))
+
+    expect(screen.getByText("Ready to Process")).toBeInTheDocument()
+  })
+
+  it("revalidates the provider after returning from Review to Configure", async () => {
+    const user = userEvent.setup()
+    render(
+      <WizardTestHarness
+        onClose={onClose}
+        initialState={{ currentStep: 2, highestStep: 2 }}
+      />
+    )
+    await user.type(screen.getByRole("combobox", { name: "Analysis provider" }), "llama.cpp")
+    await user.click(screen.getByRole("button", { name: "Next" }))
+    await user.click(screen.getByRole("button", { name: "Back to Settings" }))
+    await user.click(screen.getByRole("button", { name: "Clear analysis provider" }))
+    await user.click(screen.getByRole("button", { name: "Next" }))
+
+    expect(screen.queryByText("Ready to Process")).not.toBeInTheDocument()
+    expect(screen.getByRole("combobox", { name: "Analysis provider" })).toHaveFocus()
+  })
+
+  it("shows indeterminate work and confirmed item counts without implying optional stages completed", () => {
+    render(<WizardTestHarness onClose={onClose} initialState={{
+      currentStep: 4, highestStep: 4, selectedPreset: "quick",
+      queueItems: ["pending", "saved"].map(id => ({
+        id, kind: "file", fileName: id + ".txt", detectedType: "document",
+        icon: "File", fileSize: 275, validation: { valid: true },
+      })),
+      processingState: {
+        status: "running", elapsed: 60, estimatedRemaining: 0,
+        perItemProgress: [
+          { id: "pending", status: "processing", progressPercent: 0, currentStage: "Waiting for server result", estimatedRemaining: 0 },
+          { id: "saved", status: "complete", progressPercent: 100, currentStage: "Complete", estimatedRemaining: 0 },
+        ],
+      },
+    }} />)
+    expect(screen.queryByText("Analyze")).not.toBeInTheDocument()
+    expect(screen.queryByText("Store")).not.toBeInTheDocument()
+    expect(screen.queryByText(/\d+%/)).not.toBeInTheDocument()
+    expect(screen.getByText(/Elapsed: 1:00/)).toBeInTheDocument()
+    expect(screen.getByRole("progressbar", { name: "Processing pending.txt" })).not.toHaveAttribute("aria-valuenow")
+    expect(screen.getByRole("progressbar", { name: "Finished items" })).toHaveAttribute("aria-valuenow", "1")
+    expect(screen.getByRole("progressbar", { name: "Finished items" })).toHaveAttribute("aria-valuemax", "2")
+  })
+
+  it("preserves a reported per-item percentage without claiming the item is finished", () => {
+    render(<WizardTestHarness onClose={onClose} initialState={{
+      currentStep: 4, highestStep: 4,
+      queueItems: [{ id: "reported", kind: "url", url: "https://example.com/reported", detectedType: "web", icon: "Globe", fileSize: 0, validation: { valid: true } }],
+      processingState: {
+        status: "running", elapsed: 12, estimatedRemaining: 0,
+        perItemProgress: [{ id: "reported", status: "processing", progressPercent: 42, currentStage: "Processing", estimatedRemaining: 0 }],
+      },
+    }} />)
+    expect(screen.getByRole("progressbar", { name: "Processing https://example.com/reported" })).toHaveAttribute("aria-valuenow", "42")
+    expect(screen.getByText("42%")).toBeInTheDocument()
+    expect(screen.getByRole("progressbar", { name: "Finished items" })).toHaveAttribute("aria-valuenow", "0")
+  })
+
+  it("leads WebUI progress with confirmed counts and the active source, with tracking on demand", async () => {
+    useQuickIngestSessionStore.getState().createDraftSession({
+      lifecycle: "processing", tracking: { mode: "webui-direct", jobIds: [77, 78], startedAt: 1 },
+    })
+    render(<IngestWizardProvider initialState={{
+      currentStep: 4, queueItems: ["done", "current", "later"].map(id => ({
+        id, fileName: id + ".txt", detectedType: "document", icon: "File", fileSize: 4, validation: { valid: true },
+      })),
+      processingState: { status: "running", elapsed: 360, estimatedRemaining: 0, bulkStop: "unconfirmed",
+        perItemProgress: [
+          { id: "done", status: "complete", currentStage: "Complete", progressPercent: 100, estimatedRemaining: 0 },
+          { id: "current", status: "processing", currentStage: "Extracting words", progressPercent: 40, estimatedRemaining: 0 },
+          { id: "later", status: "queued", currentStage: "Queued", progressPercent: 0, estimatedRemaining: 0 },
+        ] },
+    }}><ProcessingStep oneScreen jobStatusUnavailable /></IngestWizardProvider>)
+    expect(screen.getByRole("heading", { name: "1 of 3 finished" })).toBeVisible()
+    expect(screen.getAllByRole("listitem")[0]).toHaveTextContent("current.txt")
+    expect(screen.getAllByText("Extracting words")).toHaveLength(1)
+    expect(screen.getAllByText("Queued", { exact: true })).toHaveLength(1)
+    expect(screen.getAllByText(/Elapsed: 6:00/)).toHaveLength(1)
+    expect(screen.queryByText("Waiting for server results")).toBeNull()
+    expect(screen.getByText(/still waiting for server results/i)).toBeVisible()
+    expect(screen.getByText(/server job status is unavailable/i)).toBeVisible()
+    expect(screen.getByText(/could not confirm the stop/i)).toBeVisible()
+    const disclosure = screen.getByText("Tracking details")
+    expect(disclosure.tagName).toBe("SUMMARY")
+    expect(screen.getByText("Job IDs: 77, 78")).not.toBeVisible()
+    fireEvent.click(disclosure)
+    expect(screen.getByText("Job IDs: 77, 78")).toBeVisible()
+  })
+
   it("Step 2 -> Step 3 — clicking Next advances to review summary", async () => {
     const user = userEvent.setup()
     render(<WizardTestHarness onClose={onClose} />)
@@ -866,7 +1232,7 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
       ).toBeTruthy()
     })
 
-    await user.click(screen.getByText(/Configure 1 items/i))
+    await user.click(screen.getByText(/Configure 1 item\b/i))
 
     // Wait for step 2
     await waitFor(() => {
@@ -877,6 +1243,7 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
 
     // Click Next to go to step 3
     const nextButton = screen.getByText("Next")
+    await user.type(screen.getByRole("combobox", { name: "Analysis provider" }), "llama.cpp")
     await user.click(nextButton)
 
     // Step 3: Review summary should show "Ready to Process"
@@ -894,7 +1261,7 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
     expect(startButton).toBeTruthy()
   })
 
-  it("Step 3 — renders estimate copy without duplicate approximation markers", () => {
+  it("Review explains uncertain duration without inventing a size-based estimate", () => {
     render(
       <WizardTestHarness
         onClose={onClose}
@@ -917,13 +1284,10 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
       />
     )
 
-    const summary = screen.getByText(/1 items \| Standard preset/i)
-    expect(summary).toHaveTextContent(/~\d+ (sec|min|hr) estimated/)
-    expect(summary).not.toHaveTextContent("~~")
-
-    const longTimeWarning = screen.getByText(/Processing may take a while/i)
-    expect(longTimeWarning).toHaveTextContent(/~\d+ (sec|min|hr)/)
-    expect(longTimeWarning).not.toHaveTextContent("~~")
+    const summary = screen.getByText(/1 item \| Standard preset/i)
+    expect(summary).not.toHaveTextContent(/estimated|~\d+/i)
+    expect(screen.getByText(/Processing time depends on the content, selected options, and server/i)).toBeInTheDocument()
+    expect(screen.getByText(/large-video.mp4 is 400 MB/)).toBeInTheDocument()
   })
 
   it("Step 3 — blocks final processing while disconnected and allows going back", async () => {
@@ -941,7 +1305,7 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
     const textarea = screen.getByPlaceholderText(/https:\/\/example\.com/i)
     await user.type(textarea, "https://example.com/review-offline")
     await user.click(screen.getByRole("button", { name: /Add URLs to queue/i }))
-    await user.click(screen.getByRole("button", { name: /Configure 1 items/i }))
+    await user.click(screen.getByRole("button", { name: /Configure 1 item\b/i }))
 
     await waitFor(() => {
       expect(
@@ -949,6 +1313,7 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
       ).toBeTruthy()
     })
 
+    await user.type(screen.getByRole("combobox", { name: "Analysis provider" }), "llama.cpp")
     await user.click(screen.getByText("Next"))
 
     await waitFor(() => {
@@ -987,7 +1352,7 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
       expect(screen.getByText("https://example.com/doc.pdf")).toBeTruthy()
     })
 
-    await user.click(screen.getByText(/Configure 1 items/i))
+    await user.click(screen.getByText(/Configure 1 item\b/i))
 
     await waitFor(() => {
       expect(
@@ -995,6 +1360,7 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
       ).toBeTruthy()
     })
 
+    await user.type(screen.getByRole("combobox", { name: "Analysis provider" }), "llama.cpp")
     await user.click(screen.getByText("Next"))
 
     await waitFor(() => {
@@ -1144,7 +1510,7 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
       expect(screen.getByText("https://example.com/article")).toBeTruthy()
     })
 
-    await user.click(screen.getByText(/Configure 1 items/i))
+    await user.click(screen.getByText(/Configure 1 item\b/i))
 
     await waitFor(() => {
       expect(
@@ -1152,6 +1518,7 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
       ).toBeTruthy()
     })
 
+    await user.type(screen.getByRole("combobox", { name: "Analysis provider" }), "llama.cpp")
     await user.click(screen.getByText("Next"))
 
     await waitFor(() => {
@@ -1232,7 +1599,7 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
       expect(screen.getByText("https://example.com/article")).toBeTruthy()
     })
 
-    await user.click(screen.getByText(/Configure 1 items/i))
+    await user.click(screen.getByText(/Configure 1 item\b/i))
 
     await waitFor(() => {
       expect(
@@ -1240,6 +1607,7 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
       ).toBeTruthy()
     })
 
+    await user.type(screen.getByRole("combobox", { name: "Analysis provider" }), "llama.cpp")
     await user.click(screen.getByText("Next"))
 
     await waitFor(() => {
@@ -1321,7 +1689,7 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
     expect(screen.getByText("Skipped existing (1)")).toBeTruthy()
     expect(screen.getByText("Existing Article")).toBeTruthy()
     expect(
-      screen.getByText(/1 succeeded.*1 skipped.*1 failed/i)
+      screen.getByText(/1 excluded\/skipped.*1 succeeded.*1 failed/i)
     ).toBeTruthy()
   })
 
@@ -1348,7 +1716,7 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
     })
 
     // The configure button should reference 2 items
-    expect(screen.getByText(/Configure 2 items/i)).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Configure 2 items" })).toBeTruthy()
   })
 
   it("captures shared conference metadata for a 34-talk batch and shows it in review", async () => {
@@ -1374,6 +1742,7 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
     await user.type(screen.getByLabelText("Shared tags"), "conference, clojure")
 
     await user.click(screen.getByText(/Configure 34 items/i))
+    await user.type(screen.getByRole("combobox", { name: "Analysis provider" }), "llama.cpp")
     await user.click(await screen.findByText("Next"))
 
     await waitFor(() => {
@@ -1384,6 +1753,29 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
     expect(screen.getByText("Strange Loop")).toBeTruthy()
     expect(screen.getAllByText("2012").length).toBeGreaterThan(0)
     expect(screen.getByText(/conference, clojure/i)).toBeTruthy()
+  })
+
+  it("keeps all four metadata fields and inclusion with their source", async () => {
+    const user = userEvent.setup()
+    render(<WizardTestHarness onClose={onClose} />)
+    fireEvent.change(screen.getByPlaceholderText(/https:\/\/example\.com/i), {
+      target: { value: "https://youtu.be/talk-1\nhttps://youtu.be/talk-2" },
+    })
+    await user.click(screen.getByRole("button", { name: /Add URLs to queue/i }))
+
+    const second = within(screen.getByRole("group", { name: "Source 2" }))
+    await user.click(second.getByRole("button"))
+    await user.type(second.getByLabelText("Title override for item 2"), "Tidal archives")
+    await user.type(second.getByLabelText("Speaker for item 2"), "Maya Chen")
+    await user.type(second.getByLabelText("Track for item 2"), "Field methods")
+    await user.type(second.getByLabelText("Tags for item 2"), "coast, archive{Enter}")
+    await user.click(second.getByRole("button"))
+    await user.click(second.getByRole("checkbox"))
+    expect(ctxRef!.state.queueItems[1].conferenceOverride).toEqual({
+      title: "Tidal archives", speaker: "Maya Chen", track: "Field methods",
+      tags: ["coast", "archive"], selected: false,
+    })
+    expect(ctxRef!.state.queueItems[0].conferenceOverride?.title).toBeUndefined()
   })
 
   it("allows overriding one talk title and speaker inside a conference batch", async () => {
@@ -1409,6 +1801,7 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
     await user.type(screen.getByLabelText("Speaker for item 1"), "Rich Hickey")
 
     await user.click(screen.getByText(/Configure 2 items/i))
+    await user.type(screen.getByRole("combobox", { name: "Analysis provider" }), "llama.cpp")
     await user.click(await screen.findByText("Next"))
 
     await waitFor(() => {
@@ -1503,7 +1896,7 @@ describe("QuickIngestWizardModal — real configure step", () => {
       ).toBeTruthy()
     })
 
-    await user.click(screen.getByText(/Configure 1 items/i))
+    await user.click(screen.getByText(/Configure 1 item\b/i))
 
     await waitFor(() => {
       expect(
@@ -1522,11 +1915,11 @@ describe("QuickIngestWizardModal — real configure step", () => {
 
     // Advanced controls are hidden by default
     expect(screen.queryByTitle("Captions toggle")).not.toBeInTheDocument()
-    expect(screen.queryByText("Review before saving")).not.toBeInTheDocument()
+    expect(screen.queryByText("Review extracted content before saving")).not.toBeInTheDocument()
 
     // Expand advanced options to reveal them
     await expandAdvancedOptions(user)
-    expect(screen.getByText("Review before saving")).toBeInTheDocument()
+    expect(screen.getByText("Review extracted content before saving")).toBeInTheDocument()
     expect(screen.getByTitle("Captions toggle")).toBeInTheDocument()
 
     await user.click(analysisToggle)
@@ -1543,7 +1936,7 @@ describe("QuickIngestWizardModal — real configure step", () => {
       "https://example.com/library/article"
     )
     await user.click(screen.getByRole("button", { name: /Add URLs to queue/i }))
-    await user.click(screen.getByText(/Configure 1 items/i))
+    await user.click(screen.getByText(/Configure 1 item\b/i))
 
     await waitFor(() => {
       expect(
@@ -1570,7 +1963,7 @@ describe("QuickIngestWizardModal — real configure step", () => {
       "https://example.com/library/article"
     )
     await user.click(screen.getByRole("button", { name: /Add URLs to queue/i }))
-    await user.click(screen.getByText(/Configure 1 items/i))
+    await user.click(screen.getByText(/Configure 1 item\b/i))
 
     await user.click(await screen.findByRole("button", { name: "Manual" }))
 
@@ -1608,7 +2001,7 @@ describe("QuickIngestWizardModal — real configure step", () => {
       "https://example.com/library/article"
     )
     await user.click(screen.getByRole("button", { name: /Add URLs to queue/i }))
-    await user.click(screen.getByText(/Configure 1 items/i))
+    await user.click(screen.getByText(/Configure 1 item\b/i))
     await user.click(await screen.findByRole("button", { name: "Manual" }))
 
     await user.clear(screen.getByLabelText("Chunk size"))
@@ -1631,7 +2024,7 @@ describe("QuickIngestWizardModal — real configure step", () => {
       "https://example.com/library/video.mkv"
     )
     await user.click(screen.getByRole("button", { name: /Add URLs to queue/i }))
-    await user.click(screen.getByText(/Configure 1 items/i))
+    await user.click(screen.getByText(/Configure 1 item\b/i))
 
     await expandAdvancedOptions(user)
 
@@ -1647,7 +2040,7 @@ describe("QuickIngestWizardModal — real configure step", () => {
       screen.getByLabelText(/store ingest results on your tldw server/i)
     )
 
-    const reviewToggle = screen.getByLabelText(/review before saving/i)
+    const reviewToggle = screen.getByLabelText(/review.*before saving/i)
     await user.click(reviewToggle)
 
     expect(
@@ -1669,7 +2062,7 @@ describe("QuickIngestWizardModal — real configure step", () => {
       expect(screen.getByText("https://example.com/research-paper.pdf")).toBeTruthy()
     })
 
-    await user.click(screen.getByText(/Configure 1 items/i))
+    await user.click(screen.getByText(/Configure 1 item\b/i))
 
     await expandAdvancedOptions(user)
 
@@ -1698,7 +2091,7 @@ describe("QuickIngestWizardModal — real configure step", () => {
       ).toBeTruthy()
     })
 
-    await user.click(screen.getByText(/Configure 1 items/i))
+    await user.click(screen.getByText(/Configure 1 item\b/i))
 
     await expandAdvancedOptions(user)
 
@@ -1729,7 +2122,7 @@ describe("QuickIngestWizardModal — real configure step", () => {
       ).toBeTruthy()
     })
 
-    await user.click(screen.getByText(/Configure 1 items/i))
+    await user.click(screen.getByText(/Configure 1 item\b/i))
 
     await expandAdvancedOptions(user)
 
@@ -1771,7 +2164,7 @@ describe("QuickIngestWizardModal — real configure step", () => {
       ).toBeTruthy()
     })
 
-    await user.click(screen.getByText(/Configure 1 items/i))
+    await user.click(screen.getByText(/Configure 1 item\b/i))
 
     await expandAdvancedOptions(user)
 
@@ -1811,7 +2204,7 @@ describe("QuickIngestWizardModal — real configure step", () => {
       ).toBeTruthy()
     })
 
-    await user.click(screen.getByText(/Configure 1 items/i))
+    await user.click(screen.getByText(/Configure 1 item\b/i))
 
     await expandAdvancedOptions(user)
 
@@ -1862,7 +2255,7 @@ describe("QuickIngestWizardModal — real configure step", () => {
       ).toBeTruthy()
     })
 
-    await user.click(screen.getByText(/Configure 1 items/i))
+    await user.click(screen.getByText(/Configure 1 item\b/i))
 
     await expandAdvancedOptions(user)
 
@@ -1904,7 +2297,7 @@ describe("QuickIngestWizardModal — real configure step", () => {
       ).toBeTruthy()
     })
 
-    await user.click(screen.getByText(/Configure 1 items/i))
+    await user.click(screen.getByText(/Configure 1 item\b/i))
 
     await expandAdvancedOptions(user)
 
@@ -1949,7 +2342,7 @@ describe("QuickIngestWizardModal — real configure step", () => {
       ).toBeTruthy()
     })
 
-    await user.click(screen.getByText(/Configure 1 items/i))
+    await user.click(screen.getByText(/Configure 1 item\b/i))
 
     await expandAdvancedOptions(user)
 
@@ -1997,7 +2390,7 @@ describe("QuickIngestWizardModal — real configure step", () => {
       ).toBeTruthy()
     })
 
-    await user.click(screen.getByText(/Configure 1 items/i))
+    await user.click(screen.getByText(/Configure 1 item\b/i))
 
     await expandAdvancedOptions(user)
 
@@ -2042,7 +2435,7 @@ describe("QuickIngestWizardModal — real configure step", () => {
       ).toBeTruthy()
     })
 
-    await user.click(screen.getByText(/Configure 1 items/i))
+    await user.click(screen.getByText(/Configure 1 item\b/i))
 
     await expandAdvancedOptions(user)
 
@@ -2086,7 +2479,7 @@ describe("QuickIngestWizardModal — real configure step", () => {
       ).toBeTruthy()
     })
 
-    await user.click(screen.getByText(/Configure 1 items/i))
+    await user.click(screen.getByText(/Configure 1 item\b/i))
 
     await expandAdvancedOptions(user)
 
@@ -2106,3 +2499,17 @@ describe("QuickIngestWizardModal — real configure step", () => {
     })
   })
 })
+
+vi.mock("@plasmohq/storage", async () => import("../../../../../../../tldw-frontend/extension/shims/plasmo-storage"))
+vi.mock("@/services/tldw/TldwAuth", () => ({ tldwAuth: { getCurrentUser: async () => ({ id: 1 }) } }))
+vi.mock("@/services/tldw/deployment-mode", () => ({ isHostedTldwDeployment: () => false }))
+vi.mock("@/services/tldw-server", () => ({ getWebSearchPrompt: vi.fn(), LEGACY_SERVICE_PROMPT_DEFAULTS: {}, promptForRag: vi.fn() }))
+import { quickIngestAuthority } from "@/services/tldw/quick-ingest-authority"
+let releaseAuthority: (() => void) | undefined
+beforeEach(async () => {
+  localStorage.setItem("tldwConfig", JSON.stringify({ serverUrl: "https://test.test", authMode: "single-user", apiKey: "synthetic" }))
+  useQuickIngestSessionStore.getState().setAuthority(null)
+  releaseAuthority = quickIngestAuthority.retain()
+  await waitFor(() => expect(useQuickIngestSessionStore.getState().authorityKey).toBeTruthy())
+})
+afterEach(() => releaseAuthority?.())

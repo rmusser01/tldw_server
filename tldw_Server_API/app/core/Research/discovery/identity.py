@@ -10,7 +10,13 @@ from typing import Any
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 from .catalog import default_source_catalog
-from .models import DiscoveryProvenance, DiscoveryResult
+from .models import (
+    DiscoveryOACandidate,
+    DiscoveryProvenance,
+    DiscoveryResult,
+    rank_oa_candidates,
+    recommended_phase2a_media_candidate,
+)
 
 
 _SENSITIVE_METADATA_KEY_ALIASES = {
@@ -245,7 +251,7 @@ def _build_discovery_result(
     provenance = tuple(_build_provenance(record) for record in ranked_records)
     doi = _first_normalized_doi(ranked_records, provider_ids)
     oa_candidates = _build_group_oa_candidates(fingerprint, ranked_records, doi, provider_ids)
-    recommended_candidate_id = oa_candidates[0].candidate_id if oa_candidates else None
+    recommended_candidate = recommended_phase2a_media_candidate(oa_candidates)
     warnings = _merge_warnings(ranked_records)
     identifier_strength = _identifier_strength(primary)
     source_priority = _source_priority(primary)
@@ -272,8 +278,8 @@ def _build_discovery_result(
         updated_at=_first_nonempty(ranked_records, "updated_at") or _first_nonempty(ranked_records, "updated"),
         source_category=_coerce_string(primary.get("source_category") or primary.get("category")),
         oa_candidates=oa_candidates,
-        recommended_candidate_id=recommended_candidate_id,
-        ingest_eligible=any(candidate.safe_url for candidate in oa_candidates),
+        recommended_candidate_id=(recommended_candidate.candidate_id if recommended_candidate else None),
+        ingest_eligible=recommended_candidate is not None,
         dedupe_confidence=_dedupe_confidence(fingerprint, identifier_strength),
         ranking_signals={
             "fingerprint": fingerprint,
@@ -297,7 +303,7 @@ def _build_provenance(record: dict[str, Any]) -> DiscoveryProvenance:
         discovery_mode=_coerce_string(record.get("discovery_mode")) or "api",
         provider_ids=_provider_ids(record),
         url=_record_url(record),
-        source_rank=_source_rank(record),
+        source_rank=provider_source_rank(record),
         status=_coerce_string(record.get("status")) or "ok",
         warnings=_warnings(record),
         safe_metadata=safe_provider_metadata(record),
@@ -310,10 +316,10 @@ def _build_group_oa_candidates(
     records: list[dict[str, Any]],
     doi: str | None,
     merged_provider_ids: dict[str, str],
-) -> tuple[Any, ...]:
+) -> tuple[DiscoveryOACandidate, ...]:
     from .oa import build_oa_candidates
 
-    by_id: dict[str, Any] = {}
+    by_id: dict[str, DiscoveryOACandidate] = {}
     for record in records:
         raw_urls = _raw_oa_urls(record)
         if not raw_urls:
@@ -329,7 +335,7 @@ def _build_group_oa_candidates(
             raw_urls=raw_urls,
         ):
             by_id.setdefault(candidate.candidate_id, candidate)
-    return tuple(sorted(by_id.values(), key=lambda candidate: (candidate.rank, candidate.candidate_id)))
+    return rank_oa_candidates(sorted(by_id.values(), key=lambda candidate: (candidate.rank, candidate.candidate_id)))
 
 
 def _raw_oa_urls(record: dict[str, Any]) -> list[str]:
@@ -352,7 +358,7 @@ def _raw_oa_urls(record: dict[str, Any]) -> list[str]:
 def _result_sort_key(result: DiscoveryResult) -> tuple[int, int, int, int, str]:
     signals = result.ranking_signals
     return (
-        int(signals.get("primary_source_priority") or 10_000),
+        int(signals.get("primary_source_priority", 10_000)),
         -int(signals.get("identifier_strength") or 0),
         -int(signals.get("title_length") or 0),
         -int(bool(signals.get("has_oa_candidate"))),
@@ -392,9 +398,9 @@ def _identifier_strength(record: dict[str, Any]) -> int:
 
 
 def _source_priority(record: dict[str, Any]) -> int:
-    source_rank = _source_rank(record)
-    if source_rank is not None:
-        return source_rank
+    priority = _nonnegative_int(record.get("source_priority"))
+    if priority is not None:
+        return priority
 
     source_id = _source_id(record)
     try:
@@ -403,13 +409,23 @@ def _source_priority(record: dict[str, Any]) -> int:
         return 10_000
 
 
-def _source_rank(record: dict[str, Any]) -> int | None:
-    for key in ("source_rank", "source_priority", "rank"):
-        value = record.get(key)
-        if isinstance(value, int):
-            return value
-        if isinstance(value, str) and value.isdigit():
-            return int(value)
+def provider_source_rank(record: Mapping[str, Any]) -> int | None:
+    """Read an explicitly supplied provider rank, allowing zero-based provider positions."""
+    for key in ("source_rank", "rank"):
+        rank = _nonnegative_int(record.get(key))
+        if rank is not None:
+            return rank
+    return None
+
+
+def _nonnegative_int(value: Any) -> int | None:
+    if isinstance(value, str) and value.isdecimal():
+        try:
+            value = int(value)
+        except ValueError:
+            return None
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
     return None
 
 
@@ -439,6 +455,8 @@ def _merge_safe_metadata(records: list[dict[str, Any]]) -> dict[str, Any]:
     merged: dict[str, Any] = {}
     for record in records:
         for key, value in safe_provider_metadata(record).items():
+            if key in {"source_rank", "rank"}:
+                continue  # These positions describe only the contributing provider.
             if key not in merged or merged[key] in (None, "", [], {}):
                 merged[key] = value
     return merged

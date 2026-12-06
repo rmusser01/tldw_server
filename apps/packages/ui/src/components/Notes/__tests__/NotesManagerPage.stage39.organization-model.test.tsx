@@ -1,7 +1,13 @@
 import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import userEvent from "@testing-library/user-event"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+
+vi.mock("@/components/Notes/hooks/useNotesGraphAuthorityScope", () => ({
+  useNotesGraphAuthorityScope: () => "test-notes-authority"
+}))
+
 import NotesManagerPage from "../NotesManagerPage"
 
 const {
@@ -167,6 +173,19 @@ const renderPage = () => {
   )
 }
 
+const selectKeywordPickerOption = async (pickerDialog: HTMLElement, keywordSegment: string) => {
+  const option = within(pickerDialog).getByTestId(`notes-keyword-picker-option-${keywordSegment}`)
+  const checkbox =
+    option instanceof HTMLInputElement && option.type === "checkbox"
+      ? option
+      : option.querySelector<HTMLInputElement>('input[type="checkbox"]')
+  expect(checkbox).toBeTruthy()
+  await userEvent.click(checkbox as HTMLInputElement)
+  await waitFor(() => {
+    expect(checkbox).toBeChecked()
+  })
+}
+
 let seededNotebookSettings: Array<{ id: number; name: string; keywords: string[] }> = []
 let seededServerNotebooks: Array<{ id: number; name: string; keywords: string[] }> = []
 
@@ -181,8 +200,8 @@ describe("NotesManagerPage stage 39 organization model", () => {
     seededServerNotebooks = []
     mockGetSetting.mockImplementation(async (setting: { key?: string }) => {
       const key = String(setting?.key || "")
-      if (key === "tldw:notesRecentOpened") return []
-      if (key === "tldw:notesPinnedIds") return []
+      if (key === "tldw:notesRecentOpened:test-notes-authority") return []
+      if (key === "tldw:notesPinnedIds:test-notes-authority") return []
       if (key === "tldw:notesNotebooks") return seededNotebookSettings
       if (key === "tldw:notesPageSize") return 20
       if (key === "tldw:lastNoteId") return null
@@ -329,7 +348,7 @@ describe("NotesManagerPage stage 39 organization model", () => {
     )
   })
 
-  it("saves current keyword filters as a notebook and persists it", async () => {
+  it("persists saved filters to the scoped server without a global local write", async () => {
     mockPromptModal.mockResolvedValue("Research Notebook")
     renderPage()
 
@@ -345,7 +364,7 @@ describe("NotesManagerPage stage 39 organization model", () => {
       (modalBody.closest(".ant-modal") as HTMLElement | null) ??
       (modalBody.closest(".ant-modal-root") as HTMLElement | null) ??
       document.body
-    fireEvent.click(within(pickerDialog).getByText(/^research\b/i))
+    await selectKeywordPickerOption(pickerDialog, "research")
     fireEvent.click(within(pickerDialog).getByRole("button", { name: "Apply filters" }))
     await waitFor(() => {
       expect(screen.getByTestId("notes-save-notebook")).not.toBeDisabled()
@@ -370,7 +389,7 @@ describe("NotesManagerPage stage 39 organization model", () => {
         payload.some((entry) => entry && typeof entry === "object" && entry.name === "Research Notebook")
       )
     })
-    expect(notebookPersistCall).toBeTruthy()
+    expect(notebookPersistCall).toBeUndefined()
     expect(screen.getByTestId("notes-active-filter-summary-details")).toHaveTextContent(
       "Saved filter: Research Notebook"
     )
@@ -386,7 +405,7 @@ describe("NotesManagerPage stage 39 organization model", () => {
       expect(screen.getByTestId("notes-timeline-view")).toBeInTheDocument()
     })
 
-    expect(screen.getByTestId("notes-timeline-group-2026-02")).toHaveTextContent("Alpha")
+    expect(await screen.findByTestId("notes-timeline-group-2026-02")).toHaveTextContent("Alpha")
     expect(screen.getByTestId("notes-timeline-group-2026-01")).toHaveTextContent("Beta")
 
     fireEvent.click(screen.getByTestId("notes-timeline-item-2"))
@@ -437,6 +456,8 @@ describe("NotesManagerPage stage 39 organization model", () => {
     expect(screen.getByRole("button", { name: "Tags help" })).toBeInTheDocument()
   })
 
+  // NL-12 (decision 16): the Inbox view is the one way to list captured
+  // notes; the "Captured" chip that sent the same request is gone.
   it("offers a captured view backed by the reserved captured tag", async () => {
     renderPage()
 
@@ -444,7 +465,8 @@ describe("NotesManagerPage stage 39 organization model", () => {
       expect(screen.getByTestId("notes-list-panel-mock")).toHaveTextContent("2")
     })
 
-    fireEvent.click(screen.getByRole("button", { name: "Captured" }))
+    expect(screen.queryByRole("button", { name: "Captured" })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("notes-view-mode-inbox"))
 
     await waitFor(() => {
       const searchPaths = mockBgRequest.mock.calls
@@ -457,7 +479,7 @@ describe("NotesManagerPage stage 39 organization model", () => {
     await waitFor(() => {
       expect(screen.getByTestId("notes-list-panel-mock")).toHaveTextContent("1")
       expect(screen.getByTestId("notes-active-filter-summary-details")).toHaveTextContent(
-        "Tags: captured"
+        "View: Inbox"
       )
     })
   })

@@ -1,24 +1,25 @@
 name: container-build-check
 
+# A lane of required-checks.yml (TASK-15788), which decides when it runs: on main PRs, never on
+# dev ones (ADR-106). The required check is that workflow's aggregate, which reads `verdict`:
+# the build matrix's result. The former container-build-check job only checked that result, so it
+# was folded into the verdict, and the license wait, change detection and queue-tick live in the
+# orchestrator.
 on:
-  pull_request:
-    branches:
-      - main
-      - dev
-  workflow_dispatch:
+  workflow_call:
+    outputs:
+      verdict:
+        description: The build matrix's result, which the orchestrator's aggregate requires to be success.
+        value: ${{ jobs.build.result }}
 
 permissions:
   contents: read
-
-concurrency:
-  group: container-build-check-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
 
 jobs:
   build:
     name: build (${{ matrix.name }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.timeout_minutes || 30 }}
     strategy:
       fail-fast: false
       matrix:
@@ -26,8 +27,20 @@ jobs:
           - name: app
             dockerfile: Dockerfiles/Dockerfile.prod
             build_args: ""
+            backend: true
+          - name: worker
+            dockerfile: Dockerfiles/Dockerfile.worker
+            # TASK-13369: allow the completed cold image to finish loading.
+            timeout_minutes: 45
+            build_args: ""
+            backend: true
+          - name: audio-worker
+            dockerfile: Dockerfiles/Dockerfile.audio_gpu_worker
+            build_args: ""
+            backend: true
           - name: webui
             dockerfile: Dockerfiles/Dockerfile.webui
+            backend: false
             build_args: |
               NEXT_PUBLIC_API_URL=
               NEXT_PUBLIC_API_BASE_URL=
@@ -37,6 +50,7 @@ jobs:
               TLDW_INTERNAL_API_ORIGIN=http://app:8000
           - name: admin-ui
             dockerfile: Dockerfiles/Dockerfile.admin-ui
+            backend: false
             build_args: |
               NEXT_PUBLIC_API_URL=http://app:8000
               NEXT_PUBLIC_API_VERSION=v1
@@ -46,27 +60,41 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      # These preinstalled host SDKs are unused by the unchanged Docker build.
+      - name: Reclaim unused worker runner SDKs
+        if: matrix.name == 'worker' || matrix.name == 'audio-worker'
+        run: |
+          df -h /
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android
+          df -h /
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd
 
       - name: Build container images
-        uses: docker/build-push-action@d08e5c354a6adb9ed34480a06d141179aa583294
+        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf
         with:
           context: .
           file: ${{ matrix.dockerfile }}
           build-args: ${{ matrix.build_args }}
           push: false
+          load: ${{ matrix.backend }}
+          tags: tldw-container-check:${{ matrix.name }}
+          # Restore only: publish-ghcr-main.yml saves the app image's layers on push to main, and a
+          # PR never saves (a PR-scoped cache no other PR can read only evicts useful entries).
+          cache-from: type=gha
 
-  container-build-check:
-    name: container-build-check
-    if: always()
-    needs: [build]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check matrix results
+      - name: Verify backend local package imports
+        if: matrix.backend
+        env:
+          IMAGE_REF: tldw-container-check:${{ matrix.name }}
         run: |
-          if [ "${{ needs.build.result }}" != "success" ]; then
-            echo "::error::One or more container builds failed"
-            exit 1
-          fi
+          image_id="$(docker image inspect --format '{{.Id}}' "$IMAGE_REF")"
+          docker run --rm --network none --read-only \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --entrypoint python "$image_id" -I -c \
+            "import mcp_unified; import tldw_profile_core"

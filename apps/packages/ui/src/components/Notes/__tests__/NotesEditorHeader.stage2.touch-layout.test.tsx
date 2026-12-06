@@ -84,13 +84,13 @@ describe("NotesEditorHeader stage 2 touch layout", () => {
     expect(overflowButton.className).toContain("min-w-[44px]")
   })
 
-  it("preserves compact desktop toolbar density", () => {
+  it("keeps compact desktop controls while allowing toolbar wrapping", () => {
     responsiveState.isMobile = false
     renderHeader()
 
     const actions = screen.getByTestId("notes-header-actions")
     expect(actions.className).not.toContain("w-full")
-    expect(actions.className).not.toContain("flex-wrap")
+    expect(actions.className).toContain("flex-wrap")
 
     const saveButton = screen.getByTestId("notes-save-button")
     const overflowButton = screen.getByTestId("notes-overflow-menu-button")
@@ -137,5 +137,44 @@ describe("NotesEditorHeader stage 2 touch layout", () => {
 
     const menuItem = (await screen.findByText("Save & new")).closest(".ant-dropdown-menu-item")
     expect(menuItem).toHaveClass("ant-dropdown-menu-item-disabled")
+  })
+
+  it("keeps Create study pack a secondary button so Save stays the one primary action (NE-08)", () => {
+    responsiveState.isMobile = false
+    renderHeader({
+      isDirty: true,
+      canCreateStudyPack: true,
+      onCreateStudyPack: () => undefined
+    })
+
+    expect(screen.getByTestId("notes-save-button")).toHaveClass("ant-btn-primary")
+    expect(screen.getByTestId("notes-create-study-pack-button")).not.toHaveClass(
+      "ant-btn-primary"
+    )
+  })
+
+  it("keeps create study pack in the desktop toolbar and mobile overflow menu", async () => {
+    const onCreateStudyPack = vi.fn()
+
+    responsiveState.isMobile = false
+    const { unmount } = renderHeader({
+      canCreateStudyPack: true,
+      onCreateStudyPack
+    })
+
+    expect(screen.getByTestId("notes-create-study-pack-button")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
+    expect(screen.getAllByText("Create study pack")).toHaveLength(1)
+
+    unmount()
+    responsiveState.isMobile = true
+    renderHeader({
+      canCreateStudyPack: true,
+      onCreateStudyPack
+    })
+
+    expect(screen.queryByTestId("notes-create-study-pack-button")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
+    expect(await screen.findByText("Create study pack")).toBeInTheDocument()
   })
 })

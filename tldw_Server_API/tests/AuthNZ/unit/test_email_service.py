@@ -7,11 +7,16 @@ Tests cover:
 - SMTP error handling
 - Header injection prevention
 """
+import asyncio
 import json
 import pytest
 import os
+import smtplib
+from io import StringIO
 from unittest.mock import patch, MagicMock, AsyncMock
 from pathlib import Path
+
+from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.email_service import EmailService, EMAIL_TEMPLATES
 
@@ -64,6 +69,53 @@ class TestEmailTemplates:
         assert "subject" in EMAIL_TEMPLATES["admin_reauth"]
         assert "html" in EMAIL_TEMPLATES["admin_reauth"]
         assert "text" in EMAIL_TEMPLATES["admin_reauth"]
+
+    def test_email_changed_template_exists(self):
+        """Email-changed notice template should be defined (TASK-15640)."""
+        assert "email_changed" in EMAIL_TEMPLATES
+
+    def test_account_locked_template_names_the_settings_token_field(self):
+        """The lock mail names the Settings field the token goes in (TASK-15698)."""
+        from jinja2 import Template
+        data = {"app_name": "tldw", "user_label": "", "unlock_link": "https://app.example.com/auth/magic-link?token=t",
+                "magic_token": "t", "expiry_minutes": 15, "locked_at": None, "device": "Chrome on macOS",
+                "ip_address": None, "restores_address": False}
+        text = Template(EMAIL_TEMPLATES["account_locked"]["text"]).render(**data)
+        html = Template(EMAIL_TEMPLATES["account_locked"]["html"]).render(**data)
+        assert 'Or copy this token into the "Magic link token" field in Settings (WebUI or extension):' in text
+        assert 'into the "Magic link token" field in Settings (WebUI or extension):</p>' in html
+        assert "where the page asks for it" not in text + html
+
+    @pytest.mark.parametrize(
+        ("restores_address", "expected", "absent"),
+        [
+            (
+                False,
+                "If the account uses two-factor authentication, open the link instead: the token field cannot ask "
+                "for the code.",
+                "turns off two-factor authentication",
+            ),
+            (
+                True,
+                "Using this link makes this address the account's email again, removes the current password and "
+                "turns off two-factor authentication.",
+                "open the link instead",
+            ),
+        ],
+        ids=["unlock-link", "take-back-link"],
+    )
+    def test_account_locked_template_says_what_the_link_does_with_two_factor(
+        self, restores_address, expected, absent
+    ):
+        """An unlock link needs the code, which only the link page asks for; a take-back link turns MFA off
+        (TASK-15680)."""
+        from jinja2 import Template
+        data = {"app_name": "tldw", "user_label": "", "unlock_link": "https://app.example.com/auth/magic-link?token=t",
+                "magic_token": "t", "expiry_minutes": 15, "locked_at": None, "device": "Chrome on macOS",
+                "ip_address": None, "restores_address": restores_address}
+        for part in ("text", "html"):
+            rendered = Template(EMAIL_TEMPLATES["account_locked"][part]).render(**data)
+            assert expected in rendered and absent not in rendered, part
 
 
 class TestEmailServiceInitialization:
@@ -120,6 +172,58 @@ class TestMockEmailSending:
         # Check if any files were created
         files = list(tmp_path.glob("*.json"))
         assert len(files) >= 1
+
+    @pytest.mark.asyncio
+    async def test_mock_email_file_names_are_platform_safe(self, email_service, tmp_path):
+        """Mock email file names should avoid characters invalid on Windows."""
+        await email_service.send_email(
+            to_email="recipient@test.com",
+            subject="Test Subject",
+            html_body="<p>Test body</p>",
+        )
+
+        file_names = [path.name for path in tmp_path.iterdir()]
+        assert file_names
+        invalid_chars = set('<>:"/\\|?*')
+        assert all(invalid_chars.isdisjoint(name) for name in file_names)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("provider", "delivery_error", "logged_detail"),
+        [
+            ("mock", None, None),
+            ("smtp", None, None),
+            ("smtp", OSError, "OSError"),
+            ("smtp", lambda text: smtplib.SMTPDataError(554, text), "SMTP code 554"),
+        ],
+        ids=["mock", "smtp-sent", "smtp-failed", "smtp-refused"],
+    )
+    async def test_send_logs_mask_the_recipient(
+        self, monkeypatch, mock_settings, tmp_path, provider, delivery_error, logged_detail
+    ):
+        """Send-path log lines carry a masked recipient and never the full address (TASK-15640)."""
+        recipient = "owner.name@example.org"
+        monkeypatch.setenv("EMAIL_PROVIDER", provider)
+        monkeypatch.setenv("EMAIL_MOCK_OUTPUT", "both")
+        monkeypatch.setenv("EMAIL_MOCK_FILE_PATH", str(tmp_path))
+        service = EmailService(settings=mock_settings)
+
+        def _deliver(_message):
+            if delivery_error:
+                raise delivery_error(f"550 mailbox {recipient} unavailable")
+
+        monkeypatch.setattr(service, "_deliver_smtp_message", _deliver)
+        buffer = StringIO()
+        sink = logger.add(buffer, level="DEBUG")
+        try:
+            await service.send_email(to_email=recipient, subject="Test", html_body="<p>Test</p>", text_body="Test")
+        finally:
+            logger.remove(sink)
+        logs = buffer.getvalue()
+        assert recipient not in logs
+        assert "o***@example.org" in logs
+        if logged_detail:
+            assert logged_detail in logs
 
 
 class TestHeaderInjectionPrevention:
@@ -252,6 +356,24 @@ class TestTemplateEmailSending:
         assert captured["redact_mock_tokens"] == "True"
 
     @pytest.mark.asyncio
+    async def test_send_email_changed_email_masks_the_new_address(self, email_service, monkeypatch):
+        sent: dict[str, object] = {}
+
+        async def _capture(to_email, subject, html_body, text_body=None, **kwargs):
+            sent.update(to=to_email, subject=subject, html=html_body, text=text_body, template=kwargs.get("_template"))
+            return True
+
+        monkeypatch.setattr(email_service, "send_email", _capture)
+        assert await email_service.send_email_changed_email(
+            to_email="old@example.org", username="owner", new_email="new.owner@example.org", ip_address="203.0.113.9"
+        ) is True
+        assert (sent["to"], sent["template"]) == ("old@example.org", "email_changed")
+        assert "email address was changed" in str(sent["subject"])
+        for body in (sent["html"], sent["text"]):
+            assert "n***@example.org" in body and "203.0.113.9" in body
+            assert "new.owner@example.org" not in body
+
+    @pytest.mark.asyncio
     async def test_mock_admin_reauth_email_redacts_token_in_saved_mock_output(self, email_service, tmp_path):
         """Mock admin reauth emails should not persist raw step-up tokens."""
         result = await email_service.send_admin_reauth_email(
@@ -278,3 +400,50 @@ class TestTemplateEmailSending:
         assert "token=[REDACTED]" in email_data["text_body"]
         assert "token=[REDACTED]" in email_data["html_body"]
         assert "body omitted from persisted mock output" in html_body
+
+    @pytest.mark.asyncio
+    async def test_mock_token_bearing_auth_emails_redact_saved_mock_output(
+        self,
+        email_service: EmailService,
+        tmp_path: Path,
+    ) -> None:
+        """All token-bearing auth templates should redact mock output by default."""
+        await email_service.send_password_reset_email(
+            to_email="user@test.com",
+            username="testuser",
+            reset_token="reset-token-secret",
+            ip_address="192.168.1.1",
+            base_url="https://example.com",
+        )
+        await email_service.send_verification_email(
+            to_email="user@test.com",
+            username="testuser",
+            verification_token="verify-token-secret",
+            base_url="https://example.com",
+        )
+        await email_service.send_magic_link_email(
+            to_email="user@test.com",
+            magic_token="magic-token-secret",
+            expires_in_minutes=15,
+            username="testuser",
+            base_url="https://example.com",
+        )
+        await email_service.send_user_invitation_email(
+            to_email="invitee@test.com",
+            invite_token="invite-token-secret",
+            role="user",
+            base_url="https://example.com",
+        )
+
+        saved_bodies: list[str] = []
+        for path in tmp_path.glob("*.json"):
+            email_data = json.loads(await asyncio.to_thread(path.read_text))
+            saved_bodies.append(email_data["text_body"])
+            saved_bodies.append(email_data["html_body"])
+        combined = "\n".join(saved_bodies)
+
+        assert "reset-token-secret" not in combined
+        assert "verify-token-secret" not in combined
+        assert "magic-token-secret" not in combined
+        assert "invite-token-secret" not in combined
+        assert combined.count("token=[REDACTED]") >= 4

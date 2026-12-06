@@ -1,3 +1,11 @@
+import { bindWorkspaceArtifactOrigin, hasWorkspaceArtifactOrigin } from "@/store/workspace-artifact-codec";
+import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/services/service-prompts";
+import { persistWorkspaceArtifact, hasCanonicalArtifactWorkspace } from "@/services/workspace-artifact-persistence";
+import { hasResearchWorkspaceMigrationTombstone } from "@/store/workspace";
+import { watchChatAccountChanges } from "@/services/chat-account-boundary";
+import { useStartTutorial } from "@/hooks/useStartTutorial"
+import { useResearchWebCapture } from "@/utils/use-research-web-capture"
+import { WebArticleCaptureModal } from "./SourcesPane/WebArticleCaptureModal"
 import React, { Suspense, useEffect } from "react"
 import { useTranslation } from "react-i18next"
 import { Drawer, Tabs, Modal, Input, Empty, Skeleton, Button, message } from "antd"
@@ -13,8 +21,11 @@ import {
   Command,
   Loader2
 } from "lucide-react"
-import { createWorkspaceStorage, useWorkspaceStore } from "@/store/workspace"
-import { useTutorialStore } from "@/store/tutorials"
+import {
+  createWorkspaceStorage,
+  flushWorkspacePersistence,
+  useWorkspaceStore
+} from "@/store/workspace"
 import {
   WORKSPACE_CONFLICT_NOTICE_THROTTLE_MS,
   WORKSPACE_STORAGE_CHANNEL_NAME,
@@ -28,8 +39,9 @@ import {
 import {
   runResearchWorkspaceMigration,
   type ResearchWorkspaceIndexedDbStoreRef,
-  type ResearchWorkspaceMigrationRunResult
-} from "@/store/workspace-migration"
+  type ResearchWorkspaceMigrationRunResult,
+  type ResearchWorkspaceMigrationRunInput,
+} from "@/store/workspace-migration";
 import {
   RESEARCH_WORKSPACE_INDEXEDDB_ARTIFACT_STORE,
   RESEARCH_WORKSPACE_INDEXEDDB_CHAT_STORE,
@@ -50,16 +62,11 @@ import type {
   WorkspaceSourceStatus,
   WorkspaceSourceStatusDetails
 } from "@/types/workspace"
-import {
-  buildKnowledgeQaSeedNote,
-  consumeResearchWorkspacePrefill
-} from "@/utils/research-workspace-prefill"
+import { useResearchWorkspacePrefill } from "@/utils/use-research-workspace-prefill"
 import { FEATURE_FLAGS, useFeatureFlag } from "@/hooks/useFeatureFlags"
 import { trackResearchWorkspaceTelemetry } from "@/utils/research-workspace-telemetry"
 import { WorkspaceHeader } from "./WorkspaceHeader"
 import { WorkspaceBanner } from "./WorkspaceBanner"
-import { SharedWorkspaceBanner } from "./SharedWorkspaceBanner"
-import { SharedWorkspaceProvider } from "./SharedWorkspaceContext"
 import { WorkspaceStatusBar } from "./WorkspaceStatusBar"
 import { ChatPane } from "./ChatPane"
 import { WorkspaceShortcutsModal } from "./WorkspaceShortcutsModal"
@@ -68,6 +75,12 @@ import {
   type TransferSourcesModalLaunchRequest
 } from "./TransferSourcesModal"
 import { useSourceListViewState } from "./use-source-list-view-state"
+import { startWorkspaceStatusPoll } from "./workspace-status-poll-scheduler"
+import { useSourceSavedViews } from "./SourcesPane/use-source-saved-views"
+import {
+  SourceViewOverlayHost,
+  type SourceViewOverlayRequest
+} from "./SourcesPane/SourceViewControls"
 import {
   filterSources as applyAdvancedSourceFilters,
   sortSources as applySourceSort
@@ -83,6 +96,7 @@ import {
   undoWorkspaceAction,
   undoLatestWorkspaceAction
 } from "./undo-manager"
+import { renderWorkspaceMessageActionContent } from "./workspace-message-content"
 import {
   buildWorkspaceGlobalSearchResults,
   type WorkspaceGlobalSearchNoteDocument,
@@ -118,6 +132,14 @@ import {
   DeepResearchBundleImportError,
   buildDeepResearchBundleArtifactPayload
 } from "./deep-research-bundle-import"
+import {
+  clearPendingWebClipAgentTaskRequest,
+  readPendingWebClipAgentTaskRequest,
+  type PendingWebClipAgentTaskRequest
+} from "@/services/web-clipper/agent-task-handoff"
+import type { WorkspaceAgentTaskPrefill } from "./WorkspaceAgentTaskHandoffModal"
+import { isEditableTarget } from "@/utils/editable-target"
+import { restoreMigratedResearchWorkspace } from "@/services/workspace-server-restore"
 
 const SourcesPane = React.lazy(() =>
   import("./SourcesPane").then((module) => ({ default: module.SourcesPane }))
@@ -137,6 +159,7 @@ const WORKSPACE_STORAGE_PAYLOAD_BUDGET_NEXT_ENV =
   "NEXT_PUBLIC_WORKSPACE_STORAGE_PAYLOAD_BUDGET_MB"
 const WORKSPACE_STORAGE_SPLIT_KEY_PREFIX = `${WORKSPACE_STORAGE_KEY}:workspace:`
 const WORKSPACE_STORAGE_USAGE_REFRESH_DELAY_MS = 120
+const WEB_CLIP_AGENT_TASK_ROUTE_FLAG = "agent_task_handoff"
 const ACCOUNT_STORAGE_USAGE_REFRESH_DELAY_MS = 1400
 const WORKSPACE_ONBOARDING_DISMISSED_STORAGE_KEY =
   "tldw:research-workspace:onboarding-dismissed:v1"
@@ -144,6 +167,8 @@ const WORKSPACE_REFRESH_LOOP_TRACE_SESSION_KEY =
   "tldw:research-workspace:refresh-loop-trace:v1"
 const WORKSPACE_REFRESH_LOOP_PENDING_SIGNAL_SESSION_KEY =
   "tldw:research-workspace:refresh-loop-pending:v1"
+const WORKSPACE_FRESH_INITIALIZATION_RUNTIME_MARKER =
+  "__tldwResearchWorkspaceFreshInitialization"
 const WORKSPACE_REFRESH_LOOP_WINDOW_MS = 45_000
 const WORKSPACE_REFRESH_LOOP_THRESHOLD = 3
 const WORKSPACE_CONFLICT_TRACKED_FIELDS = [
@@ -184,6 +209,25 @@ const buildDeepResearchBundleImportContextKey = (
     context.researchRunId
   ].join(":")
 
+const buildWebClipAgentTaskPrefill = (
+  request: PendingWebClipAgentTaskRequest
+): WorkspaceAgentTaskPrefill => ({
+  title: `Review captured page: ${request.pageTitle || request.pageUrl}`,
+  description: [
+    `Captured page: ${request.pageTitle || request.pageUrl}`,
+    `URL: ${request.pageUrl}`,
+    `Clip ID: ${request.clipId}`,
+    `Note ID: ${request.noteId}`,
+    `Workspace note ID: ${request.workspaceNoteId}`,
+    request.hasScreenshot ? "Screenshot attached to captured note: yes" : "",
+    ...(request.extractPreview
+      ? ["", "Captured excerpt:", request.extractPreview]
+      : [])
+  ]
+    .filter((line) => line !== "")
+    .join("\n")
+})
+
 const collectResearchWorkspaceLegacyLocalStorageKeys = (): string[] => {
   if (typeof window === "undefined") return []
   const keys: string[] = []
@@ -205,6 +249,33 @@ const collectResearchWorkspaceLegacyLocalStorageKeys = (): string[] => {
   }
   return keys.sort()
 }
+
+type ResearchWorkspaceRuntimeWindow = Window & {
+  [WORKSPACE_FRESH_INITIALIZATION_RUNTIME_MARKER]?: Set<string>
+}
+
+const markFreshWorkspaceInitializationForRuntime = (
+  workspaceId: string
+): void => {
+  if (typeof window === "undefined" || !workspaceId) return
+  const runtimeWindow = window as ResearchWorkspaceRuntimeWindow
+  const initializedWorkspaceIds =
+    runtimeWindow[WORKSPACE_FRESH_INITIALIZATION_RUNTIME_MARKER] ??
+    new Set<string>()
+  initializedWorkspaceIds.add(workspaceId)
+  runtimeWindow[WORKSPACE_FRESH_INITIALIZATION_RUNTIME_MARKER] =
+    initializedWorkspaceIds
+}
+
+const wasWorkspaceFreshlyInitializedInRuntime = (
+  workspaceId: string
+): boolean =>
+  typeof window !== "undefined" &&
+  Boolean(
+    (window as ResearchWorkspaceRuntimeWindow)[
+      WORKSPACE_FRESH_INITIALIZATION_RUNTIME_MARKER
+    ]?.has(workspaceId)
+  )
 
 const jsonValueContainsOffloadPointer = (
   value: unknown,
@@ -306,7 +377,7 @@ type WorkspaceNoteKeywordLike =
     }
 
 type WorkspaceNoteSearchItem = {
-  id?: number
+  id?: string | number
   title?: string
   content?: string
   version?: number
@@ -441,8 +512,8 @@ const buildWorkspaceNotesSearchPath = (workspaceTag: string): AllowedPath => {
   return `/api/v1/notes/search/?${params.toString()}` as AllowedPath
 }
 
-const buildWorkspaceNotePath = (noteId: number): AllowedPath =>
-  `/api/v1/notes/${noteId}` as AllowedPath
+const buildWorkspaceNotePath = (noteId: string | number): AllowedPath =>
+  `/api/v1/notes/${encodeURIComponent(String(noteId))}` as AllowedPath
 
 const isDesktopLayout = (): boolean => {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
@@ -801,11 +872,13 @@ const buildWorkspaceSourceStatusDetails = (
   statusReason: source.status_reason || undefined,
   sourceOfTruth: "workspace-status-projection",
   updatedAt: parseWorkspaceSourceStatusUpdatedAt(source.updated_at),
-  stale: false,
+  stale: source.stale ?? false,
   retryEligible:
-    source.state === "failed" ||
-    source.state === "missing_media" ||
-    source.state === "blocked_by_permissions",
+    source.retry_eligible ??
+    (source.state === "failed" ||
+      source.state === "missing_media" ||
+      source.state === "blocked_by_permissions"),
+  nextAction: source.next_action || undefined,
   progressPercent: source.progress_percent,
   progressMessage: source.progress_message,
   job: source.job
@@ -1061,6 +1134,15 @@ const ResearchWorkspaceBody: React.FC = () => {
     researchWorkspaceCapabilitiesFetchedAt,
     setResearchWorkspaceCapabilitiesFetchedAt
   ] = React.useState<number | null>(null)
+  const [agentTaskHandoffOpenSignal, setAgentTaskHandoffOpenSignal] =
+    React.useState(0)
+  const [agentTaskPrefill, setAgentTaskPrefill] =
+    React.useState<WorkspaceAgentTaskPrefill | null>(null)
+  const lastAppliedWebClipHandoffIdRef = React.useRef<string | null>(null)
+  const currentResearchWorkspaceSearch =
+    typeof window === "undefined"
+      ? ""
+      : getResearchWorkspaceSearchFromLocation(window.location)
 
   // Mobile drawer state
   const [leftDrawerOpen, setLeftDrawerOpen] = React.useState(false)
@@ -1173,13 +1255,18 @@ const ResearchWorkspaceBody: React.FC = () => {
 
   const lastCrossTabSyncWarningRef = React.useRef(0)
   const workspaceMigrationSignatureRef = React.useRef<string | null>(null)
-  const workspaceMigrationInFlightRef = React.useRef<{
-    signature: string
-    promise: Promise<ResearchWorkspaceMigrationRunResult>
-  } | null>(null)
+  const initialWorkspaceMigrationLocalStorageKeysRef = React.useRef<
+    string[] | null
+  >(null)
+  if (
+    typeof window !== "undefined" &&
+    initialWorkspaceMigrationLocalStorageKeysRef.current === null
+  ) {
+    initialWorkspaceMigrationLocalStorageKeysRef.current =
+      collectResearchWorkspaceLegacyLocalStorageKeys()
+  }
   const retryWorkspaceMigration = React.useCallback(() => {
     workspaceMigrationSignatureRef.current = null
-    workspaceMigrationInFlightRef.current = null
     setWorkspaceMigrationResult(null)
     setWorkspaceMigrationLoading(false)
     setWorkspaceMigrationRetryNonce((value) => value + 1)
@@ -1187,51 +1274,11 @@ const ResearchWorkspaceBody: React.FC = () => {
   const onboardingInitializedRef = React.useRef(false)
   const [showTutorialPrompt, setShowTutorialPrompt] = React.useState(false)
   const [showShortcutsModal, setShowShortcutsModal] = React.useState(false)
-  const startTutorial = useTutorialStore((s) => s.startTutorial)
-
-  // Shared workspace state (from ?shared= query param)
-  const [sharedShareId, setSharedShareId] = React.useState<number | null>(null)
-  const [sharedAccessLevel, setSharedAccessLevel] = React.useState<
-    "view_chat" | "view_chat_add" | "full_edit" | null
-  >(null)
-  const [sharedOwnerUserId, setSharedOwnerUserId] = React.useState<number | null>(null)
-  const [sharedAllowClone, setSharedAllowClone] = React.useState(false)
-
-  React.useEffect(() => {
-    try {
-      const params = new URLSearchParams(
-        getResearchWorkspaceSearchFromLocation(window.location)
-      )
-      const shareIdStr = params.get("shared")
-      if (shareIdStr) {
-        const sid = parseInt(shareIdStr, 10)
-        if (!isNaN(sid)) {
-          setSharedShareId(sid)
-          // Fetch share details
-          import("@/hooks/useSharing").then(async (mod) => {
-            try {
-              const { getTldwServerURL } = await import("@/services/tldw-server")
-              const { fetchWithTldwAuth } = await import("@/services/tldw/auth-fetch")
-              const base = await getTldwServerURL()
-              const res = await fetchWithTldwAuth(`${base}/api/v1/sharing/shared-with-me/${sid}/workspace`)
-              if (res.ok) {
-                const data = await res.json()
-                const share = data.share
-                if (share) {
-                  setSharedAccessLevel(share.access_level)
-                  setSharedOwnerUserId(share.owner_user_id)
-                  setSharedAllowClone(share.allow_clone)
-                }
-              }
-            } catch { /* ignore fetch failures */ }
-          })
-        }
-      }
-    } catch { /* ignore URL parsing failures */ }
-  }, [])
+  const startTutorial = useStartTutorial()
 
   // Workspace store
   const workspaceId = useWorkspaceStore((s) => s.workspaceId)
+  const webCapture = useResearchWebCapture(workspaceId)
   const workspaceName = useWorkspaceStore((s) => s.workspaceName) || ""
   const activeDeepResearchReturnContext =
     isResearchWorkspaceDeepResearchReturnForWorkspace(
@@ -1246,15 +1293,16 @@ const ResearchWorkspaceBody: React.FC = () => {
     image: null
   }
   const initializeWorkspace = useWorkspaceStore((s) => s.initializeWorkspace)
+  const restoreServerWorkspace = useWorkspaceStore((s) => s.restoreServerWorkspace)
+  const [workspaceRestoreError, setWorkspaceRestoreError] = React.useState(false)
+  const [workspaceRestoreAttempt, setWorkspaceRestoreAttempt] = React.useState(0)
   const createNewWorkspace = useWorkspaceStore((s) => s.createNewWorkspace)
-  const addSources = useWorkspaceStore((s) => s.addSources)
   const workspaceTag = useWorkspaceStore((s) => s.workspaceTag)
-  const setSelectedSourceIds = useWorkspaceStore((s) => s.setSelectedSourceIds)
-  const captureToCurrentNote = useWorkspaceStore((s) => s.captureToCurrentNote)
   const clearCurrentNote = useWorkspaceStore((s) => s.clearCurrentNote)
   const setCurrentNote = useWorkspaceStore((s) => s.setCurrentNote)
   const loadNote = useWorkspaceStore((s) => s.loadNote)
   const duplicateWorkspace = useWorkspaceStore((s) => s.duplicateWorkspace)
+  const switchWorkspace = useWorkspaceStore((s) => s.switchWorkspace)
   const selectedSourceIds = useWorkspaceStore((s) => s.selectedSourceIds)
   const selectedSourceFolderIds = useWorkspaceStore(
     (s) => s.selectedSourceFolderIds
@@ -1287,7 +1335,10 @@ const ResearchWorkspaceBody: React.FC = () => {
   const sourceStatusFailureRef = React.useRef<Record<number, number>>({})
   const workspaceStatusRequestSeqRef = React.useRef(0)
   const workspaceStatusInFlightRef = React.useRef(false)
+  const workspaceServerReconcileRequestSeqRef = React.useRef(0)
   const workspaceServerReconcileSignatureRef = React.useRef<string | null>(null)
+  const [serverWorkspaceIdentity, setServerWorkspaceIdentity] =
+    React.useState<string | null>(null)
   const isMountedRef = React.useRef(false)
   const deepResearchBundleImportRequestSeqRef = React.useRef(0)
   const [deepResearchBundleImportState, setDeepResearchBundleImportState] =
@@ -1312,8 +1363,17 @@ const ResearchWorkspaceBody: React.FC = () => {
   const {
     sourceListViewState,
     patchSourceListViewState,
+    applySourceListViewState,
     resetAdvancedSourceFilters
   } = useSourceListViewState()
+  const sourceSavedViewsController = useSourceSavedViews(
+    workspaceId,
+    workspaceId !== null && serverWorkspaceIdentity === workspaceId,
+    sourceListViewState,
+    applySourceListViewState
+  )
+  const [sourceViewOverlayRequest, setSourceViewOverlayRequest] =
+    React.useState<SourceViewOverlayRequest | null>(null)
   const organizationIndex = React.useMemo(
     () =>
       createWorkspaceOrganizationIndex({
@@ -1343,6 +1403,106 @@ const ResearchWorkspaceBody: React.FC = () => {
   React.useEffect(() => {
     workspaceServerSourcesRef.current = sources
   }, [sources])
+
+  const canReconcileWorkspaceServer =
+    typeof tldwClient.upsertWorkspace === "function" &&
+    typeof tldwClient.getWorkspaceSources === "function" &&
+    typeof tldwClient.addWorkspaceSource === "function"
+
+  React.useLayoutEffect(() => {
+    workspaceServerReconcileRequestSeqRef.current += 1
+    workspaceServerReconcileSignatureRef.current = null
+    setServerWorkspaceIdentity(null)
+  }, [workspaceId])
+
+  React.useEffect(() => {
+    if (!isStoreHydrated || !workspaceId) return
+
+    if (!canReconcileWorkspaceServer) {
+      if (statusGuardrailsEnabled) {
+        setWorkspaceStatusProjectionError("Workspace server sync unavailable")
+        setWorkspaceStatusProjectionLoading(false)
+      }
+      return
+    }
+
+    const activeWorkspaceId = workspaceId
+    const reconcileSignature = [
+      activeWorkspaceId,
+      workspaceName,
+      workspaceServerSourceSignature,
+      workspaceServerSelectedSourceSignature
+    ].join("::")
+    if (workspaceServerReconcileSignatureRef.current === reconcileSignature) {
+      setServerWorkspaceIdentity(activeWorkspaceId)
+      return
+    }
+
+    let cancelled = false
+    const requestSeq = ++workspaceServerReconcileRequestSeqRef.current
+    if (statusGuardrailsEnabled) {
+      setWorkspaceStatusProjectionLoading(true)
+      setWorkspaceStatusProjectionError(null)
+    }
+
+    void reconcileResearchWorkspaceServerState({
+      client: tldwClient,
+      workspaceId: activeWorkspaceId,
+      workspaceName,
+      sources: workspaceServerSourcesRef.current,
+      selectedSourceIds,
+      onWorkspaceReady: () => {
+        if (
+          !cancelled &&
+          requestSeq === workspaceServerReconcileRequestSeqRef.current
+        ) {
+          setServerWorkspaceIdentity(activeWorkspaceId)
+        }
+      }
+    })
+      .then((reconcileResult) => {
+        if (
+          cancelled ||
+          requestSeq !== workspaceServerReconcileRequestSeqRef.current
+        ) {
+          return
+        }
+        if (reconcileResult.errors.length === 0 && reconcileResult.workspaceReady) {
+          workspaceServerReconcileSignatureRef.current = reconcileSignature
+          return
+        }
+        if (statusGuardrailsEnabled) {
+          setWorkspaceStatusProjectionError("Workspace server sync unavailable")
+          if (!reconcileResult.workspaceReady) {
+            setWorkspaceStatusProjectionLoading(false)
+          }
+        }
+      })
+      .catch(() => {
+        if (
+          !cancelled &&
+          requestSeq === workspaceServerReconcileRequestSeqRef.current &&
+          statusGuardrailsEnabled
+        ) {
+          setWorkspaceStatusProjectionError("Workspace server sync unavailable")
+          setWorkspaceStatusProjectionLoading(false)
+        }
+      })
+
+    return () => {
+      cancelled = true
+      workspaceServerReconcileRequestSeqRef.current += 1
+    }
+  }, [
+    canReconcileWorkspaceServer,
+    isStoreHydrated,
+    selectedSourceIds,
+    statusGuardrailsEnabled,
+    workspaceId,
+    workspaceName,
+    workspaceServerSelectedSourceSignature,
+    workspaceServerSourceSignature
+  ])
   const activeFolderSourceIds = React.useMemo(
     () =>
       activeFolderId
@@ -1462,6 +1622,23 @@ const ResearchWorkspaceBody: React.FC = () => {
         .map((source) => source.mediaId),
     [sources]
   )
+  // WP-42: the consolidated poller reads the latest ticks and processing set
+  // through refs so neither restarting itself nor re-rendering the workspace
+  // disturbs the polling effect.
+  const workspaceStatusTickRef = React.useRef<(() => void) | null>(null)
+  const processingSourceTickRef = React.useRef<(() => void) | null>(null)
+  const processingMediaIdsRef = React.useRef(processingMediaIds)
+  React.useEffect(() => {
+    processingMediaIdsRef.current = processingMediaIds
+  }, [processingMediaIds])
+  // WP-42 follow-up: an in-flight migration is workspace activity too — the
+  // status projection should keep refreshing while the migration promise is
+  // pending (stage3 pins this; idle workspaces with the migration already
+  // settled still poll zero).
+  const workspaceMigrationLoadingRef = React.useRef(workspaceMigrationLoading)
+  React.useEffect(() => {
+    workspaceMigrationLoadingRef.current = workspaceMigrationLoading
+  }, [workspaceMigrationLoading])
   const activeWorkspaceOperations = React.useMemo(() => {
     const operations: string[] = []
 
@@ -1490,10 +1667,19 @@ const ResearchWorkspaceBody: React.FC = () => {
     return operations
   }, [generatingOutputType, isGeneratingOutput, processingMediaIds.length, t])
 
+  const workspaceContextStatus = React.useMemo(() => {
+    if (!workspaceStatusProjectionError) return null
+    return {
+      label: t("playground:workspace.workspaceDegraded", "Workspace degraded"),
+      detail: workspaceStatusProjectionError,
+      severity: "warning" as const
+    }
+  }, [t, workspaceStatusProjectionError])
+
   const workspaceMigrationStatusMessages = React.useMemo(() => {
     if (!statusGuardrailsEnabled) return []
     if (workspaceMigrationLoading) {
-      return ["Legacy workspace data found"]
+      return ["Checking local workspace data"]
     }
     if (!workspaceMigrationResult) return []
 
@@ -1501,7 +1687,7 @@ const ResearchWorkspaceBody: React.FC = () => {
       return [
         "Legacy workspace data found",
         "Server receipt saved",
-        "Local data retained until server deletion eligibility is available"
+        "Local data retained until server content and readback are verified"
       ]
     }
 
@@ -1516,10 +1702,7 @@ const ResearchWorkspaceBody: React.FC = () => {
     }
 
     if (workspaceMigrationResult.status === "failed") {
-      return [
-        "Legacy workspace data found",
-        "Migration failed before local deletion"
-      ]
+      return ["Legacy workspace data found", workspaceMigrationResult.message];
     }
 
     if (workspaceMigrationResult.status === "deleted") {
@@ -1580,18 +1763,30 @@ const ResearchWorkspaceBody: React.FC = () => {
     })
   }, [activeWorkspaceOperations, statusGuardrailsEnabled, workspaceId])
 
+  const workspaceMigrationReady =
+    workspaceProjectedSourceStatusByMediaIdRef.current.workspaceId ===
+      workspaceId &&
+    workspaceProjectedSourceStatusByMediaIdRef.current.fallbackReady;
+
   useEffect(() => {
     if (!statusGuardrailsEnabled) {
       workspaceMigrationSignatureRef.current = null
-      workspaceMigrationInFlightRef.current = null
       setWorkspaceMigrationLoading(false)
       setWorkspaceMigrationResult(null)
       return
     }
-    if (!isStoreHydrated || !workspaceId) return
+    if (!isStoreHydrated || !workspaceId || !workspaceMigrationReady) return
     if (typeof window === "undefined") return
 
+    if (wasWorkspaceFreshlyInitializedInRuntime(workspaceId)) {
+      workspaceMigrationSignatureRef.current = null
+      setWorkspaceMigrationLoading(false)
+      setWorkspaceMigrationResult(null)
+      return
+    }
+
     const discoveredLocalStorageKeys =
+      initialWorkspaceMigrationLocalStorageKeysRef.current ??
       collectResearchWorkspaceLegacyLocalStorageKeys()
     const discoveredIndexedDbStores =
       collectResearchWorkspaceLegacyIndexedDbStores(discoveredLocalStorageKeys)
@@ -1603,7 +1798,6 @@ const ResearchWorkspaceBody: React.FC = () => {
 
     if (!hasLegacyContent) {
       workspaceMigrationSignatureRef.current = null
-      workspaceMigrationInFlightRef.current = null
       setWorkspaceMigrationLoading(false)
       setWorkspaceMigrationResult(null)
       return
@@ -1619,57 +1813,77 @@ const ResearchWorkspaceBody: React.FC = () => {
       indexedDbSignature,
       workspaceMigrationRetryNonce.toString()
     ].join("::")
-    const inFlightMigration = workspaceMigrationInFlightRef.current
-    const canReuseInFlightMigration =
-      inFlightMigration?.signature === signature
-    if (
-      workspaceMigrationSignatureRef.current === signature &&
-      !canReuseInFlightMigration
-    ) {
-      return
-    }
+    if (workspaceMigrationSignatureRef.current === signature) return;
     workspaceMigrationSignatureRef.current = signature
 
-    let cancelled = false
+    let mounted = true;
+    let retired = false;
+    const isCurrent = () =>
+      mounted &&
+      !retired &&
+      useWorkspaceStore.getState().workspaceId === workspaceId;
+    const releaseAccount = watchChatAccountChanges((invalidated) => {
+      if (!invalidated || !mounted) return;
+      retired = true;
+      if (workspaceMigrationSignatureRef.current === signature)
+        workspaceMigrationSignatureRef.current = null;
+      setWorkspaceMigrationLoading(false);
+      setWorkspaceMigrationResult(null);
+    });
     setWorkspaceMigrationLoading(true)
 
-    const migrationPromise =
-      canReuseInFlightMigration && inFlightMigration
-        ? inFlightMigration.promise
-        : runResearchWorkspaceMigration({
-            targetWorkspaceId: workspaceId,
-            targetWorkspaceName: workspaceName || "Research Workspace",
-            discoveredLocalStorageKeys,
-            discoveredIndexedDbStores,
-            readLocalStorageValue: async (key) => window.localStorage.getItem(key),
-            api: {
-              createWorkspaceMigration: tldwClient.createWorkspaceMigration,
-              putWorkspaceMigrationChunk: tldwClient.putWorkspaceMigrationChunk,
-              finalizeWorkspaceMigration: tldwClient.finalizeWorkspaceMigration,
-              getWorkspaceMigration: tldwClient.getWorkspaceMigration,
-              ackWorkspaceMigrationClientDelete:
-                tldwClient.ackWorkspaceMigrationClientDelete
-            },
-            deleteLocalStorageValue: (key) => window.localStorage.removeItem(key),
-            writeLocalStorageValue: (key, value) =>
-              window.localStorage.setItem(key, value),
-            now: () => new Date().toISOString()
-          })
-
-    if (!canReuseInFlightMigration) {
-      workspaceMigrationInFlightRef.current = {
-        signature,
-        promise: migrationPromise
+    const migrationInput: ResearchWorkspaceMigrationRunInput = {
+      targetWorkspaceId: workspaceId,
+      targetWorkspaceName: workspaceName || "Research Workspace",
+      isCurrent,
+      discoveredLocalStorageKeys,
+      discoveredIndexedDbStores,
+      readLocalStorageValue: async (key) => window.localStorage.getItem(key),
+      api: {
+        createWorkspaceMigration: tldwClient.createWorkspaceMigration,
+        putWorkspaceMigrationChunk: tldwClient.putWorkspaceMigrationChunk,
+        finalizeWorkspaceMigration: tldwClient.finalizeWorkspaceMigration,
+        getWorkspaceMigration: tldwClient.getWorkspaceMigration,
+        ackWorkspaceMigrationClientDelete:
+          tldwClient.ackWorkspaceMigrationClientDelete,
+      },
+    };
+    const migrationPromise = (async () => {
+      // Capture after initial source hydration and its queued durable writes settle.
+      await flushWorkspacePersistence();
+      if (!isCurrent()) return null;
+      const currentKeys = [
+        ...new Set([
+          ...discoveredLocalStorageKeys,
+          ...collectResearchWorkspaceLegacyLocalStorageKeys(),
+        ]),
+      ].sort();
+      const currentStores =
+        collectResearchWorkspaceLegacyIndexedDbStores(currentKeys);
+      for (const store of discoveredIndexedDbStores) {
+        if (
+          !currentStores.some(
+            (current) =>
+              current.databaseName === store.databaseName &&
+              current.storeName === store.storeName,
+          )
+        )
+          currentStores.push(store);
       }
-    }
+      return runResearchWorkspaceMigration({
+        ...migrationInput,
+        discoveredLocalStorageKeys: currentKeys,
+        discoveredIndexedDbStores: currentStores,
+      });
+    })();
 
     void migrationPromise
       .then((result) => {
-        if (cancelled) return
+        if (!isCurrent() || !result) return;
         setWorkspaceMigrationResult(result)
       })
       .catch((error) => {
-        if (cancelled) return
+        if (!isCurrent()) return;
         setWorkspaceMigrationResult({
           status: "failed",
           migrationId: null,
@@ -1677,27 +1891,31 @@ const ResearchWorkspaceBody: React.FC = () => {
           serverMigration: null,
           localDeletionEligibility: null,
           deletedSurfaceIds: [],
-          message: "Research Workspace migration failed before local deletion.",
-          error
-        })
+          message:
+            "Research Workspace migration stopped. Review local data before retrying cleanup.",
+          error,
+        });
       })
       .finally(() => {
-        if (workspaceMigrationInFlightRef.current?.signature === signature) {
-          workspaceMigrationInFlightRef.current = null
-        }
-        if (!cancelled) {
-          setWorkspaceMigrationLoading(false)
+        releaseAccount();
+        if (mounted && !retired) {
+          setWorkspaceMigrationLoading(false);
         }
       })
 
     return () => {
-      cancelled = true
+      mounted = false;
+      retired = true;
+      releaseAccount();
+      if (workspaceMigrationSignatureRef.current === signature)
+        workspaceMigrationSignatureRef.current = null;
     }
   }, [
     isStoreHydrated,
     statusGuardrailsEnabled,
     workspaceId,
     workspaceMigrationRetryNonce,
+    workspaceMigrationReady,
     workspaceName
   ])
 
@@ -1705,7 +1923,6 @@ const ResearchWorkspaceBody: React.FC = () => {
     if (!statusGuardrailsEnabled) {
       workspaceStatusRequestSeqRef.current += 1
       workspaceStatusInFlightRef.current = false
-      workspaceServerReconcileSignatureRef.current = null
       workspaceProjectedSourceStatusByMediaIdRef.current = {
         workspaceId: null,
         fallbackReady: false,
@@ -1717,10 +1934,13 @@ const ResearchWorkspaceBody: React.FC = () => {
       setWorkspaceStatusProjectionLoading(false)
       return
     }
-    if (!isStoreHydrated || !workspaceId) {
+    if (
+      !isStoreHydrated ||
+      !workspaceId ||
+      serverWorkspaceIdentity !== workspaceId
+    ) {
       workspaceStatusRequestSeqRef.current += 1
       workspaceStatusInFlightRef.current = false
-      workspaceServerReconcileSignatureRef.current = null
       workspaceProjectedSourceStatusByMediaIdRef.current = {
         workspaceId: null,
         fallbackReady: false,
@@ -1740,7 +1960,6 @@ const ResearchWorkspaceBody: React.FC = () => {
     if (!hasWorkspaceContextApi && !hasLegacyWorkspaceStatusApis) {
       workspaceStatusRequestSeqRef.current += 1
       workspaceStatusInFlightRef.current = false
-      workspaceServerReconcileSignatureRef.current = null
       workspaceProjectedSourceStatusByMediaIdRef.current = {
         workspaceId,
         fallbackReady: true,
@@ -1818,38 +2037,6 @@ const ResearchWorkspaceBody: React.FC = () => {
       setWorkspaceStatusProjectionLoading(true)
       try {
         const statusProjectionErrors: string[] = []
-        const canReconcileWorkspaceServer =
-          typeof tldwClient.upsertWorkspace === "function" &&
-          typeof tldwClient.getWorkspaceSources === "function" &&
-          typeof tldwClient.addWorkspaceSource === "function"
-        const reconcileSignature = [
-          activeWorkspaceId,
-          workspaceName,
-          workspaceServerSourceSignature,
-          workspaceServerSelectedSourceSignature
-        ].join("::")
-
-        if (
-          canReconcileWorkspaceServer &&
-          workspaceServerReconcileSignatureRef.current !== reconcileSignature
-        ) {
-          const reconcileResult = await reconcileResearchWorkspaceServerState({
-            client: tldwClient,
-            workspaceId: activeWorkspaceId,
-            workspaceName,
-            sources: workspaceServerSourcesRef.current,
-            selectedSourceIds
-          })
-          if (cancelled || requestSeq !== workspaceStatusRequestSeqRef.current) {
-            return
-          }
-          if (reconcileResult.errors.length === 0 && reconcileResult.workspaceReady) {
-            workspaceServerReconcileSignatureRef.current = reconcileSignature
-          } else if (reconcileResult.errors.length > 0) {
-            statusProjectionErrors.push("Workspace server sync unavailable")
-          }
-        }
-
         if (hasWorkspaceContextApi) {
           const workspaceContext = await tldwClient.getWorkspaceContext(
             activeWorkspaceId
@@ -1949,18 +2136,18 @@ const ResearchWorkspaceBody: React.FC = () => {
     }
 
     void refreshWorkspaceStatusProjection()
-    const timer = window.setInterval(
-      () => void refreshWorkspaceStatusProjection(),
-      WORKSPACE_SOURCE_STATUS_POLL_INTERVAL_MS
-    )
+    // WP-42: no private interval here — the consolidated scheduler below
+    // drives this tick while sources are processing and the page is visible.
+    workspaceStatusTickRef.current = () => void refreshWorkspaceStatusProjection()
     return () => {
       cancelled = true
       workspaceStatusRequestSeqRef.current += 1
       workspaceStatusInFlightRef.current = false
-      window.clearInterval(timer)
+      workspaceStatusTickRef.current = null
     }
   }, [
     isStoreHydrated,
+    serverWorkspaceIdentity,
     setSourceStatusByMediaId,
     statusGuardrailsEnabled,
     selectedSourceIds,
@@ -2012,11 +2199,14 @@ const ResearchWorkspaceBody: React.FC = () => {
     try {
       const response = await tldwClient.getCurrentUserStorageQuota()
       const usedMb = Number(response?.storage_used_mb)
-      const quotaMb = Number(response?.storage_quota_mb)
+      const rawQuota = response?.storage_quota_mb
+      const quotaMb = typeof rawQuota === "number" ? rawQuota : null
       const accountUsedBytes =
         Number.isFinite(usedMb) && usedMb >= 0 ? usedMb * 1024 * 1024 : null
       const accountQuotaBytes =
-        Number.isFinite(quotaMb) && quotaMb > 0 ? quotaMb * 1024 * 1024 : null
+        quotaMb !== null && Number.isFinite(quotaMb) && quotaMb >= 0
+          ? quotaMb * 1024 * 1024
+          : null
       setWorkspaceStorageUsage((previousState) => ({
         ...previousState,
         accountUsedBytes,
@@ -2030,11 +2220,14 @@ const ResearchWorkspaceBody: React.FC = () => {
         })
         const quotas = (profile as { quotas?: Record<string, unknown> } | null)?.quotas
         const usedMb = Number(quotas?.storage_used_mb)
-        const quotaMb = Number(quotas?.storage_quota_mb)
+        const rawQuota = quotas?.storage_quota_mb
+        const quotaMb = typeof rawQuota === "number" ? rawQuota : null
         const accountUsedBytes =
           Number.isFinite(usedMb) && usedMb >= 0 ? usedMb * 1024 * 1024 : null
         const accountQuotaBytes =
-          Number.isFinite(quotaMb) && quotaMb > 0 ? quotaMb * 1024 * 1024 : null
+          quotaMb !== null && Number.isFinite(quotaMb) && quotaMb >= 0
+            ? quotaMb * 1024 * 1024
+            : null
         setWorkspaceStorageUsage((previousState) => ({
           ...previousState,
           accountUsedBytes,
@@ -2085,6 +2278,10 @@ const ResearchWorkspaceBody: React.FC = () => {
     setActiveSearchResultIndex(0)
   }, [])
 
+  const openGlobalSearch = React.useCallback(() => {
+    setGlobalSearchOpen(true)
+  }, [])
+
   const openTransferSourcesModal = React.useCallback(
     (request: TransferSourcesModalLaunchRequest) => {
       setTransferSourcesRequest(request)
@@ -2109,6 +2306,18 @@ const ResearchWorkspaceBody: React.FC = () => {
     })
   }, [])
 
+  const handleStartWorkspaceTour = React.useCallback(() => {
+    if (!startTutorial("research-workspace-basics")) return
+    dismissOnboardingOverlay()
+    setShowTutorialPrompt(false)
+    messageApi.info(
+      t(
+        "playground:workspace.tourStartedStatus",
+        "Tour started. Follow the highlighted steps."
+      )
+    )
+  }, [dismissOnboardingOverlay, messageApi, startTutorial, t])
+
   useEffect(() => {
     const normalizedWorkspaceTag =
       typeof workspaceTag === "string" ? workspaceTag.trim() : ""
@@ -2128,9 +2337,12 @@ const ResearchWorkspaceBody: React.FC = () => {
         })
         if (cancelled) return
 
-        const noteById = new Map<number, WorkspaceGlobalSearchNoteDocument>()
+        const noteById = new Map<string | number, WorkspaceGlobalSearchNoteDocument>()
         for (const note of pickNotesArray(response)) {
-          if (typeof note.id !== "number" || !Number.isFinite(note.id)) {
+          if (
+            !(typeof note.id === "string" && note.id.trim()) &&
+            !(typeof note.id === "number" && Number.isFinite(note.id))
+          ) {
             continue
           }
           noteById.set(note.id, {
@@ -2161,7 +2373,7 @@ const ResearchWorkspaceBody: React.FC = () => {
     async (result: WorkspaceGlobalSearchResult) => {
       if (
         result.noteId != null &&
-        Number.isFinite(result.noteId) &&
+        (typeof result.noteId === "string" || Number.isFinite(result.noteId)) &&
         currentNote?.id !== result.noteId
       ) {
         try {
@@ -2268,6 +2480,46 @@ const ResearchWorkspaceBody: React.FC = () => {
     focusWorkspacePane("studio")
   }, [activeDeepResearchReturnContext, focusWorkspacePane])
 
+  React.useEffect(() => {
+    if (typeof window === "undefined") return
+
+    const params = new URLSearchParams(currentResearchWorkspaceSearch)
+    if (params.get(WEB_CLIP_AGENT_TASK_ROUTE_FLAG) !== "web_clip") return
+    const routeWorkspaceId = params.get("workspace")?.trim() || null
+    const routeHandoffId = params.get("handoff_id")?.trim() || null
+
+    let cancelled = false
+    void readPendingWebClipAgentTaskRequest().then((request) => {
+      if (cancelled) return
+      if (!request) return
+      if (routeHandoffId && request.id !== routeHandoffId) return
+      if (lastAppliedWebClipHandoffIdRef.current === request.id) return
+      if (request.workspaceId !== workspaceId) {
+        if (routeWorkspaceId === request.workspaceId) {
+          switchWorkspace(routeWorkspaceId)
+        }
+        return
+      }
+
+      lastAppliedWebClipHandoffIdRef.current = request.id
+      setAgentTaskPrefill(buildWebClipAgentTaskPrefill(request))
+      void clearPendingWebClipAgentTaskRequest()
+      setAgentTaskHandoffOpenSignal((current) => current + 1)
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [currentResearchWorkspaceSearch, switchWorkspace, workspaceId])
+
+  const openWorkspaceAgentTask = React.useCallback(
+    (prefill: WorkspaceAgentTaskPrefill) => {
+      setAgentTaskPrefill(prefill)
+      setAgentTaskHandoffOpenSignal((current) => current + 1)
+    },
+    []
+  )
+
   const handleImportDeepResearchBundle = React.useCallback(async () => {
     if (!activeDeepResearchReturnContext || !activeDeepResearchReturnKey) return
 
@@ -2276,10 +2528,42 @@ const ResearchWorkspaceBody: React.FC = () => {
     const returnContext = activeDeepResearchReturnContext
     const returnContextKey = activeDeepResearchReturnKey
     const originWorkspaceId = returnContext.sourceWorkspaceId
-    const canContinueImport = () =>
-      isMountedRef.current &&
+    const controller = new AbortController()
+    const deadline = performance.now() + 15000
+    let timedOut = false
+    let accountRetired = false
+    let scope: ServicePromptSnapshot | undefined
+    const ownsImport = () => !accountRetired && isMountedRef.current &&
       deepResearchBundleImportRequestSeqRef.current === importRequestId &&
       useWorkspaceStore.getState().workspaceId === originWorkspaceId
+    const timeoutMessage = "Import could not finish within 15 seconds. Retry importing the bundle."
+    const timeout = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+      scope?.release()
+      if (ownsImport()) setDeepResearchBundleImportState({
+        contextKey: returnContextKey, status: "failed", message: timeoutMessage,
+      })
+    }, 15000)
+    const releaseAccount = watchChatAccountChanges((changed) => {
+      if (!changed) return
+      const wasCurrent = ownsImport()
+      accountRetired = true
+      controller.abort()
+      if (wasCurrent) setDeepResearchBundleImportState({
+        contextKey: returnContextKey, status: "failed",
+        message: "The account or server changed. Reopen this bundle in the current account.",
+      })
+    })
+    const canContinueImport = () => {
+      if (!ownsImport()) return false
+      if (timedOut || performance.now() >= deadline) {
+        timedOut = true
+        controller.abort()
+        throw new DOMException(timeoutMessage, "TimeoutError")
+      }
+      return !controller.signal.aborted
+    }
 
     setDeepResearchBundleImportState({
       contextKey: returnContextKey,
@@ -2287,40 +2571,86 @@ const ResearchWorkspaceBody: React.FC = () => {
     })
 
     try {
-      const bundle = await tldwClient.getResearchBundle(
-        returnContext.researchRunId
-      )
+      if ((hasResearchWorkspaceMigrationTombstone(originWorkspaceId) || hasCanonicalArtifactWorkspace(originWorkspaceId)))
+        scope = await loadServicePromptSnapshot([], { signal: controller.signal })
+      if (!canContinueImport()) return
+      const bundle = scope
+        ? await tldwClient.getResearchBundle(returnContext.researchRunId, {
+          requestScope: scope.requestScope, signal: controller.signal,
+          timeoutMs: Math.max(1, Math.ceil(deadline - performance.now())),
+        })
+        : await tldwClient.getResearchBundle(returnContext.researchRunId)
       if (!canContinueImport()) return
 
+      if (!scope && (hasResearchWorkspaceMigrationTombstone(originWorkspaceId) || hasCanonicalArtifactWorkspace(originWorkspaceId)))
+        scope = await loadServicePromptSnapshot([], { signal: controller.signal })
+      if (!canContinueImport()) return
       const currentArtifacts = useWorkspaceStore.getState().generatedArtifacts
       const sourceArtifact = returnContext.sourceArtifactId
         ? (currentArtifacts.find(
             (artifact: GeneratedArtifact) =>
-              artifact.id === returnContext.sourceArtifactId
+              artifact.id === returnContext.sourceArtifactId &&
+              (!scope || hasWorkspaceArtifactOrigin(artifact, scope.scopeKey, originWorkspaceId))
           ) ?? null)
         : null
       const artifactPayload = buildDeepResearchBundleArtifactPayload({
         bundle,
-        returnContext,
+        returnContext: scope && !sourceArtifact
+          ? { sourceWorkspaceId: originWorkspaceId, researchRunId: returnContext.researchRunId,
+              sourceArtifactId: null, sourceArtifactTemplate: null, sourceArtifactTitle: null }
+          : returnContext,
         sourceArtifact
       })
+      const importedDeepResearchData = artifactPayload.data?.deepResearch as
+        | { selectedImportedSources?: unknown }
+        | undefined
+      const selectedImportedSourceCount = Array.isArray(
+        importedDeepResearchData?.selectedImportedSources
+      )
+        ? importedDeepResearchData.selectedImportedSources.length
+        : 0
 
       if (!canContinueImport()) return
-      addArtifact(artifactPayload)
+      const retainedDraft = scope ? currentArtifacts.find((artifact) =>
+        hasWorkspaceArtifactOrigin(artifact, scope!.scopeKey, originWorkspaceId) &&
+        artifact.producerMetadata?.producerType === "deep_research_bundle_import" &&
+        artifact.producerMetadata.runId === returnContext.researchRunId) : undefined
+      const draft = retainedDraft ?? addArtifact(artifactPayload)
+      const isCurrentDraft = () => canContinueImport() &&
+        useWorkspaceStore.getState().generatedArtifacts.find((artifact) => artifact.id === draft.id) === draft
+      if (!scope && (draft.workspaceArtifactId || (hasResearchWorkspaceMigrationTombstone(originWorkspaceId) || hasCanonicalArtifactWorkspace(originWorkspaceId))))
+        scope = await loadServicePromptSnapshot([], { signal: controller.signal })
+      if (scope) {
+        if (!retainedDraft) bindWorkspaceArtifactOrigin(draft, scope.scopeKey, originWorkspaceId)
+        const saved = await persistWorkspaceArtifact(draft, {
+          workspaceId: originWorkspaceId, scope, isCurrent: isCurrentDraft, deadline,
+        })
+        if (!isCurrentDraft()) return
+        useWorkspaceStore.getState().updateArtifactStatus(draft.id, draft.status, saved)
+      }
+      await flushWorkspacePersistence()
       if (!canContinueImport()) return
       setDeepResearchBundleImportState({
         contextKey: returnContextKey,
         status: "imported",
-        message: t(
-          "playground:studio.deepResearchBundleImported",
-          "Bundle imported"
-        )
+        message:
+          selectedImportedSourceCount > 0
+            ? t(
+                "playground:studio.deepResearchBundleImportedWithSources",
+                "Bundle imported · {{count}} selected sources",
+                { count: selectedImportedSourceCount }
+              )
+            : t(
+                "playground:studio.deepResearchBundleImported",
+                "Bundle imported"
+              )
       })
       focusWorkspacePane("studio")
     } catch (error) {
-      if (!canContinueImport()) return
-      const message =
-        error instanceof DeepResearchBundleImportError || error instanceof Error
+      if (!ownsImport()) return
+      const message = timedOut
+        ? timeoutMessage
+        : error instanceof DeepResearchBundleImportError || error instanceof Error
           ? error.message
           : t(
               "playground:studio.deepResearchBundleImportFailed",
@@ -2331,6 +2661,11 @@ const ResearchWorkspaceBody: React.FC = () => {
         status: "failed",
         message
       })
+    } finally {
+      clearTimeout(timeout)
+      scope?.release()
+      releaseAccount()
+      controller.abort()
     }
   }, [
     activeDeepResearchReturnContext,
@@ -2398,12 +2733,13 @@ const ResearchWorkspaceBody: React.FC = () => {
 
     const undoMessageKey = `workspace-note-shortcut-undo-${undoHandle.id}`
     const maybeOpen = (messageApi as { open?: (config: unknown) => void }).open
+    const clearContent = t("playground:studio.noteCleared", "Note cleared.")
     const messageConfig = {
       key: undoMessageKey,
       type: "warning",
       duration: WORKSPACE_UNDO_WINDOW_MS / 1000,
-      content: t("playground:studio.noteCleared", "Note cleared."),
-      btn: (
+      content: renderWorkspaceMessageActionContent(
+        clearContent,
         <Button
           size="small"
           type="link"
@@ -2416,7 +2752,7 @@ const ResearchWorkspaceBody: React.FC = () => {
             messageApi.destroy(undoMessageKey)
           }}
         >
-          {t("common:undo", "Undo")}
+          {t("common:undo.action", "Undo")}
         </Button>
       )
     }
@@ -2428,7 +2764,7 @@ const ResearchWorkspaceBody: React.FC = () => {
         messageApi as { warning?: (content: string) => void }
       ).warning
       if (typeof maybeWarning === "function") {
-        maybeWarning(t("playground:studio.noteCleared", "Note cleared."))
+        maybeWarning(clearContent)
       }
     }
   }, [clearCurrentNote, currentNote, focusNewNoteTitle, messageApi, setCurrentNote, t])
@@ -2528,12 +2864,51 @@ const ResearchWorkspaceBody: React.FC = () => {
   // Initialize workspace on mount if not already initialized — use ref to keep dep stable
   const initRef = React.useRef(initializeWorkspace)
   initRef.current = initializeWorkspace
+  const currentWorkspaceIdRef = React.useRef(workspaceId)
+  currentWorkspaceIdRef.current = workspaceId
   useEffect(() => {
     if (!isStoreHydrated) return
-    if (!workspaceId) {
-      initRef.current()
+    if (workspaceId) return
+
+    let cancelled = false
+    const restoration = new AbortController()
+    void Promise.resolve().then(async () => {
+      if (!cancelled && !currentWorkspaceIdRef.current) {
+        setWorkspaceRestoreError(false)
+        try {
+          const restored = await restoreMigratedResearchWorkspace({
+            signal: restoration.signal,
+            isCurrent: () => !cancelled && !useWorkspaceStore.getState().workspaceId,
+            apply: (snapshot, chatSession) => {
+              if (!cancelled && !useWorkspaceStore.getState().workspaceId) restoreServerWorkspace(snapshot, chatSession)
+            }
+          })
+          if (restored || cancelled || currentWorkspaceIdRef.current) return
+        } catch {
+          if (!cancelled) setWorkspaceRestoreError(true)
+          return
+        }
+        const initialStorageKeys =
+          initialWorkspaceMigrationLocalStorageKeysRef.current ?? []
+        const hadWorkspaceContentBeforeInitialization = initialStorageKeys.some(
+          (key) =>
+            key === WORKSPACE_STORAGE_KEY ||
+            key.startsWith(WORKSPACE_STORAGE_SPLIT_KEY_PREFIX)
+        )
+        if (!hadWorkspaceContentBeforeInitialization) {
+          const initializedWorkspaceId = initRef.current()
+          markFreshWorkspaceInitializationForRuntime(initializedWorkspaceId)
+          return
+        }
+        initRef.current()
+      }
+    })
+
+    return () => {
+      cancelled = true
+      restoration.abort()
     }
-  }, [isStoreHydrated, workspaceId])
+  }, [isStoreHydrated, workspaceId, restoreServerWorkspace, workspaceRestoreAttempt])
 
   useEffect(() => {
     if (!statusGuardrailsEnabled) return
@@ -2596,60 +2971,12 @@ const ResearchWorkspaceBody: React.FC = () => {
     workspaceId
   ])
 
-  useEffect(() => {
-    if (!workspaceId) return
-
-    let isActive = true
-
-    const applyPrefill = async () => {
-      const payload = await consumeResearchWorkspacePrefill()
-      if (!payload || !isActive) return
-      if (payload.kind !== "knowledge_qa_thread") return
-
-      const sourceCandidates = payload.sources
-        .filter((source) => typeof source.mediaId === "number")
-        .map((source) => ({
-          mediaId: source.mediaId as number,
-          title: source.title,
-          type: source.type
-        }))
-
-      if (sourceCandidates.length > 0) {
-        addSources(sourceCandidates)
-
-        const stateAfterAdd = useWorkspaceStore.getState()
-        const prefillSourceIds = stateAfterAdd.sources
-          .filter((source) =>
-            sourceCandidates.some((candidate) => candidate.mediaId === source.mediaId)
-          )
-          .map((source) => source.id)
-        const mergedSelectedIds = new Set([
-          ...stateAfterAdd.selectedSourceIds,
-          ...prefillSourceIds
-        ])
-        if (mergedSelectedIds.size > 0) {
-          setSelectedSourceIds(Array.from(mergedSelectedIds))
-        }
-      }
-
-      const noteContent = buildKnowledgeQaSeedNote(payload)
-      if (noteContent.trim().length > 0) {
-        const titleBase =
-          payload.query.trim().length > 0 ? payload.query.trim() : "Knowledge QA import"
-        captureToCurrentNote({
-          title: `Knowledge QA: ${titleBase.slice(0, 80)}`,
-          content: noteContent,
-          mode: "append"
-        })
-      }
-    }
-
-    void applyPrefill()
-
-    return () => {
-      isActive = false
-    }
-  }, [addSources, captureToCurrentNote, setSelectedSourceIds, workspaceId])
+  const knowledgeImport = useResearchWorkspacePrefill(
+    workspaceId,
+    isStoreHydrated &&
+      (!canReconcileWorkspaceServer || serverWorkspaceIdentity === workspaceId),
+    workspaceId !== null && serverWorkspaceIdentity === workspaceId,
+  )
 
   useEffect(() => {
     if (!isStoreHydrated) return
@@ -2686,10 +3013,21 @@ const ResearchWorkspaceBody: React.FC = () => {
     const handleKeyboardShortcut = (event: KeyboardEvent) => {
       const key = event.key.toLowerCase()
       const hasPrimaryModifier = event.metaKey || event.ctrlKey
+      const editableTarget = isEditableTarget(event.target)
+
+      if (editableTarget) {
+        return
+      }
+
+      if (!event.altKey && hasPrimaryModifier && !event.shiftKey && key === "k") {
+        event.preventDefault()
+        openGlobalSearch()
+        return
+      }
 
       if (event.altKey && !hasPrimaryModifier && !event.shiftKey && key === "k") {
         event.preventDefault()
-        setGlobalSearchOpen(true)
+        openGlobalSearch()
         return
       }
 
@@ -2768,16 +3106,6 @@ const ResearchWorkspaceBody: React.FC = () => {
         !hasPrimaryModifier &&
         !event.altKey
       ) {
-        const target = event.target as HTMLElement | null
-        const tag = target?.tagName?.toLowerCase()
-        if (
-          tag === "input" ||
-          tag === "textarea" ||
-          tag === "select" ||
-          target?.isContentEditable
-        ) {
-          return
-        }
         event.preventDefault()
         setShowShortcutsModal(true)
       }
@@ -2798,6 +3126,7 @@ const ResearchWorkspaceBody: React.FC = () => {
     focusNewNoteTitle,
     focusWorkspaceNote,
     focusWorkspacePane,
+    openGlobalSearch,
     startNewNoteWithUndo,
     t
   ])
@@ -2956,7 +3285,8 @@ const ResearchWorkspaceBody: React.FC = () => {
             const detail = await tldwClient.getMediaDetails(mediaId, {
               include_content: true,
               include_versions: false,
-              include_version_content: false
+              include_version_content: false,
+              suppressBackendUnavailableEvent: true
             })
             if (cancelled) return
 
@@ -3002,13 +3332,12 @@ const ResearchWorkspaceBody: React.FC = () => {
     }
 
     void pollStatuses()
-    const timer = window.setInterval(
-      () => void pollStatuses(),
-      WORKSPACE_SOURCE_STATUS_POLL_INTERVAL_MS
-    )
+    // WP-42: the readiness tick joins the projection tick in the single
+    // consolidated scheduler below.
+    processingSourceTickRef.current = () => void pollStatuses()
     return () => {
       cancelled = true
-      window.clearInterval(timer)
+      processingSourceTickRef.current = null
     }
   }, [
     isStoreHydrated,
@@ -3018,6 +3347,23 @@ const ResearchWorkspaceBody: React.FC = () => {
     workspaceStatusProjectionReadyVersion,
     workspaceId
   ])
+
+  useEffect(() => {
+    // WP-42: one poller replaces the two independent 5 s intervals. It only
+    // ticks while sources are processing (both tick refs are null otherwise)
+    // and skips hidden pages, catching up once when shown again.
+    const poll = startWorkspaceStatusPoll({
+      intervalMs: WORKSPACE_SOURCE_STATUS_POLL_INTERVAL_MS,
+      shouldPoll: () =>
+        processingMediaIdsRef.current.length > 0 ||
+        workspaceMigrationLoadingRef.current,
+      poll: () => {
+        workspaceStatusTickRef.current?.()
+        processingSourceTickRef.current?.()
+      }
+    })
+    return () => poll.stop()
+  }, [])
 
   useEffect(() => {
     return () => {
@@ -3145,6 +3491,7 @@ const ResearchWorkspaceBody: React.FC = () => {
           onRefreshResearchWorkspaceCapabilities={
             refreshResearchWorkspaceCapabilitiesIfStale
           }
+          onStartWorkspaceTask={openWorkspaceAgentTask}
         />
       )
     },
@@ -3171,13 +3518,18 @@ const ResearchWorkspaceBody: React.FC = () => {
         fallback={<WorkspacePaneFallback testId="workspace-sources-pane" />}
       >
         <SourcesPane
+          onCaptureArticle={webCapture.open}
           onHide={options?.onHide}
           onOpenTransferSources={openTransferSourcesModal}
           sourceListViewState={sourceListViewState}
           onPatchSourceListViewState={patchSourceListViewState}
+          onApplySourceListViewState={applySourceListViewState}
           onResetAdvancedSourceFilters={resetAdvancedSourceFilters}
+          sourceSavedViewsController={sourceSavedViewsController}
+          onOpenSourceViewOverlay={setSourceViewOverlayRequest}
           statusGuardrailsEnabled={statusGuardrailsEnabled}
           statusProjectionError={workspaceStatusProjectionError}
+          researchWorkspaceCapabilities={researchWorkspaceCapabilities}
         />
       </Suspense>
     )
@@ -3195,6 +3547,7 @@ const ResearchWorkspaceBody: React.FC = () => {
           onRefreshResearchWorkspaceCapabilities={
             refreshResearchWorkspaceCapabilitiesIfStale
           }
+          onStartWorkspaceTask={openWorkspaceAgentTask}
         />
       </Suspense>
     )
@@ -3217,20 +3570,48 @@ const ResearchWorkspaceBody: React.FC = () => {
     return <ResearchWorkspaceSkeleton isMobile={isMobile} />
   }
 
+  if (!workspaceId && workspaceRestoreError) {
+    return <div role="alert" className="m-4 rounded-lg border border-warning/30 p-4">
+      <p>{t("playground:workspace.restoreFailed", "Unable to restore your Research Workspace. Check your connection and retry.")}</p>
+      <Button className="mt-2" onClick={() => setWorkspaceRestoreAttempt(attempt => attempt + 1)}>
+        {t("common:retry", "Retry")}
+      </Button>
+      <Button className="ml-2 mt-2" onClick={() => createNewWorkspace()}>
+        {t("playground:workspace.startNewAfterRestoreFailure", "Start new workspace")}
+      </Button>
+      <p className="mt-2 text-sm text-text-muted">
+        {t("playground:workspace.restoreRecoveryChoices", "You can retry restoring your saved workspace or start a separate workspace.")}
+      </p>
+    </div>
+  }
+
   const tutorialPromptBanner = showTutorialPrompt ? (
-    <div className="mx-4 mt-2 flex items-center justify-between rounded-lg border border-primary/20 bg-primary/5 px-4 py-2.5 text-sm">
-      <span><strong>New here?</strong> Take a quick tour of the workspace.</span>
-      <div className="flex gap-2">
+    <div className="mx-4 mt-2 flex flex-col gap-3 rounded-lg border border-primary/20 bg-primary/5 px-4 py-3 text-sm md:flex-row md:items-center md:justify-between">
+      <div className="min-w-0">
+        <p className="font-semibold text-text">
+          {t("playground:workspace.firstUseTitle", "Research Workspace")}
+        </p>
+        <p className="text-xs text-text-muted">
+          {t(
+            "playground:workspace.firstUseDescription",
+            "Collect sources, ask questions, and turn findings into reusable outputs."
+          )}
+        </p>
+      </div>
+      <div className="flex flex-wrap gap-2">
         <button
           type="button"
-          onClick={() => {
-            startTutorial("research-workspace-basics")
-            dismissOnboardingOverlay()
-            setShowTutorialPrompt(false)
-          }}
+          onClick={() => focusWorkspacePane("sources")}
+          className="rounded-md border border-primary/40 bg-primary/10 px-3 py-1 text-xs font-medium text-primary hover:bg-primary/20 transition-colors"
+        >
+          {t("playground:workspace.firstUseAddSources", "Add sources")}
+        </button>
+        <button
+          type="button"
+          onClick={handleStartWorkspaceTour}
           className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-white hover:bg-primaryStrong transition-colors"
         >
-          Start tour
+          {t("playground:workspace.startTour", "Start tour")}
         </button>
         <button
           type="button"
@@ -3240,7 +3621,7 @@ const ResearchWorkspaceBody: React.FC = () => {
           }}
           className="rounded-md border border-border px-3 py-1 text-xs text-text-muted hover:bg-surface2 transition-colors"
         >
-          Dismiss
+          {t("common:dismiss", "Dismiss")}
         </button>
       </div>
     </div>
@@ -3379,14 +3760,45 @@ const ResearchWorkspaceBody: React.FC = () => {
   }
 
   return (
-    <SharedWorkspaceProvider
-      shareId={sharedShareId}
-      ownerUserId={sharedOwnerUserId}
-      accessLevel={sharedAccessLevel}
-      allowClone={sharedAllowClone}
-    >
     <div className="relative flex h-full min-h-0 flex-col overflow-hidden bg-[radial-gradient(circle_at_top_left,var(--surface-2),var(--bg)_45%)] text-text">
       {messageContextHolder}
+      <WebArticleCaptureModal capture={webCapture} />
+      {(knowledgeImport.attached > 0 ||
+        knowledgeImport.failed > 0 ||
+        knowledgeImport.importing ||
+        knowledgeImport.error) && (
+        <div
+          role="status"
+          className="border-b border-border bg-surface px-3 py-2 text-sm"
+        >
+          <p>
+            {t("playground:workspace.knowledgeImportCounts", {
+              defaultValue:
+                "Knowledge evidence: {{attached}} attached · {{pending}} pending · {{failed}} failed",
+              attached: knowledgeImport.attached,
+              pending: knowledgeImport.pending,
+              failed: knowledgeImport.failed,
+            })}
+          </p>
+          <p>
+            {t("playground:workspace.excerptSnapshotNotice", {
+              defaultValue:
+                "Notes use full versioned snapshots; web results use retrieved excerpts. These copies do not update automatically. Original references, excerpts, and answer qualifications are in the imported note.",
+            })}
+          </p>
+          {knowledgeImport.error && <p role="alert">{knowledgeImport.error}</p>}
+          {(knowledgeImport.failed > 0 || knowledgeImport.error) && (
+            <Button
+              disabled={knowledgeImport.importing}
+              onClick={() => void knowledgeImport.retry()}
+            >
+              {t("playground:workspace.retryKnowledgeImports", {
+                defaultValue: "Retry unfinished imports",
+              })}
+            </Button>
+          )}
+        </div>
+      )}
       <a
         href="#workspace-main-content"
         onClick={(event) => focusSkipTarget(event, "chat")}
@@ -3540,6 +3952,7 @@ const ResearchWorkspaceBody: React.FC = () => {
             rightPaneOpen={false}
             onToggleLeftPane={handleToggleLeftPane}
             onToggleRightPane={handleToggleRightPane}
+            onOpenSearch={openGlobalSearch}
             onOpenSplitWorkspace={handleOpenSplitWorkspace}
             hideToggles
             storageUsedBytes={workspaceStorageUsage.usedBytes}
@@ -3550,6 +3963,9 @@ const ResearchWorkspaceBody: React.FC = () => {
             storageAccountQuotaBytes={workspaceStorageUsage.accountQuotaBytes ?? undefined}
             provenanceEnabled={provenanceEnabled}
             statusGuardrailsEnabled={statusGuardrailsEnabled}
+            serverContextRefreshVersion={workspaceStatusProjectionReadyVersion}
+            agentTaskHandoffOpenSignal={agentTaskHandoffOpenSignal}
+            agentTaskPrefill={agentTaskPrefill}
           />
 
           <WorkspaceBanner
@@ -3557,7 +3973,6 @@ const ResearchWorkspaceBody: React.FC = () => {
             workspaceName={workspaceName}
             isMobile
           />
-          <SharedWorkspaceBanner />
           {deepResearchReturnBanner}
 
           {tutorialPromptBanner}
@@ -3569,6 +3984,8 @@ const ResearchWorkspaceBody: React.FC = () => {
             statusMessages={workspaceMigrationStatusMessages}
             statusAction={workspaceMigrationStatusAction}
             statusGuardrailsEnabled={statusGuardrailsEnabled}
+            workspaceContextStatus={workspaceContextStatus}
+            compact
           />
 
           <Tabs
@@ -3593,6 +4010,7 @@ const ResearchWorkspaceBody: React.FC = () => {
             rightPaneOpen={!!rightPaneOpen}
             onToggleLeftPane={handleToggleLeftPane}
             onToggleRightPane={handleToggleRightPane}
+            onOpenSearch={openGlobalSearch}
             onOpenSplitWorkspace={handleOpenSplitWorkspace}
             storageUsedBytes={workspaceStorageUsage.usedBytes}
             storageQuotaBytes={workspaceStorageUsage.quotaBytes}
@@ -3602,6 +4020,9 @@ const ResearchWorkspaceBody: React.FC = () => {
             storageAccountQuotaBytes={workspaceStorageUsage.accountQuotaBytes ?? undefined}
             provenanceEnabled={provenanceEnabled}
             statusGuardrailsEnabled={statusGuardrailsEnabled}
+            serverContextRefreshVersion={workspaceStatusProjectionReadyVersion}
+            agentTaskHandoffOpenSignal={agentTaskHandoffOpenSignal}
+            agentTaskPrefill={agentTaskPrefill}
           />
 
           <WorkspaceBanner
@@ -3609,7 +4030,6 @@ const ResearchWorkspaceBody: React.FC = () => {
             workspaceName={workspaceName}
             isMobile={false}
           />
-          <SharedWorkspaceBanner />
           {deepResearchReturnBanner}
 
           {tutorialPromptBanner}
@@ -3682,6 +4102,7 @@ const ResearchWorkspaceBody: React.FC = () => {
                 onRefreshResearchWorkspaceCapabilities={
                   refreshResearchWorkspaceCapabilitiesIfStale
                 }
+                onStartWorkspaceTask={openWorkspaceAgentTask}
               />
             </main>
 
@@ -3742,6 +4163,7 @@ const ResearchWorkspaceBody: React.FC = () => {
             statusMessages={workspaceMigrationStatusMessages}
             statusAction={workspaceMigrationStatusAction}
             statusGuardrailsEnabled={statusGuardrailsEnabled}
+            workspaceContextStatus={workspaceContextStatus}
           />
         </>
       )}
@@ -3768,6 +4190,7 @@ const ResearchWorkspaceBody: React.FC = () => {
         <div className="space-y-3">
           <Input
             ref={globalSearchInputRef}
+            aria-label={t("playground:search.workspaceLabel", "Search workspace")}
             value={globalSearchQuery}
             onChange={(event) => setGlobalSearchQuery(event.target.value)}
             onKeyDown={handleSearchInputKeyDown}
@@ -3980,9 +4403,7 @@ const ResearchWorkspaceBody: React.FC = () => {
                 )}
               </dt>
               <dd>
-                {workspaceMigrationResult.serverMigration?.client_delete_eligible
-                  ? t("common:yes", "Yes")
-                  : t("common:no", "No")}
+                {t("common:no", "No")}
               </dd>
             </dl>
 
@@ -4044,6 +4465,12 @@ const ResearchWorkspaceBody: React.FC = () => {
         onCancel={closeTransferSourcesModal}
       />
 
+      <SourceViewOverlayHost
+        controller={sourceSavedViewsController}
+        request={sourceViewOverlayRequest}
+        onRequestHandled={() => setSourceViewOverlayRequest(null)}
+      />
+
       <WorkspaceShortcutsModal
         open={showShortcutsModal}
         onClose={() => setShowShortcutsModal(false)}
@@ -4062,7 +4489,6 @@ const ResearchWorkspaceBody: React.FC = () => {
         </div>
       )}
     </div>
-    </SharedWorkspaceProvider>
   )
 }
 

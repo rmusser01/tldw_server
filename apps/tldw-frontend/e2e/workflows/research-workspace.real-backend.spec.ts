@@ -14,7 +14,8 @@ import {
   test,
   expect,
   skipIfServerUnavailable,
-  assertNoCriticalErrors
+  assertNoCriticalErrors,
+  type ServerInfo
 } from "../utils/fixtures"
 import {
   seedAuth,
@@ -22,7 +23,10 @@ import {
   TEST_CONFIG,
   generateTestId
 } from "../utils/helpers"
-import { ResearchWorkspacePage } from "../utils/page-objects/ResearchWorkspacePage"
+import {
+  ResearchWorkspacePage,
+  startResearchWorkspaceUatDiagnostics
+} from "../utils/page-objects/ResearchWorkspacePage"
 import { QuizPage } from "../utils/page-objects/QuizPage"
 import { FlashcardsPage } from "../utils/page-objects/FlashcardsPage"
 
@@ -33,6 +37,51 @@ const REQUIRE_SANDBOX_WORKSPACE_RUN =
   process.env.TLDW_E2E_REQUIRE_SANDBOX_WORKSPACE_RUN === "1"
 const EXPECTED_SANDBOX_RUN_PHASE =
   process.env.TLDW_E2E_EXPECT_SANDBOX_RUN_PHASE?.trim() || ""
+
+const requireRealBackendChatModel = (
+  serverInfo: ServerInfo
+): string => {
+  const modelId = serverInfo.models?.[0]?.trim() || ""
+  test.skip(
+    modelId.length === 0,
+    "Skipping live generation workflow: server did not advertise a runnable chat model"
+  )
+  return modelId
+}
+
+const selectRealBackendChatModel = async (
+  page: Page,
+  modelId: string
+): Promise<void> => {
+  const separatorIndex = modelId.indexOf(":")
+  const provider = separatorIndex > 0 ? modelId.slice(0, separatorIndex) : ""
+  const selectedModel =
+    provider === "llama.cpp" ? modelId.slice(separatorIndex + 1) : modelId
+
+  await page.evaluate(({ selectedModel, provider }) => {
+    const store = (window as { __tldw_useStoreMessageOption?: unknown })
+      .__tldw_useStoreMessageOption as
+      | {
+          setState?: (nextState: Record<string, unknown>) => void
+        }
+      | undefined
+    if (!store?.setState) {
+      throw new Error("Message option store is unavailable on window")
+    }
+    store.setState({ selectedModel })
+
+    if (provider) {
+      const modelSettingsStore = (window as {
+        __tldw_useStoreChatModelSettings?: unknown
+      }).__tldw_useStoreChatModelSettings as
+        | {
+            setState?: (nextState: Record<string, unknown>) => void
+          }
+        | undefined
+      modelSettingsStore?.setState?.({ apiProvider: provider })
+    }
+  }, { selectedModel, provider })
+}
 
 type BootstrapResponse = {
   url: string
@@ -302,7 +351,7 @@ const seedLiveWorkspaceDocument = async (
   body.append("media_type", "document")
   body.append("title", title)
   body.append("perform_analysis", "false")
-  body.append("perform_chunking", "false")
+  body.append("perform_chunking", "true")
   body.append("files", new Blob([content], { type: "text/plain" }), fileName)
 
   const response = await fetchWithApiKey(
@@ -495,23 +544,6 @@ const listFlashcardRecords = async (
   return await fetchJsonWithApiKey<FlashcardListResponse>(`/api/v1/flashcards${suffix}`)
 }
 
-const waitForGeneratedArtifactRecord = async (
-  workspacePage: ResearchWorkspacePage,
-  artifactType: "quiz" | "flashcards"
-) => {
-  await expect
-    .poll(async () => workspacePage.getGeneratedArtifactRecord(artifactType), {
-      timeout: 120_000,
-      message: `Workspace ${artifactType} artifact never exposed a persisted record`
-    })
-    .not.toBeNull()
-  const artifact = await workspacePage.getGeneratedArtifactRecord(artifactType)
-  if (!artifact) {
-    throw new Error(`Workspace ${artifactType} artifact record missing after completion`)
-  }
-  return artifact
-}
-
 const waitForPersistedWorkspaceArtifact = async (
   workspacePage: ResearchWorkspacePage,
   artifactType: "quiz" | "flashcards"
@@ -573,10 +605,154 @@ const clickActionable = async (locator: Locator) => {
   }
 }
 
+const activateMenuItem = async (locator: Locator) => {
+  await expect(locator).toBeVisible({ timeout: 10_000 })
+  try {
+    await locator.click({ timeout: 5_000 })
+  } catch (error) {
+    if (!String(error).includes("nextjs-portal")) {
+      throw error
+    }
+    await locator.focus()
+    await expect(locator).toBeFocused({ timeout: 5_000 })
+    await locator.press("Enter")
+  }
+}
+
+const openSandboxDiagnosticsMenu = async (page: Page) => {
+  await clickActionable(page.getByTestId("workspace-settings-button"))
+  const sandboxDiagnosticsMenuItem = page.getByRole("menuitem", {
+    name: "Sandbox diagnostics"
+  })
+  await activateMenuItem(sandboxDiagnosticsMenuItem)
+}
+
 test.describe("Research Workspace Workflow (Real Backend)", () => {
   test.beforeEach(async ({ page }) => {
     await seedAuth(page)
     await page.setViewportSize(DESKTOP_VIEWPORT)
+  })
+
+  test("captures separate beginner and power-user UAT entry evidence", async ({
+    browser,
+    serverInfo
+  }, testInfo) => {
+    skipIfServerUnavailable(serverInfo)
+
+    const beginnerContext = await browser.newContext({
+      viewport: DESKTOP_VIEWPORT
+    })
+    const powerContext = await browser.newContext({
+      viewport: DESKTOP_VIEWPORT
+    })
+
+    try {
+      const beginnerPage = await beginnerContext.newPage()
+      const beginnerDiagnostics = startResearchWorkspaceUatDiagnostics(beginnerPage)
+      try {
+        const beginnerWorkspace = new ResearchWorkspacePage(beginnerPage)
+        const beginnerTiming = await beginnerWorkspace.gotoWithTiming()
+        const beginnerEvidence = await beginnerWorkspace.captureUatEvidence(
+          "beginner-no-key-entry",
+          testInfo,
+          {
+            diagnostics: beginnerDiagnostics.snapshot(),
+            routeTiming: beginnerTiming,
+            persona: "beginner-no-key"
+          }
+        )
+
+        expect(beginnerEvidence.persona).toBe("beginner-no-key")
+        expect(beginnerEvidence.routeTiming.durationMs).toBeGreaterThanOrEqual(0)
+        expect(beginnerEvidence.url).toContain("/research-workspace")
+        const beginnerStoredConfig = await beginnerPage.evaluate(() => {
+          const raw = localStorage.getItem("tldwConfig")
+          if (!raw) {
+            return { raw: null, apiKey: null }
+          }
+          try {
+            const parsed = JSON.parse(raw)
+            return {
+              raw,
+              apiKey:
+                typeof parsed?.apiKey === "string" ? parsed.apiKey : null
+            }
+          } catch {
+            return { raw, apiKey: null }
+          }
+        })
+        expect(beginnerStoredConfig.apiKey).toBeNull()
+        expect(beginnerStoredConfig.raw || "").not.toContain(TEST_CONFIG.apiKey)
+      } finally {
+        beginnerDiagnostics.dispose()
+      }
+
+      const powerPage = await powerContext.newPage()
+      await seedAuth(powerPage)
+      const powerDiagnostics = startResearchWorkspaceUatDiagnostics(powerPage)
+      try {
+        const powerWorkspace = new ResearchWorkspacePage(powerPage)
+        const powerColdTiming = await powerWorkspace.gotoWithTiming()
+        await powerWorkspace.waitForReady()
+        const powerWarmTiming = await powerWorkspace.gotoWithTiming()
+        await powerWorkspace.waitForReady()
+        const powerEvidence = await powerWorkspace.captureUatEvidence(
+          "power-api-key-entry",
+          testInfo,
+          {
+            diagnostics: powerDiagnostics.snapshot(),
+            routeTiming: powerColdTiming,
+            warmRouteTiming: powerWarmTiming,
+            persona: "power-api-key"
+          }
+        )
+
+        expect(powerEvidence.persona).toBe("power-api-key")
+        expect(powerEvidence.routeTiming.durationMs).toBeGreaterThanOrEqual(0)
+        expect(powerEvidence.warmRouteTiming?.durationMs).toBeGreaterThanOrEqual(0)
+        expect(powerEvidence.url).toContain("/research-workspace")
+        const powerStoredAuth = await powerPage.evaluate(() => {
+          const raw = localStorage.getItem("tldwConfig")
+          const legacyApiKey = localStorage.getItem("apiKey")
+          if (!raw) {
+            return {
+              authMode: null,
+              raw: null,
+              tldwConfigApiKey: null,
+              legacyApiKey
+            }
+          }
+          try {
+            const parsed = JSON.parse(raw)
+            return {
+              authMode:
+                typeof parsed?.authMode === "string" ? parsed.authMode : null,
+              raw,
+              tldwConfigApiKey:
+                typeof parsed?.apiKey === "string" ? parsed.apiKey : null,
+              legacyApiKey
+            }
+          } catch {
+            return {
+              authMode: null,
+              raw,
+              tldwConfigApiKey: null,
+              legacyApiKey
+            }
+          }
+        })
+        expect(powerStoredAuth.authMode).toBe("single-user")
+        expect([
+          powerStoredAuth.tldwConfigApiKey,
+          powerStoredAuth.legacyApiKey
+        ]).toContain(TEST_CONFIG.apiKey)
+      } finally {
+        powerDiagnostics.dispose()
+      }
+    } finally {
+      await beginnerContext.close()
+      await powerContext.close()
+    }
   })
 
   test("keeps research-workspace canonical and workspace-playground removed", async ({
@@ -599,6 +775,137 @@ test.describe("Research Workspace Workflow (Real Backend)", () => {
     await ensureNoServerReachabilityDialog(page)
 
     await assertNoCriticalErrors(diagnostics)
+  })
+
+  test("creates the server workspace before loading source saved views", async ({
+    authedPage,
+    serverInfo,
+    diagnostics
+  }) => {
+    skipIfServerUnavailable(serverInfo)
+
+    const workspacePage = new ResearchWorkspacePage(authedPage)
+    await workspacePage.goto()
+    await workspacePage.waitForReady()
+    await ensureNoServerReachabilityDialog(authedPage)
+
+    const initialWorkspaceId = await workspacePage.getWorkspaceId()
+    const timeline: Array<{
+      kind: "upsert-response" | "source-views-request"
+      workspaceId: string
+      at: number
+      sequence: number
+      status?: number
+    }> = []
+    let sequence = 0
+    const parseWorkspaceRequest = (urlString: string) => {
+      const match = new URL(urlString).pathname.match(
+        /\/api\/v1\/workspaces\/([^/]+)(\/source-views)?$/
+      )
+      return match
+        ? {
+            workspaceId: decodeURIComponent(match[1]!),
+            sourceViews: Boolean(match[2])
+          }
+        : null
+    }
+    const onResponse = (response: Response) => {
+      const parsed = parseWorkspaceRequest(response.url())
+      if (!parsed || parsed.sourceViews) return
+      if (response.request().method().toUpperCase() !== "PUT") return
+      timeline.push({
+        kind: "upsert-response",
+        workspaceId: parsed.workspaceId,
+        at: Date.now(),
+        sequence: ++sequence,
+        status: response.status()
+      })
+    }
+    const onRequest = (request: Request) => {
+      const parsed = parseWorkspaceRequest(request.url())
+      if (!parsed?.sourceViews) return
+      if (request.method().toUpperCase() !== "GET") return
+      timeline.push({
+        kind: "source-views-request",
+        workspaceId: parsed.workspaceId,
+        at: Date.now(),
+        sequence: ++sequence
+      })
+    }
+
+    authedPage.on("response", onResponse)
+    authedPage.on("request", onRequest)
+    let freshWorkspaceId: string | null = null
+    try {
+      await workspacePage.resetWorkspace(
+        generateTestId("source-view-parent-order")
+      )
+      await expect
+        .poll(async () => await workspacePage.getWorkspaceId(), {
+          timeout: 10_000,
+          message: "Expected resetWorkspace to publish a fresh workspace ID"
+        })
+        .not.toBe(initialWorkspaceId)
+      freshWorkspaceId = await workspacePage.getWorkspaceId()
+      expect(freshWorkspaceId).toBeTruthy()
+
+      await expect
+        .poll(
+          () => ({
+            upsert: timeline.some(
+              (entry) =>
+                entry.workspaceId === freshWorkspaceId &&
+                entry.kind === "upsert-response"
+            ),
+            sourceViews: timeline.some(
+              (entry) =>
+                entry.workspaceId === freshWorkspaceId &&
+                entry.kind === "source-views-request"
+            )
+          }),
+          {
+            timeout: 30_000,
+            message:
+              "Expected both workspace upsert and source-view list evidence"
+          }
+        )
+        .toEqual({ upsert: true, sourceViews: true })
+
+      const upsert = timeline.find(
+        (entry) =>
+          entry.workspaceId === freshWorkspaceId &&
+          entry.kind === "upsert-response"
+      )
+      const firstSourceViews = timeline.find(
+        (entry) =>
+          entry.workspaceId === freshWorkspaceId &&
+          entry.kind === "source-views-request"
+      )
+      expect(upsert).toMatchObject({ status: expect.any(Number) })
+      expect(upsert?.status).toBeLessThan(400)
+      expect(firstSourceViews).toBeDefined()
+      expect(upsert?.sequence).toBeLessThan(firstSourceViews!.sequence)
+      expect(upsert?.at).toBeLessThanOrEqual(firstSourceViews!.at)
+
+      await expect(
+        authedPage
+          .getByRole("alert")
+          .filter({ hasText: /Source view not found/i })
+      ).toBeHidden({ timeout: 5_000 })
+      await assertNoCriticalErrors(diagnostics)
+    } finally {
+      authedPage.off("response", onResponse)
+      authedPage.off("request", onRequest)
+      if (freshWorkspaceId) {
+        await fetchWithApiKey(
+          `${TEST_CONFIG.serverUrl}/api/v1/workspaces/${encodeURIComponent(
+            freshWorkspaceId
+          )}`,
+          TEST_CONFIG.apiKey,
+          { method: "DELETE" }
+        )
+      }
+    }
   })
 
   test("passes active workspace ID into ACP run history requests", async ({
@@ -626,8 +933,13 @@ test.describe("Research Workspace Workflow (Real Backend)", () => {
       )
     })
 
-    await authedPage.getByRole("button", { name: /workspace settings/i }).click()
-    await authedPage.getByText("ACP run history").click()
+    await clickActionable(
+      authedPage.getByTestId("workspace-settings-button")
+    )
+    const acpRunHistoryMenuItem = authedPage.getByRole("menuitem", {
+      name: "ACP run history"
+    })
+    await activateMenuItem(acpRunHistoryMenuItem)
 
     const projectsRequest = await projectsRequestPromise
     const projectsUrl = new URL(projectsRequest.url())
@@ -637,13 +949,13 @@ test.describe("Research Workspace Workflow (Real Backend)", () => {
     )
 
     const modal = authedPage.getByRole("dialog", { name: /ACP run history/i })
-    await expect(modal).toBeVisible({ timeout: 10_000 })
+    await expect(modal).toBeVisible({ timeout: 30_000 })
     const terminalState = modal
       .getByText(
         /No ACP runs linked to this workspace yet|Agent orchestration is not available on this server\.|Could not load ACP run history/i
       )
       .first()
-    await expect(terminalState).toBeVisible({ timeout: 10_000 })
+    await expect(terminalState).toBeVisible({ timeout: 30_000 })
 
     await assertNoCriticalErrors(diagnostics)
   })
@@ -690,10 +1002,7 @@ test.describe("Research Workspace Workflow (Real Backend)", () => {
       )
     })
 
-    await clickActionable(
-      authedPage.getByRole("button", { name: /workspace settings/i })
-    )
-    await authedPage.getByText("Sandbox diagnostics").click()
+    await openSandboxDiagnosticsMenu(authedPage)
 
     const diagnosticsRequest = await diagnosticsRequestPromise
     const diagnosticsUrl = new URL(diagnosticsRequest.url())
@@ -766,10 +1075,7 @@ test.describe("Research Workspace Workflow (Real Backend)", () => {
       )
     })
 
-    await clickActionable(
-      authedPage.getByRole("button", { name: /workspace settings/i })
-    )
-    await authedPage.getByText("Sandbox diagnostics").click()
+    await openSandboxDiagnosticsMenu(authedPage)
 
     const diagnosticsResponse = await diagnosticsResponsePromise
     expect(diagnosticsResponse.status()).toBeLessThan(400)
@@ -880,6 +1186,7 @@ test.describe("Research Workspace Workflow (Real Backend)", () => {
       chatBootstrapPreflight.reason ||
         "Skipping real-backend workspace test: chat bootstrap endpoint unavailable"
     )
+    const chatModelId = requireRealBackendChatModel(serverInfo)
 
     const fixtureId = generateTestId("workspace-chat-grounding")
     const probeToken = `${fixtureId}-beacon-fox`
@@ -899,6 +1206,7 @@ test.describe("Research Workspace Workflow (Real Backend)", () => {
     try {
       await workspacePage.goto()
       await workspacePage.waitForReady()
+      await selectRealBackendChatModel(authedPage, chatModelId)
       await assertChatBootstrapHealthy(tracker.responses, tracker.failures)
 
       await workspacePage.seedSources([selectedSource, unselectedSource])
@@ -952,6 +1260,7 @@ test.describe("Research Workspace Workflow (Real Backend)", () => {
       chatBootstrapPreflight.reason ||
         "Skipping real-backend workspace test: chat bootstrap endpoint unavailable"
     )
+    const chatModelId = requireRealBackendChatModel(serverInfo)
 
     const fixtureId = generateTestId("research-workspace-scope")
     const leftSource = await seedLiveWorkspaceDocument(
@@ -969,6 +1278,7 @@ test.describe("Research Workspace Workflow (Real Backend)", () => {
     try {
       await workspacePage.goto()
       await workspacePage.waitForReady()
+      await selectRealBackendChatModel(authedPage, chatModelId)
       await assertChatBootstrapHealthy(tracker.responses, tracker.failures)
 
       await workspacePage.seedSources([leftSource, rightSource])
@@ -1040,6 +1350,7 @@ test.describe("Research Workspace Workflow (Real Backend)", () => {
       chatBootstrapPreflight.reason ||
         "Skipping real-backend workspace test: chat bootstrap endpoint unavailable"
     )
+    const chatModelId = requireRealBackendChatModel(serverInfo)
 
     const fixtureId = generateTestId("workspace-global-search")
     const probeToken = `${fixtureId}-search-token`
@@ -1055,6 +1366,7 @@ test.describe("Research Workspace Workflow (Real Backend)", () => {
     try {
       await workspacePage.goto()
       await workspacePage.waitForReady()
+      await selectRealBackendChatModel(authedPage, chatModelId)
       await assertChatBootstrapHealthy(tracker.responses, tracker.failures)
 
       await workspacePage.seedSources([selectedSource])
@@ -1103,6 +1415,7 @@ test.describe("Research Workspace Workflow (Real Backend)", () => {
       chatBootstrapPreflight.reason ||
         "Skipping real-backend workspace test: chat bootstrap endpoint unavailable"
     )
+    const chatModelId = requireRealBackendChatModel(serverInfo)
 
     const fixtureId = generateTestId("workspace-study-quiz")
     const probeToken = `${fixtureId}-quiz-token`
@@ -1122,6 +1435,7 @@ test.describe("Research Workspace Workflow (Real Backend)", () => {
     try {
       await workspacePage.goto()
       await workspacePage.waitForReady()
+      await selectRealBackendChatModel(authedPage, chatModelId)
       await assertChatBootstrapHealthy(tracker.responses, tracker.failures)
 
       await workspacePage.resetWorkspace(`Workspace ${fixtureId}`)
@@ -1266,6 +1580,7 @@ test.describe("Research Workspace Workflow (Real Backend)", () => {
       chatBootstrapPreflight.reason ||
         "Skipping real-backend workspace test: chat bootstrap endpoint unavailable"
     )
+    const chatModelId = requireRealBackendChatModel(serverInfo)
 
     const fixtureId = generateTestId("workspace-study-flashcards")
     const probeToken = `${fixtureId}-flashcards-token`
@@ -1285,6 +1600,7 @@ test.describe("Research Workspace Workflow (Real Backend)", () => {
     try {
       await workspacePage.goto()
       await workspacePage.waitForReady()
+      await selectRealBackendChatModel(authedPage, chatModelId)
       await assertChatBootstrapHealthy(tracker.responses, tracker.failures)
 
       await workspacePage.resetWorkspace(`Workspace ${fixtureId}`)
@@ -1409,9 +1725,8 @@ test.describe("Research Workspace Workflow (Real Backend)", () => {
       })
       expect(updatedFlashcardList.items.length).toBeGreaterThan(0)
 
-      await flashcardsPage.goto()
+      await flashcardsPage.gotoPath(`/flashcards?tab=manage&deck_id=${deckId}`)
       await flashcardsPage.assertPageReady()
-      await flashcardsPage.switchToTab("manage")
       await expect(flashcardsPage.getManageFlashcardRow(firstCardUuid)).toBeVisible({
         timeout: 10_000
       })

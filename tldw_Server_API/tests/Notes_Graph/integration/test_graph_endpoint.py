@@ -10,10 +10,12 @@ import importlib
 import pytest
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.api.v1.endpoints.notes_graph import _can_use_heavy_graph_limits
 from tldw_Server_API.app.core.AuthNZ.jwt_service import JWTService
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings, reset_settings
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.Notes_Graph import graph_service as graph_service_module
 
 pytestmark = pytest.mark.integration
 
@@ -21,7 +23,11 @@ pytestmark = pytest.mark.integration
 def _make_token(scope: str) -> str:
     svc = JWTService(get_settings())
     return svc.create_virtual_access_token(
-        user_id=1, username="tester", role="user", scope=scope, ttl_minutes=5,
+        user_id=1,
+        username="tester",
+        role="user",
+        scope=scope,
+        ttl_minutes=5,
     )
 
 
@@ -36,7 +42,7 @@ def client_and_db(tmp_path, monkeypatch):
     reset_settings()
 
     db_path = tmp_path / "graph_endpoint.db"
-    db = CharactersRAGDB(str(db_path), client_id="integration_user")
+    db = CharactersRAGDB(str(db_path), client_id="1")
 
     async def override_user():
         return User(
@@ -48,8 +54,8 @@ def client_and_db(tmp_path, monkeypatch):
             permissions=["notes.graph.read", "notes.graph.write"],
         )
 
-    from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
     from tldw_Server_API.app import main as app_main
+    from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 
     def override_db_dep():
         return db
@@ -63,11 +69,34 @@ def client_and_db(tmp_path, monkeypatch):
         yield client, db
 
     fastapi_app.dependency_overrides.clear()
+    db.close_connection()
+
+    # This fixture reloads the shared app module in full-app mode so the
+    # notes graph routes are available. Restore the default lightweight test
+    # profile before later tests reuse app_main.app via client_user_only.
+    monkeypatch.setenv("AUTH_MODE", "single_user")
+    monkeypatch.setenv("MINIMAL_TEST_APP", "1")
+    monkeypatch.setenv("ULTRA_MINIMAL_APP", "0")
+    reset_settings()
+    importlib.reload(app_main)
     reset_settings()
 
 
 def _headers():
     return {"Authorization": f"Bearer {_make_token('notes')}"}
+
+
+def _graph_user(**overrides) -> User:
+    data = {
+        "id": 1,
+        "username": "tester",
+        "email": "t@e.com",
+        "is_active": True,
+        "roles": ["user"],
+        "permissions": ["notes.graph.read"],
+    }
+    data.update(overrides)
+    return User(**data)
 
 
 def _create_note(client, title="N", content="body"):
@@ -93,10 +122,10 @@ def test_graph_returns_manual_links(client_and_db):
         json={"to_note_id": n2, "directed": False},
         headers=h,
     )
-    assert link_resp.status_code == 200
+    assert link_resp.status_code == 200, link_resp.text
 
     resp = client.get(f"/api/v1/notes/graph?center_note_id={n1}&radius=1", headers=h)
-    assert resp.status_code == 200
+    assert resp.status_code == 200, resp.text
     data = resp.json()
     note_ids = {n["id"] for n in data["nodes"] if n["type"] == "note"}
     assert n1 in note_ids
@@ -110,23 +139,55 @@ def test_graph_returns_wikilink_edges(client_and_db):
     h = _headers()
     n1 = _create_note(client, "A")
     n2 = _create_note(client, "B")
-    # Update note content to include a wikilink
-    # Use direct DB to set content with wikilink
-    db.execute_query(
-        "UPDATE notes SET content = ? WHERE id = ?",
-        (f"See [[id:{n2}]] for details", n1),
-        commit=True,
+    # Use the canonical note writer so the derived graph projection advances
+    # atomically with the note content.
+    db.update_note(
+        n1,
+        {"content": f"See [[id:{n2}]] for details"},
+        expected_version=1,
     )
 
     resp = client.get(
         f"/api/v1/notes/graph?center_note_id={n1}&radius=1&edge_types=wikilink",
         headers=h,
     )
-    assert resp.status_code == 200
+    assert resp.status_code == 200, resp.text
     data = resp.json()
     wl = [e for e in data["edges"] if e["type"] == "wikilink"]
     assert len(wl) >= 1
     assert wl[0]["directed"] is True
+
+
+@pytest.mark.parametrize(
+    "edge_type_params",
+    [
+        [("edge_types", "manual,wikilink")],
+        [("edge_types", "manual"), ("edge_types", "wikilink")],
+    ],
+)
+def test_graph_accepts_csv_and_repeated_edge_types(client_and_db, edge_type_params):
+    client, db = client_and_db
+    note_id = _create_note(client, "Filtered graph", "body")
+    manual_target = _create_note(client, "Manual target", "body")
+    wiki_target = _create_note(client, "Wikilink target", "body")
+    link = client.post(
+        f"/api/v1/notes/{note_id}/links",
+        json={"to_note_id": manual_target, "directed": False},
+        headers=_headers(),
+    )
+    assert link.status_code == 200, link.text
+    db.update_note(note_id, {"content": f"[[id:{wiki_target}]]"}, expected_version=1)
+    keyword_id = db.add_keyword("filtered-tag")
+    db.link_note_to_keyword(note_id, keyword_id)
+
+    response = client.get(
+        "/api/v1/notes/graph",
+        params=[("center_note_id", note_id), *edge_type_params],
+        headers=_headers(),
+    )
+
+    assert response.status_code == 200, response.text
+    assert {edge["type"] for edge in response.json()["edges"]} == {"manual", "wikilink"}
 
 
 def test_graph_returns_tag_edges(client_and_db):
@@ -140,7 +201,7 @@ def test_graph_returns_tag_edges(client_and_db):
         f"/api/v1/notes/graph?center_note_id={n1}&radius=1&edge_types=tag_membership",
         headers=h,
     )
-    assert resp.status_code == 200
+    assert resp.status_code == 200, resp.text
     data = resp.json()
     tm = [e for e in data["edges"] if e["type"] == "tag_membership"]
     assert len(tm) >= 1
@@ -181,6 +242,39 @@ def test_cytoscape_format(client_and_db):
     assert "edges" in data["elements"]
     assert "truncated" in data
     assert "limits" in data
+    assert data["active_note_count"] == 1
+    # The All-notes cap, not this focused response's max_nodes (NL-11).
+    assert data["all_notes_note_cap"] == graph_service_module._all_notes_note_cap()
+    assert data["all_notes_eligible"] is True
+
+
+def test_graph_read_metadata_is_owner_scoped_and_reports_the_all_notes_cap(
+    client_and_db,
+    monkeypatch,
+):
+    client, db = client_and_db
+    h = _headers()
+    note_ids = [_create_note(client, f"Owner note {index}") for index in range(3)]
+    other_owner = CharactersRAGDB(f"{db.db_path_str}.owner-2", client_id="2")
+    try:
+        other_owner.add_note("Other owner private note", "private body")
+        monkeypatch.setenv("NOTES_GRAPH_ALL_NOTES_NOTE_CAP", "100")
+        response = client.get(
+            "/api/v1/notes/graph",
+            params={"center_note_id": note_ids[0], "max_nodes": 2},
+            headers=h,
+        )
+    finally:
+        other_owner.close_all_connections()
+
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["active_note_count"] == 3
+    # An All-notes request has its own node budget, so a focused graph's
+    # max_nodes no longer clamps the cap it reports (NL-11).
+    assert data["all_notes_note_cap"] == 100
+    assert data["all_notes_eligible"] is True
+    assert data["limits"]["max_nodes"] == 2
 
 
 def test_seedless_small_collection(client_and_db):
@@ -197,6 +291,37 @@ def test_seedless_small_collection(client_and_db):
     assert {n1, n2, n3} <= note_ids
 
 
+def test_allow_heavy_requires_graph_admin_permission(client_and_db):
+    client, db = client_and_db
+    h = _headers()
+    n1 = _create_note(client, "Heavy", "heavy content")
+
+    resp = client.get(
+        "/api/v1/notes/graph",
+        params={"center_note_id": n1, "allow_heavy": "true", "max_nodes": 1000},
+        headers=h,
+    )
+
+    assert resp.status_code == 403
+    assert "notes.graph.admin" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "user",
+    [
+        _graph_user(role="admin", roles=[], permissions=[]),
+        _graph_user(is_admin=True, roles=[], permissions=[]),
+        _graph_user(is_superuser=True, roles=[], permissions=[]),
+        _graph_user(roles=["Admin"], permissions=[]),
+        _graph_user(roles=[], permissions=["SYSTEM.CONFIGURE"]),
+        _graph_user(roles=[], permissions=["notes.graph.admin"]),
+        _graph_user(roles=[], permissions=["*"]),
+    ],
+)
+def test_heavy_graph_permission_accepts_authnz_admin_signals(user):
+    assert _can_use_heavy_graph_limits(user) is True
+
+
 def test_edge_type_filter(client_and_db):
     client, db = client_and_db
     h = _headers()
@@ -208,7 +333,7 @@ def test_edge_type_filter(client_and_db):
 
     # Only request manual edges
     resp = client.get(
-        f"/api/v1/notes/graph",
+        "/api/v1/notes/graph",
         params={"center_note_id": n1, "edge_types": ["manual"]},
         headers=h,
     )
@@ -230,28 +355,89 @@ def test_empty_graph(client_and_db):
     assert data["truncated"] is False
 
 
-def test_cursor_pagination_returns_more(client_and_db):
-    """When max_nodes truncates, response has has_more=True and a cursor string."""
+@pytest.mark.parametrize("route", ["graph", "neighbors"])
+def test_cursor_pages_cover_each_neighbor_once(client_and_db, route):
     client, db = client_and_db
-    h = _headers()
-    center = _create_note(client, "Center", "center content")
-    # Create enough neighbors to trigger truncation at max_nodes=3
-    neighbors = []
-    for i in range(5):
-        nid = _create_note(client, f"N{i}", f"content {i}")
-        neighbors.append(nid)
-        client.post(f"/api/v1/notes/{center}/links", json={"to_note_id": nid}, headers=h)
+    center = _create_note(client, "Center")
+    neighbors = {_create_note(client, f"N{i}") for i in range(5)}
+    headers = _headers()
+    for neighbor in neighbors:
+        link = client.post(f"/api/v1/notes/{center}/links", json={"to_note_id": neighbor}, headers=headers)
+        assert link.status_code == 200, link.text
 
-    resp = client.get(
-        f"/api/v1/notes/graph?center_note_id={center}&radius=1&max_nodes=3",
-        headers=h,
-    )
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data["truncated"] is True
-    assert data["has_more"] is True
-    assert data["cursor"] is not None
-    assert len(data["cursor"]) > 0
+    path = "/api/v1/notes/graph" if route == "graph" else f"/api/v1/notes/{center}/neighbors"
+    params = {"edge_types": "manual", "max_nodes": 3}
+    if route == "graph":
+        params["center_note_id"] = center
+    seen = set()
+    cursors = set()
+    for _ in range(len(neighbors)):
+        response = client.get(path, params=params, headers=headers)
+        assert response.status_code == 200, response.text
+        page = response.json()
+        note_ids = {node["id"] for node in page["nodes"]}
+        assert center in note_ids
+        added = note_ids - {center}
+        assert added and added.isdisjoint(seen)
+        seen.update(added)
+        if not page["has_more"]:
+            assert page["cursor"] is None
+            break
+        assert page["cursor"] and page["cursor"] not in cursors
+        cursors.add(page["cursor"])
+        params["cursor"] = page["cursor"]
+    else:
+        pytest.fail("The graph cursor did not reach a terminal page")
+    assert seen == neighbors
+    for invalid in ("invalid-cursor", next(iter(cursors))):
+        response = client.get(path, params={**params, "max_nodes": 2, "cursor": invalid}, headers=headers)
+        assert response.status_code == 400, response.text
+
+
+@pytest.mark.parametrize("route", ["graph", "neighbors"])
+@pytest.mark.parametrize("graph_format", ["default", "cytoscape"])
+def test_graph_metadata_describes_only_returned_edges(client_and_db, route, graph_format):
+    client, db = client_and_db
+    character_id = db.add_character_card({"name": "Source character"})
+    conversation = db.add_conversation({
+        "character_id": character_id, "title": "Source", "source": "book", "external_ref": "one",
+    })
+    center = db.add_note("Sourced note", "body", conversation_id=conversation)
+    tag_id = db.add_keyword("topic")
+    db.link_note_to_keyword(center, tag_id)
+    neighbor = _create_note(client, "Neighbor")
+    headers = _headers()
+    link = client.post(f"/api/v1/notes/{center}/links", json={"to_note_id": neighbor}, headers=headers)
+    assert link.status_code == 200, link.text
+
+    path = "/api/v1/notes/graph" if route == "graph" else f"/api/v1/notes/{center}/neighbors"
+    params = {"format": graph_format, "edge_types": "manual,tag_membership,source_membership"}
+    if route == "graph":
+        params["center_note_id"] = center
+    for limits in ({}, {"max_edges": 0}, {"max_edges": 1}, {"max_nodes": 2}, {"max_degree": 1}):
+        response = client.get(path, params={**params, **limits}, headers=headers)
+        assert response.status_code == 200, response.text
+        data = response.json()
+        if graph_format == "cytoscape":
+            nodes = [row["data"] for row in data["elements"]["nodes"]]
+            edges = [row["data"] for row in data["elements"]["edges"]]
+        else:
+            nodes, edges = data["nodes"], data["edges"]
+        if limits:
+            assert data["truncated"]
+            assert limits.keys() <= set(data["truncated_by"])
+        else:
+            assert {edge["type"] for edge in edges} == {"manual", "source_membership", "tag_membership"}
+        if "max_edges" in limits:
+            assert len(edges) == data["limits"]["max_edges"] == limits["max_edges"]
+        for node in nodes:
+            identifier = node["id"]
+            assert node["degree"] == sum((e["source"] == identifier) + (e["target"] == identifier) for e in edges)
+            if node["type"] == "note":
+                tags = [e for e in edges if e["source"] == identifier and e["type"] == "tag_membership"]
+                sources = [e["target"] for e in edges if e["source"] == identifier and e["type"] == "source_membership"]
+                assert node.get("tag_count") == (len(tags) or None)
+                assert node.get("primary_source_id") == (sources[0] if sources else None)
 
 
 def test_invalid_edge_type_returns_400(client_and_db):

@@ -208,8 +208,8 @@ def _create_flashcard_session_for_audit_case(
     case: dict[str, object],
 ) -> tuple[int, int, int]:
     deck_name = str(case["deck_name"])
-    deck_id = db.add_deck(deck_name, "desc")
-    session = db.get_or_create_flashcard_review_session(
+    deck_id = db.flashcard_store.add_deck(deck_name, "desc")
+    session = db.flashcard_store.get_or_create_flashcard_review_session(
         deck_id=deck_id,
         review_mode=str(case["review_mode"]),
         tag_filter=case.get("tag_filter") if isinstance(case.get("tag_filter"), str) else None,
@@ -231,14 +231,14 @@ def _create_flashcard_session_for_audit_case(
     )
     review_specs = case.get("reviews") or []
     for index, review_spec in enumerate(review_specs):
-        card_uuid = db.add_flashcard(
+        card_uuid = db.flashcard_store.add_flashcard(
             {
                 "deck_id": deck_id,
                 "front": f"Front {index}",
                 "back": f"Back {index}",
             }
         )
-        db.review_flashcard(
+        db.flashcard_store.review_flashcard(
             card_uuid,
             rating=int(review_spec["rating"]),
             answer_time_ms=review_spec.get("answer_time_ms"),
@@ -260,12 +260,13 @@ def test_flashcard_snapshot_audit_cases_classify_grounding_from_rollups(
         anchor_id=session_id,
         principal=_admin_principal(),
     )
-    row = db.get_suggestion_snapshot(snapshot_id)
+    row = db.flashcard_store.get_suggestion_snapshot(snapshot_id)
     payload = row["payload_json"]
     topics = payload["topics"][:3]
     grounded_types = {topic["type"] for topic in topics if isinstance(topic, dict)}
     expected_source_bundle = case.get("source_bundle_json") or []
-    correct_count = sum(1 for review_spec in (case.get("reviews") or []) if int(review_spec["rating"]) >= 3)
+    # Every fresh-card review in these fixtures is non-Again and not a lapse.
+    correct_count = case["expected_correct_count"]
 
     assert payload["summary"]["correct_count"] == correct_count  # nosec B101
     assert payload["summary"]["total_count"] == review_count  # nosec B101
@@ -278,8 +279,8 @@ def test_flashcard_snapshot_audit_cases_classify_grounding_from_rollups(
 
 
 def test_flashcard_snapshot_assigns_source_refs_only_to_matching_topics(db: CharactersRAGDB):
-    deck_id = db.add_deck("Grounded Audit Deck", "desc")
-    session = db.get_or_create_flashcard_review_session(
+    deck_id = db.flashcard_store.add_deck("Grounded Audit Deck", "desc")
+    session = db.flashcard_store.get_or_create_flashcard_review_session(
         deck_id=deck_id,
         review_mode="due",
         tag_filter=None,
@@ -297,14 +298,14 @@ def test_flashcard_snapshot_assigns_source_refs_only_to_matching_topics(db: Char
         ),
         commit=True,
     )
-    card_uuid = db.add_flashcard(
+    card_uuid = db.flashcard_store.add_flashcard(
         {
             "deck_id": deck_id,
             "front": "Front",
             "back": "Back",
         }
     )
-    db.review_flashcard(
+    db.flashcard_store.review_flashcard(
         card_uuid,
         rating=4,
         answer_time_ms=700,
@@ -317,7 +318,7 @@ def test_flashcard_snapshot_assigns_source_refs_only_to_matching_topics(db: Char
         anchor_id=int(session["id"]),
         principal=_admin_principal(),
     )
-    payload = db.get_suggestion_snapshot(snapshot_id)["payload_json"]
+    payload = db.flashcard_store.get_suggestion_snapshot(snapshot_id)["payload_json"]
     topics_by_label = {
         topic["display_label"]: topic
         for topic in payload["topics"]
@@ -326,3 +327,25 @@ def test_flashcard_snapshot_assigns_source_refs_only_to_matching_topics(db: Char
 
     assert topics_by_label["Renal Basics"]["source_id"] == "note-7"  # nosec B101
     assert "source_id" not in topics_by_label["Grounded Audit Deck"]  # nosec B101
+
+
+def test_adapters_preserve_first_label_spelling_and_distinct_labeled_refs():
+    from tldw_Server_API.app.core.StudySuggestions.quiz_adapter import extract_quiz_suggestion_evidence
+
+    refs = [
+        {"source_type": " Note ", "source_id": " ID ", "label": " Straße "},
+        {"source_type": "NOTE", "source_id": "id", "label": "STRASSE"},
+        {"source_type": "Note", "source_id": "ID", "label": "Second"},
+        {"source_type": "Note", "source_id": "ID", "label": "  "},
+        {"source_type": "Note", "source_id": "ID"},
+        {"source_type": "Note"}, {}, None,
+    ]
+    quiz = extract_quiz_suggestion_evidence({"questions": [{"source_citations": refs}]})
+    flashcards = extract_flashcard_suggestion_evidence({"source_bundle": refs})
+    for evidence in (quiz, flashcards):
+        assert evidence["source_labels"] == ["Straße", "Second"]  # nosec B101
+        assert evidence["source_bundle"] == [  # nosec B101
+            {"source_type": "Note", "source_id": "ID", "label": "Straße"},
+            {"source_type": "Note", "source_id": "ID", "label": "Second"},
+            {"source_type": "Note", "source_id": "ID"},
+        ]

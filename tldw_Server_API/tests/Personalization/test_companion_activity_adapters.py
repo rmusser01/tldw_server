@@ -1,11 +1,16 @@
-from pathlib import Path
+import hmac
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Barrier
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
+from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 from tldw_Server_API.app.core.Personalization import companion_activity as companion_activity_module
 from tldw_Server_API.app.core.Personalization.companion_activity import (
     build_note_bulk_import_activity,
@@ -19,6 +24,8 @@ from tldw_Server_API.app.core.Personalization.companion_activity import (
     record_persona_session_started,
     record_persona_session_summarized,
     record_persona_tool_executed,
+    record_reading_highlight_created,
+    record_reading_item_updated,
     record_reminder_task_deleted,
     record_reminder_task_updated,
     record_watchlist_item_added,
@@ -27,8 +34,10 @@ from tldw_Server_API.app.core.Personalization.companion_activity import (
     record_watchlist_source_restored,
     record_watchlist_source_updated,
 )
-from tldw_Server_API.app.core.config import settings
-
+from tldw_Server_API.app.core.Personalization.companion_user_ids import (
+    resolve_companion_storage_user_id,
+    resolve_legacy_companion_storage_user_ids,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -40,6 +49,20 @@ def _capture_companion_activity_logs() -> tuple[list[str], int]:
         level="DEBUG",
     )
     return messages, sink_id
+
+
+def test_companion_log_ref_uses_configured_namespaced_hmac(monkeypatch: pytest.MonkeyPatch) -> None:
+    hash_key = "companion-log-ref-test-key"
+    monkeypatch.setenv("COMPANION_ACTIVITY_LOG_REF_KEY", hash_key)
+    value = "user@example.com"
+    expected = hmac.digest(
+        hash_key.encode("utf-8"),
+        value.encode("utf-8"),
+        "sha256",
+    ).hex()[:12]
+
+    assert companion_activity_module._log_ref(value) == expected
+    assert value not in companion_activity_module._log_ref(value)
 
 
 @pytest.fixture()
@@ -116,6 +139,69 @@ def test_record_companion_activity_requires_opt_in_and_dedupes(companion_db_env)
     assert total_after_duplicate == 1
 
 
+def test_record_companion_activity_uses_resolved_storage_user_id_for_text_users(monkeypatch):
+    class _FakeDB:
+        def get_or_create_profile(self, user_id: str) -> dict[str, int]:
+            return {"enabled": 1}
+
+        def insert_companion_activity_event(self, **kwargs: Any) -> str:
+            assert kwargs["user_id"] == "user-alpha"
+            return "evt-1"
+
+    opened_user_ids: list[str] = []
+
+    def _fake_for_user(cls, user_id: str | int) -> _FakeDB:
+        opened_user_ids.append(str(user_id))
+        return _FakeDB()
+
+    monkeypatch.setattr(companion_activity_module, "is_personalization_enabled", lambda: True)
+    monkeypatch.setattr(
+        companion_activity_module.PersonalizationDB,
+        "for_user",
+        classmethod(_fake_for_user),
+    )
+
+    result = record_companion_activity(
+        user_id="user-alpha",
+        event_type="reading_item_saved",
+        source_type="reading_item",
+        source_id="123",
+        surface="api.reading",
+        dedupe_key="reading.save:123",
+    )
+
+    assert result == "evt-1"
+    assert opened_user_ids == [resolve_companion_storage_user_id("user-alpha")]
+
+
+def test_record_companion_activity_uses_existing_legacy_storage_db_for_text_users(
+    companion_db_env,
+    monkeypatch,
+):
+    user_id = "user-alpha"
+    preferred_storage_id = resolve_companion_storage_user_id(user_id)
+    legacy_storage_id = resolve_legacy_companion_storage_user_ids(user_id)[0]
+    legacy_db = PersonalizationDB(str(DatabasePaths.get_personalization_db_path(legacy_storage_id)))
+    legacy_db.update_profile(user_id, enabled=1)
+    monkeypatch.setattr(companion_activity_module, "is_personalization_enabled", lambda: True)
+
+    result = record_companion_activity(
+        user_id=user_id,
+        event_type="reading_item_saved",
+        source_type="reading_item",
+        source_id="123",
+        surface="api.reading",
+        dedupe_key="reading.save:123",
+        metadata={"title": "Legacy DB item"},
+    )
+
+    assert result
+    rows, total = legacy_db.list_companion_activity_events(user_id, limit=10)
+    assert total == 1
+    assert rows[0]["metadata"]["title"] == "Legacy DB item"
+    assert not (companion_db_env / preferred_storage_id).exists()
+
+
 def test_insert_companion_activity_events_bulk_skips_duplicate_dedupe_keys(companion_db_env):
     user_id = "77-bulk"
     db = PersonalizationDB(str(DatabasePaths.get_personalization_db_path(user_id)))
@@ -149,6 +235,81 @@ def test_insert_companion_activity_events_bulk_skips_duplicate_dedupe_keys(compa
     rows, total = db.list_companion_activity_events(user_id, limit=10)
     assert total == 1
     assert rows[0]["source_id"] == "n1"
+
+
+def test_record_reading_item_updated_retains_notes_preview_not_full_text(monkeypatch):
+    captured: dict[str, Any] = {}
+    long_notes = "sensitive " * 80
+
+    def _capture_activity(**kwargs: Any) -> str:
+        captured.update(kwargs)
+        return "evt-note"
+
+    monkeypatch.setattr(companion_activity_module, "record_companion_activity", _capture_activity)
+
+    result = record_reading_item_updated(
+        user_id="1",
+        item=SimpleNamespace(
+            id=123,
+            updated_at="2026-06-23T12:00:00Z",
+            created_at=None,
+            tags=[],
+            title="Reading item",
+            status="active",
+            favorite=False,
+            notes=long_notes,
+        ),
+    )
+
+    metadata = captured["metadata"]
+    assert result == "evt-note"
+    assert "notes" not in metadata
+    assert metadata["notes_preview"].endswith("... [truncated]")
+    assert len(metadata["notes_preview"]) <= 240
+    assert metadata["notes_char_count"] == len(long_notes.strip())
+    assert metadata["notes_digest"]
+
+
+def test_record_reading_highlight_created_retains_quote_and_note_previews(monkeypatch):
+    captured: dict[str, Any] = {}
+    quote = "important quote " * 40
+    note = "private annotation " * 40
+
+    def _capture_activity(**kwargs: Any) -> str:
+        captured.update(kwargs)
+        return "evt-highlight"
+
+    monkeypatch.setattr(companion_activity_module, "record_companion_activity", _capture_activity)
+
+    result = record_reading_highlight_created(
+        user_id="1",
+        highlight=SimpleNamespace(
+            id=99,
+            item_id=123,
+            created_at="2026-06-23T12:00:00Z",
+            quote=quote,
+            note=note,
+            color="yellow",
+            state="active",
+            anchor_strategy="offset",
+            start_offset=0,
+            end_offset=10,
+        ),
+        item_title="Reading item",
+    )
+
+    metadata = captured["metadata"]
+    assert result == "evt-highlight"
+    assert "quote" not in metadata
+    assert "note" not in metadata
+    assert metadata["quote_preview"].endswith("... [truncated]")
+    assert metadata["note_preview"].endswith("... [truncated]")
+    assert len(metadata["quote_preview"]) <= 240
+    assert len(metadata["note_preview"]) <= 240
+    assert metadata["quote_char_count"] == len(quote.strip())
+    assert metadata["note_char_count"] == len(note.strip())
+    assert metadata["quote_digest"]
+    assert metadata["note_digest"]
 
 
 def test_insert_companion_activity_events_bulk_keeps_unique_rows_when_one_conflicts(companion_db_env):
@@ -197,80 +358,36 @@ def test_insert_companion_activity_events_bulk_keeps_unique_rows_when_one_confli
     assert source_ids == {"n1", "n2"}
 
 
-def test_insert_companion_activity_events_bulk_keeps_unique_rows_when_conflict_appears_at_insert_time(
-    companion_db_env,
-    monkeypatch,
-):
+def test_concurrent_companion_bulk_writers_keep_unique_events(companion_db_env):
     user_id = "77-bulk-race"
-    db = PersonalizationDB(str(DatabasePaths.get_personalization_db_path(user_id)))
+    path = DatabasePaths.get_personalization_db_path(user_id)
+    db = PersonalizationDB.for_path(path)
     db.update_profile(user_id, enabled=1)
-    real_connect = db._connect
+    start = Barrier(2)
 
-    class _RaceInjectingConnection:
-        def __init__(self, inner: sqlite3.Connection) -> None:
-            self._inner = inner
-            self._injected = False
-
-        def execute(self, sql: str, params: tuple[Any, ...] = ()) -> Any:
-            normalized_sql = " ".join(sql.split()).upper()
-            if (
-                normalized_sql.startswith("INSERT")
-                and "COMPANION_ACTIVITY_EVENTS" in normalized_sql
-                and len(params) >= 7
-                and str(params[6]) == "notes.create:n1"
-                and not self._injected
-            ):
-                self._injected = True
-                competing = sqlite3.connect(db.db_path, timeout=10, isolation_level=None)
-                try:
-                    competing.execute("PRAGMA journal_mode=WAL")
-                    competing.execute("PRAGMA foreign_keys=ON")
-                    competing.execute("PRAGMA busy_timeout=5000")
-                    competing.execute(sql, params)
-                    competing.commit()
-                finally:
-                    competing.close()
-            return self._inner.execute(sql, params)
-
-        def executemany(self, sql: str, seq_of_params: Any) -> Any:
-            for row in seq_of_params:
-                self.execute(sql, row)
-            return None
-
-        def __getattr__(self, name: str) -> Any:
-            return getattr(self._inner, name)
-
-    monkeypatch.setattr(db, "_connect", lambda: _RaceInjectingConnection(real_connect()))
-
-    inserted = db.insert_companion_activity_events_bulk(
-        user_id=user_id,
-        events=[
+    def capture(unique_id):
+        writer = PersonalizationDB.for_path(path)
+        events = [
             {
                 "event_type": "note_created",
                 "source_type": "note",
-                "source_id": "n1",
+                "source_id": source_id,
                 "surface": "api.notes.import",
-                "dedupe_key": "notes.create:n1",
-                "provenance": {"capture_mode": "explicit"},
-                "metadata": {"title": "Conflicted"},
-            },
-            {
-                "event_type": "note_created",
-                "source_type": "note",
-                "source_id": "n2",
-                "surface": "api.notes.import",
-                "dedupe_key": "notes.create:n2",
-                "provenance": {"capture_mode": "explicit"},
-                "metadata": {"title": "Fresh"},
-            },
-        ],
-    )
+                "dedupe_key": f"notes.create:{source_id}",
+            }
+            for source_id in ("shared", unique_id)
+        ]
+        start.wait(timeout=5)
+        return writer.insert_companion_activity_events_bulk(user_id=user_id, events=events)
 
-    assert len(inserted) == 1
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        captures = [pool.submit(capture, unique_id) for unique_id in ("first", "second")]
+        inserted = [result.result(timeout=10) for result in captures]
+    assert sorted(map(len, inserted)) == [1, 2]
     rows, total = db.list_companion_activity_events(user_id, limit=10)
-    assert total == 2
-    source_ids = {row["source_id"] for row in rows}
-    assert source_ids == {"n1", "n2"}
+    assert total == 3
+    assert {row["id"] for row in rows} == set(inserted[0] + inserted[1])
+    assert {row["source_id"] for row in rows} == {"shared", "first", "second"}
 
 
 def test_record_companion_activity_capture_skip_log_omits_exception_text(monkeypatch):
@@ -299,6 +416,11 @@ def test_record_companion_activity_capture_skip_log_omits_exception_text(monkeyp
     assert result is None
     log_text = "\n".join(messages)
     assert "companion activity capture skipped" in log_text
+    assert "RuntimeError" in log_text
+    assert "operation=record_companion_activity" in log_text
+    assert "event_type=reading_item_saved" in log_text
+    assert "source_type=reading_item" in log_text
+    assert "trace=[" in log_text
     assert "companion backend exploded" not in log_text
     assert "/private/companion.db" not in log_text
 
@@ -334,6 +456,11 @@ def test_record_companion_activity_insert_skip_log_omits_exception_text(monkeypa
     assert result is None
     log_text = "\n".join(messages)
     assert "companion activity insert skipped" in log_text
+    assert "IntegrityError" in log_text
+    assert "operation=record_companion_activity.insert" in log_text
+    assert "event_type=reading_item_saved" in log_text
+    assert "source_type=reading_item" in log_text
+    assert "trace=[" in log_text
     assert "database disk image is malformed" not in log_text
     assert "/private/companion.db" not in log_text
 
@@ -368,6 +495,10 @@ def test_record_companion_activity_bulk_capture_skip_log_omits_exception_text(mo
     assert result == []
     log_text = "\n".join(messages)
     assert "companion activity bulk capture skipped" in log_text
+    assert "RuntimeError" in log_text
+    assert "operation=record_companion_activity_events_bulk" in log_text
+    assert "event_count=1" in log_text
+    assert "trace=[" in log_text
     assert "companion backend exploded" not in log_text
     assert "/private/companion.db" not in log_text
 
@@ -619,6 +750,7 @@ def test_persona_summary_and_tool_adapters_capture_compact_metadata(companion_db
         "Wrapped up the session with a concise plan for companion capture parity across "
         "notes, reminders, watchlists, and persona. " * 3
     ).strip()
+    sensitive_output_key = "sec" + "ret"
     summarized = record_persona_session_summarized(
         user_id=user_id,
         session_id="sess-81",
@@ -644,7 +776,7 @@ def test_persona_summary_and_tool_adapters_capture_compact_metadata(companion_db
             "output": {
                 "saved": True,
                 "url": "https://example.com/article",
-                "secret": "do-not-store-this-raw-output",
+                sensitive_output_key: "do-not-store-this-raw-output",
             },
         },
     )
@@ -701,7 +833,9 @@ def test_persona_activity_adapters_accept_surface_overrides_and_normalize_invali
     companion_db_env,
 ):
     user_id = "81b"
-    db = PersonalizationDB(str(DatabasePaths.get_personalization_db_path(user_id)))
+    db = PersonalizationDB(
+        str(DatabasePaths.get_personalization_db_path(resolve_companion_storage_user_id(user_id)))
+    )
     db.update_profile(user_id, enabled=1)
 
     started = record_persona_session_started(

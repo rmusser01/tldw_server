@@ -3,11 +3,13 @@ from __future__ import annotations
 import asyncio
 import os
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.main import app as fastapi_app
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import (
     WorkflowSchedule,
@@ -50,6 +52,33 @@ def _schedule(schedule_id: str, *, inputs_json: str = "{}", user_id: str = "1") 
     )
 
 
+class _CoreSchedulerStub:
+    def __init__(self, *, task_id: str = "task-stub") -> None:
+        self.task_id = task_id
+        self.submissions: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+        self.stop_calls = 0
+        self.worker_pool = self
+        self.leader_election = AsyncMock()
+        self.leader_election.config.leader_ttl_seconds = 60
+
+    def get_status(self) -> dict[str, Any]:
+        return {"workers_by_queue": {"workflows": 1, "watchlists": 1}}
+
+    async def submit(self, *args: Any, **kwargs: Any) -> str:
+        self.submissions.append((args, kwargs))
+        return self.task_id
+
+    async def stop(self) -> None:
+        self.stop_calls += 1
+
+
+def _patch_core_scheduler(monkeypatch: pytest.MonkeyPatch, stub: _CoreSchedulerStub) -> None:
+    async def _get_global_scheduler_stub() -> _CoreSchedulerStub:
+        return stub
+
+    monkeypatch.setattr(workflows_scheduler_mod, "get_global_scheduler", _get_global_scheduler_stub)
+
+
 @pytest.fixture()
 def client_admin(monkeypatch, auth_headers):
     async def override_user():
@@ -62,6 +91,7 @@ def client_admin(monkeypatch, auth_headers):
     fastapi_app.dependency_overrides[get_request_user] = override_user
 
     # Ensure scheduler is started for tests that need APScheduler instance
+    _patch_core_scheduler(monkeypatch, _CoreSchedulerStub())
     svc = get_workflows_scheduler()
     asyncio.run(svc.start())
 
@@ -145,6 +175,51 @@ def test_update_invalid_cron_returns_422(client_admin):
     assert r.status_code == 422
 
 
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"timezone": "C12/Not_A_Zone"},
+        {"timezone": "C12/Not_A_Zone", "name": "must-not-persist"},
+        {"timezone": "C12/Not_A_Zone", "cron": "*/20 * * * *"},
+    ],
+)
+def test_update_invalid_timezone_preserves_saved_schedule(client_admin, update):
+    client, svc = client_admin
+    created = client.post(
+        "/api/v1/scheduler/workflows",
+        json={
+            "name": "timezone-update",
+            "cron": "*/10 * * * *",
+            "timezone": "UTC",
+            "enabled": False,
+        },
+    )
+    sid = created.json()["id"]
+    before = svc.get(sid)
+    response = client.patch(f"/api/v1/scheduler/workflows/{sid}", json=update)
+    assert response.status_code == 422  # nosec B101 -- pytest request-validation oracle.
+    assert svc.get(sid) == before  # nosec B101 -- rejected patches must preserve every saved field.
+
+
+def test_update_valid_timezone_alone_preserves_cron(client_admin):
+    client, svc = client_admin
+    created = client.post(
+        "/api/v1/scheduler/workflows",
+        json={
+            "name": "valid-timezone-update",
+            "cron": "*/10 * * * *",
+            "timezone": "UTC",
+            "enabled": False,
+        },
+    )
+    sid = created.json()["id"]
+    response = client.patch(f"/api/v1/scheduler/workflows/{sid}", json={"timezone": "Europe/London"})
+    saved = svc.get(sid)
+    assert response.status_code == 200  # nosec B101 -- valid timezone-only edits remain supported.
+    assert saved.timezone == "Europe/London" and saved.cron == "*/10 * * * *"  # nosec B101 -- unchanged authored cron retained.
+
+
 def test_next_run_persisted_after_create(client_admin):
     client, _ = client_admin
     body = {
@@ -184,6 +259,132 @@ def test_list_all_schedules_preserves_acp_config_json(monkeypatch, tmp_path):
 
     assert len(schedules) == 1
     assert schedules[0].acp_config_json == acp_config
+
+
+@pytest.mark.asyncio
+async def test_persisted_schedule_dispatch_has_one_owner_and_can_fail_over(monkeypatch, tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    from tldw_Server_API.app.core.Scheduler.backends.sqlite_backend import SQLiteBackend
+    from tldw_Server_API.app.core.Scheduler.config import SchedulerConfig
+    from tldw_Server_API.app.core.Scheduler.core.leader_election import LeaderElection
+
+    config = SchedulerConfig(database_url=f"sqlite:///{tmp_path / 'queue.db'}")
+    backends = [SQLiteBackend(config), SQLiteBackend(config)]
+    cores = [_CoreSchedulerStub(), _CoreSchedulerStub()]
+    for core, backend in zip(cores, backends, strict=True):
+        await backend.connect()
+        core.leader_election = LeaderElection(backend, config)
+    core_iter = iter(cores)
+
+    async def get_core():
+        return next(core_iter)
+
+    monkeypatch.setattr(workflows_scheduler_mod, "get_global_scheduler", get_core)
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(tmp_path / "scheduler.db"))
+    first = workflows_scheduler_mod._WFRecurringScheduler()
+    second = workflows_scheduler_mod._WFRecurringScheduler()
+
+    schedule_id = first.create(
+        tenant_id="default", user_id="1", workflow_id=None, name="Feed monitor",
+        cron="*/15 * * * *", timezone="UTC", inputs={"watchlist_job_id": 1},
+        run_mode="async", validation_mode="block", enabled=True,
+    )
+
+    try:
+        await first.start()
+        await second.start()
+        pending = datetime.now(timezone.utc) + timedelta(minutes=3, seconds=17)
+        first._aps.modify_job(schedule_id, next_run_time=pending)
+        await first._rescan_once()
+        assert first._aps.get_job(schedule_id).next_run_time == pending
+        due = datetime.now(timezone.utc) + timedelta(milliseconds=100)
+        first._aps.modify_job(schedule_id, next_run_time=due)
+        assert second.update(schedule_id, {"cron": "*/10 * * * *"})
+        await asyncio.sleep(0.25)
+        assert [len(core.submissions) for core in cores] == [0, 0]
+        await first._rescan_once()
+        assert "*/10" in str(first._aps.get_job(schedule_id).trigger)
+        await second._rescan_once()
+        due = datetime.now(timezone.utc) + timedelta(milliseconds=100)
+        for service in (first, second):
+            service._aps.modify_job(schedule_id, next_run_time=due)
+        first._get_db(1).set_history(schedule_id, next_run_at=due.isoformat())
+        await asyncio.sleep(0.25)
+        assert [len(core.submissions) for core in cores] == [1, 0]
+        await first._rescan_once()
+        assert datetime.fromisoformat(first.get(schedule_id).next_run_at) > due
+
+        await first.stop()
+        assert await second._refresh_cron_owner()
+        due = datetime.now(timezone.utc) + timedelta(milliseconds=80)
+        second._aps.reschedule_job(schedule_id, trigger="date", run_date=due)
+        await asyncio.sleep(0.2)
+        assert [len(core.submissions) for core in cores] == [1, 1]
+    finally:
+        await first.stop()
+        await second.stop()
+        for backend in backends:
+            await backend.disconnect()
+
+
+def test_shared_postgres_scheduler_reuses_the_database_and_one_scan(monkeypatch):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+
+    config = SimpleNamespace(backend_type=BackendType.POSTGRESQL)
+    db = SimpleNamespace(backend=SimpleNamespace(config=config), get_schedule=lambda _: None)
+    monkeypatch.setattr(workflows_scheduler_mod, "WorkflowsSchedulerDB", lambda: db)
+    scheduler = workflows_scheduler_mod._WFRecurringScheduler()
+    assert scheduler._get_db(10) is scheduler._get_db(11) is db
+    assert len(scheduler._schedule_scan_user_ids()) == 1
+    assert scheduler.get("missing") is None
+
+
+@pytest.mark.asyncio
+async def test_scheduler_start_closes_retired_postgres_pool(pg_temp_db, monkeypatch):
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", pg_temp_db["dsn"])
+    monkeypatch.delenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", raising=False)
+    _patch_core_scheduler(monkeypatch, _CoreSchedulerStub())
+
+    scheduler = workflows_scheduler_mod._WFRecurringScheduler()
+    retired_pool = scheduler._db.backend.get_pool()
+    try:
+        await scheduler.start()
+
+        assert retired_pool.get_stats()["closed"]  # nosec B101
+    finally:
+        await scheduler.stop()
+        retired_pool.close_all()
+        scheduler._db.backend.get_pool().close_all()
+
+
+def test_take_back_pauses_only_that_users_schedules_on_shared_postgres(pg_temp_db, monkeypatch, tmp_path):
+    """TASK-15683: on the shared store the sweep disables one user's schedules and closes only its own pool."""
+    from tldw_Server_API.app.core.AuthNZ.take_back_sweep import pause_workflow_schedules
+    from tldw_Server_API.app.core.config import settings as app_settings
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "user_databases"))  # the store resolves a per-user path
+    monkeypatch.setitem(app_settings, "USER_DB_BASE_DIR", str(tmp_path / "user_databases"))
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_DATABASE_URL", pg_temp_db["dsn"])
+    monkeypatch.delenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", raising=False)
+    db = WorkflowsSchedulerDB()
+    try:
+        for owner in ("7", "8"):
+            db.create_schedule(id=f"s{owner}", tenant_id="default", user_id=owner, workflow_id=None,
+                               name=f"s{owner}", cron="*/5 * * * *", timezone="UTC", inputs={})
+
+        import threading
+
+        paused = []
+        pause_workflow_schedules(7, paused, threading.Event())
+
+        assert [p.item_id for p in paused] == ["s7"]
+
+        assert (bool(db.get_schedule("s7").enabled), bool(db.get_schedule("s8").enabled)) == (False, True)
+    finally:
+        db.backend.get_pool().close_all()
 
 
 def test_build_schedule_payload_defaults_malformed_inputs_to_empty_dict():
@@ -356,82 +557,71 @@ async def test_load_all_uses_schedule_owner_when_shared_backend_returns_duplicat
 @pytest.mark.asyncio
 async def test_history_updates_on_fire(monkeypatch):
     # Start service directly without TestClient overhead for this unit test
+    core_scheduler = _CoreSchedulerStub(task_id="task-1")
+    _patch_core_scheduler(monkeypatch, core_scheduler)
     svc = get_workflows_scheduler()
     await svc.start()
-    # Create a schedule via DB helper to avoid HTTP
-    sid = svc.create(
-        tenant_id="default",
-        user_id="1",
-        workflow_id=None,
-        name="hist",
-        cron="*/5 * * * *",
-        timezone="UTC",
-        inputs={},
-        run_mode="async",
-        validation_mode="block",
-        enabled=True,
-        concurrency_mode="skip",
-        misfire_grace_sec=60,
-        coalesce=True,
-    )
+    try:
+        # Create a schedule via DB helper to avoid HTTP
+        sid = svc.create(
+            tenant_id="default",
+            user_id="1",
+            workflow_id=None,
+            name="hist",
+            cron="*/5 * * * *",
+            timezone="UTC",
+            inputs={},
+            run_mode="async",
+            validation_mode="block",
+            enabled=True,
+            concurrency_mode="skip",
+            misfire_grace_sec=60,
+            coalesce=True,
+        )
 
-    class _StubScheduler:
-        async def submit(self, *args: Any, **kwargs: Any) -> str:
-            return "task-1"
+        # Fire the job manually
+        await svc._run_schedule(sid)  # type: ignore[attr-defined]
 
-    # Monkeypatch core scheduler to avoid real submission
-    svc._core_scheduler = _StubScheduler()  # type: ignore[attr-defined]
-
-    # Fire the job manually
-    await svc._run_schedule(sid)  # type: ignore[attr-defined]
-
-    s = svc.get(sid)
-    assert s is not None
-    # last_run_at populated, last_status moved to queued
-    assert isinstance(s.last_run_at, str) and len(s.last_run_at) > 0
-    assert s.last_status in ("pending", "queued", "error", "running")
-
-    await svc.stop()
+        s = svc.get(sid)
+        assert s is not None
+        # last_run_at populated, last_status moved to queued
+        assert isinstance(s.last_run_at, str) and len(s.last_run_at) > 0
+        assert s.last_status in ("pending", "queued", "error", "running")
+    finally:
+        await svc.stop()
 
 
 @pytest.mark.asyncio
 async def test_run_schedule_routes_watchlist_backed_schedules_to_watchlists_queue(monkeypatch):
+    core_scheduler = _CoreSchedulerStub(task_id="task-watchlist-fire")
+    _patch_core_scheduler(monkeypatch, core_scheduler)
     svc = get_workflows_scheduler()
     await svc.start()
-    sid = svc.create(
-        tenant_id="default",
-        user_id="1",
-        workflow_id=None,
-        name="watchlist-fire",
-        cron="*/5 * * * *",
-        timezone="UTC",
-        inputs={"watchlist_job_id": 7},
-        run_mode="async",
-        validation_mode="block",
-        enabled=True,
-        concurrency_mode="skip",
-        misfire_grace_sec=60,
-        coalesce=True,
-    )
+    try:
+        sid = svc.create(
+            tenant_id="default",
+            user_id="1",
+            workflow_id=None,
+            name="watchlist-fire",
+            cron="*/5 * * * *",
+            timezone="UTC",
+            inputs={"watchlist_job_id": 7},
+            run_mode="async",
+            validation_mode="block",
+            enabled=True,
+            concurrency_mode="skip",
+            misfire_grace_sec=60,
+            coalesce=True,
+        )
 
-    captured: dict[str, Any] = {}
+        await svc._run_schedule(sid)  # type: ignore[attr-defined]
 
-    class _StubScheduler:
-        async def submit(self, *args: Any, **kwargs: Any) -> str:
-            captured["handler"] = kwargs.get("handler")
-            captured["queue_name"] = kwargs.get("queue_name")
-            captured["payload"] = kwargs.get("payload")
-            return "task-watchlist-fire"
-
-    svc._core_scheduler = _StubScheduler()  # type: ignore[attr-defined]
-
-    await svc._run_schedule(sid)  # type: ignore[attr-defined]
-
-    assert captured["handler"] == "watchlist_run"
-    assert captured["queue_name"] == "watchlists"
-    assert captured["payload"]["inputs"]["watchlist_job_id"] == 7
-
-    await svc.stop()
+        _args, kwargs = core_scheduler.submissions[-1]
+        assert kwargs.get("handler") == "watchlist_run"
+        assert kwargs.get("queue_name") == "watchlists"
+        assert kwargs.get("payload", {})["inputs"]["watchlist_job_id"] == 7
+    finally:
+        await svc.stop()
 
 
 @pytest.mark.asyncio
@@ -449,6 +639,12 @@ async def test_run_schedule_submits_with_resolved_owner_user_id(monkeypatch):
             return None
 
     class _StubScheduler:
+        def __init__(self) -> None:
+            self.worker_pool = self
+
+        def get_status(self) -> dict[str, Any]:
+            return {"workers_by_queue": {"workflows": 1}}
+
         async def submit(self, *args: Any, **kwargs: Any) -> str:
             captured["payload"] = kwargs.get("payload")
             captured["metadata"] = kwargs.get("metadata")
@@ -484,6 +680,12 @@ def test_run_now_routes_watchlist_backed_schedules_to_watchlists_queue(client_ad
     captured: dict[str, Any] = {}
 
     class _StubScheduler:
+        def __init__(self) -> None:
+            self.worker_pool = self
+
+        def get_status(self) -> dict[str, Any]:
+            return {"workers_by_queue": {"watchlists": 1}}
+
         async def submit(self, handler: str, *args: Any, **kwargs: Any) -> str:
             captured["handler"] = handler
             captured["payload"] = kwargs.get("payload")
@@ -495,7 +697,7 @@ def test_run_now_routes_watchlist_backed_schedules_to_watchlists_queue(client_ad
         return _StubScheduler()
 
     monkeypatch.setattr(
-        "tldw_Server_API.app.api.v1.endpoints.scheduler_workflows.get_global_scheduler",
+        "tldw_Server_API.app.core.Scheduler.get_global_scheduler",
         _get_global_scheduler_stub,
     )
 
@@ -535,57 +737,55 @@ async def test_start_workflows_scheduler_enabled_with_y(monkeypatch):
 @pytest.mark.asyncio
 async def test_run_schedule_mints_virtual_key_when_enabled_with_y(monkeypatch):
     monkeypatch.setenv("WORKFLOWS_MINT_VIRTUAL_KEYS", "y")
+    core_scheduler = _CoreSchedulerStub(task_id="task-vk")
+    _patch_core_scheduler(monkeypatch, core_scheduler)
     svc = get_workflows_scheduler()
     await svc.start()
-    sid = svc.create(
-        tenant_id="default",
-        user_id="1",
-        workflow_id=None,
-        name="vk-y",
-        cron="*/5 * * * *",
-        timezone="UTC",
-        inputs={},
-        run_mode="async",
-        validation_mode="block",
-        enabled=True,
-        concurrency_mode="skip",
-        misfire_grace_sec=60,
-        coalesce=True,
-    )
+    try:
+        sid = svc.create(
+            tenant_id="default",
+            user_id="1",
+            workflow_id=None,
+            name="vk-y",
+            cron="*/5 * * * *",
+            timezone="UTC",
+            inputs={},
+            run_mode="async",
+            validation_mode="block",
+            enabled=True,
+            concurrency_mode="skip",
+            misfire_grace_sec=60,
+            coalesce=True,
+        )
 
-    captured: dict[str, Any] = {}
+        captured: dict[str, Any] = {}
 
-    class _StubScheduler:
-        async def submit(self, *args: Any, **kwargs: Any) -> str:
-            captured["payload"] = kwargs.get("payload")
-            return "task-vk"
+        class _StubJWTService:
+            def __init__(self, settings) -> None:  # noqa: ANN001
+                self.settings = settings
 
-    class _StubJWTService:
-        def __init__(self, settings) -> None:  # noqa: ANN001
-            self.settings = settings
+            def create_virtual_access_token(self, **kwargs: Any) -> str:
+                captured["vk_kwargs"] = kwargs
+                return "vk-token-y"
 
-        def create_virtual_access_token(self, **kwargs: Any) -> str:
-            captured["vk_kwargs"] = kwargs
-            return "vk-token-y"
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.AuthNZ.jwt_service.JWTService",
+            _StubJWTService,
+        )
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.AuthNZ.settings.get_settings",
+            lambda: object(),
+        )
 
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.AuthNZ.jwt_service.JWTService",
-        _StubJWTService,
-    )
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.AuthNZ.settings.get_settings",
-        lambda: object(),
-    )
-    svc._core_scheduler = _StubScheduler()  # type: ignore[attr-defined]
+        await svc._run_schedule(sid)  # type: ignore[attr-defined]
 
-    await svc._run_schedule(sid)  # type: ignore[attr-defined]
-
-    assert captured.get("vk_kwargs") is not None
-    payload = captured.get("payload")
-    assert isinstance(payload, dict)
-    assert payload.get("secrets", {}).get("jwt") == "vk-token-y"
-
-    await svc.stop()
+        assert captured.get("vk_kwargs") is not None
+        _args, kwargs = core_scheduler.submissions[-1]
+        payload = kwargs.get("payload")
+        assert isinstance(payload, dict)
+        assert payload.get("secrets", {}).get("jwt") == "vk-token-y"
+    finally:
+        await svc.stop()
 
 
 @pytest.mark.asyncio
@@ -642,3 +842,23 @@ async def test_run_acp_schedule_logs_malformed_acp_config_json(monkeypatch):
 
     assert captured["payload"]["prompt"] == ""
     assert any("malformed acp_config_json" in str(args[0]) for args in warnings)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("acp", [False, True])
+async def test_schedule_due_while_blocked_is_skipped_and_records_the_next_run(monkeypatch, tmp_path, acp):
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(tmp_path / "s.db"))
+    db = WorkflowsSchedulerDB()
+    db.create_schedule(id="s1", tenant_id="default", user_id="7", workflow_id=None, name="s1", cron="*/5 * * * *",
+                       timezone="UTC", inputs={}, acp_config_json='{"prompt": "x"}' if acp else None)
+    stub = _CoreSchedulerStub()
+    svc = workflows_scheduler_mod._WFRecurringScheduler()
+    monkeypatch.setattr(svc, "_core_scheduler", stub)
+    monkeypatch.setattr(svc, "_get_db", lambda uid: db)
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset({7}))
+    await (svc._run_acp_schedule("s1", 7) if acp else svc._run_schedule("s1", 7))
+    row = db.get_schedule("s1")
+    assert stub.submissions == [] and row.last_status == "skipped_owner_blocked" and row.next_run_at is not None
+    monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset())
+    await (svc._run_acp_schedule("s1", 7) if acp else svc._run_schedule("s1", 7))
+    assert len(stub.submissions) == 1 and db.get_schedule("s1").last_status == "queued"

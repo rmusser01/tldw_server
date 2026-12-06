@@ -12,14 +12,28 @@ Ensures proper handling of:
 import pytest
 import asyncio
 from unittest.mock import Mock, patch, AsyncMock
-import numpy as np
 import json
 from pathlib import Path
 import tempfile
 import sqlite3
+import gc
+import time
 
 from tldw_Server_API.app.core.Evaluations.rag_evaluator import RAGEvaluator
 from tldw_Server_API.app.core.Evaluations.evaluation_manager import EvaluationManager
+
+
+def _unlink_sqlite_file(path: Path) -> None:
+    """Remove a SQLite temp file after releasing delayed Windows handles."""
+    for attempt in range(5):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if attempt == 4:
+                raise
+            gc.collect()
+            time.sleep(0.05)
 
 
 @pytest.mark.usefixtures("mock_llm_analyze")
@@ -80,7 +94,7 @@ class TestErrorScenarios:
 
             _, result = await evaluator._evaluate_relevance("query", "response", "openai")
             # Should normalize to 0-1 range (4/5 = 0.8)
-            assert result["score"] == 0.8
+            assert result["score"] == 0.75  # (4-1)/4 on the 1-5 scale; was 0.8 under the old inline raw/5.0
             assert result["raw_score"] == 4.0
 
     @pytest.mark.asyncio
@@ -88,14 +102,14 @@ class TestErrorScenarios:
         """Test handling of network timeouts."""
         evaluator = RAGEvaluator()
 
-        def slow_embed(*args):
+        def slow_embed(*args, **kwargs):
 
-                     # Simulate slow network by blocking (create_embedding is synchronous)
+            # Simulate a synchronous provider taking longer than the request timeout.
             import time
-            time.sleep(10)
-            return np.random.rand(1536).tolist()
+            time.sleep(0.5)  # must exceed the 0.1s wait_for timeout below; was 10s wasted wall-clock
+            return [[1.0, 0.0], [1.0, 0.0]]
 
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embedding') as mock_embed:
+        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embeddings_batch') as mock_embed:
             mock_embed.side_effect = slow_embed
             evaluator.embedding_available = True
 
@@ -112,7 +126,7 @@ class TestErrorScenarios:
         evaluator = RAGEvaluator()
 
         # Simulate memory error in embeddings
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embedding') as mock_embed:
+        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embeddings_batch') as mock_embed:
             mock_embed.side_effect = MemoryError("Out of memory")
             evaluator.embedding_available = True
 
@@ -180,15 +194,14 @@ class TestErrorScenarios:
             assert evaluator.embedding_available == False
 
     @pytest.mark.asyncio
-    async def test_database_corruption(self):
+    async def test_database_corruption(self, tmp_path, monkeypatch):
         """Test handling of database corruption."""
-        with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
-            db_path = Path(f.name)
+        db_path = tmp_path / "corrupt_evaluations.db"
 
         try:
             # Corrupt the database
-            with open(db_path, 'wb') as f:
-                f.write(b"This is not a valid SQLite database")
+            db_path.write_bytes(b"This is not a valid SQLite database")
+            monkeypatch.setenv("ENVIRONMENT", "production")
 
             # Patch the db_path for the manager
             with patch('tldw_Server_API.app.core.Evaluations.evaluation_manager.EvaluationManager._get_db_path') as mock_path:
@@ -199,8 +212,7 @@ class TestErrorScenarios:
                 with pytest.raises((sqlite3.DatabaseError, RuntimeError)):
                     manager = EvaluationManager()
         finally:
-            if db_path.exists():
-                db_path.unlink()
+            _unlink_sqlite_file(db_path)
 
     @pytest.mark.asyncio
     async def test_circular_reference_handling(self, evaluation_manager):
@@ -294,7 +306,10 @@ class TestEdgeCases:
             _, result = await evaluator._evaluate_relevance("query", "response", "openai")
 
             # Should be 0.2 (1/5), not 0.0
-            assert result["score"] == 0.2
+            # A judge score of 1 ("lowest") is 0.0 on a 1-5 scale. This asserted 0.2, the
+            # 20% floor the old inline raw/5.0 put under every metric -- a test named
+            # "zero_score_handling" pinning a non-zero value. See core/Evaluations/scoring.py.
+            assert result["score"] == 0.0
             assert result["raw_score"] == 1.0
             assert "Evaluation failed" not in result.get("explanation", "")
 
@@ -304,9 +319,9 @@ class TestEdgeCases:
         evaluator = RAGEvaluator()
 
         # Create identical embeddings for perfect similarity
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embedding') as mock_embed:
-            same_embedding = [1.0, 0.0, 0.0]  # create_embedding returns a list
-            mock_embed.return_value = same_embedding
+        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embeddings_batch') as mock_embed:
+            same_embedding = [1.0, 0.0, 0.0]
+            mock_embed.return_value = [same_embedding, same_embedding]
             evaluator.embedding_available = True
 
             _, result = await evaluator._evaluate_answer_similarity(
@@ -382,8 +397,8 @@ class TestEdgeCases:
         evaluator = RAGEvaluator()
 
         # Make embeddings work but LLM fail for some metrics
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embedding') as mock_embed:
-            mock_embed.return_value = np.random.rand(1536).tolist()
+        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embeddings_batch') as mock_embed:
+            mock_embed.return_value = [[1.0, 0.0], [1.0, 0.0]]
             evaluator.embedding_available = True
 
             with patch(
@@ -431,8 +446,7 @@ class TestEdgeCases:
 
             assert version >= 4  # Should be at latest version
         finally:
-            if db_path.exists():
-                db_path.unlink()
+            _unlink_sqlite_file(db_path)
 
 
 if __name__ == "__main__":

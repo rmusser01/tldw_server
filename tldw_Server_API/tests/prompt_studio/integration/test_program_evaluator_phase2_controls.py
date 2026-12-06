@@ -57,6 +57,11 @@ async def test_program_evaluator_flag_precedence_via_test_runner(
     expected_mode,
 ):
     monkeypatch.setenv("PROMPT_STUDIO_ENABLE_CODE_EVAL", "true" if global_enabled else "false")
+    monkeypatch.setenv("PROMPT_STUDIO_ALLOW_UNSAFE_CODE_EVAL", "true")
+    if project_enabled is True:
+        monkeypatch.setenv("PROMPT_STUDIO_ALLOW_PROJECT_CODE_EVAL", "true")
+    else:
+        monkeypatch.delenv("PROMPT_STUDIO_ALLOW_PROJECT_CODE_EVAL", raising=False)
     metadata = {} if project_enabled is None else {"enable_code_eval": bool(project_enabled)}
     prompt_id, test_case_id = _seed_python_runner_case(temp_ps_db, project_metadata=metadata)
 
@@ -103,6 +108,7 @@ async def test_program_evaluator_flag_precedence_via_test_runner(
 @pytest.mark.asyncio
 async def test_program_evaluator_timeout_maps_to_zero_score(temp_ps_db, monkeypatch):
     monkeypatch.setenv("PROMPT_STUDIO_ENABLE_CODE_EVAL", "true")
+    monkeypatch.setenv("PROMPT_STUDIO_ALLOW_UNSAFE_CODE_EVAL", "true")
     monkeypatch.setenv("PROMPT_STUDIO_CODE_EVAL_TIMEOUT_MS", "100")
     prompt_id, test_case_id = _seed_python_runner_case(
         temp_ps_db,
@@ -144,3 +150,34 @@ async def test_program_evaluator_timeout_maps_to_zero_score(temp_ps_db, monkeypa
     assert float(result["scores"]["aggregate_score"]) == 0.0
     assert result["program_eval"]["return_code"] == 124
     assert (result["program_eval"]["metrics"] or {}).get("failure_kind") == "timeout"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing_metric", [False, True], ids=["printed", "missing_named"])
+async def test_program_score_and_visible_output_are_stored(prompt_studio_dual_backend_db, monkeypatch, missing_metric):
+    _, db = prompt_studio_dual_backend_db
+    monkeypatch.setenv("PROMPT_STUDIO_ENABLE_CODE_EVAL", "true")
+    monkeypatch.setenv("PROMPT_STUDIO_ALLOW_UNSAFE_CODE_EVAL", "true")
+    prompt_id, case_id = _seed_python_runner_case(db)
+    spec = {"runner": "python", "constraints": ["side >= 3"]}
+    if missing_metric:
+        spec["metric_var"] = "absent"
+    db.update_test_case(case_id, {"expected_outputs": spec})
+
+    async def model_response(*args, **kwargs):
+        return {"actual": {"response": "side = 20\nprint(3)"}, "inputs": {}, "expected": spec}
+
+    monkeypatch.setattr(TestRunner, "run_test_case", model_response)
+    run = await TestRunner(db).run_single_test(
+        prompt_id=prompt_id, test_case_id=case_id, model_config={"model": "dummy"},
+    )
+    persisted = db.get_test_run(run["id"])
+    program = persisted["outputs"]["program_eval"]
+    assert program["stdout"] == "3\n"
+    assert program["success"] == (not missing_metric)
+    assert persisted["scores"]["aggregate_score"] == pytest.approx(0.0 if missing_metric else 0.75)
+    if missing_metric:
+        assert program["metrics"]["failure_kind"] == "invalid_metric"
+    else:
+        assert program["metrics"]["parsed_metric_value"] == 3
+        assert program["metrics"]["constraints_ok"] is True

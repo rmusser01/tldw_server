@@ -15,6 +15,14 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestio
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Video import Video_DL_Ingestion_Lib as video_lib
 
 
+@pytest.fixture
+def remote_url_allowed(monkeypatch):
+    """The egress policy admits the example.com URL without resolving it; the test suite runs offline."""
+    monkeypatch.setattr(
+        video_lib, "evaluate_url_policy", lambda *_args, **_kwargs: SimpleNamespace(allowed=True, reason=None)
+    )
+
+
 @pytest.mark.unit
 def test_parse_and_expand_urls_preserves_non_vimeo_entries():
     local_path = "/Users/example/video.mp4"
@@ -444,7 +452,7 @@ def test_resolve_eval_api_key_supports_numbered_custom_openai(monkeypatch):
 
 @pytest.mark.unit
 @patch("tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib.yt_dlp.YoutubeDL")
-def test_download_video_returns_downloaded_file(mock_ydl_cls, tmp_path):
+def test_download_video_returns_downloaded_file(mock_ydl_cls, tmp_path, remote_url_allowed):
     download_dir = tmp_path / "downloads"
     download_dir.mkdir()
     downloaded_file = download_dir / "sample.m4a"
@@ -472,7 +480,7 @@ def test_download_video_returns_downloaded_file(mock_ydl_cls, tmp_path):
 
 @pytest.mark.unit
 @patch("tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib.yt_dlp.YoutubeDL")
-def test_download_video_respects_declared_size(mock_ydl_cls, tmp_path):
+def test_download_video_respects_declared_size(mock_ydl_cls, tmp_path, remote_url_allowed):
     info_dict = {"filesize": video_lib.DEFAULT_MAX_VIDEO_FILE_SIZE_BYTES + 1}
 
     with pytest.raises(ValueError):
@@ -488,6 +496,13 @@ def test_download_video_respects_declared_size(mock_ydl_cls, tmp_path):
     mock_ydl_cls.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("url", "downloaded_name", "keep_original"),
+    [
+        ("https://example.com/video", "downloaded.wav", False),
+        ("https://example.com/clip.OGM?download=1", "downloaded.unknown_video", True),
+    ],
+)
 @patch("tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib.perform_transcription")
 @patch("tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib.download_video")
 @patch("tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib.extract_metadata")
@@ -496,21 +511,33 @@ def test_process_single_video_remote_download_success(
     mock_download,
     mock_transcribe,
     tmp_path,
+    remote_url_allowed,
+    monkeypatch,
+    url,
+    downloaded_name,
+    keep_original,
 ):
     mock_extract_metadata.return_value = {"title": "Online Clip"}
 
-    downloaded_file = tmp_path / "downloaded.wav"
-    with wave.open(str(downloaded_file), "wb") as wave_file:
-        wave_file.setnchannels(1)
-        wave_file.setsampwidth(2)
-        wave_file.setframerate(8000)
-        wave_file.writeframes(b"\x00\x00" * 8)
+    downloaded_file = tmp_path / downloaded_name
+    if keep_original:
+        from tldw_Server_API.app.core.Ingestion_Media_Processing import Upload_Sink
+
+        downloaded_file.write_bytes(b"OggS media fixture")
+        monkeypatch.setattr(Upload_Sink, "puremagic", SimpleNamespace(from_file=lambda path, mime: "audio/ogg"))
+        monkeypatch.setattr(video_lib, "_VIDEO_STORAGE_ROOT", tmp_path / "kept")
+    else:
+        with wave.open(str(downloaded_file), "wb") as wave_file:
+            wave_file.setnchannels(1)
+            wave_file.setsampwidth(2)
+            wave_file.setframerate(8000)
+            wave_file.writeframes(b"\x00\x00" * 8)
     mock_download.return_value = str(downloaded_file)
 
     mock_transcribe.return_value = ("audio.wav", [{"Text": "hello", "Time_Start": 0, "Time_End": 1}])
 
     result = process_single_video(
-        video_input="https://example.com/video",
+        video_input=url,
         start_seconds=0,
         end_seconds=None,
         diarize=False,
@@ -535,13 +562,23 @@ def test_process_single_video_remote_download_success(
         temp_dir=str(tmp_path),
         keep_intermediate_audio=False,
         perform_diarization=False,
+        keep_original=keep_original,
     )
 
-    assert result["status"] == "Success"
-    assert result["processing_source"] == str(downloaded_file)
+    assert result["status"] == "Success", result["error"]
+    expected = downloaded_file.with_suffix(".ogm") if keep_original else downloaded_file
+    assert Path(result["processing_source"]) == expected
+    if keep_original:
+        kept = Path(result["kept_video_path"])
+        assert kept.suffix == ".ogm"
+        assert kept.read_bytes() == b"OggS media fixture"
     mock_download.assert_called_once()
 
 
+@pytest.mark.parametrize(("url", "downloaded_name", "keep_original"), [
+    ("https://example.com/video", "downloaded_payload.exe", False),
+    ("https://example.com/clip.OGM?download=1", "downloaded_payload.unknown_video", True),
+])
 @patch("tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib.perform_transcription")
 @patch("tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib.download_video")
 @patch("tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib.extract_metadata")
@@ -550,17 +587,26 @@ def test_process_single_video_remote_download_validation_rejected(
     mock_download,
     mock_transcribe,
     tmp_path,
+    remote_url_allowed,
+    monkeypatch,
+    url,
+    downloaded_name,
+    keep_original,
 ):
     mock_extract_metadata.return_value = {"title": "Online Clip"}
-    downloaded_file = tmp_path / "downloaded_payload.exe"
+    downloaded_file = tmp_path / downloaded_name
     downloaded_file.write_bytes(b"MZ")
+    if keep_original:
+        from tldw_Server_API.app.core.Ingestion_Media_Processing import Upload_Sink
+
+        monkeypatch.setattr(Upload_Sink, "puremagic", SimpleNamespace(from_file=lambda path, mime: "application/pdf"))
     mock_download.return_value = str(downloaded_file)
     mock_transcribe.side_effect = AssertionError(
         "perform_transcription should not run when URL validation fails"
     )
 
     result = process_single_video(
-        video_input="https://example.com/video",
+        video_input=url,
         start_seconds=0,
         end_seconds=None,
         diarize=False,
@@ -585,10 +631,14 @@ def test_process_single_video_remote_download_validation_rejected(
         temp_dir=str(tmp_path),
         keep_intermediate_audio=False,
         perform_diarization=False,
+        keep_original=keep_original,
     )
 
     assert result["status"] == "Error"
     assert "downloaded file failed validation" in str(result.get("error", "")).lower()
+    if keep_original:
+        assert "Detected MIME type 'application/pdf'" in result["error"]
+        assert not downloaded_file.with_suffix(".ogm").exists()
 
 
 @patch("tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib.perform_transcription")
@@ -600,6 +650,7 @@ def test_process_single_video_remote_download_rejects_when_quota_exceeded(
     mock_transcribe,
     monkeypatch,
     tmp_path,
+    remote_url_allowed,
 ):
     mock_extract_metadata.return_value = {"title": "Online Clip"}
 

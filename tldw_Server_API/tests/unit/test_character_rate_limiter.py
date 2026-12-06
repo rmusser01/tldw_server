@@ -89,8 +89,10 @@ def test_character_guardrails_raise():
     with pytest.raises(HTTPException):
         asyncio.run(limiter.check_chat_limit(user_id=1, current_chat_count=1))
 
+    assert asyncio.run(limiter.check_message_limit(chat_id="c1", projected_message_count=1)) is True
+
     with pytest.raises(HTTPException):
-        asyncio.run(limiter.check_message_limit(chat_id="c1", current_message_count=1))
+        asyncio.run(limiter.check_message_limit(chat_id="c1", projected_message_count=2))
 
 
 @pytest.mark.unit
@@ -123,7 +125,7 @@ def test_get_character_rate_limiter_ignores_global_rate_limit_enabled(monkeypatc
     crl._rate_limiter = None
     monkeypatch.delenv("CHARACTER_RATE_LIMIT_ENABLED", raising=False)
     monkeypatch.setattr(crl, "is_test_mode", lambda: False)
-    monkeypatch.setattr(crl, "env_flag_enabled", lambda _name: False)
+    monkeypatch.setattr(crl, "is_production_like_env", lambda: False)
     monkeypatch.setattr(
         core_config,
         "settings",

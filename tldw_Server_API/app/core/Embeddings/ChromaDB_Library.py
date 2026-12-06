@@ -5,20 +5,23 @@
 import os
 import re
 import threading
+import time
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 
 # Redundant in some environments, but keep explicit Dict import for clarity
 from typing import Any, Callable, Literal, Optional, Union
+from weakref import WeakValueDictionary
 
 # 3rd-Party Imports:
 import chromadb
 import numpy as np
 from chromadb.api.models.Collection import Collection
 from chromadb.api.types import QueryResult
-from chromadb.errors import ChromaError
+from chromadb.errors import ChromaError, NotFoundError
 
 _CHROMA_IMPORT_EXCEPTIONS = (ImportError, AttributeError, RuntimeError)
 _CHROMA_EMBEDDINGS_IMPORT_EXCEPTIONS = (ImportError, OSError, RuntimeError)
@@ -40,12 +43,27 @@ _CHROMA_NONCRITICAL_EXCEPTIONS = (
     TimeoutError,
     ChromaError,
 )
+_CHROMA_SEGMENT_RETRY_DELAYS_SECONDS = (0.05, 0.1, 0.2, 0.5, 1.0)
+_CHROMA_PROCESS_PID = os.getpid()
+
+
+def _is_transient_chroma_segment_error(error: BaseException) -> bool:
+    """Return True for Chroma's transient HNSW segment-reader race."""
+    message = str(error).lower()
+    return "hnsw segment reader" in message and "nothing found on disk" in message
 
 #
 # Local Imports:
 from tldw_Server_API.app.core.Chunking import Chunker, chunk_for_embedding  # Using V2 through compatibility layer
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+from tldw_Server_API.app.core.Embeddings.chroma_storage import (
+    ChromaStorageError,
+    ExistingClient,
+    GuardedClient,
+    StorageSession,
+)
 
 # Import embeddings creation lazily/safely to avoid hard dependency at import time
 try:
@@ -53,28 +71,60 @@ try:
         create_embedding,
         create_embeddings_batch,
     )
+
     _EMBEDDINGS_BACKEND_AVAILABLE = True
 except _CHROMA_EMBEDDINGS_IMPORT_EXCEPTIONS:
     _EMBEDDINGS_BACKEND_AVAILABLE = False
+
     def create_embedding(*args, **kwargs):  # type: ignore[no-redef]
         raise RuntimeError("Embeddings backend unavailable; install embeddings dependencies")
+
     def create_embeddings_batch(*args, **kwargs):  # type: ignore[no-redef]
         raise RuntimeError("Embeddings backend unavailable; install embeddings dependencies")
+
+
 import contextlib
 
+from tldw_Server_API.app.core.Context_Integrity.prompt_loader import load_prompt
 from tldw_Server_API.app.core.Embeddings.audit_adapter import (
     log_security_violation,
 )
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze  # Assuming this is correct
-from tldw_Server_API.app.core.testing import env_flag_enabled
-from tldw_Server_API.app.core.Utils.prompt_loader import load_prompt
+from tldw_Server_API.app.core.testing import env_flag_enabled, is_truthy
 from tldw_Server_API.app.core.Utils.Utils import logger  # Assuming this is 'logging' aliased or a custom logger
+
+CONTEXTUAL_CONCURRENCY_DEFAULT = 8
+CONTEXTUAL_CONCURRENCY_MAX = 64
+
+
+def _resolve_contextual_concurrency() -> int:
+    """Resolve bounded-concurrency worker count for contextual chunking.
+
+    Reads EMBEDDINGS_CONTEXTUAL_CONCURRENCY (int clamped to [1, 64]); defaults to 8.
+    """
+    raw = os.getenv("EMBEDDINGS_CONTEXTUAL_CONCURRENCY", "").strip()
+    if raw:
+        try:
+            value = int(raw)
+            if value > 0:
+                return max(1, min(value, CONTEXTUAL_CONCURRENCY_MAX))
+        except ValueError:
+            pass
+    return CONTEXTUAL_CONCURRENCY_DEFAULT
 
 
 #
 #######################################################################################################################
 #
 # Security Functions:
+def _audit_invalid_user_id(user_id: str | None, action: str, metadata: dict[str, Any] | None = None) -> None:
+    """Best-effort audit for rejected user IDs without masking validation errors."""
+    try:
+        log_security_violation(user_id=user_id, action=action, metadata=metadata)
+    except Exception as exc:
+        logger.warning(f"Unable to audit invalid user_id for action {action}: {exc}")
+
+
 def validate_user_id(user_id: str) -> str:
     """
     Validates and sanitizes user_id to prevent path traversal attacks.
@@ -97,7 +147,11 @@ def validate_user_id(user_id: str) -> str:
     if any(pattern in raw_user_id for pattern in ['..', '/', '\\', '\x00', '\n', '\r']):
         logger.error(f"Potential path traversal attempt detected in user_id: {user_id[:50]}")
         # Best-effort unified audit (non-blocking)
-        log_security_violation(user_id=raw_user_id[:50], action="path_traversal_attempt", metadata={"attempted_value": raw_user_id[:100]})
+        _audit_invalid_user_id(
+            user_id=raw_user_id[:50],
+            action="path_traversal_attempt",
+            metadata={"attempted_value": raw_user_id[:100]},
+        )
         raise ValueError("Invalid user_id: contains forbidden characters")
 
     # Now trim safe leading/trailing whitespace
@@ -106,7 +160,11 @@ def validate_user_id(user_id: str) -> str:
     # Only allow alphanumeric, underscore, and hyphen
     if not re.match(r'^[a-zA-Z0-9_-]+$', user_id):
         logger.error(f"Invalid user_id format: {user_id[:50]}")
-        log_security_violation(user_id=user_id[:50], action="invalid_user_id", metadata={"reason": "invalid_characters"})
+        _audit_invalid_user_id(
+            user_id=user_id[:50],
+            action="invalid_user_id",
+            metadata={"reason": "invalid_characters"},
+        )
         raise ValueError("Invalid user_id: must contain only alphanumeric characters, underscores, and hyphens")
 
     # Limit length to prevent DoS
@@ -212,21 +270,24 @@ def _persistent_client_cache_key(user_chroma_path: Path) -> str:
 
 @dataclass
 class _PersistentClientState:
-    """Track a shared PersistentClient plus its synchronization and lease count."""
+    """Track an inert client facade, shared storage session and manager count."""
 
     client: Any
-    lock: threading.RLock
+    lock: StorageSession
     ref_count: int = 1
+
 
 #
 # Functions:
 ChromaIncludeLiteral = Literal["documents", "embeddings", "metadatas", "distances", "uris", "data"]
+
 
 class ChromaDBManager:
     """
     Manages ChromaDB instances and operations for specific users.
     Each instance of this class corresponds to a user's isolated ChromaDB storage.
     """
+
     DEFAULT_COLLECTION_NAME_PREFIX = "user_embeddings_for_"  # Can be made configurable
 
     def __init__(
@@ -236,6 +297,8 @@ class ChromaDBManager:
         *,
         client: Optional[Any] = None,
         client_factory: Optional[Callable[[Path, dict[str, Any]], Any]] = None,
+        existing_only: bool = False,
+        preflight_limits: Any = None,
     ):
         """
         Initializes the ChromaDBManager for a specific user.
@@ -244,6 +307,9 @@ class ChromaDBManager:
             user_id (str): The ID of the user for whom this ChromaDB instance is.
             user_embedding_config (Dict[str, Any]): The global application configuration dictionary.
         """
+        if os.getpid() != _CHROMA_PROCESS_PID:
+            raise ChromaStorageError("vector_forked_handle", retryable=True)
+        self._manager_pid = os.getpid()
         if not user_embedding_config:
             logger.error("Initialization failed: user_embedding_config cannot be empty for ChromaDBManager.")
             raise ValueError("user_embedding_config cannot be empty for ChromaDBManager.")
@@ -259,40 +325,60 @@ class ChromaDBManager:
         if not self.user_embedding_config:
             logger.error("Initialization failed: normalized user_embedding_config is empty.")
             raise ValueError("user_embedding_config cannot be empty for ChromaDBManager.")
-        self._lock = threading.RLock()  # Rebound to a shared lock for cached persistent clients.
+        self._lock = threading.RLock()  # Persistent clients rebind to a shared StorageSession.
         self._persistent_client_cache_key: Optional[str] = None
+        self.existing_only = existing_only
 
         # --- Configuration Usage (Point 1) ---
         user_db_base_dir_str = self.user_embedding_config.get("USER_DB_BASE_DIR")
         if not user_db_base_dir_str:
-            logger.critical("USER_DB_BASE_DIR not found in user_embedding_config. ChromaDBManager cannot be initialized.")
+            logger.critical(
+                "USER_DB_BASE_DIR not found in user_embedding_config. ChromaDBManager cannot be initialized."
+            )
             raise ValueError("USER_DB_BASE_DIR not configured in application settings.")
 
         try:
-            self.user_chroma_path = DatabasePaths.get_user_chroma_dir(
+            self.user_chroma_path = DatabasePaths.resolve_user_chroma_directory(
                 self.user_id,
                 base_dir_override=user_db_base_dir_str,
             )
+            if not existing_only:
+                # The lock's parent is configuration storage, not the owner tree.
+                self.user_chroma_path.parent.parent.mkdir(parents=True, exist_ok=True)
         except _CHROMA_NONCRITICAL_EXCEPTIONS as e:
+            if existing_only:
+                raise ChromaStorageError("vector_configuration", retryable=isinstance(e, OSError)) from e
             logger.critical(
                 f"Failed to resolve ChromaDB storage path for user '{self.user_id}': {e}",
                 exc_info=True,
             )
             raise
 
-        logger.info(f"ChromaDBManager for user '{self.user_id}' initialized. Path: {self.user_chroma_path}")
+        if not existing_only:
+            logger.info(f"ChromaDBManager for user '{self.user_id}' initialized. Path: {self.user_chroma_path}")
 
         chroma_client_settings_config = self.user_embedding_config.get("chroma_client_settings", {})
 
         # Initialize embedding configuration early so it's available regardless of backend choice
         self.embedding_config = self.user_embedding_config.get("embedding_config", {})
-        self.default_embedding_model_id = self.embedding_config.get('default_model_id')
+        self.default_embedding_model_id = self.embedding_config.get("default_model_id")
         # Backend selection and initialization
-        if client is not None:
+        if existing_only:
+            if client is not None or client_factory is not None:
+                raise ChromaStorageError("vector_unsupported_client", retryable=False)
+            # stat(), not exists(): permission failures are not absence.
+            self.user_chroma_path.stat()
+            self._lock = _storage_session_for_path(self.user_chroma_path, chroma_client_settings_config)
+            self.client = ExistingClient(self._lock, limits=preflight_limits)
+            with self._lock:
+                self.client.validate()
+        elif client is not None:
             # Constructor-injected client takes precedence
+            self.user_chroma_path.mkdir(parents=True, exist_ok=True)
             self.client = client
             logger.info(f"User '{self.user_id}': Using injected Chroma client instance.")
         elif client_factory is not None:
+            self.user_chroma_path.mkdir(parents=True, exist_ok=True)
             try:
                 factory_settings: dict[str, Any] = {
                     **chroma_client_settings_config,
@@ -307,14 +393,15 @@ class ChromaDBManager:
             backend = str(chroma_client_settings_config.get("backend", "persistent")).lower()
             # Honor explicit config, and also support CHROMADB_FORCE_STUB for tests/CI
             _env_force_stub = env_flag_enabled("CHROMADB_FORCE_STUB")
-            use_stub = bool(
-                chroma_client_settings_config.get("use_in_memory_stub", False)
+            use_stub = (
+                is_truthy(str(chroma_client_settings_config.get("use_in_memory_stub", "")).strip())
                 or backend == "stub"
                 or _env_force_stub
             )
-            allow_stub_fallback = bool(chroma_client_settings_config.get("allow_stub_fallback", True))
+            allow_stub_fallback = is_truthy(str(chroma_client_settings_config.get("allow_stub_fallback", "")).strip())
 
             if use_stub:
+                self.user_chroma_path.mkdir(parents=True, exist_ok=True)
                 # Scope the stub client key by user and base dir to avoid cross-config leakage
                 stub_key = f"{self.user_id}::{str(user_db_base_dir_str)}"
                 with _TEST_STUB_CLIENTS_LOCK:
@@ -323,9 +410,7 @@ class ChromaDBManager:
                         cli = _InMemoryChromaClient()
                         _TEST_STUB_CLIENTS[stub_key] = cli
                 self.client = cli
-                logger.warning(
-                    f"User '{self.user_id}': Using internal in-memory Chroma client (config backend=stub)."
-                )
+                logger.warning(f"User '{self.user_id}': Using internal in-memory Chroma client (config backend=stub).")
             else:
                 # Build robust Settings with explicit persist_directory for Chroma 0.4.x/1.x compatibility
                 client_settings = ChromaSettings(
@@ -334,47 +419,37 @@ class ChromaDBManager:
                     allow_reset=chroma_client_settings_config.get("allow_reset", True),
                 )
                 cache_key = _persistent_client_cache_key(self.user_chroma_path)
-                with _PERSISTENT_CLIENTS_LOCK:
-                    cached_state = _PERSISTENT_CLIENTS.get(cache_key)
+                session = _storage_session_for_path(self.user_chroma_path, chroma_client_settings_config)
+                path = self.user_chroma_path
+                # Never hold the global cache mutex while waiting on a store.
+                with session:
+                    session.require_mode(False)
+                    path.mkdir(parents=True, exist_ok=True)
+                    with _PERSISTENT_CLIENTS_LOCK:
+                        cached_state = _PERSISTENT_CLIENTS.get(cache_key)
+                    if cached_state is None:
+                        facade = GuardedClient(
+                            session,
+                            lambda: chromadb.PersistentClient(path=str(path), settings=client_settings),
+                        )
+                        try:
+                            facade._sdk()
+                        except _CHROMA_NONCRITICAL_EXCEPTIONS as e:
+                            if not allow_stub_fallback:
+                                raise RuntimeError("ChromaDB client initialization failed") from e
+                            stub_key = f"{self.user_id}::{str(user_db_base_dir_str)}"
+                            with _TEST_STUB_CLIENTS_LOCK:
+                                self.client = _TEST_STUB_CLIENTS.setdefault(stub_key, _InMemoryChromaClient())
+                        else:
+                            cached_state = _PersistentClientState(client=facade, lock=session, ref_count=0)
+                            with _PERSISTENT_CLIENTS_LOCK:
+                                _PERSISTENT_CLIENTS[cache_key] = cached_state
                     if cached_state is not None:
-                        cached_state.ref_count += 1
+                        with _PERSISTENT_CLIENTS_LOCK:
+                            cached_state.ref_count += 1
                         self.client = cached_state.client
                         self._lock = cached_state.lock
                         self._persistent_client_cache_key = cache_key
-                        logger.info(
-                            f"User '{self.user_id}': Reusing cached Chroma persistent client for {self.user_chroma_path}."
-                        )
-                    else:
-                        try:
-                            self.client = chromadb.PersistentClient(
-                                path=str(self.user_chroma_path),
-                                settings=client_settings,
-                            )
-                        except _CHROMA_NONCRITICAL_EXCEPTIONS as e:
-                            logger.error(
-                                f"Failed to initialize Chroma persistent client at {self.user_chroma_path}: {e}",
-                                exc_info=True,
-                            )
-                            if allow_stub_fallback:
-                                stub_key = f"{self.user_id}::{str(user_db_base_dir_str)}"
-                                with _TEST_STUB_CLIENTS_LOCK:
-                                    cli = _TEST_STUB_CLIENTS.get(stub_key)
-                                    if cli is None:
-                                        cli = _InMemoryChromaClient()
-                                        _TEST_STUB_CLIENTS[stub_key] = cli
-                                self.client = cli
-                                logger.warning(
-                                    f"User '{self.user_id}': Falling back to in-memory Chroma stub (allow_stub_fallback=true)."
-                                )
-                            else:
-                                raise RuntimeError(f"ChromaDB client initialization failed: {e}") from e
-                        else:
-                            _PERSISTENT_CLIENTS[cache_key] = _PersistentClientState(
-                                client=self.client,
-                                lock=threading.RLock(),
-                            )
-                            self._lock = _PERSISTENT_CLIENTS[cache_key].lock
-                            self._persistent_client_cache_key = cache_key
 
         # Default embedding model_id for this manager instance.
         # Already initialized above; keep values consistent for non-stub client path.
@@ -396,6 +471,8 @@ class ChromaDBManager:
     # Resource management helpers
     def close(self) -> None:
         """Close underlying ChromaDB client and release file descriptors."""
+        if os.getpid() != getattr(self, "_manager_pid", _CHROMA_PROCESS_PID):
+            raise ChromaStorageError("vector_forked_handle", retryable=True)
         with self._lock:
             client = getattr(self, "client", None)
             if client is None:
@@ -418,6 +495,9 @@ class ChromaDBManager:
                     self._persistent_client_cache_key = None
                     return
             try:
+                if isinstance(client, (GuardedClient, ExistingClient)):
+                    client.closed = True
+                    return
                 # Prefer explicit close if available (future APIs)
                 close_fn = getattr(client, "close", None)
                 if callable(close_fn):
@@ -425,9 +505,17 @@ class ChromaDBManager:
                 else:
                     # ChromaDB PersistentClient uses an internal system service
                     system = getattr(client, "_system", None)
+                    identifier = getattr(client, "_identifier", None)
                     stop_fn = getattr(system, "stop", None) if system is not None else None
                     if callable(stop_fn):
                         stop_fn()
+                        system_cache = getattr(type(client), "_identifier_to_system", None)
+                        if (
+                            identifier is not None
+                            and isinstance(system_cache, dict)
+                            and system_cache.get(identifier) is system
+                        ):
+                            system_cache.pop(identifier, None)
             except _CHROMA_NONCRITICAL_EXCEPTIONS as e:
                 # Best-effort close; log and continue
                 logger.warning(f"User '{self.user_id}': Error while closing ChromaDB client: {e}")
@@ -555,6 +643,8 @@ class ChromaDBManager:
         Raises:
             RuntimeError: If collection creation or retrieval fails.
         """
+        if self.existing_only:
+            raise ChromaStorageError("vector_read_only", retryable=False)
         name_to_use = collection_name or self.get_user_default_collection_name()
         with self._lock:
             try:
@@ -563,10 +653,7 @@ class ChromaDBManager:
                 # However, setting metadata like hnsw:space can be useful.
                 cleaned = self._clean_metadata(collection_metadata) if collection_metadata else None
                 try:
-                    collection = self.client.get_or_create_collection(
-                        name=name_to_use,
-                        metadata=cleaned
-                    )
+                    collection = self.client.get_or_create_collection(name=name_to_use, metadata=cleaned)
                 except TypeError as te:
                     # Older/simpler clients (including our test stub prior to this patch)
                     # may not accept a 'metadata' kwarg. Fallback to calling without it,
@@ -637,9 +724,64 @@ class ChromaDBManager:
             # analyze may return a generator; ensure string
             text = resp if isinstance(resp, str) else str(resp)
             return (text or "").strip()
+        except LLMPolicyRefusal:  # optional enrichment: a labelled skip, the embedding completes
+            logger.warning(f"User '{self.user_id}': context_policy_refused: skipped the context header for a chunk.")
+            return ""
         except Exception as e:
             logger.error(f"User '{self.user_id}': Error in situate_context with LLM '{provider}': {e}", exc_info=True)
             return ""
+
+    def _situate_contexts_concurrently(
+        self,
+        provider: Optional[str],
+        model_override: Optional[str],
+        jobs: list[tuple[str, str, Optional[float]]],
+    ) -> list[str]:
+        """Run situate_context for many chunks with bounded thread concurrency.
+
+        situate_context is a synchronous (network-bound) call, so a
+        ThreadPoolExecutor is used instead of asyncio. Results are returned in
+        the same order as ``jobs``. A failing call yields an empty-string
+        summary for that chunk only, matching situate_context's own fallback
+        for LLM errors.
+
+        Max in-flight calls default to 8, overridable via the
+        EMBEDDINGS_CONTEXTUAL_CONCURRENCY environment variable.
+        """
+        if not jobs:
+            return []
+        max_workers = _resolve_contextual_concurrency()
+        max_workers = min(max_workers, len(jobs))
+        if max_workers <= 1:
+            summaries: list[str] = []
+            for doc_content, chunk_content, temperature in jobs:
+                try:
+                    summaries.append(
+                        self.situate_context(provider, model_override, doc_content, chunk_content, temperature)
+                    )
+                except Exception as e:
+                    logger.error(
+                        f"User '{self.user_id}': Contextual summary failed for a chunk: {e}")
+                    summaries.append("")
+            return summaries
+
+        results: list[str] = [""] * len(jobs)
+        with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="contextual-chunk") as pool:
+            futures = {
+                pool.submit(
+                    self.situate_context, provider, model_override, doc_content, chunk_content, temperature
+                ): index
+                for index, (doc_content, chunk_content, temperature) in enumerate(jobs)
+            }
+            for future in as_completed(futures):
+                index = futures[future]
+                try:
+                    results[index] = future.result()
+                except Exception as e:
+                    logger.error(
+                        f"User '{self.user_id}': Contextual summary failed for chunk {index}: {e}")
+                    results[index] = ""
+        return results
 
     def _estimate_token_count(self, text: str) -> int:
         """Rough token estimate without external tokenizer.
@@ -676,9 +818,130 @@ class ChromaDBManager:
                 model_override=model_override,
             )
             return (resp or "").strip()
+        except LLMPolicyRefusal:  # optional enrichment: a labelled skip, the embedding completes
+            logger.warning(f"User '{self.user_id}': outline_policy_refused: skipped the document outline.")
+            return ""
         except _CHROMA_NONCRITICAL_EXCEPTIONS as e:
             logger.warning(f"User '{self.user_id}': Outline generation failed: {e}")
             return ""
+
+    def _claims_or_none_if_refused(self, extract: Any, chunks: Any, mode: str, max_per: int, media_id: Any) -> list:
+        """Ingestion-time claims are optional enrichment: a moderation refusal skips them, never the embedding."""
+        try:
+            return extract(chunks, extractor_mode=mode, max_per_chunk=max_per)
+        except LLMPolicyRefusal:
+            logger.warning(f"User '{self.user_id}': claims_policy_refused: skipped ingestion-time claims for media_id {media_id}.")
+            return []
+
+    def _collect_contextual_jobs(
+        self,
+        chunks: Sequence[dict[str, Any]],
+        *,
+        content: str,
+        context_window_size: Any,
+        use_full_doc_context: bool,
+        include_outline: bool,
+        doc_outline: Optional[str],
+    ) -> tuple[list[tuple[str, str, Optional[float]]], list[dict[str, Any]]]:
+        """Phase 1 of contextual embedding: the document context to situate each chunk in.
+
+        Returns ``(contextual_jobs, contextual_prepared)``, both aligned with
+        ``chunks``: one ``(combined_context_doc, chunk_text, ctx_temp)`` job and
+        one ``{"meta", "chunk_text", "doc_index"}`` record per chunk. A windowed
+        chunk records the window it was given in its metadata.
+        """
+        contextual_jobs: list[tuple[str, str, Optional[float]]] = []
+        contextual_prepared: list[dict[str, Any]] = []
+        for doc_index, chunk in enumerate(chunks):
+            chunk_text = chunk['text']
+
+            # Compute document context per chosen strategy
+            meta = chunk.get('metadata', {}) or {}
+            start_idx = meta.get('start_char', meta.get('start_index'))
+            end_idx = meta.get('end_char', meta.get('end_index'))
+            # Default window size if needed
+            default_window_chars = 1200
+            effective_cws = context_window_size if isinstance(context_window_size, int) and context_window_size > 0 else default_window_chars
+
+            if use_full_doc_context:
+                combined_context_doc = content
+            else:
+                # Build a window slice
+                windowed_doc = content
+                if isinstance(start_idx, (int, float)) and isinstance(end_idx, (int, float)):
+                    try:
+                        s = max(0, int(start_idx) - int(effective_cws))
+                        e = min(len(content), int(end_idx) + int(effective_cws))
+                        windowed_doc = content[s:e]
+                        meta['context_window_start'] = s
+                        meta['context_window_end'] = e
+                        meta['context_window_size_used'] = int(effective_cws)
+                    except _CHROMA_NONCRITICAL_EXCEPTIONS:
+                        windowed_doc = content
+                # Combine outline with window when available
+                if include_outline and doc_outline:
+                    combined_context_doc = f"Outline:\n{doc_outline}\n\nWindow:\n{windowed_doc}"
+                else:
+                    combined_context_doc = windowed_doc
+
+            # Resolve contextualization temperature (chunk-scope)
+            ctx_temp = None
+            try:
+                tval = self.embedding_config.get("contextual_llm_temperature")
+                if tval is not None:
+                    ctx_temp = float(tval)
+            except _CHROMA_NONCRITICAL_EXCEPTIONS:
+                ctx_temp = None
+
+            contextual_jobs.append((combined_context_doc, chunk_text, ctx_temp))
+            contextual_prepared.append({
+                "meta": meta,
+                "chunk_text": chunk_text,
+                "doc_index": doc_index,
+            })
+        return contextual_jobs, contextual_prepared
+
+    def _assemble_contextual_texts(
+        self,
+        contextual_prepared: list[dict[str, Any]],
+        context_summaries: Sequence[str],
+        *,
+        file_name: str,
+        prepend_header_to_embedding: bool,
+        store_context_header_in_docs: bool,
+        docs_for_chroma: list[str],
+    ) -> list[str]:
+        """Phase 3 of contextual embedding: the text to embed per chunk, in chunk order.
+
+        Records the AutoContext-style header and the summary reference in each
+        chunk's metadata and, when ``store_context_header_in_docs`` is set, puts
+        the header-prefixed chunk into ``docs_for_chroma``.
+        """
+        texts_for_embedding_generation: list[str] = []
+        for prepared, context_summary in zip(contextual_prepared, context_summaries):
+            meta = prepared["meta"]
+            chunk_text = prepared["chunk_text"]
+
+            # Build an AutoContext-style header for downstream reuse
+            section_name = meta.get('section') or meta.get('chapter_title') or meta.get('header')
+            safe_section = section_name if isinstance(section_name, str) and section_name.strip() else "Unknown"
+            context_header = f"Doc: {file_name} | Section: {safe_section} | Summary: {context_summary}"
+
+            # Persist header and summary reference in metadata
+            meta['context_header'] = context_header
+            meta['contextual_summary_ref'] = context_summary
+
+            # Build text to embed; keep the explicit Contextual Summary marker for compatibility
+            if prepend_header_to_embedding:
+                text_to_embed = f"{context_header}\n\n{chunk_text}\n\nContextual Summary: {context_summary}"
+            else:
+                text_to_embed = f"{chunk_text}\n\nContextual Summary: {context_summary}"
+
+            # Optionally store header inline with the text in Chroma documents
+            if store_context_header_in_docs and docs_for_chroma:
+                docs_for_chroma[prepared["doc_index"]] = f"{context_header}\n\n{chunk_text}"
+            texts_for_embedding_generation.append(text_to_embed)
+        return texts_for_embedding_generation
 
     def process_and_store_content(self,
                                   content: str,
@@ -812,7 +1075,7 @@ class ChromaDBManager:
 
                         max_per = int(_settings.get("CLAIMS_MAX_PER_CHUNK", 3))
                         mode = str(_settings.get("CLAIM_EXTRACTOR_MODE", "heuristic"))
-                        claims = extract_claims_for_chunks(chunks, extractor_mode=mode, max_per_chunk=max_per)
+                        claims = self._claims_or_none_if_refused(extract_claims_for_chunks, chunks, mode, max_per, media_id)
                         if claims:
                             try:
                                 # Ensure media_id can be used as integer FK
@@ -975,83 +1238,38 @@ class ChromaDBManager:
                 )
 
             if create_embeddings:
-                docs_for_chroma = []  # This will hold the text that's actually stored in Chroma
-                texts_for_embedding_generation = []  # This will hold the text used to generate embeddings
+                docs_for_chroma = [chunk['text'] for chunk in chunks]  # Text actually stored in Chroma
+                if not create_contextualized:
+                    texts_for_embedding_generation = list(docs_for_chroma)
+                else:
+                    # Phase 1: prepare per-chunk inputs. Contextualization jobs are
+                    # collected and executed with bounded concurrency below.
+                    contextual_jobs, contextual_prepared = self._collect_contextual_jobs(
+                        chunks,
+                        content=content,
+                        context_window_size=context_window_size,
+                        use_full_doc_context=use_full_doc_context,
+                        include_outline=include_outline,
+                        doc_outline=doc_outline,
+                    )
 
-                for chunk in chunks:
-                    chunk_text = chunk['text']
-                    docs_for_chroma.append(chunk_text)  # Store original chunk text in Chroma document
+                    # Phase 2: bounded-concurrency contextual summaries (order-preserving,
+                    # per-chunk failures fall back to an empty summary)
+                    context_summaries = self._situate_contexts_concurrently(
+                        ctx_provider,
+                        effective_llm_model_for_context,
+                        contextual_jobs,
+                    )
 
-                    if create_contextualized:
-                        # Compute document context per chosen strategy
-                        meta = chunk.get('metadata', {}) or {}
-                        start_idx = meta.get('start_char', meta.get('start_index'))
-                        end_idx = meta.get('end_char', meta.get('end_index'))
-                        # Default window size if needed
-                        default_window_chars = 1200
-                        effective_cws = context_window_size if isinstance(context_window_size, int) and context_window_size > 0 else default_window_chars
-
-                        if use_full_doc_context:
-                            combined_context_doc = content
-                        else:
-                            # Build a window slice
-                            windowed_doc = content
-                            if isinstance(start_idx, (int, float)) and isinstance(end_idx, (int, float)):
-                                try:
-                                    s = max(0, int(start_idx) - int(effective_cws))
-                                    e = min(len(content), int(end_idx) + int(effective_cws))
-                                    windowed_doc = content[s:e]
-                                    meta['context_window_start'] = s
-                                    meta['context_window_end'] = e
-                                    meta['context_window_size_used'] = int(effective_cws)
-                                except _CHROMA_NONCRITICAL_EXCEPTIONS:
-                                    windowed_doc = content
-                            # Combine outline with window when available
-                            if include_outline and doc_outline:
-                                combined_context_doc = f"Outline:\n{doc_outline}\n\nWindow:\n{windowed_doc}"
-                            else:
-                                combined_context_doc = windowed_doc
-
-                        # Resolve contextualization temperature (chunk-scope)
-                        ctx_temp = None
-                        try:
-                            tval = self.embedding_config.get("contextual_llm_temperature")
-                            if tval is not None:
-                                ctx_temp = float(tval)
-                        except _CHROMA_NONCRITICAL_EXCEPTIONS:
-                            ctx_temp = None
-
-                        context_summary = self.situate_context(
-                            ctx_provider,
-                            effective_llm_model_for_context,
-                            combined_context_doc,
-                            chunk_text,
-                            ctx_temp,
-                        )
-
-                        # Build an AutoContext-style header for downstream reuse
-                        section_name = meta.get('section') or meta.get('chapter_title') or meta.get('header')
-                        safe_section = section_name if isinstance(section_name, str) and section_name.strip() else "Unknown"
-                        context_header = f"Doc: {file_name} | Section: {safe_section} | Summary: {context_summary}"
-
-                        # Persist header and summary reference in metadata
-                        meta['context_header'] = context_header
-                        meta['contextual_summary_ref'] = context_summary
-
-                        # Build text to embed; keep the explicit Contextual Summary marker for compatibility
-                        if prepend_header_to_embedding:
-                            text_to_embed = f"{context_header}\n\n{chunk_text}\n\nContextual Summary: {context_summary}"
-                        else:
-                            text_to_embed = f"{chunk_text}\n\nContextual Summary: {context_summary}"
-
-                        # Optionally store header inline with the text in Chroma documents
-                        if store_context_header_in_docs and docs_for_chroma:
-                            docs_for_chroma[-1] = f"{context_header}\n\n{chunk_text}"
-                        texts_for_embedding_generation.append(text_to_embed)
-                        # If you want to store the contextualized text in Chroma's document field:
-                        # docs_for_chroma[-1] = text_to_embed
-                    else:
-                        texts_for_embedding_generation.append(chunk_text)
+                    # Phase 3: assemble embedding texts in original chunk order
+                    texts_for_embedding_generation = self._assemble_contextual_texts(
+                        contextual_prepared,
+                        context_summaries,
+                        file_name=file_name,
+                        prepend_header_to_embedding=prepend_header_to_embedding,
+                        store_context_header_in_docs=store_context_header_in_docs,
+                        docs_for_chroma=docs_for_chroma,
+                    )
 
                 if not texts_for_embedding_generation:
                     logger.warning(
@@ -1271,25 +1489,48 @@ class ChromaDBManager:
             try:
                 cleaned_metadatas = [self._clean_metadata(metadata) for metadata in metadatas]
 
-                # Dimension Check and Collection Recreation (if needed)
-                # This check is more robust if the collection stores its expected dimension in metadata
+                def raise_dimension_mismatch(reason: str) -> None:
+                    message = (
+                        f"User '{self.user_id}': Embedding dimension mismatch for collection "
+                        f"'{target_collection.name}'. {reason}"
+                    )
+                    logger.warning(message)
+                    raise ValueError(message)
+
+                def recreate_target_collection(reason: str) -> None:
+                    nonlocal target_collection
+                    recreate_metadata: dict[str, Any] = {"embedding_dimension": new_embedding_dim}
+                    if embedding_model_id_for_dim_check:
+                        recreate_metadata["source_embedding_model_id"] = embedding_model_id_for_dim_check
+                    logger.warning(
+                        f"User '{self.user_id}': Recreating ChromaDB collection "
+                        f"'{target_collection.name}' due to embedding dimension mismatch: {reason}"
+                    )
+                    collection_name_to_recreate = target_collection.name
+                    self.client.delete_collection(name=collection_name_to_recreate)
+                    target_collection = self.client.create_collection(
+                        name=collection_name_to_recreate,
+                        metadata=self._clean_metadata(recreate_metadata),
+                    )
+
+                # Only empty collections can be recreated safely; populated or unknown-size
+                # collections fail closed so callers do not accidentally discard embeddings.
                 collection_meta = target_collection.metadata
                 existing_dim_from_meta = None
                 if collection_meta and "embedding_dimension" in collection_meta:
                     existing_dim_from_meta = int(collection_meta["embedding_dimension"])
 
                 if existing_dim_from_meta and existing_dim_from_meta != new_embedding_dim:
-                    logger.warning(
-                        f"User '{self.user_id}': Embedding dimension mismatch for collection '{target_collection.name}'. "
-                        f"Collection expected dim (from metadata): {existing_dim_from_meta}, New: {new_embedding_dim} "
-                        f"(from model_id '{embedding_model_id_for_dim_check or 'Unknown'}'). Recreating collection."
+                    mismatch_reason = (
+                        f"Collection expected dim (from metadata): {existing_dim_from_meta}, "
+                        f"New: {new_embedding_dim} "
+                        f"(model_id '{embedding_model_id_for_dim_check or 'Unknown'}')"
                     )
-                    self.client.delete_collection(name=target_collection.name)
-                    new_coll_meta = {"embedding_dimension": new_embedding_dim}
-                    if embedding_model_id_for_dim_check:
-                        new_coll_meta["source_model_id"] = embedding_model_id_for_dim_check
-                    target_collection = self.client.create_collection(name=target_collection.name,
-                                                                      metadata=new_coll_meta)
+                    collection_count = target_collection.count()
+                    if type(collection_count) is int and collection_count == 0:
+                        recreate_target_collection(mismatch_reason)
+                    else:
+                        raise_dimension_mismatch(mismatch_reason)
                 elif not existing_dim_from_meta and target_collection.count() > 0:  # Has items but no dim in meta
                     # Fallback: get an existing embedding to check dimension
                     existing_item = target_collection.get(limit=1, include=['embeddings'])
@@ -1297,16 +1538,9 @@ class ChromaDBManager:
                     if embeddings_exist and len(existing_item['embeddings']) > 0:
                         existing_dim_from_sample = len(existing_item['embeddings'][0])
                         if existing_dim_from_sample != new_embedding_dim:
-                            logger.warning(
-                                f"User '{self.user_id}': Dim mismatch (sampled). Existing: {existing_dim_from_sample}, New: {new_embedding_dim}. Recreating '{target_collection.name}'."
+                            raise_dimension_mismatch(
+                                f"Existing: {existing_dim_from_sample}, New: {new_embedding_dim}."
                             )
-                            self.client.delete_collection(name=target_collection.name)
-                            new_coll_meta = {"embedding_dimension": new_embedding_dim}
-                            if embedding_model_id_for_dim_check:
-                                new_coll_meta[
-                                "source_model_id"] = embedding_model_id_for_dim_check
-                            target_collection = self.client.create_collection(name=target_collection.name,
-                                                                              metadata=new_coll_meta)
 
                 # Batch upsert for potentially large number of embeddings
                 # ChromaDB's upsert handles batching internally, but if we had extremely large lists,
@@ -1321,10 +1555,46 @@ class ChromaDBManager:
                     f"User '{self.user_id}': Successfully upserted {len(embeddings_list)} items to '{target_collection.name}'.")
 
             except chromadb.errors.ChromaError as ce:  # Catch specific ChromaDB errors
+                if _is_transient_chroma_segment_error(ce):
+                    for retry_attempt, retry_delay in enumerate(_CHROMA_SEGMENT_RETRY_DELAYS_SECONDS, start=1):
+                        logger.warning(
+                            f"User '{self.user_id}': Retrying ChromaDB upsert for collection "
+                            f"'{target_collection.name}' after transient segment-reader error "
+                            f"(attempt {retry_attempt}/{len(_CHROMA_SEGMENT_RETRY_DELAYS_SECONDS)}): {ce}"
+                        )
+                        time.sleep(retry_delay)
+                        try:
+                            target_collection = self.client.get_or_create_collection(name=target_collection.name)
+                            target_collection.upsert(
+                                documents=texts,
+                                embeddings=embeddings_list,
+                                ids=ids,
+                                metadatas=cleaned_metadatas
+                            )
+                            logger.info(
+                                f"User '{self.user_id}': Successfully upserted {len(embeddings_list)} "
+                                f"items to '{target_collection.name}' after retry attempt {retry_attempt}.")
+                            return target_collection
+                        except chromadb.errors.ChromaError as retry_error:
+                            if (
+                                    retry_attempt < len(_CHROMA_SEGMENT_RETRY_DELAYS_SECONDS)
+                                    and _is_transient_chroma_segment_error(retry_error)
+                            ):
+                                ce = retry_error
+                                continue
+                            logger.error(
+                                f"User '{self.user_id}': ChromaDB retry in store_in_chroma for collection "
+                                f"'{target_collection.name}' failed after {retry_attempt} attempt(s): {retry_error}",
+                                exc_info=True)
+                            raise RuntimeError(
+                                f"ChromaDB operation failed after retry: {retry_error}"
+                            ) from retry_error
                 logger.error(
                     f"User '{self.user_id}': ChromaDB error in store_in_chroma for collection '{target_collection.name}': {ce}",
                     exc_info=True)
                 raise RuntimeError(f"ChromaDB operation failed: {ce}") from ce
+            except ValueError:
+                raise
             except _CHROMA_NONCRITICAL_EXCEPTIONS as e:
                 import traceback
                 tb = traceback.format_exc()
@@ -1358,7 +1628,7 @@ class ChromaDBManager:
         with self._lock:
             try:
                 logger.info(
-                    f"User '{self.user_id}': Vector search in '{target_collection.name}' for query: '{query[:50]}...' "
+                    f"User '{self.user_id}': Vector search in '{target_collection.name}' "
                     f"using model_id '{query_embedding_model_id}'. k={k}, Filter: {where_filter is not None}."
                 )
 
@@ -1609,14 +1879,58 @@ class ChromaDBManager:
             use_simhash = bool(_settings.get("INGEST_DEDUP_USE_SIMHASH", True))
             simhash_hamming_thresh = int(_settings.get("INGEST_SIMHASH_HAMMING_THRESHOLD", 3))
 
-            for ch in chunks:
+            # Candidate index, exact for both rules and in the all-pairs scan's order.
+            # A Jaccard duplicate of a chunk shares at least ceil(threshold * size)
+            # of its shingles, so it shares one of its rarest
+            # `size - required + 1` shingles: probing those against canonical
+            # chunks indexed by every shingle finds each Jaccard duplicate. The
+            # SimHash gate is served by 16-bit bands: two hashes that differ in
+            # fewer bits than there are bands always share one.
+            import math
+
+            shingle_sets = [shingles(ch.get('text') or '') for ch in chunks]
+            frequency: dict[str, int] = {}
+            for shingle_set in shingle_sets:
+                for shingle in shingle_set:
+                    frequency[shingle] = frequency.get(shingle, 0) + 1
+            _BAND_WIDTH = 16
+            _BAND_COUNT = 64 // _BAND_WIDTH
+            _BAND_MASK = (1 << _BAND_WIDTH) - 1
+            band_buckets: dict[tuple[int, int], list[int]] = {}
+            shingle_index: dict[str, list[int]] = {}
+
+            def _bands(value: int) -> list[tuple[int, int]]:
+                return [
+                    (band, (value >> (band * _BAND_WIDTH)) & _BAND_MASK)
+                    for band in range(_BAND_COUNT)
+                ]
+
+            for ch, sh in zip(chunks, shingle_sets):
                 txt = ch.get('text') or ''
                 md = ch.get('metadata') or {}
                 uid = str(md.get('chunk_uid') or md.get('chunk_index') or f"idx_{len(filtered)}")
-                sh = shingles(txt)
                 sh_val = _simhash64(txt) if use_simhash else 0
                 is_dup = False
-                for (cuid, cset, csim) in canon:
+                candidate_indexes: set[int] = set()
+                if threshold is None or threshold <= 0:
+                    candidate_indexes.update(range(len(canon)))
+                else:
+                    required = math.ceil(threshold * len(sh))
+                    while required > 1 and (required - 1) / len(sh) >= threshold:
+                        required -= 1
+                    probe = sorted(sh, key=lambda shingle: (frequency[shingle], shingle))
+                    del probe[max(1, len(sh) - required + 1):]  # keep only the rarest
+                    for shingle in probe:
+                        candidate_indexes.update(shingle_index.get(shingle, ()))
+                if sh_val:
+                    if simhash_hamming_thresh >= _BAND_COUNT:
+                        # Bands only guarantee a shared band up to 3 differing bits.
+                        candidate_indexes.update(range(len(canon)))
+                    else:
+                        for bkey in _bands(sh_val):
+                            candidate_indexes.update(band_buckets.get(bkey, ()))
+                for position in sorted(candidate_indexes):
+                    cuid, cset, csim = canon[position]
                     inter = len(sh & cset)
                     union = max(1, len(sh | cset))
                     jac = inter / union
@@ -1631,8 +1945,14 @@ class ChromaDBManager:
                             is_dup = True
                             break
                 if not is_dup:
+                    position = len(canon)
                     canon.append((uid, sh, sh_val))
                     filtered.append(ch)
+                    for shingle in sh:
+                        shingle_index.setdefault(shingle, []).append(position)
+                    if sh_val:
+                        for bkey in _bands(sh_val):
+                            band_buckets.setdefault(bkey, []).append(position)
             # Annotate duplicates in metadata for traceability
             if duplicate_map:
                 for ch in chunks:
@@ -1679,14 +1999,46 @@ class ChromaDBManager:
                         f"User '{self.user_id}': One or more embedding vectors in query_embeddings is empty.")
                     raise ValueError("All embedding vectors in query_embeddings must be non-empty.")
 
+                cleaned_where_clause = self._clean_metadata(where_clause) if where_clause else None
                 return target_collection.query(
                     query_embeddings=query_embeddings,
                     n_results=n_results,
-                    where=self._clean_metadata(where_clause) if where_clause else None,
+                    where=cleaned_where_clause,
                     include=effective_include_fields  # Pass the correctly typed list
                 )
             # Use the more specific ChromaError imports if they work for your version
             except ChromaError as ce:
+                retry_collection_name = target_collection.name
+                if _is_transient_chroma_segment_error(ce):
+                    for retry_attempt, retry_delay in enumerate(_CHROMA_SEGMENT_RETRY_DELAYS_SECONDS, start=1):
+                        logger.warning(
+                            f"User '{self.user_id}': Retrying ChromaDB query for collection "
+                            f"'{retry_collection_name}' after transient segment-reader error "
+                            f"(attempt {retry_attempt}/{len(_CHROMA_SEGMENT_RETRY_DELAYS_SECONDS)}): {ce}"
+                        )
+                        time.sleep(retry_delay)
+                        try:
+                            target_collection = self.client.get_or_create_collection(name=retry_collection_name)
+                            return target_collection.query(
+                                query_embeddings=query_embeddings,
+                                n_results=n_results,
+                                where=cleaned_where_clause,
+                                include=effective_include_fields
+                            )
+                        except ChromaError as retry_error:
+                            if (
+                                    retry_attempt < len(_CHROMA_SEGMENT_RETRY_DELAYS_SECONDS)
+                                    and _is_transient_chroma_segment_error(retry_error)
+                            ):
+                                ce = retry_error
+                                continue
+                            logger.error(
+                                f"User '{self.user_id}': ChromaDB retry querying collection "
+                                f"'{target_collection.name}' failed after {retry_attempt} attempt(s): {retry_error}",
+                                exc_info=True)
+                            raise RuntimeError(
+                                f"ChromaDB query with precomputed embeddings failed: {retry_error}"
+                            ) from retry_error
                 logger.error(
                     f"User '{self.user_id}': ChromaDB error querying collection '{target_collection.name}': {ce}",
                     exc_info=True)
@@ -1715,6 +2067,24 @@ class ChromaDBManager:
                 # Depending on severity, either return 0 or raise
                 raise RuntimeError(f"Failed to count items in collection: {e}") from e
 
+    def storage_access(self):
+        """Hold a complete session across related validation/read/write operations.
+
+        This synchronous context must enter/exit on the same thread. Individual
+        persistent client/collection calls also acquire it automatically.
+        """
+        return self._lock
+
+    def get_existing_collection_strict(self, collection_name: str) -> Collection:
+        """Strict lookup: only NotFoundError means a proven absent collection."""
+        with self._lock:
+            try:
+                return self.client.get_collection(name=collection_name)
+            except KeyError as exc:
+                if isinstance(self.client, _InMemoryChromaClient):
+                    raise NotFoundError(f"Collection {collection_name} does not exist") from exc
+                raise
+
     def get_collection(self, collection_name: str) -> Collection:
         """
         Gets an existing ChromaDB collection without creating one.
@@ -1734,7 +2104,7 @@ class ChromaDBManager:
         with self._lock:
             try:
                 return self.client.get_collection(name=collection_name)
-            except (KeyError, ValueError) as e:
+            except (KeyError, ValueError, NotFoundError) as e:
                 raise KeyError(f"Collection '{collection_name}' does not exist") from e
             except _CHROMA_NONCRITICAL_EXCEPTIONS as e:
                 logger.error(
@@ -1772,6 +2142,7 @@ class ChromaDBManager:
                              exc_info=True)
                 raise RuntimeError(f"Unexpected error deleting collection '{collection_name}': {e}") from e
 
+
 # Example of how you might instantiate and use it (outside this file):
 # from tldw_Server_API.app.core.config import settings
 # from tldw_Server_API.app.core.Vector_DB_Management.ChromaDB_Library import ChromaDBManager
@@ -1786,18 +2157,33 @@ class ChromaDBManager:
 
 # Compatibility layer for legacy code expecting module-level functions
 # This creates a default instance for single-user mode or tests
-_default_chroma_manager = None
-_manager_lock = threading.Lock()
 _TEST_FALLBACK_DIRS: dict[str, Path] = {}
 _TEST_STUB_CLIENTS: dict[str, Any] = {}
 _TEST_STUB_CLIENTS_LOCK = threading.Lock()
 _PERSISTENT_CLIENTS: dict[str, _PersistentClientState] = {}
+_STORAGE_SESSIONS: WeakValueDictionary[str, StorageSession] = WeakValueDictionary()
+
+
+def _storage_session_for_path(path: Path, config: dict[str, Any]) -> StorageSession:
+    """Cache only inert per-store coordination, with no blocking under mutex."""
+    if os.getpid() != _CHROMA_PROCESS_PID:
+        raise ChromaStorageError("vector_forked_handle", retryable=True)
+    key = _persistent_client_cache_key(path)
+    with _PERSISTENT_CLIENTS_LOCK:
+        session = _STORAGE_SESSIONS.get(key)
+        if session is None:
+            session = StorageSession(path, timeout=float(config.get("storage_lock_timeout", 5)))
+            _STORAGE_SESSIONS[key] = session
+        return session
+
+
 _PERSISTENT_CLIENTS_LOCK = threading.Lock()
 
 
 # --------------------
 # Test-mode in-memory fallback client (minimal Chroma-like API)
 # --------------------
+
 
 class _InMemorySystem:
     def stop(self):
@@ -1974,28 +2360,3 @@ class _InMemoryChromaClient:
         if col is not None:
             col._deleted = True
         return None
-
-def get_default_chroma_manager():
-    """Get or create the default ChromaDB manager for backward compatibility."""
-    global _default_chroma_manager
-    with _manager_lock:
-        if _default_chroma_manager is None:
-            # Use default user ID 1 for single-user mode
-            from tldw_Server_API.app.core.config import settings
-            user_id = str(settings.get("SINGLE_USER_FIXED_ID", "1"))
-            # Get the embedding config and add USER_DB_BASE_DIR from main settings
-            embedding_config = settings.get("EMBEDDING_CONFIG", {}).copy()
-            embedding_config["USER_DB_BASE_DIR"] = settings.get("USER_DB_BASE_DIR")
-            _default_chroma_manager = ChromaDBManager(user_id=user_id, user_embedding_config=embedding_config)
-        return _default_chroma_manager
-
-# Legacy function exports for backward compatibility
-def store_in_chroma(texts, embeddings, ids, metadatas, collection_name="default_collection"):
-    """Legacy function for storing embeddings in ChromaDB."""
-    manager = get_default_chroma_manager()
-    return manager.store_in_chroma(collection_name, texts, embeddings, ids, metadatas)
-
-def get_default_chroma_client():
-    """Return the default manager's underlying Chroma client instance."""
-    manager = get_default_chroma_manager()
-    return getattr(manager, "client", None)

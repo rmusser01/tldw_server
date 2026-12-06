@@ -1,10 +1,11 @@
-import pytest
 from pathlib import Path
+
+import pytest
 
 from tldw_Server_API.app.core.DB_Management import db_path_utils
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.config import settings
-from tldw_Server_API.app.core.exceptions import InvalidStoragePathError
+from tldw_Server_API.app.core.exceptions import InvalidStoragePathError, StorageUnavailableError
 
 
 def _expect_equal(actual, expected, message: str) -> None:
@@ -20,6 +21,7 @@ def _expect_true(condition: bool, message: str) -> None:
 def test_get_user_base_directory_expands_user(monkeypatch, tmp_path):
 
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setitem(settings, "USER_DB_BASE_DIR", "~/custom_db_root")
 
     user_dir = DatabasePaths.get_user_base_directory(42)
@@ -62,6 +64,19 @@ def test_get_user_base_directory_only_logs_on_first_directory_creation(monkeypat
     )
 
 
+def test_ensure_dir_rejects_existing_symlinked_directory(tmp_path):
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    linked_dir = tmp_path / "linked"
+    try:
+        linked_dir.symlink_to(real_dir, target_is_directory=True)
+    except OSError:
+        pytest.skip("filesystem does not support directory symlinks")
+
+    with pytest.raises(StorageUnavailableError, match="Failed to create user directory"):
+        db_path_utils._ensure_dir(linked_dir, label="user")
+
+
 def test_get_user_base_directory_single_user_none_resolves_fixed_id(monkeypatch, tmp_path):
     monkeypatch.setenv("AUTH_MODE", "single_user")
     monkeypatch.setitem(settings, "SINGLE_USER_FIXED_ID", "42")
@@ -82,23 +97,53 @@ def test_get_user_base_directory_multi_user_none_raises(monkeypatch, tmp_path):
         DatabasePaths.get_user_base_directory(None)
 
 
-def test_user_db_base_dir_settings_override_env_outside_tests(monkeypatch, tmp_path):
+def test_user_db_base_dir_env_overrides_settings_outside_tests(monkeypatch, tmp_path):
     env_base = tmp_path / "env_base"
     settings_base = tmp_path / "settings_base"
-    monkeypatch.setenv("USER_DB_BASE_DIR", str(env_base))
+    monkeypatch.setenv("USER_DB_BASE_DIR", f"  {env_base}\t")
     monkeypatch.setitem(settings, "USER_DB_BASE_DIR", str(settings_base))
-    monkeypatch.setattr(db_path_utils, "_is_test_context", lambda: False)
+    monkeypatch.setattr(db_path_utils, "is_test_context", lambda: False)
 
     base_dir = DatabasePaths.get_user_db_base_dir()
 
-    _expect_equal(base_dir, settings_base, "settings USER_DB_BASE_DIR should override env outside tests")
+    _expect_equal(base_dir, env_base, "env USER_DB_BASE_DIR should override settings outside tests")
     _expect_true(base_dir.exists(), "resolved user DB base dir should exist")
+
+
+def test_user_db_base_dir_blank_env_falls_back_to_settings(monkeypatch, tmp_path):
+    settings_base = tmp_path / "settings_base"
+    monkeypatch.setenv("USER_DB_BASE_DIR", "  \t")
+    monkeypatch.setitem(settings, "USER_DB_BASE_DIR", str(settings_base))
+    monkeypatch.setattr(db_path_utils, "is_test_context", lambda: False)
+
+    resolved = DatabasePaths.resolve_user_db_base_dir()
+
+    _expect_equal(
+        resolved,
+        settings_base,
+        "blank env USER_DB_BASE_DIR should not override configured settings",
+    )
+
+
+def test_user_db_base_dir_env_overrides_stale_settings_in_tests(monkeypatch, tmp_path):
+    env_base = tmp_path / "current_env_base"
+    stale_settings_base = tmp_path / "stale_settings_base"
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(env_base))
+    monkeypatch.setitem(settings, "USER_DB_BASE_DIR", str(stale_settings_base))
+
+    resolved = DatabasePaths.resolve_user_db_base_dir()
+
+    _expect_equal(
+        resolved,
+        env_base,
+        "current env USER_DB_BASE_DIR should override a stale settings snapshot",
+    )
 
 
 def test_invalid_user_id_rejected_outside_tests(monkeypatch, tmp_path):
     monkeypatch.setenv("AUTH_MODE", "single_user")
     monkeypatch.setitem(settings, "USER_DB_BASE_DIR", str(tmp_path / "user_dbs"))
-    monkeypatch.setattr(db_path_utils, "_is_test_context", lambda: False)
+    monkeypatch.setattr(db_path_utils, "is_test_context", lambda: False)
 
     with pytest.raises(ValueError, match="Invalid user_id"):
         DatabasePaths.get_user_base_directory("..")
@@ -107,7 +152,7 @@ def test_invalid_user_id_rejected_outside_tests(monkeypatch, tmp_path):
 def test_non_numeric_user_id_rejected_outside_tests(monkeypatch, tmp_path):
     monkeypatch.setenv("AUTH_MODE", "single_user")
     monkeypatch.setitem(settings, "USER_DB_BASE_DIR", str(tmp_path / "user_dbs"))
-    monkeypatch.setattr(db_path_utils, "_is_test_context", lambda: False)
+    monkeypatch.setattr(db_path_utils, "is_test_context", lambda: False)
 
     with pytest.raises(ValueError, match="Invalid user_id"):
         DatabasePaths.get_user_base_directory("user_abc")
@@ -116,7 +161,6 @@ def test_non_numeric_user_id_rejected_outside_tests(monkeypatch, tmp_path):
 def test_non_numeric_user_id_allowed_in_tests(monkeypatch, tmp_path):
     monkeypatch.setenv("AUTH_MODE", "single_user")
     monkeypatch.setitem(settings, "USER_DB_BASE_DIR", str(tmp_path / "user_dbs"))
-    monkeypatch.setattr(db_path_utils, "_is_test_context", lambda: True)
 
     user_dir = DatabasePaths.get_user_base_directory("user_abc")
     _expect_equal(user_dir.name, "user_abc", "test mode should preserve safe non-numeric user ids")
@@ -154,7 +198,6 @@ def test_user_db_base_dir_test_fallback_is_not_repo_local(monkeypatch):
     monkeypatch.delenv("USER_DB_BASE", raising=False)
     monkeypatch.setitem(settings, "USER_DB_BASE_DIR", None)
     monkeypatch.setitem(settings, "USER_DB_BASE", None)
-    monkeypatch.setattr(db_path_utils, "_is_test_context", lambda: True)
 
     repo_local_default = (Path.cwd() / "Databases" / "user_databases").resolve()
     resolved = DatabasePaths.get_user_db_base_dir()
@@ -176,7 +219,6 @@ def test_resolve_user_db_base_dir_matches_test_fallback_without_creating(monkeyp
     monkeypatch.setenv("TLDW_TEST_RUN_ID", f"readonly-{tmp_path.name}")
     monkeypatch.setitem(settings, "USER_DB_BASE_DIR", None)
     monkeypatch.setitem(settings, "USER_DB_BASE", None)
-    monkeypatch.setattr(db_path_utils, "_is_test_context", lambda: True)
 
     resolved = DatabasePaths.resolve_user_db_base_dir()
 
@@ -197,7 +239,6 @@ def test_user_db_base_dir_test_fallback_uses_unique_run_tag(monkeypatch):
     monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
     monkeypatch.setitem(settings, "USER_DB_BASE_DIR", None)
     monkeypatch.setitem(settings, "USER_DB_BASE", None)
-    monkeypatch.setattr(db_path_utils, "_is_test_context", lambda: True)
 
     resolved = DatabasePaths.get_user_db_base_dir()
 
@@ -228,7 +269,7 @@ def test_resolve_trusted_database_path_accepts_absolute_path_inside_project_root
     db_dir.mkdir(parents=True)
 
     monkeypatch.setattr(db_path_utils, "get_project_root", lambda: str(project_root))
-    monkeypatch.setattr(db_path_utils, "_is_test_context", lambda: False)
+    monkeypatch.setattr(db_path_utils, "is_test_context", lambda: False)
 
     resolved = db_path_utils.resolve_trusted_database_path(db_dir / "absolute.db")
 
@@ -249,7 +290,7 @@ def test_resolve_trusted_database_path_rejects_symlink_escape(monkeypatch, tmp_p
     (trusted_dir / "escape").symlink_to(outside_dir, target_is_directory=True)
 
     monkeypatch.setattr(db_path_utils, "get_project_root", lambda: str(project_root))
-    monkeypatch.setattr(db_path_utils, "_is_test_context", lambda: False)
+    monkeypatch.setattr(db_path_utils, "is_test_context", lambda: False)
 
     with pytest.raises(InvalidStoragePathError):
         db_path_utils.resolve_trusted_database_path(trusted_dir / "escape" / "users.db")
@@ -268,7 +309,7 @@ def test_resolve_trusted_database_path_rejects_symlinked_database_file(monkeypat
     (trusted_dir / "users.db").symlink_to(outside_db)
 
     monkeypatch.setattr(db_path_utils, "get_project_root", lambda: str(project_root))
-    monkeypatch.setattr(db_path_utils, "_is_test_context", lambda: False)
+    monkeypatch.setattr(db_path_utils, "is_test_context", lambda: False)
 
     with pytest.raises(InvalidStoragePathError):
         db_path_utils.resolve_trusted_database_path(trusted_dir / "users.db")
@@ -283,7 +324,6 @@ def test_resolve_trusted_database_path_accepts_symlink_alias_to_temp_root(monkey
     temp_alias.symlink_to(real_temp_root, target_is_directory=True)
 
     monkeypatch.setattr(db_path_utils, "get_project_root", lambda: str(project_root))
-    monkeypatch.setattr(db_path_utils, "_is_test_context", lambda: True)
     monkeypatch.setattr(db_path_utils.tempfile, "gettempdir", lambda: str(temp_alias))
 
     resolved = db_path_utils.resolve_trusted_database_path(temp_alias / "dbs" / "app.db")
@@ -300,7 +340,7 @@ def test_resolve_trusted_database_path_rejects_unresolved_home_prefix(monkeypatc
     project_root.mkdir()
 
     monkeypatch.setattr(db_path_utils, "get_project_root", lambda: str(project_root))
-    monkeypatch.setattr(db_path_utils, "_is_test_context", lambda: False)
+    monkeypatch.setattr(db_path_utils, "is_test_context", lambda: False)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
 
     with pytest.raises(InvalidStoragePathError):
@@ -313,7 +353,7 @@ def test_ensure_trusted_database_parent_dir_creates_missing_parent(monkeypatch, 
     target_path = project_root / "Databases" / "nested" / "app.db"
 
     monkeypatch.setattr(db_path_utils, "get_project_root", lambda: str(project_root))
-    monkeypatch.setattr(db_path_utils, "_is_test_context", lambda: False)
+    monkeypatch.setattr(db_path_utils, "is_test_context", lambda: False)
 
     resolved = db_path_utils.ensure_trusted_database_parent_dir(
         target_path,
@@ -330,7 +370,7 @@ def test_require_trusted_database_parent_exists_rejects_missing_parent(monkeypat
     target_path = project_root / "Databases" / "missing" / "app.db"
 
     monkeypatch.setattr(db_path_utils, "get_project_root", lambda: str(project_root))
-    monkeypatch.setattr(db_path_utils, "_is_test_context", lambda: False)
+    monkeypatch.setattr(db_path_utils, "is_test_context", lambda: False)
 
     with pytest.raises(ValueError, match="parent directory must already exist"):
         db_path_utils.require_trusted_database_parent_exists(
@@ -349,7 +389,6 @@ def test_require_trusted_database_parent_exists_accepts_symlink_alias_to_temp_ro
     (real_temp_root / "dbs").mkdir()
 
     monkeypatch.setattr(db_path_utils, "get_project_root", lambda: str(project_root))
-    monkeypatch.setattr(db_path_utils, "_is_test_context", lambda: True)
     monkeypatch.setattr(db_path_utils.tempfile, "gettempdir", lambda: str(temp_alias))
 
     resolved = db_path_utils.require_trusted_database_parent_exists(

@@ -9,6 +9,8 @@ tests cover transforming such exceptions into SSE error frames.
 from typing import Any, Dict, List, Type
 import pytest
 
+pytestmark = pytest.mark.usefixtures("no_live_network", "loopback_custom_openai_endpoints")
+
 
 class _FakeResponse:
     def __init__(self):
@@ -90,6 +92,8 @@ def test_adapter_midstream_error_raises(monkeypatch, adapter_path: str):
 
     adapter = Adapter()
     req: Dict[str, Any] = {"messages": [{"role": "user", "content": "hi"}], "model": "x", "api_key": "k", "stream": True}
+    if cls_name == "CustomOpenAIAdapter2":
+        req["base_url"] = "http://mock-custom-openai.local/v1"
 
     with pytest.raises(Exception) as ei:
         list(adapter.stream(req))

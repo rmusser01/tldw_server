@@ -12,7 +12,7 @@ from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import try_get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user
 from tldw_Server_API.app.api.v1.endpoints import workspaces as workspaces_endpoint
-from tldw_Server_API.app.api.v1.endpoints.workspaces_rate_limit_policy import WORKSPACES_READ_RATE_LIMIT
+from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import WORKSPACES_READ_RATE_LIMIT
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 
@@ -82,8 +82,8 @@ class _JobManagerDouble:
 @pytest.fixture
 def workspace_preview_db(tmp_path):
     db = CharactersRAGDB(db_path=str(tmp_path / "chacha.db"), client_id="user-1")
-    db.upsert_workspace("ws-preview", "Preview Workspace")
-    db.add_workspace_source(
+    db.workspace_store.upsert_workspace("ws-preview", "Preview Workspace")
+    db.workspace_store.add_workspace_source(
         "ws-preview",
         {
             "id": "src-ready",
@@ -95,7 +95,7 @@ def workspace_preview_db(tmp_path):
             "selected": True,
         },
     )
-    db.add_workspace_source(
+    db.workspace_store.add_workspace_source(
         "ws-preview",
         {
             "id": "src-pending",
@@ -106,7 +106,7 @@ def workspace_preview_db(tmp_path):
             "selected": True,
         },
     )
-    db.add_workspace_source(
+    db.workspace_store.add_workspace_source(
         "ws-preview",
         {
             "id": "src-missing",
@@ -231,8 +231,7 @@ def test_workspace_context_combines_sources_readiness_capabilities_and_preview_r
     monkeypatch,
 ):
     monkeypatch.setattr(
-        workspaces_endpoint,
-        "collect_workspace_service_capabilities",
+        "tldw_Server_API.app.core.Workspaces.service_capabilities.collect_workspace_service_capabilities",
         _provider_ready_service_capabilities,
         raising=True,
     )
@@ -276,8 +275,8 @@ def test_workspace_context_includes_attached_primary_root(
     monkeypatch,
 ):
     db = CharactersRAGDB(db_path=str(tmp_path / "project-context-chacha.db"), client_id="user-1")
-    db.upsert_workspace("ws-project-context", "Project Workspace")
-    db.upsert_workspace_primary_root(
+    db.workspace_store.upsert_workspace("ws-project-context", "Project Workspace")
+    db.workspace_store.upsert_workspace_primary_root(
         "ws-project-context",
         {
             "root_id": "root-1",
@@ -299,8 +298,7 @@ def test_workspace_context_includes_attached_primary_root(
         }
 
     monkeypatch.setattr(
-        workspaces_endpoint,
-        "collect_workspace_service_capabilities",
+        "tldw_Server_API.app.core.Workspaces.service_capabilities.collect_workspace_service_capabilities",
         _service_capabilities,
         raising=True,
     )
@@ -359,6 +357,7 @@ def test_workspace_context_filters_active_jobs_to_workspace_sources(
             "job_type": "workspace_source_ingest",
             "progress_percent": 55,
             "progress_message": "Chunking ready source",
+            "error_code": "unsafe/error code with spaces",
             "payload": {"workspace_id": "ws-preview", "media_id": 1},
         },
         {
@@ -407,6 +406,16 @@ def test_workspace_context_filters_active_jobs_to_workspace_sources(
     assert response.status_code == 200, response.text
     payload = response.json()
     assert [job["uuid"] for job in payload["active_jobs"]] == ["uuid-matched"]
+    assert payload["active_jobs"][0]["error_code"] is None
+
+
+@pytest.mark.unit
+def test_workspace_job_status_payload_truncates_safe_error_code() -> None:
+    safe_code = "a" * 200
+
+    payload = workspaces_endpoint._job_status_payload({"error_code": safe_code})
+
+    assert payload["error_code"] == "a" * 128
 
 
 @pytest.mark.integration
@@ -514,3 +523,57 @@ def test_workspace_source_preview_reports_missing_media(
     assert payload["content_available"] is False
     assert payload["unavailable_reason"] == "media_not_found"
     assert payload["readiness"]["text_extracted"] is False
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("workspace", "source", "version", "expected"),
+    [
+        ("ws-preview", "src-ready", 1, 200),
+        ("ws-preview", "src-ready", 7, 404),
+        ("ws-preview", "src-ready", 0, 422),
+        ("ws-preview", "foreign-source", 1, 404),
+        ("foreign-workspace", "src-ready", 1, 404),
+        ("removed-workspace", "src-ready", 1, 404),
+    ],
+)
+def test_workspace_pinned_preview_checks_membership_before_version_read(
+    workspace_preview_app,
+    workspace_preview_db,
+    workspace,
+    source,
+    version,
+    expected,
+):
+    if workspace == "removed-workspace":
+        workspace_preview_db.workspace_store.delete_workspace("ws-preview", workspace_preview_db.workspace_store.get_workspace("ws-preview")["version"])
+        workspace = "ws-preview"
+    db = _media_db()
+    calls = []
+
+    def get_version(media_id, version_number=None, include_content=True):
+        calls.append((media_id, version_number, include_content))
+        return {"version_number": 1, "content": "old snapshot"} if version_number == 1 else None
+
+    db.get_document_version = get_version
+    _install_overrides(workspace_preview_app, workspace_preview_db, db)
+    try:
+        with TestClient(workspace_preview_app, raise_server_exceptions=False) as client:
+            response = client.get(f"/api/v1/workspaces/{workspace}/sources/{source}/preview?version_number={version}")
+    finally:
+        _clear_overrides(workspace_preview_app)
+    assert response.status_code == expected, response.text
+    if expected == 200:
+        payload = response.json()
+        assert payload["document_version_number"] == 1
+        assert payload["text_preview"] == "old snapshot"
+        assert all(item["kind"] != "chunk" for item in payload["snippets"])
+    if (
+        expected in {200, 404}
+        and workspace == "ws-preview"
+        and source == "src-ready"
+        and workspace_preview_db.workspace_store.get_workspace(workspace)
+    ):
+        assert calls == [(1, version, True)]
+    else:
+        assert calls == []

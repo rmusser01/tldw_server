@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import {
   IMAGE_ATTACHMENT_MIME_TYPES,
   createImageDataUrl,
   inferImageAttachmentMimeType,
   normalizeImageDataUrlMime,
+  safeImageUrl,
   validateAndCreateImageDataUrl
 } from "../image-utils"
 
@@ -12,6 +13,54 @@ const ONE_PIXEL_PNG_BASE64 =
 const WEBP_HEADER_BASE64 = "UklGRhAAAABXRUJQVlA4IAAAAAA="
 
 describe("image utils", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it("normalizes absolute HTTP(S) image URLs to lowercase schemes", () => {
+    expect(safeImageUrl("HTTPS://example.com/a.png")).toBe(
+      "https://example.com/a.png"
+    )
+    expect(safeImageUrl("HTTP://example.com/a.png")).toBe(
+      "http://example.com/a.png"
+    )
+  })
+
+  it("preserves explicit relative image paths", () => {
+    expect(safeImageUrl("/images/a.png")).toBe("/images/a.png")
+    expect(safeImageUrl("./images/a.png")).toBe("./images/a.png")
+    expect(safeImageUrl("../images/a.png")).toBe("../images/a.png")
+  })
+
+  it("canonicalizes protocol-relative image URLs to HTTPS", () => {
+    expect(safeImageUrl("//cdn.example/a.png")).toBe(
+      "https://cdn.example/a.png"
+    )
+  })
+
+  it("rejects backslash-obfuscated network-path image URLs", () => {
+    expect(safeImageUrl("/\\cdn.example/a.png")).toBeNull()
+  })
+
+  it("makes bare relative image paths explicit", () => {
+    expect(safeImageUrl("images/a.png")).toBe("./images/a.png")
+  })
+
+  it("accepts valid raster image data", () => {
+    expect(safeImageUrl(ONE_PIXEL_PNG_BASE64)).toBe(
+      `data:image/png;base64,${ONE_PIXEL_PNG_BASE64}`
+    )
+  })
+
+  it("rejects non-image URL schemes", () => {
+    expect(safeImageUrl("javascript:alert(1)")).toBeNull()
+    expect(safeImageUrl("mailto:image@example.com")).toBeNull()
+  })
+
+  it("rejects SVG image data", () => {
+    expect(safeImageUrl("data:image/svg+xml;base64,PHN2Zy8+")).toBeNull()
+  })
+
   it("builds a data URL from valid base64 image content", () => {
     expect(createImageDataUrl(ONE_PIXEL_PNG_BASE64)).toBe(
       `data:image/png;base64,${ONE_PIXEL_PNG_BASE64}`
@@ -33,6 +82,23 @@ describe("image utils", () => {
     const malformed = `${"A".repeat(199999)}!`
     expect(() => createImageDataUrl(malformed)).not.toThrow()
     expect(createImageDataUrl(malformed)).toBeNull()
+  })
+
+  it("validates prebuilt data image URLs before returning them", () => {
+    expect(createImageDataUrl(`data:image/png;base64,${ONE_PIXEL_PNG_BASE64}`)).toBe(
+      `data:image/png;base64,${ONE_PIXEL_PNG_BASE64}`
+    )
+    expect(createImageDataUrl("data:image/svg+xml;base64,PHN2Zy8+")).toBeNull()
+    expect(createImageDataUrl("data:image/png,not-base64")).toBeNull()
+  })
+
+  it("rejects data image URLs that mix standard and URL-safe base64 alphabets", () => {
+    vi.stubGlobal(
+      "atob",
+      vi.fn(() => "\x89PNG\r\n\x1a\n")
+    )
+
+    expect(createImageDataUrl("data:image/png;base64,AAAA+___")).toBeNull()
   })
 
   it("returns an empty string when value is already a data URL", () => {

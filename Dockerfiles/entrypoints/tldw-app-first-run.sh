@@ -15,6 +15,9 @@ incoming_jobs_db_url="${JOBS_DB_URL:-}"
 incoming_database_url_override="${TLDW_DATABASE_URL_OVERRIDE:-}"
 incoming_jobs_db_url_override="${TLDW_JOBS_DB_URL_OVERRIDE:-}"
 
+unset AUTH_MODE SINGLE_USER_API_KEY DATABASE_URL JOBS_DB_URL
+unset TLDW_DATABASE_URL_OVERRIDE TLDW_JOBS_DB_URL_OVERRIDE
+
 PYTHON_BIN="${PYTHON_BIN:-}"
 if [ -z "$PYTHON_BIN" ]; then
   if command -v python3 >/dev/null 2>&1; then
@@ -74,6 +77,7 @@ load_env_file() {
   parsed_env_file="$(mktemp "${TMPDIR:-/tmp}/tldw-env.XXXXXX")"
   if "$PYTHON_BIN" - "$ENV_FILE" > "$parsed_env_file" <<'PY'
 import re
+import shlex
 import sys
 
 path = sys.argv[1]
@@ -95,13 +99,18 @@ try:
                     file=sys.stderr,
                 )
                 sys.exit(1)
-            if not line.strip() or line.lstrip().startswith("#"):
+            line = line.strip()
+            if not line or line.startswith("#"):
                 continue
+            if line.startswith("export "):
+                line = line[7:].lstrip()
             if "=" not in line:
                 print(f"[entrypoint] Invalid env line in {path}:{line_number}", file=sys.stderr)
                 sys.exit(1)
 
             key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip()
             if not key_re.match(key):
                 print(f"[entrypoint] Invalid env key in {path}:{line_number}: {key!r}", file=sys.stderr)
                 sys.exit(1)
@@ -112,16 +121,13 @@ try:
             if "\n" in value:
                 print(f"[entrypoint] Refusing env value with newline for key {key}", file=sys.stderr)
                 sys.exit(1)
-            print(f"{key}={value}")
+            print(f"export {key}={shlex.quote(value)}")
 except Exception as exc:
     print(f"[entrypoint] Failed to parse env file {path}: {exc}", file=sys.stderr)
     sys.exit(1)
 PY
   then
-    while IFS= read -r assignment || [ -n "$assignment" ]; do
-      [ -n "$assignment" ] || continue
-      export "$assignment"
-    done < "$parsed_env_file"
+    . "$parsed_env_file"
     rm -f "$parsed_env_file"
   else
     rm -f "$parsed_env_file"
@@ -156,7 +162,7 @@ has_existing_auth_state() {
 }
 
 count_existing_byok_payloads() {
-  python - <<'PY'
+  "$PYTHON_BIN" - <<'PY'
 import os
 import sqlite3
 import sys
@@ -270,6 +276,9 @@ if [ -n "$incoming_jobs_db_url_override" ]; then
 fi
 
 AUTH_MODE="${AUTH_MODE:-single_user}"
+if [ "$AUTH_MODE" = "multi_user" ]; then
+  process_env_multi_user=1
+fi
 database_url_derived=0
 jobs_db_url_derived=0
 if [ "$AUTH_MODE" = "multi_user" ]; then
@@ -379,7 +388,7 @@ done
 
 should_run_auth_init=0
 case "$*" in
-  *uvicorn*|*tldw_Server_API.app.main:app*)
+  *uvicorn*|*tldw_Server_API.app.main:app*|*tldw_Server_API.scripts.run_server_guarded_mcp*)
     should_run_auth_init=1
     ;;
 esac
@@ -390,7 +399,7 @@ if [ "$RUN_AUTH_INIT_ON_START" != "0" ] && [ "$should_run_auth_init" = "1" ]; th
   # --- Standard AuthNZ initialization (single_user and multi_user) ---
   if [ ! -f "$AUTH_MARKER_FILE" ]; then
     echo "[entrypoint] Running first-use auth initialization..."
-    if python -m tldw_Server_API.app.core.AuthNZ.initialize --non-interactive 2>&1; then
+    if "$PYTHON_BIN" -m tldw_Server_API.app.core.AuthNZ.initialize --non-interactive 2>&1; then
       touch "$AUTH_MARKER_FILE"
       echo "[entrypoint] Auth initialization complete."
     else
@@ -415,7 +424,7 @@ if [ "$RUN_AUTH_INIT_ON_START" != "0" ] && [ "$should_run_auth_init" = "1" ]; th
     if [ -n "${ADMIN_USERNAME:-}" ] && [ -n "${ADMIN_PASSWORD:-}" ]; then
       echo "[first-run] Creating initial admin user: $ADMIN_USERNAME"
       # Idempotent: exits 0 if user already exists
-      python -m tldw_Server_API.app.core.AuthNZ.create_admin \
+      "$PYTHON_BIN" -m tldw_Server_API.app.core.AuthNZ.create_admin \
         --username "$ADMIN_USERNAME" \
         --password "$ADMIN_PASSWORD" \
         ${ADMIN_EMAIL:+--email "$ADMIN_EMAIL"} \
@@ -426,7 +435,7 @@ if [ "$RUN_AUTH_INIT_ON_START" != "0" ] && [ "$should_run_auth_init" = "1" ]; th
     else
       # Check whether users exist; fail separately if account state cannot be verified.
       probe_err="$(mktemp)"
-      if has_users=$(python -c "
+      if has_users=$("$PYTHON_BIN" -c "
 import asyncio, sys
 async def check():
     try:

@@ -1,12 +1,22 @@
-import type { FlashcardsImportError, StructuredQaImportPreviewDraft } from "@/services/flashcards"
+import type {
+  FlashcardGenerationType,
+  FlashcardsImportError,
+  StructuredQaImportPreviewDraft
+} from "@/services/flashcards"
 import type { FlashcardsGenerateIntent } from "@/services/tldw/flashcards-generate-handoff"
+import type { SourceReviewFlashcardsIntent } from "@/services/tldw/source-review-handoff"
+import type { ServicePromptSnapshot } from "@/services/service-prompts"
 
 import { getUtf8ByteLength } from "../../utils/field-byte-limit"
 
 export interface ImportResultSummary {
+  status: "success" | "partial" | "validation-error" | "error"
+  title: string
+  detail: string
   imported: number
   skipped: number
   errors: FlashcardsImportError[]
+  detailsAvailable: boolean
 }
 
 export interface ImportedCardReference {
@@ -19,6 +29,7 @@ export interface GeneratedCardDraft {
   back: string
   tags: string[]
   model_type: "basic" | "basic_reverse" | "cloze"
+  generation_type?: FlashcardGenerationType | null
   notes?: string | null
   extra?: string | null
 }
@@ -40,7 +51,9 @@ export interface GenerateSourceContext {
 }
 
 export interface GeneratePanelProps {
+  generationScope?: ServicePromptSnapshot | null
   initialIntent?: FlashcardsGenerateIntent | null
+  sourceReviewIntent?: SourceReviewFlashcardsIntent | null
 }
 
 export type TransferActionStatus = "success" | "warning" | "error"
@@ -82,6 +95,11 @@ export const IMPORT_HELP_ANCHORS = {
 
 const positiveNumberOrNull = (value: unknown): number | null =>
   typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null
+
+const UNRESOLVED_TEMPLATE_TOKEN_PATTERN = /\{\{[^}]+\}\}/
+
+export const guardInterpolatedText = (value: string, fallback: string): string =>
+  UNRESOLVED_TEMPLATE_TOKEN_PATTERN.test(value) ? fallback : value
 
 export const normalizeImportLimits = (value: unknown): NormalizedImportLimits | null => {
   if (!value || typeof value !== "object") return null
@@ -167,6 +185,14 @@ export const normalizeGeneratedCards = (value: unknown): GeneratedCardDraft[] =>
           : modelTypeRaw === "basic_reverse"
             ? "basic_reverse"
             : "basic"
+      const generationTypeRaw = String(item.generation_type || model_type).toLowerCase()
+      const generation_type: GeneratedCardDraft["generation_type"] =
+        generationTypeRaw === "basic" ||
+        generationTypeRaw === "basic_reverse" ||
+        generationTypeRaw === "cloze" ||
+        generationTypeRaw === "true_false"
+          ? generationTypeRaw
+          : null
       const tagsRaw = item.tags
       const tags =
         Array.isArray(tagsRaw)
@@ -184,6 +210,7 @@ export const normalizeGeneratedCards = (value: unknown): GeneratedCardDraft[] =>
         back,
         tags,
         model_type,
+        generation_type,
         notes: typeof item.notes === "string" ? item.notes : null,
         extra: typeof item.extra === "string" ? item.extra : null
       }

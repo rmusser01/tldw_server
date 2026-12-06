@@ -239,9 +239,6 @@
   "header_omniSearchStartChat": {
     "message": "\"{{query}}\" പുതിയ ചാറ്റ് ആരംഭിക്കുക"
   },
-  "header_connectionCard.connectedCaption": {
-    "message": "ഓപ്ഷൻസിലും സൈഡ്പാനലിലും ചാറ്റും ടൂളുകളും ഇപ്പോൾ ലഭ്യമാണ്."
-  },
   "header_quickIngestQueuedAria": {
     "message": "{{label}} — {{count}} ഇനം ക്യൂ ചെയ്തിരിക്കുന്നു — പരിശോധിച്ച് പ്രോസസ്സ് ചെയ്യാൻ ക്ലിക്ക് ചെയ്യുക"
   },
@@ -537,7 +534,7 @@
     "message": "റിവ്യൂ കഴിഞ്ഞ് സംഭരിക്കുക"
   },
   "quickIngest_reviewBeforeStorage": {
-    "message": "സംരക്ഷിക്കുന്നതിന് മുമ്പ് റിവ്യൂ ചെയ്യുക"
+    "message": "സംരക്ഷിക്കുന്നതിന് മുമ്പ് വേർതിരിച്ച ഉള്ളടക്കം പരിശോധിക്കുക"
   },
   "quickIngest_reviewBeforeStorageHint": {
     "message": "ഇപ്പോൾ പ്രോസസ്സ് ചെയ്യുക, തുടർന്ന് നിങ്ങളുടെ സെർവറിൽ കമ്മിറ്റുചെയ്യുന്നതിന് മുമ്പ് ഡ്രാഫ്റ്റുകൾ ലോക്കലായി എഡിറ്റ് ചെയ്യുക."
@@ -2535,7 +2532,7 @@
     "message": "കുടുംബ സുരക്ഷ നിയന്ത്രണങ്ങളും സർവർ ഗാർഡ്റെയിലുകളും ഒരിടത്ത്."
   },
   "header_researchWorkspace": {
-    "message": "Research Workspace"
+    "message": "ഗവേഷണ വർക്ക്‌സ്‌പേസ്"
   },
   "omniSearch_searchError": {
     "message": "തിരയൽ പരാജയപ്പെട്ടു. വീണ്ടും ശ്രമിക്കുക."
@@ -2589,7 +2586,7 @@
     "message": "Document Workspace"
   },
   "header_modelPlayground": {
-    "message": "Model Playground"
+    "message": "മോഡൽ പ്ലേഗ്രൗണ്ട്"
   },
   "header_workflowEditor": {
     "message": "Workflow Editor"
@@ -2677,5 +2674,14 @@
   },
   "repo2txt_status_generated": {
     "message": "Generated output for {{count}} files ({{tokenCount}} tokens)."
+  },
+  "header_connectionCard_connectedCaption": {
+    "message": "ഓപ്ഷൻസിലും സൈഡ്പാനലിലും ചാറ്റും ടൂളുകളും ഇപ്പോൾ ലഭ്യമാണ്."
+  },
+  "notesSearch_offlineSaveUnavailable": {
+    "message": "നിങ്ങളുടെ അക്കൗണ്ടും പ്രാദേശിക സംഭരണവും സ്ഥിരീകരിക്കുന്നതുവരെ ഓഫ്‌ലൈൻ സേവ് ലഭ്യമല്ല. നിങ്ങളുടെ മാറ്റങ്ങൾ സേവ് ചെയ്യപ്പെടാതെ തുടരും."
+  },
+  "quickIngest_wizard_addPurpose": {
+    "message": "Add URLs or files. Saved items appear in Media. Knowledge readiness requires confirmed indexing; analysis and chunking settings alone do not confirm it."
   }
 }

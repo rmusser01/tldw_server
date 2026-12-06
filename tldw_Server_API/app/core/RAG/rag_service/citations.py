@@ -80,7 +80,9 @@ class AcademicCitationFormatter:
     def format_citation(
         self,
         metadata: dict[str, Any],
-        style: CitationStyle
+        style: CitationStyle,
+        *,
+        number: int = 1,
     ) -> str:
         """
         Format a citation according to the specified style.
@@ -88,6 +90,7 @@ class AcademicCitationFormatter:
         Args:
             metadata: Document metadata containing author, title, date, etc.
             style: Citation style to use
+            number: One-based position of an IEEE reference in the bibliography.
 
         Returns:
             Formatted citation string
@@ -101,7 +104,7 @@ class AcademicCitationFormatter:
         elif style == CitationStyle.HARVARD:
             return self._format_harvard(metadata)
         elif style == CitationStyle.IEEE:
-            return self._format_ieee(metadata)
+            return self._format_ieee(metadata, number)
         else:
             return self._format_generic(metadata)
 
@@ -539,7 +542,7 @@ class CitationGenerator:
 
             # Generate academic citation
             if source_meta:
-                academic_cite = self.formatter.format_citation(source_meta, style)
+                academic_cite = self.formatter.format_citation(source_meta, style, number=len(academic_citations) + 1)
                 academic_citations.append(academic_cite)
 
                 # Map source to chunks
@@ -796,6 +799,9 @@ class CitationGenerator:
         style: CitationStyle = CitationStyle.MLA,
         include_chunks: bool = True,
         max_citations: int = 10,
+        credential_runtime: Any = None,
+        llm_provider: Optional[str] = None,
+        llm_model: Optional[str] = None,
     ) -> tuple[DualCitationResult, Optional[Any]]:
         """
         Generate citations with evidence chain building.
@@ -807,6 +813,9 @@ class CitationGenerator:
             style: Academic citation style
             include_chunks: Whether to include chunk-level citations
             max_citations: Maximum number of citations
+            credential_runtime: Optional request-scoped provider credential runtime
+            llm_provider: Effective provider for evidence-chain extraction
+            llm_model: Effective model for evidence-chain extraction
 
         Returns:
             Tuple of (DualCitationResult, ChainBuildResult or None)
@@ -825,7 +834,16 @@ class CitationGenerator:
         try:
             from .evidence_chains import EvidenceChainBuilder
 
-            builder = EvidenceChainBuilder()
+            runtime_kwargs = (
+                {
+                    "credential_runtime": credential_runtime,
+                    "llm_provider": llm_provider,
+                    "llm_model": llm_model,
+                }
+                if credential_runtime is not None
+                else {}
+            )
+            builder = EvidenceChainBuilder(**runtime_kwargs)
             chain_result = await builder.build_chains(
                 query=query,
                 documents=documents,

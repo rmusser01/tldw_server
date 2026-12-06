@@ -394,7 +394,7 @@
     "storageServerDescription": "Armazenados no seu servidor tldw (recomendado para RAG e workspaces compartilhados).",
     "storageLocalDescription": "Mantidos apenas neste navegador; nenhum dado é gravado no servidor.",
     "storeAfterReview": "Salvar após revisão",
-    "reviewBeforeStorage": "Revisar antes de salvar",
+    "reviewBeforeStorage": "Revisar o conteúdo extraído antes de salvar",
     "reviewBeforeStorageHint": "Processe agora e depois edite os rascunhos localmente antes de enviá-los ao servidor.",
     "reviewEnabled": "Modo de revisão",
     "reviewStorageCap": "Rascunhos locais limitados a {{cap}}.",
@@ -488,7 +488,8 @@
     "collapseSidebar": "Recolher barra lateral",
     "titlePlaceholder": "Título",
     "keywordsEditorPlaceholder": "Palavras-chave (tags)",
-    "tagsHelp": "Palavras-chave ajudam você a encontrar esta nota usando o filtro de palavras-chave à esquerda."
+    "tagsHelp": "Palavras-chave ajudam você a encontrar esta nota usando o filtro de palavras-chave à esquerda.",
+    "offlineSaveUnavailable": "O salvamento offline não está disponível até que sua conta e o armazenamento local sejam confirmados. Suas alterações permanecem sem salvar."
   },
   "tts": {
     "playground": "Playground de TTS"

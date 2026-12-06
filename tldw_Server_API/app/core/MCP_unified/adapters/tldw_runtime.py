@@ -21,6 +21,10 @@ from tldw_Server_API.app.core.Infrastructure.redis_factory import create_async_r
 from tldw_Server_API.app.core.MCP_unified.auth.authnz_rbac import get_rbac_policy
 from tldw_Server_API.app.core.MCP_unified.auth.jwt_manager import get_jwt_manager
 from tldw_Server_API.app.core.MCP_unified.auth.rate_limiter import get_rate_limiter
+from tldw_Server_API.app.core.MCP_unified.interfaces.model_completion import (
+    ManagedModelCompletionPort,
+    ModelCompletionPortSettings,
+)
 from tldw_Server_API.app.core.MCP_unified.interfaces.runtime import (
     AuthenticatedIdentity,
     MCPRuntimeDependencies,
@@ -110,7 +114,7 @@ class TldwToolCatalogProvider:
         metadata: dict[str, Any],
         strict: bool,
     ) -> set[str] | None:
-        """Return tool names for a catalog identifier or name, preserving legacy fallback semantics."""
+        """Return raw catalog lookup results; the protocol applies fallback policy."""
         try:
             from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
             from tldw_Server_API.app.services.admin_tool_catalog_service import (
@@ -226,6 +230,7 @@ class TldwServerAuthProvider:
     ) -> AuthenticatedIdentity | None:
         """Authenticate an AuthNZ websocket bearer token and project identity data."""
         try:
+            from fastapi import HTTPException
             from starlette.requests import Request
 
             from tldw_Server_API.app.core.AuthNZ.exceptions import (
@@ -235,6 +240,7 @@ class TldwServerAuthProvider:
             from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
                 verify_jwt_and_fetch_user,
             )
+            from tldw_Server_API.app.core.exceptions import InactiveUserError
         except _TLDW_RUNTIME_ADAPTER_EXCEPTIONS as exc:
             logger.debug(
                 "MCP AuthNZ websocket dependencies unavailable: {}",
@@ -266,7 +272,8 @@ class TldwServerAuthProvider:
 
         try:
             user = await verify_jwt_and_fetch_user(Request(scope), token)
-        except (InvalidTokenError, TokenExpiredError) as exc:
+        # HTTPException: a dead token (401) or a locked account (423); either closes the socket 1008.
+        except (InvalidTokenError, TokenExpiredError, HTTPException, InactiveUserError) as exc:
             logger.debug(
                 "MCP AuthNZ websocket token authentication failed closed: {}",
                 exc.__class__.__name__,
@@ -281,11 +288,20 @@ class TldwServerAuthProvider:
         user_id = str(getattr(user, "id", None) or "")
         if not user_id:
             return None
-        return AuthenticatedIdentity(
-            user_id=user_id,
-            roles=list(getattr(user, "roles", []) or []),
-            permissions=list(getattr(user, "permissions", []) or []),
-        )
+        try:
+            return AuthenticatedIdentity(
+                user_id=user_id,
+                roles=list(getattr(user, "roles", []) or []),
+                permissions=list(getattr(user, "permissions", []) or []),
+                active_org_id=getattr(user, "active_org_id", None),
+                active_team_id=getattr(user, "active_team_id", None),
+            )
+        except _TLDW_RUNTIME_ADAPTER_EXCEPTIONS as exc:
+            logger.debug(
+                "MCP AuthNZ websocket identity projection failed closed: {}",
+                exc.__class__.__name__,
+            )
+            return None
 
     async def validate_api_key(
         self,
@@ -342,19 +358,18 @@ class TldwPermissionSeeder:
     """Seed MCP compatibility permissions through the current AuthNZ database."""
 
     async def seed_default_tool_permissions(self) -> None:
-        """Ensure the legacy wildcard tool execution permission exists."""
+        """Ensure MCP startup permissions and default role grants exist."""
         from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
-        from tldw_Server_API.app.services.admin_roles_permissions_service import (
-            ensure_permission,
+        from tldw_Server_API.app.core.AuthNZ.rbac_seed import (
+            ensure_baseline_rbac_seed,
         )
 
         pool = await get_db_pool()
-        async with pool.acquire() as conn:
-            await ensure_permission(
+        async with pool.transaction() as conn:
+            await ensure_baseline_rbac_seed(
                 conn,
-                "tools.execute:*",
-                "Wildcard tool execution",
-                category="tools",
+                include_mcp_permissions=True,
+                is_postgres=callable(getattr(conn, "fetch", None)),
             )
 
 
@@ -445,12 +460,24 @@ def _to_tldw_circuit_breaker_config(config: Any) -> CircuitBreakerConfig:
         success_threshold=config.success_threshold,
         category=config.category,
         service=config.service,
+        expected_exception=config.expected_exception,
     )
 
 
 def create_tldw_circuit_breaker(*, name: str, config: Any) -> CircuitBreaker:
     """Create a tldw_server circuit breaker for an MCP module."""
     return CircuitBreaker(name=name, config=_to_tldw_circuit_breaker_config(config))
+
+
+def _build_tldw_model_completion_port(
+    settings: ModelCompletionPortSettings,
+) -> ManagedModelCompletionPort:
+    """Load host completion composition only when a port is explicitly requested."""
+    from tldw_Server_API.app.core.MCP_unified.adapters.model_completion.factory import (
+        build_tldw_model_completion_port,
+    )
+
+    return build_tldw_model_completion_port(settings)
 
 
 def build_default_runtime_dependencies() -> MCPRuntimeDependencies:
@@ -484,4 +511,5 @@ def build_default_runtime_dependencies() -> MCPRuntimeDependencies:
         policy_context_provider=TldwPolicyContextProvider(),
         environment_flags_provider=TldwEnvironmentFlagsProvider(),
         websocket_stream_factory=TldwWebSocketStreamFactory(),
+        model_completion_port_factory=_build_tldw_model_completion_port,
     )

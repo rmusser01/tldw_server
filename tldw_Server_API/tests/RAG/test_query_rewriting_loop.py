@@ -19,6 +19,7 @@ from tldw_Server_API.app.core.RAG.rag_service.query_features import (
     QueryIntent,
     QueryComplexity,
 )
+import tldw_Server_API.app.core.RAG.rag_service.query_features as query_features_module
 
 
 @dataclass
@@ -32,6 +33,38 @@ class MockDocument:
     def __post_init__(self):
         if self.metadata is None:
             self.metadata = {}
+
+
+@pytest.mark.parametrize(
+    ("query", "references", "expected"),
+    [
+        (
+            "1999, (2024), 1999. item 199900 / sku2024 / 2024_id / 20",
+            ["1999", "2024", "1999"],
+            "[time], ([time]), [time]. item 199900 / sku2024 / 2024_id / 20",
+        ),
+        (
+            "march, today and last week; marching todayish",
+            ["march", "today", "last week"],
+            "[time], [time] and [time]; marching todayish",
+        ),
+        (
+            'search "id" in 1999; id2024',
+            ["1999"],
+            'search "[entity]" in [time]; id2024',
+        ),
+        (
+            "search Acme in 1999; part Acme2024",
+            ["1999"],
+            "search [entity] in [time]; part Acme2024",
+        ),
+    ],
+)
+def test_generalization_changes_only_recognized_time_spans(query, references, expected):
+    rewriter = QueryRewriter()
+    assert rewriter.analyzer.analyze_query(query).temporal_refs == references
+    rewrite, = rewriter.rewrite_query(query, strategies=["generalize"])
+    assert rewrite.rewritten_query == expected
 
 
 class TestQueryRewriterImproveForRetrieval:
@@ -75,6 +108,25 @@ class TestQueryRewriterImproveForRetrieval:
         assert len(rewrites) > 0
         # All should be improve_for_retrieval type
         assert all(r.rewrite_type == "improve_for_retrieval" for r in rewrites)
+
+    def test_improve_for_retrieval_without_wordnet_still_rewrites(self, monkeypatch, rewriter):
+        """WordNet-free test environments still get a deterministic retrieval rewrite."""
+        class _MissingWordnet:
+            def synsets(self, _term):
+                raise LookupError("wordnet unavailable")
+
+        monkeypatch.setattr(query_features_module, "wordnet", _MissingWordnet())
+
+        rewrites = rewriter.rewrite_query(
+            "what is machine learning",
+            strategies=["improve_for_retrieval"],
+        )
+
+        assert any(
+            rewrite.rewritten_query == "machine learning"
+            and rewrite.explanation == "Generated keyword-focused fallback rewrite"
+            for rewrite in rewrites
+        )
 
     def test_improve_for_retrieval_with_failed_docs(self, rewriter, sample_failed_docs):
         """Test that improve_for_retrieval uses entities from failed docs."""

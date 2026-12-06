@@ -8,9 +8,9 @@ from typing import Any
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.Personalization.companion_derivations import derive_companion_knowledge_cards
+from tldw_Server_API.app.core.Personalization.companion_derivations import refresh_companion_knowledge_cards
 from tldw_Server_API.app.core.Personalization.companion_user_ids import (
-    resolve_companion_storage_user_id,
+    resolve_existing_companion_storage_user_id,
 )
 
 
@@ -43,7 +43,7 @@ def _resolve_personalization_db(
     """Return the provided personalization DB or open the default DB for the user."""
     if personalization_db is not None:
         return personalization_db
-    storage_user_id = resolve_companion_storage_user_id(user_id)
+    storage_user_id = resolve_existing_companion_storage_user_id(user_id)
     return PersonalizationDB.for_user(storage_user_id)
 
 
@@ -127,11 +127,13 @@ def rebuild_companion_scope(
     rebuilt_counts = _empty_counts()
 
     if normalized_scope == "knowledge":
-        deleted_counts["knowledge"] = db.delete_companion_knowledge_cards(normalized_user_id)
-        cards = derive_companion_knowledge_cards(db, user_id=normalized_user_id)
-        for card in cards:
-            db.upsert_companion_knowledge_card(user_id=normalized_user_id, **card)
-        rebuilt_counts["knowledge"] = len(cards)
+        with db.transaction(immediate=True) as conn:
+            deleted_counts["knowledge"], rebuilt_counts["knowledge"] = refresh_companion_knowledge_cards(
+                db,
+                conn,
+                user_id=normalized_user_id,
+                now=now,
+            )
     elif normalized_scope == "reflections":
         from tldw_Server_API.app.core.Personalization.companion_reflection_jobs import (
             run_companion_reflection_job,

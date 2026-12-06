@@ -1,14 +1,11 @@
 # Utils.py
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
 import mimetypes
 import os
 import re
-import tempfile
-import time
 import unicodedata
 import uuid
 import zipfile
@@ -63,10 +60,20 @@ from tldw_Server_API.app.core.http_client import RetryPolicy, download, fetch
 logging = logger
 
 def extract_text_from_segments(segments, include_timestamps=True):
-    logger.trace(f"Segments received: {segments}")
+    """Extract transcript text from nested segment structures without logging raw content."""
+    def _describe_segment_shape(data):
+        """Summarize segment container shape for redacted diagnostic logs."""
+        if isinstance(data, list):
+            return f"list length={len(data)}"
+        if isinstance(data, dict):
+            return f"dict keys={len(data)}"
+        return type(data).__name__
+
+    logger.trace(f"Segments received: type={type(segments).__name__}, shape={_describe_segment_shape(segments)}")
     logger.trace(f"Type of segments: {type(segments)}")
 
     def _format_seconds_value(value):
+        """Format numeric timestamp values without unnecessary trailing zeros."""
         try:
             number = float(value)
         except (TypeError, ValueError):
@@ -76,6 +83,7 @@ def extract_text_from_segments(segments, include_timestamps=True):
         return f"{number:.2f}".rstrip("0").rstrip(".")
 
     def extract_text_recursive(data):
+        """Walk nested segment data and collect transcript text entries."""
         results = []
         if isinstance(data, dict):
             if 'Text' in data and isinstance(data['Text'], str):
@@ -100,7 +108,10 @@ def extract_text_from_segments(segments, include_timestamps=True):
     if pieces:
         return '\n'.join(pieces)
 
-    logging.error(f"Unable to extract text from segments: {segments}")
+    logger.error(
+        f"Unable to extract text from segments: type={type(segments).__name__}, "
+        f"shape={_describe_segment_shape(segments)}"
+    )
     return "Error: Unable to extract transcription"
 
 #
@@ -129,7 +140,6 @@ def cleanup_downloads():
 #######################################################################################################################
 # Config loading
 #
-
 
 
 def get_project_root() -> str:
@@ -191,6 +201,7 @@ def get_project_relative_path(relative_path: str | os.PathLike[AnyStr]) -> str:
     return path
 
 def get_chromadb_path():
+    """Return the project-local ChromaDB storage path."""
     path = os.path.join(get_project_root(), 'Databases', 'chroma_db')
     logging.trace(f"ChromaDB path: {path}")
     return path
@@ -225,10 +236,8 @@ global_search_engines = [
 openai_tts_voices = ["alloy", "echo", "fable", "onyx", "nova", "shimmer"]
 
 
-
-
-
 def format_api_name(api):
+    """Return a display name for a configured API provider key."""
     name_mapping = {
         "openai": "OpenAI",
         "anthropic": "Anthropic",
@@ -264,6 +273,7 @@ def format_api_name(api):
 # logging.basicConfig(filename='debug-runtime.log', encoding='utf-8', level=logging.DEBUG)
 
 def format_metadata_as_text(metadata):
+    """Format media metadata mappings into a human-readable multi-line summary."""
     if not metadata:
         return "No metadata available"
 
@@ -312,6 +322,7 @@ def format_metadata_as_text(metadata):
 
 
 def convert_to_seconds(time_str):
+    """Convert seconds or HH:MM:SS-like duration values to whole seconds."""
     if not time_str:
         return 0
 
@@ -320,6 +331,7 @@ def convert_to_seconds(time_str):
         return 0
 
     def _as_int(value: float) -> int:
+        """Round a non-negative duration component to an integer second."""
         if value < 0:
             raise ValueError("Time values must be non-negative")
         quantized = Decimal(str(value)).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
@@ -361,16 +373,6 @@ def convert_to_seconds(time_str):
     raise ValueError(f"Invalid time format '{time_str}'")
 
 
-def truncate_content(content: str | None, max_length: int = 200) -> str | None:
-    """Truncate content to the specified maximum length with ellipsis."""
-    if not content:
-        return content
-
-    if len(content) <= max_length:
-        return content
-
-    return content[:max_length - 3] + "..."
-
 #
 # End of Misc-Functions
 #######################################################################################################################
@@ -380,6 +382,7 @@ def truncate_content(content: str | None, max_length: int = 200) -> str | None:
 #
 # File-saving Function Definitions
 def save_to_file(video_urls, filename):
+    """Write a list of video URLs to a newline-delimited text file."""
     with open(filename, 'w') as file:
         file.write('\n'.join(video_urls))
     logging.info(f"Video URLs saved to {filename}")
@@ -457,7 +460,7 @@ def smart_download(url: str, tmp_dir: Path) -> Path:
 
 
 def download_file(url, dest_path, expected_checksum=None, max_retries=3, delay=5):
-    dest_path + '.tmp'
+    """Download a URL to disk with retries, resume support, and optional checksum validation."""
     dest_dir = os.path.dirname(dest_path)
     if dest_dir:
         os.makedirs(dest_dir, exist_ok=True)
@@ -497,6 +500,7 @@ def download_file_if_missing(url: str, local_path: str) -> None:
         raise
 
 def create_download_directory(title):
+    """Create and return a sanitized Results subdirectory for downloaded media."""
     base_dir = "Results"
     # Remove characters that are illegal in Windows filenames and normalize
     safe_title = normalize_title(title, preserve_spaces=False)
@@ -511,6 +515,7 @@ def create_download_directory(title):
 
 
 def safe_read_file(file_path):
+    """Read a text file using detected or fallback encodings, returning an error string on failure."""
     encodings = ['utf-8', 'utf-16', 'ascii', 'latin-1', 'iso-8859-1', 'cp1252', 'utf-8-sig']
 
     logging.info(f"Attempting to read file: {file_path}")
@@ -530,21 +535,40 @@ def safe_read_file(file_path):
         logging.warning(f"File is empty: {file_path}")
         return ""
 
-    # Use chardet to detect the encoding
-    detected = chardet.detect(raw_data)
-    if detected['encoding'] is not None:
-        encodings.insert(0, detected['encoding'])
-        logging.info(f"Detected encoding: {detected['encoding']}")
+    def _printable_ratio(sample: str) -> float:
+        # Sampled on a bounded prefix (was a per-character Python loop over
+        # the whole document, re-run per encoding attempt).
+        sample = sample[:8192]
+        if not sample:
+            return 0.0
+        return sum(c.isprintable() or c in "\n\r\t" for c in sample) / len(sample)
+
+    # Fast path: utf-8 (or utf-8-sig when a BOM is present) with a clean prefix
+    # short-circuits detection entirely.
+    fast_encoding = "utf-8-sig" if raw_data.startswith(b"\xef\xbb\xbf") else "utf-8"
+    try:
+        decoded_content = raw_data.decode(fast_encoding)
+        if decoded_content and _printable_ratio(decoded_content) > 0.90:
+            return decoded_content
+    except UnicodeDecodeError:
+        pass
+
+    # Detection on a bounded prefix only (chardet scans everything given;
+    # 64KB is ample for encoding detection).
+    detected = chardet.detect(raw_data[:65536])
+    detected_enc = detected.get('encoding') if isinstance(detected, dict) else None
+    if detected_enc is not None:
+        encodings = [detected_enc] + [e for e in encodings if e.lower() != detected_enc.lower()]
+        logging.info(f"Detected encoding: {detected_enc}")
 
     for encoding in encodings:
         logging.info(f"Trying encoding: {encoding}")
         try:
             decoded_content = raw_data.decode(encoding)
-            # Check if the content is mostly printable
             if not decoded_content:
                 logging.info(f"Decoded content empty with encoding {encoding}, trying next")
                 continue
-            if sum(c.isprintable() for c in decoded_content) / len(decoded_content) > 0.90:
+            if _printable_ratio(decoded_content) > 0.90:
                 logging.info(f"Successfully decoded file with encoding: {encoding}")
                 return decoded_content
         except UnicodeDecodeError:
@@ -576,19 +600,6 @@ def generate_unique_filename(base_path, base_filename):
     return filename
 
 
-def generate_unique_identifier(file_path):
-    filename = os.path.basename(file_path)
-    timestamp = int(time.time())
-
-    # Generate a hash of the file content
-    hasher = hashlib.md5(usedforsecurity=False)
-    with open(file_path, 'rb') as f:
-        for block in iter(lambda: f.read(1024 * 1024), b''):
-            hasher.update(block)
-    content_hash = hasher.hexdigest()[:8]  # Use first 8 characters of the hash
-
-    return f"local:{timestamp}:{content_hash}:{filename}"
-
 #
 # End of UUID-Functions
 #######################################################################################################################
@@ -599,19 +610,8 @@ def generate_unique_identifier(file_path):
 # Sanitization/Verification Functions
 
 # Helper function to validate URL format
-def is_valid_url(url: str) -> bool:
-    regex = re.compile(
-        r'^(?:http|ftp)s?://'  # http:// or https://
-        r'(?:(?:[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?\.)+(?:[A-Z]{2,6}\.?|[A-Z0-9-]{2,}\.?)|'  # domain...
-        r'localhost|'  # localhost...
-        r'\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}|'  # ...or ipv4
-        r'\[?[A-F0-9]*:[A-F0-9:]+\]?)'  # ...or ipv6
-        r'(?::\d+)?'  # optional port
-        r'(?:/?|[/?]\S+)$', re.IGNORECASE)
-    return re.match(regex, url) is not None
-
-
 def verify_checksum(file_path, expected_checksum):
+    """Return whether a file's SHA-256 digest matches the expected checksum."""
     sha256_hash = hashlib.sha256()
     with open(file_path, 'rb') as f:
         for byte_block in iter(lambda: f.read(4096), b''):
@@ -620,6 +620,7 @@ def verify_checksum(file_path, expected_checksum):
 
 
 def normalize_title(title, preserve_spaces=False):
+    """Normalize a title into a filesystem-safe ASCII name."""
     # Normalize the string to 'NFKD' form and encode to 'ascii' ignoring non-ascii characters
     title = unicodedata.normalize('NFKD', title).encode('ascii', 'ignore').decode('ascii')
 
@@ -642,6 +643,7 @@ def normalize_title(title, preserve_spaces=False):
 
 
 def clean_youtube_url(url):
+    """Remove playlist query parameters from a YouTube URL."""
     parsed_url = urlparse(url)
     query_params = parse_qs(parsed_url.query)
     if 'list' in query_params:
@@ -696,6 +698,7 @@ def sanitize_filename(filename, *, max_total_length: int | None = None, extensio
 
 
 def format_transcription(content):
+    """Convert escaped transcript newlines into simple HTML line breaks."""
     # Replace '\n' with actual line breaks
     content = content.replace('\\n', '\n')
     # Split the content by newlines first
@@ -735,6 +738,7 @@ def sanitize_user_input(message):
     return message
 
 def format_file_path(file_path, fallback_path=None):
+    """Return an existing file path, falling back to an alternate path when available."""
     if file_path and os.path.exists(file_path):
         logging.debug(f"File exists: {file_path}")
         return file_path
@@ -752,86 +756,11 @@ def format_file_path(file_path, fallback_path=None):
 
 #######################################################################################################################
 #
-# DB Config Loading
-
-
-def get_db_config():
-    """DEPRECATED: Use tldw_Server_API.app.core.DB_Management.DB_Manager.get_db_config instead.
-
-    This thin wrapper forwards to the canonical DB manager to avoid drift.
-    """
-    logging.warning(
-        "Utils.get_db_config() is deprecated; use DB_Management.DB_Manager.get_db_config() instead."
-    )
-    try:
-        from tldw_Server_API.app.core.DB_Management.DB_Manager import get_db_config as _dbm_get
-        return _dbm_get()
-    except (AttributeError, ImportError, ModuleNotFoundError, OSError, RuntimeError, TypeError, ValueError) as e:
-        logging.exception(f"Failed to delegate to DB_Manager.get_db_config: {e}")
-        # Preserve a minimal, safe default
-        try:
-            from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-            default_sqlite = str(DatabasePaths.get_media_db_path(DatabasePaths.get_single_user_id()))
-        except (AttributeError, ImportError, ModuleNotFoundError, OSError, RuntimeError, TypeError, ValueError) as exc:
-            logging.exception(f"Failed to resolve default SQLite path via DatabasePaths: {exc}")
-            raise
-        return {
-            'type': 'sqlite',
-            'sqlite_path': default_sqlite,
-            'elasticsearch_host': 'localhost',
-            'elasticsearch_port': 9200,
-        }
-
-#
-# End of DB Config Loading
-#######################################################################################################################
-
-
-#######################################################################################################################
-#
 # File Handling Functions
 
-# Track temp files for cleanup
-temp_files = []
-
-def save_temp_file(file):
-    global temp_files
-    temp_dir = tempfile.gettempdir()
-
-    original_name = getattr(file, "name", "") or ""
-    safe_name = os.path.basename(original_name)
-    stem, ext = os.path.splitext(safe_name)
-    if not stem:
-        stem = "upload"
-    unique_name = f"{stem}_{uuid.uuid4().hex}{ext}"
-
-    temp_path = os.path.join(temp_dir, unique_name)
-    if hasattr(file, "seek"):
-        with contextlib.suppress(OSError, RuntimeError, ValueError):
-            file.seek(0)
-    data = file.read()
-    if isinstance(data, str):
-        data = data.encode('utf-8')
-    with open(temp_path, 'wb') as f:
-        f.write(data)
-    if hasattr(file, "seek"):
-        with contextlib.suppress(OSError, RuntimeError, ValueError):
-            file.seek(0)
-    temp_files.append(temp_path)
-    return temp_path
-
-def cleanup_temp_files():
-    global temp_files
-    for file_path in temp_files:
-        if os.path.exists(file_path):
-            try:
-                os.remove(file_path)
-                logging.info(f"Removed temporary file: {file_path}")
-            except OSError as e:
-                logging.exception(f"Failed to remove temporary file {file_path}: {e}")
-    temp_files.clear()
 
 def generate_unique_id():
+    """Return a unique uploaded-file identifier."""
     return f"uploaded_file_{uuid.uuid4()}"
 
 class FileProcessor:
@@ -927,6 +856,7 @@ class ZipValidator:
 
     @staticmethod
     def _is_malicious_zip_path(filename: str) -> bool:
+        """Return whether a zip entry path attempts absolute or parent traversal."""
         normalized = filename.replace("\\", "/")
         if normalized.startswith("/") or normalized.startswith("//"):
             return True
@@ -988,6 +918,7 @@ class ZipValidator:
             return False, f"Error processing zip file: {str(e)}", []
 
 def format_text_with_line_breaks(text):
+    """Insert HTML line breaks after sentence-ending punctuation."""
     # Split the text into sentences and add line breaks
     sentences = text.replace('. ', '.<br>').replace('? ', '?<br>').replace('! ', '!<br>')
     return sentences
@@ -1063,15 +994,13 @@ def extract_media_id_from_result_string(result_msg: str | None) -> str | None:
         return None
 
 def is_valid_date(date_string): # Placeholder
+    """Return whether a string is a YYYY-MM-DD date."""
     try:
         datetime.strptime(date_string, '%Y-%m-%d')
         return True
     except ValueError:
         return False
 
-
-def get_user_database_path():
-    return None
 
 #
 # End of Utils.py

@@ -1,14 +1,18 @@
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
+
 import pytest
 from fastapi import HTTPException, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from starlette.requests import Request
 
 from tldw_Server_API.app.api.v1.API_Deps import auth_deps
-from tldw_Server_API.app.core.AuthNZ import auth_principal_resolver
-from tldw_Server_API.app.core.AuthNZ import User_DB_Handling
-from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
-from tldw_Server_API.app.core.AuthNZ.jwt_service import JWTService, reset_jwt_service
+from tldw_Server_API.app.core.AuthNZ import User_DB_Handling, auth_principal_resolver
+from tldw_Server_API.app.core.AuthNZ.jwt_service import JWTService
 from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+from tldw_Server_API.app.core.AuthNZ.single_user_session import SingleUserSessionIdentity
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import get_request_user
+from tldw_Server_API.app.core.Utils.app_services import app_services
 
 
 def _build_request(headers: dict[str, str], client_host: str = "127.0.0.1") -> Request:
@@ -25,11 +29,121 @@ def _build_request(headers: dict[str, str], client_host: str = "127.0.0.1") -> R
 
 
 @pytest.mark.asyncio
+async def test_get_auth_principal_accepts_single_user_cookie_session(monkeypatch):
+    monkeypatch.setenv("AUTH_MODE", "single_user")
+    monkeypatch.setenv("SINGLE_USER_API_KEY", "tldw_test_key_123456")
+    monkeypatch.setenv("SINGLE_USER_FIXED_ID", "1")
+    reset_settings()
+
+    identity = SingleUserSessionIdentity(
+        session_id=41,
+        user_id=1,
+        expires_at=datetime.now(timezone.utc) + timedelta(days=1),
+    )
+    validate = AsyncMock(return_value=identity)
+    monkeypatch.setattr(
+        auth_principal_resolver,
+        "validate_single_user_session",
+        validate,
+        raising=False,
+    )
+    request = _build_request({"Cookie": "tldw_single_user_session=opaque"})
+
+    principal = await auth_principal_resolver.get_auth_principal(request)
+
+    assert principal.kind == "user"
+    assert principal.subject == "single_user"
+    assert principal.token_type == "single_user_session"
+    assert request.state.single_user_session_id == 41
+    assert request.state.user_id == 1
+    validate.assert_awaited_once_with(request)
+    reset_settings()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "credential_header",
+    [
+        {"X-API-KEY": "tldw_test_key_123456"},
+        {"Authorization": "Bearer tldw_test_key_123456"},
+    ],
+)
+async def test_explicit_credentials_take_precedence_over_cookie_session(
+    monkeypatch,
+    credential_header,
+):
+    monkeypatch.setenv("AUTH_MODE", "single_user")
+    monkeypatch.setenv("SINGLE_USER_API_KEY", "tldw_test_key_123456")
+    monkeypatch.setenv("SINGLE_USER_FIXED_ID", "1")
+    reset_settings()
+
+    validate = AsyncMock()
+    monkeypatch.setattr(
+        auth_principal_resolver,
+        "validate_single_user_session",
+        validate,
+        raising=False,
+    )
+    request = _build_request(
+        {**credential_header, "Cookie": "tldw_single_user_session=opaque"}
+    )
+
+    principal = await auth_principal_resolver.get_auth_principal(request)
+
+    assert principal.token_type == "api_key"
+    validate.assert_not_awaited()
+    reset_settings()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "credential_header",
+    [
+        {"Authorization": "Basic dXNlcjpwYXNz"},
+        {"Authorization": "Bearer"},
+        {"Authorization": "Bearer   "},
+        {"X-API-KEY": "   "},
+    ],
+)
+async def test_present_invalid_explicit_credentials_do_not_fall_back_to_cookie(
+    monkeypatch,
+    credential_header,
+):
+    monkeypatch.setenv("AUTH_MODE", "single_user")
+    monkeypatch.setenv("SINGLE_USER_API_KEY", "tldw_test_key_123456")
+    monkeypatch.setenv("SINGLE_USER_FIXED_ID", "1")
+    reset_settings()
+
+    identity = SingleUserSessionIdentity(
+        session_id=41,
+        user_id=1,
+        expires_at=datetime.now(timezone.utc) + timedelta(days=1),
+    )
+    validate = AsyncMock(return_value=identity)
+    monkeypatch.setattr(
+        auth_principal_resolver,
+        "validate_single_user_session",
+        validate,
+        raising=False,
+    )
+    request = _build_request(
+        {**credential_header, "Cookie": "tldw_single_user_session=opaque"}
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await auth_principal_resolver.get_auth_principal(request)
+
+    assert exc.value.status_code == 401
+    validate.assert_not_awaited()
+    reset_settings()
+
+
+@pytest.mark.asyncio
 async def test_get_auth_principal_accepts_service_token(monkeypatch):
     monkeypatch.setenv("AUTH_MODE", "multi_user")
     monkeypatch.setenv("JWT_SECRET_KEY", "test-service-secret-1234567890-abcdef")
     reset_settings()
-    reset_jwt_service()
+    app_services().jwt_service = None
 
     jwt_service = JWTService()
     token = jwt_service.create_service_account_token(
@@ -45,7 +159,7 @@ async def test_get_auth_principal_accepts_service_token(monkeypatch):
     assert "tools.execute:foo" in principal.permissions
     assert principal.is_admin is True
     reset_settings()
-    reset_jwt_service()
+    app_services().jwt_service = None
 
 
 @pytest.mark.asyncio
@@ -53,7 +167,7 @@ async def test_get_auth_principal_rejects_service_token_from_nonlocal(monkeypatc
     monkeypatch.setenv("AUTH_MODE", "multi_user")
     monkeypatch.setenv("JWT_SECRET_KEY", "test-service-secret-1234567890-abcdef")
     reset_settings()
-    reset_jwt_service()
+    app_services().jwt_service = None
 
     jwt_service = JWTService()
     token = jwt_service.create_service_account_token(
@@ -70,7 +184,7 @@ async def test_get_auth_principal_rejects_service_token_from_nonlocal(monkeypatc
 
     assert exc.value.status_code == 403
     reset_settings()
-    reset_jwt_service()
+    app_services().jwt_service = None
 
 
 @pytest.mark.asyncio
@@ -185,9 +299,6 @@ async def test_single_user_test_key_rejected_outside_test_context_for_auth_princ
     monkeypatch.setenv("SINGLE_USER_FIXED_ID", "1")
     reset_settings()
 
-    monkeypatch.setattr(auth_principal_resolver, "_is_test_context", lambda: False)
-    monkeypatch.setattr(User_DB_Handling, "_is_test_context", lambda: False)
-
     class _StubApiKeyManager:
         async def validate_api_key(self, **_kwargs):
             return None
@@ -213,8 +324,6 @@ async def test_single_user_test_key_rejected_outside_test_context_for_get_reques
     monkeypatch.setenv("SINGLE_USER_FIXED_ID", "1")
     reset_settings()
 
-    monkeypatch.setattr(User_DB_Handling, "_is_test_context", lambda: False)
-
     class _StubApiKeyManager:
         async def validate_api_key(self, **_kwargs):
             return None
@@ -232,82 +341,22 @@ async def test_single_user_test_key_rejected_outside_test_context_for_get_reques
     reset_settings()
 
 
-@pytest.mark.asyncio
-async def test_get_request_user_bypass_requires_strict_test_context(monkeypatch):
-    monkeypatch.setenv("TESTING", "true")
-    monkeypatch.setenv("EVALS_HEAVY_ADMIN_ONLY", "false")
-    monkeypatch.delenv("TEST_MODE", raising=False)
-    monkeypatch.delenv("TLDW_TEST_MODE", raising=False)
-    reset_settings()
-
-    monkeypatch.setattr(User_DB_Handling, "_is_strict_test_bypass_context", lambda: False)
-
-    request = _build_request({})
-    with pytest.raises(HTTPException) as exc:
-        await get_request_user(request, api_key=None, token=None)
-
-    assert exc.value.status_code == 401
-    reset_settings()
-
-
-@pytest.mark.asyncio
-async def test_get_request_user_bypass_allows_strict_test_context(monkeypatch):
-    monkeypatch.setenv("AUTH_MODE", "single_user")
-    monkeypatch.setenv("TESTING", "true")
-    monkeypatch.setenv("TEST_MODE", "true")
-    monkeypatch.setenv("EVALS_HEAVY_ADMIN_ONLY", "false")
-    monkeypatch.setenv("SINGLE_USER_TEST_API_KEY", "test-key-abcdef")
-    reset_settings()
-
-    request = _build_request({})
-    user = await get_request_user(request, api_key=None, token=None)
-
-    assert getattr(user, "username", None) == "single_user"
-    reset_settings()
-
-
-@pytest.mark.asyncio
-async def test_get_request_user_bypass_blocked_in_environment_production(monkeypatch):
-    monkeypatch.setenv("AUTH_MODE", "single_user")
-    monkeypatch.setenv("TESTING", "true")
-    monkeypatch.setenv("TEST_MODE", "true")
-    monkeypatch.setenv("EVALS_HEAVY_ADMIN_ONLY", "false")
-    monkeypatch.setenv("ENVIRONMENT", "production")
-    monkeypatch.delenv("tldw_production", raising=False)
-    reset_settings()
-
-    request = _build_request({})
-    with pytest.raises(HTTPException) as exc:
-        await get_request_user(request, api_key=None, token=None)
-
-    assert exc.value.status_code == 401
-    reset_settings()
-
-
-def test_user_db_is_test_context_accepts_single_letter_y(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("TEST_MODE", "y")
-    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-
-    assert User_DB_Handling._is_test_context() is True
-
-
-def test_user_db_strict_test_bypass_context_accepts_single_letter_y(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("TEST_MODE", "0")
-    monkeypatch.setenv("TLDW_TEST_MODE", "y")
-    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-
-    assert User_DB_Handling._is_strict_test_bypass_context() is True
-
-
-def test_auth_principal_resolver_is_test_context_accepts_single_letter_y(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv("TEST_MODE", raising=False)
-    monkeypatch.setenv("TESTING", "y")
-    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-
-    assert auth_principal_resolver._is_test_context() is True
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("Bearer abc.def.ghi", "abc.def.ghi"),
+        ("bearer key", "key"),
+        ("BEARER  key ", "key"),
+        ("Bearer", None),
+        ("Bearer   ", None),
+        ("Bearerkey", None),
+        ("Basic dXNlcjpwYXNz", None),
+        ("Token key", None),
+        (None, None),
+    ],
+)
+def test_bearer_credential_is_the_one_bearer_scheme_parser(value, expected):
+    """Endpoints read a bearer through this, not by splitting the header (TASK-13950.7)."""
+    assert auth_principal_resolver.bearer_credential(value) == expected
+    request = _build_request({"Authorization": value} if value is not None else {})
+    assert auth_principal_resolver._extract_bearer_token(request) == expected

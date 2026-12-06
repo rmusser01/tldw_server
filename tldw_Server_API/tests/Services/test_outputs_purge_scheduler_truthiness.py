@@ -3,6 +3,7 @@ import contextlib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -231,25 +232,29 @@ def test_enumerate_user_ids_skips_non_int_dir_without_echoing_name(monkeypatch, 
     ]
 
 
+def _purge_store(monkeypatch, *, retention=None, deleted=None):
+    """Supply candidate rows or a failure at either repository read boundary."""
+    db = Mock(spec=scheduler.CollectionsDatabase)
+
+    def list_paths(*, now_iso, soft_deleted_grace_days=None):
+        result = retention if soft_deleted_grace_days is None else deleted
+        if isinstance(result, Exception):
+            raise result
+        return result or {}
+
+    db.list_due_output_paths.side_effect = list_paths
+    monkeypatch.setattr(scheduler.CollectionsDatabase, "for_user", lambda user_id: contextlib.nullcontext(db))
+    return db
+
+
 @pytest.mark.asyncio
 async def test_purge_for_user_retention_candidate_query_warning_is_sanitized(monkeypatch):
-    class _FailingBackend:
-        def execute(self, query, params):
-            if "retention_until" in query:
-                raise RuntimeError("secret /tmp/retention-path sk-live-retention")
-            if "deleted = 1" in query:
-                return SimpleNamespace(rows=[])
-            raise AssertionError(f"Unexpected query: {query}")
+    _purge_store(monkeypatch, retention=RuntimeError("secret /tmp/retention-path sk-live-retention"))
 
     logger = _LoggerStub()
     metrics = _MetricsStub()
     monkeypatch.setattr(scheduler, "logger", logger)
     monkeypatch.setattr(scheduler, "get_metrics_registry", lambda: metrics)
-    monkeypatch.setattr(
-        scheduler.CollectionsDatabase,
-        "for_user",
-        lambda user_id: SimpleNamespace(backend=_FailingBackend()),
-    )
 
     removed, files_deleted = await scheduler._purge_for_user(user_id=7, delete_files=False, grace_days=30)
 
@@ -269,23 +274,12 @@ async def test_purge_for_user_retention_candidate_query_warning_is_sanitized(mon
 
 @pytest.mark.asyncio
 async def test_purge_for_user_deleted_candidate_query_warning_is_sanitized(monkeypatch):
-    class _FailingBackend:
-        def execute(self, query, params):
-            if "retention_until" in query:
-                return SimpleNamespace(rows=[])
-            if "deleted = 1" in query:
-                raise RuntimeError("secret /tmp/deleted-path sk-live-deleted")
-            raise AssertionError(f"Unexpected query: {query}")
+    _purge_store(monkeypatch, deleted=RuntimeError("secret /tmp/deleted-path sk-live-deleted"))
 
     logger = _LoggerStub()
     metrics = _MetricsStub()
     monkeypatch.setattr(scheduler, "logger", logger)
     monkeypatch.setattr(scheduler, "get_metrics_registry", lambda: metrics)
-    monkeypatch.setattr(
-        scheduler.CollectionsDatabase,
-        "for_user",
-        lambda user_id: SimpleNamespace(backend=_FailingBackend()),
-    )
 
     removed, files_deleted = await scheduler._purge_for_user(user_id=7, delete_files=False, grace_days=30)
 
@@ -305,25 +299,12 @@ async def test_purge_for_user_deleted_candidate_query_warning_is_sanitized(monke
 
 @pytest.mark.asyncio
 async def test_purge_for_user_invalid_output_path_warning_is_sanitized(monkeypatch):
-    class _Backend:
-        def execute(self, query, params):
-            if "retention_until" in query:
-                return SimpleNamespace(rows=[{"id": 12, "storage_path": "reports/file.txt"}])
-            if "deleted = 1" in query:
-                return SimpleNamespace(rows=[])
-            if query.startswith("DELETE FROM outputs"):
-                return SimpleNamespace(rows=[])
-            raise AssertionError(f"Unexpected query: {query}")
+    _purge_store(monkeypatch, retention={12: "reports/file.txt"})
 
     logger = _LoggerStub()
     metrics = _MetricsStub()
     monkeypatch.setattr(scheduler, "logger", logger)
     monkeypatch.setattr(scheduler, "get_metrics_registry", lambda: metrics)
-    monkeypatch.setattr(
-        scheduler.CollectionsDatabase,
-        "for_user",
-        lambda user_id: SimpleNamespace(backend=_Backend()),
-    )
     monkeypatch.setattr(
         scheduler,
         "normalize_output_storage_path",
@@ -351,25 +332,12 @@ async def test_purge_for_user_invalid_output_path_warning_is_sanitized(monkeypat
 
 @pytest.mark.asyncio
 async def test_purge_for_user_file_delete_warning_is_sanitized(monkeypatch, tmp_path):
-    class _Backend:
-        def execute(self, query, params):
-            if "retention_until" in query:
-                return SimpleNamespace(rows=[{"id": 12, "storage_path": "reports/file.txt"}])
-            if "deleted = 1" in query:
-                return SimpleNamespace(rows=[])
-            if query.startswith("DELETE FROM outputs"):
-                return SimpleNamespace(rows=[])
-            raise AssertionError(f"Unexpected query: {query}")
+    _purge_store(monkeypatch, retention={12: "reports/file.txt"})
 
     logger = _LoggerStub()
     metrics = _MetricsStub()
     monkeypatch.setattr(scheduler, "logger", logger)
     monkeypatch.setattr(scheduler, "get_metrics_registry", lambda: metrics)
-    monkeypatch.setattr(
-        scheduler.CollectionsDatabase,
-        "for_user",
-        lambda user_id: SimpleNamespace(backend=_Backend()),
-    )
     monkeypatch.setattr(scheduler, "normalize_output_storage_path", lambda user_id, pth: "reports/file.txt")
     outputs_dir = tmp_path / "outputs"
     outputs_dir.mkdir()
@@ -410,25 +378,12 @@ async def test_purge_for_user_file_delete_warning_is_sanitized(monkeypatch, tmp_
 
 @pytest.mark.asyncio
 async def test_purge_for_user_tts_history_update_debug_is_sanitized(monkeypatch):
-    class _Backend:
-        def execute(self, query, params):
-            if "retention_until" in query:
-                return SimpleNamespace(rows=[{"id": 12, "storage_path": "reports/file.txt"}])
-            if "deleted = 1" in query:
-                return SimpleNamespace(rows=[])
-            if query.startswith("DELETE FROM outputs"):
-                return SimpleNamespace(rows=[])
-            raise AssertionError(f"Unexpected query: {query}")
+    _purge_store(monkeypatch, retention={12: "reports/file.txt"})
 
     logger = _LoggerStub()
     metrics = _MetricsStub()
     monkeypatch.setattr(scheduler, "logger", logger)
     monkeypatch.setattr(scheduler, "get_metrics_registry", lambda: metrics)
-    monkeypatch.setattr(
-        scheduler.CollectionsDatabase,
-        "for_user",
-        lambda user_id: SimpleNamespace(backend=_Backend()),
-    )
     monkeypatch.setattr(scheduler.DatabasePaths, "get_media_db_path", lambda user_id: f"/tmp/media-{user_id}.db")
 
     @contextlib.contextmanager
@@ -453,25 +408,12 @@ async def test_purge_for_user_tts_history_update_debug_is_sanitized(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_purge_for_user_media_db_open_debug_is_sanitized(monkeypatch):
-    class _Backend:
-        def execute(self, query, params):
-            if "retention_until" in query:
-                return SimpleNamespace(rows=[{"id": 12, "storage_path": "reports/file.txt"}])
-            if "deleted = 1" in query:
-                return SimpleNamespace(rows=[])
-            if query.startswith("DELETE FROM outputs"):
-                return SimpleNamespace(rows=[])
-            raise AssertionError(f"Unexpected query: {query}")
+    _purge_store(monkeypatch, retention={12: "reports/file.txt"})
 
     logger = _LoggerStub()
     metrics = _MetricsStub()
     monkeypatch.setattr(scheduler, "logger", logger)
     monkeypatch.setattr(scheduler, "get_metrics_registry", lambda: metrics)
-    monkeypatch.setattr(
-        scheduler.CollectionsDatabase,
-        "for_user",
-        lambda user_id: SimpleNamespace(backend=_Backend()),
-    )
     monkeypatch.setattr(scheduler.DatabasePaths, "get_media_db_path", lambda user_id: f"/tmp/media-{user_id}.db")
 
     @contextlib.contextmanager
@@ -493,25 +435,13 @@ async def test_purge_for_user_media_db_open_debug_is_sanitized(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_purge_for_user_db_delete_warning_is_sanitized(monkeypatch):
-    class _Backend:
-        def execute(self, query, params):
-            if "retention_until" in query:
-                return SimpleNamespace(rows=[{"id": 12, "storage_path": "reports/file.txt"}])
-            if "deleted = 1" in query:
-                return SimpleNamespace(rows=[])
-            if query.startswith("DELETE FROM outputs"):
-                raise RuntimeError("cannot delete /tmp/db-delete-secret sk-live-db-delete")
-            raise AssertionError(f"Unexpected query: {query}")
+    db = _purge_store(monkeypatch, retention={12: "reports/file.txt"})
+    db.backend.execute.side_effect = RuntimeError("cannot delete /tmp/db-delete-secret sk-live-db-delete")
 
     logger = _LoggerStub()
     metrics = _MetricsStub()
     monkeypatch.setattr(scheduler, "logger", logger)
     monkeypatch.setattr(scheduler, "get_metrics_registry", lambda: metrics)
-    monkeypatch.setattr(
-        scheduler.CollectionsDatabase,
-        "for_user",
-        lambda user_id: SimpleNamespace(backend=_Backend()),
-    )
     monkeypatch.setattr(scheduler.DatabasePaths, "get_media_db_path", lambda user_id: f"/tmp/media-{user_id}.db")
 
     @contextlib.contextmanager
@@ -538,20 +468,6 @@ async def test_purge_for_user_db_delete_warning_is_sanitized(monkeypatch):
 async def test_purge_for_user_uses_managed_media_database(monkeypatch):
     events = []
 
-    class _FakeBackend:
-        def __init__(self):
-            self.delete_calls = []
-
-        def execute(self, query, params):
-            if "retention_until" in query:
-                return SimpleNamespace(rows=[{"id": 12, "storage_path": "reports/file.txt"}])
-            if "deleted = 1" in query:
-                return SimpleNamespace(rows=[])
-            if query.startswith("DELETE FROM outputs"):
-                self.delete_calls.append((query, params))
-                return SimpleNamespace(rows=[])
-            raise AssertionError(f"Unexpected query: {query}")
-
     class _FakeMediaDb:
         def mark_tts_history_artifacts_deleted_for_output(self, **kwargs):
             events.append(("mark", kwargs))
@@ -561,14 +477,7 @@ async def test_purge_for_user_uses_managed_media_database(monkeypatch):
         events.append(("open", client_id, kwargs))
         yield _FakeMediaDb()
 
-    fake_backend = _FakeBackend()
-    fake_cdb = SimpleNamespace(backend=fake_backend)
-
-    monkeypatch.setattr(
-        scheduler.CollectionsDatabase,
-        "for_user",
-        lambda user_id: fake_cdb,
-    )
+    db = _purge_store(monkeypatch, retention={12: "reports/file.txt"})
     monkeypatch.setattr(
         scheduler.DatabasePaths,
         "get_media_db_path",
@@ -611,4 +520,4 @@ async def test_purge_for_user_uses_managed_media_database(monkeypatch):
             },
         ),
     ]
-    assert len(fake_backend.delete_calls) == 1
+    db.backend.execute.assert_called_once_with("DELETE FROM outputs WHERE user_id = ? AND id IN (?)", ("42", 12))

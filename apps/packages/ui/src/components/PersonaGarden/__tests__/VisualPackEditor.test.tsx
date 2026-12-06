@@ -32,6 +32,12 @@ const mocks = vi.hoisted(() => ({
   )
 }))
 
+// Artwork transport and image-load gating are exercised in BuddyStarterCatalogPicker.preview.test.tsx.
+vi.mock("../BuddyStarterArtwork", () => ({ BuddyStarterArtwork: ({ title, onReadyChange }: { title: string; onReadyChange: (ready: boolean) => void }) => {
+  React.useEffect(() => { onReadyChange(true) }, [onReadyChange])
+  return <div>{title} preview</div>
+} }))
+
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (...args: Parameters<typeof mocks.translate>) => mocks.translate(...args)
@@ -81,6 +87,8 @@ const findGuidedBuilder = async () => {
 
 const selectBuddyBuilderSource = async (name: string) => {
   const sourcePicker = await screen.findByTestId("buddy-builder-source-picker")
+  const disclosure = sourcePicker.closest("details")
+  if (disclosure && !disclosure.open) fireEvent.click(disclosure.querySelector("summary")!)
   fireEvent.click(within(sourcePicker).getByRole("button", { name }))
 }
 
@@ -96,6 +104,9 @@ const selectCodexImportSource = async () => {
 
 const clickRecommendedStarterCopy = async () => {
   const catalog = await screen.findByTestId("buddy-builder-starter-catalog")
+  await waitFor(() =>
+    expect(within(catalog).getByRole("button", { name: "Copy as draft" })).toBeEnabled()
+  )
   fireEvent.click(within(catalog).getByRole("button", { name: "Copy as draft" }))
 }
 
@@ -250,6 +261,38 @@ describe("VisualPackEditor", () => {
     )
   })
 
+  it("retries a failed bundled catalog without replacing the active Buddy", async () => {
+    const pack = makeVisualPack({ status: "active" })
+    const retry = deferredResponse<Awaited<ReturnType<typeof okResponse>>>()
+    let catalogReads = 0
+    mocks.fetchWithAuth.mockImplementation((path: string) => {
+      if (path === "/api/v1/persona/visual-starter-packs") {
+        catalogReads += 1
+        return catalogReads === 1
+          ? Promise.resolve({ ok: false, status: 0, error: "Failed to fetch", json: async () => null })
+          : retry.promise
+      }
+      if (path === "/api/v1/persona/profiles/persona-1/visual-packs") {
+        return okResponse({ packs: [pack], active_pack: pack })
+      }
+      if (path === "/api/v1/persona/profiles/persona-1/visual-packs/pack-1") return okResponse(pack)
+      if (path === "/api/v1/persona/catalog") return okResponse([{ id: "persona-1", name: "Garden Helper" }])
+      return okResponse({ items: [], candidates: [] })
+    })
+    render(<VisualPackEditor selectedPersonaId="persona-1" selectedPersonaName="Garden Helper" isActive />)
+    const catalog = await screen.findByTestId("buddy-builder-starter-catalog")
+    await waitFor(() => expect(catalog).toHaveTextContent("Failed to fetch"))
+    fireEvent.click(within(catalog).getByRole("button", { name: "Retry catalog" }))
+    expect(within(catalog).getByRole("button", { name: "Refresh catalog" })).toBeDisabled()
+    fireEvent.click(within(catalog).getByRole("button", { name: "Refresh catalog" }))
+    expect(catalogReads).toBe(2)
+    await act(async () => retry.resolve(await okResponse(starterCatalogPayload)))
+    await waitFor(() => expect(catalog).toHaveTextContent("Search Lens Buddy"))
+    expect(within(catalog).queryByText("Failed to fetch")).not.toBeInTheDocument()
+    expect(screen.getByTestId("buddy-guided-builder-active-pack")).toHaveTextContent("Animated pack")
+    expect(mocks.fetchWithAuth.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true)
+  })
+
   it("shows the guided builder when there is no active pack and no packs", async () => {
     mocks.fetchWithAuth.mockImplementation((path: string, init?: { method?: string }) => {
       const method = init?.method || "GET"
@@ -282,7 +325,7 @@ describe("VisualPackEditor", () => {
     )
 
     const builder = await findGuidedBuilder()
-    expect(builder).toHaveTextContent("Buddy builder")
+    expect(builder).toHaveTextContent("Choose a ready-made avatar")
     expect(builder).toHaveTextContent("Search Lens Buddy")
   })
 
@@ -864,9 +907,11 @@ describe("VisualPackEditor", () => {
     expect(screen.getByTestId("persona-visual-upload-button")).toBeInTheDocument()
     expect(screen.getByTestId("persona-visual-activate-button")).toBeInTheDocument()
     expect(screen.queryByText(/Unhandled path:/)).not.toBeInTheDocument()
-    expect(
-      screen.queryByTestId("persona-visual-management-attention-action")
-    ).not.toBeInTheDocument()
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("persona-visual-management-attention-action")
+      ).not.toBeInTheDocument()
+    )
   })
 
   it("does not show setup choices before active pack state is known", async () => {
@@ -1720,33 +1765,10 @@ describe("VisualPackEditor", () => {
     const picker = await screen.findByTestId("buddy-builder-starter-alt-starter")
     expect(picker).toHaveTextContent("Alt Starter")
     expect(picker).toHaveTextContent("Alternate bundled starter")
-    expect(picker).toHaveTextContent("sprite_frames")
-    expect(picker).toHaveTextContent("alt")
-    expect(picker).toHaveTextContent("bundled-alt")
-    expect(picker).toHaveTextContent(/scaffold/i)
-    expect(picker).toHaveTextContent(/intermediate/i)
-    expect(picker).toHaveTextContent(/neutral anchor/i)
-    expect(picker).toHaveTextContent(/static talking reaction sheet/i)
-    expect(picker).toHaveTextContent("Scaffold fixture only")
-    expect(picker).toHaveTextContent("Secondary motion pass still needs review")
-    expect(mocks.translate).toHaveBeenCalledWith(
-      "sidepanel:personaGarden.visuals.metadata.productionStatus.scaffold",
-      expect.objectContaining({ defaultValue: "Scaffold" })
-    )
-    expect(mocks.translate).toHaveBeenCalledWith(
-      "sidepanel:personaGarden.visuals.metadata.complexityTier.intermediate",
-      expect.objectContaining({ defaultValue: "Intermediate" })
-    )
-    expect(mocks.translate).toHaveBeenCalledWith(
-      "sidepanel:personaGarden.visuals.setup.neutralAnchorRequired",
-      expect.objectContaining({ defaultValue: "Neutral anchor required" })
-    )
-    expect(mocks.translate).toHaveBeenCalledWith(
-      "sidepanel:personaGarden.visuals.setup.expectedAssetsLabel",
-      expect.objectContaining({ defaultValue: "Expected assets:" })
-    )
+    expect(picker).toHaveTextContent("Template only. Add artwork before activation.")
+    fireEvent.click(screen.getByText("Custom artwork templates"))
 
-    fireEvent.click(within(picker).getByRole("button", { name: "Copy production packet" }))
+    fireEvent.click(within(picker).getByRole("button", { name: "Copy template as draft" }))
 
     await waitFor(() =>
       expect(screen.getByTestId("persona-visual-pack-select")).toHaveValue(
@@ -2019,7 +2041,7 @@ describe("VisualPackEditor", () => {
     expect(ownership).toHaveTextContent("attached to Garden Helper by default")
     expect(ownership).toHaveTextContent("stored as manifests")
     expect(ownership).toHaveTextContent(
-      "The active pack is the one Persona Buddy renders now"
+      "The active pack is the one the persona avatar renders now"
     )
   })
 
@@ -2600,11 +2622,11 @@ describe("VisualPackEditor", () => {
 
     const emptyState = await screen.findByTestId("persona-visual-pack-empty")
     expect(emptyState).toHaveTextContent(
-      "Garden Helper's Persona Buddy does not have a visual pack yet."
+      "Garden Helper's persona avatar does not have a visual pack yet."
     )
-    expect(emptyState).toHaveTextContent("Create a draft visual pack first.")
+    expect(emptyState).toHaveTextContent("Choose a ready-made avatar above, or create a custom draft here.")
     expect(emptyState).toHaveTextContent(
-      "After a draft exists, upload frames, map states, import or export packs, queue generation, review candidates, and activate a valid pack."
+      "Custom drafts support uploaded artwork, state animations, and generation. Review and activate when ready."
     )
     expect(emptyState).not.toHaveTextContent("VN")
     expect(emptyState).not.toHaveTextContent("CYOA")
@@ -2696,6 +2718,10 @@ describe("VisualPackEditor", () => {
       expect(screen.getByTestId("persona-visual-pack-status")).toHaveTextContent(
         "draft"
       )
+    )
+    // Pack metadata renders before the manifest-derived controls initialize.
+    await waitFor(() =>
+      expect(screen.getByTestId("persona-visual-state-idle-select")).toHaveValue("idle")
     )
     fireEvent.change(screen.getByTestId("persona-visual-state-speaking-select"), {
       target: { value: "idle" }
@@ -2813,6 +2839,9 @@ describe("VisualPackEditor", () => {
     expect(await screen.findByTestId("buddy-state-configuration-panel")).toHaveTextContent(
       "Configure visual states"
     )
+    await waitFor(() =>
+      expect(screen.getByTestId("persona-visual-state-idle-select")).toHaveValue("idle")
+    )
     fireEvent.click(
       screen.getByRole("button", { name: "Save visual state configuration" })
     )
@@ -2823,7 +2852,7 @@ describe("VisualPackEditor", () => {
 
   it("blocks activation when required states are missing, then saves, activates, and deactivates", async () => {
     const calls: string[] = []
-    let pack = {
+    let pack: any = {
       id: "pack-1",
       persona_id: "persona-1",
       title: "Incomplete pack",
@@ -2873,9 +2902,33 @@ describe("VisualPackEditor", () => {
         return okResponse(pack)
       }
       if (
+        path === "/api/v1/persona/profiles/persona-1/visual-packs/pack-1/reviews" &&
+        method === "POST"
+      ) {
+        const body = parseJsonBody(init?.body)
+        pack = {
+          ...pack,
+          review: {
+            id: "review-1",
+            pack_id: "pack-1",
+            user_id: "user-1",
+            reviewer_user_id: "user-1",
+            fingerprint: "a".repeat(64),
+            pack_version: body.expected_version,
+            reviewed_at: "2026-08-24T00:00:00Z",
+            created_at: "2026-08-24T00:00:00Z"
+          }
+        }
+        return okResponse(pack)
+      }
+      if (
         path === "/api/v1/persona/profiles/persona-1/visual-packs/pack-1/activate" &&
         method === "POST"
       ) {
+        expect(parseJsonBody(init?.body)).toEqual({
+          expected_version: 2,
+          reviewed_fingerprint: "a".repeat(64)
+        })
         pack = { ...pack, status: "active" }
         return okResponse(pack)
       }
@@ -2932,6 +2985,15 @@ describe("VisualPackEditor", () => {
       expect(screen.queryByTestId("persona-visual-validation-errors")).not.toBeInTheDocument()
     )
 
+    expect(screen.getByTestId("persona-visual-activate-button")).toBeDisabled()
+    fireEvent.click(screen.getByTestId("persona-visual-review-button"))
+    await waitFor(() =>
+      expect(calls).toContain(
+        "POST /api/v1/persona/profiles/persona-1/visual-packs/pack-1/reviews"
+      )
+    )
+    expect(screen.getByTestId("persona-visual-shared-still-warning")).toBeInTheDocument()
+    expect(screen.getByTestId("persona-visual-activate-button")).not.toBeDisabled()
     fireEvent.click(screen.getByTestId("persona-visual-activate-button"))
     await waitFor(() =>
       expect(calls).toContain(
@@ -2950,6 +3012,79 @@ describe("VisualPackEditor", () => {
     expect(await screen.findByTestId("buddy-guided-builder")).toHaveTextContent(
       "review"
     )
+  })
+
+  it("forks an active pack revision before saving edited manifest data", async () => {
+    const calls: Array<{ path: string; method: string; body: any }> = []
+    const activePack = makeVisualPack({
+      id: "pack-active",
+      persona_id: "persona-1",
+      title: "Active avatar",
+      status: "active"
+    })
+    const forkedPack = {
+      ...activePack,
+      id: "pack-fork",
+      status: "draft",
+      parent_pack_id: "pack-active",
+      revision_number: 2,
+      version: 2,
+      review: null
+    }
+
+    mocks.fetchWithAuth.mockImplementation((path: string, init?: { method?: string; body?: any }) => {
+      const method = init?.method || "GET"
+      calls.push({ path, method, body: parseJsonBody(init?.body) })
+      if (path === "/api/v1/persona/profiles/persona-1/visual-packs" && method === "GET") {
+        return okResponse({ packs: [activePack], active_pack: activePack })
+      }
+      if (
+        path === "/api/v1/persona/profiles/persona-1/visual-packs/pack-active/fork" &&
+        method === "POST"
+      ) {
+        return okResponse(forkedPack)
+      }
+      if (path === "/api/v1/persona/visual-starter-packs" && method === "GET") {
+        return okResponse(starterCatalogPayload)
+      }
+      if (path.endsWith("/generated-candidates") && method === "GET") {
+        return okResponse({ candidates: [] })
+      }
+      if (path.endsWith("/generation-readiness") && method === "GET") {
+        return okResponse(readyGenerationReadiness)
+      }
+      if (path === "/api/v1/persona/catalog" && method === "GET") {
+        return okResponse([{ id: "persona-1", name: "Garden Helper" }])
+      }
+      if (path === "/api/v1/persona/visual-library" && method === "GET") {
+        return okResponse({ items: [] })
+      }
+      return Promise.resolve({ ok: false, status: 404, json: async () => ({}) })
+    })
+
+    render(
+      <VisualPackEditor
+        selectedPersonaId="persona-1"
+        selectedPersonaName="Garden Helper"
+        isActive
+      />
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId("persona-visual-pack-status")).toHaveTextContent("active")
+    )
+    fireEvent.click(screen.getByTestId("persona-visual-save-manifest"))
+
+    await waitFor(() =>
+      expect(calls).toContainEqual(
+        expect.objectContaining({
+          path: "/api/v1/persona/profiles/persona-1/visual-packs/pack-active/fork",
+          method: "POST",
+          body: expect.objectContaining({ expected_version: 3 })
+        })
+      )
+    )
+    expect(await screen.findByTestId("persona-visual-pack-status")).toHaveTextContent("draft")
+    expect(calls.some((call) => call.path.endsWith("/manifest") && call.method === "PATCH")).toBe(false)
   })
 
   it("ignores stale activation after switching personas", async () => {
@@ -3139,6 +3274,12 @@ describe("VisualPackEditor", () => {
         "POST /api/v1/persona/profiles/persona-1/visual-packs/pack-1/candidates/candidate-1/review"
       )
     )
+    // AntD clears its loading state after the accepted status renders.
+    expect(await screen.findByText("Candidate accepted.")).toBeInTheDocument()
+    await waitFor(() =>
+      expect(screen.getByTestId("persona-visual-candidate-reject-candidate-1"))
+        .not.toHaveClass("ant-btn-loading")
+    )
     fireEvent.click(screen.getByTestId("persona-visual-candidate-reject-candidate-1"))
     await waitFor(() =>
       expect(
@@ -3147,6 +3288,7 @@ describe("VisualPackEditor", () => {
         )
       ).toHaveLength(2)
     )
+    expect(await screen.findByText("Candidate rejected.")).toBeInTheDocument()
   })
 
   it("clamps stale generation target states after switching packs", async () => {
@@ -3224,6 +3366,13 @@ describe("VisualPackEditor", () => {
 
     await waitFor(() =>
       expect(screen.getByTestId("persona-visual-pack-select")).toHaveValue("pack-1")
+    )
+    // The selected pack ID is available before its custom-state options.
+    await waitFor(() =>
+      expect(
+        within(screen.getByTestId("persona-visual-generation-target-state-select"))
+          .getByRole("option", { name: "tool.notes_search" })
+      ).toHaveValue("tool.notes_search")
     )
     fireEvent.change(screen.getByTestId("persona-visual-generation-target-state-select"), {
       target: { value: "tool.notes_search" }
@@ -3572,7 +3721,7 @@ describe("VisualPackEditor", () => {
 
     const readiness = await screen.findByTestId("persona-visual-generation-readiness")
     expect(readiness).toHaveTextContent("No image generation provider is configured.")
-    expect(readiness).toHaveTextContent("Enable an image backend before queueing a Persona Buddy visual generation job.")
+    expect(readiness).toHaveTextContent("Enable an image backend before queueing a persona avatar visual generation job.")
 
     fireEvent.change(screen.getByTestId("persona-visual-generation-prompt-input"), {
       target: { value: "make an idle pose" }
@@ -4816,7 +4965,7 @@ describe("VisualPackEditor", () => {
     const diagnostics = screen.getByTestId(
       "persona-visual-import-buddy-packet-diagnostics"
     )
-    expect(diagnostics).toHaveTextContent("Buddy pipeline packet")
+    expect(diagnostics).toHaveTextContent("Avatar pipeline packet")
     expect(diagnostics).toHaveTextContent("Neutral anchor")
     expect(diagnostics).toHaveTextContent("Static talking sheet")
     expect(diagnostics).toHaveTextContent("Static reaction sheet")

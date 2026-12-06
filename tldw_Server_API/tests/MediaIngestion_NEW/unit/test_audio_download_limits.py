@@ -9,10 +9,11 @@ class _FakeResponse:
     def __init__(self, headers: dict, chunks: list[bytes]):
         self.headers = headers
         self._chunks = chunks
+        self.iter_content_calls = 0
 
     def iter_content(self, chunk_size: int):
-        for chunk in self._chunks:
-            yield chunk
+        self.iter_content_calls += 1
+        yield from self._chunks
 
     def raise_for_status(self) -> None:
 
@@ -47,11 +48,31 @@ def test_download_audio_rejects_when_content_length_exceeds_limit(monkeypatch, t
     monkeypatch.setattr(audio_files, "MAX_FILE_SIZE", 1024)
     dummy_uuid = SimpleNamespace(hex="abcdef1234567890")
     monkeypatch.setattr(audio_files.uuid, "uuid4", lambda: dummy_uuid)
+    calls = []
 
     faux_response = _FakeResponse(
         headers={"content-length": "2048", "content-type": "audio/mpeg"},
         chunks=[b"x"],
     )
+
+    def fake_downloader(*args, **kwargs):
+        calls.append((args, kwargs))
+        return faux_response
+
+    with pytest.raises(audio_files.AudioFileSizeError):
+        audio_files.download_audio_file(
+            "https://example.com/file.mp3",
+            str(tmp_path),
+            downloader=fake_downloader,
+        )
+
+    expected_path = tmp_path / "file_abcdef12.mp3"
+    assert not expected_path.exists()
+    assert len(calls) == 1
+    args, kwargs = calls[0]
+    assert args == ("https://example.com/file.mp3",)
+    assert kwargs["stream"] is True
+    assert faux_response.iter_content_calls == 0
 
 
 @pytest.mark.unit

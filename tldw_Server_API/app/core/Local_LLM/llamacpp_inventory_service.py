@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from tldw_Server_API.app.api.v1.schemas.llamacpp_admin_schemas import (
+from tldw_Server_API.app.core.Local_LLM.llamacpp_admin_schemas import (
     LlamaCppAsset,
     LlamaCppAssetImportPreviewResponse,
     LlamaCppAssetMetadata,
@@ -756,6 +756,7 @@ def _item_for_path(
 
 def _canonical_path(path: Path, label: str) -> Path:
     try:
+        # lgtm[py/path-injection] llama.cpp inventory paths are admin-configured and checked against allowed bases before launch.
         return path.expanduser().resolve()
     except (OSError, RuntimeError, ValueError) as exc:
         raise ServerError(f"{label} path could not be resolved.") from exc

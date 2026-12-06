@@ -23,6 +23,24 @@ from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
 
 @pytest.mark.unit
+def test_media_chunk_scoring_is_case_insensitive() -> None:
+    """Mixed-case content must score identically to its lowercase equivalent."""
+    query_terms = ["knowledge", "graph"]
+
+    lowercase_score = retr_mod._score_media_chunk_text(
+        "a knowledge graph connects evidence",
+        query_terms,
+    )
+    mixed_case_score = retr_mod._score_media_chunk_text(
+        "a KnOwLeDgE GrApH connects evidence",
+        query_terms,
+    )
+
+    assert mixed_case_score == pytest.approx(lowercase_score)
+    assert mixed_case_score > 0.0
+
+
+@pytest.mark.unit
 class TestRetrievalConfig:
     def test_defaults_match_expected_contract(self):
         cfg = RetrievalConfig()
@@ -366,7 +384,7 @@ class TestMediaDBRetriever:
             ),
             keywords=["frieza", "weakness", "saiyans"],
         )
-        query = "What weakness does Frieza mention about the Saiyans during the fight?"
+        query = "what weakness does Frieza mention about the Saiyans during the fight"
         expected_fallback_query = _derive_bounded_media_term_query(query)
         assert expected_fallback_query == "weakness OR frieza OR saiyans"
 
@@ -378,13 +396,25 @@ class TestMediaDBRetriever:
         )
 
         calls: list[dict[str, object]] = []
-        real_search_media = retr_mod.search_media
 
         def _spy_search_media(*args, **kwargs):
             calls.append({"args": args, "kwargs": kwargs})
             if len(calls) == 1:
                 return [], 0
-            return real_search_media(*args, **kwargs)
+            return ([{
+                "id": media_id,
+                "title": "Goku Lands A Devastating One Inch Punch On Frieza",
+                "content": (
+                    "This document includes the exact fallback phrase weakness "
+                    "frieza saiyans."
+                ),
+                "type": "video",
+                "url": None,
+                "ingestion_date": None,
+                "transcription_model": None,
+                "last_modified": None,
+                "relevance_score": 0.0,
+            }], 1)
 
         monkeypatch.setattr(retr_mod, "search_media", _spy_search_media)
 
@@ -413,6 +443,8 @@ class TestMediaDBRetriever:
             keywords=["goku", "frieza", "punch"],
         )
         query = "Why was goku able to land a one inch punch on frieza?"
+        expected_strict_query = retr_mod._sanitize_media_fts_query(query)
+        expected_fallback_query = _derive_bounded_media_term_query(query)
 
         retriever = MediaDBRetriever(
             db_path=str(db.db_path),
@@ -426,7 +458,7 @@ class TestMediaDBRetriever:
 
         def _spy_search_media(*args, **kwargs):
             calls.append({"args": args, "kwargs": kwargs})
-            if len(calls) == 1:
+            if len(calls) == 1 and kwargs.get("search_query") == expected_strict_query:
                 return [], 0
             return real_search_media(*args, **kwargs)
 
@@ -437,10 +469,12 @@ class TestMediaDBRetriever:
         assert docs
         assert {doc.id for doc in docs} == {str(media_id)}
         assert len(calls) == 2
-        assert calls[0]["kwargs"]["search_query"] == query
-        assert isinstance(calls[1]["kwargs"]["search_query"], str)
-        assert "goku" in calls[1]["kwargs"]["search_query"].lower()
-        assert "frieza" in calls[1]["kwargs"]["search_query"].lower()
+        assert calls[0]["kwargs"]["search_query"] == expected_strict_query
+        assert calls[1]["kwargs"]["search_query"] == expected_fallback_query
+        search_query = calls[1]["kwargs"]["search_query"]
+        assert isinstance(search_query, str)
+        assert "goku" in search_query.lower()
+        assert "frieza" in search_query.lower()
 
     @pytest.mark.asyncio
     async def test_media_retrieval_does_not_fallback_when_rows_exist_but_docs_are_filtered_out(
@@ -486,11 +520,14 @@ class TestMediaDBRetriever:
             lambda self, results, *, backend_type: [],
         )
 
-        docs = await retriever.retrieve("What weakness does Frieza mention about the Saiyans during the fight?")
+        query = "What weakness does Frieza mention about the Saiyans during the fight?"
+        expected_strict_query = retr_mod._sanitize_media_fts_query(query)
+
+        docs = await retriever.retrieve(query)
 
         assert docs == []
         assert len(calls) == 1
-        assert calls[0]["kwargs"]["search_query"] == "What weakness does Frieza mention about the Saiyans during the fight?"
+        assert calls[0]["kwargs"]["search_query"] == expected_strict_query
 
     @pytest.mark.asyncio
     async def test_media_fallback_respects_allowed_media_ids(self, tmp_path: Path, monkeypatch):
@@ -513,6 +550,7 @@ class TestMediaDBRetriever:
             keywords=["frieza", "weakness", "saiyans"],
         )
         query = "What weakness does Frieza mention about the Saiyans during the fight?"
+        expected_strict_query = retr_mod._sanitize_media_fts_query(query)
         expected_fallback_query = _derive_bounded_media_term_query(query)
         assert expected_fallback_query == "weakness OR frieza OR saiyans"
 
@@ -542,7 +580,7 @@ class TestMediaDBRetriever:
         assert {doc.id for doc in docs} == {str(allowed_media_id)}
         assert str(blocked_media_id) not in {doc.id for doc in docs}
         assert len(calls) == 2
-        assert calls[0]["kwargs"]["search_query"] == query
+        assert calls[0]["kwargs"]["search_query"] == expected_strict_query
         assert calls[1]["kwargs"]["search_query"] == expected_fallback_query
         assert calls[0]["kwargs"]["media_ids_filter"] == [allowed_uuid]
         assert calls[1]["kwargs"]["media_ids_filter"] == [allowed_uuid]
@@ -1078,3 +1116,187 @@ def _create_media_db(tmp_path: Path) -> MediaDatabase:
     db = MediaDatabase(db_path=str(db_path), client_id="pytest")
     db.initialize_db()
     return db
+
+
+class TestCrossSourceFusion:
+    """Sources do not share a score scale, so they may not be sorted together.
+
+    Across the retrievers in this module `score` is min-max normalised (media, chunk
+    FTS, vector), a constant 1.0 (both notes paths), a constant 0.5 (chat history,
+    character cards, SQL) or a constant 0.6/0.4 (claims). The old global sort compared
+    those numbers directly and the constants won. See ADR-053.
+    """
+
+    @staticmethod
+    def _mdr() -> MultiDatabaseRetriever:
+        return MultiDatabaseRetriever({}, user_id="test-user")
+
+    @pytest.mark.unit
+    def test_constant_scored_notes_no_longer_crowd_out_media(self) -> None:
+        """The review's scenario, which returned zero media documents.
+
+        sources=["media_db","notes"], top_k=10, an include list of 20 note ids.
+        _retrieve_allowed_notes_via_sql returns notes ordered by last_modified with no
+        text match required at all and stamps every one score=1.0, while media is
+        min-max normalised so exactly one media document reaches 1.0. The global sort
+        put all 20 notes at or above every media document and the top-10 cut returned
+        notes only -- including over the best BM25 matches -- after which generation
+        answered from documents never scored for relevance.
+        """
+        notes = [
+            Document(id=f"note{i}", content="c", source=DataSource.NOTES, metadata={}, score=1.0)
+            for i in range(20)
+        ]
+        media = [
+            Document(
+                id=f"media{i}",
+                content="c",
+                source=DataSource.MEDIA_DB,
+                metadata={},
+                score=1.0 - i * 0.1,
+            )
+            for i in range(10)
+        ]
+
+        # What the old global sort produced.
+        old_top10 = sorted(notes + media, key=lambda d: d.score, reverse=True)[:10]
+        assert all(d.id.startswith("note") for d in old_top10)
+
+        fused = self._mdr()._order_across_sources([notes, media], notes + media)[:10]
+
+        assert any(d.id.startswith("media") for d in fused), "media was shut out again"
+        # Rank-based fusion interleaves the two sources rather than picking a winner.
+        assert sum(1 for d in fused if d.id.startswith("media")) >= 4
+        assert sum(1 for d in fused if d.id.startswith("note")) >= 4
+        # Each source keeps its own internal order.
+        assert [d.id for d in fused if d.id.startswith("media")] == sorted(
+            [d.id for d in fused if d.id.startswith("media")],
+            key=lambda i: int(i.removeprefix("media")),
+        )
+
+    @pytest.mark.unit
+    def test_best_hit_of_each_source_is_not_decided_by_insertion_order(self) -> None:
+        """min-max maps every source's best hit to exactly 1.0, and list.sort is stable.
+
+        The top slot therefore used to go to whichever source happened to be inserted
+        into the dict first, not to the better match.
+        """
+        a = [Document(id="a1", content="c", source=DataSource.MEDIA_DB, metadata={}, score=1.0)]
+        b = [Document(id="b1", content="c", source=DataSource.NOTES, metadata={}, score=1.0)]
+
+        forward = self._mdr()._order_across_sources([a, b], a + b)
+        backward = self._mdr()._order_across_sources([b, a], b + a)
+
+        # Genuinely tied at rank 1 in both orderings, so both carry the same score
+        # rather than one being arbitrarily promoted above the other.
+        assert forward[0].score == forward[1].score
+        assert backward[0].score == backward[1].score
+
+    @pytest.mark.unit
+    def test_scores_stay_in_zero_to_one(self) -> None:
+        """Callers depend on the range.
+
+        unified_pipeline re-sorts by score and caps to top_k in three places and
+        applies min(1.0, score * 1.1 + 0.02); Research/providers/local.py returns the
+        value in an API response. Raw RRF scores (~0.016 at rank 1) would survive the
+        re-sorts but break both of those.
+        """
+        a = [
+            Document(id=f"a{i}", content="c", source=DataSource.MEDIA_DB, metadata={}, score=0.5)
+            for i in range(5)
+        ]
+        b = [
+            Document(id=f"b{i}", content="c", source=DataSource.NOTES, metadata={}, score=0.5)
+            for i in range(5)
+        ]
+
+        fused = self._mdr()._order_across_sources([a, b], a + b)
+
+        assert fused[0].score == pytest.approx(1.0)
+        assert all(0.0 < d.score <= 1.0 for d in fused)
+        scores = [d.score for d in fused]
+        assert scores == sorted(scores, reverse=True), "re-sorting by score must preserve fusion"
+
+    @pytest.mark.unit
+    def test_single_source_scores_are_left_alone(self) -> None:
+        """There is nothing to fuse, and rank-based scores would lose fidelity."""
+        docs = [
+            Document(id="a", content="c", source=DataSource.MEDIA_DB, metadata={}, score=0.9),
+            Document(id="b", content="c", source=DataSource.MEDIA_DB, metadata={}, score=0.3),
+        ]
+
+        out = self._mdr()._order_across_sources([docs], list(docs))
+
+        assert [(d.id, d.score) for d in out] == [("a", 0.9), ("b", 0.3)]
+
+    @pytest.mark.unit
+    def test_no_sources_is_empty(self) -> None:
+        assert self._mdr()._order_across_sources([], []) == []
+
+    @pytest.mark.unit
+    def test_document_in_two_sources_is_returned_once_and_ranked_up(self) -> None:
+        """Standard RRF: agreement between sources is evidence, not duplication."""
+        shared = Document(id="dup", content="c", source=DataSource.MEDIA_DB, metadata={}, score=0.4)
+        a = [
+            Document(id="a1", content="c", source=DataSource.MEDIA_DB, metadata={}, score=0.9),
+            shared,
+        ]
+        b = [
+            Document(id="b1", content="c", source=DataSource.NOTES, metadata={}, score=0.9),
+            Document(id="dup", content="c", source=DataSource.NOTES, metadata={}, score=0.4),
+        ]
+
+        fused = self._mdr()._order_across_sources([a, b], a + b)
+
+        assert [d.id for d in fused].count("dup") == 1
+        # Rank 2 in both beats rank 1 in only one: 2/62 > 1/61.
+        assert fused[0].id == "dup"
+
+    @pytest.mark.asyncio
+    async def test_retrieve_fuses_across_two_stubbed_sources(self) -> None:
+        """End to end through retrieve(), including the max_results cap."""
+
+        class _Stub:
+            def __init__(self, docs: list[Document]) -> None:
+                self._docs = docs
+                self.config = None
+
+            async def retrieve(self, query: str, **kwargs: object) -> list[Document]:
+                return list(self._docs)
+
+        notes = [
+            Document(id=f"n{i}", content="c", source=DataSource.NOTES, metadata={}, score=1.0)
+            for i in range(20)
+        ]
+        media = [
+            Document(
+                id=f"m{i}",
+                content="c",
+                source=DataSource.MEDIA_DB,
+                metadata={},
+                score=1.0 - i * 0.1,
+            )
+            for i in range(10)
+        ]
+
+        retriever = self._mdr()
+        retriever.retrievers = {
+            DataSource.MEDIA_DB: _Stub(media),
+            DataSource.NOTES: _Stub(notes),
+        }
+
+        docs = await retriever.retrieve(
+            "q",
+            sources=[DataSource.MEDIA_DB, DataSource.NOTES],
+            config=RetrievalConfig(max_results=10),
+        )
+
+        assert len(docs) == 10
+        # `any media at all` is too weak to guard this: the old stable global sort left
+        # exactly one media document (the single one min-max mapped to 1.0) above the
+        # twenty constant-1.0 notes, so it satisfied `any` while still shutting media
+        # out of the other nine slots. Fusion must interleave.
+        assert sum(1 for d in docs if d.id.startswith("m")) >= 4
+        assert sum(1 for d in docs if d.id.startswith("n")) >= 4
+        scores = [d.score for d in docs]
+        assert scores == sorted(scores, reverse=True)

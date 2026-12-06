@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, screen } from "@testing-library/react"
+import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { WatchlistsPlaygroundPage } from "../WatchlistsPlaygroundPage"
 
@@ -92,14 +93,19 @@ vi.mock("antd", async () => {
     </div>
   )
 
-  const Modal = ({ open, title, children, footer }: any) =>
-    open ? (
+  const Modal = ({ open, title, children, footer, afterOpenChange }: any) => {
+    React.useEffect(() => {
+      afterOpenChange?.(open)
+    }, [afterOpenChange, open])
+
+    return open ? (
       <div>
         <h3>{title}</h3>
         {children}
         <div>{footer}</div>
       </div>
     ) : null
+  }
   const Drawer = ({ open, title, children }: any) =>
     open ? (
       <div>
@@ -110,10 +116,12 @@ vi.mock("antd", async () => {
 
   const Empty = ({ description }: any) => <div>{description}</div>
   const Tooltip = ({ children }: any) => <>{children}</>
-  const Button = ({ children, onClick, disabled, ...rest }: any) => (
-    <button type="button" onClick={() => onClick?.()} disabled={Boolean(disabled)} {...rest}>
-      {children}
-    </button>
+  const Button = React.forwardRef<HTMLButtonElement, any>(
+    ({ children, onClick, disabled, ...rest }, ref) => (
+      <button ref={ref} type="button" onClick={() => onClick?.()} disabled={Boolean(disabled)} {...rest}>
+        {children}
+      </button>
+    )
   )
   const Switch = ({ checked, onChange, ...rest }: any) => (
     <button
@@ -189,6 +197,10 @@ vi.mock("@/services/watchlists", () => ({
 vi.mock("@/utils/watchlists-onboarding-telemetry", () => ({
   trackWatchlistsOnboardingTelemetry: (...args: any[]) =>
     mocks.trackWatchlistsOnboardingTelemetryMock(...args)
+}))
+
+vi.mock("@/services/watchlists-overview", () => ({
+  fetchWatchlistsOverviewData: async () => ({ health: null })
 }))
 
 vi.mock("@/store/watchlists", () => ({
@@ -271,10 +283,10 @@ describe("WatchlistsPlaygroundPage experimental IA", () => {
     ).__TLDW_WATCHLISTS_IA_EXPERIMENT_ROLLOUT_PERCENT__
   })
 
-  it("shows task-centered primary tabs and exposes implementation tabs via More views", () => {
+  it("shows task-centered primary tabs and exposes implementation tabs via More views", async () => {
     render(<WatchlistsPlaygroundPage />)
 
-    expect(screen.getByTestId("watchlists-tab-overview")).toBeInTheDocument()
+    expect(await screen.findByTestId("watchlists-tab-overview")).toBeInTheDocument()
     expect(screen.getByTestId("watchlists-tab-sources")).toBeInTheDocument()
     expect(screen.getByTestId("watchlists-tab-items")).toBeInTheDocument()
     expect(screen.getByTestId("watchlists-tab-outputs")).toBeInTheDocument()
@@ -284,25 +296,30 @@ describe("WatchlistsPlaygroundPage experimental IA", () => {
     expect(screen.queryByTestId("watchlists-tab-runs")).not.toBeInTheDocument()
     expect(screen.queryByTestId("watchlists-tab-templates")).not.toBeInTheDocument()
 
+    fireEvent.click(screen.getByTestId("watchlists-help-icon"))
     fireEvent.click(screen.getByTestId("watchlists-experimental-tab-jobs"))
     expect(mocks.state.setActiveTab).toHaveBeenCalledWith("jobs")
+    fireEvent.click(screen.getByTestId("watchlists-help-icon"))
     fireEvent.click(screen.getByTestId("watchlists-experimental-tab-runs"))
     expect(mocks.state.setActiveTab).toHaveBeenCalledWith("runs")
   })
 
-  it("keeps hidden tabs reachable when currently selected", () => {
+  it("keeps hidden tabs reachable when currently selected", async () => {
     mocks.state.activeTab = "templates"
 
     render(<WatchlistsPlaygroundPage />)
 
-    expect(screen.getByTestId("watchlists-tab-templates")).toBeInTheDocument()
+    expect(await screen.findByTestId("watchlists-tab-templates")).toBeInTheDocument()
   })
 
   it("routes task views to user outcomes and keeps legacy tabs mapped to the active task", () => {
     render(<WatchlistsPlaygroundPage />)
+    fireEvent.click(screen.getByTestId("watchlists-help-icon"))
 
     fireEvent.click(screen.getByTestId("watchlists-task-view-collect"))
+    fireEvent.click(screen.getByTestId("watchlists-help-icon"))
     fireEvent.click(screen.getByTestId("watchlists-task-view-review"))
+    fireEvent.click(screen.getByTestId("watchlists-help-icon"))
     fireEvent.click(screen.getByTestId("watchlists-task-view-briefings"))
 
     expect(mocks.state.setActiveTab).toHaveBeenCalledWith("sources")
@@ -312,11 +329,13 @@ describe("WatchlistsPlaygroundPage experimental IA", () => {
     cleanup()
     mocks.state.activeTab = "runs"
     render(<WatchlistsPlaygroundPage />)
+    fireEvent.click(screen.getByTestId("watchlists-help-icon"))
     expect(screen.getByTestId("watchlists-task-view-review")).toHaveAttribute("aria-pressed", "true")
 
     cleanup()
     mocks.state.activeTab = "templates"
     render(<WatchlistsPlaygroundPage />)
+    fireEvent.click(screen.getByTestId("watchlists-help-icon"))
     expect(screen.getByTestId("watchlists-task-view-briefings")).toHaveAttribute("aria-pressed", "true")
   })
 
@@ -348,16 +367,17 @@ describe("WatchlistsPlaygroundPage experimental IA", () => {
     expect(mocks.recordWatchlistsIaExperimentTelemetryMock).toHaveBeenCalled()
   })
 
-  it("can opt into the full tab map and records baseline telemetry when experiment is disabled", () => {
+  it("can opt into the full tab map and records baseline telemetry when experiment is disabled", async () => {
     ;(window as { __TLDW_WATCHLISTS_IA_EXPERIMENT__?: unknown }).__TLDW_WATCHLISTS_IA_EXPERIMENT__ = false
 
     render(<WatchlistsPlaygroundPage />)
 
+    fireEvent.click(screen.getByTestId("watchlists-help-icon"))
     fireEvent.click(screen.getByTestId("watchlists-show-all-views-toggle"))
 
-    expect(screen.getByTestId("watchlists-tab-jobs")).toBeInTheDocument()
+    expect(await screen.findByTestId("watchlists-tab-jobs")).toBeInTheDocument()
     expect(screen.getByTestId("watchlists-tab-items")).toBeInTheDocument()
-    expect(screen.getByTestId("watchlists-tab-templates")).toBeInTheDocument()
+    expect(await screen.findByTestId("watchlists-tab-templates")).toBeInTheDocument()
     expect(screen.queryByTestId("watchlists-experimental-tab-jobs")).not.toBeInTheDocument()
     const payload = JSON.parse(localStorage.getItem(IA_STORAGE_KEY) || "{}")
     expect(payload.variant).toBe("baseline")
@@ -375,6 +395,7 @@ describe("WatchlistsPlaygroundPage experimental IA", () => {
 
     render(<WatchlistsPlaygroundPage />)
 
+    fireEvent.click(screen.getByTestId("watchlists-help-icon"))
     expect(screen.getByTestId("watchlists-experimental-tab-jobs")).toBeInTheDocument()
     expect(screen.queryByTestId("watchlists-tab-jobs")).not.toBeInTheDocument()
 

@@ -5,12 +5,13 @@ This module includes the reranking adapter.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Chat.prompt_template_manager import apply_template_to_string
+from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 from tldw_Server_API.app.core.Workflows.adapters.content._config import RerankConfig
@@ -48,6 +49,7 @@ async def run_rerank_adapter(config: dict[str, Any], context: dict[str, Any]) ->
       - api_name: Optional[str] - for LLM-based strategies
     Output:
       - {"documents": [{content, score, metadata, original_index}], "count": int, "strategy": str}
+      - degraded calls add {"reranking": {degraded, failure_code, verification_available}}
     """
     # Cancellation check
     if callable(context.get("is_cancelled")) and context["is_cancelled"]():
@@ -171,7 +173,7 @@ async def run_rerank_adapter(config: dict[str, Any], context: dict[str, Any]) ->
             doc_objects.append(doc_obj)
 
         # Create reranker and run
-        reranker = create_reranker(strategy_enum, rerank_config)
+        reranker = await asyncio.to_thread(create_reranker, strategy_enum, rerank_config)
         scored_docs: list[ScoredDocument] = await reranker.rerank(query, doc_objects)
 
         # Convert results
@@ -186,13 +188,21 @@ async def run_rerank_adapter(config: dict[str, Any], context: dict[str, Any]) ->
                 "relevance_score": sd.relevance_score,
             })
 
-        return {
+        result = {
             "documents": output_docs,
             "count": len(output_docs),
             "strategy": strategy,
             "query": query,
         }
+        reranking_metadata = getattr(reranker, "last_metadata", None)
+        if isinstance(reranking_metadata, dict) and reranking_metadata.get("degraded") is True:
+            result["reranking"] = {
+                "degraded": True,
+                "failure_code": "provider_unavailable",
+                "verification_available": False,
+            }
+        return result
 
-    except _RERANK_NONCRITICAL_EXCEPTIONS:
-        logger.exception("Rerank adapter error")
+    except _RERANK_NONCRITICAL_EXCEPTIONS as exc:
+        logger.error("Rerank adapter error (error_type={})", type(exc).__name__)
         return {"error": "rerank_error"}

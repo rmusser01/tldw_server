@@ -9,10 +9,22 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from loguru import logger
+
 from tldw_Server_API.app.core.DB_Management.PersonaVisualPortability_DB import (
     PersonaVisualPortabilityRepository,
 )
+from tldw_Server_API.app.core.Persona.visual_artwork import artwork_manifest_for_import
+from tldw_Server_API.app.core.Persona.companion_behavior import (
+    CompanionBehaviorValidationError,
+    normalize_companion_behavior,
+)
+from tldw_Server_API.app.core.Persona.visual_manifest_assets import remap_visual_manifest_assets
 from tldw_Server_API.app.core.Persona.visual_portability.archive import normalize_member_name
+from tldw_Server_API.app.core.Persona.visual_portability.codex_pet import (
+    CODEX_PET_SCHEMA_VERSION,
+    load_codex_pet_archive,
+)
 from tldw_Server_API.app.core.Persona.visual_portability.commit_eligibility import (
     import_preview_plan_from_stored_json,
     is_import_preview_plan_committable,
@@ -22,10 +34,6 @@ from tldw_Server_API.app.core.Persona.visual_portability.constants import (
     TRUST_MODE_TRUSTED_RESTORE,
     TRUST_MODE_UNTRUSTED_IMPORT,
 )
-from tldw_Server_API.app.core.Persona.visual_portability.codex_pet import (
-    CODEX_PET_SCHEMA_VERSION,
-    load_codex_pet_archive,
-)
 from tldw_Server_API.app.core.Persona.visual_portability.fingerprints import sha256_file
 from tldw_Server_API.app.core.Persona.visual_portability.preview import (
     PersonaVisualPackImportPreviewer,
@@ -34,10 +42,11 @@ from tldw_Server_API.app.core.Persona.visual_portability.preview import (
     _section_list,
     _section_record,
 )
-from tldw_Server_API.app.core.Persona.visual_manifest_assets import remap_visual_manifest_assets
 from tldw_Server_API.app.core.Persona.visual_service import PersonaVisualService
-from tldw_Server_API.app.core.Persona.visuals import validate_visual_manifest
-
+from tldw_Server_API.app.core.Persona.visuals import (
+    resolved_visual_state_ids,
+    validate_visual_manifest,
+)
 
 _REPLACEABLE_IMPORT_TARGET_STATUSES = frozenset({"draft", "review", "failed"})
 
@@ -120,86 +129,102 @@ class PersonaVisualPackImporter:
                 progress=progress,
             )
 
-        with zipfile.ZipFile(archive_path, "r") as archive:
-            members = _archive_members_by_normalized_name(archive)
-            pack_payload = _read_required_json(archive, members, "metadata/pack.json")
-            assets_payload = _read_required_json(archive, members, "metadata/assets.json")
-            pack = _section_record(pack_payload, key="pack", path="metadata/pack.json")
-            assets = _section_list(assets_payload, key="assets", path="metadata/assets.json")
+        created_pack: dict[str, Any] | None = None
+        id_maps: dict[str, Any] = {"assets": {}, "packs": {}}
+        imported_assets: list[dict[str, Any]] = []
+        try:
+            with zipfile.ZipFile(archive_path, "r") as archive:
+                members = _archive_members_by_normalized_name(archive)
+                pack_payload = _read_required_json(archive, members, "metadata/pack.json")
+                assets_payload = _read_required_json(archive, members, "metadata/assets.json")
+                pack = _section_record(pack_payload, key="pack", path="metadata/pack.json")
+                assets = _section_list(assets_payload, key="assets", path="metadata/assets.json")
 
-            self._progress(progress, "creating_pack", {"target_persona_id": target_persona_id})
-            pack_title = _import_pack_title(title=title, pack=pack)
-            created_pack = self.db.create_persona_visual_pack(
-                persona_id=target_persona_id,
-                user_id=self.user_id,
-                title=pack_title,
-                renderer_type=str(pack.get("renderer_type") or "sprite_frames"),
-                manifest={
-                    "manifest_version": 1,
-                    "renderer_type": str(pack.get("renderer_type") or "sprite_frames"),
-                    "states": {},
-                    "animations": {},
-                },
-                provenance="imported",
-            )
-
-            id_maps: dict[str, Any] = {"assets": {}, "packs": {}}
-            if pack.get("source_pack_id") not in (None, ""):
-                id_maps["packs"][str(pack["source_pack_id"])] = str(created_pack["id"])
-
-            imported_assets = []
-            for asset in assets:
-                if asset.get("asset_bytes_status") != ASSET_BYTES_STATUS_PRESENT:
-                    continue
-                asset_path = normalize_member_name(str(asset.get("asset_path") or ""))
-                if asset_path not in members:
-                    raise ValueError(f"missing_asset_file: {asset_path}")
-                content = archive.read(members[asset_path])
-                imported = self.service.create_asset_from_upload(
+                self._progress(progress, "creating_pack", {"target_persona_id": target_persona_id})
+                pack_title = _import_pack_title(title=title, pack=pack)
+                created_pack = self.db.create_persona_visual_pack(
                     persona_id=target_persona_id,
                     user_id=self.user_id,
-                    pack_id=str(created_pack["id"]),
-                    content=content,
-                    mime_type=str(asset.get("mime_type") or "application/octet-stream"),
-                    original_filename=asset.get("original_filename"),
-                    asset_role=str(asset.get("asset_role") or "frame"),
+                    title=pack_title,
+                    renderer_type=str(pack.get("renderer_type") or "sprite_frames"),
+                    manifest={
+                        "manifest_version": 1,
+                        "renderer_type": str(pack.get("renderer_type") or "sprite_frames"),
+                        "states": {},
+                        "animations": {},
+                    },
                     provenance="imported",
                 )
-                source_asset_id = str(asset.get("source_asset_id") or "")
-                if source_asset_id:
-                    id_maps["assets"][source_asset_id] = str(imported["id"])
-                imported_assets.append(imported)
 
-        visual_manifest = pack.get("visual_manifest") if isinstance(pack.get("visual_manifest"), dict) else {}
-        remapped_manifest = remap_visual_manifest_assets(visual_manifest, id_maps["assets"])
-        asset_ids = {str(asset["id"]) for asset in imported_assets}
-        asset_dimensions = {
-            str(asset["id"]): (int(asset["width"]), int(asset["height"]))
-            for asset in imported_assets
-            if asset.get("width") is not None and asset.get("height") is not None
-        }
-        validation = validate_visual_manifest(
-            remapped_manifest,
-            available_asset_ids=asset_ids,
-            available_asset_dimensions=asset_dimensions,
-            require_activatable=False,
-        )
-        updated_pack = self.db.update_persona_visual_pack_manifest(
-            pack_id=str(created_pack["id"]),
-            persona_id=target_persona_id,
-            user_id=self.user_id,
-            manifest=validation.manifest,
-            expected_version=int(created_pack["version"]),
-        )
+                if pack.get("source_pack_id") not in (None, ""):
+                    id_maps["packs"][str(pack["source_pack_id"])] = str(created_pack["id"])
+
+                for asset in assets:
+                    if asset.get("asset_bytes_status") != ASSET_BYTES_STATUS_PRESENT:
+                        continue
+                    asset_path = normalize_member_name(str(asset.get("asset_path") or ""))
+                    if asset_path not in members:
+                        raise ValueError(f"missing_asset_file: {asset_path}")
+                    content = archive.read(members[asset_path])
+                    imported = self.service.create_asset_from_upload(
+                        persona_id=target_persona_id,
+                        user_id=self.user_id,
+                        pack_id=str(created_pack["id"]),
+                        content=content,
+                        mime_type=str(asset.get("mime_type") or "application/octet-stream"),
+                        original_filename=asset.get("original_filename"),
+                        asset_role=str(asset.get("asset_role") or "frame"),
+                        provenance="imported",
+                    )
+                    source_asset_id = str(asset.get("source_asset_id") or "")
+                    if source_asset_id:
+                        id_maps["assets"][source_asset_id] = str(imported["id"])
+                    imported_assets.append(imported)
+
+            visual_manifest = artwork_manifest_for_import(pack)
+            remapped_manifest = remap_visual_manifest_assets(visual_manifest, id_maps["assets"])
+            asset_ids = {str(asset["id"]) for asset in imported_assets}
+            asset_dimensions = {
+                str(asset["id"]): (int(asset["width"]), int(asset["height"]))
+                for asset in imported_assets
+                if asset.get("width") is not None and asset.get("height") is not None
+            }
+            validation = validate_visual_manifest(
+                remapped_manifest,
+                available_asset_ids=asset_ids,
+                available_asset_dimensions=asset_dimensions,
+                require_activatable=False,
+            )
+            try:
+                behavior = normalize_companion_behavior(
+                    pack.get("companion_behavior"),
+                    resolvable_state_ids=resolved_visual_state_ids(validation.manifest),
+                )
+            except CompanionBehaviorValidationError as exc:
+                raise ValueError("malformed_companion_behavior") from exc
+            updated_pack = self.db.update_persona_visual_pack_payload(
+                pack_id=str(created_pack["id"]),
+                user_id=self.user_id,
+                manifest=validation.manifest,
+                companion_behavior=behavior,
+                expected_version=int(created_pack["version"]),
+            )
+        except Exception:
+            if created_pack is not None:
+                self._cleanup_created_pack(
+                    pack_id=str(created_pack["id"]),
+                    target_persona_id=target_persona_id,
+                )
+            raise
         replaced_pack_id = None
         if replacement_pack is not None:
             replaced_pack_id = str(replacement_pack["id"])
-            self._progress(
-                progress,
-                "replacing_draft",
-                {"target_pack_id": replaced_pack_id, "pack_id": str(created_pack["id"])},
-            )
             try:
+                self._progress(
+                    progress,
+                    "replacing_draft",
+                    {"target_pack_id": replaced_pack_id, "pack_id": str(created_pack["id"])},
+                )
                 replaced = self.db.soft_delete_persona_visual_pack_with_assets(
                     pack_id=replaced_pack_id,
                     persona_id=target_persona_id,
@@ -219,11 +244,7 @@ class PersonaVisualPackImporter:
                     target_persona_id=target_persona_id,
                 )
                 raise ValueError("import_target_pack_not_replaceable")
-        self._progress(
-            progress,
-            "completed",
-            {"pack_id": str(created_pack["id"]), "asset_count": len(imported_assets)},
-        )
+        self._notify_committed(progress, str(created_pack["id"]), len(imported_assets))
         return {
             "status": "imported",
             "preview_id": str(preview_id),
@@ -293,10 +314,14 @@ class PersonaVisualPackImporter:
                     id_maps["assets"][source_asset_id] = str(imported["id"])
                 imported_assets.append(imported)
 
-            visual_manifest = pack.get("visual_manifest") if isinstance(
-                pack.get("visual_manifest"),
-                dict,
-            ) else {}
+            visual_manifest = (
+                pack.get("visual_manifest")
+                if isinstance(
+                    pack.get("visual_manifest"),
+                    dict,
+                )
+                else {}
+            )
             remapped_manifest = remap_visual_manifest_assets(visual_manifest, id_maps["assets"])
             asset_ids = {str(asset["id"]) for asset in imported_assets}
             asset_dimensions = {
@@ -326,12 +351,12 @@ class PersonaVisualPackImporter:
         replaced_pack_id = None
         if replacement_pack is not None:
             replaced_pack_id = str(replacement_pack["id"])
-            self._progress(
-                progress,
-                "replacing_draft",
-                {"target_pack_id": replaced_pack_id, "pack_id": str(created_pack["id"])},
-            )
             try:
+                self._progress(
+                    progress,
+                    "replacing_draft",
+                    {"target_pack_id": replaced_pack_id, "pack_id": str(created_pack["id"])},
+                )
                 replaced = self.db.soft_delete_persona_visual_pack_with_assets(
                     pack_id=replaced_pack_id,
                     persona_id=target_persona_id,
@@ -352,11 +377,7 @@ class PersonaVisualPackImporter:
                 )
                 raise ValueError("import_target_pack_not_replaceable")
 
-        self._progress(
-            progress,
-            "completed",
-            {"pack_id": str(created_pack["id"]), "asset_count": len(imported_assets)},
-        )
+        self._notify_committed(progress, str(created_pack["id"]), len(imported_assets))
         return {
             "status": "imported",
             "preview_id": preview_id,
@@ -415,6 +436,13 @@ class PersonaVisualPackImporter:
         expected_sha = str(preview.get("archive_sha256") or "")
         if expected_sha and sha256_file(archive_path) != expected_sha:
             raise ValueError("import_archive_checksum_changed")
+
+    def _notify_committed(self, progress: Any | None, pack_id: str, asset_count: int) -> None:
+        """A failed notification cannot roll back a published replacement."""
+        try:
+            self._progress(progress, "completed", {"pack_id": pack_id, "asset_count": asset_count})
+        except Exception as exc:  # noqa: BLE001 - an arbitrary observer runs after commit
+            logger.warning("Visual pack imported, but completion notification failed ({})", type(exc).__name__)
 
     def _progress(self, progress: Any | None, stage: str, payload: dict[str, Any]) -> None:
         if progress is not None:

@@ -4,11 +4,11 @@ from pathlib import Path
 
 import pytest
 
-pytest_plugins = ("tldw_Server_API.tests.AuthNZ.conftest",)
+pytest_plugins = ("tldw_Server_API.tests._plugins.authnz_full_fixtures",)
 
 
 async def _make_repo(tmp_path, monkeypatch):
-    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool, reset_db_pool
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
     from tldw_Server_API.app.core.AuthNZ.repos.mcp_hub_repo import McpHubRepo
     from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
@@ -18,7 +18,6 @@ async def _make_repo(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path}")
 
     reset_settings()
-    await reset_db_pool()
 
     pool = await get_db_pool()
     ensure_authnz_tables(Path(str(db_path)))
@@ -30,7 +29,7 @@ async def _make_repo(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_repo_policy_override_is_one_to_one_and_enriches_assignment_summary(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, fresh_services
 ) -> None:
     repo = await _make_repo(tmp_path, monkeypatch)
 
@@ -80,7 +79,7 @@ async def test_repo_policy_override_is_one_to_one_and_enriches_assignment_summar
 
 
 @pytest.mark.asyncio
-async def test_repo_delete_policy_assignment_removes_override(tmp_path, monkeypatch) -> None:
+async def test_repo_delete_policy_assignment_removes_override(tmp_path, monkeypatch, fresh_services) -> None:
     repo = await _make_repo(tmp_path, monkeypatch)
 
     assignment = await repo.create_policy_assignment(
@@ -203,11 +202,17 @@ async def test_policy_resolver_applies_assignment_override_and_emits_provenance(
     assert policy["allowed_tools"] == ["notes.search", "Bash(git *)", "remote.fetch"]
     assert policy["capabilities"] == ["filesystem.read"]
     assert policy["approval_mode"] == "ask_outside_profile"
-    for key, value in policy["authored_policy_document"].items():
-        assert key in policy["resolved_policy_document"]
-        assert policy["resolved_policy_document"][key] == value
-    assert policy["resolved_policy_document"]["tool_tier_overrides"] == {}
-    assert policy["resolved_policy_document"]["conditions"] == {}
+    expected_authored_policy = {
+        "allowed_tools": ["notes.search", "Bash(git *)", "remote.fetch"],
+        "capabilities": ["filesystem.read"],
+        "approval_mode": "ask_outside_profile",
+    }
+    assert policy["authored_policy_document"] == expected_authored_policy
+    assert policy["resolved_policy_document"] == {
+        **expected_authored_policy,
+        "conditions": {},
+        "tool_tier_overrides": {},
+    }
     assert policy["sources"] == [
         {
             "assignment_id": 12,

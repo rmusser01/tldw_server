@@ -8,7 +8,6 @@ from tldw_Server_API.app.core.Prompt_Management.prompt_studio.mcts_optimizer imp
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_engine import OptimizationEngine
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import TestRunner
 
-
 pytestmark = pytest.mark.integration
 
 
@@ -45,13 +44,22 @@ def _as_dict(value):
     raise AssertionError(f"Expected dict-like value, got: {type(value)}")
 
 
+@pytest.mark.parametrize("deferred_transport", [False, True])
 @pytest.mark.parametrize("n_sims,throttle_every", [(3, 5), (20, 4)])
 def test_mcts_ws_schema_and_persistence_match_throttle_cadence(
     prompt_studio_dual_backend_db,
     monkeypatch,
     n_sims,
     throttle_every,
+    deferred_transport,
 ):
+    from tldw_Server_API.app.api.v1.endpoints.prompt_studio import prompt_studio_websocket
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio import ws_connections
+
+    manager = prompt_studio_websocket.connection_manager  # the endpoint published it when it loaded
+    if deferred_transport:  # one published after MCTS loaded is found too: MCTS reads the slot at call time
+        manager = object()
+        monkeypatch.setattr(ws_connections, "current", lambda: manager)
     monkeypatch.setenv("PROMPT_STUDIO_ENABLE_MCTS", "true")
 
     _label, db = prompt_studio_dual_backend_db
@@ -90,9 +98,12 @@ def test_mcts_ws_schema_and_persistence_match_throttle_cadence(
     monkeypatch.setattr(TestRunner, "run_single_test", _fake_run_single_test, raising=True)
 
     lifecycle_events = []
+    completion_statuses = []
     iteration_payloads = []
+    managers = []
 
     async def _capture_event(self, event_type, data, client_ids=None, project_id=None):
+        managers.append(self.connection_manager)
         et = event_type.value if hasattr(event_type, "value") else str(event_type)
         if et == EventType.OPTIMIZATION_ITERATION.value:
             iteration_payloads.append(dict(data))
@@ -101,6 +112,9 @@ def test_mcts_ws_schema_and_persistence_match_throttle_cadence(
             EventType.OPTIMIZATION_COMPLETED.value,
         }:
             lifecycle_events.append(et)
+            if et == EventType.OPTIMIZATION_COMPLETED.value:
+                current = db.get_optimization(opt["id"]) or {}
+                completion_statuses.append(str(current.get("status") or "").lower())
         return None
 
     from tldw_Server_API.app.core.Prompt_Management.prompt_studio import event_broadcaster as eb_mod
@@ -108,10 +122,12 @@ def test_mcts_ws_schema_and_persistence_match_throttle_cadence(
     monkeypatch.setattr(eb_mod.EventBroadcaster, "broadcast_event", _capture_event, raising=True)
 
     engine = OptimizationEngine(db)
-    asyncio.get_event_loop().run_until_complete(engine.optimize(opt["id"]))
+    asyncio.run(engine.optimize(opt["id"]))
 
     assert lifecycle_events.count(EventType.OPTIMIZATION_STARTED.value) == 1
     assert lifecycle_events.count(EventType.OPTIMIZATION_COMPLETED.value) == 1
+    assert completion_statuses == ["completed"]
+    assert managers and all(m is manager for m in managers)
 
     expected_iterations = _expected_throttled_iterations(n_sims, throttle_every)
     seen_iterations = [int(p["iteration"]) for p in iteration_payloads]
@@ -245,7 +261,7 @@ def test_mcts_final_trace_persisted(prompt_studio_dual_backend_db, monkeypatch):
     monkeypatch.setattr(TestRunner, "run_single_test", _fake_run_single_test, raising=True)
 
     engine = OptimizationEngine(db)
-    asyncio.get_event_loop().run_until_complete(engine.optimize(opt["id"]))
+    asyncio.run(engine.optimize(opt["id"]))
 
     row = db.get_optimization(opt["id"]) or {}
     fm = row.get("final_metrics") or {}
@@ -254,3 +270,42 @@ def test_mcts_final_trace_persisted(prompt_studio_dual_backend_db, monkeypatch):
     trace = fm["trace"]
     assert "best_path" in trace and "top_candidates" in trace
     assert "debug_top_scores_by_depth" in trace
+
+
+def test_mcts_without_optional_transport_still_persists_results(
+    prompt_studio_dual_backend_db, monkeypatch
+):
+    """An unavailable optional WebSocket endpoint must not prevent optimization."""
+    from tldw_Server_API.app.core.Prompt_Management.prompt_studio import ws_connections
+
+    monkeypatch.setenv("PROMPT_STUDIO_ENABLE_MCTS", "true")
+    monkeypatch.setattr(ws_connections, "current", lambda: None)
+    _label, db = prompt_studio_dual_backend_db
+    project, prompt, case = _seed_minimal_prompt_and_case(db)
+    opt = db.create_optimization(
+        project_id=project["id"],
+        name="No optional transport",
+        initial_prompt_id=prompt["id"],
+        optimizer_type="mcts",
+        optimization_config={
+            "optimizer_type": "mcts",
+            "target_metric": "accuracy",
+            "strategy_params": {"mcts_simulations": 1, "feedback_enabled": False},
+        },
+        max_iterations=1,
+        status="pending",
+    )
+    db.update_optimization(opt["id"], {"test_case_ids": [case["id"]]})
+
+    async def fake_proposals(self, system_so_far, segment_text, k):
+        return [system_so_far]
+
+    async def fake_evaluation(self, **kwargs):
+        return {"success": True, "scores": {"aggregate_score": 0.33}}
+
+    monkeypatch.setattr(MCTSOptimizer, "_propose_candidates", fake_proposals)
+    monkeypatch.setattr(TestRunner, "run_single_test", fake_evaluation)
+    asyncio.run(OptimizationEngine(db).optimize(opt["id"]))
+
+    assert db.get_optimization(opt["id"])["status"] == "completed"  # nosec B101
+    assert db.list_optimization_iterations(opt["id"], page=1, per_page=10)["iterations"]  # nosec B101

@@ -17,11 +17,13 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.date import DateTrigger
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ.backup_run_execution import backup_execution_guard
 from tldw_Server_API.app.core.Jobs.manager import JobManager
-from tldw_Server_API.app.core.Storage.backup_schedule_jobs import (
+from tldw_Server_API.app.core.Admin_Backups.backup_schedule_jobs import (
     BACKUP_SCHEDULE_DOMAIN,
     BACKUP_SCHEDULE_JOB_TYPE,
     backup_schedule_queue,
+    completed_backup_job_result,
     build_backup_schedule_idempotency_key,
     build_backup_schedule_job_payload,
     build_backup_schedule_run_slot_key,
@@ -213,7 +215,8 @@ class _AdminBackupScheduler:
                 args=[str(item["id"])],
                 max_instances=1,
                 coalesce=True,
-                misfire_grace_time=300,
+                # Exactly one persisted slot is claimed, even after a long outage.
+                misfire_grace_time=None,
             )
         except _NONCRITICAL_EXCEPTIONS:
             logger.warning("Admin backup scheduler failed to add job {}", item.get("id"))
@@ -236,15 +239,18 @@ class _AdminBackupScheduler:
             return
 
         run_slot_utc = normalize_backup_schedule_slot(scheduled_dt)
+        slot_key = build_backup_schedule_run_slot_key(schedule_id=schedule_id, scheduled_for=run_slot_utc)
         claim = await repo.claim_run_slot(
             schedule_id=schedule_id,
             scheduled_for=run_slot_utc,
-            run_slot_key=build_backup_schedule_run_slot_key(schedule_id=schedule_id, scheduled_for=run_slot_utc),
+            run_slot_key=slot_key,
             enqueued_at=now_utc.isoformat(),
         )
-        if not claim:
-            logger.info("Admin backup schedule already claimed: schedule_id={}", schedule_id)
-            return
+        recovering = claim is None
+        if recovering:
+            claim = await repo.get_run_by_slot(slot_key)
+            if claim is None:
+                return
 
         next_from = max(now_utc, scheduled_dt + timedelta(seconds=1))
         next_run_at = self._service.compute_next_run_at(schedule, from_time=next_from)
@@ -258,41 +264,88 @@ class _AdminBackupScheduler:
         )
         owner_user_id = schedule.get("target_user_id")
 
-        try:
-            job = self._jobs.create_job(
-                domain=BACKUP_SCHEDULE_DOMAIN,
-                queue=backup_schedule_queue(),
-                job_type=BACKUP_SCHEDULE_JOB_TYPE,
-                payload=payload,
-                owner_user_id=owner_user_id,
-                idempotency_key=build_backup_schedule_idempotency_key(
-                    schedule_id=schedule_id,
-                    scheduled_for=run_slot_utc,
-                ),
-            )
-            job_id = str(job.get("id"))
+        await repo.ensure_execution_schema()
+        job_id = claim.get("job_id")
+        key = build_backup_schedule_idempotency_key(schedule_id=schedule_id, scheduled_for=run_slot_utc)
+        if recovering and (job_id is None or claim["status"] != "succeeded"):
+            published = await self._published_job_id(repo, key, owner_user_id, claim["id"], schedule_id)
+            if published is not None:
+                job_id = published
+        if job_id is None and claim["status"] == "queued":
+            queue = await repo.reserve_dispatch_queue(str(claim["id"]), backup_schedule_queue())
+            try:
+                job = await asyncio.to_thread(
+                    self._jobs.create_job,
+                    domain=BACKUP_SCHEDULE_DOMAIN,
+                    queue=queue,
+                    job_type=BACKUP_SCHEDULE_JOB_TYPE,
+                    payload=payload,
+                    owner_user_id=owner_user_id,
+                    idempotency_key=key,
+                )
+            except _NONCRITICAL_EXCEPTIONS as exc:
+                logger.warning("Admin backup schedule enqueue failed for {}", schedule_id)
+                # An admission hook or lost reply can fail after Jobs has committed.
+                job_id = await self._published_job_id(repo, key, owner_user_id, claim["id"], schedule_id)
+                if job_id is None:
+                    await repo.mark_run_failed(
+                        run_id=str(claim["id"]),
+                        error=str(exc),
+                        last_status="error",
+                        next_run_at=next_run_at,
+                        last_run_at=run_slot_utc,
+                    )
+            else:
+                job_id = str(job["id"])
+
+        # A failure after Jobs committed must leave the original slot recoverable.
+        # Even a completed occurrence may still need its Job bound and its parent advanced.
+        if job_id is not None or claim["status"] != "queued":
             await repo.mark_run_queued(
                 run_id=str(claim["id"]),
                 job_id=job_id,
                 next_run_at=next_run_at,
                 last_run_at=run_slot_utc,
             )
-            logger.info("Admin backup schedule queued: schedule_id={} job_id={}", schedule_id, job_id)
-            updated = await repo.get_schedule(schedule_id, include_deleted=True)
-            if updated and updated.get("deleted_at") is None and not bool(updated.get("is_paused")):
-                self._add_job(updated)
-        except _NONCRITICAL_EXCEPTIONS as exc:
-            logger.warning("Admin backup schedule enqueue failed for {}", schedule_id)
-            await repo.mark_run_failed(
-                run_id=str(claim["id"]),
-                error=str(exc),
-                last_status="error",
-                next_run_at=next_run_at,
-                last_run_at=run_slot_utc,
-            )
-            updated = await repo.get_schedule(schedule_id, include_deleted=True)
-            if updated and updated.get("deleted_at") is None and not bool(updated.get("is_paused")):
-                self._add_job(updated)
+        updated = await repo.get_schedule(schedule_id, include_deleted=True)
+        if updated and updated.get("deleted_at") is None and not bool(updated.get("is_paused")):
+            self._add_job(updated)
+
+    async def _published_job_id(
+        self, repo: AuthnzBackupSchedulesRepo, key: str, owner: int | None, run_id: str, schedule_id: str
+    ) -> str | None:
+        job = await asyncio.to_thread(
+            self._jobs.get_job_or_archived_by_idempotency_key,
+            idempotency_key=key,
+            domain=BACKUP_SCHEDULE_DOMAIN,
+            queue=None,
+            job_type=BACKUP_SCHEDULE_JOB_TYPE,
+            owner_user_id=str(owner) if owner is not None else None,
+        )
+        if job is None:
+            return None
+        body = job.get("payload") or {}
+        if (body.get("run_id"), body.get("schedule_id")) != (run_id, schedule_id):
+            raise ValueError("backup_slot_job_mismatch")
+        receipt = completed_backup_job_result(job, schedule_id=schedule_id, run_id=run_id)
+        if job.get("status") in ("completed", "failed", "cancelled"):
+            # Cancelling a Jobs lease cannot stop synchronous archive I/O. Let
+            # its owner publish first, then recover only unfinished history.
+            async with backup_execution_guard(repo.db_pool, schedule_id) as connection:
+                if receipt is not None:
+                    await repo.recover_completed_job(
+                        run_id=run_id, job_id=str(job["id"]), result=receipt, connection=connection
+                    )
+                else:
+                    await repo.recover_unsuccessful_job(
+                        run_id=run_id,
+                        job_id=str(job["id"]),
+                        error=str(
+                            job.get("error") or f"Jobs delivery {job['status']} without a successful backup result"
+                        ),
+                        connection=connection,
+                    )
+        return str(job["id"])
 
 
 _INSTANCE: _AdminBackupScheduler | None = None

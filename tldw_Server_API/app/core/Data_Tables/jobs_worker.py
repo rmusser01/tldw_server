@@ -37,14 +37,28 @@ from typing import Any, Callable
 from cachetools import LRUCache
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.schemas.chat_request_schemas import DEFAULT_LLM_PROVIDER
+from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
+from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+    ProviderOverridePolicyError,
+    capture_provider_override_call_snapshot,
+)
+from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import resolve_user_id_value
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
 from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
 from tldw_Server_API.app.core.Chat.chat_service import resolve_provider_api_key
 from tldw_Server_API.app.core.config import load_and_log_configs
+from tldw_Server_API.app.core.config_llm_providers import get_default_provider
+from tldw_Server_API.app.core.Data_Tables.publication import (
+    PROTOCOL_KEY,
+    RECEIPT_KEY,
+    check_result_size,
+    publish_completed_generation,
+    read_generation_reservation,
+    reservation_for_job,
+)
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
-    DatabasePaths,
     get_user_chacha_db_path,
     get_user_media_db_path,
 )
@@ -54,20 +68,25 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_latest_transcription,
     get_media_by_id,
 )
-from tldw_Server_API.app.core.exceptions import DataTablesJobError
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+from tldw_Server_API.app.core.exceptions import DataTablesJobError, LLMPolicyRefusal
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
-from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int
-from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env as _jobs_manager
-from tldw_Server_API.app.core.LLM_Calls.adapter_registry import get_registry
+from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int, jobs_manager_from_env as _jobs_manager
+from tldw_Server_API.app.core.LLM_Calls.adapter_utils import resolve_provider_model
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
+from tldw_Server_API.app.core.LLM_Calls.gateway import perform_chat_api_call
+from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key
+from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
+from tldw_Server_API.app.core.Usage.llm_roots import llm_call_root
 from tldw_Server_API.app.core.LLM_Calls.structured_output import (
     StructuredOutputNoPayloadError,
     StructuredOutputOptions,
     StructuredOutputParseError,
     parse_structured_output,
 )
-from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import unified_rag_pipeline
+from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
 
 DATA_TABLES_DOMAIN = "data_tables"
 DATA_TABLES_JOB_TYPE = "data_table_generate"
@@ -100,6 +119,12 @@ _CHAT_MAX_MESSAGES = int(os.getenv("DATA_TABLES_CHAT_MAX_MESSAGES", "1500") or "
 _LLM_MAX_TOKENS = int(os.getenv("DATA_TABLES_LLM_MAX_TOKENS", "2000") or "2000")
 _LLM_TEMPERATURE = float(os.getenv("DATA_TABLES_LLM_TEMPERATURE", "0.2") or "0.2")
 _LLM_TIMEOUT_SECONDS = int(os.getenv("DATA_TABLES_LLM_TIMEOUT", "300") or "300")
+_MAX_RAG_TOP_K = max(1, int(os.getenv("DATA_TABLES_RAG_MAX_TOP_K", "50") or "50"))
+_MAX_RAG_SNAPSHOT_CHUNKS = max(
+    1,
+    int(os.getenv("DATA_TABLES_RAG_MAX_SNAPSHOT_CHUNKS", str(_MAX_RAG_TOP_K)) or str(_MAX_RAG_TOP_K)),
+)
+_ALLOWED_RAG_SOURCES = {"media_db", "notes", "characters"}
 
 _PROMPT_TEMPLATE = """You are a data table generator.
 
@@ -189,8 +214,37 @@ def _coerce_float(value: Any, default: float) -> float:
 def _normalize_user_id(job: dict[str, Any], payload: dict[str, Any]) -> str:
     owner = payload.get("user_id") or job.get("owner_user_id")
     if owner is None or str(owner).strip() == "":
-        return str(DatabasePaths.get_single_user_id())
+    # Fail rather than silently substituting user 1. resolve_user_id_value
+    # still falls back to the fixed id in single-user mode, where that is
+    # correct; in multi-user mode a job with no owner raises instead of
+    # opening another account's database.
+        return str(resolve_user_id_value(None, allow_none=False))
     return str(owner)
+
+
+def _resolve_worker_user_id(
+    job: dict[str, Any],
+    payload: dict[str, Any],
+    table_row: dict[str, Any] | None,
+) -> str:
+    """Resolve and validate the user id that owns the target table."""
+    payload_owner = str(payload.get("user_id") or "").strip()
+    job_owner = str(job.get("owner_user_id") or "").strip()
+    table_owner = str((table_row or {}).get("client_id") or "").strip()
+    effective_owner = payload_owner or job_owner
+
+    if table_row is not None and table_owner and effective_owner and effective_owner != table_owner:
+        raise DataTablesJobError("owner_mismatch", retryable=False)
+    if payload_owner:
+        if table_row is None and job_owner and payload_owner != job_owner:
+            raise DataTablesJobError("owner_mismatch", retryable=False)
+        return payload_owner
+
+    if job_owner:
+        return job_owner
+    # Neither the payload nor the job names an owner. Single-user mode resolves
+    # to the fixed id; multi-user raises rather than opening user 1's tables.
+    return str(resolve_user_id_value(None, allow_none=False))
 
 
 def _normalize_payload(raw: Any) -> dict[str, Any]:
@@ -216,16 +270,7 @@ def _resolve_max_rows(payload: dict[str, Any]) -> int:
 def _resolve_model(provider: str, model: str | None, app_config: dict[str, Any]) -> str | None:
     if model:
         return model
-    key = f"{provider.replace('-', '_').replace('.', '_')}_api"
-    return (app_config.get(key) or {}).get("model")
-
-
-def _get_adapter(provider: str) -> Any:
-    registry = get_registry()
-    adapter = registry.get_adapter(provider)
-    if adapter is None:
-        raise ChatConfigurationError(provider=provider, message="LLM adapter unavailable.")
-    return adapter
+    return resolve_provider_model(canonical_provider_name(provider), app_config)
 
 
 def _truncate_text(text: str, limit: int) -> str:
@@ -275,17 +320,29 @@ def _normalize_column_key(value: str) -> str:
 
 
 def _dedupe_column_names(names: Sequence[str]) -> list[str]:
+    """Return unique column names while preserving original labels where possible."""
     counts: dict[str, int] = {}
+    used: set[str] = set()
     output: list[str] = []
     for name in names:
         base = str(name or "").strip() or "Column"
         key = _normalize_column_key(base)
-        if key not in counts:
-            counts[key] = 1
-            output.append(base)
-            continue
-        counts[key] += 1
-        output.append(f"{base} ({counts[key]})")
+        next_count = counts.get(key, 0) + 1
+        if key not in used:
+            candidate = base
+            candidate_key = key
+            counts[key] = max(next_count, 1)
+        else:
+            while True:
+                candidate = f"{base} ({next_count})"
+                candidate_key = _normalize_column_key(candidate)
+                counts[key] = next_count
+                if candidate_key not in used:
+                    break
+                next_count += 1
+        used.add(candidate_key)
+        counts.setdefault(candidate_key, 1)
+        output.append(candidate)
     return output
 
 
@@ -507,7 +564,7 @@ def _normalize_rag_sources(raw_sources: Any) -> list[str]:
             normalized.append("notes")
         elif name in {"characters", "chats", "character_cards"}:
             normalized.append("characters")
-        else:
+        elif name in _ALLOWED_RAG_SOURCES:
             normalized.append(name)
     return normalized or ["media_db"]
 
@@ -536,6 +593,8 @@ def _build_rag_snapshot(
 ) -> dict[str, Any]:
     chunks: list[dict[str, Any]] = []
     for idx, doc in enumerate(documents, start=1):
+        if len(chunks) >= _MAX_RAG_SNAPSHOT_CHUNKS:
+            break
         doc_id, content, metadata, score = _normalize_rag_document(doc)
         if not content:
             continue
@@ -680,6 +739,18 @@ def _get_chacha_db(user_id: str) -> CharactersRAGDB:
     return db
 
 
+def _extract_owned_media_text(db: Any, media_id: int, user_id: str) -> str:
+    """Read the source as its validated table owner, never an ambient caller."""
+    try:
+        owner = int(user_id)
+    except (TypeError, ValueError):
+        raise DataTablesJobError("invalid_media_owner", retryable=False) from None
+    if owner <= 0 or str(owner) != user_id:
+        raise DataTablesJobError("invalid_media_owner", retryable=False)
+    with scoped_context(user_id=owner, is_admin=False):
+        return _extract_media_text(db, media_id)
+
+
 def _extract_media_text(db: Any, media_id: int) -> str:
     media_item = get_media_by_id(db, media_id)
     if not media_item:
@@ -763,10 +834,20 @@ async def _resolve_rag_query_source(
     sources = _normalize_rag_sources(retrieval_params.get("sources"))
     search_mode = str(retrieval_params.get("search_mode") or "hybrid")
     fts_level = str(retrieval_params.get("fts_level") or "chunk")
-    top_k = _coerce_int(retrieval_params.get("top_k"), 10)
-    min_score = _coerce_float(retrieval_params.get("min_score"), 0.0)
+    top_k = max(1, min(_coerce_int(retrieval_params.get("top_k"), 10), _MAX_RAG_TOP_K))
+    min_score = max(0.0, _coerce_float(retrieval_params.get("min_score"), 0.0))
+    bounded_retrieval_params = dict(retrieval_params)
+    bounded_retrieval_params.update(
+        {
+            "sources": sources,
+            "search_mode": search_mode,
+            "fts_level": fts_level,
+            "top_k": top_k,
+            "min_score": min_score,
+        }
+    )
 
-    result = await unified_rag_pipeline(
+    result = await run_rag_pipeline(RagRunConfig.from_kwargs(
         query=query,
         sources=sources,
         media_db_path=str(media_db.db_path_str),
@@ -783,34 +864,122 @@ async def _resolve_rag_query_source(
         user_id=str(user_id),
         media_db=media_db,
         chacha_db=chacha_db,
-    )
+    ))
 
     documents = []
     if hasattr(result, "documents"):
         documents = list(result.documents or [])
     elif isinstance(result, dict):
         documents = list(result.get("documents") or [])
-    snapshot = _build_rag_snapshot(query=query, retrieval_params=retrieval_params, documents=documents)
+    snapshot = _build_rag_snapshot(query=query, retrieval_params=bounded_retrieval_params, documents=documents)
     text = _extract_text_from_snapshot(snapshot) or ""
     return text, snapshot
+
+
+def _mark_table_for_job_error(
+    db: Any,
+    *,
+    table_id: int,
+    user_id: str,
+    exc: Exception,
+    generation_job: str,
+    expected_version: int,
+) -> None:
+    """Persist table state for worker errors, keeping retryable failures queued."""
+    retryable = bool(getattr(exc, "retryable", False))
+    db.update_data_table(
+        table_id,
+        status="queued" if retryable else "failed",
+        last_error=str(exc),
+        owner_user_id=user_id,
+        expected_generation_job=generation_job,
+        expected_version=expected_version,
+    )
 
 
 def _is_job_cancelled(jm: JobManager, job_id: int) -> bool:
     try:
         job = jm.get_job(job_id)
-    except DATA_TABLES_DB_EXCEPTIONS:
-        return False
+    except DATA_TABLES_DB_EXCEPTIONS as exc:
+        raise DataTablesJobError("job_status_unavailable", retryable=True) from exc
     status = str(job.get("status") or "").lower() if job else ""
     return status == "cancelled"
 
 
+async def _generate_table_payload(jm: JobManager, job_id: int, model: str | None, llm_prompt: str) -> dict[str, Any]:
+    provider = (get_default_provider() or "openai").strip().lower()
+    api_key, _debug = resolve_provider_api_key(provider, prefer_module_keys_in_tests=True)
+    if provider_requires_api_key(provider) and not api_key:
+        raise DataTablesJobError(f"missing_api_key:{provider}", retryable=False)
+
+    messages_payload = [{"role": "user", "content": llm_prompt}]
+    response_format = {"type": "json_object"}
+    timeout = _LLM_TIMEOUT_SECONDS if _LLM_TIMEOUT_SECONDS > 0 else None
+
+    def _call_llm():
+        app_config = load_and_log_configs() or {}
+        try:
+            override = capture_provider_override_call_snapshot(provider)
+            model_to_use = _resolve_model(override.provider, model, app_config)
+            override.enforce(model_to_use, require_model=True)
+        except ByokResolutionError as exc:
+            code = exc.policy_code if isinstance(exc, ProviderOverridePolicyError) else exc.code
+            raise DataTablesJobError(code, retryable=code == "credential_store_unavailable") from None
+        if model_to_use is None:
+            raise ChatConfigurationError(provider=provider, message="Model is required for provider.")
+        # The gateway runs the moderation hooks, quota and model validation (surface data_tables.generation).
+        response = perform_chat_api_call(
+            api_provider=provider,
+            messages=messages_payload,
+            api_key=api_key,
+            model=model_to_use,
+            temperature=_LLM_TEMPERATURE,
+            max_tokens=_LLM_MAX_TOKENS,
+            response_format=response_format,
+            app_config=app_config,
+            timeout=timeout,
+            llm_surface="data_tables.generation",
+        )
+        raise_if_content_filtered(response)  # a refused answer is never parsed into a table
+        return response
+
+    start = time.time()
+    loop = asyncio.get_running_loop()
+    llm_future = loop.run_in_executor(None, _call_llm)
+    try:
+        if timeout is None:
+            raw_response = await await_owned_worker(llm_future)
+        else:
+            raw_response = await asyncio.wait_for(await_owned_worker(llm_future), timeout=timeout)
+    except asyncio.TimeoutError as exc:
+        jm.update_job_progress(job_id, progress_percent=55.0, progress_message="llm_timeout")
+        raise DataTablesJobError("llm_timeout", retryable=True) from exc
+    except LLMPolicyRefusal:
+        # The same prompt is refused again: the table fails, never re-queued.
+        raise DataTablesJobError("llm_policy_refused", retryable=False) from None
+    logger.info(
+        "data_tables worker: LLM call completed in {:.1f}ms",
+        (time.time() - start) * 1000.0,
+    )
+
+    content_text = extract_response_content(raw_response)
+    payload_obj = _extract_json_payload(content_text if content_text is not None else raw_response)
+    if not isinstance(payload_obj, dict):
+        raise DataTablesJobError("llm_payload_invalid", retryable=False)
+
+    return payload_obj
+
+
+@owns_chacha_checkouts
 async def _handle_job(job: dict[str, Any], jm: JobManager) -> dict[str, Any]:
-    """Handle a single data tables job and persist the generated table."""
+    """Stage a table result; only exact Jobs completion authorizes publication."""
     payload = _normalize_payload(job.get("payload"))
     user_id = _normalize_user_id(job, payload)
     table_id = _coerce_int(payload.get("table_id"), 0)
     db: Any | None = None
     table_row: dict[str, Any] | None = None
+    generation_job: str | None = None
+    expected_version: int | None = None
     try:
         job_type = str(job.get("job_type") or payload.get("job_type") or "").strip().lower()
         if job_type and job_type != DATA_TABLES_JOB_TYPE:
@@ -822,13 +991,57 @@ async def _handle_job(job: dict[str, Any], jm: JobManager) -> dict[str, Any]:
         model = str(payload.get("model") or "").strip() or None
 
         job_id = _coerce_int(job.get("id"), 0)
+        if not jm.should_enforce_leases() or not job.get("uuid") or not job.get("lease_id"):
+            raise DataTablesJobError("exact_job_attempt_required", retryable=False)
         max_rows = _resolve_max_rows(payload)
 
         db = _get_media_db(user_id)
-        chacha_db = _get_chacha_db(user_id)
         table_row = db.get_data_table(table_id, include_deleted=True, owner_user_id=user_id)
         if not table_row or int(table_row.get("deleted") or 0):
             raise DataTablesJobError("data_table_not_found", retryable=False)
+        resolved_user_id = _resolve_worker_user_id(job, payload, table_row)
+        if resolved_user_id != user_id:
+            user_id = resolved_user_id
+            db = _get_media_db(user_id)
+            table_row = db.get_data_table(table_id, include_deleted=True, owner_user_id=user_id)
+            if not table_row or int(table_row.get("deleted") or 0):
+                raise DataTablesJobError("data_table_not_found", retryable=False)
+        else:
+            user_id = resolved_user_id
+
+        if PROTOCOL_KEY in payload and (type(payload[PROTOCOL_KEY]) is not int or payload[PROTOCOL_KEY] != 1):
+            raise DataTablesJobError("unsupported_publication_protocol", retryable=False)
+        if payload.get("table_uuid") and payload["table_uuid"] != table_row["uuid"]:
+            raise DataTablesJobError("data_table_identity_changed", retryable=False)
+        try:
+            reservation = reservation_for_job(job, payload, bind_attempt=True)
+            existing_reservation = table_row.get("generation_job_json")
+            if existing_reservation is None and job.get("idempotency_key"):
+                raise ValueError("missing_generation_reservation")
+            if existing_reservation is not None:
+                current = read_generation_reservation(existing_reservation)
+                if any(reservation[key] != value for key, value in current.items() if key != "attempt"):
+                    raise ValueError("generation_superseded")
+        except (ValueError, TypeError, KeyError) as exc:
+            raise DataTablesJobError("generation_superseded", retryable=False) from exc
+        upgraded = {
+            **payload, PROTOCOL_KEY: 1, "table_uuid": table_row["uuid"],
+            "user_id": user_id, "generation_key": reservation["key"],
+        }
+        if not jm.replace_job_payload(
+            job_id, payload=upgraded, expected_uuid=job["uuid"], expected_domain=DATA_TABLES_DOMAIN,
+            expected_worker_id=job["worker_id"], expected_lease_id=job["lease_id"], expected_payload=payload,
+        ):
+            raise DataTablesJobError("job_attempt_changed", retryable=False)
+        payload = upgraded
+
+        chacha_db: CharactersRAGDB | None = None
+
+        def _ensure_chacha_db() -> CharactersRAGDB:
+            nonlocal chacha_db
+            if chacha_db is None:
+                chacha_db = _get_chacha_db(user_id)
+            return chacha_db
 
         if not prompt:
             prompt = str(table_row.get("prompt") or "").strip()
@@ -863,18 +1076,26 @@ async def _handle_job(job: dict[str, Any], jm: JobManager) -> dict[str, Any]:
         if not sources:
             raise DataTablesJobError("missing_sources", retryable=False)
 
-        db.update_data_table(
+        running_table = db.update_data_table(
             table_id,
             status="running",
+            generation_job=reservation,
+            expected_generation_job=existing_reservation,
             last_error=None,
             generation_model=model or table_row.get("generation_model"),
             prompt=prompt,
             owner_user_id=user_id,
         )
+        if not running_table:
+            raise DataTablesJobError("generation_state_changed", retryable=True)
+        if running_table.get("uuid") != table_row.get("uuid"):
+            raise DataTablesJobError("data_table_not_found", retryable=False)
+        generation_job = running_table["generation_job_json"]
+        expected_version = int(running_table["version"])
         jm.update_job_progress(job_id, progress_percent=5.0, progress_message="resolve_sources")
 
         if _is_job_cancelled(jm, job_id):
-            db.update_data_table(table_id, status="cancelled", last_error=None, owner_user_id=user_id)
+            db.update_data_table(table_id, status="cancelled", last_error=None, owner_user_id=user_id, expected_generation_job=generation_job, expected_version=expected_version)
             return {"cancelled": True, "table_id": table_id}
 
         resolved_sources: list[dict[str, Any]] = []
@@ -907,21 +1128,21 @@ async def _handle_job(job: dict[str, Any], jm: JobManager) -> dict[str, Any]:
 
             if source_type == "chat":
                 if not text:
-                    text = _extract_chat_text(chacha_db, source_id)
+                    text = _extract_chat_text(_ensure_chacha_db(), source_id)
             elif source_type == "document":
                 if not text:
                     try:
                         media_id = int(source_id)
                     except (TypeError, ValueError) as exc:
                         raise DataTablesJobError("invalid_media_id", retryable=False) from exc
-                    text = _extract_media_text(db, media_id)
+                    text = _extract_owned_media_text(db, media_id, user_id)
             elif source_type == "rag_query":
                 query = source_id
                 if not text:
                     text, updated_snapshot = await _resolve_rag_query_source(
                         query=query,
                         media_db=db,
-                        chacha_db=chacha_db,
+                        chacha_db=_ensure_chacha_db(),
                         retrieval_params=dict(retrieval_params or {}),
                         user_id=user_id,
                     )
@@ -952,7 +1173,7 @@ async def _handle_job(job: dict[str, Any], jm: JobManager) -> dict[str, Any]:
 
         jm.update_job_progress(job_id, progress_percent=30.0, progress_message="build_prompt")
         if _is_job_cancelled(jm, job_id):
-            db.update_data_table(table_id, status="cancelled", last_error=None, owner_user_id=user_id)
+            db.update_data_table(table_id, status="cancelled", last_error=None, owner_user_id=user_id, expected_generation_job=generation_job, expected_version=expected_version)
             return {"cancelled": True, "table_id": table_id}
 
         llm_prompt = _build_prompt(
@@ -964,73 +1185,19 @@ async def _handle_job(job: dict[str, Any], jm: JobManager) -> dict[str, Any]:
 
         jm.update_job_progress(job_id, progress_percent=55.0, progress_message="llm_generate")
         if _is_job_cancelled(jm, job_id):
-            db.update_data_table(table_id, status="cancelled", last_error=None, owner_user_id=user_id)
+            db.update_data_table(table_id, status="cancelled", last_error=None, owner_user_id=user_id, expected_generation_job=generation_job, expected_version=expected_version)
             return {"cancelled": True, "table_id": table_id}
 
-        provider = (DEFAULT_LLM_PROVIDER or "openai").strip().lower()
-        api_key, _debug = resolve_provider_api_key(provider, prefer_module_keys_in_tests=True)
-        if provider_requires_api_key(provider) and not api_key:
-            raise DataTablesJobError(f"missing_api_key:{provider}", retryable=False)
-
-        messages_payload = [{"role": "user", "content": llm_prompt}]
-        response_format = {"type": "json_object"}
-
-        def _call_llm():
-            adapter = _get_adapter(provider)
-            app_config = load_and_log_configs() or {}
-            model_to_use = _resolve_model(provider, model, app_config)
-            if model_to_use is None:
-                raise ChatConfigurationError(provider=provider, message="Model is required for provider.")
-            return adapter.chat(
-                {
-                    "messages": messages_payload,
-                    "api_key": api_key,
-                    "model": model_to_use,
-                    "temperature": _LLM_TEMPERATURE,
-                    "max_tokens": _LLM_MAX_TOKENS,
-                    "response_format": response_format,
-                    "app_config": app_config,
-                }
-            )
-
-        start = time.time()
-        loop = asyncio.get_running_loop()
-        llm_future = loop.run_in_executor(None, _call_llm)
-        timeout = _LLM_TIMEOUT_SECONDS if _LLM_TIMEOUT_SECONDS > 0 else None
-        try:
-            if timeout is None:
-                raw_response = await llm_future
-            else:
-                raw_response = await asyncio.wait_for(llm_future, timeout=timeout)
-        except asyncio.TimeoutError as exc:
-            llm_future.cancel()
-            try:
-                await llm_future
-            except asyncio.CancelledError:
-                pass
-            except DATA_TABLES_RUNTIME_EXCEPTIONS as cleanup_exc:
-                logger.debug(
-                    "data_tables worker: error awaiting cancelled LLM future: {}",
-                    cleanup_exc,
-                )
-            jm.update_job_progress(job_id, progress_percent=55.0, progress_message="llm_timeout")
-            raise DataTablesJobError("llm_timeout", retryable=True) from exc
-        logger.info(
-            "data_tables worker: LLM call completed in {:.1f}ms",
-            (time.time() - start) * 1000.0,
-        )
-
-        content_text = extract_response_content(raw_response)
-        payload_obj = _extract_json_payload(content_text if content_text is not None else raw_response)
-        if not isinstance(payload_obj, dict):
-            raise DataTablesJobError("llm_payload_invalid", retryable=False)
+        # The job owner is the LLM user: their moderation overlay and quota apply (the default executor carries it).
+        with llm_call_root(user_id):
+            payload_obj = await _generate_table_payload(jm, job_id, model, llm_prompt)
 
         raw_columns = payload_obj.get("columns") or payload_obj.get("schema")
         raw_rows = payload_obj.get("rows") or payload_obj.get("data") or payload_obj.get("records")
 
         jm.update_job_progress(job_id, progress_percent=75.0, progress_message="validate")
         if _is_job_cancelled(jm, job_id):
-            db.update_data_table(table_id, status="cancelled", last_error=None, owner_user_id=user_id)
+            db.update_data_table(table_id, status="cancelled", last_error=None, owner_user_id=user_id, expected_generation_job=generation_job, expected_version=expected_version)
             return {"cancelled": True, "table_id": table_id}
 
         columns = _normalize_columns(raw_columns, column_hints=column_hints)
@@ -1062,6 +1229,7 @@ async def _handle_job(job: dict[str, Any], jm: JobManager) -> dict[str, Any]:
             }
             row_records.append(
                 {
+                    "row_id": str(uuid.uuid4()),
                     "row_index": idx,
                     "row_json": row_json,
                 }
@@ -1069,32 +1237,30 @@ async def _handle_job(job: dict[str, Any], jm: JobManager) -> dict[str, Any]:
 
         jm.update_job_progress(job_id, progress_percent=90.0, progress_message="persist")
         if _is_job_cancelled(jm, job_id):
-            db.update_data_table(table_id, status="cancelled", last_error=None, owner_user_id=user_id)
+            db.update_data_table(table_id, status="cancelled", last_error=None, owner_user_id=user_id, expected_generation_job=generation_job, expected_version=expected_version)
             return {"cancelled": True, "table_id": table_id}
 
-        with db.transaction():
-            db.persist_data_table_generation(
-                table_id,
-                columns=column_records,
-                rows=row_records,
-                sources=sources_db_payload if sources_db_payload else None,
-                status="ready",
-                row_count=len(row_records),
-                generation_model=model or table_row.get("generation_model"),
-                last_error=None,
-            )
-
-        jm.update_job_progress(job_id, progress_percent=100.0, progress_message="finalize")
-        return {
+        result = {
             "table_id": table_id,
-            "table_uuid": payload.get("table_uuid") or table_row.get("uuid"),
+            "table_uuid": table_row["uuid"],
             "row_count": len(row_records),
             "columns": [{"name": col["name"], "type": col["type"]} for col in column_records],
+            RECEIPT_KEY: {
+                "version": 1, "generation_key": reservation["key"], "job_uuid": job["uuid"],
+                "job_owner": str(job.get("owner_user_id") or ""), "owner": user_id,
+                "lease_hash": hashlib.sha256(str(job["lease_id"]).encode()).hexdigest(),
+                "table_id": table_id, "table_uuid": table_row["uuid"],
+                "expected_version": expected_version, "columns": column_records, "rows": row_records,
+                "sources": sources_db_payload, "model": model or table_row.get("generation_model"),
+            },
         }
+        check_result_size(result)
+        jm.update_job_progress(job_id, progress_percent=100.0, progress_message="finalize")
+        return result
     except DataTablesJobError as exc:
-        if db is not None and table_id > 0:
+        if db is not None and table_id > 0 and generation_job is not None:
             try:
-                db.update_data_table(table_id, status="failed", last_error=str(exc), owner_user_id=user_id)
+                _mark_table_for_job_error(db, table_id=table_id, user_id=user_id, exc=exc, generation_job=generation_job, expected_version=expected_version)
             except DATA_TABLES_DB_EXCEPTIONS as reset_exc:
                 logger.debug(
                     "data_tables worker: failed to update table status for {}: {}",
@@ -1103,9 +1269,9 @@ async def _handle_job(job: dict[str, Any], jm: JobManager) -> dict[str, Any]:
                 )
         raise
     except DATA_TABLES_RUNTIME_EXCEPTIONS as exc:
-        if db is not None and table_id > 0:
+        if db is not None and table_id > 0 and generation_job is not None:
             try:
-                db.update_data_table(table_id, status="failed", last_error=str(exc), owner_user_id=user_id)
+                db.update_data_table(table_id, status="failed", last_error=str(exc), owner_user_id=user_id, expected_generation_job=generation_job, expected_version=expected_version)
             except DATA_TABLES_DB_EXCEPTIONS as reset_exc:
                 logger.debug(
                     "data_tables worker: failed to update table status for {}: {}",
@@ -1128,10 +1294,13 @@ async def run_data_tables_jobs_worker(stop_event: asyncio.Event | None = None) -
         renew_threshold_seconds=_coerce_int(os.getenv("DATA_TABLES_JOBS_RENEW_THRESHOLD_SECONDS") or os.getenv("JOBS_LEASE_RENEW_THRESHOLD_SECONDS"), 10),
         backoff_base_seconds=_coerce_int(os.getenv("DATA_TABLES_JOBS_BACKOFF_BASE_SECONDS"), 2),
         backoff_max_seconds=_coerce_int(os.getenv("DATA_TABLES_JOBS_BACKOFF_MAX_SECONDS"), 30),
+        bind_completion_token=True,
         retry_on_exception=True,
         retry_backoff_seconds=_coerce_int(os.getenv("DATA_TABLES_JOBS_RETRY_BACKOFF_SECONDS"), 10),
     )
     jm = _jobs_manager()
+    if not jm.should_enforce_leases():
+        raise DataTablesJobError("data_tables_requires_lease_enforcement", retryable=False)
     sdk = WorkerSDK(jm, cfg)
     stop_watcher_task: asyncio.Task[None] | None = None
 
@@ -1151,7 +1320,12 @@ async def run_data_tables_jobs_worker(stop_event: asyncio.Event | None = None) -
         return await _handle_job(job, jm)
 
     try:
-        await sdk.run(handler=_handler)
+        async def _completed(job: dict[str, Any], _result: Any) -> None:
+            state = publish_completed_generation(jm, job["id"], expected_uuid=job["uuid"])
+            if state != "ready":
+                logger.warning("Data table publication deferred: job_id={}, state={}", job["id"], state)
+
+        await sdk.run(handler=_handler, on_completed=_completed)
     finally:
         if stop_watcher_task is not None and not stop_watcher_task.done():
             stop_watcher_task.cancel()
@@ -1159,5 +1333,16 @@ async def run_data_tables_jobs_worker(stop_event: asyncio.Event | None = None) -
                 await stop_watcher_task
 
 
+async def main() -> None:
+    """Load the provider-override store, then take jobs: every LLM call refuses until it is loaded (TASK-15581)."""
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
+
+    from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
+
+    register_moderation_gateway_hooks()
+    async with standalone_llm_provider_overrides():
+        await run_data_tables_jobs_worker()
+
+
 if __name__ == "__main__":
-    asyncio.run(run_data_tables_jobs_worker())
+    asyncio.run(main())

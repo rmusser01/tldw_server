@@ -255,6 +255,11 @@ describe("FlashcardCreateDrawer deck reference section", () => {
       selector: ".ant-select-item-option-content"
     })
     fireEvent.click(deckOptions[deckOptions.length - 1] as HTMLElement)
+    await waitFor(() => {
+      expect(
+        screen.getAllByText(deckName, { selector: ".ant-select-content-value" }).length
+      ).toBeGreaterThan(0)
+    })
   }
 
   const expandReferenceSection = async () => {
@@ -301,6 +306,32 @@ describe("FlashcardCreateDrawer deck reference section", () => {
       expect(screen.getByText("Existing cards in this deck")).toBeInTheDocument()
     })
     expect(screen.getByText("Biology deck")).toBeInTheDocument()
+    expect(vi.mocked(useFlashcardDeckRecentCardsQuery)).toHaveBeenLastCalledWith(
+      12,
+      expect.objectContaining({
+        enabled: false,
+        limit: 6
+      })
+    )
+
+    await expandReferenceSection()
+
+    expect(vi.mocked(useFlashcardDeckRecentCardsQuery)).toHaveBeenLastCalledWith(
+      12,
+      expect.objectContaining({
+        enabled: true,
+        limit: 6
+      })
+    )
+    expect(vi.mocked(useFlashcardDeckSearchQuery)).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        deckId: 12,
+        query: ""
+      }),
+      expect.objectContaining({
+        enabled: false
+      })
+    )
   })
 
   it("forwards workspace visibility options to the drawer deck reference hooks", async () => {
@@ -463,6 +494,10 @@ describe("FlashcardCreateDrawer deck reference section", () => {
     })
     rerender(<FlashcardCreateDrawer open onClose={onClose} onSuccess={onSuccess} />)
 
+    const createErrorAlert = screen.getByTestId("flashcards-create-error")
+    expect(createErrorAlert).toHaveAttribute("data-ds-component", "Alert")
+    expect(createErrorAlert).toHaveTextContent("Could not create flashcard")
+    expect(createErrorAlert).toHaveTextContent("Create service unavailable")
     expect(onClose).not.toHaveBeenCalled()
     expect(onSuccess).not.toHaveBeenCalled()
     expect((screen.getByPlaceholderText("Question or prompt...") as HTMLTextAreaElement).value).toBe(

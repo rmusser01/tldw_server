@@ -1,19 +1,32 @@
+import { excludeLocalRagDiagnostics } from "@/utils/local-rag-diagnostic"
 import React from "react"
+import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
+import { useStoreMessageOption, type Message } from "@/store/option"
+import { usePlaygroundSessionStore } from "@/store/playground-session"
+import { acknowledgePromotedChatMessage, serverChatMirrorOwnerKey } from "@/db/dexie/server-chat-mirror"
+import { getChatPromotionBlocker } from "@/db/dexie/chat-promotion"
 import { Modal } from "antd"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
-import { buildChatSurfaceScopeKeyFromConfig } from "@/services/chat-surface-scope"
 import { usePersistenceMode } from "@/hooks/playground"
-import { usePlaygroundSessionStore } from "@/store/playground-session"
+import { getPersistenceModeLabel } from "@/hooks/playground/usePersistenceMode"
+import {
+  beginServerChatWrite,
+  type ServerChatWriteOutcome
+} from "@/store/server-chat-save-status"
 import type { Character } from "@/types/character"
+import { type AssistantSelectionMode } from "@/types/assistant-selection"
+import { WEBUI_CHAT_SOURCE } from "@/utils/character-chat-session"
 import {
-  characterToAssistantSelection,
-  type AssistantSelectionMode
-} from "@/types/assistant-selection"
+  loadServicePromptSnapshot,
+  type ServicePromptSnapshot
+} from "@/services/service-prompts"
+import { isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 import {
-  WEBUI_CHARACTER_CHAT_SOURCE,
-  WEBUI_CHAT_SOURCE,
-  buildCharacterChatSessionTitle
-} from "@/utils/character-chat-session"
+  clearChatPromotion,
+  isChatPromotionIncompleteError,
+  retryChatPromotion,
+  trackChatPromotion
+} from "@/services/pending-chat-promotion"
 
 // ---------------------------------------------------------------------------
 // Deps interface
@@ -32,22 +45,27 @@ export interface UsePlaygroundPersistenceDeps {
   serverChatSource: string | null
   setServerChatSource: (source: string | null) => void
   setServerChatVersion: (version: number | null) => void
+  setServerChatMetaLoaded: (loaded: boolean) => void
   setServerChatCharacterId: (id: string | number | null) => void
   setServerChatAssistantKind: (kind: "character" | "persona" | null) => void
   setServerChatAssistantId: (id: string | number | null) => void
   setServerChatPersonaMemoryMode: (
     mode: "read_only" | "read_write" | null
   ) => void
+  messages?: Message[]
+  setMessages?: (updater: (messages: Message[]) => Message[]) => void
   history: Array<{ role: string; content?: string; image?: string }>
-  clearChat: () => void
+  clearChat: () => boolean | void
   selectedCharacter: Character | null
   selectedAssistantMode: AssistantSelectionMode | null
+  characterWorkflowActive?: boolean
   assistantOverlayActive: boolean
   serverPersistenceHintSeen: boolean
   setServerPersistenceHintSeen: (value: boolean) => void
   invalidateServerChatHistory: () => void
   navigate: (path: string) => void
   notificationApi: {
+    destroy?: (key?: string) => void
     error: (opts: Record<string, any>) => void
     warning: (opts: Record<string, any>) => void
     info: (opts: Record<string, any>) => void
@@ -56,56 +74,12 @@ export interface UsePlaygroundPersistenceDeps {
   t: (key: string, defaultValueOrOptions?: any, options?: any) => string
 }
 
-const persistTrackedCharacterPlaygroundSession = async ({
-  chatId,
-  historyId,
-  character
-}: {
-  chatId: string
-  historyId: string | null
-  character: Character
-}) => {
-  const selection = characterToAssistantSelection(
-    character as Character & Record<string, unknown>
-  )
-  if (!selection) return
-
-  const trackedSelection = {
-    ...selection,
-    metadata: {
-      ...(selection.metadata ?? {}),
-      selectionMode: "tracked" as const
-    }
-  }
-
-  try {
-    const config = await tldwClient.getConfig().catch(() => null)
-    const scopeKey = buildChatSurfaceScopeKeyFromConfig(config)
-    usePlaygroundSessionStore.getState().saveSession({
-      historyId,
-      serverChatId: chatId,
-      trackedAssistantSelection: trackedSelection,
-      trackedAssistantKind: "character",
-      trackedAssistantId: trackedSelection.id,
-      trackedCharacterId: trackedSelection.id,
-      trackedAssistantDisplayName: trackedSelection.name ?? null,
-      trackedAssistantAvatarUrl: trackedSelection.avatar_url ?? null,
-      serverChatPersonaMemoryMode: null,
-      scopeKey
-    })
-  } catch (error) {
-    console.warn(
-      "[usePlaygroundPersistence] Failed to persist tracked character session",
-      error
-    )
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Hook
 // ---------------------------------------------------------------------------
 
 export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
+  const selection = useHistorySelectionContext()
   const {
     isFireFoxPrivateMode,
     isConnectionReady,
@@ -113,20 +87,15 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
     setTemporaryChat,
     serverChatId,
     setServerChatId,
-    historyId,
     serverChatState,
     setServerChatState,
     serverChatSource,
     setServerChatSource,
     setServerChatVersion,
-    setServerChatCharacterId,
-    setServerChatAssistantKind,
-    setServerChatAssistantId,
-    setServerChatPersonaMemoryMode,
     history,
     clearChat,
-    selectedCharacter,
     selectedAssistantMode,
+    characterWorkflowActive = false,
     assistantOverlayActive,
     serverPersistenceHintSeen,
     setServerPersistenceHintSeen,
@@ -138,9 +107,18 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
   const [showServerPersistenceHint, setShowServerPersistenceHint] =
     React.useState(false)
   const serverSaveInFlightRef = React.useRef(false)
+  const retiredAutoSaveHistoriesRef = React.useRef(new WeakSet<UsePlaygroundPersistenceDeps["history"]>())
+  const activeSaveControllerRef = React.useRef<AbortController | null>(null)
+  const latestDepsRef = React.useRef(deps)
+  latestDepsRef.current = deps
+  React.useEffect(() => () => activeSaveControllerRef.current?.abort(), [])
+  React.useEffect(
+    () => () => clearChatPromotion(setServerChatId, deps.historyId),
+    [setServerChatId, deps.historyId, temporaryChat]
+  )
   const historyRef = React.useRef(history)
-  const selectedCharacterRef = React.useRef(selectedCharacter)
   const selectedAssistantModeRef = React.useRef(selectedAssistantMode)
+  const characterWorkflowActiveRef = React.useRef(characterWorkflowActive)
   const assistantOverlayActiveRef = React.useRef(assistantOverlayActive)
   const serverChatStateRef = React.useRef(serverChatState)
   const serverChatSourceRef = React.useRef(serverChatSource)
@@ -151,12 +129,12 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
   }, [history])
 
   React.useEffect(() => {
-    selectedCharacterRef.current = selectedCharacter
-  }, [selectedCharacter])
-
-  React.useEffect(() => {
     selectedAssistantModeRef.current = selectedAssistantMode
   }, [selectedAssistantMode])
+
+  React.useEffect(() => {
+    characterWorkflowActiveRef.current = characterWorkflowActive
+  }, [characterWorkflowActive])
 
   React.useEffect(() => {
     assistantOverlayActiveRef.current = assistantOverlayActive
@@ -174,15 +152,13 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
     serverPersistenceHintSeenRef.current = serverPersistenceHintSeen
   }, [serverPersistenceHintSeen])
 
-  const {
-    persistenceTooltip,
-    focusConnectionCard,
-    getPersistenceModeLabel
-  } = usePersistenceMode({
-    temporaryChat,
-    serverChatId,
-    isConnectionReady
-  })
+  const { persistenceKind, persistenceTooltip, focusConnectionCard } =
+    usePersistenceMode({
+      temporaryChat,
+      serverChatId
+    })
+
+
 
   const privateChatLocked = temporaryChat && history.length > 0
 
@@ -192,7 +168,7 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
         notificationApi.error({
           message: t(
             "common:privateModeSaveErrorTitle",
-            "tldw Assistant can't save data"
+            "tldw can't save data"
           ),
           description: t(
             "playground:errors.privateModeDescription",
@@ -231,14 +207,9 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
           okText: t("common:confirm", "Confirm"),
           cancelText: t("common:cancel", "Cancel"),
           onOk: () => {
+            if (clearChat() === false) return
             setTemporaryChat(next)
-            clearChat()
-            const modeLabel = getPersistenceModeLabel(
-              t,
-              next,
-              isConnectionReady,
-              serverChatId
-            )
+            const modeLabel = getPersistenceModeLabel(t, next)
             notificationApi.info({
               message: modeLabel,
               placement: "bottomRight",
@@ -249,17 +220,10 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
         return
       }
 
+      if (hasExistingHistory && clearChat() === false) return
       setTemporaryChat(next)
-      if (hasExistingHistory) {
-        clearChat()
-      }
 
-      const modeLabel = getPersistenceModeLabel(
-        t,
-        next,
-        isConnectionReady,
-        serverChatId
-      )
+      const modeLabel = getPersistenceModeLabel(t, next)
 
       notificationApi.info({
         message: modeLabel,
@@ -270,21 +234,91 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
     [
       clearChat,
       history.length,
-      isConnectionReady,
       notificationApi,
-      serverChatId,
       setTemporaryChat,
       t,
-      temporaryChat,
-      getPersistenceModeLabel
+      temporaryChat
     ]
   )
 
   const handleSaveChatToServer = React.useCallback(async () => {
-    if (serverSaveInFlightRef.current) return
+    const isUnownedDraft = () => {
+      const current = selection?.getCurrent()
+      return !current || (current.status === "idle" && !current.owner && !current.view)
+    }
+    if (serverSaveInFlightRef.current || !isUnownedDraft()) return
+    const selectionCurrent = selection?.fence() || (() => true)
+    const canContinue = () => selectionCurrent() && isUnownedDraft()
     serverSaveInFlightRef.current = true
+    const controller = new AbortController()
+    activeSaveControllerRef.current = controller
+    const capturedHistoryId = latestDepsRef.current.historyId
+    const capturedHistory = latestDepsRef.current.history
+    const capturedSource = useStoreMessageOption.getState()
+    const capturedSession = usePlaygroundSessionStore.getState()
+    let createdChatId: string | null = null
+    let confirmedNormalCreate = false
+    const acknowledgedIds: string[] = []
+    let requestSnapshot: ServicePromptSnapshot | undefined
+    const isCurrentSave = () => {
+      const current = latestDepsRef.current
+      const source = useStoreMessageOption.getState()
+      const session = usePlaygroundSessionStore.getState()
+      const currentSave = (
+        !controller.signal.aborted &&
+        canContinue() &&
+        !requestSnapshot?.scopeSignal.aborted &&
+        !current.temporaryChat && !source.temporaryChat &&
+        current.historyId === capturedHistoryId && source.historyId === capturedHistoryId &&
+        source.chatDraftAddress === capturedSource.chatDraftAddress &&
+        source.chatDraftRevision === capturedSource.chatDraftRevision &&
+        session.restoreRevision === capturedSession.restoreRevision &&
+        session.sourceSelectionRevision === capturedSession.sourceSelectionRevision &&
+        (source.serverChatId === capturedSource.serverChatId ||
+          (createdChatId !== null && source.serverChatId === createdChatId)) &&
+        current.history.length > 0 &&
+        (!current.serverChatId || current.serverChatId === createdChatId)
+      )
+      if (!currentSave) {
+        // History reconstruction can publish a canonical array before the
+        // original render updates. Both belong to this retired transcript.
+        retiredAutoSaveHistoriesRef.current.add(capturedHistory)
+        retiredAutoSaveHistoriesRef.current.add(capturedSource.history)
+      }
+      return currentSave
+    }
+    const requireConnectionReady = () => {
+      if (!latestDepsRef.current.isConnectionReady) {
+        throw new Error(
+          "Connection unavailable. Reconnect, then retry saving chat."
+        )
+      }
+    }
     try {
-      const snapshot = [...historyRef.current]
+      const retry = retryChatPromotion(setServerChatId, capturedHistoryId)
+      if (retry) {
+        await retry
+        return
+      }
+      const capturedMessages = (latestDepsRef.current.messages || []).map(message => ({ ...message, images: [...(message.images || [])] }))
+      const snapshot = historyRef.current
+        .map((msg) => ({
+          role: ["system", "assistant", "user"].includes(msg.role)
+            ? msg.role
+            : "user",
+          content: (msg.content || "").trim()
+        }))
+        .filter((msg) => msg.content)
+      // Pair the immutable, ordered transcript once. Never search equal text in
+      // a changing array or assign one receipt to several identical messages.
+      const visible = excludeLocalRagDiagnostics(capturedMessages).filter(message => (message.role || (message.isBot ? "assistant" : "user")) !== "system" && message.message.trim())
+      const transcript = snapshot.filter(message => message.role !== "system")
+      const aligned = new Set(visible.map(message => message.id)).size === visible.length &&
+        visible.length === transcript.length && visible.every((message, index) =>
+        Boolean(message.id) && (message.role || (message.isBot ? "assistant" : "user")) === transcript[index].role &&
+        message.message.trim() === transcript[index].content && !message.images?.some(Boolean))
+      let visibleIndex = 0
+      const sources = snapshot.map(message => message.role === "system" ? undefined : aligned ? visible[visibleIndex++] : undefined)
       if (
         !isConnectionReady ||
         temporaryChat ||
@@ -293,164 +327,300 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
       ) {
         return
       }
-      await tldwClient.initialize()
-      const firstUser = snapshot.find((m) => m.role === "user")
       const isOverlaySelection =
         assistantOverlayActiveRef.current ||
         selectedAssistantModeRef.current === "overlay"
       const selectedAssistantMode = selectedAssistantModeRef.current
-      const shouldPersistTrackedCharacter =
-        !isOverlaySelection && selectedAssistantMode === "tracked"
-      const trackedCharacterSnapshot =
-        shouldPersistTrackedCharacter && selectedCharacterRef.current?.id != null
-          ? selectedCharacterRef.current
-          : null
-      let characterId: string | number | null = shouldPersistTrackedCharacter
-        ? ((trackedCharacterSnapshot as any)?.id ?? null)
-        : null
-      const selectedCharacterName =
-        shouldPersistTrackedCharacter &&
-        typeof trackedCharacterSnapshot?.name === "string"
-          ? trackedCharacterSnapshot.name.trim()
-          : ""
-      const explicitSource =
-        serverChatSourceRef.current &&
-        serverChatSourceRef.current.trim().length > 0
-          ? serverChatSourceRef.current.trim()
-          : null
-      const isCharacterPersistence = Boolean(characterId)
-      const title =
-        isCharacterPersistence && selectedCharacterName
-          ? buildCharacterChatSessionTitle({
-              characterName: selectedCharacterName,
-              firstUserMessage: firstUser?.content,
-              fallbackTitle: String(
-                t(
-                  "playground:composer.persistence.characterFallbackTitle",
-                  "{{name}} role-play",
-                  { name: selectedCharacterName }
-                )
-              )
-            })
-          : (() => {
-              const fallbackTitle =
-                explicitSource === "extension"
-                  ? t(
-                      "playground:composer.persistence.serverDefaultTitle",
-                      "Extension chat"
-                    )
-                  : t(
-                      "playground:composer.persistence.serverWebUiDefaultTitle",
-                      "WebUI chat"
-                    )
-              const titleSource =
-                typeof firstUser?.content === "string" &&
-                firstUser.content.trim().length > 0
-                  ? firstUser.content.trim()
-                  : fallbackTitle
-              return titleSource.length > 80
-                ? `${titleSource.slice(0, 77)}…`
-                : titleSource
-            })()
-
-      if (selectedAssistantMode === "tracked" && characterId == null) {
-        notificationApi.error({
-          key: "playground-server-character-required",
-          message: t("error"),
-          description: t(
-            "playground:composer.persistence.serverCharacterRequired",
-            "Unable to save this tracked character chat because the selected character is missing. Re-select the character and try again."
-          ),
-          duration: 6
-        })
+      if (!isOverlaySelection && selectedAssistantMode === "tracked") {
         return
       }
+      const characterWorkflowNeedsTrackedCharacter =
+        characterWorkflowActiveRef.current && !isOverlaySelection
+      if (characterWorkflowNeedsTrackedCharacter) {
+        return
+      }
+      await trackChatPromotion(
+        setServerChatId,
+        capturedHistoryId,
+        loadServicePromptSnapshot([], { signal: controller.signal }),
+        async (scopeSnapshot, acknowledgePublication) => {
+          requestSnapshot = scopeSnapshot
+          if (!isCurrentSave()) return
+          requireConnectionReady()
+          // Never copy a chat the history selection owns (it writes its own
+          // turns) or one already on the server: on return to /chat the
+          // transcript here can be stale, which left empty server chats
+          // (CS-N3, #3104).
+          if (!createdChatId) {
+            const blocker = await getChatPromotionBlocker(capturedHistoryId)
+            if (blocker || !isCurrentSave()) return
+          }
+          const firstUser = snapshot.find((m) => m.role === "user")
+          const explicitSource =
+            serverChatSourceRef.current &&
+            serverChatSourceRef.current.trim().length > 0
+              ? serverChatSourceRef.current.trim()
+              : null
+          const fallbackTitle =
+            explicitSource === "extension"
+              ? t(
+                  "playground:composer.persistence.serverDefaultTitle",
+                  "Extension chat"
+                )
+              : t(
+                  "playground:composer.persistence.serverWebUiDefaultTitle",
+                  "WebUI chat"
+                )
+          const titleSource =
+            typeof firstUser?.content === "string" &&
+            firstUser.content.trim().length > 0
+              ? firstUser.content.trim()
+              : fallbackTitle
+          const title =
+            titleSource.length > 80
+              ? `${titleSource.slice(0, 77)}…`
+              : titleSource
 
-      const createPayload = {
-        title,
-        ...(characterId != null ? { character_id: characterId } : {}),
-        state: serverChatStateRef.current || "in-progress",
-        source:
-          explicitSource ||
-          (isCharacterPersistence
-            ? WEBUI_CHARACTER_CHAT_SOURCE
-            : WEBUI_CHAT_SOURCE)
-      }
-      const created = await tldwClient.createChat(createPayload)
-      const rawId = (created as any)?.id ?? (created as any)?.chat_id ?? created
-      const cid = rawId != null ? String(rawId) : ""
-      if (!cid) {
-        throw new Error("Failed to create server chat")
-      }
-      setServerChatId(cid)
-      setServerChatState(
-        (created as any)?.state ??
-          (created as any)?.conversation_state ??
-          serverChatStateRef.current ??
-          "in-progress"
+          const createPayload = {
+            title,
+            state: serverChatStateRef.current || "in-progress",
+            source: explicitSource || WEBUI_CHAT_SOURCE
+          }
+          const requestOptions = {
+            signal: requestSnapshot.scopeSignal,
+            requestScope: requestSnapshot.requestScope
+          }
+          // Every resumed conversation needs a fresh prefix check, including
+          // readiness pauses after an acknowledged create or message write.
+          const reconcileExistingChat = createdChatId !== null
+          // The server chat id is published before its messages are written, so
+          // the whole promotion is one tracked write: labels say "saving" until
+          // every message is acknowledged, and "failed" if promotion stops early
+          // (CS-03, #3104).
+          let endPromotionWrite = createdChatId
+            ? beginServerChatWrite(createdChatId)
+            : null
+          let promotionOutcome: ServerChatWriteOutcome = "failed"
+          try {
+            if (!createdChatId) {
+              const created = await tldwClient.createChat(
+                createPayload,
+                requestOptions
+              )
+              const rawId =
+                (created as any)?.id ?? (created as any)?.chat_id ?? created
+              const cid = rawId != null ? String(rawId) : ""
+              if (!isCurrentSave()) {
+                // The save was abandoned while the chat was being created.
+                // Nothing refers to the new chat yet, so delete it rather
+                // than leave an empty server chat behind (CS-N3, #3104).
+                if (cid) {
+                  try {
+                    await tldwClient.deleteChat(cid, {
+                      hardDelete: true,
+                      requestScope: scopeSnapshot.requestScope
+                    })
+                  } catch {
+                    // Best effort: the chat is unreferenced either way.
+                  }
+                }
+                return
+              }
+              if (!cid) {
+                throw new Error("Failed to create server chat")
+              }
+              createdChatId = cid
+              confirmedNormalCreate = Boolean(created && typeof created === "object" &&
+                created.character_id == null && created.assistant_kind == null && created.assistant_id == null)
+              endPromotionWrite = beginServerChatWrite(cid)
+              setServerChatId(cid)
+              if (!isCurrentSave() || useStoreMessageOption.getState().serverChatId !== cid) return
+              acknowledgePublication(cid)
+              if (!isCurrentSave()) return
+              setServerChatState(
+                (created as any)?.state ??
+                  (created as any)?.conversation_state ??
+                  serverChatStateRef.current ??
+                  "in-progress"
+              )
+              if (!isCurrentSave()) return
+              setServerChatSource(
+                (created as any)?.source ?? serverChatSourceRef.current ?? null
+              )
+              if (!isCurrentSave()) return
+              setServerChatVersion((created as any)?.version ?? null)
+              if (!isCurrentSave()) return
+              invalidateServerChatHistory()
+              if (!isCurrentSave()) return
+            }
+
+            const cid = createdChatId
+            const acknowledge = async (index: number, saved: { id: string; version?: number }) => {
+              const source = sources[index]
+              if (!source?.id || !isCurrentSave()) return
+              await acknowledgePromotedChatMessage({
+                historyId: capturedHistoryId, chatId: cid,
+                ownerKey: serverChatMirrorOwnerKey(scopeSnapshot), source,
+                serverMessageId: String(saved.id), version: saved.version,
+                signal: scopeSnapshot.scopeSignal, isCurrent: isCurrentSave
+              })
+              if (!isCurrentSave()) return
+              latestDepsRef.current.setMessages?.(current => current.map(message => {
+                if (message.id !== source.id) return message
+                if (message.serverMessageId && message.serverMessageId !== String(saved.id))
+                  throw new Error("The local saved message identity changed. Keep this chat and resolve its history before retrying.")
+                return { ...message, serverMessageId: String(saved.id),
+                  serverMessageVersion: message.serverMessageVersion ?? (message.message === source.message ? saved.version : undefined) }
+              }))
+            }
+            if (reconcileExistingChat) {
+              const stored = []
+              for (let offset = 0; ; offset += 200) {
+                requireConnectionReady()
+                const batch = await tldwClient.listChatMessages(
+                  cid,
+                  { limit: 200, offset, render_placeholders: false },
+                  { ...requestOptions, fresh: true }
+                )
+                if (!isCurrentSave()) return
+                stored.push(...batch)
+                if (stored.length > snapshot.length || batch.length < 200) break
+              }
+              const prefixMatches =
+                stored.length >= acknowledgedIds.length &&
+                stored.length <= snapshot.length &&
+                stored.every(
+                  (row, index) =>
+                    Boolean(row.id) &&
+                    (row.role || row.sender) === snapshot[index]?.role &&
+                    row.content === snapshot[index]?.content &&
+                    (!acknowledgedIds[index] ||
+                      String(row.id) === acknowledgedIds[index])
+                )
+              if (!prefixMatches)
+                throw new Error(
+                  "Saved messages changed during recovery. Keep this local chat and resolve the server history before retrying."
+                )
+              for (let index = 0; index < stored.length; index++) {
+                await acknowledge(index, stored[index])
+                if (!isCurrentSave()) return
+              }
+              acknowledgedIds.splice(
+                0,
+                acknowledgedIds.length,
+                ...stored.map((row) => String(row.id))
+              )
+            }
+            for (const msg of snapshot.slice(acknowledgedIds.length)) {
+              if (!isCurrentSave()) return
+              requireConnectionReady()
+              const saved = await tldwClient.addChatMessage(
+                cid,
+                msg,
+                requestOptions
+              )
+              if (!isCurrentSave()) return
+              if (!saved?.id)
+                throw new Error(
+                  "The server did not confirm the saved message identity."
+                )
+              const index = acknowledgedIds.length
+              acknowledgedIds.push(String(saved.id))
+              await acknowledge(index, saved)
+            }
+            promotionOutcome = "saved"
+          } finally {
+            endPromotionWrite?.(promotionOutcome)
+          }
+
+          if (!isCurrentSave()) return
+          if (confirmedNormalCreate) {
+            const current = latestDepsRef.current
+            current.setServerChatCharacterId(null)
+            current.setServerChatAssistantKind(null)
+            current.setServerChatAssistantId(null)
+            current.setServerChatPersonaMemoryMode(null)
+            current.setServerChatMetaLoaded(true)
+          }
+          if (!serverPersistenceHintSeenRef.current) {
+            serverPersistenceHintSeenRef.current = true
+            setServerPersistenceHintSeen(true)
+            if (!isCurrentSave()) return
+            setShowServerPersistenceHint(true)
+          }
+        },
+        {
+          abort: () => {
+            controller.abort()
+            isCurrentSave()
+          },
+          isSourceCurrent: isCurrentSave,
+          onComplete: () => {
+            notificationApi.destroy?.(`chat-promotion-${capturedHistoryId}`)
+          },
+          onFailure: (error, retrying) => {
+            if (!isCurrentSave()) return
+            notificationApi.error({
+              key: `chat-promotion-${capturedHistoryId}`,
+              duration: 0,
+              title: t(
+                "playground:composer.persistence.incompleteTitle",
+                "Chat saving is incomplete"
+              ),
+              description:
+                t(
+                  "playground:composer.persistence.incompleteBody",
+                  "Earlier messages are not fully saved. Retry saving chat before continuing."
+                ) + (error instanceof Error ? ` ${error.message}` : ""),
+              actions: (
+                <button
+                  type="button"
+                  disabled={retrying}
+                  onClick={() => {
+                    if (isCurrentSave()) void handleSaveChatToServer()
+                  }}
+                >
+                  {t(
+                    "playground:composer.persistence.retrySave",
+                    "Retry saving chat"
+                  )}
+                </button>
+              )
+            })
+          }
+        }
       )
-      setServerChatSource(
-        (created as any)?.source ?? serverChatSourceRef.current ?? null
-      )
-      setServerChatVersion((created as any)?.version ?? null)
-      if (isCharacterPersistence && trackedCharacterSnapshot) {
-        setServerChatCharacterId(characterId)
-        setServerChatAssistantKind("character")
-        setServerChatAssistantId(characterId)
-        setServerChatPersonaMemoryMode(null)
-        await persistTrackedCharacterPlaygroundSession({
-          chatId: cid,
-          historyId,
-          character: trackedCharacterSnapshot
-        })
-      }
-      invalidateServerChatHistory()
-
-      for (const msg of snapshot) {
-        const content = (msg.content || "").trim()
-        if (!content) continue
-        const role =
-          msg.role === "system" ||
-          msg.role === "assistant" ||
-          msg.role === "user"
-            ? msg.role
-            : "user"
-        await tldwClient.addChatMessage(cid, {
-          role,
-          content
-        })
-      }
-
-      if (!serverPersistenceHintSeenRef.current) {
-        serverPersistenceHintSeenRef.current = true
-        setServerPersistenceHintSeen(true)
-        setShowServerPersistenceHint(true)
-      }
     } catch (e: any) {
+      if (
+        controller.signal.aborted ||
+        requestSnapshot?.scopeSignal.aborted ||
+        isRequestConfigScopeChangedError(e) ||
+        isChatPromotionIncompleteError(e)
+      )
+        return
       notificationApi.error({
         message: t("error"),
         description: e?.message || t("somethingWentWrong")
       })
     } finally {
+      if (activeSaveControllerRef.current === controller) {
+        activeSaveControllerRef.current = null
+      }
       serverSaveInFlightRef.current = false
     }
   }, [
+    selection,
     invalidateServerChatHistory,
     isConnectionReady,
     notificationApi,
     temporaryChat,
     serverChatId,
     setServerChatId,
-    historyId,
     setServerPersistenceHintSeen,
     t,
     setServerChatState,
     setServerChatSource,
-    setServerChatVersion,
-    setServerChatCharacterId,
-    setServerChatAssistantKind,
-    setServerChatAssistantId,
-    setServerChatPersonaMemoryMode
+    setServerChatVersion
   ])
 
   // Auto-save to server
@@ -459,68 +629,40 @@ export function usePlaygroundPersistence(deps: UsePlaygroundPersistenceDeps) {
       !isConnectionReady ||
       temporaryChat ||
       serverChatId ||
-      history.length === 0
+      history.length === 0 ||
+      retiredAutoSaveHistoriesRef.current.has(history)
     ) {
       return
     }
     void handleSaveChatToServer()
   }, [
     handleSaveChatToServer,
-    history.length,
+    history,
     isConnectionReady,
-    selectedCharacter?.id,
+    characterWorkflowActive,
     serverChatId,
     temporaryChat
   ])
-
-  const persistChatMetadata = React.useCallback(
-    async (patch: Record<string, any>) => {
-      if (!serverChatId) return
-      try {
-        const updated = await tldwClient.updateChat(serverChatId, patch)
-        setServerChatState(
-          (updated as any)?.state ??
-            (updated as any)?.conversation_state ??
-            "in-progress"
-        )
-        setServerChatSource((updated as any)?.source ?? null)
-        setServerChatVersion((updated as any)?.version ?? null)
-        invalidateServerChatHistory()
-      } catch (e: any) {
-        notificationApi.error({
-          message: t("error", { defaultValue: "Error" }),
-          description:
-            e?.message ||
-            t("somethingWentWrong", { defaultValue: "Something went wrong" })
-        })
-      }
-    },
-    [
-      invalidateServerChatHistory,
-      notificationApi,
-      serverChatId,
-      setServerChatSource,
-      setServerChatState,
-      setServerChatVersion,
-      t
-    ]
-  )
 
   const handleDismissServerPersistenceHint = React.useCallback(() => {
     setShowServerPersistenceHint(false)
   }, [setShowServerPersistenceHint])
 
   return {
+    persistenceKind,
     persistenceTooltip,
     focusConnectionCard,
-    getPersistenceModeLabel,
     privateChatLocked,
-    showServerPersistenceHint,
+    // The "saved on your server" hint is only true while the server copy is
+    // acknowledged (CS-03, #3104).
+    showServerPersistenceHint:
+      showServerPersistenceHint && persistenceKind === "server",
     handleToggleTemporaryChat,
     handleSaveChatToServer,
-    persistChatMetadata,
     handleDismissServerPersistenceHint
   }
 }
 
-export type UsePlaygroundPersistenceReturn = ReturnType<typeof usePlaygroundPersistence>
+export type UsePlaygroundPersistenceReturn = ReturnType<
+  typeof usePlaygroundPersistence
+>

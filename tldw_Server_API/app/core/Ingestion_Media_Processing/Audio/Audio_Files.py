@@ -40,8 +40,8 @@ import yt_dlp
 
 #
 # Local Imports
-from tldw_Server_API.app.core.config import loaded_config_data
-from tldw_Server_API.app.core.exceptions import TranscriptionCancelled
+from tldw_Server_API.app.core.config import MAX_STANDARD_MEDIA_UPLOAD_MIB, loaded_config_data
+from tldw_Server_API.app.core.exceptions import TranscriptionCancelled, LLMPolicyRefusal
 from tldw_Server_API.app.core.http_client import RetryPolicy
 from tldw_Server_API.app.core.http_client import download as http_download
 
@@ -51,12 +51,17 @@ from tldw_Server_API.app.core.http_client import download as http_download
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib import (
     ConversionError as TranscriptionConversionError,
 )
-from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import resolve_safe_local_path
+from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import redact_url_for_log
+from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import (
+    is_explicit_local_model_path,
+    resolve_safe_local_path,
+)
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Video.Video_DL_Ingestion_Lib import extract_metadata
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Security.egress import evaluate_url_policy
 from tldw_Server_API.app.core.testing import env_flag_enabled
+from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.core.Utils.Utils import downloaded_files, get_project_root, logging, sanitize_filename
 
 
@@ -82,10 +87,11 @@ from tldw_Server_API.app.core.Chunking import improved_chunking_process
 
 # Get configuration values or use defaults
 media_config = loaded_config_data.get('media_processing', {}) if loaded_config_data else {}
-MAX_FILE_SIZE = media_config.get('max_audio_file_size_mb', 500) * 1024 * 1024
+MAX_FILE_SIZE = media_config.get('max_audio_file_size_mb', MAX_STANDARD_MEDIA_UPLOAD_MIB) * 1024 * 1024
 """int: Maximum allowed file size for downloads and local files in bytes."""
 UUID_LENGTH = media_config.get('uuid_generation_length', 8)
 """int: Length of UUID strings to generate for unique identifiers."""
+_AUDIO_EXTENSION_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789"
 
 #######################################################################################################################
 # Custom Exceptions
@@ -117,6 +123,7 @@ class AudioConversionError(AudioProcessingError):
 
 
 _AUDIO_FILES_NONCRITICAL_EXCEPTIONS = (
+    LLMPolicyRefusal,  # a blocked analysis is recorded on the item like any failed analysis, never retried
     OSError,
     ValueError,
     TypeError,
@@ -135,6 +142,25 @@ _AUDIO_FILES_NONCRITICAL_EXCEPTIONS = (
     AudioTranscriptionError,
     AudioConversionError,
 )
+
+
+def _normalize_audio_extension(raw_extension: str | None, *, default: str = ".mp3") -> str:
+    """Return a simple dot-prefixed alphanumeric extension for downloaded audio."""
+    normalized = str(raw_extension or "").strip().lower()
+    if normalized.startswith("."):
+        normalized = normalized[1:]
+    normalized = "".join(
+        char for char in normalized if char in _AUDIO_EXTENSION_CHARS
+    )
+    return f".{normalized}" if normalized else default
+
+
+def _resolve_audio_download_path(save_dir: Path, filename: str) -> Path:
+    """Resolve a downloaded audio filename under ``save_dir`` without allowing escapes."""
+    resolved = safe_join(str(save_dir), filename)
+    if resolved is None:
+        raise AudioDownloadError("Unsafe audio download filename")
+    return Path(resolved)
 
 #######################################################################################################################
 # Function Definitions
@@ -206,6 +232,18 @@ def check_transcription_model_status(model_name: str) -> dict[str, Any]:
     if provider == "parakeet":
         resolved_model = requested_model or parsed_model or "parakeet-standard"
         resolved_variant = (variant or "standard").strip().lower()
+        if resolved_variant == "onnx":
+            model_reference = str((get_stt_config() or {}).get("parakeet_onnx_model_id", "")).strip()
+            if is_explicit_local_model_path(model_reference) and not Path(model_reference).expanduser().is_dir():
+                return {
+                    "available": False,
+                    "usable": False,
+                    "provider": "parakeet",
+                    "model": resolved_model,
+                    "variant": resolved_variant,
+                    "on_demand": False,
+                    "message": "The configured local Parakeet ONNX model directory is not available.",
+                }
         return {
             "available": True,
             "usable": True,
@@ -394,10 +432,7 @@ def _get_model_estimated_size(model_name: str) -> str:
 
 
 def _validate_outbound_url(url: str) -> Optional[str]:
-    block_override: Optional[bool] = None
-    if os.getenv("PYTEST_CURRENT_TEST") or os.getenv("TESTING"):
-        block_override = False
-    result = evaluate_url_policy(url, block_private_override=block_override)
+    result = evaluate_url_policy(url)
     if not getattr(result, "allowed", False):
         return result.reason or "URL blocked by security policy"
     return None
@@ -464,7 +499,7 @@ def _validate_downloaded_url_audio_file(downloaded_path: Path) -> None:
         processing_filename=downloaded_path.name,
         media_type="audio",
         form_data=None,
-        media_mod=None,
+        file_validator=None,
         allowed_extensions=None,
     )
 
@@ -506,11 +541,12 @@ def download_audio_file(
         TypeError: If `cookies` is not a string or dictionary when `use_cookies` is True.
         Exception: For other unexpected errors during the download process.
     """
+    safe_url = redact_url_for_log(url)
     try:
         block_reason = _validate_outbound_url(url)
         if block_reason:
             raise AudioDownloadError(f"URL blocked by security policy: {block_reason}")
-        logging.info(f"Attempting audio download from: {url} into {target_temp_dir}")
+        logging.info(f"Attempting audio download from: {safe_url} into {target_temp_dir}")
         headers = {}
         if use_cookies and cookies:
             try:
@@ -523,7 +559,7 @@ def download_audio_file(
                 headers['Cookie'] = '; '.join([f'{k}={v}' for k, v in cookie_dict.items()])
                 logging.debug("Using cookies for download.")
             except (json.JSONDecodeError, TypeError) as e:
-                logging.warning(f"Invalid cookie format provided for {url}. Proceeding without cookies. Error: {e}")
+                logging.warning(f"Invalid cookie format provided for {safe_url}. Proceeding without cookies. Error: {e}")
                 # Raise ValueError to signal bad input if cookies were intended but unusable
                 if isinstance(cookies, str):  # Only raise if it was a string that failed to parse
                     raise ValueError(f"Invalid JSON format for cookies: {e}") from e
@@ -545,16 +581,16 @@ def download_audio_file(
             original_filename = original_filename.strip().strip("\"' ")
 
         base_name = sanitize_filename(Path(original_filename).stem)
-        extension = Path(original_filename).suffix or ".mp3" # Default to .mp3 if no extension
+        extension = _normalize_audio_extension(Path(original_filename).suffix)
         base_name = base_name[:50] if base_name else "audio" # Ensure base_name is not empty and not too long
         unique_id = uuid.uuid4().hex[:UUID_LENGTH]
         file_name = f"{base_name}_{unique_id}{extension}"
 
         save_dir = Path(target_temp_dir) # Use the provided temp_dir
         save_dir.mkdir(parents=True, exist_ok=True) # Ensure it exists
-        save_path = save_dir / file_name
+        save_path = _resolve_audio_download_path(save_dir, file_name)
 
-        logging.info(f"Downloading {url} to: {save_path}")
+        logging.info(f"Downloading {safe_url} to: {save_path}")
 
         def _stream_download(get_callable: Callable[..., Any]) -> str:
             resp = get_callable(url, headers=headers, stream=True, timeout=30)
@@ -562,7 +598,7 @@ def download_audio_file(
             content_type = (resp.headers.get("content-type") or "").lower()
             if "audio/" not in content_type:
                 raise AudioDownloadError(
-                    f"Unexpected Content-Type for {url}: {content_type or 'unknown'}"
+                    f"Unexpected Content-Type for {safe_url}: {content_type or 'unknown'}"
                 )
             # Prefer filename from Content-Disposition if provided by server
             content_disposition_hdr = resp.headers.get('content-disposition')
@@ -571,10 +607,10 @@ def download_audio_file(
                     cd_name = content_disposition_hdr.split('filename=')[1].strip('"\' ')
                     if cd_name:
                         _base = sanitize_filename(Path(cd_name).stem)
-                        _ext = Path(cd_name).suffix or extension
+                        _ext = _normalize_audio_extension(Path(cd_name).suffix, default=extension)
                         _base = _base[:50] if _base else _base
                         _fname = f"{_base}_{unique_id}{_ext}"
-                        nonlocal_save = save_dir / _fname
+                        nonlocal_save = _resolve_audio_download_path(save_dir, _fname)
                         # Close/open new path confident after we finish
                         nonlocal save_path
                         save_path = nonlocal_save
@@ -585,11 +621,12 @@ def download_audio_file(
             try:
                 if clen and MAX_FILE_SIZE and int(clen) > int(MAX_FILE_SIZE):
                     raise AudioFileSizeError(
-                        f"File size ({int(clen) / (1024*1024):.2f} MB) exceeds the {MAX_FILE_SIZE / (1024*1024):.0f}MB limit for URL {url}."
+                            f"File size ({int(clen) / (1024*1024):.2f} MB) exceeds the {MAX_FILE_SIZE / (1024*1024):.0f}MB limit for URL {safe_url}."
                     )
             except ValueError:
                 pass
             total = 0
+            # lgtm[py/path-injection] save_path is resolved by _resolve_audio_download_path under save_dir.
             with open(save_path, 'wb') as f:
                 for chunk in resp.iter_content(chunk_size=65536):
                     if not chunk:
@@ -599,13 +636,14 @@ def download_audio_file(
                         with contextlib.suppress(_AUDIO_FILES_NONCRITICAL_EXCEPTIONS):
                             f.close()
                         with contextlib.suppress(_AUDIO_FILES_NONCRITICAL_EXCEPTIONS):
+                            # lgtm[py/path-injection] save_path is resolved by _resolve_audio_download_path under save_dir.
                             Path(save_path).unlink(missing_ok=True)
                         raise AudioFileSizeError(
-                            f"Downloaded content for {url} exceeded the {MAX_FILE_SIZE / (1024*1024):.0f}MB limit."
+                            f"Downloaded content for {safe_url} exceeded the {MAX_FILE_SIZE / (1024*1024):.0f}MB limit."
                         )
                     f.write(chunk)
             logging.info(
-                f"Audio file downloaded successfully from {url}: {save_path} ({total / (1024*1024):.2f} MB)"
+                f"Audio file downloaded successfully from {safe_url}: {save_path} ({total / (1024*1024):.2f} MB)"
             )
             return str(save_path)
 
@@ -628,26 +666,28 @@ def download_audio_file(
             msg = str(e)
             if any(k in msg.lower() for k in ["disk quota exceeded", "quota exceeded", "exceed", "exceeds"]):
                 with contextlib.suppress(_AUDIO_FILES_NONCRITICAL_EXCEPTIONS):
+                    # lgtm[py/path-injection]: save_path is resolved by _resolve_audio_download_path under save_dir.
                     Path(save_path).unlink(missing_ok=True)
                 raise AudioFileSizeError(
-                    f"Downloaded content for {url} exceeded the configured limit."
+                    f"Downloaded content for {safe_url} exceeded the configured limit."
                 ) from e
             # Clean up and wrap remaining errors
             with contextlib.suppress(_AUDIO_FILES_NONCRITICAL_EXCEPTIONS):
+                # lgtm[py/path-injection]: save_path is resolved by _resolve_audio_download_path under save_dir.
                 Path(save_path).unlink(missing_ok=True)
-            raise AudioDownloadError(f"Download failed for {url}: {e}") from e
+            raise AudioDownloadError(f"Download failed for {safe_url}: {e}") from e
         # Success path
         try:
             downloaded_bytes = Path(save_path).stat().st_size
         except _AUDIO_FILES_NONCRITICAL_EXCEPTIONS:
             downloaded_bytes = 0
         logging.info(
-            f"Audio file downloaded successfully from {url}: {save_path} ({downloaded_bytes / (1024*1024):.2f} MB)"
+            f"Audio file downloaded successfully from {safe_url}: {save_path} ({downloaded_bytes / (1024*1024):.2f} MB)"
         )
         return str(save_path)
 
     except AudioFileSizeError:
-        logging.error(f"Audio download aborted: file exceeded configured limit for {url}")
+        logging.error(f"Audio download aborted: file exceeded configured limit for {safe_url}")
         # Ensure partial file is removed if present
         try:
             if 'save_path' in locals():
@@ -659,27 +699,27 @@ def download_audio_file(
         # Allow previously raised download errors to bubble without double-wrapping
         raise
     except ValueError as e: # Handles cookie format issues and other value errors
-        logging.error(f"Value error during download from {url}: {e}")
+        logging.error(f"Value error during download from {safe_url}: {e}")
         if "cookies" in str(e).lower():
-            raise AudioCookieError(f"Invalid cookie format for {url}: {e}") from e
-        raise AudioDownloadError(f"Value error during download from {url}: {e}") from e
+            raise AudioCookieError(f"Invalid cookie format for {safe_url}: {e}") from e
+        raise AudioDownloadError(f"Value error during download from {safe_url}: {e}") from e
     except TypeError as e: # Handles cookie type issues
-        logging.error(f"Type error with cookies for {url}: {e}")
-        raise AudioCookieError(f"Cookie type error for {url}: {e}") from e
+        logging.error(f"Type error with cookies for {safe_url}: {e}")
+        raise AudioCookieError(f"Cookie type error for {safe_url}: {e}") from e
     except _AUDIO_FILES_NONCRITICAL_EXCEPTIONS as e:
-        logging.error(f"Unexpected error downloading audio file from {url}: {type(e).__name__} - {e}", exc_info=True)
-        raise AudioDownloadError(f"Unexpected download error for {url}: {type(e).__name__} - {str(e)}") from e
+        logging.error(f"Unexpected error downloading audio file from {safe_url}: {type(e).__name__} - {e}", exc_info=True)
+        raise AudioDownloadError(f"Unexpected download error for {safe_url}: {type(e).__name__} - {str(e)}") from e
     except Exception as e:
         # Some HTTP client failures (for example httpx.ConnectError in
         # restricted CI/network environments) are not covered by the noncritical
         # tuple above. Normalize them to AudioDownloadError so per-item handling
         # can continue without aborting the whole batch.
         logging.error(
-            f"Unhandled download exception for {url}: {type(e).__name__} - {e}",
+            f"Unhandled download exception for {safe_url}: {type(e).__name__} - {e}",
             exc_info=True,
         )
         raise AudioDownloadError(
-            f"Unexpected download error for {url}: {type(e).__name__} - {e}"
+            f"Unexpected download error for {safe_url}: {type(e).__name__} - {e}"
         ) from e
 
 
@@ -716,6 +756,8 @@ def process_audio_files(
     temp_dir: Optional[str] = None,
     user_id: Optional[int] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
+    *,
+    prompts_resolved: bool = False,
 ) -> dict[str, Any]:
     """
     Processes a list of audio inputs (URLs or local file paths).
@@ -767,6 +809,8 @@ def process_audio_files(
         # api_key parameter removed - API keys are retrieved from server config
         custom_prompt_input: Custom user prompt for the analysis task. Defaults to None.
         system_prompt_input: System prompt/message for the analysis task. Defaults to None.
+        prompts_resolved: Preserve an already-resolved instruction pair, including empty
+            text. False retains legacy file-default lookup for direct/background callers.
         summarize_recursively: If True, use a recursive summarization strategy for long texts.
                                Defaults to False. Effective only if `perform_analysis` is True.
         use_cookies: If True, pass cookies when downloading audio from URLs. Defaults to False.
@@ -1260,11 +1304,11 @@ def process_audio_files(
                     try:
                         # Load default prompts if none provided
                         try:
-                            from tldw_Server_API.app.core.Utils.prompt_loader import load_prompt as _load_prompt
-                            if not custom_prompt_input:
-                                custom_prompt_input = _load_prompt("audio", "Transcription Analysis Summary") or custom_prompt_input
-                            if not system_prompt_input:
-                                system_prompt_input = _load_prompt("audio", "System Prompt") or system_prompt_input
+                            from tldw_Server_API.app.core.Context_Integrity import prompt_loader as _prompt_loader
+                            if not prompts_resolved and not custom_prompt_input:
+                                custom_prompt_input = _prompt_loader.load_prompt("audio", "Transcription Analysis Summary") or custom_prompt_input
+                            if not prompts_resolved and not system_prompt_input:
+                                system_prompt_input = _prompt_loader.load_prompt("audio", "System Prompt") or system_prompt_input
                         except _AUDIO_FILES_NONCRITICAL_EXCEPTIONS:
                             pass
                         analysis_result = analyze(
@@ -1778,7 +1822,7 @@ def process_podcast(
     temp_directory_manager = tempfile.TemporaryDirectory(prefix="podcast_proc_", dir=temp_dir)
 
     def update_progress(message):
-        logging.info(f"Podcast ({url[:50]}...): {message}")
+        logging.info(f"Podcast ({redact_url_for_log(url)[:50]}...): {message}")
         progress.append(message)
 
     def _cleanup_temp_files():

@@ -48,6 +48,7 @@ class TTSConfig(BaseAdapterConfig):
     provider_options: dict[str, Any] | None = Field(None, description="Additional provider options")
     output_filename_template: str | None = Field(None, description="Output filename template (Jinja)")
     artifact_metadata: dict[str, Any] | None = Field(None, description="Additional audio artifact metadata")
+    program_metadata: dict[str, Any] | None = Field(None, description="Public spoken-program metadata")
     post_process: PostProcessConfig | None = Field(None, description="Post-processing options")
 
 
@@ -126,8 +127,12 @@ class MultiVoiceTTSConfig(BaseAdapterConfig):
 
     sections: list[dict[str, Any]] | None = Field(None, description="Sections [{voice, text}] from compose step")
     voice_assignments: dict[str, str] | None = Field(None, description="Voice marker -> Kokoro voice ID mapping")
+    default_provider: str | None = Field(None, description="Default TTS provider hint")
+    provider: str | None = Field(None, description="Legacy/default TTS provider hint")
+    program_metadata: dict[str, Any] | None = Field(None, description="Public spoken-program metadata")
     default_model: str = Field("kokoro", description="Default TTS model")
     default_voice: str = Field("af_heart", description="Fallback voice if assignment missing")
+    fallback_provider: str | None = Field(None, description="Only alternate provider for eligible section failures")
     response_format: Literal["mp3", "wav", "opus", "flac", "aac"] = Field(
         "mp3", description="Output audio format"
     )
@@ -135,8 +140,14 @@ class MultiVoiceTTSConfig(BaseAdapterConfig):
     pause_duration_seconds: float = Field(1.0, ge=0.0, le=5.0, description="Silence between sections")
     normalize: bool = Field(True, description="EBU R128 normalize final output")
     target_lufs: float = Field(-16.0, description="Target LUFS for normalization")
-    fallback_provider: str | None = Field("openai", description="Fallback TTS provider on failure")
-    fallback_voice: str = Field("nova", description="Fallback voice for fallback provider")
+    fallback_model: str | None = Field(None, description="Alternate provider's model, defaulting to its model alias")
+    fallback_voice: str | None = Field(
+        None, description="Alternate voice, defaulting to nova for OpenAI or the provider default"
+    )
+    allow_system_tts_fallback: bool = Field(
+        False,
+        description="Allow local system TTS when configured providers cannot produce audio",
+    )
     background_audio_uri: str | None = Field(
         None,
         description="Optional file:// URI for background music/ambience to mix under narration",

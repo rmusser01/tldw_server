@@ -51,7 +51,7 @@ const toFiniteNumber = (value: unknown): number | null => {
   return Number.isFinite(parsed) ? parsed : null
 }
 
-const extractStatus = (error: unknown): number | null => {
+export const getWatchlistsErrorStatus = (error: unknown): number | null => {
   const direct = asRecord(error)
   if (!direct) return null
 
@@ -295,7 +295,7 @@ export const mapWatchlistsError = (
     operationLabel,
     t
   } = options
-  const status = extractStatus(error)
+  const status = getWatchlistsErrorStatus(error)
   const rawMessage = formatErrorMessage(error, fallbackMessage)
   const kind = classifyError(status, rawMessage)
   const severity = toSeverity(kind)

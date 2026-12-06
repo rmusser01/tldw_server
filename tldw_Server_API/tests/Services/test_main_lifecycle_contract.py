@@ -85,7 +85,7 @@ async def test_asgi_transport_without_lifespan_bypasses_shutdown_coordinator(
         response = await client.get("/health")
 
     assert response.status_code == 200
-    assert response.json()["status"] == "healthy"
+    assert response.json() == {"status": "ok"}
     assert startup_calls == []
     assert shutdown_calls == []
     assert not hasattr(app.state, "_tldw_shutdown_legacy_coordinator_summary")
@@ -115,7 +115,7 @@ def test_build_legacy_shutdown_context_uses_explicit_fields() -> None:
 def test_main_source_does_not_define_legacy_display_startup_info_helper() -> None:
     from tldw_Server_API.app import main as main_module
 
-    main_source = Path(main_module.__file__).read_text()
+    main_source = Path(main_module.__file__).read_text(encoding="utf-8")
 
     assert "async def _display_startup_info_and_warm" not in main_source
 
@@ -867,8 +867,6 @@ def test_lifespan_startup_delegates_core_initialization(
     async def _fake_initialize_startup_core_components(**kwargs):
         recorded_calls.append(kwargs)
         return startup_core_initialization.StartupCoreInitializationHandles(
-            db_pool="db-pool",
-            session_manager="session-manager",
             heavy_startup_handles="heavy-handles",
         )
 
@@ -1129,7 +1127,6 @@ def test_lifespan_startup_delegates_auth_runtime(
 
     async def _fake_initialize_auth_runtime_services(**kwargs):
         recorded_calls.append(kwargs)
-        return SimpleNamespace(db_pool=None, session_manager=None)
 
     monkeypatch.setattr(
         startup_auth_runtime,
@@ -1201,7 +1198,7 @@ def test_lifespan_startup_delegates_evaluations_warmup(
     assert recorded_calls[0]["route_enabled"] is main_module.route_enabled
     assert recorded_calls[0]["logger"] is main_module.logger
     assert recorded_calls[0]["startup_guard_exceptions"] == main_module._STARTUP_GUARD_EXCEPTIONS
-    assert recorded_calls[0]["test_mode"] == bool(getattr(main_module, "_TEST_MODE", False))
+    assert recorded_calls[0]["test_mode"] is True
 
 
 @pytest.mark.integration

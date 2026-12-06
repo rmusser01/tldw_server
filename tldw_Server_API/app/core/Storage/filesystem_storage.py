@@ -7,10 +7,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
+import uuid
 from collections.abc import AsyncIterator
 from io import BytesIO
-from pathlib import Path
+from pathlib import Path, PurePath, PureWindowsPath
 from typing import BinaryIO
 
 import aiofiles
@@ -21,6 +23,17 @@ from tldw_Server_API.app.core.Storage.storage_interface import (
     StorageBackend,
     StorageError,
 )
+
+
+def _ordinary_windows_path(path: PurePath) -> PurePath:
+    """Use one Windows spelling when comparing resolved storage paths."""
+    if isinstance(path, PureWindowsPath):
+        raw = str(path)
+        if raw.startswith("\\\\?\\UNC\\"):
+            return type(path)("\\\\" + raw[8:])
+        if raw.startswith("\\\\?\\"):
+            return type(path)(raw[4:])
+    return path
 
 
 class FileSystemStorage(StorageBackend):
@@ -78,7 +91,7 @@ class FileSystemStorage(StorageBackend):
             sanitized = "unnamed"
         return sanitized
 
-    def _validate_path(self, path: Path) -> bool:
+    def _validate_path(self, path: Path) -> Path:
         """
         Validate that a path is within the base directory.
 
@@ -86,16 +99,18 @@ class FileSystemStorage(StorageBackend):
             path: Path to validate
 
         Returns:
-            True if valid, raises StorageError otherwise
+            Resolved path if valid, raises StorageError otherwise
         """
         try:
-            resolved = path.resolve()
-            if not str(resolved).startswith(str(self.base_path)):
+            resolved = _ordinary_windows_path(path.resolve())
+            try:
+                resolved.relative_to(_ordinary_windows_path(self.base_path))
+            except ValueError:
                 raise StorageError(
                     f"Path escapes base directory: {path}",
                     path=str(path),
-                )
-            return True
+                ) from None
+            return resolved
         except Exception as e:
             if isinstance(e, StorageError):
                 raise
@@ -122,8 +137,8 @@ class FileSystemStorage(StorageBackend):
         Returns:
             The storage path relative to base_path
         """
-        file_path = self._build_path(user_id, media_id, filename)
-        self._validate_path(file_path)
+        file_path = self._validate_path(self._build_path(user_id, media_id, filename))
+        temp_path = self._validate_path(file_path.with_name(f".{file_path.name}.{uuid.uuid4().hex}.tmp"))
 
         try:
             # Ensure parent directory exists
@@ -133,12 +148,12 @@ class FileSystemStorage(StorageBackend):
             total_bytes = 0
             if isinstance(data, bytes):
                 file_bytes = data
-                async with aiofiles.open(file_path, 'wb') as f:
+                async with aiofiles.open(temp_path, 'wb') as f:
                     await f.write(file_bytes)
                 total_bytes = len(file_bytes)
             else:
                 # Stream from file-like object to avoid loading into memory
-                async with aiofiles.open(file_path, 'wb') as f:
+                async with aiofiles.open(temp_path, 'wb') as f:
                     while True:
                         chunk = await asyncio.to_thread(data.read, 1024 * 1024)
                         if not chunk:
@@ -148,6 +163,8 @@ class FileSystemStorage(StorageBackend):
                 if hasattr(data, 'seek'):
                     data.seek(0)  # Reset position for potential re-use
 
+            await aiofiles.os.replace(temp_path, file_path)
+
             # Return relative path for storage in database
             relative_path = str(file_path.relative_to(self.base_path))
             logger.info(
@@ -156,6 +173,8 @@ class FileSystemStorage(StorageBackend):
             return relative_path
 
         except Exception as e:
+            with contextlib.suppress(FileNotFoundError, OSError):
+                await aiofiles.os.remove(temp_path)
             logger.error(f"Failed to store file {file_path}: {e}")
             raise StorageError(f"Failed to store file: {e}", path=str(file_path)) from e
 
@@ -169,8 +188,7 @@ class FileSystemStorage(StorageBackend):
         Returns:
             A BytesIO object containing the file data
         """
-        full_path = self.base_path / path
-        self._validate_path(full_path)
+        full_path = self._validate_path(self.base_path / path)
 
         if not full_path.exists():
             raise FileNotFoundError(f"File not found: {path}")
@@ -201,8 +219,7 @@ class FileSystemStorage(StorageBackend):
         Yields:
             Chunks of file content as bytes
         """
-        full_path = self.base_path / path
-        self._validate_path(full_path)
+        full_path = self._validate_path(self.base_path / path)
 
         if not full_path.exists():
             raise FileNotFoundError(f"File not found: {path}")
@@ -245,6 +262,9 @@ class FileSystemStorage(StorageBackend):
             await self._cleanup_empty_dirs(full_path.parent)
 
             return True
+        except FileNotFoundError:
+            # Another cleanup attempt may remove it after the existence check.
+            return False
         except Exception as e:
             logger.error(f"Failed to delete file {path}: {e}")
             raise StorageError(f"Failed to delete file: {e}", path=path) from e
@@ -258,7 +278,11 @@ class FileSystemStorage(StorageBackend):
         """
         try:
             current = dir_path
-            while current != self.base_path and str(current).startswith(str(self.base_path)):
+            while current != self.base_path:
+                try:
+                    current.resolve().relative_to(self.base_path)
+                except ValueError:
+                    break
                 if current.exists() and not any(current.iterdir()):
                     await aiofiles.os.rmdir(current)
                     logger.debug(f"Removed empty directory: {current}")

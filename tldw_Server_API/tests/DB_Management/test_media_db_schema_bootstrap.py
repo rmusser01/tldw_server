@@ -1,18 +1,22 @@
 import importlib
 import sqlite3
-from types import SimpleNamespace
 import uuid
+from contextlib import closing, nullcontext
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
-from tldw_Server_API.app.core.DB_Management.media_db.schema.bootstrap import ensure_media_schema
 from tldw_Server_API.app.core.DB_Management.media_db.schema import bootstrap as bootstrap_module
 from tldw_Server_API.app.core.DB_Management.media_db.schema.backends import postgres as postgres_backend_module
 from tldw_Server_API.app.core.DB_Management.media_db.schema.backends import sqlite as sqlite_backend_module
+from tldw_Server_API.app.core.DB_Management.media_db.schema.bootstrap import ensure_media_schema
 
 
 @pytest.mark.unit
@@ -157,50 +161,163 @@ def test_initialize_postgres_schema_bridge_routes_through_package_coordinator(mo
 
 
 @pytest.mark.unit
-def test_ensure_postgres_post_core_structures_runs_followup_ensures(monkeypatch) -> None:
+def test_real_sqlite_schema_bootstrap_creates_core_objects(tmp_path) -> None:
+    """Run the REAL bootstrap end-to-end against a fresh SQLite database.
+
+    The dispatch tests above verify routing with the initializers stubbed;
+    this one closes the gap flagged in
+    Docs/Audit/2026-07-04-test-suite-audit-round2.md (RA2): nothing here ever
+    executed the actual schema DDL, so a broken bootstrap kept the suite
+    green.
+    """
+    db = MediaDatabase(db_path=str(tmp_path / "media.db"), client_id="schema-bootstrap-test")
+    try:
+        rows = db.execute_query(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        ).fetchall()
+        tables = {row["name"] for row in rows}
+        assert {"Media", "schema_version", "sync_log", "Keywords", "MediaKeywords"}.issubset(
+            tables
+        ), f"core tables missing from real bootstrap: {sorted(tables)}"
+
+        fts_rows = db.execute_query(
+            "SELECT name FROM sqlite_master WHERE name LIKE '%_fts%'"
+        ).fetchall()
+        assert fts_rows, "FTS structures missing from real bootstrap"
+
+        version_row = db.execute_query("SELECT version FROM schema_version LIMIT 1").fetchone()
+        assert version_row is not None and int(version_row["version"]) >= 1
+
+        index_rows = db.execute_query(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'"
+        ).fetchall()
+        assert index_rows, "no indexes created by real bootstrap"
+
+        # idempotence: re-running the bootstrap on an initialized DB is a no-op
+        ensure_media_schema(db)
+    finally:
+        db.close_connection()
+
+
+
+@pytest.mark.integration
+def test_populated_pre_review_claims_and_event_schema_recover_on_open(tmp_path) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from tldw_Server_API.app.api.v1.endpoints import claims
+
+    path = tmp_path / "older-claims.db"
+    db = MediaDatabase(db_path=str(path), client_id="71")
+    try:
+        media_id, _, _ = db.add_media_with_keywords(
+            title="Legacy claims",
+            media_type="article",
+            content="Original media",
+            owner_user_id=71,
+        )
+    finally:
+        db.close_connection()
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.executescript("""
+            DROP TABLE Claims;
+            CREATE TABLE Claims (
+                id INTEGER PRIMARY KEY, media_id INTEGER NOT NULL, chunk_index INTEGER NOT NULL,
+                span_start INTEGER, span_end INTEGER, claim_text TEXT NOT NULL, confidence REAL,
+                extractor TEXT NOT NULL, extractor_version TEXT NOT NULL, chunk_hash TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP, uuid TEXT UNIQUE NOT NULL,
+                last_modified DATETIME DEFAULT CURRENT_TIMESTAMP, version INTEGER DEFAULT 1,
+                client_id TEXT NOT NULL, deleted BOOLEAN DEFAULT 0, prev_version INTEGER,
+                merge_parent_uuid TEXT
+            );
+            DROP TABLE claims_monitoring_events;
+            CREATE TABLE claims_monitoring_events (
+                id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, event_type TEXT NOT NULL,
+                severity TEXT, payload_json TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO claims_monitoring_events(id, user_id, event_type) VALUES (18, '71', 'threshold');
+            DROP TABLE MediaFiles;
+            DROP TABLE tts_history;
+            DROP TABLE email_messages;
+        """)
+        conn.execute(
+            "INSERT INTO Claims(id, media_id, chunk_index, claim_text, extractor, extractor_version, "
+            "chunk_hash, uuid, client_id) VALUES (14, ?, 0, 'Historic claim', 'legacy', 'v1', 'abc', 'old-14', '71')",
+            (media_id,),
+        )
+
+    def open_store():
+        handle = MediaDatabase(db_path=str(path), client_id="71")
+        try:
+            yield handle
+        finally:
+            handle.close_connection()
+
+    api = FastAPI()
+    api.include_router(claims.router, prefix="/api/v1")
+    api.dependency_overrides[claims.get_request_user] = lambda: SimpleNamespace(id=71, is_admin=True)
+    api.dependency_overrides[claims.get_media_db_for_user] = open_store
+    for _ in range(2):
+        db = MediaDatabase(db_path=str(path), client_id="71")
+        try:
+            columns = {
+                row["name"] for row in db.execute_query("SELECT name FROM pragma_table_info('Claims')").fetchall()
+            }
+            assert {"review_status", "review_version", "review_reason_code", "claim_cluster_id"} <= columns
+            claim = db.get_claim_with_media(14)
+            assert claim["claim_text"] == "Historic claim" and claim["review_status"] == "pending"
+            events = db.execute_query("SELECT id, delivered_at FROM claims_monitoring_events").fetchall()
+            assert [(row["id"], row["delivered_at"]) for row in events] == [(18, None)]
+            objects = {row["name"] for row in db.execute_query("SELECT name FROM sqlite_master").fetchall()}
+            assert {
+                "idx_claims_review_status",
+                "idx_claims_cluster_id",
+                "idx_claims_monitoring_events_delivered",
+                "MediaFiles",
+                "tts_history",
+                "email_messages",
+            } <= objects
+            with TestClient(api) as client:
+                response = client.get("/api/v1/claims", params={"media_id": media_id})
+            assert response.status_code == 200
+            assert [item["claim_text"] for item in response.json()] == ["Historic claim"]
+        finally:
+            db.close_connection()
+
+
+@pytest.mark.integration
+def test_current_media_schema_reports_a_required_claims_upgrade_failure(tmp_path) -> None:
+    from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+
+    path = tmp_path / "damaged-claims.db"
+    db = MediaDatabase(db_path=str(path), client_id="71")
+    db.close_connection()
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.executescript("DROP TABLE Claims; CREATE TABLE Claims (id INTEGER PRIMARY KEY);")
+    with pytest.raises(DatabaseError, match="media_id"):
+        MediaDatabase(db_path=str(path), client_id="71")
+
+
+@pytest.mark.unit
+def test_postgres_safe_transcript_extractor_is_pg13_compatible_and_non_throwing() -> None:
     from tldw_Server_API.app.core.DB_Management.media_db.schema.backends import (
         postgres_helpers as postgres_helpers_module,
     )
 
-    conn = object()
-    calls: list[object] = []
-    db = SimpleNamespace(
-        _ensure_postgres_collections_tables=lambda value: calls.append(("collections", value)),
-        _ensure_postgres_tts_history=lambda value: calls.append(("tts_history", value)),
-        _ensure_postgres_audio_presets=lambda value: calls.append(("audio_presets", value)),
-        _ensure_postgres_data_tables=lambda value: calls.append(("data_tables", value)),
-        _ensure_postgres_source_hash_column=lambda value: calls.append(("source_hash", value)),
-        _ensure_postgres_claims_extensions=lambda value: calls.append(("claims_extensions", value)),
-        _ensure_postgres_email_schema=lambda value: calls.append(("email_schema", value)),
-        _sync_postgres_sequences=lambda value: calls.append(("sequence_sync", value)),
-    )
+    ddl = " ".join(postgres_helpers_module._SAFE_TRANSCRIPT_TEXT_FUNCTION_SQL.split()).lower()
 
-    monkeypatch.setattr(
-        postgres_helpers_module,
-        "ensure_postgres_policies",
-        lambda value, connection: calls.append(("policies", value, connection)),
-    )
-    monkeypatch.setattr(
-        postgres_helpers_module,
-        "ensure_postgres_document_workspace_schema",
-        lambda connection: calls.append(("document_workspace", connection)),
-        raising=False,
-    )
-
-    postgres_helpers_module.ensure_postgres_post_core_structures(db, conn)
-
-    assert calls == [
-        ("collections", conn),
-        ("tts_history", conn),
-        ("audio_presets", conn),
-        ("data_tables", conn),
-        ("document_workspace", conn),
-        ("source_hash", conn),
-        ("claims_extensions", conn),
-        ("email_schema", conn),
-        ("sequence_sync", conn),
-        ("policies", db, conn),
-    ]
+    assert "create or replace function public.tldw_try_extract_normalized_transcript_text" in ddl
+    assert "language plpgsql" in ddl
+    assert "immutable" in ddl
+    assert "strict" in ddl
+    assert "set search_path = pg_catalog" in ddl
+    assert "exception when data_exception then return null" in ddl
+    assert "json_typeof(parsed) <> 'object'" in ddl
+    assert "value_type := json_typeof(parsed -> 'text')" in ddl
+    assert "value_type is null or value_type = 'null'" in ddl
+    assert "if value_type = 'boolean'" in ddl
+    assert "pg_input_is_valid" not in ddl
+    assert " is json" not in ddl
 
 
 @pytest.mark.unit
@@ -675,12 +792,12 @@ def test_sync_postgres_sequences_skips_incomplete_rows() -> None:
 
 
 @pytest.mark.unit
-def test_sync_postgres_sequences_invalid_scalar_uses_safe_setval_branch() -> None:
+def test_sync_postgres_sequences_invalid_scalar_does_not_reset_sequence() -> None:
     from tldw_Server_API.app.core.DB_Management.media_db.schema import (
         postgres_sequence_maintenance as postgres_sequence_maintenance_module,
     )
 
-    conn = object()
+    conn = SimpleNamespace(transaction=lambda **_kwargs: nullcontext())
     execute_calls: list[tuple[str, tuple[object, ...] | None, object]] = []
 
     class FakeBackend:
@@ -707,7 +824,9 @@ def test_sync_postgres_sequences_invalid_scalar_uses_safe_setval_branch() -> Non
                         }
                     ]
                 )
-            if len(execute_calls) == 2:
+            if query.startswith("SELECT last_value"):
+                return SimpleNamespace(rows=[{"last_value": 41, "is_called": True}])
+            if query.startswith("SELECT COALESCE(MAX"):
                 return SimpleNamespace(scalar="not-an-int")
             return SimpleNamespace()
 
@@ -729,13 +848,15 @@ def test_sync_postgres_sequences_invalid_scalar_uses_safe_setval_branch() -> Non
                 "        JOIN pg_class tab ON tab.oid = dep.refobjid\n"
                 "        JOIN pg_namespace tab_ns ON tab_ns.oid = tab.relnamespace\n"
                 "        JOIN pg_attribute col ON col.attrelid = tab.oid AND col.attnum = dep.refobjsubid\n"
-                "        WHERE seq.relkind = 'S' AND tab_ns.nspname = 'public';"
+                "        WHERE seq.relkind = 'S' AND tab_ns.nspname = 'public'\n"
+                "        ORDER BY sequence_ns.nspname, seq.relname;"
             ),
             None,
             conn,
         ),
+        ('ALTER SEQUENCE "public"."media_id_seq" OWNED BY "public"."media"."id"', None, conn),
+        ('SELECT last_value, is_called FROM "public"."media_id_seq"', None, conn),
         ('SELECT COALESCE(MAX("id"), 0) AS max_id FROM "media"', None, conn),
-        ("SELECT setval(%s, %s, false)", ("public.media_id_seq", 1), conn),
     ]
 
 
@@ -745,7 +866,7 @@ def test_sync_postgres_sequences_positive_scalar_uses_max_id_branch() -> None:
         postgres_sequence_maintenance as postgres_sequence_maintenance_module,
     )
 
-    conn = object()
+    conn = SimpleNamespace(transaction=lambda **_kwargs: nullcontext())
     execute_calls: list[tuple[str, tuple[object, ...] | None, object]] = []
 
     class FakeBackend:
@@ -772,7 +893,9 @@ def test_sync_postgres_sequences_positive_scalar_uses_max_id_branch() -> None:
                         }
                     ]
                 )
-            if len(execute_calls) == 2:
+            if query.startswith("SELECT last_value"):
+                return SimpleNamespace(rows=[{"last_value": 1, "is_called": False}])
+            if query.startswith("SELECT COALESCE(MAX"):
                 return SimpleNamespace(scalar=7)
             return SimpleNamespace()
 
@@ -782,9 +905,50 @@ def test_sync_postgres_sequences_positive_scalar_uses_max_id_branch() -> None:
 
     assert execute_calls[-1] == (
         "SELECT setval(%s, %s)",
-        ("custom_schema.media_id_seq", 7),
+        ('"custom_schema"."media_id_seq"', 7),
         conn,
     )
+
+
+@pytest.mark.unit
+def test_sync_postgres_sequences_raises_a_failing_table() -> None:
+    """Media keeps raising a table's error; only ChaCha skips it (TASK-13901)."""
+    from tldw_Server_API.app.core.DB_Management.media_db.schema import (
+        postgres_sequence_maintenance as postgres_sequence_maintenance_module,
+    )
+
+    conn = SimpleNamespace(transaction=lambda **_kwargs: nullcontext())
+    queries: list[str] = []
+
+    class FakeBackend:
+        @staticmethod
+        def escape_identifier(value: str) -> str:
+            return f'"{value}"'
+
+        def execute(
+            self,
+            query: str,
+            params: tuple[object, ...] | None = None,
+            *,
+            connection: object,
+        ) -> SimpleNamespace:
+            queries.append(query.strip())
+            if len(queries) == 1:
+                return SimpleNamespace(
+                    rows=[
+                        {"sequence_schema": "public", "sequence_name": f"{table}_id_seq", "table_name": table, "column_name": "id"}
+                        for table in ("keywords", "media")
+                    ]
+                )
+            if query.startswith("SELECT last_value"):
+                return SimpleNamespace(rows=[{"last_value": 1, "is_called": False}])
+            if query.startswith("SELECT COALESCE(MAX"):
+                raise BackendDatabaseError("PostgreSQL query execution failed")
+            return SimpleNamespace()
+
+    with pytest.raises(BackendDatabaseError):
+        postgres_sequence_maintenance_module.sync_postgres_sequences(SimpleNamespace(backend=FakeBackend()), conn)
+    assert not any("media_id_seq" in query for query in queries)
 
 
 @pytest.mark.unit
@@ -985,11 +1149,15 @@ def test_postgres_data_tables_structures_ensure_postgres_data_tables_runs_create
 
     postgres_data_table_structures_module.ensure_postgres_data_tables(db, conn)
 
-    assert calls == [
+    assert calls == [  # nosec B101 -- Pytest asserts the updated real contract.
         ("CREATE TABLE data_tables (...)", conn),
         ("CREATE TABLE data_table_columns (...)", conn),
         ("ensure_columns", conn),
         ("CREATE INDEX idx_data_tables_workspace_tag ON data_tables(workspace_tag)", conn),
+        ("DROP INDEX IF EXISTS ux_data_table_columns_table_position_active", conn),
+        ("DROP INDEX IF EXISTS ux_data_table_rows_table_index_active", conn),
+        ("DROP INDEX IF EXISTS ux_data_table_columns_table_column", conn),
+        ("DROP INDEX IF EXISTS ux_data_table_rows_table_row", conn),
     ]
 
 
@@ -1422,6 +1590,7 @@ def test_ensure_sqlite_post_core_structures_runs_followup_ensures(monkeypatch) -
 
     sqlite_helpers_module.ensure_sqlite_post_core_structures(db, conn)
 
+    assert calls.pop(0) == ("claims_extensions", conn)
     assert [entry[0] for entry in calls] == [
         "data_tables",
         "fts",
@@ -1430,7 +1599,6 @@ def test_ensure_sqlite_post_core_structures_runs_followup_ensures(monkeypatch) -
         "document_workspace",
         "visibility",
         "source_hash",
-        "claims_extensions",
         "email_schema",
     ]
     assert calls[0] == ("data_tables", conn)
@@ -1443,7 +1611,6 @@ def test_ensure_sqlite_post_core_structures_runs_followup_ensures(monkeypatch) -
         ("document_workspace", conn),
         ("visibility", conn),
         ("source_hash", conn),
-        ("claims_extensions", conn),
         ("email_schema", conn),
     ]
 
@@ -1521,6 +1688,8 @@ def test_ensure_sqlite_document_workspace_schema_migrates_old_tables_idempotentl
                 updated_at TEXT NOT NULL,
                 deleted INTEGER NOT NULL DEFAULT 0
             );
+            INSERT INTO document_annotations (id, media_id, user_id, location, text, created_at, updated_at)
+            VALUES ('ann_old_1', 1, '1', 'p1', 'a', 't', 't'), ('ann_old_2', 1, '1', 'p2', 'b', 't', 't');
             """
         )
 
@@ -1534,6 +1703,14 @@ def test_ensure_sqlite_document_workspace_schema_migrates_old_tables_idempotentl
         assert progress_columns.count("percentage") == 1
         assert annotation_columns.count("chapter_title") == 1
         assert annotation_columns.count("percentage") == 1
+        assert annotation_columns.count("client_id") == 1
+
+        # Existing rows keep a NULL client_id; the unique index still admits them.
+        unique_indexes = {
+            row["name"] for row in conn.execute("PRAGMA index_list(document_annotations)") if row["unique"]
+        }
+        assert "idx_annotations_client_id" in unique_indexes
+        assert [row["client_id"] for row in conn.execute("SELECT client_id FROM document_annotations")] == [None, None]
     finally:
         conn.close()
 
@@ -1564,6 +1741,12 @@ def test_ensure_postgres_document_workspace_schema_executes_expected_ddl() -> No
     assert "alter table document_reading_progress add column if not exists percentage double precision" in joined
     assert "alter table document_annotations add column if not exists chapter_title text" in joined
     assert "alter table document_annotations add column if not exists percentage double precision" in joined
+    add_client_id = "alter table document_annotations add column if not exists client_id text"
+    client_id_index = (
+        "create unique index if not exists idx_annotations_client_id "
+        "on document_annotations(user_id, media_id, client_id)"
+    )
+    assert joined.index(add_client_id) < joined.index(client_id_index)
 
 
 @pytest.mark.unit
@@ -1777,24 +1960,30 @@ def test_email_schema_structures_ensure_sqlite_email_schema_executes_scripts_in_
     assert missing_fts_conn.scripts == [
         "email schema sql",
         "email indexes sql",
+        email_schema_structures_module._EMAIL_SEARCH_LOOKUP_INDEXES,
         "email fts sql",
     ]
     assert existing_fts_conn.scripts == [
         "email schema sql",
         "email indexes sql",
+        email_schema_structures_module._EMAIL_SEARCH_LOOKUP_INDEXES,
         "email fts sql",
     ]
     assert missing_fts_conn.queries == [
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='email_fts' LIMIT 1",
+        "CREATE INDEX IF NOT EXISTS idx_email_message_count_cover "
+        "ON email_messages(tenant_id, internal_date, id, media_id, has_attachments, subject)",
         "INSERT INTO email_fts(email_fts) VALUES ('rebuild')",
     ]
     assert existing_fts_conn.queries == [
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='email_fts' LIMIT 1",
+        "CREATE INDEX IF NOT EXISTS idx_email_message_count_cover "
+        "ON email_messages(tenant_id, internal_date, id, media_id, has_attachments, subject)",
     ]
 
 
 @pytest.mark.unit
-def test_email_schema_structures_ensure_postgres_email_schema_executes_converted_statements_in_order_and_tolerates_failures() -> None:
+def test_email_schema_structures_ensure_postgres_email_schema_executes_converted_statements_in_order_and_tolerates_failures(monkeypatch) -> None:
     module_name = "tldw_Server_API.app.core.DB_Management.media_db.schema.email_schema_structures"
     try:
         email_schema_structures_module = importlib.import_module(module_name)
@@ -1815,10 +2004,11 @@ def test_email_schema_structures_ensure_postgres_email_schema_executes_converted
                 "CREATE TABLE email_sources (...)",
                 "CREATE TABLE email_messages (...)",
             ]
-        if sql == "email indexes sql":
+        if sql == "email indexes sql" + email_schema_structures_module._EMAIL_SEARCH_LOOKUP_INDEXES:
             return [
                 "CREATE INDEX idx_email_messages_tenant_date_id",
                 "CREATE INDEX idx_email_messages_labels_gin",
+                "CREATE INDEX lookup_indexes",
             ]
         raise AssertionError(f"unexpected sql blob {sql!r}")
 
@@ -1830,6 +2020,10 @@ def test_email_schema_structures_ensure_postgres_email_schema_executes_converted
         backend=FakeBackend(),
     )
 
+    monkeypatch.setattr(
+        email_schema_structures_module, "_ensure_postgres_email_search_acceleration",
+        lambda _db, connection: calls.append(("optional search acceleration", connection)),
+    )
     email_schema_structures_module.ensure_postgres_email_schema(db, conn)
 
     assert calls == [
@@ -1837,6 +2031,10 @@ def test_email_schema_structures_ensure_postgres_email_schema_executes_converted
         ("CREATE TABLE email_messages (...)", conn),
         ("CREATE INDEX idx_email_messages_tenant_date_id", conn),
         ("CREATE INDEX idx_email_messages_labels_gin", conn),
+        ("CREATE INDEX lookup_indexes", conn),
+        ("CREATE INDEX IF NOT EXISTS idx_email_message_count_cover "
+         "ON email_messages(tenant_id, internal_date, id, media_id, has_attachments)", conn),
+        ("optional search acceleration", conn),
     ]
 
 
@@ -1995,9 +2193,14 @@ def test_sqlite_post_core_structures_ensure_sqlite_data_tables_executes_sql_and_
     class RecordingConn:
         def __init__(self) -> None:
             self.scripts: list[str] = []
+            self.queries: list[str] = []
 
         def executescript(self, script: str) -> None:
             self.scripts.append(script)
+
+        def execute(self, query: str):
+            self.queries.append(query)
+            return []
 
     class FailingConn:
         def executescript(self, _script: str) -> None:
@@ -2011,124 +2214,54 @@ def test_sqlite_post_core_structures_ensure_sqlite_data_tables_executes_sql_and_
 
     assert ok_conn.scripts == ["data tables sql"]
 
-
-@pytest.mark.unit
-def test_sqlite_claims_extensions_missing_claims_table_executes_claims_schema_sql_and_returns() -> None:
-    module_name = (
-        "tldw_Server_API.app.core.DB_Management.media_db.schema.sqlite_claims_extensions"
-    )
-    try:
-        sqlite_claims_extensions_module = importlib.import_module(module_name)
-    except ModuleNotFoundError as exc:
-        pytest.fail(f"missing package sqlite claims extension helper module: {exc}")
-
-    class FakeCursor:
-        def __init__(self, row):
-            self._row = row
-
-        def fetchone(self):
-            return self._row
-
-    class FakeConn:
-        def __init__(self) -> None:
-            self.queries: list[str] = []
-            self.scripts: list[str] = []
-
-        def execute(self, query: str):
-            self.queries.append(query)
-            if query == "SELECT name FROM sqlite_master WHERE type='table' AND name='Claims'":
-                return FakeCursor(None)
-            raise AssertionError(f"unexpected query {query!r}")
-
-        def executescript(self, script: str) -> None:
-            self.scripts.append(script)
-
-    conn = FakeConn()
-    db = SimpleNamespace(_CLAIMS_TABLE_SQL="claims schema sql")
-
-    sqlite_claims_extensions_module.ensure_sqlite_claims_extensions(db, conn)
-
-    assert conn.queries == [
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='Claims'",
+    assert ok_conn.queries == [  # nosec B101 -- Preserve column ensure before obsolete-index removal.
+        "PRAGMA table_info(data_tables)",
+        "ALTER TABLE data_tables ADD COLUMN generation_job_json TEXT",
+        "DROP INDEX IF EXISTS ux_data_table_columns_table_position_active",
+        "DROP INDEX IF EXISTS ux_data_table_rows_table_index_active",
+        "DROP INDEX IF EXISTS ux_data_table_columns_table_column",
+        "DROP INDEX IF EXISTS ux_data_table_rows_table_row",
     ]
-    assert conn.scripts == ["claims schema sql"]
 
 
 @pytest.mark.unit
-def test_sqlite_claims_extensions_repairs_missing_claim_columns_and_events_delivery_artifacts() -> None:
-    module_name = (
-        "tldw_Server_API.app.core.DB_Management.media_db.schema.sqlite_claims_extensions"
-    )
+def test_sqlite_claims_extensions_repair_partial_events_even_when_claims_is_missing() -> None:
+    db = MediaDatabase(db_path=":memory:", client_id="claims-extension")
     try:
-        sqlite_claims_extensions_module = importlib.import_module(module_name)
-    except ModuleNotFoundError as exc:
-        pytest.fail(f"missing package sqlite claims extension helper module: {exc}")
+        conn = db.get_connection()
+        conn.executescript("""
+            DROP TABLE Claims;
+            DROP INDEX idx_claims_monitoring_events_delivered;
+            ALTER TABLE claims_monitoring_events DROP COLUMN delivered_at;
+            ALTER TABLE claims_analytics_exports DROP COLUMN snapshot_event_id;
+        """)
+        db._ensure_sqlite_claims_extensions(conn)
+        assert conn.execute("SELECT review_version FROM Claims").fetchall() == []
+        assert conn.execute("SELECT delivered_at FROM claims_monitoring_events").fetchall() == []
+        assert conn.execute("SELECT snapshot_event_id FROM claims_analytics_exports").fetchall() == []
+        assert conn.execute(
+            "SELECT name FROM sqlite_master WHERE name = 'idx_claims_monitoring_events_delivered'"
+        ).fetchone()
+    finally:
+        db.close_connection()
 
-    class FakeCursor:
-        def __init__(self, *, row=None, rows=None):
-            self._row = row
-            self._rows = rows or []
 
-        def fetchone(self):
-            return self._row
-
-        def fetchall(self):
-            return self._rows
-
-    class FakeConn:
-        def __init__(self) -> None:
-            self.queries: list[str] = []
-            self.scripts: list[str] = []
-
-        def execute(self, query: str):
-            self.queries.append(query)
-            if query == "SELECT name FROM sqlite_master WHERE type='table' AND name='Claims'":
-                return FakeCursor(row=("Claims",))
-            if query == "PRAGMA table_info(Claims)":
-                return FakeCursor(
-                    rows=[
-                        (0, "id"),
-                        (1, "review_group"),
-                        (2, "reviewed_at"),
-                        (3, "review_notes"),
-                        (4, "review_version"),
-                        (5, "review_reason_code"),
-                    ]
-                )
-            if query == "PRAGMA table_info(claims_monitoring_events)":
-                return FakeCursor(rows=[(0, "id"), (1, "event_type")])
-            if query == (
-                "CREATE INDEX IF NOT EXISTS idx_claims_monitoring_events_delivered "
-                "ON claims_monitoring_events(delivered_at);"
-            ):
-                return None
-            raise AssertionError(f"unexpected query {query!r}")
-
-        def executescript(self, script: str) -> None:
-            self.scripts.append(script)
-
-    conn = FakeConn()
-    db = SimpleNamespace(_CLAIMS_TABLE_SQL="claims schema sql")
-
-    sqlite_claims_extensions_module.ensure_sqlite_claims_extensions(db, conn)
-
-    assert conn.queries == [
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='Claims'",
-        "PRAGMA table_info(Claims)",
-        "PRAGMA table_info(claims_monitoring_events)",
-        "CREATE INDEX IF NOT EXISTS idx_claims_monitoring_events_delivered ON claims_monitoring_events(delivered_at);",
-    ]
-    assert conn.scripts == [
-        "\n".join(
-            [
-                "ALTER TABLE Claims ADD COLUMN review_status TEXT NOT NULL DEFAULT 'pending';",
-                "ALTER TABLE Claims ADD COLUMN reviewer_id INTEGER;",
-                "ALTER TABLE Claims ADD COLUMN claim_cluster_id INTEGER;",
-            ]
-        ),
-        "claims schema sql",
-        "ALTER TABLE claims_monitoring_events ADD COLUMN delivered_at DATETIME;",
-    ]
+@pytest.mark.unit
+def test_claims_extensions_preserve_an_open_sqlite_transaction() -> None:
+    db = MediaDatabase(db_path=":memory:", client_id="claims-extension")
+    try:
+        conn = db.get_connection()
+        with pytest.raises(RuntimeError, match="cancel test transaction"):
+            with db.backend.transaction(conn):
+                conn.execute("DROP INDEX idx_claims_cluster_id")
+                conn.execute("ALTER TABLE Claims DROP COLUMN claim_cluster_id")
+                conn.execute("INSERT INTO claims_monitoring_events(user_id, event_type) VALUES ('71', 'probe')")
+                db._ensure_sqlite_claims_extensions(conn)
+                assert conn.execute("SELECT claim_cluster_id FROM Claims").fetchall() == []
+                raise RuntimeError("cancel test transaction")
+        assert conn.execute("SELECT id FROM claims_monitoring_events WHERE event_type='probe'").fetchall() == []
+    finally:
+        db.close_connection()
 
 
 @pytest.mark.integration
@@ -2165,7 +2298,7 @@ def test_fresh_sqlite_bootstrap_includes_transcript_run_history_columns_and_inde
             "SELECT sql FROM sqlite_master WHERE type='table' AND name='Transcripts'"
         ).fetchone()[0]
 
-        assert db._CURRENT_SCHEMA_VERSION == 23
+        assert db._CURRENT_SCHEMA_VERSION == 27
         assert {
             "latest_transcription_run_id",
             "next_transcription_run_id",
@@ -2478,6 +2611,20 @@ def test_on_disk_sqlite_migration_to_v23_backfills_transcript_run_history(tmp_pa
                 UNIQUE (media_id, chunk_hash, extractor, extractor_version)
             );
 
+            CREATE TABLE claims_analytics_exports (
+                export_id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                format TEXT NOT NULL,
+                status TEXT NOT NULL,
+                payload_json TEXT,
+                payload_csv TEXT,
+                filters_json TEXT,
+                pagination_json TEXT,
+                error_message TEXT,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+
             INSERT INTO Media (
                 id, title, type, content_hash, source_hash, uuid, last_modified, version, visibility, owner_user_id, client_id
             ) VALUES
@@ -2505,7 +2652,7 @@ def test_on_disk_sqlite_migration_to_v23_backfills_transcript_run_history(tmp_pa
     try:
         db.close_connection()
         db.backend.get_pool().close_all()
-        verification_db_path = tmp_path / "media_v23_verification.sqlite"
+        verification_db_path = tmp_path / "media_v24_verification.sqlite"
         with sqlite3.connect(db_path) as source_conn, sqlite3.connect(verification_db_path) as dest_conn:
             source_conn.backup(dest_conn)
 
@@ -2544,7 +2691,27 @@ def test_on_disk_sqlite_migration_to_v23_backfills_transcript_run_history(tmp_pa
             version_row = raw_conn.execute(
                 "SELECT version FROM schema_version LIMIT 1"
             ).fetchone()
-            assert version_row["version"] == 23
+            event_index_columns = {
+                row["name"]: [
+                    column["name"]
+                    for column in raw_conn.execute(
+                        f"PRAGMA index_info({row['name']})"
+                    ).fetchall()
+                ]
+                for row in raw_conn.execute(
+                    "PRAGMA index_list(claims_monitoring_events)"
+                ).fetchall()
+            }
+            assert version_row["version"] == 27
+            assert event_index_columns["idx_claims_monitoring_events_user_created_id"] == [
+                "user_id",
+                "created_at",
+                "id",
+            ]
+            assert event_index_columns["idx_claims_monitoring_events_user_id"] == [
+                "user_id",
+                "id",
+            ]
             assert {
                 "latest_transcription_run_id",
                 "next_transcription_run_id",
@@ -2748,3 +2915,1685 @@ def test_on_disk_sqlite_migration_to_v23_backfills_transcript_run_history(tmp_pa
 
     finally:
         db.close_connection()
+
+
+@pytest.mark.integration
+def test_fresh_sqlite_bootstrap_includes_claims_analytics_export_job_fields() -> None:
+    db = MediaDatabase(db_path=":memory:", client_id="claims-export-jobs-bootstrap")
+    try:
+        conn = db.get_connection()
+        columns = {
+            row[1]: {"type": row[2], "notnull": row[3]}
+            for row in conn.execute(
+                "PRAGMA table_info(claims_analytics_exports)"
+            ).fetchall()
+        }
+        indexes = {
+            row[1]
+            for row in conn.execute(
+                "PRAGMA index_list(claims_analytics_exports)"
+            ).fetchall()
+        }
+        event_indexes = {
+            row[1]
+            for row in conn.execute(
+                "PRAGMA index_list(claims_monitoring_events)"
+            ).fetchall()
+        }
+        version = conn.execute(
+            "SELECT version FROM schema_version LIMIT 1"
+        ).fetchone()[0]
+
+        assert version == 27
+        assert db._CURRENT_SCHEMA_VERSION == 27
+        assert columns["job_id"] == {"type": "INTEGER", "notnull": 0}
+        assert columns["error_code"] == {"type": "TEXT", "notnull": 0}
+        assert columns["snapshot_at"] == {"type": "TEXT", "notnull": 0}
+        assert columns["snapshot_event_id"] == {"type": "INTEGER", "notnull": 0}
+        assert "job_status" not in columns
+        assert "idx_claims_analytics_exports_job_id" in indexes
+        assert {
+            "idx_claims_monitoring_events_user_created_id",
+            "idx_claims_monitoring_events_user_id",
+        }.issubset(event_indexes)
+    finally:
+        db.close_connection()
+
+
+def _create_media_v23_claims_exports_database(db_path: Path) -> MediaDatabase:
+    db = MediaDatabase(str(db_path), client_id="claims-export-jobs-migration")
+    db.close_connection()
+
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(
+            """
+            DROP INDEX IF EXISTS idx_claims_analytics_exports_job_id;
+            ALTER TABLE claims_analytics_exports RENAME TO claims_analytics_exports_v24;
+            CREATE TABLE claims_analytics_exports (
+                export_id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                format TEXT NOT NULL,
+                status TEXT NOT NULL,
+                payload_json TEXT,
+                payload_csv TEXT,
+                filters_json TEXT,
+                pagination_json TEXT,
+                error_message TEXT,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO claims_analytics_exports (
+                export_id,
+                user_id,
+                format,
+                status,
+                payload_json,
+                filters_json,
+                created_at,
+                updated_at
+            ) VALUES (
+                'export-existing',
+                'user-1',
+                'json',
+                'ready',
+                '{"claim_count": 1}',
+                '{"status": "verified"}',
+                '2026-01-01T00:00:00Z',
+                '2026-01-01T00:00:00Z'
+            );
+            DROP TABLE claims_analytics_exports_v24;
+            CREATE INDEX IF NOT EXISTS idx_claims_analytics_exports_user
+                ON claims_analytics_exports(user_id);
+            UPDATE schema_version SET version = 23;
+            """
+        )
+    return db
+
+
+@pytest.mark.integration
+def test_on_disk_sqlite_migration_to_v24_adds_claims_export_job_fields_and_preserves_rows(
+    tmp_path,
+) -> None:
+    db_path = tmp_path / "media_v23_claims_exports.sqlite"
+    db = _create_media_v23_claims_exports_database(db_path)
+
+    try:
+        db._initialize_schema()
+
+        with sqlite3.connect(db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            columns = {
+                row["name"]: {"type": row["type"], "notnull": row["notnull"]}
+                for row in conn.execute(
+                    "PRAGMA table_info(claims_analytics_exports)"
+                ).fetchall()
+            }
+            indexes = {
+                row["name"]
+                for row in conn.execute(
+                    "PRAGMA index_list(claims_analytics_exports)"
+                ).fetchall()
+            }
+            monitoring_index_columns = [
+                row["name"]
+                for row in conn.execute(
+                    "PRAGMA index_info(idx_claims_monitoring_events_user_created_id)"
+                ).fetchall()
+            ]
+            version = conn.execute(
+                "SELECT version FROM schema_version LIMIT 1"
+            ).fetchone()["version"]
+
+        assert version == 27
+        assert columns["job_id"] == {"type": "INTEGER", "notnull": 0}
+        assert columns["error_code"] == {"type": "TEXT", "notnull": 0}
+        assert columns["snapshot_at"] == {"type": "TEXT", "notnull": 0}
+        assert columns["snapshot_event_id"] == {"type": "INTEGER", "notnull": 0}
+        assert "job_status" not in columns
+        assert "idx_claims_analytics_exports_job_id" in indexes
+        assert "idx_claims_analytics_exports_user_status_export_id" in indexes
+        assert "idx_claims_analytics_exports_user_status_updated_export_id" in indexes
+        assert monitoring_index_columns == ["user_id", "created_at", "id"]
+
+        with sqlite3.connect(db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            export_row = dict(
+                conn.execute(
+                    """
+                    SELECT export_id, user_id, format, status, payload_json,
+                           filters_json, job_id, error_code, snapshot_at, snapshot_event_id
+                    FROM claims_analytics_exports
+                    WHERE export_id = 'export-existing'
+                    """
+                ).fetchone()
+            )
+        assert export_row == {
+            "export_id": "export-existing",
+            "user_id": "user-1",
+            "format": "json",
+            "status": "ready",
+            "payload_json": '{"claim_count": 1}',
+            "filters_json": '{"status": "verified"}',
+            "job_id": None,
+            "error_code": None,
+            "snapshot_at": None,
+            "snapshot_event_id": None,
+        }
+    finally:
+        db.close_connection()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("consumer", ["pool-borrow", "same-path-constructor"])
+def test_supported_sqlite_upgrade_preserves_pool_connection(tmp_path, consumer) -> None:
+    db_path = tmp_path / "media_v23_pool_upgrade.sqlite"
+    db = _create_media_v23_claims_exports_database(db_path)
+    previous_connection = db.get_connection()
+    try:
+        db._initialize_schema()
+
+        if consumer == "same-path-constructor":
+            reopened = MediaDatabase(str(db_path), client_id="same-path-upgrade")
+            assert reopened.backend is db.backend
+            connection = reopened.get_connection()
+        else:
+            connection = db.backend.get_pool().get_connection()
+
+        assert connection.execute("SELECT version FROM schema_version").fetchone()[0] == 27
+        assert connection is not previous_connection
+        assert connection.row_factory is sqlite3.Row
+        assert connection.execute(
+            "SELECT payload_json FROM claims_analytics_exports WHERE export_id = 'export-existing'"
+        ).fetchone()[0] == '{"claim_count": 1}'
+        assert db.get_connection() is connection
+    finally:
+        db.backend.get_pool().clear_thread_local_connection()
+
+
+@pytest.mark.integration
+def test_failed_sqlite_upgrade_preserves_pool_reborrow_and_retry(tmp_path) -> None:
+    from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+
+    db_path = tmp_path / "media_v23_pool_failed_upgrade.sqlite"
+    db = _create_media_v23_claims_exports_database(db_path)
+    previous_connection = db.get_connection()
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(
+            """
+            CREATE TRIGGER reject_v24_upgrade
+            BEFORE UPDATE ON schema_version
+            WHEN NEW.version = 24
+            BEGIN
+                SELECT RAISE(ABORT, 'synthetic migration failure');
+            END;
+            """
+        )
+
+    try:
+        with pytest.raises(DatabaseError, match="Database migration failed"):
+            db._initialize_schema()
+
+        connection = db.backend.get_pool().get_connection()
+        assert connection.execute("SELECT version FROM schema_version").fetchone()[0] == 23
+        assert connection is not previous_connection
+        connection.execute("DROP TRIGGER reject_v24_upgrade")
+        connection.commit()
+
+        reopened = MediaDatabase(str(db_path), client_id="failed-upgrade-retry")
+        assert reopened.backend is db.backend
+        assert reopened.get_connection().execute(
+            "SELECT version FROM schema_version"
+        ).fetchone()[0] == 27
+    finally:
+        db.backend.get_pool().clear_thread_local_connection()
+
+
+@pytest.mark.integration
+def test_current_v24_sqlite_bootstrap_repairs_export_snapshot_column_and_event_indexes(
+    tmp_path,
+) -> None:
+    db_path = tmp_path / "media_v24_claims_events.sqlite"
+    db = MediaDatabase(str(db_path), client_id="claims-event-snapshot-index")
+    try:
+        with sqlite3.connect(db_path) as conn:
+            conn.executescript(
+                """
+                DROP INDEX idx_claims_monitoring_events_user_created_id;
+                DROP INDEX IF EXISTS idx_claims_monitoring_events_user_id;
+                ALTER TABLE claims_analytics_exports RENAME TO claims_analytics_exports_v24;
+                CREATE TABLE claims_analytics_exports (
+                    export_id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    format TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    payload_json TEXT,
+                    payload_csv TEXT,
+                    filters_json TEXT,
+                    pagination_json TEXT,
+                    error_message TEXT,
+                    job_id INTEGER,
+                    error_code TEXT,
+                    snapshot_at TEXT,
+                    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                DROP TABLE claims_analytics_exports_v24;
+                """
+            )
+
+        db._initialize_schema()
+        created = db.create_claims_analytics_export(
+            export_id="current-v24-repaired",
+            user_id="owner-1",
+            format="json",
+            status="queued",
+            snapshot_event_id=0,
+        )
+
+        with sqlite3.connect(db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            event_index_columns = [
+                row["name"]
+                for row in conn.execute(
+                    "PRAGMA index_info(idx_claims_monitoring_events_user_created_id)"
+                ).fetchall()
+            ]
+            high_water_index_columns = [
+                row["name"]
+                for row in conn.execute(
+                    "PRAGMA index_info(idx_claims_monitoring_events_user_id)"
+                ).fetchall()
+            ]
+            export_columns = {
+                row["name"]
+                for row in conn.execute(
+                    "PRAGMA table_info(claims_analytics_exports)"
+                ).fetchall()
+            }
+            export_indexes = {
+                row["name"]
+                for row in conn.execute(
+                    "PRAGMA index_list(claims_analytics_exports)"
+                ).fetchall()
+            }
+        assert created["snapshot_event_id"] == 0
+        assert "snapshot_event_id" in export_columns
+        assert "idx_claims_analytics_exports_user_status_export_id" in export_indexes
+        assert (
+            "idx_claims_analytics_exports_user_status_updated_export_id"
+            in export_indexes
+        )
+        assert event_index_columns == ["user_id", "created_at", "id"]
+        assert high_water_index_columns == ["user_id", "id"]
+    finally:
+        db.close_connection()
+
+
+@pytest.mark.unit
+def test_sqlite_migration_024_loads_as_idempotent(tmp_path) -> None:
+    from tldw_Server_API.app.core.DB_Management.db_migration import DatabaseMigrator
+
+    migrator = DatabaseMigrator(str(tmp_path / "migration-loader.sqlite"))
+    migration = next(item for item in migrator.load_migrations() if item.version == 24)
+
+    assert migration.name == "claims_analytics_export_jobs"
+    assert migration.idempotent is True
+
+
+@pytest.mark.unit
+def test_sqlite_migration_024_defers_monitoring_event_indexes_to_extension() -> None:
+    migration_path = (
+        Path(__file__).parents[2]
+        / "app/core/DB_Management/migrations/024_claims_analytics_export_jobs.sql"
+    )
+
+    assert "claims_monitoring_events" not in migration_path.read_text(encoding="utf-8")
+
+
+@pytest.mark.unit
+def test_postgres_migration_v24_defers_monitoring_event_indexes_to_extension() -> None:
+    from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_claims_analytics_export_jobs import (
+        run_postgres_migrate_to_v24,
+    )
+
+    statements: list[str] = []
+
+    class Backend:
+        @staticmethod
+        def escape_identifier(name: str) -> str:
+            return f'"{name}"'
+
+        @staticmethod
+        def execute(
+            query: str,
+            params=None,
+            *,
+            connection,
+        ) -> None:
+            del params, connection
+            statements.append(query)
+
+    run_postgres_migrate_to_v24(
+        SimpleNamespace(backend=Backend()),
+        object(),
+    )
+
+    assert any("idx_claims_analytics_exports_job_id" in query for query in statements)
+    assert any(
+        "idx_claims_analytics_exports_user_status_export_id" in query
+        for query in statements
+    )
+    assert any(
+        "idx_claims_analytics_exports_user_status_updated_export_id" in query
+        for query in statements
+    )
+    assert all("claims_monitoring_events" not in query for query in statements)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("present_column_definitions", "job_index_present"),
+    [
+        (("job_id INTEGER",), False),
+        (("job_id INTEGER", "error_code TEXT", "snapshot_at TEXT"), True),
+    ],
+    ids=("partial-v24-ddl", "full-v24-ddl"),
+)
+def test_on_disk_sqlite_migration_to_v24_recovers_idempotently_from_present_ddl(
+    tmp_path,
+    present_column_definitions: tuple[str, ...],
+    job_index_present: bool,
+) -> None:
+    db_path = tmp_path / "media_v23_partial_claims_exports.sqlite"
+    db = MediaDatabase(str(db_path), client_id="claims-export-jobs-recovery")
+    db.close_connection()
+
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(
+            """
+            DROP INDEX IF EXISTS idx_claims_analytics_exports_job_id;
+            ALTER TABLE claims_analytics_exports RENAME TO claims_analytics_exports_v24;
+            CREATE TABLE claims_analytics_exports (
+                export_id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                format TEXT NOT NULL,
+                status TEXT NOT NULL,
+                payload_json TEXT,
+                payload_csv TEXT,
+                filters_json TEXT,
+                pagination_json TEXT,
+                error_message TEXT,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO claims_analytics_exports (
+                export_id,
+                user_id,
+                format,
+                status,
+                payload_json,
+                created_at,
+                updated_at
+            ) VALUES (
+                'export-recovery',
+                'user-1',
+                'json',
+                'ready',
+                '{"claim_count": 2}',
+                '2026-01-02T00:00:00Z',
+                '2026-01-02T00:00:00Z'
+            );
+            DROP TABLE claims_analytics_exports_v24;
+            CREATE INDEX IF NOT EXISTS idx_claims_analytics_exports_user
+                ON claims_analytics_exports(user_id);
+
+            CREATE TABLE IF NOT EXISTS schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                checksum TEXT NOT NULL,
+                applied_at TIMESTAMP NOT NULL,
+                execution_time REAL NOT NULL,
+                success BOOLEAN NOT NULL DEFAULT 1,
+                error_message TEXT
+            );
+            DELETE FROM schema_migrations;
+            INSERT INTO schema_migrations (
+                version,
+                name,
+                checksum,
+                applied_at,
+                execution_time,
+                success,
+                error_message
+            ) VALUES (
+                23,
+                'transcript_run_history',
+                'test-v23-checksum',
+                '2026-01-02T00:00:00Z',
+                0,
+                1,
+                NULL
+            );
+            UPDATE schema_version SET version = 23;
+            """
+        )
+        for column_definition in present_column_definitions:
+            conn.execute(
+                f"ALTER TABLE claims_analytics_exports ADD COLUMN {column_definition}"
+            )
+        if job_index_present:
+            conn.execute(
+                """
+                CREATE INDEX idx_claims_analytics_exports_job_id
+                    ON claims_analytics_exports(job_id)
+                """
+            )
+        conn.commit()
+
+    try:
+        db._initialize_schema()
+
+        with sqlite3.connect(db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            columns = {
+                row["name"]: {"type": row["type"], "notnull": row["notnull"]}
+                for row in conn.execute(
+                    "PRAGMA table_info(claims_analytics_exports)"
+                ).fetchall()
+            }
+            indexes = {
+                row["name"]
+                for row in conn.execute(
+                    "PRAGMA index_list(claims_analytics_exports)"
+                ).fetchall()
+            }
+            monitoring_index_columns = [
+                row["name"]
+                for row in conn.execute(
+                    "PRAGMA index_info(idx_claims_monitoring_events_user_created_id)"
+                ).fetchall()
+            ]
+            version = conn.execute(
+                "SELECT version FROM schema_version LIMIT 1"
+            ).fetchone()["version"]
+            migration_row = dict(
+                conn.execute(
+                    """
+                    SELECT version, name, success
+                    FROM schema_migrations
+                    WHERE version = 24
+                    """
+                ).fetchone()
+            )
+            export_row = dict(
+                conn.execute(
+                    """
+                    SELECT export_id, payload_json, job_id, error_code, snapshot_at, snapshot_event_id
+                    FROM claims_analytics_exports
+                    WHERE export_id = 'export-recovery'
+                    """
+                ).fetchone()
+            )
+
+        assert version == 27
+        assert columns["job_id"] == {"type": "INTEGER", "notnull": 0}
+        assert columns["error_code"] == {"type": "TEXT", "notnull": 0}
+        assert columns["snapshot_at"] == {"type": "TEXT", "notnull": 0}
+        assert columns["snapshot_event_id"] == {"type": "INTEGER", "notnull": 0}
+        assert "idx_claims_analytics_exports_job_id" in indexes
+        assert "idx_claims_analytics_exports_user_status_export_id" in indexes
+        assert "idx_claims_analytics_exports_user_status_updated_export_id" in indexes
+        assert monitoring_index_columns == ["user_id", "created_at", "id"]
+        assert migration_row == {
+            "version": 24,
+            "name": "claims_analytics_export_jobs",
+            "success": 1,
+        }
+        assert export_row == {
+            "export_id": "export-recovery",
+            "payload_json": '{"claim_count": 2}',
+            "job_id": None,
+            "error_code": None,
+            "snapshot_at": None,
+            "snapshot_event_id": None,
+        }
+    finally:
+        db.close_connection()
+
+
+_INVALID_OPERATION_OWNERSHIP_MARKERS = (
+    ("operation-only", None, None, None),
+    ("operation-null-kind", None, "source-null-kind", "a" * 64),
+    ("", "shared_workspace_clone", "source-empty-operation", "a" * 64),
+    ("o" * 256, "shared_workspace_clone", "source-long-operation", "a" * 64),
+    ("operation-empty-source", "shared_workspace_clone", "", "a" * 64),
+    ("operation-long-source", "shared_workspace_clone", "s" * 256, "a" * 64),
+    ("operation-wrong-kind", "other_kind", "source-wrong-kind", "a" * 64),
+    ("operation-uppercase-hash", "shared_workspace_clone", "source-hash", "A" * 64),
+)
+
+
+def _assert_sqlite_rejects_invalid_operation_markers(
+    connection: sqlite3.Connection,
+    *,
+    client_id: str,
+) -> None:
+    for index, marker_set in enumerate(_INVALID_OPERATION_OWNERSHIP_MARKERS):
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                "INSERT INTO Media (uuid, title, type, content_hash, last_modified, client_id, "
+                "system_operation_id, system_operation_kind, system_source_identity, "
+                "system_content_hash) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?, ?, ?)",
+                (
+                    str(uuid.uuid4()),
+                    f"invalid owned media {index}",
+                    "text",
+                    f"invalid-{index}",
+                    client_id,
+                    *marker_set,
+                ),
+            )
+
+
+@pytest.mark.integration
+def test_fresh_sqlite_bootstrap_includes_operation_owned_media_schema_v26() -> None:
+    db = MediaDatabase(db_path=":memory:", client_id="owned-media-v26-bootstrap")
+    try:
+        conn = db.get_connection()
+        columns = {
+            row[1]: {"type": row[2], "notnull": row[3]}
+            for row in conn.execute("PRAGMA table_info(Media)").fetchall()
+        }
+        index_rows = {
+            row[1]: {"unique": row[2], "partial": row[4]}
+            for row in conn.execute("PRAGMA index_list(Media)").fetchall()
+        }
+        index_sql = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' "
+            "AND name = 'ux_media_system_operation_source'"
+        ).fetchone()[0]
+        hold_columns = {
+            row[1]: {"type": row[2], "notnull": row[3], "pk": row[5]}
+            for row in conn.execute(
+                "PRAGMA table_info(OperationOwnedCloneKeywords)"
+            ).fetchall()
+        }
+        version = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()[0]
+
+        assert version == 27
+        assert db._CURRENT_SCHEMA_VERSION == 27
+        assert {
+            "system_operation_id",
+            "system_operation_kind",
+            "system_source_identity",
+            "system_content_hash",
+        }.issubset(columns)
+        assert all(
+            columns[column] == {"type": "TEXT", "notnull": 0}
+            for column in (
+                "system_operation_id",
+                "system_operation_kind",
+                "system_source_identity",
+                "system_content_hash",
+            )
+        )
+        assert index_rows["ux_media_system_operation_source"] == {
+            "unique": 1,
+            "partial": 1,
+        }
+        assert "WHERE system_operation_id IS NOT NULL" in index_sql
+        assert set(hold_columns) == {
+            "media_id",
+            "keyword",
+            "operation_id",
+            "source_identity",
+            "client_id",
+        }
+        assert hold_columns["keyword"] == {
+            "type": "TEXT",
+            "notnull": 1,
+            "pk": 2,
+        }
+
+        now = db._get_current_utc_timestamp_str()
+        conn.execute(
+            "INSERT INTO Media (uuid, title, type, content_hash, last_modified, client_id) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (str(uuid.uuid4()), "ordinary", "text", "ordinary-hash", now, db.client_id),
+        )
+        _assert_sqlite_rejects_invalid_operation_markers(
+            conn,
+            client_id=db.client_id,
+        )
+        conn.execute(
+            "INSERT INTO Media (uuid, title, type, content_hash, last_modified, client_id, "
+            "system_operation_id, system_operation_kind, system_source_identity, "
+            "system_content_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                str(uuid.uuid4()),
+                "owned",
+                "text",
+                "owned-hash",
+                now,
+                db.client_id,
+                "operation-valid",
+                "shared_workspace_clone",
+                "source-valid",
+                "a" * 64,
+            ),
+        )
+    finally:
+        db.close_connection()
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+@pytest.mark.timeout(120)
+def test_fresh_postgres_v26_enforces_media_markers_and_pending_keyword_shape(
+    pg_database_config: DatabaseConfig,
+) -> None:
+    from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    db = MediaDatabase(db_path=":memory:", client_id="901", backend=backend)
+    try:
+        with scoped_context(user_id=901, org_ids=[], team_ids=[], is_admin=True):
+            for index, marker_set in enumerate(_INVALID_OPERATION_OWNERSHIP_MARKERS):
+                with pytest.raises(BackendDatabaseError):
+                    with db.transaction() as connection:
+                        backend.execute(
+                            "INSERT INTO Media (uuid, title, type, content_hash, last_modified, "
+                            "client_id, system_operation_id, system_operation_kind, "
+                            "system_source_identity, system_content_hash) VALUES "
+                            "(%s, %s, %s, %s, CURRENT_TIMESTAMP, %s, %s, %s, %s, %s)",
+                            (
+                                str(uuid.uuid4()),
+                                f"invalid owned media {index}",
+                                "text",
+                                f"invalid-{index}",
+                                "901",
+                                *marker_set,
+                            ),
+                            connection=connection,
+                        )
+
+            with db.transaction() as connection:
+                media_id = backend.execute(
+                    "INSERT INTO Media (uuid, title, type, content_hash, last_modified, "
+                    "client_id, is_trash, system_operation_id, system_operation_kind, "
+                    "system_source_identity, system_content_hash) VALUES "
+                    "(%s, %s, %s, %s, CURRENT_TIMESTAMP, %s, TRUE, %s, %s, %s, %s) "
+                    "RETURNING id",
+                    (
+                        str(uuid.uuid4()),
+                        "valid owned media",
+                        "text",
+                        "valid-content",
+                        "901",
+                        "operation-valid",
+                        "shared_workspace_clone",
+                        "source-valid",
+                        "a" * 64,
+                    ),
+                    connection=connection,
+                ).rows[0]["id"]
+
+            invalid_pending_rows = (
+                ("Uppercase", "operation-valid", "source-valid", "901"),
+                ("valid", "", "source-valid", "901"),
+                ("valid", "operation-valid", "s" * 256, "901"),
+                ("valid", "operation-valid", "source-valid", ""),
+            )
+            for keyword, operation_id, source_identity, client_id in invalid_pending_rows:
+                with pytest.raises(BackendDatabaseError):
+                    with db.transaction() as connection:
+                        backend.execute(
+                            "INSERT INTO OperationOwnedCloneKeywords "
+                            "(media_id, keyword, operation_id, source_identity, client_id) "
+                            "VALUES (%s, %s, %s, %s, %s)",
+                            (media_id, keyword, operation_id, source_identity, client_id),
+                            connection=connection,
+                        )
+    finally:
+        db.close_connection()
+        backend.get_pool().close_all()
+
+
+def _create_minimal_media_v24_database(db_path: Path) -> None:
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE schema_version (version INTEGER PRIMARY KEY NOT NULL);
+            INSERT INTO schema_version(version) VALUES (24);
+            CREATE TABLE schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                checksum TEXT NOT NULL,
+                applied_at TIMESTAMP NOT NULL,
+                execution_time REAL NOT NULL,
+                success BOOLEAN NOT NULL DEFAULT 1,
+                error_message TEXT
+            );
+            INSERT INTO schema_migrations (
+                version, name, checksum, applied_at, execution_time, success
+            ) VALUES (24, 'claims_analytics_export_jobs', 'test-v24', CURRENT_TIMESTAMP, 0, 1);
+            CREATE TABLE Media (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                url TEXT UNIQUE,
+                title TEXT NOT NULL,
+                type TEXT NOT NULL,
+                content_hash TEXT NOT NULL,
+                uuid TEXT UNIQUE NOT NULL,
+                last_modified TEXT NOT NULL,
+                client_id TEXT NOT NULL,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                is_trash INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE Keywords (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                keyword TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                uuid TEXT UNIQUE NOT NULL,
+                last_modified TEXT NOT NULL,
+                version INTEGER NOT NULL DEFAULT 1,
+                client_id TEXT NOT NULL,
+                deleted INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO Media (
+                url, title, type, content_hash, uuid, last_modified, client_id
+            ) VALUES (
+                'https://ordinary.example.test/v24', 'ordinary v24', 'text',
+                'ordinary-v24-hash', 'ordinary-v24-uuid', CURRENT_TIMESTAMP, 'client-v24'
+            );
+            """
+        )
+
+
+@pytest.mark.integration
+def test_sqlite_migration_v25_recovers_partial_ddl_and_preserves_ordinary_rows(
+    tmp_path: Path,
+) -> None:
+    from tldw_Server_API.app.core.DB_Management.db_migration import DatabaseMigrator
+
+    db_path = tmp_path / "media-v24-operation-owned-partial.sqlite"
+    _create_minimal_media_v24_database(db_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("ALTER TABLE Media ADD COLUMN system_operation_id TEXT")
+        conn.execute("ALTER TABLE Media ADD COLUMN system_operation_kind TEXT")
+
+    migrator = DatabaseMigrator(str(db_path))
+    result = migrator.migrate_to_version(25, create_backup=False)
+
+    assert result["status"] == "success"
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(Media)")}
+        indexes = {row["name"] for row in conn.execute("PRAGMA index_list(Media)")}
+        hold_table = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'OperationOwnedCloneKeywords'"
+        ).fetchone()
+        version = conn.execute("SELECT version FROM schema_version").fetchone()[0]
+        migration = dict(
+            conn.execute(
+                "SELECT version, name, success FROM schema_migrations WHERE version = 25"
+            ).fetchone()
+        )
+        ordinary = dict(
+            conn.execute(
+                "SELECT title, system_operation_id, system_operation_kind, "
+                "system_source_identity, system_content_hash FROM Media WHERE id = 1"
+            ).fetchone()
+        )
+        _assert_sqlite_rejects_invalid_operation_markers(
+            conn,
+            client_id="client-v24",
+        )
+
+    assert version == 25
+    assert {
+        "system_operation_id",
+        "system_operation_kind",
+        "system_source_identity",
+        "system_content_hash",
+    }.issubset(columns)
+    assert "ux_media_system_operation_source" in indexes
+    assert hold_table is not None
+    assert migration == {
+        "version": 25,
+        "name": "operation_owned_clone_media",
+        "success": 1,
+    }
+    assert ordinary == {
+        "title": "ordinary v24",
+        "system_operation_id": None,
+        "system_operation_kind": None,
+        "system_source_identity": None,
+        "system_content_hash": None,
+    }
+
+
+@pytest.mark.integration
+def test_sqlite_migration_v25_does_not_advance_version_when_ddl_rolls_back(
+    tmp_path: Path,
+) -> None:
+    from tldw_Server_API.app.core.DB_Management.db_migration import (
+        DatabaseMigrator,
+        MigrationError,
+    )
+
+    db_path = tmp_path / "media-v24-operation-owned-interrupted.sqlite"
+    _create_minimal_media_v24_database(db_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(
+            """
+            CREATE TRIGGER reject_media_v25_version
+            BEFORE UPDATE ON schema_version
+            WHEN NEW.version = 25
+            BEGIN
+                SELECT RAISE(ABORT, 'simulated version write interruption');
+            END;
+            """
+        )
+
+    migrator = DatabaseMigrator(str(db_path))
+    with pytest.raises(MigrationError):
+        migrator.migrate_to_version(25, create_backup=False)
+
+    with sqlite3.connect(db_path) as conn:
+        columns_after_failure = {
+            row[1] for row in conn.execute("PRAGMA table_info(Media)").fetchall()
+        }
+        version_after_failure = conn.execute(
+            "SELECT version FROM schema_version"
+        ).fetchone()[0]
+        conn.execute("DROP TRIGGER reject_media_v25_version")
+
+    assert version_after_failure == 24
+    assert "system_operation_id" not in columns_after_failure
+
+    result = migrator.migrate_to_version(25, create_backup=False)
+    assert result["status"] == "success"
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT version FROM schema_version").fetchone()[0] == 25
+        assert "system_content_hash" in {
+            row[1] for row in conn.execute("PRAGMA table_info(Media)").fetchall()
+        }
+
+
+@pytest.mark.integration
+def test_sqlite_migration_v24_to_v26_repairs_partial_v25_and_preserves_rows(
+    tmp_path: Path,
+) -> None:
+    from tldw_Server_API.app.core.DB_Management.db_migration import DatabaseMigrator
+
+    db_path = tmp_path / "media-v24-to-v26.sqlite"
+    _create_minimal_media_v24_database(db_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("ALTER TABLE Media ADD COLUMN system_operation_id TEXT")
+
+    result = DatabaseMigrator(str(db_path)).migrate_to_version(26, create_backup=False)
+
+    assert result["status"] == "success"
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        assert conn.execute("SELECT version FROM schema_version").fetchone()[0] == 26
+        assert conn.execute("SELECT title FROM Media WHERE id = 1").fetchone()[0] == "ordinary v24"
+        assert {row["name"] for row in conn.execute(
+            "PRAGMA table_info(OperationOwnedCloneKeywords)"
+        )} == {"media_id", "keyword", "operation_id", "source_identity", "client_id"}
+        _assert_sqlite_rejects_invalid_operation_markers(conn, client_id="client-v24")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("with_old_keyword_holds", [False, True])
+def test_sqlite_migration_v25_variants_to_v26_preserve_pending_values(
+    tmp_path: Path,
+    with_old_keyword_holds: bool,
+) -> None:
+    from tldw_Server_API.app.core.DB_Management.db_migration import DatabaseMigrator
+
+    db_path = tmp_path / f"media-v25-variant-{int(with_old_keyword_holds)}.sqlite"
+    _create_minimal_media_v24_database(db_path)
+    migrator = DatabaseMigrator(str(db_path))
+    assert migrator.migrate_to_version(25, create_backup=False)["status"] == "success"
+
+    with sqlite3.connect(db_path) as conn:
+        if with_old_keyword_holds:
+            conn.executescript(
+                """
+                INSERT INTO Keywords (
+                    keyword, uuid, last_modified, client_id
+                ) VALUES (' Pending Value ', 'pending-keyword-uuid', CURRENT_TIMESTAMP, 'client-v25');
+                INSERT INTO Media (
+                    title, type, content_hash, uuid, last_modified, client_id, is_trash,
+                    system_operation_id, system_operation_kind,
+                    system_source_identity, system_content_hash
+                ) VALUES (
+                    'pending v25', 'text', 'pending-content', 'pending-media-uuid',
+                    CURRENT_TIMESTAMP, 'client-v25', 1, 'operation-v25',
+                    'shared_workspace_clone', 'source-v25',
+                    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+                );
+                INSERT INTO OperationOwnedCloneKeywords (
+                    media_id, keyword_id, operation_id, source_identity, created_by_clone
+                ) VALUES (2, 1, 'operation-v25', 'source-v25', 1);
+                """
+            )
+        else:
+            conn.execute("DROP TABLE OperationOwnedCloneKeywords")
+
+    assert migrator.migrate_to_version(26, create_backup=False)["status"] == "success"
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        columns = {row["name"] for row in conn.execute(
+            "PRAGMA table_info(OperationOwnedCloneKeywords)"
+        )}
+        pending = [dict(row) for row in conn.execute(
+            "SELECT media_id, keyword, operation_id, source_identity, client_id "
+            "FROM OperationOwnedCloneKeywords"
+        )]
+        assert columns == {"media_id", "keyword", "operation_id", "source_identity", "client_id"}
+        assert pending == ([{
+            "media_id": 2,
+            "keyword": "pending value",
+            "operation_id": "operation-v25",
+            "source_identity": "source-v25",
+            "client_id": "client-v25",
+        }] if with_old_keyword_holds else [])
+
+
+@pytest.mark.integration
+def test_sqlite_migration_v26_rolls_back_and_retries_after_interruption(
+    tmp_path: Path,
+) -> None:
+    from tldw_Server_API.app.core.DB_Management.db_migration import (
+        DatabaseMigrator,
+        MigrationError,
+    )
+
+    db_path = tmp_path / "media-v25-to-v26-interrupted.sqlite"
+    _create_minimal_media_v24_database(db_path)
+    migrator = DatabaseMigrator(str(db_path))
+    assert migrator.migrate_to_version(25, create_backup=False)["status"] == "success"
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(
+            """
+            CREATE TRIGGER reject_media_v26_version
+            BEFORE UPDATE ON schema_version
+            WHEN NEW.version = 26
+            BEGIN
+                SELECT RAISE(ABORT, 'simulated v26 version write interruption');
+            END;
+            """
+        )
+
+    with pytest.raises(MigrationError):
+        migrator.migrate_to_version(26, create_backup=False)
+
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT version FROM schema_version").fetchone()[0] == 25
+        assert "keyword_id" in {
+            row[1] for row in conn.execute("PRAGMA table_info(OperationOwnedCloneKeywords)")
+        }
+        conn.execute("DROP TRIGGER reject_media_v26_version")
+
+    assert migrator.migrate_to_version(26, create_backup=False)["status"] == "success"
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT version FROM schema_version").fetchone()[0] == 26
+        assert "keyword" in {
+            row[1] for row in conn.execute("PRAGMA table_info(OperationOwnedCloneKeywords)")
+        }
+
+
+@pytest.mark.integration
+def test_sqlite_migration_v26_replays_after_committed_script_missing_bookkeeping(
+    tmp_path: Path,
+) -> None:
+    from tldw_Server_API.app.core.DB_Management.db_migration import DatabaseMigrator
+
+    db_path = tmp_path / "media-v26-committed-script-replay.sqlite"
+    _create_minimal_media_v24_database(db_path)
+    migrator = DatabaseMigrator(str(db_path))
+    assert migrator.migrate_to_version(25, create_backup=False)["status"] == "success"
+
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE MediaKeywords (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                media_id INTEGER NOT NULL,
+                keyword_id INTEGER NOT NULL,
+                UNIQUE (media_id, keyword_id),
+                FOREIGN KEY (media_id) REFERENCES Media(id) ON DELETE CASCADE,
+                FOREIGN KEY (keyword_id) REFERENCES Keywords(id) ON DELETE CASCADE
+            );
+            INSERT INTO Keywords (
+                keyword, uuid, last_modified, client_id
+            ) VALUES (' Replay Pending ', 'replay-keyword-uuid', CURRENT_TIMESTAMP, 'client-v25');
+            INSERT INTO Media (
+                title, type, content_hash, uuid, last_modified, client_id, is_trash,
+                system_operation_id, system_operation_kind,
+                system_source_identity, system_content_hash
+            ) VALUES (
+                'replay pending v25', 'text', 'replay-content', 'replay-media-uuid',
+                CURRENT_TIMESTAMP, 'client-v25', 1, 'operation-replay-v25',
+                'shared_workspace_clone', 'source-replay-v25',
+                'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+            );
+            INSERT INTO MediaKeywords (media_id, keyword_id) VALUES (2, 1);
+            INSERT INTO OperationOwnedCloneKeywords (
+                media_id, keyword_id, operation_id, source_identity, created_by_clone
+            ) VALUES (2, 1, 'operation-replay-v25', 'source-replay-v25', 0);
+            """
+        )
+
+    migration = next(item for item in migrator.load_migrations() if item.version == 26)
+    migrator.execute_migration(migration)
+
+    def read_v26_state() -> dict[str, object]:
+        with sqlite3.connect(db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            return {
+                "version": conn.execute(
+                    "SELECT version FROM schema_version"
+                ).fetchone()[0],
+                "pending": [
+                    dict(row)
+                    for row in conn.execute(
+                        "SELECT media_id, keyword, operation_id, source_identity, client_id "
+                        "FROM OperationOwnedCloneKeywords ORDER BY media_id, keyword"
+                    )
+                ],
+                "media": dict(
+                    conn.execute(
+                        "SELECT system_operation_id, system_operation_kind, "
+                        "system_source_identity, system_content_hash "
+                        "FROM Media WHERE id = 2"
+                    ).fetchone()
+                ),
+                "links": conn.execute(
+                    "SELECT COUNT(*) FROM MediaKeywords WHERE media_id = 2"
+                ).fetchone()[0],
+                "keywords": [
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT keyword FROM Keywords ORDER BY id"
+                    )
+                ],
+                "indexes": [
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'index' "
+                        "AND name IN (?, ?) ORDER BY name",
+                        (
+                            "idx_owned_clone_keywords_keyword",
+                            "idx_owned_clone_keywords_operation",
+                        ),
+                    )
+                ],
+                "triggers": [
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'trigger' "
+                        "AND name IN (?, ?) ORDER BY name",
+                        (
+                            "media_validate_system_operation_insert_v26",
+                            "media_validate_system_operation_update_v26",
+                        ),
+                    )
+                ],
+            }
+
+    state_after_first_run = read_v26_state()
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DELETE FROM schema_migrations WHERE version = 26")
+        conn.commit()
+
+    migrator.execute_migration(migration)
+
+    assert read_v26_state() == state_after_first_run
+    assert state_after_first_run == {
+        "version": 26,
+        "pending": [
+            {
+                "media_id": 2,
+                "keyword": "replay pending",
+                "operation_id": "operation-replay-v25",
+                "source_identity": "source-replay-v25",
+                "client_id": "client-v25",
+            }
+        ],
+        "media": {
+            "system_operation_id": "operation-replay-v25",
+            "system_operation_kind": "shared_workspace_clone",
+            "system_source_identity": "source-replay-v25",
+            "system_content_hash": "a" * 64,
+        },
+        "links": 0,
+        "keywords": [" Replay Pending "],
+        "indexes": [
+            "idx_owned_clone_keywords_keyword",
+            "idx_owned_clone_keywords_operation",
+        ],
+        "triggers": [
+            "media_validate_system_operation_insert_v26",
+            "media_validate_system_operation_update_v26",
+        ],
+    }
+
+
+@pytest.mark.unit
+def test_sqlite_migration_025_loads_as_idempotent(tmp_path: Path) -> None:
+    from tldw_Server_API.app.core.DB_Management.db_migration import DatabaseMigrator
+
+    migrator = DatabaseMigrator(str(tmp_path / "migration-v25-loader.sqlite"))
+    migration = next(item for item in migrator.load_migrations() if item.version == 25)
+
+    assert migration.name == "operation_owned_clone_media"
+    assert migration.idempotent is True
+
+
+@pytest.mark.unit
+def test_sqlite_migration_026_loads_as_atomic_non_idempotent_script(tmp_path: Path) -> None:
+    from tldw_Server_API.app.core.DB_Management.db_migration import DatabaseMigrator
+
+    migrator = DatabaseMigrator(str(tmp_path / "migration-v26-loader.sqlite"))
+    migration = next(item for item in migrator.load_migrations() if item.version == 26)
+
+    assert migration.name == "finalize_staged_clone_persistence"
+    assert migration.idempotent is False
+
+
+@pytest.mark.unit
+def test_postgres_migration_v25_body_adds_owned_media_columns_constraint_and_index() -> None:
+    from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_operation_owned_clone_media import (
+        run_postgres_migrate_to_v25,
+    )
+
+    statements: list[str] = []
+
+    class Backend:
+        @staticmethod
+        def escape_identifier(name: str) -> str:
+            return f'"{name}"'
+
+        @staticmethod
+        def execute(query: str, params=None, *, connection) -> None:
+            del params, connection
+            statements.append(query)
+
+    run_postgres_migrate_to_v25(SimpleNamespace(backend=Backend()), object())
+
+    combined_sql = "\n".join(statements)
+    assert sum("ADD COLUMN IF NOT EXISTS" in query for query in statements) == 4
+    assert any("ck_media_system_operation_ownership" in query for query in statements)
+    assert any("ux_media_system_operation_source" in query for query in statements)
+    assert any("operationownedclonekeywords" in query.lower() for query in statements)
+    assert '"system_content_hash" IS NOT NULL' in combined_sql
+    assert "^[0-9a-f]{64}$" in combined_sql
+
+
+@pytest.mark.unit
+def test_postgres_migration_v26_body_repairs_markers_and_pending_keywords() -> None:
+    from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_staged_clone_persistence import (
+        run_postgres_migrate_to_v26,
+    )
+
+    statements: list[str] = []
+
+    class Backend:
+        @staticmethod
+        def escape_identifier(name: str) -> str:
+            return f'"{name}"'
+
+        @staticmethod
+        def execute(query: str, params=None, *, connection):
+            del params, connection
+            statements.append(query)
+            normalized = " ".join(query.split()).lower()
+            if "select index_row.relname as index_name" in normalized:
+                return SimpleNamespace(rows=[])
+            if "as table_name" in normalized and "from pg_class" in normalized:
+                return SimpleNamespace(
+                    rows=[
+                        {
+                            "table_name": name,
+                            "rls_enabled": name in {"media", "operationownedclonekeywords"},
+                            "rls_forced": name in {"media", "operationownedclonekeywords"},
+                            "is_table_owner": True,
+                            "is_schema_owner": True,
+                        }
+                        for name in (
+                            "media",
+                            "keywords",
+                            "mediakeywords",
+                            "operationownedclonekeywords",
+                        )
+                    ]
+                )
+            if "select table_row.relname" in normalized:
+                return SimpleNamespace(
+                    rows=[
+                        {"relname": name}
+                        for name in (
+                            "media",
+                            "keywords",
+                            "mediakeywords",
+                            "operationownedclonekeywords",
+                        )
+                    ]
+                )
+            if "select column_name" in normalized:
+                return SimpleNamespace(
+                    rows=[
+                        {"column_name": name}
+                        for name in (
+                            "media_id",
+                            "keyword_id",
+                            "operation_id",
+                            "source_identity",
+                            "created_by_clone",
+                        )
+                    ]
+                )
+            if "select count(*) as count" in normalized:
+                return SimpleNamespace(rows=[{"count": 0}])
+            return SimpleNamespace(rows=[])
+
+    run_postgres_migrate_to_v26(SimpleNamespace(backend=Backend()), object())
+
+    combined_sql = "\n".join(statements).lower()
+    assert "operationownedclonekeywords_v25" in combined_sql
+    assert "join \"keywords\"" in combined_sql
+    assert '"keyword" text not null' in combined_sql
+    assert '"client_id" text not null' in combined_sql
+    assert "drop constraint if exists" in combined_sql
+    assert "ck_media_system_operation_ownership" in combined_sql
+    assert "^[0-9a-f]{64}$" in combined_sql
+    assert "in access exclusive mode" in combined_sql
+    assert "no force row level security" in combined_sql
+    assert "force row level security" in combined_sql
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize("with_old_keyword_holds", [False, True])
+def test_postgres_migration_v26_repairs_both_committed_v25_shapes(
+    pg_database_config: DatabaseConfig,
+    with_old_keyword_holds: bool,
+) -> None:
+    from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_staged_clone_persistence import (
+        run_postgres_migrate_to_v26,
+    )
+    from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    db = MediaDatabase(db_path=":memory:", client_id="901", backend=backend)
+    pending_rows: list[dict[str, object]] = []
+    try:
+        with scoped_context(user_id=901, org_ids=[], team_ids=[], is_admin=True):
+            with db.transaction() as connection:
+                backend.execute(
+                    "DROP TABLE operationownedclonekeywords CASCADE",
+                    connection=connection,
+                )
+                if with_old_keyword_holds:
+                    backend.execute(
+                        """
+                        CREATE TABLE operationownedclonekeywords (
+                            media_id BIGINT NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+                            keyword_id BIGINT NOT NULL REFERENCES keywords(id) ON DELETE CASCADE,
+                            operation_id TEXT NOT NULL,
+                            source_identity TEXT NOT NULL,
+                            created_by_clone BOOLEAN NOT NULL,
+                            PRIMARY KEY (media_id, keyword_id)
+                        )
+                        """,
+                        connection=connection,
+                    )
+                    backend.execute(
+                        "CREATE INDEX idx_owned_clone_keywords_keyword "
+                        "ON operationownedclonekeywords (keyword_id)",
+                        connection=connection,
+                    )
+                    backend.execute(
+                        "CREATE INDEX idx_owned_clone_keywords_operation "
+                        "ON operationownedclonekeywords (operation_id, source_identity)",
+                        connection=connection,
+                    )
+                    media_row = backend.execute(
+                        "INSERT INTO Media (title, type, content_hash, uuid, last_modified, "
+                        "client_id, is_trash, system_operation_id, system_operation_kind, "
+                        "system_source_identity, system_content_hash) VALUES "
+                        "(%s, %s, %s, %s, CURRENT_TIMESTAMP, %s, TRUE, %s, %s, %s, %s) "
+                        "RETURNING id",
+                        (
+                            "pending pg v25",
+                            "text",
+                            "pending-content",
+                            str(uuid.uuid4()),
+                            "901",
+                            "operation-pg-v25",
+                            "shared_workspace_clone",
+                            "source-pg-v25",
+                            "a" * 64,
+                        ),
+                        connection=connection,
+                    ).rows[0]
+                    keyword_row = backend.execute(
+                        "INSERT INTO Keywords (keyword, uuid, last_modified, client_id, deleted) "
+                        "VALUES (%s, %s, CURRENT_TIMESTAMP, %s, FALSE) RETURNING id",
+                        (" Pending PG Value ", str(uuid.uuid4()), "901"),
+                        connection=connection,
+                    ).rows[0]
+                    backend.execute(
+                        "INSERT INTO operationownedclonekeywords "
+                        "(media_id, keyword_id, operation_id, source_identity, created_by_clone) "
+                        "VALUES (%s, %s, %s, %s, TRUE)",
+                        (
+                            media_row["id"],
+                            keyword_row["id"],
+                            "operation-pg-v25",
+                            "source-pg-v25",
+                        ),
+                        connection=connection,
+                    )
+
+                run_postgres_migrate_to_v26(db, connection)
+                columns = {
+                    row["column_name"]
+                    for row in backend.execute(
+                        "SELECT column_name FROM information_schema.columns "
+                        "WHERE table_schema = current_schema() "
+                        "AND table_name = 'operationownedclonekeywords'",
+                        connection=connection,
+                    ).rows
+                }
+                pending_rows = backend.execute(
+                    "SELECT media_id, keyword, operation_id, source_identity, client_id "
+                    "FROM operationownedclonekeywords",
+                    connection=connection,
+                ).rows
+                index_owners = {
+                    row["index_name"]: row["table_name"]
+                    for row in backend.execute(
+                        "SELECT index_row.relname AS index_name, "
+                        "indexed_table.relname AS table_name "
+                        "FROM pg_class AS index_row "
+                        "JOIN pg_namespace AS namespace_row "
+                        "ON namespace_row.oid = index_row.relnamespace "
+                        "JOIN pg_index AS index_meta "
+                        "ON index_meta.indexrelid = index_row.oid "
+                        "JOIN pg_class AS indexed_table "
+                        "ON indexed_table.oid = index_meta.indrelid "
+                        "WHERE namespace_row.nspname = current_schema() "
+                        "AND index_row.relname = ANY(%s)",
+                        (
+                            [
+                                "idx_owned_clone_keywords_keyword",
+                                "idx_owned_clone_keywords_operation",
+                            ],
+                        ),
+                        connection=connection,
+                    ).rows
+                }
+
+            assert columns == {
+                "media_id",
+                "keyword",
+                "operation_id",
+                "source_identity",
+                "client_id",
+            }
+            assert pending_rows == ([{
+                "media_id": media_row["id"],
+                "keyword": "pending pg value",
+                "operation_id": "operation-pg-v25",
+                "source_identity": "source-pg-v25",
+                "client_id": "901",
+            }] if with_old_keyword_holds else [])
+            assert index_owners == {
+                "idx_owned_clone_keywords_keyword": "operationownedclonekeywords",
+                "idx_owned_clone_keywords_operation": "operationownedclonekeywords",
+            }
+    finally:
+        db.close_connection()
+        backend.get_pool().close_all()
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+@pytest.mark.timeout(120)
+def test_postgres_v26_migration_releases_real_v25_keyword_graph(
+    pg_database_config: DatabaseConfig,
+) -> None:
+    from tldw_Server_API.app.core.DB_Management.media_db.schema.migration_bodies.postgres_staged_clone_persistence import (
+        run_postgres_migrate_to_v26,
+    )
+    from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    db = MediaDatabase(db_path=":memory:", client_id="901", backend=backend)
+    try:
+        with scoped_context(user_id=901, org_ids=[], team_ids=[], is_admin=True):
+            with db.transaction() as connection:
+                backend.execute(
+                    "DROP TABLE operationownedclonekeywords CASCADE",
+                    connection=connection,
+                )
+                backend.execute(
+                    """
+                    CREATE TABLE operationownedclonekeywords (
+                        media_id BIGINT NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+                        keyword_id BIGINT NOT NULL REFERENCES keywords(id) ON DELETE CASCADE,
+                        operation_id TEXT NOT NULL,
+                        source_identity TEXT NOT NULL,
+                        created_by_clone BOOLEAN NOT NULL,
+                        PRIMARY KEY (media_id, keyword_id)
+                    )
+                    """,
+                    connection=connection,
+                )
+                staged_id = backend.execute(
+                    "INSERT INTO Media (title, type, content_hash, uuid, last_modified, "
+                    "client_id, is_trash, system_operation_id, system_operation_kind, "
+                    "system_source_identity, system_content_hash) VALUES "
+                    "(%s, %s, %s, %s, CURRENT_TIMESTAMP, %s, TRUE, %s, %s, %s, %s) "
+                    "RETURNING id",
+                    (
+                        "pending pg fix1 v25",
+                        "text",
+                        "pending-content",
+                        str(uuid.uuid4()),
+                        "901",
+                        "operation-pg-fix1-v25",
+                        "shared_workspace_clone",
+                        "source-pg-fix1-v25",
+                        "a" * 64,
+                    ),
+                    connection=connection,
+                ).rows[0]["id"]
+                ordinary_id = backend.execute(
+                    "INSERT INTO Media (title, type, content_hash, uuid, last_modified, client_id) "
+                    "VALUES (%s, %s, %s, %s, CURRENT_TIMESTAMP, %s) RETURNING id",
+                    ("ordinary keyword owner", "text", "ordinary", str(uuid.uuid4()), "901"),
+                    connection=connection,
+                ).rows[0]["id"]
+                keyword_ids: dict[str, int] = {}
+                for keyword in ("clone-orphan-pg", "recipient-existing-pg", "clone-shared-pg"):
+                    keyword_ids[keyword] = int(
+                        backend.execute(
+                            "INSERT INTO Keywords "
+                            "(keyword, uuid, last_modified, client_id, deleted) "
+                            "VALUES (%s, %s, CURRENT_TIMESTAMP, %s, FALSE) RETURNING id",
+                            (keyword, str(uuid.uuid4()), "901"),
+                            connection=connection,
+                        ).rows[0]["id"]
+                    )
+                for keyword, created_by_clone in (
+                    ("clone-orphan-pg", True),
+                    ("recipient-existing-pg", False),
+                    ("clone-shared-pg", True),
+                ):
+                    backend.execute(
+                        "INSERT INTO MediaKeywords (media_id, keyword_id) VALUES (%s, %s)",
+                        (staged_id, keyword_ids[keyword]),
+                        connection=connection,
+                    )
+                    backend.execute(
+                        "INSERT INTO operationownedclonekeywords "
+                        "(media_id, keyword_id, operation_id, source_identity, created_by_clone) "
+                        "VALUES (%s, %s, %s, %s, %s)",
+                        (
+                            staged_id,
+                            keyword_ids[keyword],
+                            "operation-pg-fix1-v25",
+                            "source-pg-fix1-v25",
+                            created_by_clone,
+                        ),
+                        connection=connection,
+                    )
+                backend.execute(
+                    "INSERT INTO MediaKeywords (media_id, keyword_id) VALUES (%s, %s)",
+                    (ordinary_id, keyword_ids["clone-shared-pg"]),
+                    connection=connection,
+                )
+
+                run_postgres_migrate_to_v26(db, connection)
+
+                assert {
+                    row["keyword"]
+                    for row in backend.execute(
+                        "SELECT keyword FROM operationownedclonekeywords WHERE media_id = %s",
+                        (staged_id,),
+                        connection=connection,
+                    ).rows
+                } == {"clone-orphan-pg", "recipient-existing-pg", "clone-shared-pg"}
+                assert backend.execute(
+                    "SELECT COUNT(*) AS count FROM MediaKeywords WHERE media_id = %s",
+                    (staged_id,),
+                    connection=connection,
+                ).rows[0]["count"] == 0
+                assert {
+                    row["keyword"]
+                    for row in backend.execute(
+                        "SELECT keyword FROM Keywords WHERE keyword = ANY(%s)",
+                        (["clone-orphan-pg", "recipient-existing-pg", "clone-shared-pg"],),
+                        connection=connection,
+                    ).rows
+                } == {"recipient-existing-pg", "clone-shared-pg"}
+                assert backend.execute(
+                    "SELECT COUNT(*) AS count FROM MediaKeywords "
+                    "WHERE media_id = %s AND keyword_id = %s",
+                    (ordinary_id, keyword_ids["clone-shared-pg"]),
+                    connection=connection,
+                ).rows[0]["count"] == 1
+    finally:
+        db.close_connection()
+        backend.get_pool().close_all()
+
+
+@pytest.mark.integration
+@pytest.mark.postgres
+@pytest.mark.timeout(120)
+def test_postgres_v26_migration_clears_weak_v25_partial_null_markers(
+    pg_database_config: DatabaseConfig,
+) -> None:
+    from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    db = MediaDatabase(db_path=":memory:", client_id="901", backend=backend)
+    partial_rows = [
+        (str(uuid.uuid4()), "partial-operation", None, None, None),
+        (str(uuid.uuid4()), None, "shared_workspace_clone", None, "a" * 64),
+        (str(uuid.uuid4()), "partial-operation", None, "partial-source", "b" * 64),
+    ]
+    try:
+        with scoped_context(user_id=901, org_ids=[], team_ids=[], is_admin=True):
+            with db.transaction() as connection:
+                backend.execute(
+                    "ALTER TABLE Media DROP CONSTRAINT ck_media_system_operation_ownership",
+                    connection=connection,
+                )
+                backend.execute(
+                    """
+                    ALTER TABLE Media
+                    ADD CONSTRAINT ck_media_system_operation_ownership
+                    CHECK (
+                        (
+                            system_operation_id IS NULL
+                            AND system_operation_kind IS NULL
+                            AND system_source_identity IS NULL
+                            AND system_content_hash IS NULL
+                        )
+                        OR
+                        (
+                            system_operation_kind = 'shared_workspace_clone'
+                            AND system_content_hash ~ '^[0-9a-f]{64}$'
+                        )
+                    )
+                    """,
+                    connection=connection,
+                )
+                for index, marker_row in enumerate(partial_rows):
+                    backend.execute(
+                        "INSERT INTO Media "
+                        "(uuid, title, type, content_hash, last_modified, client_id, "
+                        "system_operation_id, system_operation_kind, "
+                        "system_source_identity, system_content_hash) VALUES "
+                        "(%s, %s, %s, %s, CURRENT_TIMESTAMP, %s, %s, %s, %s, %s)",
+                        (
+                            marker_row[0],
+                            f"weak v25 partial markers {index}",
+                            "text",
+                            f"partial-content-{index}",
+                            "901",
+                            *marker_row[1:],
+                        ),
+                        connection=connection,
+                    )
+                backend.execute(
+                    "UPDATE schema_version SET version = 25",
+                    connection=connection,
+                )
+
+            db._initialize_schema()
+
+            with db.transaction() as connection:
+                rows = backend.execute(
+                    "SELECT system_operation_id, system_operation_kind, "
+                    "system_source_identity, system_content_hash "
+                    "FROM Media WHERE uuid = ANY(%s)",
+                    ([row[0] for row in partial_rows],),
+                    connection=connection,
+                ).rows
+                version = int(
+                    backend.execute(
+                        "SELECT version FROM schema_version LIMIT 1",
+                        connection=connection,
+                    ).scalar
+                )
+                constraint_validated = backend.execute(
+                    "SELECT convalidated FROM pg_constraint "
+                    "WHERE conname = 'ck_media_system_operation_ownership' "
+                    "AND conrelid = 'media'::regclass",
+                    connection=connection,
+                ).rows[0]["convalidated"]
+
+            assert len(rows) == len(partial_rows)
+            assert all(
+                row
+                == {
+                    "system_operation_id": None,
+                    "system_operation_kind": None,
+                    "system_source_identity": None,
+                    "system_content_hash": None,
+                }
+                for row in rows
+            )
+            assert version == 27
+            assert constraint_validated is True
+    finally:
+        db.close_connection()
+        backend.get_pool().close_all()

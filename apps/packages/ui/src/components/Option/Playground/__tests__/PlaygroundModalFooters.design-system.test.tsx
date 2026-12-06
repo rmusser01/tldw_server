@@ -10,10 +10,8 @@ import {
 } from "../PlaygroundImageGenModal"
 import { PlaygroundMcpSettingsModal } from "../PlaygroundMcpSettingsModal"
 import { PlaygroundRawRequestModal } from "../PlaygroundRawRequestModal"
-import {
-  PlaygroundStartupTemplateModal,
-  type PlaygroundStartupTemplateModalProps
-} from "../PlaygroundStartupTemplateModal"
+import { PlaygroundStartupTemplateModal } from "../PlaygroundStartupTemplateModal"
+import { createStartupTemplateBundle } from "../startup-template-bundles"
 
 type MockInputProps = React.InputHTMLAttributes<HTMLInputElement> & {
   "data-testid"?: string
@@ -253,6 +251,9 @@ vi.mock("lucide-react", () => ({
   WandSparkles: () => <span data-testid="wand-icon" />
 }))
 
+// Footer geometry/actions declare a legacy view; protected choices have dedicated real-context controls.
+vi.mock("@/hooks/chat/useHistorySelection", () => ({ useHistorySelectionContext: () => null }))
+
 vi.mock("@/utils/provider-registry", () => ({
   getProviderDisplayName: (provider: string) => provider
 }))
@@ -331,6 +332,15 @@ const baseImageGenProps: PlaygroundImageGenModalProps = {
   t
 }
 
+it("shows a recoverable reference-image read failure without losing the prompt", () => {
+  const retry = vi.fn()
+  render(<PlaygroundImageGenModal {...baseImageGenProps} referenceImageCandidatesFailed onRetryReferenceImages={retry} />)
+  expect(screen.getByRole("alert")).toHaveTextContent("Could not load reference images")
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+  expect(retry).toHaveBeenCalledOnce()
+  expect(screen.getByDisplayValue("A calm landscape")).toHaveValue("A calm landscape")
+})
+
 describe("Playground modal footers design-system migration", () => {
   it("renders startup template destructive, cancel, and apply actions through ModalFooter", () => {
     const onDelete = vi.fn()
@@ -339,14 +349,15 @@ describe("Playground modal footers design-system migration", () => {
 
     render(
       <PlaygroundStartupTemplateModal
-        preview={
+        preview={createStartupTemplateBundle(
           {
-            id: "template-1",
+            name: "Guided chat",
             selectedModel: "llama",
-            character: { name: "Guide" },
-            ragPinnedResults: []
-          } as NonNullable<PlaygroundStartupTemplateModalProps["preview"]>
-        }
+            systemPrompt: "",
+            character: { id: "guide", name: "Guide" }
+          },
+          { id: "template-1" }
+        )}
         onClose={onClose}
         onDelete={onDelete}
         onApply={onApply}
@@ -357,6 +368,7 @@ describe("Playground modal footers design-system migration", () => {
       />
     )
 
+    expect(screen.getByText("Character: Guide")).toBeInTheDocument()
     const footer = screen.getByTestId("startup-template-preview-modal-footer")
     expect(footer).toHaveAttribute("data-ds-component", "ModalFooter")
 

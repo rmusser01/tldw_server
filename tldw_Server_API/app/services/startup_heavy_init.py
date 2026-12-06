@@ -9,11 +9,14 @@ import os
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from loguru import logger
 
-from tldw_Server_API.app.core.testing import is_truthy as _shared_is_truthy
+from tldw_Server_API.app.core.config_sections.auth import load_auth_config
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Schemas import LlamaCppConfig
 
 _STARTUP_GUARD_EXCEPTIONS = (
     AttributeError,
@@ -86,6 +89,21 @@ async def run_heavy_initializations(
         logger.info("Deferred startup: completed non-critical initializations")
 
 
+def _llamacpp_handler_config() -> LlamaCppConfig | None:
+    """Build the llama.cpp handler config from config.py's plain settings, or None."""
+    from tldw_Server_API.app.core.config import get_llamacpp_handler_settings
+    from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Schemas import LlamaCppConfig
+
+    settings = get_llamacpp_handler_settings()
+    if not settings:
+        return None
+    try:
+        return LlamaCppConfig(**settings)
+    except (TypeError, ValueError) as exc:  # pydantic ValidationError is a ValueError
+        logger.warning(f"llama.cpp handler config invalid; disabling handler: {exc}")
+        return None
+
+
 async def _init_local_llm_manager(
     app: Any,
     route_enabled: Callable[[str], bool],
@@ -104,10 +122,9 @@ async def _init_local_llm_manager(
             logger.debug("Local LLM inference manager skipped (llm/llamacpp routes disabled)")
             return
 
-        from tldw_Server_API.app.core.config import get_llamacpp_handler_config
         from tldw_Server_API.app.core.Local_LLM import LLMInferenceManager, LLMManagerConfig
 
-        _llama_cfg = get_llamacpp_handler_config()
+        _llama_cfg = _llamacpp_handler_config()
         cfg_kwargs = {}
         if _llama_cfg:
             cfg_kwargs["llamacpp"] = _llama_cfg
@@ -204,22 +221,13 @@ async def _init_provider_manager(*, deferred: bool) -> Any | None:
 async def _init_request_queue(*, deferred: bool) -> Any | None:
     try:
         from tldw_Server_API.app.core.Chat.request_queue import initialize_request_queue
-        from tldw_Server_API.app.core.config import load_comprehensive_config
+        from tldw_Server_API.app.core.config import chat_queued_execution_enabled, load_comprehensive_config
 
         cfg = load_comprehensive_config()
         chat_cfg = {}
         if cfg and cfg.has_section("Chat-Module"):
             chat_cfg = dict(cfg.items("Chat-Module"))
-        queued_execution_enabled = False
-        try:
-            env_queued = os.getenv("CHAT_QUEUED_EXECUTION")
-            if env_queued is not None:
-                queued_execution_enabled = _shared_is_truthy(env_queued)
-            else:
-                queued_execution_enabled = _shared_is_truthy(str(chat_cfg.get("queued_execution", "False")))
-        except _STARTUP_GUARD_EXCEPTIONS:
-            queued_execution_enabled = False
-        if queued_execution_enabled:
+        if chat_queued_execution_enabled(cfg):
             request_queue = initialize_request_queue(
                 max_queue_size=int(chat_cfg.get("max_queue_size", 100)),
                 max_concurrent=int(chat_cfg.get("max_concurrent_requests", 10)),
@@ -247,7 +255,7 @@ async def _init_rate_limiter(*, deferred: bool) -> None:
     try:
         from tldw_Server_API.app.core.config import rg_enabled as _rg_enabled_flag
 
-        if _rg_enabled_flag(False):
+        if _rg_enabled_flag(True):
             logger.info(
                 ("Deferred startup: " if deferred else "App Startup: ")
                 + "Rate limiter skipped (RG enabled)"
@@ -281,13 +289,10 @@ async def _init_rate_limiter(*, deferred: bool) -> None:
 
 async def _init_tts_service(*, deferred: bool) -> None:
     try:
-        from tldw_Server_API.app.core.config import load_comprehensive_config_with_tts
         from tldw_Server_API.app.core.TTS.tts_service_v2 import get_tts_service_v2
         from tldw_Server_API.app.core.TTS.voice_manager import init_voice_manager
 
-        cfg_obj = load_comprehensive_config_with_tts()
-        tts_cfg_dict = cfg_obj.get_tts_config() if hasattr(cfg_obj, "get_tts_config") else None
-        await get_tts_service_v2(config=tts_cfg_dict)
+        await get_tts_service_v2()
         await init_voice_manager()
         logger.info(
             ("Deferred startup: " if deferred else "App Startup: ")
@@ -388,7 +393,7 @@ async def _init_embeddings_dim_check(*, deferred: bool) -> None:
                 mgr.close()
             return mismatches
 
-        auth_mode = str(_emb_settings.get("AUTH_MODE", os.getenv("AUTH_MODE", "single_user")))
+        auth_mode = str(_emb_settings.get("AUTH_MODE") or load_auth_config().mode)
         mismatches: list[tuple[str, int, int, str]] = []
         if auth_mode == "multi_user":
             base: Path = _emb_settings.get("USER_DB_BASE_DIR")

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -8,12 +9,15 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import try_get_media_db_for_user
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user
 from tldw_Server_API.app.api.v1.endpoints import workspaces as workspaces_endpoint
-from tldw_Server_API.app.api.v1.endpoints.workspaces_rate_limit_policy import WORKSPACES_READ_RATE_LIMIT
+from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import WORKSPACES_READ_RATE_LIMIT
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.Workspaces.job_status import (
+    list_recent_workspace_source_ingest_jobs,
+)
 
 
 class _MediaStatusDB:
@@ -66,8 +70,8 @@ class _JobManagerDouble:
 @pytest.fixture
 def workspace_status_db(tmp_path):
     db = CharactersRAGDB(db_path=str(tmp_path / "chacha.db"), client_id="user-1")
-    db.upsert_workspace("ws-status", "Source Status")
-    db.add_workspace_source(
+    db.workspace_store.upsert_workspace("ws-status", "Source Status")
+    db.workspace_store.add_workspace_source(
         "ws-status",
         {
             "id": "src-ready",
@@ -78,7 +82,7 @@ def workspace_status_db(tmp_path):
             "selected": True,
         },
     )
-    db.add_workspace_source(
+    db.workspace_store.add_workspace_source(
         "ws-status",
         {
             "id": "src-indexing",
@@ -89,7 +93,7 @@ def workspace_status_db(tmp_path):
             "selected": True,
         },
     )
-    db.add_workspace_source(
+    db.workspace_store.add_workspace_source(
         "ws-status",
         {
             "id": "src-missing",
@@ -156,6 +160,13 @@ def test_workspace_sources_status_reports_readiness_and_missing_media(
     workspace_status_app,
     workspace_status_db,
 ):
+    workspace_status_db.workspace_store.update_workspace_source(
+        "ws-status",
+        "src-ready",
+        {"review_state": "reviewed"},
+        expected_version=1,
+        actor_user_id="reviewer-1",
+    )
     media_db = _MediaStatusDB(
         {
             1: {
@@ -199,6 +210,10 @@ def test_workspace_sources_status_reports_readiness_and_missing_media(
 
     sources = {source["id"]: source for source in payload["sources"]}
     assert sources["src-ready"]["state"] == "queryable"
+    assert sources["src-ready"]["review_state"] == "reviewed"
+    assert sources["src-ready"]["review_state_updated_at"]
+    assert sources["src-ready"]["reviewed_at"]
+    assert sources["src-ready"]["reviewed_by_user_id"] == "reviewer-1"
     assert sources["src-ready"]["readiness"]["text_extracted"] is True
     assert sources["src-ready"]["readiness"]["fts_ready"] is True
     assert sources["src-ready"]["readiness"]["vector_ready"] is True
@@ -208,10 +223,15 @@ def test_workspace_sources_status_reports_readiness_and_missing_media(
     assert sources["src-indexing"]["readiness"]["fts_ready"] is True
     assert sources["src-indexing"]["readiness"]["vector_ready"] is False
     assert sources["src-indexing"]["status_reason"] == "vector_index_pending"
+    assert sources["src-indexing"]["next_action"] == "vector_indexing_pending"
+    assert sources["src-indexing"]["retry_eligible"] is False
+    assert sources["src-indexing"]["stale"] is False
 
     assert sources["src-missing"]["state"] == "missing_media"
     assert sources["src-missing"]["readiness"]["text_extracted"] is False
     assert sources["src-missing"]["status_reason"] == "media_not_found"
+    assert sources["src-missing"]["next_action"] == "restore_or_readd_media"
+    assert sources["src-missing"]["retry_eligible"] is True
 
 
 @pytest.mark.integration
@@ -220,8 +240,8 @@ def test_workspace_source_status_treats_vector_ready_media_as_queryable_when_chu
     tmp_path,
 ):
     db = CharactersRAGDB(db_path=str(tmp_path / "stale-chunking.db"), client_id="user-1")
-    db.upsert_workspace("ws-stale", "Stale Chunking")
-    db.add_workspace_source(
+    db.workspace_store.upsert_workspace("ws-stale", "Stale Chunking")
+    db.workspace_store.add_workspace_source(
         "ws-stale",
         {
             "id": "src-stale",
@@ -265,10 +285,9 @@ def test_workspace_capabilities_fail_closed_without_queryable_sources(
     monkeypatch,
 ):
     db = CharactersRAGDB(db_path=str(tmp_path / "empty-chacha.db"), client_id="user-1")
-    db.upsert_workspace("ws-empty", "Empty Workspace")
+    db.workspace_store.upsert_workspace("ws-empty", "Empty Workspace")
     monkeypatch.setattr(
-        workspaces_endpoint,
-        "collect_workspace_service_capabilities",
+        "tldw_Server_API.app.core.Workspaces.service_capabilities.collect_workspace_service_capabilities",
         _empty_service_capabilities,
         raising=False,
     )
@@ -300,16 +319,88 @@ def test_workspace_capabilities_fail_closed_without_queryable_sources(
 
 
 @pytest.mark.integration
+def test_workspace_capabilities_allow_grounded_questions_for_partial_text_sources(
+    workspace_status_app,
+    tmp_path,
+    monkeypatch,
+):
+    db = CharactersRAGDB(
+        db_path=str(tmp_path / "partial-capabilities.db"),
+        client_id="user-1",
+    )
+    db.workspace_store.upsert_workspace("ws-partial", "Partial Workspace")
+    db.workspace_store.add_workspace_source(
+        "ws-partial",
+        {
+            "id": "src-partial",
+            "media_id": 2,
+            "title": "Text ready source",
+            "source_type": "text",
+            "position": 0,
+            "selected": True,
+        },
+    )
+    media_db = _MediaStatusDB(
+        {
+            2: {
+                "id": 2,
+                "title": "Text ready source",
+                "type": "text",
+                "content": "Text search evidence is available before vectors finish.",
+                "chunking_status": "completed",
+                "vector_processing": 0,
+            },
+        }
+    )
+
+    async def _service_capabilities(
+        *,
+        workspace_id: str,
+        user_id: int | str | None,
+    ) -> dict[str, Any]:
+        _ = (workspace_id, user_id)
+        return {
+            "workspace_services": {
+                "provider": {
+                    "state": "available",
+                    "reason_code": None,
+                    "management_surface": "model_settings",
+                },
+            },
+        }
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Workspaces.service_capabilities.collect_workspace_service_capabilities",
+        _service_capabilities,
+        raising=False,
+    )
+    _install_overrides(workspace_status_app, db, media_db)
+    try:
+        with TestClient(workspace_status_app, raise_server_exceptions=False) as client:
+            response = client.get("/api/v1/workspaces/ws-partial/capabilities")
+    finally:
+        _clear_overrides(workspace_status_app)
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["source_summary"]["queryable"] == 0
+    assert payload["source_summary"]["partially_queryable"] == 1
+    assert payload["allowed_actions"]["ask_grounded_questions"] == {
+        "allowed": True,
+        "reason_code": None,
+    }
+
+
+@pytest.mark.integration
 def test_workspace_capabilities_accept_project_workspace_profile(
     workspace_status_app,
     tmp_path,
     monkeypatch,
 ):
     db = CharactersRAGDB(db_path=str(tmp_path / "project-chacha.db"), client_id="user-1")
-    db.upsert_workspace("ws-project", "Project Workspace", workspace_profile="project")
+    db.workspace_store.upsert_workspace("ws-project", "Project Workspace", workspace_profile="project")
     monkeypatch.setattr(
-        workspaces_endpoint,
-        "collect_workspace_service_capabilities",
+        "tldw_Server_API.app.core.Workspaces.service_capabilities.collect_workspace_service_capabilities",
         _empty_service_capabilities,
         raising=False,
     )
@@ -335,8 +426,8 @@ def test_workspace_capabilities_include_attached_primary_root(
     monkeypatch,
 ):
     db = CharactersRAGDB(db_path=str(tmp_path / "project-root-chacha.db"), client_id="user-1")
-    db.upsert_workspace("ws-project-root", "Project Workspace")
-    db.upsert_workspace_primary_root(
+    db.workspace_store.upsert_workspace("ws-project-root", "Project Workspace")
+    db.workspace_store.upsert_workspace_primary_root(
         "ws-project-root",
         {
             "root_id": "root-1",
@@ -363,8 +454,7 @@ def test_workspace_capabilities_include_attached_primary_root(
         }
 
     monkeypatch.setattr(
-        workspaces_endpoint,
-        "collect_workspace_service_capabilities",
+        "tldw_Server_API.app.core.Workspaces.service_capabilities.collect_workspace_service_capabilities",
         _service_capabilities,
         raising=False,
     )
@@ -455,8 +545,7 @@ def test_workspace_capabilities_reflect_service_capability_projection(
         }
 
     monkeypatch.setattr(
-        workspaces_endpoint,
-        "collect_workspace_service_capabilities",
+        "tldw_Server_API.app.core.Workspaces.service_capabilities.collect_workspace_service_capabilities",
         _service_capabilities,
         raising=False,
     )
@@ -505,8 +594,8 @@ def test_workspace_sources_status_uses_active_media_ingest_job_progress(
     tmp_path,
 ):
     db = CharactersRAGDB(db_path=str(tmp_path / "jobs-chacha.db"), client_id="user-1")
-    db.upsert_workspace("ws-jobs", "Jobs Workspace")
-    db.add_workspace_source(
+    db.workspace_store.upsert_workspace("ws-jobs", "Jobs Workspace")
+    db.workspace_store.add_workspace_source(
         "ws-jobs",
         {
             "id": "src-running",
@@ -548,13 +637,71 @@ def test_workspace_sources_status_uses_active_media_ingest_job_progress(
 
 
 @pytest.mark.integration
+def test_workspace_sources_status_exposes_workspace_job_failure_reason_code(
+    workspace_status_app: FastAPI,
+    tmp_path: Path,
+) -> None:
+    db = CharactersRAGDB(db_path=str(tmp_path / "failed-workspace-job.db"), client_id="user-1")
+    db.workspace_store.upsert_workspace("ws-failed-job", "Failed Workspace Job")
+    db.workspace_store.add_workspace_source(
+        "ws-failed-job",
+        {
+            "id": "src-missing-media",
+            "media_id": 404,
+            "title": "Missing source media",
+            "source_type": "document",
+            "position": 0,
+            "selected": True,
+        },
+    )
+    jobs = [
+        {
+            "id": 4040,
+            "uuid": "job-4040",
+            "domain": "media_ingest",
+            "job_type": "workspace_source_ingest",
+            "status": "failed",
+            "payload": {
+                "workspace_id": "ws-failed-job",
+                "workspace_source_id": "src-missing-media",
+                "media_id": 404,
+            },
+            "result": None,
+            "progress_percent": 35,
+            "progress_message": "inspect media",
+            "error_code": "workspace_source_media_not_found",
+            "error_message": "Workspace source media item is missing.",
+            "created_at": "2026-05-23T12:00:00Z",
+        },
+    ]
+    _install_overrides(workspace_status_app, db, _MediaStatusDB({}), jobs=jobs)
+    try:
+        with TestClient(workspace_status_app, raise_server_exceptions=False) as client:
+            response = client.get("/api/v1/workspaces/ws-failed-job/sources/status")
+    finally:
+        _clear_overrides(workspace_status_app)
+
+    assert response.status_code == 200, response.text
+    source = response.json()["sources"][0]
+    assert source["state"] == "failed"
+    assert source["status_reason"] == "workspace_source_media_not_found"
+    assert source["progress_percent"] == 35
+    assert source["progress_message"] == "Workspace source media item is missing."
+    assert source["next_action"] == "retry_ingestion_or_readd_source"
+    assert source["retry_eligible"] is True
+    assert source["job"]["id"] == 4040
+    assert source["job"]["error_code"] == "workspace_source_media_not_found"
+    assert source["job"]["error_message"] == "Workspace source media item is missing."
+
+
+@pytest.mark.integration
 def test_workspace_sources_status_prefers_extracted_media_over_workspace_lifecycle_job(
     workspace_status_app,
     tmp_path,
 ):
     db = CharactersRAGDB(db_path=str(tmp_path / "workspace-job-chacha.db"), client_id="user-1")
-    db.upsert_workspace("ws-workspace-job", "Workspace Job")
-    db.add_workspace_source(
+    db.workspace_store.upsert_workspace("ws-workspace-job", "Workspace Job")
+    db.workspace_store.add_workspace_source(
         "ws-workspace-job",
         {
             "id": "src-extracted",
@@ -607,7 +754,10 @@ def test_workspace_sources_status_prefers_extracted_media_over_workspace_lifecyc
     assert source["state"] == "partially_queryable"
     assert source["status_reason"] == "vector_index_pending"
     assert source["readiness"]["text_extracted"] is True
-    assert source["job"] is None
+    assert source["stale"] is True
+    assert source["next_action"] == "vector_indexing_pending"
+    assert source["job"]["id"] == 84
+    assert source["job"]["uuid"] == "job-84"
 
 
 @pytest.mark.integration
@@ -639,8 +789,8 @@ def test_workspace_sources_status_uses_lightweight_media_status_without_content_
             raise RuntimeError("full media content should not be loaded for status")
 
     db = CharactersRAGDB(db_path=str(tmp_path / "lightweight-status.db"), client_id="user-1")
-    db.upsert_workspace("ws-lightweight", "Lightweight Status")
-    db.add_workspace_source(
+    db.workspace_store.upsert_workspace("ws-lightweight", "Lightweight Status")
+    db.workspace_store.add_workspace_source(
         "ws-lightweight",
         {
             "id": "src-lightweight",
@@ -691,7 +841,7 @@ def test_recent_media_ingest_jobs_filters_to_supported_media_ingest_jobs() -> No
             ]
 
     jm = _MediaIngestJobManager()
-    jobs = workspaces_endpoint._list_recent_media_ingest_jobs(jm, SimpleNamespace(id=1))
+    jobs = list_recent_workspace_source_ingest_jobs(jm, owner_user_id=1)
 
     assert [job["id"] for job in jobs] == [1, 2]
     assert jm.calls[0]["domain"] == "media_ingest"
@@ -705,6 +855,60 @@ def test_workspace_job_manager_resolver_fails_open(monkeypatch: pytest.MonkeyPat
     def _raise_job_manager() -> None:
         raise RuntimeError("jobs manager unavailable")
 
-    monkeypatch.setattr(workspaces_endpoint, "try_get_job_manager", _raise_job_manager)
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.jobs_deps.try_get_job_manager", _raise_job_manager)
 
     assert workspaces_endpoint.try_get_workspace_job_manager() is None
+
+
+@pytest.mark.integration
+def test_synced_text_without_chunks_remains_text_searchable(
+    workspace_status_app,
+    workspace_status_db,
+    tmp_path,
+):
+    from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+    from tldw_Server_API.app.core.Ingestion_Sources.sinks.media_sink import apply_media_change
+
+    media_db = MediaDatabase(db_path=str(tmp_path / "synced-media.db"), client_id="1")
+    try:
+        created = apply_media_change(
+            media_db,
+            binding=None,
+            change={"event_type": "created", "relative_path": "rowan.txt", "text": "The telescope is Selene."},
+            policy="canonical",
+        )
+        media_id = created["media_id"]
+        before = media_db.get_media_by_id(media_id)
+        workspace_status_db.workspace_store.upsert_workspace("ws-synced", "Synced source")
+        workspace_status_db.workspace_store.add_workspace_source(
+            "ws-synced",
+            {
+                "id": "src-synced",
+                "media_id": media_id,
+                "title": "rowan.txt",
+                "source_type": "text",
+                "position": 0,
+                "selected": True,
+            },
+        )
+        _install_overrides(workspace_status_app, workspace_status_db, media_db)
+        try:
+            with TestClient(workspace_status_app, raise_server_exceptions=False) as client:
+                response = client.get("/api/v1/workspaces/ws-synced/sources/status")
+        finally:
+            _clear_overrides(workspace_status_app)
+        assert response.status_code == 200, response.text  # nosec B101 -- pytest HTTP contract assertion.
+        source = response.json()["sources"][0]
+        assert (  # nosec B101 -- pytest protects real sink persistence and read-only text readiness.
+            before["chunking_status"],
+            source["state"],
+            source["status_reason"],
+            source["selected"],
+            source["readiness"]["fts_ready"],
+            source["readiness"]["vector_ready"],
+            source["readiness"]["citation_ready"],
+            source["readiness"]["tool_accessible"],
+            media_db.get_media_by_id(media_id),
+        ) == ("pending", "partially_queryable", "chunking_pending", True, True, False, True, True, before)
+    finally:
+        media_db.close_connection()

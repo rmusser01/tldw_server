@@ -1,8 +1,20 @@
 import i18n from "i18next"
 import { formatErrorMessage } from "@/utils/format-error-message"
 import { parseBillingLimitError } from "@/utils/billing-error"
+import { sanitizeServerErrorMessage } from "@/utils/server-error-message"
+import { ChatStreamTimeoutError } from "@/services/tldw/chat-timeouts"
+import { chatProviderFailureKind } from "@/utils/chat-model-readiness"
 
 export const TLDW_ERROR_BUBBLE_PREFIX = "__tldw_error__:"
+
+// Only this local pretransport error can establish that server Retry is not
+// required. A provider's matching message or arbitrary object cannot do so.
+export class ImageSupportUnconfirmedError extends Error {
+  constructor(readonly serverRetryRequired: boolean) {
+    super("Image support is not confirmed for this model.")
+    this.name = "ImageSupportUnconfirmedError"
+  }
+}
 
 export type ChatErrorPayload = {
   summary: string
@@ -12,6 +24,7 @@ export type ChatErrorPayload = {
   category?: string
   recoveryAction?: "open-model-selector" | "open-model-settings"
   recoveryLabel?: string
+  serverRetryRequired?: boolean
 }
 
 export const encodeChatErrorPayload = (payload: ChatErrorPayload): string =>
@@ -42,22 +55,149 @@ export const decodeChatErrorPayload = (
           : undefined,
       recoveryLabel:
         typeof parsed.recoveryLabel === "string" ? parsed.recoveryLabel : undefined,
+      serverRetryRequired:
+        typeof parsed.serverRetryRequired === "boolean" ? parsed.serverRetryRequired : undefined,
     }
   } catch {
     return null
   }
 }
 
-const translateErrorText = (key: string, fallback: string): string => {
-  const translated = i18n.t(key, fallback)
+const interpolate = (text: string, values: Record<string, string>): string =>
+  text.replace(/\{\{(\w+)\}\}/g, (match, name: string) => values[name] ?? match)
+
+const translateErrorText = (
+  key: string,
+  fallback: string,
+  values: Record<string, string> = {}
+): string => {
+  const translated = i18n.t(key, fallback, values)
   return typeof translated === "string" && translated.trim().length > 0
     ? translated
-    : fallback
+    : interpolate(fallback, values)
 }
 
-export const buildFriendlyErrorMessage = (rawError: unknown): string => {
-  const detail = formatErrorMessage(rawError, "Request failed")
+const findRecoveryServerError = (error: unknown): unknown => {
+  const seen = new Set<unknown>()
+  let current = error
+  while (current && typeof current === "object" && !seen.has(current)) {
+    seen.add(current)
+    const record = current as {
+      details?: { detail?: unknown }
+      detail?: unknown
+      cause?: unknown
+      status?: unknown
+    }
+    if (record.status === 413 || [record, record.details, record.details?.detail, record.detail].some(
+      value => value && typeof value === "object" &&
+        (value as { error_code?: unknown }).error_code === "model_not_available"
+    )) return current
+    current = record.cause
+  }
+  return undefined
+}
+
+/** What the failing request was for, when the caller knows it. */
+export type ChatErrorContext = {
+  /** The model's one-line label, e.g. "gemma3:1b (Ollama)" (formatChatModelLabel). */
+  modelLabel?: string
+}
+
+export const buildFriendlyErrorMessage = (
+  rawError: unknown,
+  context: ChatErrorContext = {}
+): string => {
+  let detail = formatErrorMessage(rawError, "Request failed")
   const lower = detail.toLowerCase()
+  // Ordinary chat wraps the direct transport error in Error.cause. Preserve
+  // its model-selection guidance without changing unrelated error handling.
+  const recoveryError = findRecoveryServerError(rawError)
+  const tooLarge = (recoveryError as { status?: unknown } | undefined)?.status === 413
+  const modelUnavailable = tooLarge ? undefined : recoveryError
+
+  if (tooLarge) {
+    return encodeChatErrorPayload({
+      summary: translateErrorText("common:error.friendlyMessageTooLargeSummary", "Your message is too large."),
+      hint: translateErrorText("common:error.friendlyMessageTooLargeHint", "Use a smaller image or shorten your message, then try again."),
+      detail: sanitizeServerErrorMessage(recoveryError, "Your message is too large.")
+    })
+  }
+
+  if (rawError instanceof ChatStreamTimeoutError) {
+    const startup = rawError.phase === "startup"
+    const modelLabel = context.modelLabel?.trim()
+    return encodeChatErrorPayload({
+      // A reply that never started names its model and the wait (CM-06).
+      summary: startup && modelLabel
+        ? translateErrorText(
+            "common:error.chatStartupTimeoutModelSummary",
+            "No response from {{model}} after {{seconds}} seconds.",
+            { model: modelLabel, seconds: String(Math.round(rawError.timeoutMs / 1_000)) }
+          )
+        : translateErrorText(
+            startup ? "common:error.chatStartupTimeoutSummary" : "common:error.chatIdleTimeoutSummary",
+            startup ? "The model did not start responding in time." : "The response stopped progressing."
+          ),
+      hint: translateErrorText(
+        startup ? "common:error.chatStartupTimeoutHint" : "common:error.chatIdleTimeoutHint",
+        startup
+          ? "Retry, or adjust Chat startup timeout in Settings → tldw server → Advanced timeouts."
+          : "Retry or continue from the partial response. To allow longer pauses, adjust Chat stream idle timeout in Settings."
+      ),
+      detail
+    })
+  }
+
+  if (rawError instanceof ImageSupportUnconfirmedError) {
+    return encodeChatErrorPayload({
+      summary: translateErrorText(
+        "common:error.imageSupportUnconfirmedSummary",
+        "Image support is not confirmed for this model."
+      ),
+      hint: translateErrorText(
+        "common:error.imageSupportUnconfirmedHint",
+        "Choose a model that supports images, or start a new text-only conversation."
+      ),
+      detail,
+      recoveryAction: "open-model-selector",
+      recoveryLabel: translateErrorText(
+        "common:error.chooseAnotherModel",
+        "Choose another model"
+      ),
+      serverRetryRequired: rawError.serverRetryRequired
+    })
+  }
+
+  // The provider behind the model didn't answer (CC-N2). Only a tldw provider
+  // error code shows the tldw server itself answered.
+  const providerFailure = chatProviderFailureKind(rawError)
+  if (providerFailure) {
+    const modelLabel = context.modelLabel?.trim()
+    return encodeChatErrorPayload({
+      summary: modelLabel
+        ? translateErrorText(
+            "common:error.providerUnavailableSummary",
+            "Couldn't reach {{model}}.",
+            { model: modelLabel }
+          )
+        : translateErrorText(
+            "common:error.providerUnavailableSummaryGeneric",
+            "Couldn't reach this model's provider."
+          ),
+      hint: providerFailure === "provider"
+        ? translateErrorText(
+            "common:error.providerUnavailableHint",
+            "Your tldw server is fine, but this model's provider didn't respond. Start the provider or switch models."
+          )
+        : translateErrorText(
+            "common:error.gatewayUnavailableHint",
+            "The model's provider, or a proxy in front of your tldw server, didn't respond. Check that both are running, or switch models."
+          ),
+      detail: sanitizeServerErrorMessage(rawError, detail),
+      recoveryAction: "open-model-selector",
+      recoveryLabel: translateErrorText("common:error.switchModel", "Switch model")
+    })
+  }
 
   let summary: string
   let hint: string
@@ -74,11 +214,14 @@ export const buildFriendlyErrorMessage = (rawError: unknown): string => {
       "Your API key may be invalid. Open Settings → tldw server to check your URL and API key, then try again."
     )
   } else if (
+    modelUnavailable ||
+    lower.includes("model_not_available") ||
     lower.includes("not a valid model id") ||
     lower.includes("invalid model id") ||
     lower.includes("model_not_found") ||
     lower.includes("no such model")
   ) {
+    detail = sanitizeServerErrorMessage(modelUnavailable ?? rawError, "The selected model is not available.")
     summary = translateErrorText(
       "common:error.friendlyModelUnavailableSummary",
       "The selected model is not available."
@@ -253,10 +396,11 @@ export const buildFriendlyErrorMessage = (rawError: unknown): string => {
 
 export const buildAssistantErrorContent = (
   botMessage: string | undefined,
-  rawError: unknown
+  rawError: unknown,
+  context?: ChatErrorContext
 ): string => {
   if (botMessage && String(botMessage).trim().length > 0) {
     return String(botMessage)
   }
-  return buildFriendlyErrorMessage(rawError)
+  return buildFriendlyErrorMessage(rawError, context)
 }

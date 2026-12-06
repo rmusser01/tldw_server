@@ -1,4 +1,5 @@
 import React from "react"
+import { isInactiveFlashcardReviewSessionError, useFlashcardReviewRun } from "../hooks/useFlashcardReviewRun"
 import {
   Button,
   Card,
@@ -12,12 +13,17 @@ import {
   Tooltip,
   Typography
 } from "antd"
-import { X, Minus, Check, Star, Calendar, Undo2 } from "lucide-react"
+import { X, Minus, Check, Star, Calendar, Undo2, HelpCircle, Loader2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useNavigate } from "react-router-dom"
 import { Alert } from "@/components/ui/primitives"
+import { LoadingState } from "@/components/ui/feedback/LoadingState"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import type { DeckReviewPromptSide, Flashcard, FlashcardUpdate } from "@/services/flashcards"
+import type {
+  SourceReviewFlashcardsIntent,
+  SourceReviewHandoffPayload
+} from "@/services/tldw/source-review-handoff"
 import { getSetting, setSetting } from "@/services/settings/registry"
 import { FLASHCARDS_REVIEW_ONBOARDING_DISMISSED_SETTING } from "@/services/settings/ui-settings"
 import { trackFlashcardsShortcutHintTelemetry } from "@/utils/flashcards-shortcut-hint-telemetry"
@@ -46,12 +52,15 @@ import {
   ReviewProgress,
   ReviewAnalyticsSummary,
   FlashcardEditDrawer,
-  FlashcardStudyAssistantPanel
+  FlashcardStudyAssistantPanel,
+  SourceReviewDuePanel
 } from "../components"
 import { RecentStudySessions } from "../components/RecentStudySessions"
+import { StudyPackCardBrowser } from "../components/StudyPackCardBrowser"
 import { calculateIntervals } from "../utils/calculateIntervals"
 import {
   formatFlashcardLongDateTime,
+  formatFlashcardReviewGap,
   formatFlashcardRelativeTime
 } from "../utils/date-display"
 import { formatCardType } from "../utils/model-type-labels"
@@ -65,7 +74,6 @@ import {
 } from "../utils/error-taxonomy"
 import type { StudyAssistantRespondRequest } from "@/services/flashcards"
 import { trackFlashcardsErrorRecoveryTelemetry } from "@/utils/flashcards-error-recovery-telemetry"
-import { FeatureHint } from "@/components/Common/FeatureHint"
 import { StudySuggestionsPanel } from "@/components/StudySuggestions/StudySuggestionsPanel"
 import {
   parseStudySuggestionTargetId,
@@ -81,6 +89,7 @@ const CRAM_AVAILABILITY_LIMIT = 1
 interface ReviewTabProps {
   onNavigateToCreate: () => void
   onNavigateToImport: () => void
+  onNavigateToGenerate?: () => void
   reviewDeckId: number | null | undefined
   onReviewDeckChange: (deckId: number | null | undefined) => void
   reviewOverrideCard?: Flashcard | null
@@ -90,6 +99,8 @@ interface ReviewTabProps {
   onNavigateToManageDeck?: (deckId: number) => void
   onNavigateToSchedulerDeck?: (deckId: number) => void
   onNavigateToExportDeck?: (deckId: number) => void
+  onSourceReviewGenerate?: (intent: SourceReviewFlashcardsIntent) => void
+  onSourceReviewQuiz?: (payload: SourceReviewHandoffPayload) => void
 }
 
 interface ReviewFailureState {
@@ -109,6 +120,7 @@ interface ReviewFailureState {
 export const ReviewTab: React.FC<ReviewTabProps> = ({
   onNavigateToCreate,
   onNavigateToImport,
+  onNavigateToGenerate,
   reviewDeckId,
   onReviewDeckChange,
   reviewOverrideCard,
@@ -117,7 +129,9 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
   forceShowWorkspaceItems = false,
   onNavigateToManageDeck,
   onNavigateToSchedulerDeck,
-  onNavigateToExportDeck
+  onNavigateToExportDeck,
+  onSourceReviewGenerate,
+  onSourceReviewQuiz
 }) => {
   const { t } = useTranslation(["option", "common"])
   const navigate = useNavigate()
@@ -128,6 +142,11 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
         operation,
         fallback
       })
+      if (isInactiveFlashcardReviewSessionError(error)) {
+        mapped.message = t("option:flashcards.reviewSessionInactive", {
+          defaultValue: "This study session has ended. Start a new session to rate this card."
+        })
+      }
       console.warn("[flashcards:error]", {
         code: mapped.code,
         status: mapped.status,
@@ -145,25 +164,28 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
       message.error(formatFlashcardsUiErrorMessage(mapped))
       return mapped
     },
-    [message]
+    [message, t]
   )
 
   // State
   const [showAnswer, setShowAnswer] = React.useState(false)
+  const [assistantOpen, setAssistantOpen] = React.useState(false)
   const [reviewedCount, setReviewedCount] = React.useState(0)
   const [localOverrideCard, setLocalOverrideCard] = React.useState<Flashcard | null>(null)
   const [editDrawerOpen, setEditDrawerOpen] = React.useState(false)
+  const [browseDeckId, setBrowseDeckId] = React.useState<number | null>(null)
+  const closeCardBrowser = React.useCallback(() => setBrowseDeckId(null), [])
+  const browseOpen = isActive && reviewDeckId != null && browseDeckId === reviewDeckId
   const [showRatingRationale, setShowRatingRationale] = React.useState(false)
   const [reviewMode, setReviewMode] = React.useState<"due" | "cram">("due")
   const [cramTag, setCramTag] = React.useState("")
   const [cramUpdatesSchedule, setCramUpdatesSchedule] = React.useState(false)
-  const [cramQueueIndex, setCramQueueIndex] = React.useState(0)
+  const [practicedCramCardIds, setPracticedCramCardIds] = React.useState<Set<string>>(() => new Set())
   const [reviewFailure, setReviewFailure] = React.useState<ReviewFailureState | null>(
     null
   )
   const [isReloadingFailedCard, setIsReloadingFailedCard] = React.useState(false)
   const [isReviewOnboardingDismissed, setIsReviewOnboardingDismissed] = React.useState(false)
-  const [activeReviewSessionId, setActiveReviewSessionId] = React.useState<number | null>(null)
   const [selectedStudySessionId, setSelectedStudySessionId] = React.useState<number | null>(null)
   const [allDeckReviewStarted, setAllDeckReviewStarted] = React.useState(false)
   const [shortcutHintDensity, setShortcutHintDensity] = useFlashcardsShortcutHintDensity()
@@ -176,16 +198,6 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
   const undoTimeoutRef = React.useRef<number | null>(null)
   const undoIntervalRef = React.useRef<number | null>(null)
   const autoRevealAnswerRef = React.useRef(false)
-  const activeReviewSessionIdRef = React.useRef<number | null>(null)
-  const previousActiveCardUuidRef = React.useRef<string | null>(null)
-  const previousReviewScopeKeyRef = React.useRef<string | null>(null)
-  const completeReviewSessionRef = React.useRef<(
-    reason: "manual" | "auto" | "scope_change",
-    options?: {
-      revealSnapshot?: boolean
-      sessionId?: number | null
-    }
-  ) => Promise<void>>()
   const autoEndSessionAttemptedRef = React.useRef<number | null>(null)
 
   // Auto-track answer time - stores the timestamp when answer was revealed
@@ -218,6 +230,15 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
   const nextDueQuery = useNextDueQuery(reviewDeckId, directPathVisibilityOptions)
   const endReviewSessionMutation = useEndFlashcardReviewSessionMutation()
   const activeCramTagFilter = reviewMode === "cram" ? cramTagFilter : undefined
+  const reviewRun = useFlashcardReviewRun({
+    context: { review_mode: reviewMode, deck_id: reviewDeckId ?? null, tag_filter: activeCramTagFilter ?? null },
+    enabled: isActive && (reviewMode === "due" || cramUpdatesSchedule),
+    review: reviewMutation.mutateAsync,
+    end: endReviewSessionMutation.mutateAsync,
+    onCloseError: error => reportUiError(error, "ending the review session", t("option:flashcards.reviewSessionEndFailed", { defaultValue: "Failed to end session." }))
+  })
+  const activeReviewSessionId = reviewRun.activeSessionId
+
   const rawDueModeActiveCard = localOverrideCard ?? reviewOverrideCard ?? reviewQuery.data
   const isAllDeckDueReview = reviewMode === "due" && reviewDeckId == null
   const canShowAllDeckDashboard =
@@ -255,9 +276,12 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
     : null
   const cramQueue = cramQueueQuery.data || []
   const hasCramPracticeCards = cramQueue.length > 0
+  // Due-date refetches reorder the queue after each scheduled rating. Track
+  // progress by identity while continuing to use the latest card data.
+  const pendingCramCards = cramQueue.filter(card => !practicedCramCardIds.has(card.uuid))
   const cramQueueCard =
-    reviewMode === "cram" && cramQueueIndex < cramQueue.length
-      ? cramQueue[cramQueueIndex]
+    reviewMode === "cram"
+      ? pendingCramCards[0] ?? null
       : null
   const activeCard =
     reviewMode === "cram"
@@ -273,24 +297,38 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
     enabled: isActive && !!activeCard
   })
   const assistantRespondMutation = useFlashcardAssistantRespondMutation()
-  const reviewProgressTotal =
-    reviewMode === "cram" ? cramQueue.length : dueCountsQuery.data?.total ?? 0
+  const remainingReviewCount =
+    reviewMode === "cram"
+      ? pendingCramCards.length
+      : dueCountsQuery.data?.total ?? 0
   const scheduledDueCount = reviewMode === "cram" ? undefined : dueCountsQuery.data?.due
   const availableNowCount =
     reviewMode === "cram"
       ? cramQueue.length
-      : dueCountsQuery.data
-        ? (dueCountsQuery.data.due ?? 0) +
-          (dueCountsQuery.data.new ?? 0) +
-          (dueCountsQuery.data.learning ?? 0)
-        : undefined
+      : dueCountsQuery.data?.total
+  const newQueueCount = reviewMode === "cram" ? undefined : dueCountsQuery.data?.new
+  const learningQueueCount =
+    reviewMode === "cram" ? undefined : dueCountsQuery.data?.learning
   const isCramMode = reviewMode === "cram"
-  const showTopBarCreateCta = !activeCard && !canShowAllDeckDashboard
+  const isCramCompletionRecoveryState =
+    isCramMode &&
+    !activeCard &&
+    !cramTagFilter &&
+    cramQueueQuery.isSuccess &&
+    !isCramQueueLoading &&
+    cramQueue.length === 0
+  const isCompletionRecoveryState =
+    !activeCard &&
+    hasCardsQuery.data === true &&
+    !canShowAllDeckDashboard &&
+    (isDueModeCaughtUp || isCramCompletionRecoveryState)
+  const showTopBarCreateCta =
+    !activeCard && !canShowAllDeckDashboard && !isCompletionRecoveryState
   const handleDashboardReviewDeck = React.useCallback(
     (deckId: number) => {
       onReviewDeckChange(deckId)
       setReviewMode("due")
-      setCramQueueIndex(0)
+      setPracticedCramCardIds(new Set())
       setSelectedStudySessionId(null)
       if (reviewOverrideCard) {
         onClearOverride?.()
@@ -302,7 +340,7 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
     (deckId: number) => {
       onReviewDeckChange(deckId)
       setReviewMode("cram")
-      setCramQueueIndex(0)
+      setPracticedCramCardIds(new Set())
       setSelectedStudySessionId(null)
       if (reviewOverrideCard) {
         onClearOverride?.()
@@ -525,17 +563,12 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
           attemptedAnswerTimeMs = Date.now() - answerStartTimeRef.current
         }
 
-        // Store the card for potential undo before submitting
+        // Preserve content while the successful response supplies its new schedule.
         const cardForUndo = { ...card }
 
         const advanceCramQueue = () => {
           if (reviewMode !== "cram") return
-          const currentIndex = cramQueue.findIndex((queued) => queued.uuid === card.uuid)
-          if (currentIndex >= 0) {
-            setCramQueueIndex(Math.min(currentIndex + 1, cramQueue.length))
-            return
-          }
-          setCramQueueIndex((idx) => Math.min(idx + 1, cramQueue.length))
+          setPracticedCramCardIds(ids => new Set(ids).add(card.uuid))
         }
 
         if (reviewMode === "cram" && !cramUpdatesSchedule) {
@@ -567,15 +600,13 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
           return true
         }
 
-        const reviewResult = await reviewMutation.mutateAsync({
+        const reviewResult = await reviewRun.submit({
           cardUuid: card.uuid,
           rating,
           answerTimeMs: attemptedAnswerTimeMs
         })
-        if (typeof reviewResult.review_session_id === "number") {
-          setActiveReviewSessionId(reviewResult.review_session_id)
-          setSelectedStudySessionId(null)
-        }
+        if (!reviewResult) return false
+        setSelectedStudySessionId(null)
         setReviewFailure(null)
         setShowAnswer(false)
         answerStartTimeRef.current = null
@@ -596,7 +627,7 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
         advanceCramQueue()
 
         // Enable undo for 10 seconds with visible countdown
-        setLastReviewedCard(cardForUndo)
+        setLastReviewedCard({ ...cardForUndo, ...reviewResult })
         setShowUndoButton(true)
         setUndoCountdown(10)
         if (undoTimeoutRef.current) {
@@ -634,13 +665,7 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
           t("option:flashcards.nextReviewUnknown", {
             defaultValue: "soon"
           })
-        const intervalLabel =
-          reviewResult.interval_days === 1
-            ? t("option:flashcards.intervalOneDay", { defaultValue: "1 day" })
-            : t("option:flashcards.intervalManyDays", {
-                defaultValue: "{{count}} days",
-                count: reviewResult.interval_days
-              })
+        const intervalLabel = formatFlashcardReviewGap(reviewResult, t)
 
         message.success(
           t("option:flashcards.reviewSavedWithSchedule", {
@@ -667,9 +692,9 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
               rating,
               answerTimeMs: attemptedAnswerTimeMs
             },
-            canReload:
-              mapped.code === "FLASHCARDS_VERSION_CONFLICT" ||
-              mapped.code === "FLASHCARDS_NOT_FOUND"
+            canReload: !isInactiveFlashcardReviewSessionError(e) && (
+              mapped.code === "FLASHCARDS_VERSION_CONFLICT" || mapped.code === "FLASHCARDS_NOT_FOUND"
+            )
           })
         }
         return false
@@ -677,18 +702,28 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
     },
     [
       activeCard,
-      cramQueue,
       cramUpdatesSchedule,
       localOverrideCard,
       message,
       onClearOverride,
       reportUiError,
       reviewMode,
-      reviewMutation,
+      reviewRun,
       reviewOverrideCard,
       t
     ]
   )
+
+  const handleRestartReviewSession = () => {
+    if (!reviewRun.restart()) return
+    setReviewFailure(null)
+    setSelectedStudySessionId(null)
+    setReviewedCount(0)
+    setShowUndoButton(false)
+    setLastReviewedCard(null)
+    if (undoTimeoutRef.current) window.clearTimeout(undoTimeoutRef.current)
+    if (undoIntervalRef.current) window.clearInterval(undoIntervalRef.current)
+  }
 
   const handleRetryFailedReview = React.useCallback(async () => {
     if (!reviewFailure || reviewMutation.isPending) return
@@ -754,42 +789,24 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
   }, [dueCountsQuery, message, reportUiError, reviewFailure, reviewQuery, t])
 
   const completeReviewSession = React.useCallback(
-    async (
-      reason: "manual" | "auto" | "scope_change",
-      options?: {
-        revealSnapshot?: boolean
-        sessionId?: number | null
-      }
-    ) => {
-      const sessionId = options?.sessionId ?? activeReviewSessionId
-      if (sessionId == null || endReviewSessionMutation.isPending) {
-        return
-      }
-      if (reason === "auto" && autoEndSessionAttemptedRef.current === sessionId) {
-        return
-      }
-      if (reason === "auto") {
-        autoEndSessionAttemptedRef.current = sessionId
-      }
-
+    async (reason: "manual" | "auto") => {
+      const sessionId = activeReviewSessionId
+      if (sessionId == null || reviewRun.isPending) return
+      if (reason === "auto" && autoEndSessionAttemptedRef.current === sessionId) return
+      if (reason === "auto") autoEndSessionAttemptedRef.current = sessionId
       try {
-        const completedSession = await endReviewSessionMutation.mutateAsync(sessionId)
-        setActiveReviewSessionId((current) => (current === sessionId ? null : current))
-        if (options?.revealSnapshot ?? reason !== "scope_change") {
+        const completedSession = await reviewRun.complete()
+        if (completedSession) {
           setSelectedStudySessionId(completedSession.id)
+          autoEndSessionAttemptedRef.current = null
         }
-        autoEndSessionAttemptedRef.current = null
       } catch (error: unknown) {
-        reportUiError(
-          error,
-          "ending the review session",
-          t("option:flashcards.reviewSessionEndFailed", {
-            defaultValue: "Failed to end session."
-          })
-        )
+        reportUiError(error, "ending the review session", t("option:flashcards.reviewSessionEndFailed", {
+          defaultValue: "Failed to end session."
+        }))
       }
     },
-    [activeReviewSessionId, endReviewSessionMutation, reportUiError, t]
+    [activeReviewSessionId, reviewRun, reportUiError, t]
   )
 
   const handleStudySuggestionActionResult = React.useCallback(
@@ -817,10 +834,6 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
     [currentDeckName, forceShowWorkspaceItems, navigate, onReviewDeckChange, reviewDeckId]
   )
 
-  React.useEffect(() => {
-    completeReviewSessionRef.current = completeReviewSession
-  }, [completeReviewSession])
-
   // Handle undo - re-present the last reviewed card
   const handleUndoReview = React.useCallback(() => {
     const undoState = buildReviewUndoState(lastReviewedCard, reviewedCount)
@@ -836,6 +849,13 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
     setShowUndoButton(false)
     setUndoCountdown(0)
     setReviewedCount(undoState.nextReviewedCount)
+    if (reviewMode === "cram") {
+      setPracticedCramCardIds(ids => {
+        const next = new Set(ids)
+        next.delete(undoState.overrideCard.uuid)
+        return next
+      })
+    }
 
     const shouldRevealOnCurrent = activeCard?.uuid === undoState.overrideCard.uuid
     if (shouldRevealOnCurrent) {
@@ -852,7 +872,7 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
         defaultValue: "Rate this card again to update your response"
       })
     )
-  }, [activeCard?.uuid, lastReviewedCard, reviewedCount, message, t])
+  }, [activeCard?.uuid, lastReviewedCard, reviewedCount, reviewMode, message, t])
 
   const renderUndoRatingAction = () => {
     if (!showUndoButton || !lastReviewedCard) return null
@@ -899,6 +919,7 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
   }, [])
 
   React.useEffect(() => {
+    setAssistantOpen(false)
     if (autoRevealAnswerRef.current) {
       autoRevealAnswerRef.current = false
       setShowAnswer(true)
@@ -911,13 +932,15 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
   }, [activeCard?.uuid])
 
   React.useEffect(() => {
-    const previousActiveCardUuid = previousActiveCardUuidRef.current
-    const nextActiveCardUuid = activeCard?.uuid ?? null
-    if (previousActiveCardUuid && !nextActiveCardUuid && activeReviewSessionId != null) {
+    const exhausted = reviewMode === "due"
+      ? reviewQuery.isSuccess && !reviewQuery.isFetching && reviewQuery.data === null
+      : cramQueueQuery.isSuccess && !isCramQueueLoading && pendingCramCards.length === 0
+    if (isActive && exhausted && !activeCard && !reviewRun.isPending && activeReviewSessionId != null) {
       void completeReviewSession("auto")
     }
-    previousActiveCardUuidRef.current = nextActiveCardUuid
-  }, [activeCard?.uuid, activeReviewSessionId, completeReviewSession])
+  }, [isActive, reviewMode, reviewQuery.isSuccess, reviewQuery.isFetching, reviewQuery.data,
+    cramQueueQuery.isSuccess, isCramQueueLoading, pendingCramCards.length, activeCard,
+    reviewRun.isPending, activeReviewSessionId, completeReviewSession])
 
   // Track when the answer is shown (for auto-timing)
   const handleShowAnswer = React.useCallback(() => {
@@ -1034,24 +1057,10 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
     [activeCard, assistantRespondMutation]
   )
 
+  // Presentation state belongs to the same review scope and authenticated owner.
   React.useEffect(() => {
-    if (reviewMode !== "cram") return
-    setCramQueueIndex((idx) => Math.min(idx, cramQueue.length))
-  }, [reviewMode, cramQueue.length])
-
-  React.useEffect(() => {
-    activeReviewSessionIdRef.current = activeReviewSessionId
-  }, [activeReviewSessionId])
-
-  // Reset reviewed/session state when review scope changes
-  React.useEffect(() => {
-    const previousReviewScopeKey = previousReviewScopeKeyRef.current
-    const scopeChanged =
-      previousReviewScopeKey != null && previousReviewScopeKey !== reviewScopeKey
-    const sessionIdToClose = scopeChanged ? activeReviewSessionIdRef.current : null
-
     setReviewedCount(0)
-    setCramQueueIndex(0)
+    setPracticedCramCardIds(new Set())
     setLocalOverrideCard(null)
     setShowUndoButton(false)
     setLastReviewedCard(null)
@@ -1061,23 +1070,19 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
     setSessionReviewPromptSide(null)
     autoEndSessionAttemptedRef.current = null
     autoRevealAnswerRef.current = false
-    previousReviewScopeKeyRef.current = reviewScopeKey
 
-    if (sessionIdToClose != null) {
-      void (async () => {
-        try {
-          await completeReviewSessionRef.current?.("scope_change", {
-            sessionId: sessionIdToClose,
-            revealSnapshot: false
-          })
-        } finally {
-          setActiveReviewSessionId((current) =>
-            current === sessionIdToClose ? null : current
-          )
-        }
-      })()
-    }
-  }, [reviewScopeKey])
+    setReviewFailure(null)
+    setShowAnswer(false)
+    setAssistantOpen(false)
+    setEditDrawerOpen(false)
+    setBrowseDeckId(null)
+    if (undoTimeoutRef.current) window.clearTimeout(undoTimeoutRef.current)
+    if (undoIntervalRef.current) window.clearInterval(undoIntervalRef.current)
+  }, [reviewScopeKey, reviewRun.authorityRevision])
+
+  React.useEffect(() => {
+    if (!isActive) closeCardBrowser()
+  }, [closeCardBrowser, isActive])
 
   React.useEffect(() => {
     if (reviewOverrideCard) {
@@ -1087,7 +1092,7 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
 
   // Keyboard shortcuts for review
   useFlashcardShortcuts({
-    enabled: isActive && !!activeCard,
+    enabled: isActive && !!activeCard && !browseOpen,
     showingAnswer: showAnswer,
     onFlip: handleShowAnswer,
     onRate: onSubmitReview,
@@ -1130,6 +1135,16 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
             value: d.id
           }))}
         />
+        {isActive && reviewDeckId != null ? (
+          <Button
+            onClick={() => setBrowseDeckId(reviewDeckId)}
+            onKeyDown={(event) => {
+              if (event.key === " ") event.stopPropagation()
+            }}
+          >
+            {t("option:flashcards.studyPackBrowseCards", { defaultValue: "Browse cards" })}
+          </Button>
+        ) : null}
         <Segmented
           value={reviewMode}
           onChange={(value) => {
@@ -1211,6 +1226,49 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
         )}
       </div>
 
+      <StudyPackCardBrowser
+        deckId={reviewDeckId}
+        deckName={currentDeckName}
+        open={browseOpen}
+        onClose={closeCardBrowser}
+      />
+
+      {onSourceReviewGenerate && onSourceReviewQuiz ? (
+        <SourceReviewDuePanel
+          isActive={isActive}
+          onSourceReviewGenerate={onSourceReviewGenerate}
+          onSourceReviewQuiz={onSourceReviewQuiz}
+        />
+      ) : null}
+
+      {isCramMode && cramQueueQuery.isError && (
+        <Alert
+          variant="error"
+          title={t("option:flashcards.cramQueueLoadFailed", {
+            defaultValue: "Unable to load cram cards"
+          })}
+          action={{
+            label: t("option:flashcards.retryAction", { defaultValue: "Retry" }),
+            onClick: () => void cramQueueQuery.refetch(),
+            loading: cramQueueQuery.isFetching,
+            "data-testid": "flashcards-review-cram-retry"
+          }}
+        >
+          {t("option:flashcards.cramQueueLoadFailedDetail", {
+            defaultValue: "Try again to load cards for the selected deck and tag filter."
+          })}
+        </Alert>
+      )}
+      {isCramQueueLoading && !activeCard && (
+        <LoadingState
+          mode="spinner"
+          size="sm"
+          label={t("option:flashcards.cramQueueLoading", {
+            defaultValue: "Loading cram cards..."
+          })}
+        />
+      )}
+
       {canShowAllDeckDashboard && (
         <div
           className="mb-3 rounded border border-border bg-surface2 p-3"
@@ -1233,9 +1291,15 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
             <Button
               type="primary"
               onClick={handleStartAllDeckReview}
-              loading={isReviewCardLoading}
-              disabled={!rawDueModeActiveCard}
+              icon={isReviewCardLoading
+                ? <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                : undefined}
+              disabled={isReviewCardLoading || !rawDueModeActiveCard}
               data-testid="flashcards-review-all-due"
+              aria-label={t("option:flashcards.reviewAllDue", {
+                defaultValue: "Review all due"
+              })}
+              aria-busy={isReviewCardLoading}
             >
               {t("option:flashcards.reviewAllDue", {
                 defaultValue: "Review all due"
@@ -1245,7 +1309,7 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
         </div>
       )}
 
-      {!activeCard && (
+      {!activeCard && !isCompletionRecoveryState && (
         <DeckStudyDashboard
           decks={availableDecks}
           deckProgress={deckDashboardAnalyticsQuery.data?.decks}
@@ -1267,13 +1331,15 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
         selectedDeckId={reviewDeckId ?? null}
       />
 
-      {reviewProgressTotal > 0 && (
+      {remainingReviewCount > 0 && (
         <ReviewProgress
-          dueCount={reviewProgressTotal}
+          remainingCount={remainingReviewCount}
           reviewedCount={reviewedCount}
           deckName={currentDeckName}
           availableNowCount={availableNowCount}
           scheduledDueCount={scheduledDueCount}
+          newCount={newQueueCount}
+          learningCount={learningQueueCount}
         />
       )}
 
@@ -1372,40 +1438,48 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
               </div>
             )}
 
-            <div className="relative">
-              <FlashcardStudyAssistantPanel
-                key={activeCard.uuid}
-                cardUuid={activeCard.uuid}
-                threadVersion={assistantQuery.data?.thread.version ?? null}
-                messages={assistantQuery.data?.messages ?? []}
-                availableActions={assistantQuery.data?.available_actions ?? null}
-                assistantContext={assistantQuery.data}
-                isLoading={assistantQuery.isLoading}
-                isError={assistantQuery.isError}
-                queryError={assistantQuery.error}
-                isResponding={assistantRespondMutation.isPending}
-                onReloadContext={() => assistantQuery.refetch()}
-                onRespond={handleAssistantRespond}
-                defaultExpanded={showAnswer}
-              />
-              <FeatureHint
-                featureKey="flashcards_study_assistant_discovery"
-                title={t("option:flashcards.studyAssistantHintTitle", {
-                  defaultValue: "Study assistant"
-                })}
-                description={t("option:flashcards.studyAssistantHintDescription", {
-                  defaultValue:
-                    "Need help understanding a card? Ask the study assistant."
-                })}
-                position="top"
-              />
+            <div className="relative flex flex-col gap-2">
+              <div>
+                <Button
+                  type="default"
+                  icon={<HelpCircle className="size-4" />}
+                  onClick={() => setAssistantOpen((open) => !open)}
+                  aria-expanded={assistantOpen}
+                  data-testid="flashcards-review-assistant-toggle"
+                >
+                  {assistantOpen
+                    ? t("option:flashcards.hideReviewHelp", {
+                        defaultValue: "Hide help"
+                      })
+                    : t("option:flashcards.needReviewHelp", {
+                        defaultValue: "Need help?"
+                      })}
+                </Button>
+              </div>
+              {assistantOpen && (
+                <FlashcardStudyAssistantPanel
+                  key={activeCard.uuid}
+                  cardUuid={activeCard.uuid}
+                  threadVersion={assistantQuery.data?.thread.version ?? null}
+                  messages={assistantQuery.data?.messages ?? []}
+                  availableActions={assistantQuery.data?.available_actions ?? null}
+                  assistantContext={assistantQuery.data}
+                  isLoading={assistantQuery.isLoading}
+                  isError={assistantQuery.isError}
+                  queryError={assistantQuery.error}
+                  isResponding={assistantRespondMutation.isPending}
+                  onReloadContext={() => assistantQuery.refetch()}
+                  onRespond={handleAssistantRespond}
+                  defaultExpanded={showAnswer}
+                />
+              )}
             </div>
 
             {activeReviewSessionId != null && (
               <div className="flex justify-end">
                 <Button
                   type="default"
-                  loading={endReviewSessionMutation.isPending}
+                  loading={reviewRun.isPending}
                   onClick={() => {
                     void completeReviewSession("manual")
                   }}
@@ -1481,7 +1555,7 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
                         defaultValue: "How well did you remember this card?"
                       })}
                     </Text>
-                    <div className="flex flex-wrap gap-2 justify-center" role="group" aria-label={t("option:flashcards.ratingGroup", { defaultValue: "Rating options" })}>
+                    <div className="flex flex-wrap gap-2 justify-center" role="group" aria-busy={reviewRun.isRating} aria-label={t("option:flashcards.ratingGroup", { defaultValue: "Rating options" })}>
                       {ratingOptions.map((opt) => {
                         const Icon = opt.icon
                         return (
@@ -1490,6 +1564,7 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
                             title={`${opt.description} (${opt.key})`}
                           >
                             <Button
+                              disabled={reviewRun.isRating}
                               onClick={() => onSubmitReview(opt.value)}
                               aria-label={`${opt.label}: ${opt.description} Press ${opt.key}`}
                               className={`${opt.bgClass} ${opt.primary ? "!px-6" : ""} min-h-11 focus:ring-2 focus:ring-offset-2 focus:ring-current focus:outline-none`}
@@ -1535,13 +1610,13 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
                             <Button
                               size="small"
                               type="primary"
-                              loading={reviewMutation.isPending}
-                              onClick={handleRetryFailedReview}
+                              loading={reviewRun.isPending}
+                              onClick={reviewRun.canRestart ? handleRestartReviewSession : handleRetryFailedReview}
                               data-testid="flashcards-review-retry-button"
                             >
-                              {t("option:flashcards.retryAction", {
-                                defaultValue: "Retry"
-                              })}
+                              {reviewRun.canRestart
+                                ? t("option:flashcards.restartSessionAction", { defaultValue: "Start new session" })
+                                : t("option:flashcards.retryAction", { defaultValue: "Retry" })}
                             </Button>
                             {reviewFailure.canReload && (
                               <Button
@@ -1656,6 +1731,8 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
           </div>
         </Card>
       ) : (
+        !canShowAllDeckDashboard && !isReviewCardLoading && !isCramQueueLoading &&
+        (!isCramMode || cramQueueQuery.isSuccess) &&
         <Card data-testid="flashcards-review-empty-card">
           <Empty
             description={
@@ -1663,7 +1740,7 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
                 ? t("option:flashcards.noCardsYet", {
                     defaultValue: "No flashcards yet"
                   })
-                : isCramMode && cramTagFilter
+                : isCramMode && cramTagFilter && !hasCramPracticeCards
                   ? t("option:flashcards.cramNoCardsForTag", {
                       defaultValue: "No cards match this cram tag filter."
                     })
@@ -1713,12 +1790,6 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
                             {t("option:flashcards.onboardingStepRate", {
                               defaultValue:
                                 "Rate recall with Again/Hard/Good/Easy so the next review is scheduled automatically."
-                            })}
-                          </li>
-                          <li className="text-text-muted">
-                            {t("option:flashcards.onboardingStepLlmNote", {
-                              defaultValue:
-                                "Card generation and the study assistant require an LLM provider (configure in Settings)."
                             })}
                           </li>
                         </ol>
@@ -1775,7 +1846,10 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
                         "Get started by creating cards, importing a deck, or generating flashcards from your content."
                     })}
                   </Text>
-                  <Space>
+                  <div
+                    className="flex flex-wrap justify-center gap-2"
+                    data-testid="flashcards-review-empty-actions"
+                  >
                     <Button
                       type="primary"
                       onClick={onNavigateToCreate}
@@ -1794,14 +1868,14 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
                       })}
                     </Button>
                     <Button
-                      onClick={onNavigateToImport}
+                      onClick={onNavigateToGenerate ?? onNavigateToImport}
                       data-testid="flashcards-review-empty-generate-cta"
                     >
                       {t("option:flashcards.generateFromTextCta", {
                         defaultValue: "Generate from text"
                       })}
                     </Button>
-                  </Space>
+                  </div>
                 </>
               ) : (
                 <>
@@ -1814,11 +1888,12 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
                           {isCramMode
                             ? t("option:flashcards.reviewedThisCramSession", {
                                 defaultValue:
-                                  "{{count}} cards practiced in this cram session",
+                                  "{count, plural, one {# card practiced in this cram session} other {# cards practiced in this cram session}}",
                                 count: reviewedCount
                               })
                             : t("option:flashcards.reviewedThisSession", {
-                                defaultValue: "{{count}} cards reviewed this session",
+                                defaultValue:
+                                  "{count, plural, one {# card reviewed this session} other {# cards reviewed this session}}",
                                 count: reviewedCount
                               })}
                         </Text>
@@ -1854,8 +1929,8 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
                           <Text type="secondary" className="text-xs mt-1 block">
                             {nextDueAbsoluteLabel ?? nextDueInfo.nextDueAt}
                             {" · "}
-                            {t("option:flashcards.nextDueCardCount", {
-                              defaultValue: "{{count}} cards due",
+                            {t("option:flashcards.nextDueHourCount", {
+                              defaultValue: "{{count}} cards due within the following hour",
                               count: nextDueInfo.cardsDue
                             })}
                           </Text>
@@ -1869,9 +1944,9 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
                       )}
                       {nextDueInfo.isCapped && (
                         <Text type="secondary" className="text-xs mt-2 block">
-                          {t("option:flashcards.nextDueCapped", {
+                          {t("option:flashcards.nextDueScanLimited", {
                             defaultValue:
-                              "Next review is beyond the first {{count}} cards. Narrow filters to improve the estimate.",
+                              "Estimate based on the first {{count}} cards. The count may be incomplete. Narrow filters to improve the estimate.",
                             count: nextDueInfo.scanned
                           })}
                         </Text>
@@ -1886,7 +1961,8 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
                         type="primary"
                         onClick={() => {
                           setReviewMode("cram")
-                          setCramQueueIndex(0)
+                          setPracticedCramCardIds(new Set())
+                          setReviewedCount(0)
                           setSelectedStudySessionId(null)
                         }}
                         data-testid="flashcards-review-practice-again"
@@ -1901,6 +1977,16 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
                         defaultValue: "Create card"
                       })}
                     </Button>
+                    {reviewDeckId != null && onNavigateToManageDeck && (
+                      <Button
+                        onClick={() => onNavigateToManageDeck(reviewDeckId)}
+                        data-testid="flashcards-review-manage-deck"
+                      >
+                        {t("option:flashcards.manageDeckCards", {
+                          defaultValue: "Manage deck/cards"
+                        })}
+                      </Button>
+                    )}
                     {reviewDeckId != null && (
                       <Button
                         onClick={() => {
@@ -1924,7 +2010,7 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
                   {activeReviewSessionId != null && (
                     <Button
                       type="default"
-                      loading={endReviewSessionMutation.isPending}
+                      loading={reviewRun.isPending}
                       onClick={() => {
                         void completeReviewSession("manual")
                       }}
@@ -1957,7 +2043,6 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
           selectedSessionId={selectedStudySessionId}
           onOpenSession={(sessionId) => {
             setSelectedStudySessionId(sessionId)
-            setActiveReviewSessionId(null)
           }}
           isActive={isActive}
         />

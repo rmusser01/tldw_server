@@ -2,13 +2,17 @@
  * AnswerPanel - Displays generated answer with inline citations
  */
 
+import { hasLowMeasuredRelevance } from "./sourceListUtils"
+
 import React, { type ReactNode, useEffect, useMemo, useRef, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { Sparkles, AlertCircle, Loader2, ThumbsUp, ThumbsDown } from "lucide-react"
 import { useKnowledgeQA } from "./KnowledgeQAProvider"
 import { cn } from "@/libs/utils"
 import { getFeedbackSessionId, submitExplicitFeedback } from "@/services/feedback"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { useNavigate } from "react-router-dom"
+import { useHomeMilestoneScope } from "@/hooks/useHomeMilestoneScope"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import {
@@ -170,10 +174,13 @@ function sourceHealthNeedsAttention(
 }
 
 export function AnswerPanel({ className }: AnswerPanelProps) {
+  const { t } = useTranslation(["knowledge", "sidepanel"])
   const {
     answer,
     answerTrustState = "unknown_trust",
     answerTrustReasonCodes = [],
+    answerEvidenceOrigin = null,
+    isAuthorityCurrent,
     citations,
     isSearching,
     error,
@@ -181,18 +188,22 @@ export function AnswerPanel({ className }: AnswerPanelProps) {
     focusedSourceIndex = null,
     results,
     searchDetails,
+    completedGenerationEnabled = null,
+    search,
     query = "",
+    resultQuery,
+    lastSearchScope,
     currentThreadId = null,
     messages = [],
     setSettingsPanelOpen,
     updateSetting,
-    preset,
     settings,
     rerunWithTokenLimit,
     retrySync,
     sourceHealth,
     expertMode = false,
   } = useKnowledgeQA()
+  const answeredQuery = resultQuery === undefined ? query : resultQuery ?? ""
   const [isExpanded, setIsExpanded] = useState(false)
   const [answerFeedback, setAnswerFeedback] = useState<"up" | "down" | null>(null)
   const [answerFeedbackSubmitting, setAnswerFeedbackSubmitting] = useState(false)
@@ -212,6 +223,7 @@ export function AnswerPanel({ className }: AnswerPanelProps) {
   const activeAnswerSessionKeyRef = useRef("")
   const messageApi = useAntdMessage()
   const navigate = useNavigate()
+  const ownerScope = useHomeMilestoneScope()
 
   // Get cited indices for highlighting
   const citedIndices = useMemo(() => citations.map((c) => c.index), [citations])
@@ -277,9 +289,11 @@ export function AnswerPanel({ className }: AnswerPanelProps) {
         generationProvider: settings?.generation_provider,
         generationModel: settings?.generation_model,
         sourceHealthCaveatCount,
+        sourceStatus: searchDetails?.sourceStatus,
         trustState: answerTrustState,
-      }),
+      }, t),
     [
+      t,
       answerTrustState,
       citations.length,
       results.length,
@@ -290,6 +304,7 @@ export function AnswerPanel({ className }: AnswerPanelProps) {
       settings?.generation_provider,
       settings?.sources,
       sourceHealthCaveatCount,
+      searchDetails?.sourceStatus,
     ]
   )
   const lowConfidenceRecovery = useMemo(() => {
@@ -322,15 +337,7 @@ export function AnswerPanel({ className }: AnswerPanelProps) {
     }
 
     const threshold = settings?.strip_min_relevance ?? 0.3
-    const hasScoredResults = results.some(
-      (result: { score?: number }) => typeof result.score === "number"
-    )
-    const allLowRelevance =
-      hasScoredResults &&
-      results.every(
-        (result: { score?: number }) =>
-          typeof result.score === "number" && result.score < threshold
-      )
+    const allLowRelevance = hasLowMeasuredRelevance(results, threshold)
     const uncitedAnswer = citations.length === 0 || groundingCoverage?.percent === 0
     const weakVerification = faithfulnessDescriptor?.label === "Weak"
 
@@ -436,7 +443,7 @@ export function AnswerPanel({ className }: AnswerPanelProps) {
       await submitExplicitFeedback({
         conversation_id: currentThreadId || undefined,
         message_id: latestAssistantMessageId || undefined,
-        query: query?.trim() || undefined,
+        query: answeredQuery.trim() || undefined,
         feedback_type: "helpful",
         helpful: thumb === "up",
         feedback_id: searchDetails?.feedbackId || undefined,
@@ -512,20 +519,40 @@ export function AnswerPanel({ className }: AnswerPanelProps) {
   }
 
   const handleOpenInWorkspace = async () => {
-    if (workspaceHandoffPending) return
+    if (workspaceHandoffPending || !ownerScope || !isAuthorityCurrent()) return
 
     const requestSessionKey = answerSessionKey
     setWorkspaceHandoffPending(true)
     try {
       const payload = buildKnowledgeQaWorkspacePrefill({
         threadId: currentThreadId,
-        query,
+        query: answeredQuery,
         answer: normalizedAnswer,
         citations: citations.map((citation) => citation.index),
         results,
+        answerTrustState,
+        answerEvidenceOrigin,
+        answerTrustReasonCodes,
+        scope: lastSearchScope ? {
+          sources: lastSearchScope.sources, include_media_ids: lastSearchScope.includeMediaIds,
+          include_note_ids: lastSearchScope.includeNoteIds, collection_id: lastSearchScope.collectionId,
+          keyword_filter: lastSearchScope.keywordFilter, enable_web_fallback: lastSearchScope.webFallback,
+        } : settings
+          ? {
+              sources: settings.sources,
+              include_media_ids: settings.include_media_ids,
+              include_note_ids: settings.include_note_ids,
+              collection_id: settings.collection_id,
+              keyword_filter: settings.keyword_filter,
+              enable_web_fallback: settings.enable_web_fallback,
+            }
+          : undefined,
       })
-      await queueResearchWorkspacePrefill(payload)
-      if (activeAnswerSessionKeyRef.current !== requestSessionKey) {
+      await queueResearchWorkspacePrefill(payload, ownerScope)
+      if (
+        !isAuthorityCurrent() ||
+        activeAnswerSessionKeyRef.current !== requestSessionKey
+      ) {
         return
       }
       void trackKnowledgeQaSearchMetric({
@@ -533,18 +560,23 @@ export function AnswerPanel({ className }: AnswerPanelProps) {
         source_count: results.length,
       })
       navigate("/research-workspace")
-    } catch (error) {
-      if (activeAnswerSessionKeyRef.current !== requestSessionKey) {
+    } catch {
+      if (
+        !isAuthorityCurrent() ||
+        activeAnswerSessionKeyRef.current !== requestSessionKey
+      ) {
         return
       }
-      console.error("Failed to open workspace with Knowledge QA context:", error)
       messageApi.open({
         type: "error",
         content: "Unable to open Workspace right now.",
         duration: 3,
       })
     } finally {
-      if (activeAnswerSessionKeyRef.current === requestSessionKey) {
+      if (
+        isAuthorityCurrent() &&
+        activeAnswerSessionKeyRef.current === requestSessionKey
+      ) {
         setWorkspaceHandoffPending(false)
       }
     }
@@ -629,26 +661,6 @@ export function AnswerPanel({ className }: AnswerPanelProps) {
     }
   }
 
-  const loadingStageLabel = useMemo(() => {
-    if (loadingElapsedSeconds < 5) return "Searching documents..."
-    if (loadingElapsedSeconds < 10) return "Reranking results..."
-    if (loadingElapsedSeconds < 20) return "Generating answer..."
-    return "Verifying citations..."
-  }, [loadingElapsedSeconds])
-
-  const presetLatencyHint = useMemo(() => {
-    if (preset === "fast") {
-      return "Fast preset usually completes in a few seconds."
-    }
-    if (preset === "balanced") {
-      return "Balanced preset typically completes within about 10 seconds."
-    }
-    if (preset === "thorough") {
-      return "Deep preset may take up to 30 seconds."
-    }
-    return "Custom preset timing varies with your settings."
-  }, [preset])
-
   // Loading state
   if (isSearching && !normalizedAnswer) {
     return (
@@ -657,13 +669,15 @@ export function AnswerPanel({ className }: AnswerPanelProps) {
           <Loader2 className="w-5 h-5 animate-spin text-primary" />
           <div>
             <p className="font-medium">
-              {loadingStageLabel}{" "}
+              {t("answerPanel.loading", { defaultValue: "Working on your question..." })}{" "}
               {loadingElapsedSeconds > 0 && (
                 <span className="text-text-muted">({loadingElapsedSeconds}s)</span>
               )}
             </p>
             <p className="text-sm text-text-muted">
-              {presetLatencyHint}
+              {t("answerPanel.modelReadiness", {
+                defaultValue: "Response time depends on your sources and model readiness.",
+              })}
             </p>
           </div>
         </div>
@@ -720,7 +734,29 @@ export function AnswerPanel({ className }: AnswerPanelProps) {
       )
     }
 
-    // Results but no generated answer
+    // Unknown legacy request settings must not be mistaken for disabled generation.
+    if (completedGenerationEnabled !== false) {
+      return (
+        <div className={cn("p-6 rounded-xl bg-warn/10 border border-warn/25", className)}>
+          <p className="font-medium text-text">No generated answer</p>
+          <p className="mt-1 text-sm text-text-muted">
+            {completedGenerationEnabled === true
+              ? "This search requested an answer, but no answer was returned. Your retrieved sources are still available. Retry the search or choose another answer model."
+              : "No generated answer is available for this result. Review generation settings and search again. Your retrieved sources are still available."}
+          </p>
+          <div className="mt-2 flex gap-2">
+            <button type="button" onClick={() => { void search() }} className="rounded-md border border-primary/30 bg-primary/10 px-2 py-1 text-xs font-medium text-primary">
+              Retry search
+            </button>
+            <button type="button" onClick={() => setSettingsPanelOpen(true)} className="rounded-md border border-border px-2 py-1 text-xs font-medium">
+              Review generation settings
+            </button>
+          </div>
+        </div>
+      )
+    }
+
+    // Generation was deliberately disabled for the completed request.
     return (
       <div className={cn("p-6 rounded-xl bg-muted/30 border border-border", className)}>
         <div className="flex items-start gap-3">
@@ -874,14 +910,18 @@ export function AnswerPanel({ className }: AnswerPanelProps) {
               onClick={() => {
                 void handleOpenInWorkspace()
               }}
-              disabled={workspaceHandoffPending}
+              disabled={workspaceHandoffPending || !ownerScope}
               className={cn(
                 "rounded-md border px-2 py-1 text-xs transition-colors",
                 "border-border bg-surface text-text-subtle hover:bg-hover hover:text-text",
                 workspaceHandoffPending && "opacity-60 cursor-not-allowed"
               )}
             >
-              {workspaceHandoffPending ? "Opening..." : "Continue in editor"}
+              {workspaceHandoffPending
+                ? "Opening..."
+                : t("knowledge:continueInResearchWorkspace", {
+                    defaultValue: "Continue in Research Workspace",
+                  })}
             </button>
           </div>
         </div>

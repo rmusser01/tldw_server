@@ -1,13 +1,20 @@
 import React from "react"
 import { Button, Form, Input, InputNumber, Modal, Select } from "antd"
-import type { FormInstance, InputRef } from "antd"
+import type { FormInstance, FormProps, InputRef } from "antd"
 import { ChevronDown, ChevronUp } from "lucide-react"
 import type { TFunction } from "i18next"
 import type { CharacterField } from "@/services/character-generation"
 import { CHARACTER_PROMPT_PRESETS } from "@/data/character-prompt-presets"
 import { AvatarField, extractAvatarValues } from "./AvatarField"
+import {
+  CharacterExpressionImagesSection,
+  CharacterExpressionImagesValidationItem
+} from "./CharacterExpressionImagesSection"
 import { CharacterPreview } from "./CharacterPreview"
 import { GenerateFieldButton } from "./GenerateFieldButton"
+import { VisualIdentityPackPanel } from "@/components/Common/VisualIdentity/VisualIdentityPackPanel"
+import { expressionRowsFromExtensions } from "./character-expression-images"
+import { Alert as DesignSystemAlert } from "@/components/ui/primitives/Alert"
 import {
   MAX_NAME_LENGTH,
   SYSTEM_PROMPT_EXAMPLE,
@@ -28,6 +35,8 @@ export type CharacterEditorFormProps = {
   worldBookFieldContext: {
     options: CharacterWorldBookOption[]
     loading: boolean
+    error?: boolean
+    retry?: () => void
     editCharacterNumericId: number | null
   }
   isSubmitting: boolean
@@ -91,6 +100,50 @@ export const CharacterEditorForm: React.FC<CharacterEditorFormProps> = ({
   createNameRef,
   editNameRef,
 }) => {
+  const editorInitialValues = React.useMemo(
+    () => ({
+      ...initialValues,
+      expression_images:
+        initialValues?.expression_images ??
+        expressionRowsFromExtensions(initialValues?.extensions ?? {})
+    }),
+    [initialValues]
+  )
+
+  const handleFinishFailed = React.useCallback<NonNullable<FormProps["onFinishFailed"]>>(
+    (errorInfo) => {
+      const hasExpressionImageError = errorInfo.errorFields.some((field) => {
+        const rootName = field.name[0]
+        return (
+          rootName === "_expression_images_validation" ||
+          rootName === "expression_images"
+        )
+      })
+
+      if (!hasExpressionImageError) return
+
+      setShowAdvanced(true)
+      setAdvancedSections((current) => ({ ...current, metadata: true }))
+      const scrollToExpressionImages = () => {
+        const expressionRows = form.getFieldValue("expression_images")
+        const firstRowIndex = Array.isArray(expressionRows) && expressionRows.length > 0
+          ? 0
+          : undefined
+        const targetField = firstRowIndex === undefined
+          ? "_expression_images_validation"
+          : ["expression_images", firstRowIndex, "state"]
+
+        form.scrollToField(targetField, { block: "center" })
+      }
+      if (typeof window.requestAnimationFrame === "function") {
+        window.requestAnimationFrame(scrollToExpressionImages)
+      } else {
+        scrollToExpressionImages()
+      }
+    },
+    [form, setAdvancedSections, setShowAdvanced]
+  )
+
   const promptPresetOptions = React.useMemo(
     () =>
       CHARACTER_PROMPT_PRESETS.map((preset) => ({
@@ -224,6 +277,7 @@ export const CharacterEditorForm: React.FC<CharacterEditorFormProps> = ({
           ]}
         >
           <Input.TextArea
+            className="mb-6"
             autoSize={{ minRows: 3, maxRows: 8 }}
             showCount
             maxLength={2000}
@@ -376,6 +430,7 @@ export const CharacterEditorForm: React.FC<CharacterEditorFormProps> = ({
                       ]}
                     >
                       <Input.TextArea
+                        className="mb-6"
                         autoSize={{ minRows: 2, maxRows: 6 }}
                         showCount
                         maxLength={1000}
@@ -486,6 +541,7 @@ export const CharacterEditorForm: React.FC<CharacterEditorFormProps> = ({
         })}
       >
         <Input.TextArea
+          className="mb-6"
           autoSize={{ minRows: 2, maxRows: 6 }}
           placeholder={t("settings:manageCharacters.form.greeting.placeholder", {
             defaultValue:
@@ -532,7 +588,7 @@ export const CharacterEditorForm: React.FC<CharacterEditorFormProps> = ({
   const renderTagsField = React.useCallback(
     () => (
       <Form.Item
-        name="tags"
+        htmlFor="tags"
         label={
           <span>
             {t("settings:manageCharacters.tags.label", {
@@ -794,6 +850,7 @@ export const CharacterEditorForm: React.FC<CharacterEditorFormProps> = ({
                   })}
                 >
                   <Input.TextArea
+                    className="mb-6"
                     autoSize={{ minRows: 2, maxRows: 6 }}
                     showCount
                     maxLength={2000}
@@ -961,6 +1018,7 @@ export const CharacterEditorForm: React.FC<CharacterEditorFormProps> = ({
                       label: worldBook.name,
                     }))}
                     loading={worldBookOptionsLoading}
+                    disabled={worldBookOptionsLoading || worldBookFieldContext.error}
                   />
                 </Form.Item>
                 {mode === "edit" && worldBookEditCharacterNumericId == null ? (
@@ -971,19 +1029,44 @@ export const CharacterEditorForm: React.FC<CharacterEditorFormProps> = ({
                     })}
                   </div>
                 ) : null}
-                <div className="rounded-md border border-dashed border-border px-3 py-2">
-                  <p className="text-xs font-medium text-text">
-                    {t("settings:manageCharacters.form.moodImages.placeholderTitle", {
-                      defaultValue: "Mood images (coming soon)",
-                    })}
-                  </p>
-                  <p className="mt-1 text-xs text-text-muted">
-                    {t("settings:manageCharacters.form.moodImages.placeholderBody", {
-                      defaultValue:
-                        "Per-mood image variants are planned but not yet available in the character editor.",
-                    })}
-                  </p>
-                </div>
+                {mode === "edit" && worldBookEditCharacterNumericId != null ? (
+                  <VisualIdentityPackPanel
+                    actorKind="character"
+                    actorId={worldBookEditCharacterNumericId}
+                    actorName={String(form.getFieldValue("name") || initialValues?.name || "")}
+                  />
+                ) : (
+                  <div className="rounded-md border border-dashed border-border px-3 py-2">
+                    <p className="text-xs font-medium text-text">
+                      {t("settings:manageCharacters.form.expressionPacks.unsavedTitle", {
+                        defaultValue: "Expression packs available after save",
+                      })}
+                    </p>
+                    <p className="mt-1 text-xs text-text-muted">
+                      {t("settings:manageCharacters.form.expressionPacks.unsavedBody", {
+                        defaultValue:
+                          "Save this character before importing or binding expression packs.",
+                      })}
+                    </p>
+                  </div>
+                )}
+                <Form.Item
+                  noStyle
+                  shouldUpdate={(prev, cur) =>
+                    prev?.name !== cur?.name ||
+                    prev?.description !== cur?.description ||
+                    prev?.avatar !== cur?.avatar ||
+                    prev?.extensions !== cur?.extensions
+                  }
+                >
+                  {({ getFieldValue }) => (
+                    <CharacterExpressionImagesSection
+                      characterName={getFieldValue("name")}
+                      characterDescription={getFieldValue("description")}
+                      baseAvatar={getFieldValue("avatar")}
+                    />
+                  )}
+                </Form.Item>
               </>
             )}
           </div>
@@ -997,6 +1080,7 @@ export const CharacterEditorForm: React.FC<CharacterEditorFormProps> = ({
     form,
     generatingField,
     handleGenerateField,
+    initialValues,
     isGenerating,
     mode,
     renderAlternateGreetingsField,
@@ -1011,19 +1095,48 @@ export const CharacterEditorForm: React.FC<CharacterEditorFormProps> = ({
     <Form
       layout="vertical"
       form={form}
-      initialValues={initialValues}
+      initialValues={editorInitialValues}
       className="space-y-3"
       onValuesChange={(_, allValues) => {
         onValuesChange(allValues)
       }}
-      onFinish={onFinish}
+      onFinish={(values) => {
+        if (worldBookFieldContext.loading || worldBookFieldContext.error) {
+          const { world_book_ids: _unknownAttachments, ...mainFields } = values
+          onFinish(mainFields)
+        } else {
+          onFinish(values)
+        }
+      }}
+      onFinishFailed={handleFinishFailed}
     >
+      {worldBookFieldContext.error ? (
+        <DesignSystemAlert
+          variant="warning"
+          title={t("settings:manageCharacters.worldBooks.loadFailed", {
+            defaultValue: "Failed to load world books",
+          })}
+          action={worldBookFieldContext.retry ? {
+            label: t("settings:manageCharacters.worldBooks.retry", {
+              defaultValue: "Retry world books",
+            }),
+            onClick: worldBookFieldContext.retry,
+            loading: worldBookFieldContext.loading,
+          } : undefined}
+        >
+          {t("settings:manageCharacters.worldBooks.saveWithoutAttachments", {
+            defaultValue:
+              "You can save other changes; world-book attachments will remain unchanged. Retry to edit attachments.",
+          })}
+        </DesignSystemAlert>
+      ) : null}
       {renderNameField()}
       {renderSystemPromptField()}
       {renderGreetingField()}
       {renderDescriptionField()}
       {renderTagsField()}
       {renderAvatarField()}
+      <CharacterExpressionImagesValidationItem />
       {renderAdvancedFields()}
 
       <button

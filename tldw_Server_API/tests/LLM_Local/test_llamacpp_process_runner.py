@@ -1,19 +1,27 @@
+"""Managed process lifecycle, launch configuration and snapshot ownership tests."""
+
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Exceptions import ServerError
-from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Schemas import LlamaCppConfig
 from tldw_Server_API.app.core.Local_LLM.llamacpp_process_runner import LlamaCppProcessRunner
 from tldw_Server_API.app.core.Local_LLM.llamacpp_runtime_models import (
     LlamaCppPortPolicy,
     LlamaCppProfile,
     LlamaCppRuntimeState,
+)
+from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Exceptions import ServerError
+from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Schemas import LlamaCppConfig
+
+pytestmark = pytest.mark.unit
+requires_posix_snapshots = pytest.mark.skipif(
+    not hasattr(os, "O_NOFOLLOW"), reason="secure snapshots require POSIX confinement"
 )
 
 
@@ -83,6 +91,13 @@ def make_model(config: LlamaCppConfig, name: str = "model.gguf") -> Path:
     return model_path
 
 
+def test_runner_uses_shared_server_arg_formatter_map() -> None:
+    from tldw_Server_API.app.core.Local_LLM import llamacpp_process_runner as runner_module
+    from tldw_Server_API.app.core.Local_LLM.llamacpp_server_args import server_arg_formatters
+
+    assert runner_module._server_arg_formatters is server_arg_formatters
+
+
 def profile(
     profile_id: str,
     *,
@@ -115,10 +130,411 @@ def test_runner_reports_defined_before_first_start(tmp_path: Path):
     assert runtime.warnings == []
 
 
+@pytest.mark.parametrize("configured_timeout", [None, 2.0])
+async def test_runner_permits_observed_cold_start_and_retains_explicit_short_timeout(
+    tmp_path, monkeypatch, configured_timeout
+):
+    from tldw_Server_API.app.core.Local_LLM import llamacpp_process_runner as module
+
+    values = make_config(tmp_path).model_dump()
+    values.pop("readiness_timeout")
+    if configured_timeout is not None:
+        values["readiness_timeout"] = configured_timeout
+    config = LlamaCppConfig(**values)
+    runner = LlamaCppProcessRunner(config, "cold-start")
+    child = FakeProcess(77777)
+
+    async def spawn(*args, **kwargs):
+        return child
+
+    async def observed_readiness(*args, timeout_total, **kwargs):
+        # Real C10 model became ready in58.903s; retain at least15s of the120s cap for cleanup.
+        return 58.903 <= timeout_total <= 105
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(module, "wait_for_http_ready", observed_readiness)
+    monkeypatch.setattr(runner, "_is_port_free", lambda *args: True)
+    monkeypatch.setattr(runner, "_signal_managed_process_group", lambda *args: child.terminate())
+    try:
+        if configured_timeout is None:
+            runtime = await runner.start(make_model(config), profile("cold-start"))
+            assert runtime.state == LlamaCppRuntimeState.RUNNING  # nosec B101 -- observed cold readiness must fit the default budget.
+        else:
+            with pytest.raises(ServerError, match="failed to start or become ready"):
+                await runner.start(make_model(config), profile("cold-start"))
+    finally:
+        await runner.stop()
+
+
+@requires_posix_snapshots
+def test_full_cache_changes_snapshot_identity_but_false_matches_omitted(tmp_path):
+    from tldw_Server_API.app.core.Local_LLM.llamacpp_snapshot_compatibility import (
+        build_fingerprint,
+        compare_fingerprints,
+    )
+
+    config = make_config(tmp_path)
+    model = make_model(config, "arbitrary-text-model.gguf")
+    runner = LlamaCppProcessRunner(config, profile_id="cache-options")
+    identities = []
+    for args in ({}, {"swa_full": False}, {"swa_full": True}):
+        command = runner._build_command(config.executable_path, model, "127.0.0.1", 8181, args)
+        identities.append(
+            build_fingerprint(
+                model=model, executable=config.executable_path, effective_options=command[7:], adapters=[]
+            )
+        )
+    assert compare_fingerprints(identities[0], identities[1]) == []
+    assert compare_fingerprints(identities[0], identities[2]) == ["effective_options_sha256"]
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "127.0.0.2", "::1", "[::1]"])
+@requires_posix_snapshots
+async def test_snapshot_launch_generations_and_private_working_path(tmp_path, monkeypatch, host):
+    from tldw_Server_API.app.core.Local_LLM import llamacpp_process_runner as module
+    from tldw_Server_API.app.core.Local_LLM.llamacpp_snapshot_store import SnapshotStore
+
+    config = make_config(tmp_path)
+    model = make_model(config)
+    commands = []
+
+    async def spawn(*args, **kwargs):
+        commands.append(list(args))
+        return FakeProcess(5000 + len(commands))
+
+    async def ready(*args, **kwargs):
+        return True
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(module, "wait_for_http_ready", ready)
+    runner = LlamaCppProcessRunner(config, "one")
+    monkeypatch.setattr(runner, "_is_port_free", lambda *args: True)
+    with SnapshotStore(tmp_path / "snapshots") as store:
+        runner.snapshot_store = store
+        enabled = profile("one", host=host).model_copy(update={"snapshots_enabled": True})
+        first = await runner.start(model, enabled)
+        assert first.launch_generation
+        first_path = runner.snapshot_working
+        assert commands[0][-3:] == ["--slots", "--slot-save-path", str(first_path)]
+        assert str(first_path) not in runner.status().resolved_args
+        await runner.stop()
+        second = await runner.start(model, enabled)
+        assert second.launch_generation != first.launch_generation
+        assert runner.snapshot_working != first_path
+        await runner.stop()
+
+
+@pytest.mark.parametrize("failure", ["fingerprint", "logs", "spawn"])
+@requires_posix_snapshots
+async def test_failed_snapshot_restart_removes_only_unspawned_launch(tmp_path, monkeypatch, failure):
+    from tldw_Server_API.app.core.Local_LLM import llamacpp_process_runner as module
+    from tldw_Server_API.app.core.Local_LLM.llamacpp_snapshot_store import SnapshotStore
+
+    config = make_config(tmp_path)
+    model = make_model(config)
+    runner = LlamaCppProcessRunner(config, "one")
+    monkeypatch.setattr(runner, "_is_port_free", lambda *args: True)
+
+    async def spawn(*args, **kwargs):
+        return FakeProcess(5000)
+
+    async def ready(*args, **kwargs):
+        return True
+
+    def fail(*args, **kwargs):
+        raise ServerError("injected startup failure")
+
+    async def fail_spawn(*args, **kwargs):
+        fail()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(module, "wait_for_http_ready", ready)
+    with SnapshotStore(tmp_path / "snapshots") as store:
+        runner.snapshot_store = store
+        enabled = profile("one").model_copy(update={"snapshots_enabled": True})
+        await runner.start(model, enabled)
+        prior_path = runner.snapshot_working
+        await runner.stop()
+        if failure == "fingerprint":
+            monkeypatch.setattr(module, "build_fingerprint", fail)
+        elif failure == "logs":
+            monkeypatch.setattr(runner, "_open_log_targets", fail)
+        else:
+            monkeypatch.setattr(asyncio, "create_subprocess_exec", fail_spawn)
+        with pytest.raises(ServerError, match="injected startup failure"):
+            await runner.start(model, enabled)
+        assert list(prior_path.parent.iterdir()) == [prior_path]
+
+
+@requires_posix_snapshots
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_failed_snapshot_cleanup_still_closes_startup_log(tmp_path, monkeypatch, cancel):
+    from tldw_Server_API.app.core.Local_LLM.llamacpp_snapshot_store import (
+        SnapshotStorageUnavailableError,
+        SnapshotStore,
+    )
+
+    config = make_config(tmp_path, log_output_file=tmp_path / "runtime.log")
+    model = make_model(config)
+    runner = LlamaCppProcessRunner(config, "one")
+    monkeypatch.setattr(runner, "_is_port_free", lambda *args: True)
+    root = tmp_path / "snapshots"
+    handles = []
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def fail_spawn(*args, **kwargs):
+        handles.append(kwargs["stdout"])
+        root.rename(tmp_path / "original-snapshots")
+        root.mkdir()
+        if cancel:
+            entered.set()
+            await release.wait()
+        raise ServerError("injected spawn failure")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fail_spawn)
+    with SnapshotStore(root) as store:
+        runner.snapshot_store = store
+        enabled = profile("one").model_copy(update={"snapshots_enabled": True})
+        if cancel:
+            task = asyncio.create_task(runner.start(model, enabled))
+            await asyncio.wait_for(entered.wait(), 2)
+            task.cancel("injected spawn cancellation")
+            release.set()
+            with pytest.raises(asyncio.CancelledError, match="injected spawn cancellation") as raised:
+                await task
+            assert isinstance(raised.value.__cause__, SnapshotStorageUnavailableError)
+        else:
+            with pytest.raises(SnapshotStorageUnavailableError):
+                await runner.start(model, enabled)
+        assert handles[0].closed
+        assert runner.status().state != LlamaCppRuntimeState.STARTING
+
+
+@pytest.mark.parametrize("phase", ["directory", "fingerprint", "spawn", "readiness"])
+@requires_posix_snapshots
+async def test_snapshot_start_cancellation_keeps_only_child_owned_directory(tmp_path, monkeypatch, phase):
+    import threading
+
+    from tldw_Server_API.app.core.Local_LLM import llamacpp_process_runner as module
+    from tldw_Server_API.app.core.Local_LLM.llamacpp_snapshot_store import SnapshotStore
+
+    config = make_config(tmp_path)
+    model = make_model(config)
+    runner = LlamaCppProcessRunner(config, "one")
+    monkeypatch.setattr(runner, "_is_port_free", lambda *args: True)
+    entered = asyncio.Event()
+    release_thread = threading.Event()
+    release_spawn = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    child = FakeProcess(5000)
+
+    async def spawn(*args, **kwargs):
+        if phase == "spawn":
+            entered.set()
+            await release_spawn.wait()
+        return child
+
+    async def ready(*args, **kwargs):
+        if phase == "readiness":
+            entered.set()
+            await asyncio.Event().wait()
+        return True
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(module, "wait_for_http_ready", ready)
+    with SnapshotStore(tmp_path / "snapshots") as store:
+        runner.snapshot_store = store
+        original_directory = store.launch_directory
+        original_fingerprint = module.build_fingerprint
+        directories = []
+
+        def directory(*args, **kwargs):
+            result = original_directory(*args, **kwargs)
+            directories.append(result)
+            if phase == "directory" and len(directories) == 1:
+                loop.call_soon_threadsafe(entered.set)
+                assert release_thread.wait(5)
+            return result
+
+        def fingerprint(*args, **kwargs):
+            result = original_fingerprint(*args, **kwargs)
+            if phase == "fingerprint":
+                loop.call_soon_threadsafe(entered.set)
+                assert release_thread.wait(5)
+            return result
+
+        monkeypatch.setattr(store, "launch_directory", directory)
+        monkeypatch.setattr(module, "build_fingerprint", fingerprint)
+        enabled = profile("one").model_copy(update={"snapshots_enabled": True})
+        task = asyncio.create_task(runner.start(model, enabled))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            task.cancel()
+            release_thread.set()
+            release_spawn.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            if phase in {"spawn", "readiness"}:
+                assert directories[0].exists()
+                # Retain the generation directory and reaped child for supervisor cleanup.
+                assert runner.snapshot_process is child
+                assert runner.status().pid is None
+                assert child.returncode is not None
+                await runner.stop()
+            else:
+                assert not directories[0].exists()
+        finally:
+            release_thread.set()
+            release_spawn.set()
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize(
+    "host", ["0.0.0.0", "::", "[::]", "192.168.1.10", "8.8.8.8", "2001:db8::1", "localhost", "example.com"]
+)
+@requires_posix_snapshots
+async def test_snapshot_launch_rejects_non_loopback_before_spawn(tmp_path, monkeypatch, host):
+    from tldw_Server_API.app.core.Local_LLM import llamacpp_process_runner as module
+    from tldw_Server_API.app.core.Local_LLM.llamacpp_snapshot_store import SnapshotStore
+
+    config = make_config(tmp_path)
+    runner = LlamaCppProcessRunner(config, "one")
+    commands = []
+
+    async def spawn(*args, **kwargs):
+        commands.append(args)
+        return FakeProcess(5000)
+
+    async def ready(*args, **kwargs):
+        return True
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(module, "wait_for_http_ready", ready)
+    monkeypatch.setattr(runner, "_is_port_free", lambda *args: True)
+    with SnapshotStore(tmp_path / "snapshots") as store:
+        runner.snapshot_store = store
+        with pytest.raises(ServerError, match="loopback"):
+            await runner.start(
+                make_model(config), profile("one", host=host).model_copy(update={"snapshots_enabled": True})
+            )
+        assert commands == []
+
+
+async def test_runner_and_api_import_without_fcntl(tmp_path):
+    # A fresh interpreter catches the transitive import regression even when
+    # this pytest process has already imported the POSIX snapshot store.
+    script = """
+import sys
+sys.modules['fcntl'] = None
+from pathlib import Path
+from tldw_Server_API.app.core.Local_LLM.llamacpp_process_runner import LlamaCppProcessRunner
+from tldw_Server_API.app.api.v1.endpoints.llamacpp import router
+from tldw_Server_API.app.core.Local_LLM.llamacpp_snapshot_store import SnapshotStore, SnapshotStorageUnavailableError
+try:
+    SnapshotStore(Path(sys.argv[1]))
+except SnapshotStorageUnavailableError:
+    assert not Path(sys.argv[1]).exists()
+else:
+    raise AssertionError('snapshot storage must reject missing platform confinement')
+"""
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        script,
+        str(tmp_path / "unsupported"),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stdout, stderr = await process.communicate()
+    assert process.returncode == 0, (stdout + stderr).decode()
+
+
+@pytest.mark.parametrize("ready", [True, False])
+async def test_loading_process_is_not_running_or_admitted_to_chat(tmp_path, monkeypatch, ready):
+    from tldw_Server_API.app.api.v1.endpoints import llamacpp as endpoint
+    from tldw_Server_API.app.core.Local_LLM import llamacpp_process_runner as module
+    from tldw_Server_API.app.core.Local_LLM.llamacpp_provider_service import ManagedServerNotRunningError
+
+    config = make_config(tmp_path)
+    runner = LlamaCppProcessRunner(config, "loading")
+    child = FakeProcess(77776)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def spawn(*args, **kwargs):
+        return child
+
+    async def readiness(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        return ready
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(module, "wait_for_http_ready", readiness)
+    monkeypatch.setattr(runner, "_is_port_free", lambda *args: True)
+    monkeypatch.setattr(runner, "_signal_managed_process_group", lambda *args: child.terminate())
+    task = asyncio.create_task(runner.start(make_model(config), profile("loading")))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        loading = runner.status()
+        assert loading.state == LlamaCppRuntimeState.STARTING  # nosec B101 -- verifies readiness admission.
+        assert loading.pid == child.pid  # nosec B101 -- unready child remains owned and stoppable.
+        assert loading.health == {"ready": False}  # nosec B101 -- no readiness inferred from liveness.
+        with pytest.raises(ManagedServerNotRunningError):
+            endpoint._runtime_base_url(loading)
+    finally:
+        release.set()
+        result = (await asyncio.gather(task, return_exceptions=True))[0]
+        await runner.stop()
+
+    if ready:
+        assert result.state == LlamaCppRuntimeState.RUNNING  # nosec B101 -- readiness permits running.
+        assert result.health == {"ready": True}  # nosec B101 -- observed ready contract retained.
+        assert endpoint._runtime_base_url(result) == "http://127.0.0.1:8181"  # nosec B101 -- exact Chat target.
+    else:
+        assert isinstance(result, ServerError)  # nosec B101 -- failed readiness must not succeed.
+        assert child.terminated  # nosec B101 -- failed child is cleaned up through the owned runner.
+
+
+async def test_failed_readiness_keeps_owned_child_stoppable(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Local_LLM import llamacpp_process_runner as module
+
+    config = make_config(tmp_path)
+    runner = LlamaCppProcessRunner(config, "one")
+    child = FakeProcess(77777)
+
+    async def spawn(*args, **kwargs):
+        return child
+
+    async def readiness(*args, **kwargs):
+        raise ConnectionError("readiness transport failed")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(module, "wait_for_http_ready", readiness)
+    monkeypatch.setattr(runner, "_is_port_free", lambda *args: True)
+    monkeypatch.setattr(runner, "_signal_managed_process_group", lambda *args: child.terminate())
+    with pytest.raises(ServerError):
+        await runner.start(make_model(config), profile("one"))
+    await runner.stop()
+    assert child.returncode is not None
+
+
+@pytest.mark.parametrize("key", ["slot_save_path", "slot-save-path", "--slot-save-path", "slots", "no_slots"])
+def test_snapshot_launch_rejects_user_control_of_owned_flags(tmp_path, key):
+    from tldw_Server_API.app.core.Local_LLM.llamacpp_process_runner import validate_profile_server_args
+
+    config = make_config(tmp_path).model_copy(update={"allow_unvalidated_args": True})
+    with pytest.raises(ServerError):
+        validate_profile_server_args(config, profile("one", server_args={key: "outside"}))
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("host", ["127.0.0.1", "0.0.0.0"])
 async def test_runner_starts_two_profiles_on_distinct_ports_without_stopping_each_other(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    host: str,
 ):
     from tldw_Server_API.app.core.Local_LLM import llamacpp_process_runner as runner_module
 
@@ -143,7 +559,7 @@ async def test_runner_starts_two_profiles_on_distinct_ports_without_stopping_eac
     monkeypatch.setattr(first, "_is_port_free", lambda _host, _port: True)
     monkeypatch.setattr(second, "_is_port_free", lambda _host, _port: True)
 
-    first_runtime = await first.start(model_path, profile=profile("one", port=8181))
+    first_runtime = await first.start(model_path, profile=profile("one", port=8181, host=host))
     second_runtime = await second.start(model_path, profile=profile("two", port=8182))
 
     assert first_runtime.state == LlamaCppRuntimeState.RUNNING
@@ -154,6 +570,7 @@ async def test_runner_starts_two_profiles_on_distinct_ports_without_stopping_eac
     assert first_runtime.resolved_args == first_runtime.command
     assert second_runtime.port == 8182
     assert commands[0][commands[0].index("--port") + 1] == "8181"
+    assert commands[0][commands[0].index("--host") + 1] == host
     assert commands[1][commands[1].index("--port") + 1] == "8182"
 
     stopped = await first.stop()
@@ -216,7 +633,9 @@ async def test_runner_autoselects_port_when_profile_policy_requests_it(
     runner = LlamaCppProcessRunner(config, profile_id="auto")
     monkeypatch.setattr(runner, "_is_port_free", lambda _host, port: port == 8183)
 
-    runtime = await runner.start(model_path, profile=profile("auto", port=8181, port_policy=LlamaCppPortPolicy.AUTOSELECT))
+    runtime = await runner.start(
+        model_path, profile=profile("auto", port=8181, port_policy=LlamaCppPortPolicy.AUTOSELECT)
+    )
 
     assert runtime.port == 8183
     assert commands[0][commands[0].index("--port") + 1] == "8183"
@@ -388,7 +807,7 @@ async def test_runner_accepts_existing_handler_server_arg_aliases(
         "no_cnv": True,
         "in_prefix_bos": True,
         "r": "User:",
-        "j": "{\"type\":\"object\"}",
+        "j": '{"type":"object"}',
     }
 
     await runner.start(make_model(config), profile=profile("aliases", server_args=existing_aliases))
@@ -484,10 +903,37 @@ async def test_runner_drains_pipe_streams_when_no_log_file_is_configured(
     await runner.stop()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process-group ownership")
+@pytest.mark.parametrize("loop_backend", ["asyncio", "uvloop"])
+def test_runner_spawns_owned_process_group_on_runtime_event_loop(tmp_path: Path, loop_backend: str):
+    factory = asyncio.new_event_loop if loop_backend == "asyncio" else pytest.importorskip("uvloop").new_event_loop
+    runner = LlamaCppProcessRunner(make_config(tmp_path), profile_id="real-owned-child")
+
+    async def check_child():
+        process = await runner._spawn(
+            [sys.executable, "-c", "import os; print(os.getpid(), os.getpgrp(), os.getppid(), flush=True)"],
+            stdout_target=asyncio.subprocess.PIPE,
+            stderr_target=asyncio.subprocess.PIPE,
+        )
+        try:
+            stdout, _ = await asyncio.wait_for(process.communicate(), timeout=5)
+            observed = (process.returncode, list(map(int, stdout.split())))
+            assert observed == (0, [process.pid, process.pid, os.getpid()])  # nosec B101 -- the real child must lead its own group under both runtime loops.
+        finally:
+            if process.returncode is None:
+                process.terminate()
+                await asyncio.wait_for(process.wait(), timeout=5)
+
+    loop = factory()
+    try:
+        loop.run_until_complete(check_child())
+    finally:
+        loop.run_until_complete(loop.shutdown_asyncgens())
+        loop.close()
+
+
 @pytest.mark.asyncio
-async def test_runner_uses_process_group_on_python_311_posix(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    if sys.version_info < (3, 11):
-        pytest.skip("process_group is available on Python 3.11+")
+async def test_runner_uses_owned_session_on_posix(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     from tldw_Server_API.app.core.Local_LLM import llamacpp_process_runner as runner_module
 
     spawn_kwargs: dict[str, Any] = {}
@@ -509,7 +955,8 @@ async def test_runner_uses_process_group_on_python_311_posix(monkeypatch: pytest
 
     await runner.start(make_model(config), profile=profile("process-group"))
 
-    assert spawn_kwargs["process_group"] == 0
+    assert spawn_kwargs["start_new_session"] is True  # nosec B101 -- POSIX child must own its session and group.
+    assert "process_group" not in spawn_kwargs  # nosec B101 -- uvloop rejects this keyword.
     assert "preexec_fn" not in spawn_kwargs
 
 

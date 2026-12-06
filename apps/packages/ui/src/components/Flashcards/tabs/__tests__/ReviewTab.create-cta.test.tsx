@@ -1,4 +1,6 @@
+import type { Flashcard } from "@/services/flashcards"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { ReviewTab } from "../ReviewTab"
 import { clearSetting } from "@/services/settings/registry"
@@ -39,6 +41,11 @@ const { settingsStore } = vi.hoisted(() => ({
 
 const { navigateMock } = vi.hoisted(() => ({
   navigateMock: vi.fn()
+}))
+
+vi.mock("@/services/service-prompts", async importOriginal => ({
+  ...await importOriginal<typeof import("@/services/service-prompts")>(),
+  ...await import("./review-scope-fixture")
 }))
 
 vi.mock("react-i18next", () => ({
@@ -128,7 +135,7 @@ vi.mock("../../hooks", () => ({
   useCramQueueQuery: vi.fn(),
   useReviewQuery: vi.fn(),
   useReviewFlashcardMutation: vi.fn(),
-  useEndFlashcardReviewSessionMutation: vi.fn(),
+  useEndFlashcardReviewSessionMutation: vi.fn(() => ({ mutateAsync: vi.fn().mockResolvedValue({ id: 77 }), isPending: false })),
   useRecentFlashcardReviewSessionsQuery: vi.fn(() => ({
     data: [],
     isLoading: false,
@@ -159,7 +166,7 @@ if (!(globalThis as any).ResizeObserver) {
   }
 }
 
-const createReviewCard = (overrides: Record<string, unknown> = {}) => ({
+const createReviewCard = (overrides: Partial<Flashcard> = {}): Flashcard => ({
   uuid: "active-card-1",
   deck_id: 11,
   front: "Question",
@@ -180,6 +187,7 @@ const createReviewCard = (overrides: Record<string, unknown> = {}) => ({
   version: 1,
   model_type: "basic",
   reverse: false,
+  queue_state: "review",
   ...overrides
 })
 
@@ -317,11 +325,13 @@ describe("ReviewTab create CTA visibility", () => {
   it("shows first-run onboarding guidance with create/import/generate actions", () => {
     const onNavigateToCreate = vi.fn()
     const onNavigateToImport = vi.fn()
+    const onNavigateToGenerate = vi.fn()
 
     render(
       <ReviewTab
         onNavigateToCreate={onNavigateToCreate}
         onNavigateToImport={onNavigateToImport}
+        onNavigateToGenerate={onNavigateToGenerate}
         reviewDeckId={undefined}
         onReviewDeckChange={() => {}}
         isActive
@@ -334,6 +344,10 @@ describe("ReviewTab create CTA visibility", () => {
       "Alert"
     )
     expect(onboardingGuide).toHaveAttribute("aria-live", "off")
+    expect(within(onboardingGuide).queryByText(/LLM provider/i)).not.toBeInTheDocument()
+    expect(
+      within(onboardingGuide).queryByText(/require.*provider/i)
+    ).not.toBeInTheDocument()
     expect(screen.getByTestId("flashcards-review-scheduler-preview")).toHaveTextContent(
       "Scheduler"
     )
@@ -341,13 +355,19 @@ describe("ReviewTab create CTA visibility", () => {
       "href",
       FLASHCARDS_HELP_LINKS.ratings
     )
+    expect(screen.getByTestId("flashcards-review-empty-actions")).toHaveClass(
+      "flex",
+      "flex-wrap",
+      "justify-center"
+    )
 
     fireEvent.click(screen.getByTestId("flashcards-review-empty-create-cta"))
     fireEvent.click(screen.getByTestId("flashcards-review-empty-import-cta"))
     fireEvent.click(screen.getByTestId("flashcards-review-empty-generate-cta"))
 
     expect(onNavigateToCreate).toHaveBeenCalledTimes(1)
-    expect(onNavigateToImport).toHaveBeenCalledTimes(2)
+    expect(onNavigateToImport).toHaveBeenCalledTimes(1)
+    expect(onNavigateToGenerate).toHaveBeenCalledTimes(1)
   })
 
   it("persists onboarding dismissal across remounts", async () => {
@@ -438,6 +458,74 @@ describe("ReviewTab create CTA visibility", () => {
     )
   })
 
+  it("keeps a visible re-rate action after rating an active review card", async () => {
+    const user = userEvent.setup()
+    let currentCard = createReviewCard({
+      uuid: "active-card-1",
+      deck_id: 11,
+      front: "Question",
+      back: "Answer"
+    })
+    const nextCard = createReviewCard({
+      uuid: "active-card-2",
+      deck_id: 11,
+      front: "Next question",
+      back: "Next answer",
+      version: 3
+    })
+
+    vi.mocked(useDecksQuery).mockReturnValue({
+      data: [{ id: 11, name: "Biology" }],
+      isLoading: false
+    } as any)
+    vi.mocked(useReviewQuery).mockImplementation(
+      () =>
+        ({
+          data: currentCard,
+          isLoading: false,
+          isFetching: false,
+          refetch: vi.fn().mockResolvedValue(undefined)
+        }) as any
+    )
+    vi.mocked(useReviewFlashcardMutation).mockReturnValue({
+      mutateAsync: vi.fn().mockImplementation(async () => {
+        currentCard = nextCard
+        return {
+          uuid: "active-card-1",
+          ef: 2.6,
+          interval_days: 2,
+          repetitions: 2,
+          lapses: 0,
+          due_at: "2026-02-20T09:30:00.000Z",
+          version: 2
+        }
+      }),
+      isPending: false
+    } as any)
+    vi.mocked(useDueCountsQuery).mockReturnValue({
+      data: { due: 2, new: 0, learning: 0, total: 2 },
+      refetch: vi.fn().mockResolvedValue(undefined)
+    } as any)
+    vi.mocked(useHasCardsQuery).mockReturnValue({
+      data: true
+    } as any)
+
+    render(
+      <ReviewTab
+        onNavigateToCreate={() => {}}
+        onNavigateToImport={() => {}}
+        reviewDeckId={11}
+        onReviewDeckChange={() => {}}
+        isActive
+      />
+    )
+
+    expect(await screen.findByRole("button", { name: /show answer/i })).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: /show answer/i }))
+    await user.click(screen.getByRole("button", { name: /good/i }))
+    expect(await screen.findByRole("button", { name: /re-rate last card/i })).toBeInTheDocument()
+  })
+
   it("shows due counts in deck selector labels when available", () => {
     vi.mocked(useDecksQuery).mockReturnValue({
       data: [{ id: 11, name: "Biology" }],
@@ -516,7 +604,7 @@ describe("ReviewTab create CTA visibility", () => {
     expect(within(row).getByText("New: 2")).toBeInTheDocument()
     expect(within(row).getByText("Learning: 1")).toBeInTheDocument()
 
-    fireEvent.click(within(row).getByRole("button", { name: "Review 4 ready" }))
+    fireEvent.click(within(row).getByRole("button", { name: "Review 3 ready" }))
     fireEvent.click(within(row).getByRole("button", { name: "Cram" }))
     fireEvent.click(within(row).getByRole("button", { name: "Edit" }))
     fireEvent.click(within(row).getByRole("button", { name: "Scheduler" }))
@@ -581,6 +669,38 @@ describe("ReviewTab create CTA visibility", () => {
     expect(screen.getByTestId("flashcards-deck-study-dashboard")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Review all due" })).toBeInTheDocument()
     expect(screen.queryByText("Global due question")).not.toBeInTheDocument()
+  })
+
+  it("keeps the all-due action name stable through loading and completion", async () => {
+    vi.mocked(useDecksQuery).mockReturnValue({
+      data: [{ id: 11, name: "Biology" }], isLoading: false,
+    } as ReturnType<typeof useDecksQuery>)
+    vi.mocked(useHasCardsQuery).mockReturnValue({ data: true } as ReturnType<typeof useHasCardsQuery>)
+    const card = createReviewCard({ front: "Global due question" })
+    type ReviewQueryFixture = Pick<ReturnType<typeof useReviewQuery>, "data" | "isLoading" | "isFetching" | "refetch">
+    const setReviewQuery = (loading: boolean) => {
+      vi.mocked<(...args: Parameters<typeof useReviewQuery>) => ReviewQueryFixture>(useReviewQuery).mockReturnValue({
+        data: card, isLoading: loading, isFetching: loading,
+        refetch: vi.fn<ReturnType<typeof useReviewQuery>["refetch"]>().mockResolvedValue(undefined),
+      })
+    }
+    setReviewQuery(false)
+    const props = {
+      onNavigateToCreate: vi.fn(), onNavigateToImport: vi.fn(),
+      reviewDeckId: undefined, onReviewDeckChange: vi.fn(), isActive: true,
+    }
+    const { rerender } = render(<ReviewTab {...props} />)
+    for (const loading of [true, false]) {
+      setReviewQuery(loading)
+      rerender(<ReviewTab {...props} />)
+      const button = await screen.findByRole("button", { name: "Review all due" })
+      expect(button).toHaveAttribute("aria-busy", String(loading))
+      if (loading) expect(button).toBeDisabled()
+      else {
+        expect(button).toBeEnabled()
+        expect(within(button).queryByRole("img", { name: "loading" })).not.toBeInTheDocument()
+      }
+    }
   })
 
   it("starts the all-deck due review from the dashboard action", () => {
@@ -977,7 +1097,9 @@ describe("ReviewTab create CTA visibility", () => {
     expect(screen.queryByRole("button", { name: /Practice again/i })).not.toBeInTheDocument()
   })
 
-  it("offers completion actions for practice again and selected-deck scheduling", () => {
+  it("offers completion actions for recovery, creation, management, and scheduling", () => {
+    const onNavigateToCreate = vi.fn()
+    const onNavigateToManageDeck = vi.fn()
     vi.mocked(useHasCardsQuery).mockReturnValue({ data: true } as any)
     vi.mocked(useDueCountsQuery).mockReturnValue({
       data: { due: 0, new: 0, learning: 0, total: 0 }
@@ -1012,17 +1134,35 @@ describe("ReviewTab create CTA visibility", () => {
 
     render(
       <ReviewTab
-        onNavigateToCreate={() => {}}
+        onNavigateToCreate={onNavigateToCreate}
         onNavigateToImport={() => {}}
         reviewDeckId={11}
         onReviewDeckChange={() => {}}
         isActive
+        onNavigateToManageDeck={onNavigateToManageDeck}
       />
     )
 
     expect(vi.mocked(useCramQueueQuery).mock.calls.at(-1)?.[2]).toEqual(
       expect.objectContaining({ enabled: true, limit: 1 })
     )
+
+    const completionCard = screen.getByTestId("flashcards-review-empty-card")
+    expect(completionCard).toHaveTextContent("You're all caught up!")
+    expect(completionCard).toHaveTextContent("No cards are due for review. Great job!")
+    expect(within(completionCard).getByRole("button", { name: "Practice again" })).toBeInTheDocument()
+    expect(within(completionCard).getByRole("button", { name: "Create card" })).toBeInTheDocument()
+    expect(within(completionCard).getByRole("button", { name: "Manage deck/cards" })).toBeInTheDocument()
+    expect(within(completionCard).getByRole("button", { name: "Open scheduler" })).toBeInTheDocument()
+    expect(screen.queryByTestId("flashcards-review-create-cta")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("flashcards-deck-study-dashboard")).not.toBeInTheDocument()
+    expect(screen.getAllByRole("button", { name: "Create card" })).toHaveLength(1)
+
+    fireEvent.click(within(completionCard).getByRole("button", { name: "Create card" }))
+    expect(onNavigateToCreate).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(within(completionCard).getByRole("button", { name: "Manage deck/cards" }))
+    expect(onNavigateToManageDeck).toHaveBeenCalledWith(11)
 
     fireEvent.click(screen.getByTestId("flashcards-review-open-scheduler"))
     const schedulerRoute = navigateMock.mock.calls.at(-1)?.[0]
@@ -1066,6 +1206,66 @@ describe("ReviewTab create CTA visibility", () => {
     )
   })
 
+  it("keeps deck navigation available when a cram tag filter has no matches", () => {
+    vi.mocked(useDecksQuery).mockReturnValue({
+      data: [{ id: 11, name: "Biology" }],
+      isLoading: false
+    } as any)
+    vi.mocked(useHasCardsQuery).mockReturnValue({ data: true } as any)
+    vi.mocked(useDueCountsQuery).mockReturnValue({
+      data: { due: 0, new: 0, learning: 0, total: 0 }
+    } as any)
+    vi.mocked(useCramQueueQuery).mockReturnValue({
+      data: [],
+      isSuccess: true,
+      isError: false,
+      isLoading: false,
+      isFetching: false
+    } as any)
+    vi.mocked(useReviewAnalyticsSummaryQuery).mockReturnValue({
+      data: {
+        reviewed_today: 0,
+        retention_rate_today: null,
+        lapse_rate_today: null,
+        avg_answer_time_ms_today: null,
+        study_streak_days: 0,
+        generated_at: "2026-02-18T12:00:00.000Z",
+        decks: [
+          {
+            deck_id: 11,
+            deck_name: "Biology",
+            total: 20,
+            new: 2,
+            learning: 1,
+            due: 0,
+            mature: 17
+          }
+        ]
+      },
+      isLoading: false
+    } as any)
+
+    render(
+      <ReviewTab
+        onNavigateToCreate={() => {}}
+        onNavigateToImport={() => {}}
+        reviewDeckId={11}
+        onReviewDeckChange={() => {}}
+        isActive
+      />
+    )
+
+    fireEvent.click(screen.getByText("Cram"))
+    fireEvent.change(screen.getByTestId("flashcards-review-cram-tag"), {
+      target: { value: "biology" }
+    })
+
+    const emptyCard = screen.getByTestId("flashcards-review-empty-card")
+    expect(emptyCard).toHaveTextContent("No cards match this cram tag filter.")
+    expect(screen.getByTestId("flashcards-review-create-cta")).toBeInTheDocument()
+    expect(screen.getByTestId("flashcards-deck-study-dashboard")).toBeInTheDocument()
+  })
+
   it("distinguishes scheduled due cards from the available study queue", () => {
     vi.mocked(useReviewQuery).mockReturnValue({
       data: {
@@ -1107,10 +1307,19 @@ describe("ReviewTab create CTA visibility", () => {
     )
 
     expect(screen.getByTestId("flashcards-review-progress")).toHaveTextContent(
+      "Study queue"
+    )
+    expect(screen.getByTestId("flashcards-review-progress")).toHaveTextContent(
       "Available now: 1"
     )
     expect(screen.getByTestId("flashcards-review-progress")).toHaveTextContent(
-      "Scheduled due: 0"
+      "new: 1"
+    )
+    expect(screen.getByTestId("flashcards-review-progress")).toHaveTextContent(
+      "due: 0"
+    )
+    expect(screen.getByTestId("flashcards-review-progress")).not.toHaveTextContent(
+      "Scheduled due"
     )
   })
 

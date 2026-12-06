@@ -4,6 +4,35 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 
+const notesConnectionConfig = {
+  serverUrl: "https://notes.example.test",
+  authMode: "multi-user" as const,
+  accessToken: "test-access-token"
+}
+
+vi.mock("@/hooks/useCanonicalConnectionConfig", () => ({
+  useCanonicalConnectionConfig: () => ({
+    config: notesConnectionConfig,
+    loading: false,
+    authorityLoading: false
+  })
+}))
+
+vi.mock("@/services/tldw/TldwAuth", () => ({
+  tldwAuth: {
+    getCurrentUser: vi.fn(async () => ({ id: 1, is_active: true }))
+  }
+}))
+
+vi.mock("@/components/Notes/hooks/useNotesGraphAuthorityScope", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/Notes/hooks/useNotesGraphAuthorityScope")>()
+  return {
+    ...actual,
+    useNotesGraphAuthorityScope: () =>
+      actual.createNotesGraphAuthorityScope(notesConnectionConfig.serverUrl, 1)
+  }
+})
+
 const {
   mockBgRequest,
   mockMessageSuccess,
@@ -12,6 +41,8 @@ const {
   mockMessageInfo,
   mockNavigate,
   mockConfirmDanger,
+  mockEndTutorial,
+  mockStartTutorial,
   mockGetSetting,
   mockSetSetting,
   mockClearSetting
@@ -23,6 +54,8 @@ const {
   mockMessageInfo: vi.fn(),
   mockNavigate: vi.fn(),
   mockConfirmDanger: vi.fn(),
+  mockEndTutorial: vi.fn(),
+  mockStartTutorial: vi.fn(),
   mockGetSetting: vi.fn(),
   mockSetSetting: vi.fn(),
   mockClearSetting: vi.fn()
@@ -73,6 +106,16 @@ vi.mock("@/components/Common/confirm-danger", () => ({
   useConfirmDanger: () => mockConfirmDanger
 }))
 
+vi.mock("@/store/tutorials", () => {
+  const store = Object.assign(() => ({}), {
+    getState: () => ({
+      endTutorial: mockEndTutorial,
+      startTutorial: mockStartTutorial
+    })
+  })
+  return { useTutorialStore: store }
+})
+
 vi.mock("@/hooks/useAntdMessage", () => ({
   useAntdMessage: () => ({
     success: mockMessageSuccess,
@@ -122,7 +165,7 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
 }))
 
 vi.mock("@/components/Notes/NotesListPanel", () => ({
-  default: ({ onSelectNote }: any) => (
+  default: ({ onSelectNote }: Pick<React.ComponentProps<typeof import("../NotesListPanel").default>, "onSelectNote">) => (
     <button data-testid="mock-select-note" onClick={() => onSelectNote("note-delete")}>
       Select note
     </button>
@@ -130,7 +173,7 @@ vi.mock("@/components/Notes/NotesListPanel", () => ({
 }))
 
 vi.mock("@/components/Notes/NotesEditorHeader", () => ({
-  default: ({ onDelete }: any) => (
+  default: ({ onDelete }: Pick<React.ComponentProps<typeof import("../NotesEditorHeader").default>, "onDelete">) => (
     <button data-testid="mock-delete-note" onClick={() => onDelete()}>
       Delete note
     </button>
@@ -169,7 +212,9 @@ describe("NotesManagerPage stage 33 link-aware delete warnings", () => {
     mockClearSetting.mockResolvedValue(undefined)
   })
 
-  it("adds reference-count warning text when inbound links exist", async () => {
+  // XP-17 (#3101, decision 8): Move to Trash happens at once; the inline Undo
+  // offer names the note and, when other notes link to it, says so.
+  it("adds reference-count warning text to the Undo offer when inbound links exist", async () => {
     mockBgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
       const path = String(request.path || "")
       const method = String(request.method || "GET").toUpperCase()
@@ -202,16 +247,16 @@ describe("NotesManagerPage stage 33 link-aware delete warnings", () => {
 
     renderPage()
     fireEvent.click(await screen.findByTestId("mock-select-note"))
+    await screen.findByDisplayValue("Delete me")
     fireEvent.click(await screen.findByTestId("mock-delete-note"))
 
-    await waitFor(() => {
-      expect(mockConfirmDanger).toHaveBeenCalled()
-    })
-    const deleteDialogArgs = mockConfirmDanger.mock.calls[0][0]
-    expect(String(deleteDialogArgs.content)).toContain("This note is referenced by 2 other notes")
+    const offer = await screen.findByTestId("notes-undo")
+    await waitFor(() => expect(offer).toHaveTextContent('Moved "Delete me" to Trash.'))
+    expect(offer).toHaveTextContent("This note is linked from 2 other notes")
+    expect(mockConfirmDanger).not.toHaveBeenCalled()
   })
 
-  it("keeps baseline delete confirmation copy when inbound links are absent", async () => {
+  it("names the note in the Undo offer when inbound links are absent", async () => {
     mockBgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
       const path = String(request.path || "")
       const method = String(request.method || "GET").toUpperCase()
@@ -238,12 +283,13 @@ describe("NotesManagerPage stage 33 link-aware delete warnings", () => {
 
     renderPage()
     fireEvent.click(await screen.findByTestId("mock-select-note"))
+    await screen.findByDisplayValue("Delete me")
     fireEvent.click(await screen.findByTestId("mock-delete-note"))
 
-    await waitFor(() => {
-      expect(mockConfirmDanger).toHaveBeenCalled()
-    })
-    const deleteDialogArgs = mockConfirmDanger.mock.calls[0][0]
-    expect(String(deleteDialogArgs.content)).toBe("Delete this note?")
+    const offer = await screen.findByTestId("notes-undo")
+    await waitFor(() => expect(offer).toHaveTextContent('Moved "Delete me" to Trash.'))
+    expect(offer).not.toHaveTextContent("linked from")
+    expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument()
+    expect(mockConfirmDanger).not.toHaveBeenCalled()
   })
 })

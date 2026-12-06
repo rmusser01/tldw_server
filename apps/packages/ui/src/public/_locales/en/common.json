@@ -1,12 +1,12 @@
 {
   "pageAssist": {
-    "message": "tldw Assistant"
+    "message": "tldw"
   },
   "titles_options": {
-    "message": "tldw Assistant"
+    "message": "tldw"
   },
   "titles_sidepanel": {
-    "message": "tldw Assistant"
+    "message": "tldw"
   },
   "dismiss": {
     "message": "Dismiss"
@@ -140,6 +140,33 @@
   "deleteFailed": {
     "message": "Delete failed"
   },
+  "deleteMessage_failed": {
+    "message": "We could not confirm deletion. Reload this conversation to check the saved message before trying again."
+  },
+  "deleteMessage_descendants": {
+    "message": "This message has replies. Delete those replies first, including any other branches, then try again."
+  },
+  "deleteMessage_changed": {
+    "message": "The saved message has changed. Reload this conversation and review the latest message before deleting it."
+  },
+  "deleteMessage_busy": {
+    "message": "A reply is still in progress. Wait for it to finish before deleting a saved message."
+  },
+  "deleteMessage_scope": {
+    "message": "The server or signed-in account changed. Return to the intended server and account, then reload this conversation."
+  },
+  "deleteMessage_unsupported": {
+    "message": "This conversation does not support deleting saved messages from this view yet."
+  },
+  "deleteMessage_sync": {
+    "message": "Your sync setup does not support deleting saved messages from this view yet."
+  },
+  "deleteMessage_unavailable": {
+    "message": "This saved message is unavailable. Reload the conversation to review its current messages."
+  },
+  "deleteMessage_refreshFailed": {
+    "message": "The message was deleted, but this view or its saved copy could not be refreshed. Reload the conversation before continuing."
+  },
   "continue": {
     "message": "Continue Response"
   },
@@ -148,6 +175,54 @@
   },
   "editMessage_placeholder": {
     "message": "Type a message..."
+  },
+  "editMessage_label": {
+    "message": "Edit message"
+  },
+  "editMessage_failed": {
+    "message": "We could not confirm whether your edit was saved. Your edited text is kept. Copy it, then cancel and reload this conversation to check the saved message before saving again."
+  },
+  "editMessage_changed": {
+    "message": "The saved message has changed. Your edited text is kept. Copy it, then cancel and reload this conversation to review the latest version."
+  },
+  "editMessage_busy": {
+    "message": "A reply is still in progress. Your edited text is kept. Wait for it to finish, then save your edit."
+  },
+  "editMessage_scope": {
+    "message": "The server or signed-in account changed. Your edited text is kept. Copy it, then return to the intended server and account and reload this conversation."
+  },
+  "editMessage_unsupported": {
+    "message": "This conversation does not support this edit action yet. Your edited text is kept. Copy it before cancelling."
+  },
+  "editMessage_payload": {
+    "message": "Only non-empty plain-text messages can be saved here. Your edited text is kept. Copy it before cancelling."
+  },
+  "editMessage_sync": {
+    "message": "Your sync setup does not support editing saved messages yet. Your edited text is kept. Copy it before cancelling."
+  },
+  "editMessage_retired": {
+    "message": "The conversation or edited text changed during this save. Your edited text is kept. Review the current message before saving again."
+  },
+  "editMessage_setup": {
+    "message": "Your edited text is kept. Review the conversation setup, then try Save & Send again."
+  },
+  "editMessage_unavailable": {
+    "message": "The saved message is unavailable in this conversation. Your edited text is kept. Copy it, then cancel and reload this conversation to review its current messages."
+  },
+  "editMessage_access": {
+    "message": "This account or connection cannot access the saved message. Your edited text is kept. Copy it, then check your server connection and sign-in and reload this conversation."
+  },
+  "editMessage_copy": {
+    "message": "Copy edit"
+  },
+  "editMessage_copied": {
+    "message": "Edit copied"
+  },
+  "editMessage_copying": {
+    "message": "Copying edit..."
+  },
+  "editMessage_copyFailed": {
+    "message": "Copy failed. Select your edited text and use your browser's Copy command."
   },
   "submit": {
     "message": "Submit"
@@ -235,6 +310,15 @@
   },
   "currentChatModelSettings": {
     "message": "Current Chat Model Settings"
+  },
+  "modelSettings_samplingNotSupported": {
+    "message": "Not supported by {{provider}}"
+  },
+  "modelSettings_samplingThisProvider": {
+    "message": "this provider"
+  },
+  "modelSettings_samplingSupportUnknown": {
+    "message": "Not sent: the server doesn't list whether this model accepts it"
   },
   "modelSettings_label": {
     "message": "Model Settings"
@@ -600,7 +684,7 @@
     "message": "Are you sure you want to cancel the download? This will stop the download process. If supported by the provider, you can resume later."
   },
   "privateModeSaveErrorTitle": {
-    "message": "tldw Assistant can't save data"
+    "message": "tldw can't save data"
   },
   "error_label": {
     "message": "Error"
@@ -622,6 +706,21 @@
   },
   "error_friendlyGenericHint": {
     "message": "Try again in a moment, or open Health & diagnostics to inspect server health."
+  },
+  "error_providerUnavailableSummary": {
+    "message": "Couldn't reach {{model}}."
+  },
+  "error_providerUnavailableSummaryGeneric": {
+    "message": "Couldn't reach this model's provider."
+  },
+  "error_providerUnavailableHint": {
+    "message": "Your tldw server is fine, but this model's provider didn't respond. Start the provider or switch models."
+  },
+  "error_gatewayUnavailableHint": {
+    "message": "The model's provider, or a proxy in front of your tldw server, didn't respond. Check that both are running, or switch models."
+  },
+  "error_switchModel": {
+    "message": "Switch model"
   },
   "error_showDetails": {
     "message": "Show technical details"
@@ -828,7 +927,7 @@
     "message": "Search your knowledge base and context"
   },
   "commandPalette_toggleWebSearch": {
-    "message": "Toggle Web Search"
+    "message": "Toggle web search"
   },
   "commandPalette_toggleWebDesc": {
     "message": "Search the internet"
@@ -846,16 +945,16 @@
     "message": "Toggle Sidebar"
   },
   "commandPalette_toggleSidebarDesc": {
-    "message": "Show or hide the chat sidebar"
+    "message": "Show or hide the sidebar"
   },
   "commandPalette_placeholder": {
-    "message": "Type a command or search..."
+    "message": "Search commands, settings, and prompts…"
   },
   "commandPalette_noResults": {
     "message": "No results found"
   },
   "commandPalette_title": {
-    "message": "Command Palette"
+    "message": "Search commands"
   },
   "commandPalette_navigate": {
     "message": "navigate"
@@ -878,17 +977,38 @@
   "commandPalette_categoryRecent": {
     "message": "Recent"
   },
+  "commandPalette_categoryChats": {
+    "message": "Chats"
+  },
+  "commandPalette_categoryNotes": {
+    "message": "Notes"
+  },
+  "commandPalette_searchingContent": {
+    "message": "Searching chats and notes…"
+  },
+  "commandPalette_contentSearchFailed": {
+    "message": "Chats and notes could not be searched."
+  },
+  "commandPalette_newNote": {
+    "message": "New note"
+  },
+  "commandPalette_untitledChat": {
+    "message": "Untitled chat"
+  },
+  "commandPalette_untitledNote": {
+    "message": "Untitled note"
+  },
   "featureHints_knowledge_title": {
-    "message": "Search your knowledge"
+    "message": "Search & Context"
   },
   "featureHints_knowledge_description": {
-    "message": "Open the knowledge search panel to find snippets and insert them into your chat."
+    "message": "Open Search & Context to find snippets and insert them into your chat."
   },
   "featureHints_moreTools_title": {
-    "message": "More tools available"
+    "message": "Tools"
   },
   "featureHints_moreTools_description": {
-    "message": "Access vision mode, image upload, quick ingest, and the full app."
+    "message": "Web search and MCP tools are under Tools; images, quick ingest and Open in full page are under More tools."
   },
   "featureHints_commandPalette_title": {
     "message": "Quick commands"
@@ -904,6 +1024,24 @@
   },
   "chatSidebar_title": {
     "message": "Chats"
+  },
+  "undo_action": {
+    "message": "Undo"
+  },
+  "undo_dismiss": {
+    "message": "Dismiss"
+  },
+  "undo_failed": {
+    "message": "Couldn't restore. Try again."
+  },
+  "undo_restoredStatus": {
+    "message": "Restored."
+  },
+  "chatSidebar_historyLandmark": {
+    "message": "Chat history"
+  },
+  "chatSidebar_menuTitle": {
+    "message": "Menu"
   },
   "chatSidebar_newChat": {
     "message": "New Chat"
@@ -963,7 +1101,7 @@
     "message": "Folders"
   },
   "chatSidebar_tabs_local": {
-    "message": "Local"
+    "message": "On this device"
   },
   "chatSidebar_tabs_server": {
     "message": "Server"
@@ -1035,7 +1173,7 @@
     "message": "Opening sidebar to save note..."
   },
   "contextSaveToNotesDeliveryFailed": {
-    "message": "Could not open the sidebar to save this note. Check that the tldw Assistant sidebar is allowed on this site and try again."
+    "message": "Could not open the sidebar to save this note. Check that the tldw sidebar is allowed on this site and try again."
   },
   "hfSendPageRejected": {
     "message": "[tldw] Page send request rejected by tldw_server"
@@ -1053,25 +1191,25 @@
     "message": "[tldw] Something went wrong while sending this page to tldw_server. Check that your tldw_server and the extension are running, then try again."
   },
   "hfPullInProgress": {
-    "message": "[tldw Assistant] A model pull request is already in progress. Please wait for it to finish before starting another one."
+    "message": "[tldw] A model pull request is already in progress. Please wait for it to finish before starting another one."
   },
   "hfPullConfirm": {
-    "message": "[tldw Assistant] Do you want to send a request to your tldw_server to pull the \"$1\" model? This is independent of the huggingface.co website. Your server will start pulling the model after you confirm."
+    "message": "[tldw] Do you want to send a request to your tldw_server to pull the \"$1\" model? This is independent of the huggingface.co website. Your server will start pulling the model after you confirm."
   },
   "hfPullSending": {
-    "message": "[tldw Assistant] Sending a request to your tldw_server to pull \"$1\". Check the extension icon or your tldw_server logs for progress."
+    "message": "[tldw] Sending a request to your tldw_server to pull \"$1\". Check the extension icon or your tldw_server logs for progress."
   },
   "hfPullErrorWithDetail": {
-    "message": "[tldw Assistant] Failed to send a pull request for \"$1\": $2. Check Settings → tldw server and try again."
+    "message": "[tldw] Failed to send a pull request for \"$1\": $2. Check Settings → tldw server and try again."
   },
   "hfPullError": {
-    "message": "[tldw Assistant] Failed to send a pull request for \"$1\". Check Settings → tldw server and try again."
+    "message": "[tldw] Failed to send a pull request for \"$1\". Check Settings → tldw server and try again."
   },
   "hfPullSuccess": {
-    "message": "[tldw Assistant] Request sent to your tldw_server to pull \"$1\". Monitor the extension icon or tldw_server logs for status."
+    "message": "[tldw] Request sent to your tldw_server to pull \"$1\". Monitor the extension icon or tldw_server logs for status."
   },
   "hfPullException": {
-    "message": "[tldw Assistant] Something went wrong while sending a pull request for \"$1\" to your tldw_server. Check that your tldw_server and the extension are running, then try again."
+    "message": "[tldw] Something went wrong while sending a pull request for \"$1\" to your tldw_server. Check that your tldw_server and the extension are running, then try again."
   },
   "stepLabel": {
     "message": "Welcome"
@@ -1221,7 +1359,7 @@
     "message": "No active tab found for contextual action."
   },
   "contextCopilotPopupDeliveryFailed": {
-    "message": "Could not open the contextual popup. Check that tldw Assistant is allowed on this site and try again."
+    "message": "Could not open the contextual popup. Check that tldw is allowed on this site and try again."
   },
   "popupStop": {
     "message": "Stop"
@@ -1349,6 +1487,63 @@
   "help_tutorialsHint": {
     "message": "Complete tutorials to learn the interface"
   },
+  "help_glossary": {
+    "message": "Glossary"
+  },
+  "help_glossaryTerms_chat_label": {
+    "message": "Chat"
+  },
+  "help_glossaryTerms_chat_definition": {
+    "message": "A series of messages between you and a model."
+  },
+  "help_glossaryTerms_temporaryChat_label": {
+    "message": "Temporary chat"
+  },
+  "help_glossaryTerms_temporaryChat_definition": {
+    "message": "A chat that stays out of your chat history."
+  },
+  "help_glossaryTerms_saved_label": {
+    "message": "Saved"
+  },
+  "help_glossaryTerms_saved_definition": {
+    "message": "The app stored your latest changes on this device or on the server."
+  },
+  "help_glossaryTerms_tag_label": {
+    "message": "Tag"
+  },
+  "help_glossaryTerms_tag_definition": {
+    "message": "A label you add to make related notes or chats easier to find."
+  },
+  "help_glossaryTerms_character_label": {
+    "message": "Character"
+  },
+  "help_glossaryTerms_character_definition": {
+    "message": "A role with instructions that shape how the model replies."
+  },
+  "help_glossaryTerms_avatar_label": {
+    "message": "Avatar"
+  },
+  "help_glossaryTerms_avatar_definition": {
+    "message": "The artwork shown for a character."
+  },
+  "help_glossaryTerms_knowledge_label": {
+    "message": "Knowledge"
+  },
+  "help_glossaryTerms_knowledge_definition": {
+    "message": "Sources you can search and use to support answers."
+  },
+  "help_glossaryTerms_searchContext_label": {
+    "message": "Search & Context"
+  },
+  "help_glossaryTerms_searchContext_definition": {
+    "message": "The panel where you find sources and choose what the model can read in a chat."
+  },
+  "help_glossaryTerms_compareModels_label": {
+    "message": "Compare models"
+  },
+  "help_glossaryTerms_compareModels_definition": {
+    "message": "On the full chat page, send the same message to several models and compare their replies."
+  },
   "shortcuts_title": {
     "message": "Keyboard Shortcuts"
   },
@@ -1417,5 +1612,836 @@
   },
   "commandPalette_goToPrompts": {
     "message": "Go to Prompts"
+  },
+  "promptAssist_trigger": {
+    "message": "Improve prompt"
+  },
+  "promptAssist_label": {
+    "message": "Improve my prompt"
+  },
+  "promptAssist_menuLabel": {
+    "message": "Prompt improvement actions"
+  },
+  "promptAssist_autoModel": {
+    "message": "Auto"
+  },
+  "promptAssist_activeModel": {
+    "message": "Active model: {{model}}"
+  },
+  "promptAssist_emptyDraft": {
+    "message": "Write a draft to enable prompt improvement."
+  },
+  "promptAssist_unsupported": {
+    "message": "Prompt improvement requires a newer server version."
+  },
+  "promptAssist_unknownCapability": {
+    "message": "Reconnect to check prompt improvement availability."
+  },
+  "promptAssist_selectModelRecovery": {
+    "message": "Select a chat model to improve this draft."
+  },
+  "promptAssist_selectModel": {
+    "message": "Select model"
+  },
+  "promptAssist_improveNow": {
+    "message": "Improve now"
+  },
+  "promptAssist_improveNowHelp": {
+    "message": "Replace this draft when checks pass."
+  },
+  "promptAssist_reviewChanges": {
+    "message": "Review changes"
+  },
+  "promptAssist_reviewChangesHelp": {
+    "message": "Edit and compare before applying."
+  },
+  "promptAssist_reviewTitle": {
+    "message": "Review improved prompt"
+  },
+  "promptAssist_appliedChanges": {
+    "message": "Applied changes"
+  },
+  "promptAssist_usedModel": {
+    "message": "Used {{model}} ({{provider}})"
+  },
+  "promptAssist_notice_draft_changed": {
+    "message": "The draft changed while this result was open. Applying normally will not overwrite it."
+  },
+  "promptAssist_notice_route_changed": {
+    "message": "The active model changed while this result was open. Review before applying."
+  },
+  "promptAssist_notice_review_required": {
+    "message": "Review the safety notices before applying."
+  },
+  "promptAssist_reviewSafety": {
+    "message": "Review the safety notices before applying."
+  },
+  "promptAssist_safetyNotices": {
+    "message": "Safety notices"
+  },
+  "promptAssist_observations": {
+    "message": "Model observations"
+  },
+  "promptAssist_reviewViews": {
+    "message": "Review views"
+  },
+  "promptAssist_editTab": {
+    "message": "Edit"
+  },
+  "promptAssist_changesTab": {
+    "message": "Changes"
+  },
+  "promptAssist_candidateLabel": {
+    "message": "Improved prompt candidate"
+  },
+  "promptAssist_plainCandidateLabel": {
+    "message": "Plain improved prompt candidate"
+  },
+  "promptAssist_changesLabel": {
+    "message": "Prompt changes"
+  },
+  "promptAssist_removed": {
+    "message": "Removed"
+  },
+  "promptAssist_added": {
+    "message": "Added"
+  },
+  "promptAssist_diffTooLarge": {
+    "message": "This comparison is too large to highlight safely. Showing the plain candidate."
+  },
+  "promptAssist_copy": {
+    "message": "Copy"
+  },
+  "promptAssist_copied": {
+    "message": "Candidate copied."
+  },
+  "promptAssist_copyFailed": {
+    "message": "Could not copy the candidate."
+  },
+  "promptAssist_apply": {
+    "message": "Apply to draft"
+  },
+  "promptAssist_replaceCurrent": {
+    "message": "Replace current draft"
+  },
+  "promptAssist_confirmReplaceQuestion": {
+    "message": "Replace the current draft with this candidate?"
+  },
+  "promptAssist_confirmReplace": {
+    "message": "Confirm replace"
+  },
+  "promptAssist_undo": {
+    "message": "Undo improvement"
+  },
+  "promptAssist_viewChanges": {
+    "message": "View changes"
+  },
+  "promptAssist_region": {
+    "message": "Prompt improvement"
+  },
+  "promptAssist_analyzing": {
+    "message": "Analyzing with {{model}}"
+  },
+  "promptAssist_analyzingHelp": {
+    "message": "Checking clarity, structure, and protected content."
+  },
+  "promptAssist_applied": {
+    "message": "Improvement applied."
+  },
+  "promptAssist_undone": {
+    "message": "Improvement undone."
+  },
+  "promptAssist_noChange": {
+    "message": "No useful improvement found."
+  },
+  "promptAssist_modelRecovery": {
+    "message": "Select a chat model and try again."
+  },
+  "promptAssist_retryCountdown": {
+    "message": "Retry available in {{count}} seconds."
+  },
+  "promptAssist_errors_invalid_input": {
+    "message": "Check the draft and try again."
+  },
+  "promptAssist_errors_missing_model": {
+    "message": "Select a chat model and try again."
+  },
+  "promptAssist_errors_unsupported_model": {
+    "message": "Choose a supported chat model and try again."
+  },
+  "promptAssist_errors_provider_not_configured": {
+    "message": "Configure the selected provider and try again."
+  },
+  "promptAssist_errors_draft_too_large": {
+    "message": "Shorten the draft and try again."
+  },
+  "promptAssist_errors_provider_rate_limited": {
+    "message": "The active provider is temporarily rate limited."
+  },
+  "promptAssist_errors_provider_timeout": {
+    "message": "The prompt improvement request timed out."
+  },
+  "promptAssist_errors_provider_unavailable": {
+    "message": "The prompt improvement service is unavailable."
+  },
+  "promptAssist_errors_model_refusal": {
+    "message": "The active model declined to improve this prompt."
+  },
+  "promptAssist_errors_invalid_model_output": {
+    "message": "The model returned an invalid improvement result."
+  },
+  "promptAssist_errors_preservation_failed": {
+    "message": "The candidate could not safely preserve protected content."
+  },
+  "promptAssist_errors_internal_error": {
+    "message": "Prompt improvement failed."
+  },
+  "promptAssist_warnings_unstructured_output": {
+    "message": "The model returned an unstructured candidate."
+  },
+  "promptAssist_warnings_target_mismatch": {
+    "message": "The response target did not match this draft."
+  },
+  "promptAssist_warnings_placeholder_mismatch": {
+    "message": "One or more placeholders changed."
+  },
+  "promptAssist_warnings_url_mismatch": {
+    "message": "One or more URLs changed."
+  },
+  "promptAssist_warnings_protected_token_mismatch": {
+    "message": "Protected prompt content changed."
+  },
+  "promptAssist_warnings_code_fence_mismatch": {
+    "message": "One or more code fences changed or became unbalanced."
+  },
+  "promptAssist_warnings_wrapper_mismatch": {
+    "message": "One or more structured section boundaries changed."
+  },
+  "promptAssist_warnings_large_rewrite": {
+    "message": "The rewrite is extensive and needs review."
+  },
+  "promptAssist_warnings_unknown": {
+    "message": "Prompt safety notice."
+  },
+  "requestDetails": {
+    "message": "Request details"
+  },
+  "diagnostics": {
+    "message": "Diagnostics"
+  },
+  "knowledgeSidebar_title": {
+    "message": "Knowledge history"
+  },
+  "promptAssist_buildFromRecipe": {
+    "message": "Build from recipe"
+  },
+  "promptAssist_buildFromRecipeHelp": {
+    "message": "Compile a structured recipe locally into this draft."
+  },
+  "promptAssist_recipeRegion": {
+    "message": "Recipe builder"
+  },
+  "promptAssist_recipeTitle": {
+    "message": "Build from recipe"
+  },
+  "promptAssist_recipeDescription": {
+    "message": "Compile locally, then replace only the current draft when you apply."
+  },
+  "promptAssist_recipeApplied": {
+    "message": "Recipe applied."
+  },
+  "promptAssist_undoRecipe": {
+    "message": "Undo recipe"
+  },
+  "promptAssist_untitledRecipe": {
+    "message": "Untitled recipe"
+  },
+  "promptAssist_recipeOffline": {
+    "message": "Recipe saving is unavailable offline. You can still edit, preview, and apply this local draft."
+  },
+  "promptAssist_recipeChecking": {
+    "message": "Checking whether this server supports recipe saving. You can still edit, preview, and apply."
+  },
+  "promptAssist_recipeUnsupported": {
+    "message": "This server does not support recipe saving yet. You can still edit, preview, and apply."
+  },
+  "promptAssist_recipeUnknown": {
+    "message": "Recipe saving is unavailable because server capabilities could not be confirmed. You can still edit, preview, and apply."
+  },
+  "promptAssist_recipePrivateMode": {
+    "message": "Recipe saving is unavailable in private browsing. You can still edit, preview, and apply."
+  },
+  "promptAssist_recipeSavedPending": {
+    "message": "Recipe saved locally and will sync when the server is available."
+  },
+  "promptAssist_recipeLoading": {
+    "message": "Loading recipe builder…"
+  },
+  "promptAssist_recipeAuthorizationUnavailable": {
+    "message": "Recipe saving or updating is unavailable because authorization could not be confirmed. You can still edit, preview, and apply."
+  },
+  "promptAssist_recipeAuthorizationDenied": {
+    "message": "Recipe saving or updating is unavailable because this account is not authorized. You can still edit, preview, and apply."
+  },
+  "promptAssist_recipeSaveRollbackFailed": {
+    "message": "Could not save the recipe, and its local rollback also failed. Refresh the prompt library before retrying."
+  },
+  "promptAssist_recipeUpdateRollbackFailed": {
+    "message": "Could not update the recipe, and its local rollback also failed. Refresh the prompt library before retrying."
+  },
+  "promptAssist_recipeSaveUnverified": {
+    "message": "The recipe was saved locally, but the server outcome could not be verified. Reconcile this recipe before saving or updating again."
+  },
+  "promptAssist_recipeUpdateUnverified": {
+    "message": "The recipe was updated locally, but the server outcome could not be verified. Reconcile this recipe before saving or updating again."
+  },
+  "promptAssist_recipePersistenceUnverified": {
+    "message": "This recipe exists locally, but its server outcome is unverified. Reconcile it before saving or updating again."
+  },
+  "promptAssist_recipeOwnerUnknown": {
+    "message": "The server outcome and responsible connection are unknown. Saving and updating are locked across connections. You can still edit, preview, and apply."
+  },
+  "promptAssist_recipeForgetOperation": {
+    "message": "Forget unresolved operation"
+  },
+  "promptAssist_recipeForgetRisk": {
+    "message": "The server may already have saved this recipe. Forgetting only removes this local warning; retrying could create a duplicate. No server data will be deleted."
+  },
+  "promptAssist_recipeConfirmForget": {
+    "message": "Confirm forget"
+  },
+  "promptAssist_recipeForgotten": {
+    "message": "Unresolved operation forgotten. No server data was changed."
+  },
+  "promptAssist_recipeForgetFailed": {
+    "message": "Could not forget this operation. It remains locked; try again."
+  },
+  "help_loadFailed": {
+    "message": "Help could not be loaded. Reconnect, save any edits, then reload the page."
+  },
+  "help_loading": {
+    "message": "Loading help…"
+  },
+  "help_confirmReload": {
+    "message": "Reload this page? Unsaved edits may be lost."
+  },
+  "help_reload": {
+    "message": "Reload page"
+  },
+  "chatSidebar_local_search": {
+    "message": "Search on-device chats…"
+  },
+  "chatSidebar_local_help": {
+    "message": "Chats stored on this device. Account-bound chats appear for the current account."
+  },
+  "chatSidebar_local_temporaryHelp": {
+    "message": "Your Temporary chat stays open. Select a chat to preview its stored messages."
+  },
+  "chatSidebar_local_readError": {
+    "message": "Could not load chats on this device."
+  },
+  "chatSidebar_local_noMatches": {
+    "message": "No matching chats on this device."
+  },
+  "chatSidebar_local_empty": {
+    "message": "No available chats on this device."
+  },
+  "chatSidebar_local_previewAction": {
+    "message": "Preview chat: {{title}}"
+  },
+  "chatSidebar_local_moreError": {
+    "message": "Could not load more chats. Previously loaded chats are still available."
+  },
+  "chatSidebar_local_previewError": {
+    "message": "Message previews are unavailable. You can still open a chat."
+  },
+  "chatSidebar_local_openError": {
+    "message": "Could not open this chat. Select it again to retry."
+  },
+  "chatSidebar_local_previewTitle": {
+    "message": "{{title}} — read-only preview"
+  },
+  "chatSidebar_local_closePreview": {
+    "message": "Close preview"
+  },
+  "chatSidebar_local_previewHelp": {
+    "message": "Your Temporary chat stays open. These are stored messages in time order; alternatives and comparison results may be included."
+  },
+  "chatSidebar_local_previewReadError": {
+    "message": "Could not read this chat."
+  },
+  "chatSidebar_local_unavailable": {
+    "message": "This chat is no longer available in this view."
+  },
+  "chatSidebar_local_storedMessages": {
+    "message": "Stored messages"
+  },
+  "chatSidebar_local_noMessages": {
+    "message": "No stored messages in this chat."
+  },
+  "chatSidebar_local_alternative": {
+    "message": "Alternative reply {{index}} of {{count}}"
+  },
+  "chatSidebar_local_comparison": {
+    "message": "Comparison result"
+  },
+  "chatSidebar_local_comparisonPrompt": {
+    "message": "Comparison prompt"
+  },
+  "chatSidebar_local_image": {
+    "message": "Image {{index}} from {{speaker}}"
+  },
+  "chatSidebar_local_roles_user": {
+    "message": "You"
+  },
+  "chatSidebar_local_roles_assistant": {
+    "message": "Assistant"
+  },
+  "chatSidebar_local_roles_system": {
+    "message": "System"
+  },
+  "chatSidebar_local_roles_tool": {
+    "message": "Tool"
+  },
+  "chatSidebar_findConversations": {
+    "message": "Find conversations"
+  },
+  "chatSidebar_searchScope": {
+    "message": "Search {{source}} history."
+  },
+  "chatSidebar_searchFromFolders": {
+    "message": "Typing searches Server and On this device history."
+  },
+  "commandPalette_loading": {
+    "message": "Loading commands…"
+  },
+  "commandPalette_loadFailed": {
+    "message": "Commands could not be loaded. Reconnect, save any edits, then reload the page."
+  },
+  "commandPalette_searchCommands": {
+    "message": "Search commands"
+  },
+  "commandPalette_open": {
+    "message": "Search commands"
+  },
+  "commandPalette_searchHistory": {
+    "message": "Find conversations"
+  },
+  "commandPalette_searchHistoryDesc": {
+    "message": "Focus conversation history search"
+  },
+  "chatSidebar_discovery_allScope": {
+    "message": "Search Server and On this device history."
+  },
+  "chatSidebar_discovery_serverGroup": {
+    "message": "Server results"
+  },
+  "chatSidebar_discovery_deviceGroup": {
+    "message": "On this device results"
+  },
+  "chatSidebar_discovery_verifyError": {
+    "message": "Could not verify the account for Server history."
+  },
+  "chatSidebar_discovery_verifying": {
+    "message": "Verifying the account for Server history…"
+  },
+  "chatSidebar_discovery_offline": {
+    "message": "Server history is offline. Owned cached copies remain available in On this device."
+  },
+  "chatSidebar_discovery_refreshError": {
+    "message": "Could not refresh Server history. Try again; cached copies remain in On this device."
+  },
+  "chatSidebar_discovery_noServerMatches": {
+    "message": "No matching chats on this Server page."
+  },
+  "chatSidebar_discovery_foreignScope": {
+    "message": "Some Server results were excluded because they belong to a different chat scope."
+  },
+  "chatSidebar_discovery_page": {
+    "message": "Page {{page}}"
+  },
+  "chatSidebar_local_cachedPreviewAction": {
+    "message": "Preview cached server chat: {{title}} · {{id}}"
+  },
+  "chatSidebar_local_cachedOrigin": {
+    "message": "Cached server copy · Read-only"
+  },
+  "chatSidebar_local_cachedWorkspace": {
+    "message": "Workspace {{id}}"
+  },
+  "chatSidebar_local_cachedUnknownScope": {
+    "message": "Chat scope unknown"
+  },
+  "chatSidebar_local_chatReference": {
+    "message": "Chat {{id}}"
+  },
+  "chatSidebar_local_cachedPreviewHelp": {
+    "message": "These are messages stored on this device. The copy may be incomplete or contain local edits. Your open chat stays unchanged; reconnect and open Server history to continue."
+  },
+  "chatSidebar_tabs_all": {
+    "message": "All"
+  },
+  "chatSidebar_local_cachedVerifyError": {
+    "message": "Could not verify the account for cached Server copies. Profile-owned chats are still available."
+  },
+  "chatSidebar_local_cachedVerifying": {
+    "message": "Verifying the account for cached Server copies. Profile-owned chats are still available."
+  },
+  "chatSidebar_local_retryAccount": {
+    "message": "Retry account verification"
+  },
+  "chatSidebar_folderConversationFallback": {
+    "message": "Conversation {{id}}"
+  },
+  "chatSidebar_folderAccountError": {
+    "message": "Unable to verify this account."
+  },
+  "chatSidebar_foldersUnavailable": {
+    "message": "Folders are unavailable on this server."
+  },
+  "chatSidebar_folderLoadError": {
+    "message": "Unable to load folders for this account."
+  },
+  "chatSidebar_folderReadOnly": {
+    "message": "Temporary chat can preview history. Switch to History to organize it."
+  },
+  "chatSidebar_folderTitlesLoading": {
+    "message": "Loading conversation details…"
+  },
+  "chatSidebar_folderTitlesPartial": {
+    "message": "Some conversation details are unavailable. Folder links remain visible."
+  },
+  "chatSidebar_foldersEmpty": {
+    "message": "No folders yet. Create a folder to organize your chats."
+  },
+  "chatSidebar_folderCreated": {
+    "message": "Folder created successfully"
+  },
+  "temporaryChatDiscardConfirmation": {
+    "message": "Discard this Temporary conversation?\n\nCancel keeps it on this device so you can copy messages before continuing. OK discards its messages."
+  },
+  "chatSidebar_deletedDeviceCopyRetained": {
+    "message": "Removed from server history. A cached copy remains on this device because it could not be removed."
+  },
+  "regenerateMessage": {
+    "settings": "Conversation settings could not be verified. No new reply was requested. Reload this saved chat or try again; your original exchange and draft are kept.",
+    "context": "The server refused regeneration because this saved chat uses unsupported context. Review the saved setup or start a compatible chat; your original exchange and draft are kept.",
+    "changed": "The saved message or conversation changed. Your original exchange and draft are kept. Reload the intended chat before regenerating again.",
+    "scope": "The server or signed-in account changed. Your original exchange and draft are kept. Return to the intended server and account and reload this chat.",
+    "unsupported": "This reply or its active setup does not support regeneration yet. Your original exchange and draft are kept. Review conversation and response settings or start a compatible saved chat.",
+    "failed": "We could not confirm the new reply. Your original exchange and draft are kept. Reload this chat and review recovery before regenerating again."
+  },
+  "chatSidebar_navigation": {
+    "message": "Navigation"
+  },
+  "shortcuts_goToChat": {
+    "message": "Go to Chat"
+  },
+  "shortcuts_goToWorldBooks": {
+    "message": "Go to World Books"
+  },
+  "shortcuts_goToDictionaries": {
+    "message": "Go to Dictionaries"
+  },
+  "shortcuts_goToCharacters": {
+    "message": "Go to Characters"
+  },
+  "shortcuts_toggleChatModeRag": {
+    "message": "Switch normal / RAG chat mode"
+  },
+  "shortcuts_searchThread": {
+    "message": "Search this conversation"
+  },
+  "shortcuts_switchModel": {
+    "message": "Switch model"
+  },
+  "shortcuts_toggleArtifacts": {
+    "message": "Toggle artifacts panel (when available)"
+  },
+  "shortcuts_toggleCompare": {
+    "message": "Toggle compare mode (when enabled)"
+  },
+  "shortcuts_toggleModes": {
+    "message": "Open mode launcher"
+  },
+  "shortcuts_variantSwitch": {
+    "message": "Previous / next response variant (focus a reply)"
+  },
+  "shortcuts_branchMessage": {
+    "message": "Fork from the focused message"
+  },
+  "shortcuts_regenerateLast": {
+    "message": "Regenerate the last reply (focus a reply)"
+  },
+  "shortcuts_groups_messageCards": {
+    "message": "Message cards"
+  },
+  "chatSidebar_tabs_serverTotal": {
+    "message": "Server ({{count}} total)"
+  },
+  "chatSidebar_tabs_foldersChats": {
+    "message": "Folders ({count, plural, one {# chat} other {# chats}})"
+  },
+  "modelSelect": {
+    "saveFailed": "This model is selected for this tab. Your preference could not be saved.",
+    "retrySave": "Retry saving model"
+  },
+  "table_label": {
+    "message": "Table"
+  },
+  "table_labelWithColumns": {
+    "message": "Table: {{columns}}"
+  },
+  "help_tutorialList": {
+    "message": "Tutorial list"
+  },
+  "help_shortcutList": {
+    "message": "Shortcut list"
+  },
+  "commandPalette_toggleChatWithPage": {
+    "message": "Toggle chat with current page"
+  },
+  "commandPalette_toggleChatWithPageDesc": {
+    "message": "Answer using the page open in this browser tab"
+  },
+  "chatSidebar_state_inProgress": {
+    "message": "In progress"
+  },
+  "chatSidebar_state_resolved": {
+    "message": "Resolved"
+  },
+  "chatSidebar_state_backlog": {
+    "message": "Backlog"
+  },
+  "chatSidebar_state_nonViable": {
+    "message": "Not viable"
+  },
+  "chatSidebar_groups_today": {
+    "message": "Today"
+  },
+  "chatSidebar_groups_thisWeek": {
+    "message": "This week"
+  },
+  "chatSidebar_groups_older": {
+    "message": "Older"
+  },
+  "chatSidebar_movedChatToTrash": {
+    "message": "Moved \"{{title}}\" to Trash."
+  },
+  "chatSidebar_movedChatsToTrash_one": {
+    "message": "Moved {{count}} chat to Trash."
+  },
+  "chatSidebar_movedChatsToTrash_other": {
+    "message": "Moved {{count}} chats to Trash."
+  },
+  "chatSidebar_undoPartialRestored": {
+    "message": "Restored {{restored}} of {{total}} chats."
+  },
+  "chatSidebar_stillInTrashNamed": {
+    "message": "\"{{title}}\" is still in Trash."
+  },
+  "chatSidebar_stillInTrash_one": {
+    "message": "{{count}} chat is still in Trash."
+  },
+  "chatSidebar_stillInTrash_other": {
+    "message": "{{count}} chats are still in Trash."
+  },
+  "chatSidebar_viewTrash": {
+    "message": "View Trash"
+  },
+  "chatSidebar_permanentlyDeleted": {
+    "message": "Chat permanently deleted."
+  },
+  "chatSidebar_noSearchMatches": {
+    "message": "No chats match “{{query}}”"
+  },
+  "chatSidebar_clearSearch": {
+    "message": "Clear search"
+  },
+  "shortcuts_toggleChatWithPage": {
+    "message": "Toggle chat with current page"
+  },
+  "continueMessage_settings": {
+    "message": "Conversation settings could not be verified, so the reply was not continued. Reload this saved chat or try again; your original exchange and draft are kept."
+  },
+  "continueMessage_context": {
+    "message": "The server could not continue this reply because this saved chat uses unsupported context. Review the saved setup or start a compatible chat; your original exchange and draft are kept."
+  },
+  "continueMessage_changed": {
+    "message": "The saved message or conversation changed. Your original exchange and draft are kept. Reload the chat before continuing the reply."
+  },
+  "continueMessage_scope": {
+    "message": "The server or signed-in account changed. Your original exchange and draft are kept. Return to the intended server and account and reload this chat."
+  },
+  "continueMessage_unsupported": {
+    "message": "This reply can't be continued here. Your original exchange and draft are kept. To keep going, use New Branch on this reply or send a follow-up message."
+  },
+  "continueMessage_failed": {
+    "message": "We could not confirm the continued reply. Your original exchange and draft are kept. Reload this chat and check for the saved reply before trying again."
+  },
+  "modelSelect_saveFailed": {
+    "message": "This model is selected for this tab. Your preference could not be saved."
+  },
+  "modelSelect_retrySave": {
+    "message": "Retry saving model"
+  },
+  "modelSelect_change": {
+    "message": "Change model"
+  },
+  "modelSelect_choose": {
+    "message": "Choose model"
+  },
+  "modelSelect_group_default": {
+    "message": "Default"
+  },
+  "modelSelect_group_local": {
+    "message": "Local"
+  },
+  "modelSelect_readiness_notChecked": {
+    "message": "Not checked"
+  },
+  "modelSelect_readiness_working": {
+    "message": "Working"
+  },
+  "modelSelect_readiness_unreachable": {
+    "message": "Unreachable"
+  },
+  "copyCode": {
+    "message": "Copy code"
+  },
+  "codeCopied": {
+    "message": "Copied"
+  },
+  "copyFailed": {
+    "message": "Couldn't copy"
+  },
+  "copyFailedHint": {
+    "message": "Select the text and copy it with Ctrl+C (⌘C on a Mac)."
+  },
+  "table_scrollForMore": {
+    "message": "Scroll for more columns →"
+  },
+  "artifactsActions": {
+    "message": "Artifact actions"
+  },
+  "regenerateMessage_settings": {
+    "message": "Conversation settings could not be verified. No new reply was requested. Reload this saved chat or try again; your original exchange and draft are kept."
+  },
+  "regenerateMessage_context": {
+    "message": "The server refused regeneration because this saved chat uses unsupported context. Review the saved setup or start a compatible chat; your original exchange and draft are kept."
+  },
+  "regenerateMessage_changed": {
+    "message": "The saved message or conversation changed. Your original exchange and draft are kept. Reload the intended chat before regenerating again."
+  },
+  "regenerateMessage_scope": {
+    "message": "The server or signed-in account changed. Your original exchange and draft are kept. Return to the intended server and account and reload this chat."
+  },
+  "regenerateMessage_unsupported": {
+    "message": "This reply or its active setup does not support regeneration yet. Your original exchange and draft are kept. Review conversation and response settings or start a compatible saved chat."
+  },
+  "regenerateMessage_failed": {
+    "message": "We could not confirm the new reply. Your original exchange and draft are kept. Reload this chat and review recovery before regenerating again."
+  },
+  "chatSidebar_chatSettings": {
+    "message": "Chat settings"
+  },
+  "chatSidebar_addToFolder": {
+    "message": "Add to folder…"
+  },
+  "chatSidebar_exportMarkdown": {
+    "message": "Markdown"
+  },
+  "chatSidebar_exportJson": {
+    "message": "JSON"
+  },
+  "chatSidebar_exportSuccess": {
+    "message": "Chat exported."
+  },
+  "chatSidebar_exportFailed": {
+    "message": "Couldn't export this chat. Try again."
+  },
+  "chatSidebar_exporting": {
+    "message": "Exporting chat…"
+  },
+  "chatSidebar_exportTooLarge": {
+    "message": "This chat is too large to export here. Use Chatbooks to export it."
+  },
+  "saveToNotesUnavailable": {
+    "message": "Notes isn't available on this server."
+  },
+  "openNote": {
+    "message": "Open note"
+  },
+  "back": {
+    "message": "Back"
+  },
+  "clear": {
+    "message": "Clear"
+  },
+  "disabled": {
+    "message": "Disabled"
+  },
+  "enabled": {
+    "message": "Enabled"
+  },
+  "no": {
+    "message": "No"
+  },
+  "yes": {
+    "message": "Yes"
+  },
+  "pagination_itemsPerPage": {
+    "message": "{{count}} / page"
+  },
+  "relativeTime_inMinutesShort": {
+    "message": "in {{count}}m"
+  },
+  "relativeTime_inHoursShort": {
+    "message": "in {{count}}h"
+  },
+  "relativeTime_inDaysShort": {
+    "message": "in {{count}}d"
+  },
+  "relativeTime_minutesAgo_one": {
+    "message": "{{count}} minute ago"
+  },
+  "relativeTime_minutesAgo_other": {
+    "message": "{{count}} minutes ago"
+  },
+  "relativeTime_hoursAgo_one": {
+    "message": "{{count}} hour ago"
+  },
+  "relativeTime_hoursAgo_other": {
+    "message": "{{count}} hours ago"
+  },
+  "relativeTime_daysAgo_one": {
+    "message": "{{count}} day ago"
+  },
+  "relativeTime_daysAgo_other": {
+    "message": "{{count}} days ago"
+  },
+  "relativeTime_inMinutes_one": {
+    "message": "in {{count}} minute"
+  },
+  "relativeTime_inMinutes_other": {
+    "message": "in {{count}} minutes"
+  },
+  "relativeTime_inHours_one": {
+    "message": "in {{count}} hour"
+  },
+  "relativeTime_inHours_other": {
+    "message": "in {{count}} hours"
+  },
+  "relativeTime_inDays_one": {
+    "message": "in {{count}} day"
+  },
+  "relativeTime_inDays_other": {
+    "message": "in {{count}} days"
+  },
+  "reasoning_edit": {
+    "message": "Edit thinking"
+  },
+  "reasoning_invalidEdit": {
+    "message": "Enter thinking text and keep any thinking tags balanced."
   }
 }

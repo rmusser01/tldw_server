@@ -21,7 +21,7 @@ from datetime import datetime
 from threading import RLock
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, WebSocketException
 from loguru import logger
 
 # Create router
@@ -63,11 +63,15 @@ from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import (
     get_prompt_studio_db,
     get_prompt_studio_user,
 )
+from tldw_Server_API.app.api.v1.endpoints.agent_client_protocol import _acp_ws_subprotocol, _authenticate_ws
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.jobs_adapter import (
     PromptStudioJobsAdapter,
 )
-from tldw_Server_API.app.core.Streaming.streams import WebSocketStream
-from tldw_Server_API.app.core.testing import env_flag_enabled
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.event_broadcaster import (
+    prompt_studio_connection_scope,
+)
+from tldw_Server_API.app.core.LLM_Calls.sse import sse_data
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio import ws_connections
 from tldw_Server_API.app.services.app_lifecycle import assert_may_start_work, is_lifecycle_draining
 from tldw_Server_API.app.services.shutdown_transport_registry import (
     register_shutdown_transport_family,
@@ -162,6 +166,32 @@ class ConnectionManager:
 
         logger.info(f"WebSocket connected for client {client_id}")
         return True
+
+    def rebind(
+        self,
+        websocket: WebSocket,
+        client_id: str,
+        user_context: Optional[dict] = None,
+    ) -> None:
+        """Move an accepted connection to a newly authorized scope."""
+        with self._connections_lock:
+            metadata = self.connection_metadata.get(websocket)
+            if metadata:
+                previous_id = metadata["client_id"]
+                previous_connections = self.active_connections.get(previous_id)
+                if previous_connections is not None:
+                    previous_connections.discard(websocket)
+                    if not previous_connections:
+                        self.active_connections.pop(previous_id, None)
+            self.active_connections.setdefault(client_id, set()).add(websocket)
+            self.connection_metadata[websocket] = {
+                "client_id": client_id,
+                "user_context": user_context,
+                "connected_at": (metadata or {}).get(
+                    "connected_at",
+                    datetime.utcnow().isoformat(),
+                ),
+            }
 
     def disconnect(self, websocket: WebSocket):
         """
@@ -259,7 +289,7 @@ class ConnectionManager:
             self.connection_metadata.clear()
 
 # NOTE: A single, shared connection manager is defined later as
-# `connection_manager` and imported by the job processor for broadcasts.
+# `connection_manager` and published to core through prompt_studio/ws_connections.py.
 # Avoid creating multiple manager instances to ensure events reach clients.
 
 ########################################################################################################################
@@ -272,6 +302,9 @@ class ConnectionManager:
 # SSE (Server-Sent Events) Fallback
 
 from fastapi.responses import StreamingResponse
+import tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps as _prompt_studio_deps
+import tldw_Server_API.app.core.Streaming.streams as _streams
+import tldw_Server_API.app.core.testing as _testing
 
 
 async def sse_endpoint(
@@ -292,7 +325,7 @@ async def sse_endpoint(
         db: Database instance
     """
     from tldw_Server_API.app.core.Streaming.streams import SSEStream
-    use_unified = env_flag_enabled("STREAMS_UNIFIED")
+    use_unified = _testing.env_flag_enabled("STREAMS_UNIFIED")
 
     if use_unified:
         stream = SSEStream(
@@ -349,7 +382,7 @@ async def sse_endpoint(
     async def event_generator():
         """Generate SSE events."""
         # Send initial connection event
-        yield f"data: {json.dumps({'type': 'connection', 'status': 'connected', 'client_id': client_id})}\n\n"
+        yield sse_data({'type': 'connection', 'status': 'connected', 'client_id': client_id})
 
         # If project specified, send current state
         if project_id:
@@ -360,14 +393,14 @@ async def sse_endpoint(
                 limit=10,
             )
 
-            yield f"data: {json.dumps({'type': 'initial_state', 'project_id': project_id, 'jobs': jobs})}\n\n"
+            yield sse_data({'type': 'initial_state', 'project_id': project_id, 'jobs': jobs})
 
         # Keep connection alive with periodic heartbeats
         try:
             while True:
                 # Send heartbeat every 30 seconds
                 await asyncio.sleep(30)
-                yield f"data: {json.dumps({'type': 'heartbeat', 'timestamp': datetime.utcnow().isoformat()})}\n\n"
+                yield sse_data({'type': 'heartbeat', 'timestamp': datetime.utcnow().isoformat()})
 
         except asyncio.CancelledError:
             logger.info(f"SSE connection closed for client {client_id}")
@@ -375,7 +408,7 @@ async def sse_endpoint(
         except _SSE_STREAM_EXCEPTIONS as e:
             logger.error("SSE error")
             safe_error_msg = sanitize_error_message(e, "SSE streaming")
-            yield f"data: {json.dumps({'type': 'error', 'message': safe_error_msg})}\n\n"
+            yield sse_data({'type': 'error', 'message': safe_error_msg})
 
     return StreamingResponse(
         event_generator(),
@@ -423,6 +456,7 @@ async def sse_endpoint_route(
 
 # Initialize connection manager
 connection_manager = ConnectionManager()
+ws_connections.publish(connection_manager)
 register_shutdown_transport_family(
     "prompt_studio.websocket",
     active_count=connection_manager.get_connection_count,
@@ -452,18 +486,75 @@ async def _accept_prompt_studio_websocket_if_needed(websocket: WebSocket) -> Non
     except _STREAM_ACTIVITY_EXCEPTIONS:
         already_accepted = False
     if hasattr(websocket, "accept") and not already_accepted:
-        await websocket.accept()
+        await websocket.accept(subprotocol=_acp_ws_subprotocol(websocket))
+
+
+async def _allow_prompt_studio_cookie_websocket(websocket: WebSocket) -> str | None:
+    """Return the caller's user id, or close the socket and return None.
+
+    Prompt Studio authenticates like ACP (``_authenticate_ws``: the core resolver, then the
+    deprecated query and x-api-key subprotocol channels), with read scope for API keys.
+    """
+    try:
+        return str(await _authenticate_ws(websocket, required_scope="read"))
+    except WebSocketException as exc:
+        await websocket.close(code=exc.code)
+        return None
+
+
+def _prompt_studio_websocket_user_context(
+    websocket: WebSocket,
+    user_id: str,
+) -> dict:
+    """Build the user context required by Prompt Studio DB and access checks."""
+    principal = getattr(getattr(websocket, "state", None), "auth_principal", None)
+    return {
+        "user_id": user_id,
+        "client_id": "websocket",
+        "is_authenticated": True,
+        "is_admin": bool(getattr(principal, "is_admin", False)),
+        "permissions": list(getattr(principal, "permissions", []) or []),
+    }
+
+
+async def _authorize_prompt_studio_project(
+    websocket: WebSocket,
+    user_context: dict,
+    project_id: int,
+) -> bool:
+    """Authorize one project before binding a WebSocket to its event scope."""
+    try:
+        with _prompt_studio_deps.managed_prompt_studio_db(user_context) as db:
+            await _prompt_studio_deps.require_project_access(project_id, user_context, db)
+        return True
+    except HTTPException as exc:
+        await websocket.close(code=4404 if exc.status_code == 404 else 4403)
+        return False
+
 
 @router.websocket("")
-async def websocket_endpoint_base(websocket: WebSocket):
+async def websocket_endpoint_base(
+    websocket: WebSocket,
+    project_id: int | None = Query(None),
+):
     """
     Base WebSocket endpoint for real-time updates.
 
     Args:
         websocket: WebSocket connection
     """
+    user_id = await _allow_prompt_studio_cookie_websocket(websocket)
+    if user_id is None:
+        return
+    user_context = _prompt_studio_websocket_user_context(websocket, user_id)
+    if project_id is not None and not await _authorize_prompt_studio_project(
+        websocket,
+        user_context,
+        project_id,
+    ):
+        return
     # Wrap socket for lifecycle metrics; keep domain payloads unchanged
-    stream = WebSocketStream(
+    stream = _streams.WebSocketStream(
         websocket,
         heartbeat_interval_s=0.0,  # disable WS ping; domain heartbeats only
         idle_timeout_s=None,
@@ -473,7 +564,12 @@ async def websocket_endpoint_base(websocket: WebSocket):
     if not await _guard_prompt_studio_websocket_start(websocket, "prompt_studio.websocket"):
         return
     # Accept via manager first to avoid double-accept issues
-    if not await connection_manager.connect(websocket, "global"):
+    connection_scope = prompt_studio_connection_scope(user_id, project_id)
+    if not await connection_manager.connect(
+        websocket,
+        connection_scope,
+        user_context,
+    ):
         return
     await stream.start()
 
@@ -486,12 +582,33 @@ async def websocket_endpoint_base(websocket: WebSocket):
 
             # Handle subscription requests
             if data.get("type") == "subscribe":
-                project_id = data.get("project_id")
-                if project_id:
-                    await stream.send_json({
-                        "type": "subscribed",
-                        "project_id": project_id
-                    })
+                requested_project_id = data.get("project_id")
+                if requested_project_id is None:
+                    project_id = None
+                else:
+                    try:
+                        requested_project_id = int(requested_project_id)
+                    except (TypeError, ValueError):
+                        await stream.ws.close(code=4400)
+                        connection_manager.disconnect(websocket)
+                        return
+                    if not await _authorize_prompt_studio_project(
+                        websocket,
+                        user_context,
+                        requested_project_id,
+                    ):
+                        connection_manager.disconnect(websocket)
+                        return
+                    project_id = requested_project_id
+                connection_manager.rebind(
+                    websocket,
+                    prompt_studio_connection_scope(user_id, project_id),
+                    user_context,
+                )
+                await stream.send_json({
+                    "type": "subscribed",
+                    "project_id": project_id
+                })
             elif data.get("type") == "subscribe_job":
                 # Register interest in a job; no explicit ack required by tests
                 pass
@@ -503,11 +620,11 @@ async def websocket_endpoint_base(websocket: WebSocket):
         # Pass the actual websocket to ensure proper cleanup
         connection_manager.disconnect(websocket)
 
+
 @router.websocket("/{project_id}")
 async def websocket_endpoint(
     websocket: WebSocket,
     project_id: int,
-    db: PromptStudioDatabase = Depends(get_prompt_studio_db)
 ):
     """
     WebSocket endpoint for real-time updates on a project.
@@ -515,9 +632,18 @@ async def websocket_endpoint(
     Args:
         websocket: WebSocket connection
         project_id: Project ID to subscribe to
-        db: Database instance
     """
-    stream = WebSocketStream(
+    user_id = await _allow_prompt_studio_cookie_websocket(websocket)
+    if user_id is None:
+        return
+    user_context = _prompt_studio_websocket_user_context(websocket, user_id)
+    if not await _authorize_prompt_studio_project(
+        websocket,
+        user_context,
+        project_id,
+    ):
+        return
+    stream = _streams.WebSocketStream(
         websocket,
         heartbeat_interval_s=0.0,
         idle_timeout_s=None,
@@ -526,7 +652,11 @@ async def websocket_endpoint(
     )
     if not await _guard_prompt_studio_websocket_start(websocket, "prompt_studio.websocket"):
         return
-    if not await connection_manager.connect(websocket, str(project_id)):
+    if not await connection_manager.connect(
+        websocket,
+        prompt_studio_connection_scope(user_id, project_id),
+        user_context,
+    ):
         return
     await stream.start()
 

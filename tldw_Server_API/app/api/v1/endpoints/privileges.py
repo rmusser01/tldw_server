@@ -33,9 +33,10 @@ from tldw_Server_API.app.core.PrivilegeMaps import (
     get_privilege_snapshot_store,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
 
 router = APIRouter(prefix="/privileges", tags=["privileges"])
-_ADMIN_CLAIM_PERMISSIONS = frozenset({"*", "system.configure"})
+_ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platform_admin.py
 
 
 def _has_privilege_admin_claim(principal: AuthPrincipal) -> bool:
@@ -498,7 +499,7 @@ async def create_privilege_snapshot(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     generated_at = datetime.now(timezone.utc)
-    snapshot_id = f"snap-{generated_at.strftime('%Y%m%d-%H%M%S')}"
+    snapshot_id = f"snap-{uuid4()}"
     summary_model = PrivilegeSnapshotSummary(**summary_data)
     detail_items = service.build_snapshot_detail(
         snapshot_users,

@@ -107,6 +107,43 @@ describe("TldwApiClient media ingest contract", () => {
     )
   })
 
+  it("keeps request-scope controls out of multipart fields", async () => {
+    mocks.bgUpload.mockResolvedValue({ results: [] })
+    const controller = new AbortController()
+    const requestScope = {
+      config: {
+        serverUrl: "https://api.example.test",
+        authMode: "multi-user" as const,
+        authSource: "manual" as const
+      },
+      userId: 42
+    }
+
+    const client = new TldwApiClient()
+    await client.addMedia("https://example.com/article", {
+      perform_analysis: false,
+      requestScope,
+      signal: controller.signal
+    })
+
+    expect(mocks.bgUpload).toHaveBeenCalledWith({
+      path: "/api/v1/media/add",
+      method: "POST",
+      fields: {
+        media_type: "document",
+        perform_analysis: false,
+        urls: ["https://example.com/article"]
+      },
+      timeoutMs: undefined,
+      abortSignal: controller.signal,
+      headers: { "X-TLDW-Expected-User-ID": "42" },
+      servicePromptConfig: {
+        ...requestScope.config,
+        expectedUserId: 42
+      }
+    })
+  })
+
   it("submits media ingest jobs via multipart fields", async () => {
     mocks.bgUpload.mockResolvedValue({ batch_id: "batch-1", jobs: [] })
 
@@ -174,6 +211,61 @@ describe("TldwApiClient media ingest contract", () => {
           url: "https://www.youtube.com/playlist?list=PLtest",
           max_items: 34
         }
+      })
+    )
+  })
+
+  it("routes chat document upload preflight and drafts through media endpoints", async () => {
+    mocks.bgRequest
+      .mockResolvedValueOnce({ files: [] })
+      .mockResolvedValueOnce({
+        draft_id: "draft-1",
+        expires_at: "2026-07-09T00:00:00Z"
+      })
+      .mockResolvedValueOnce({ draft_id: "draft-1", payload: {} })
+      .mockResolvedValueOnce(undefined)
+
+    const client = new TldwApiClient()
+    await client.preflightDocumentUpload({
+      files: [
+        {
+          client_id: "file-1",
+          filename: "notes.md",
+          mime_type: "text/markdown",
+          size_bytes: 12
+        }
+      ]
+    })
+    await client.createDocumentUploadDraft({ files: [{ id: "file-1" }] })
+    await client.getDocumentUploadDraft("draft-1")
+    await client.deleteDocumentUploadDraft("draft-1")
+
+    expect(mocks.bgRequest).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        path: "/api/v1/media/document-upload/preflight",
+        method: "POST"
+      })
+    )
+    expect(mocks.bgRequest).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        path: "/api/v1/media/document-upload/drafts",
+        method: "POST"
+      })
+    )
+    expect(mocks.bgRequest).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({
+        path: "/api/v1/media/document-upload/drafts/draft-1",
+        method: "GET"
+      })
+    )
+    expect(mocks.bgRequest).toHaveBeenNthCalledWith(
+      4,
+      expect.objectContaining({
+        path: "/api/v1/media/document-upload/drafts/draft-1",
+        method: "DELETE"
       })
     )
   })

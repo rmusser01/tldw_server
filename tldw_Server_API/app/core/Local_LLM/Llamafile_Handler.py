@@ -9,7 +9,8 @@ import os
 import platform
 import shutil
 import signal
-import subprocess
+# Used without shell for managed process flags, exceptions, and cleanup.
+import subprocess  # nosec B404
 import sys
 import tempfile
 import time
@@ -81,6 +82,8 @@ class LlamafileHandler(BaseLLMHandler):
         # Corrected type hint for asyncio.subprocess.Process
         self._active_servers: dict[int, asyncio.subprocess.Process] = {}
         self._stream_tasks: dict[int, list[asyncio.Task]] = {}
+        self._starting_ports: set[int] = set()
+        self._lifecycle_lock = asyncio.Lock()
 
         # Apply environment overrides
         handler_utils.apply_env_overrides(self.config)
@@ -93,6 +96,24 @@ class LlamafileHandler(BaseLLMHandler):
         """Log defensively to avoid errors when sinks are closed during atexit."""
         handler_utils.safe_log(self.logger, level, msg, *args)
 
+    def _signal_managed_process_group(self, process: Any, sig: signal.Signals) -> int:
+        """Signal a process group only when it is owned by a real managed subprocess."""
+        if not isinstance(process, asyncio.subprocess.Process):
+            raise ProcessLookupError("Refusing to signal process group for non-asyncio process")
+
+        pid = getattr(process, "pid", None)
+        if not isinstance(pid, int) or pid <= 1:
+            raise ProcessLookupError(f"Refusing unsafe process group signal for PID {pid!r}")
+
+        pgid = os.getpgid(pid)
+        if pgid != pid:
+            raise PermissionError(f"Refusing to signal non-leader process group {pgid} for PID {pid}")
+        if pgid == os.getpgrp():
+            raise PermissionError("Refusing to signal current process group")
+
+        os.killpg(pgid, sig)
+        return pgid
+
     async def _terminate_process(self, process: asyncio.subprocess.Process) -> None:
         if process.returncode is not None:
             return
@@ -102,8 +123,7 @@ class LlamafileHandler(BaseLLMHandler):
                 process.terminate()
         else:
             try:
-                pgid = await asyncio.to_thread(os.getpgid, process.pid)
-                await asyncio.to_thread(os.killpg, pgid, signal.SIGTERM)
+                await asyncio.to_thread(self._signal_managed_process_group, process, signal.SIGTERM)
             except ProcessLookupError:
                 if hasattr(process, "terminate"):
                     process.terminate()
@@ -118,15 +138,13 @@ class LlamafileHandler(BaseLLMHandler):
                     process.kill()
             else:
                 try:
-                    pgid = await asyncio.to_thread(os.getpgid, process.pid)
-                    await asyncio.to_thread(os.killpg, pgid, signal.SIGKILL)
+                    await asyncio.to_thread(self._signal_managed_process_group, process, signal.SIGKILL)
                 except _LLAMAFILE_NONCRITICAL_EXCEPTIONS:
                     if hasattr(process, "kill"):
                         process.kill()
-            with contextlib.suppress(_LLAMAFILE_NONCRITICAL_EXCEPTIONS):
-                await process.wait()
+            await process.wait()
 
-    async def _drain_stream(self, stream, label: str) -> None:
+    async def _drain_stream(self, stream, label: str, tail: bytearray | None = None) -> None:
         if stream is None:
             return
         try:
@@ -134,26 +152,30 @@ class LlamafileHandler(BaseLLMHandler):
                 chunk = await stream.read(1024)
                 if not chunk:
                     break
+                if tail is not None:
+                    tail.extend(chunk)
+                    del tail[:-4096]
         except asyncio.CancelledError:
             return
         except _LLAMAFILE_NONCRITICAL_EXCEPTIONS:
             # Best-effort drain; ignore errors
             return
 
-    def _start_stream_drainers(self, port: int, process: asyncio.subprocess.Process) -> None:
+    def _start_stream_drainers(self, port: int, process: asyncio.subprocess.Process, stderr_tail: bytearray) -> None:
         tasks: list[asyncio.Task] = []
         if getattr(process, "stdout", None) is not None:
             tasks.append(asyncio.create_task(self._drain_stream(process.stdout, "stdout")))
         if getattr(process, "stderr", None) is not None:
-            tasks.append(asyncio.create_task(self._drain_stream(process.stderr, "stderr")))
+            tasks.append(asyncio.create_task(self._drain_stream(process.stderr, "stderr", stderr_tail)))
         if tasks:
             self._stream_tasks[port] = tasks
 
-    def _stop_stream_drainers(self, port: int) -> None:
+    def _stop_stream_drainers(self, port: int) -> list[asyncio.Task]:
         tasks = self._stream_tasks.pop(port, [])
         for task in tasks:
             if not task.done():
                 task.cancel()
+        return tasks
 
     def _extract_llamafile_from_zip(self, zip_path: Path, output_path: Path) -> None:
         def _is_safe_member(member_name: str) -> bool:
@@ -182,11 +204,8 @@ class LlamafileHandler(BaseLLMHandler):
             if not chosen:
                 raise ModelDownloadError("No llamafile binary found in zip archive.")
 
-            with tempfile.TemporaryDirectory() as tmp_dir:
-                zf.extract(chosen, tmp_dir)
-                extracted_path = Path(tmp_dir) / chosen.filename
-                output_path.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(extracted_path), str(output_path))
+            with zf.open(chosen) as source, output_path.open("wb") as candidate:
+                shutil.copyfileobj(source, candidate)
 
     def get_metrics(self) -> dict[str, Any]:
         return dict(self.metrics)
@@ -222,23 +241,55 @@ class LlamafileHandler(BaseLLMHandler):
         )
         return handler_utils.is_path_allowed(p, base_dirs)
 
+    async def _download_and_publish(
+        self, url: str, destination: Path, expected_hash: Optional[str], *, executable: bool = False, zipped: bool = False
+    ) -> None:
+        """Verify a private same-filesystem candidate before replacing an installed file."""
+        with tempfile.TemporaryDirectory(prefix=".llamafile-", dir=destination.parent) as work_dir:
+            candidate = Path(work_dir) / "candidate"
+            transfer = Path(work_dir) / "release.zip" if zipped else candidate
+            await http_utils.async_stream_download(url, str(transfer))
+
+            def prepare() -> None:
+                if zipped:
+                    self._extract_llamafile_from_zip(transfer, candidate)
+                if expected_hash and not verify_checksum(str(candidate), expected_hash):
+                    artifact = "llamafile executable" if executable else "model"
+                    raise ModelDownloadError(f"Checksum verification failed for downloaded {artifact}.")
+                if executable:
+                    os.chmod(candidate, 0o755)  # nosec B103 - install the verified executable
+
+            if zipped or expected_hash or executable:
+                await http_utils.run_download_io(prepare)
+            candidate.replace(destination)
+
     # --- Llamafile Executable Management ---
     async def download_latest_llamafile_executable(self, force_download: bool = False) -> Path:
         """Downloads the latest llamafile binary if not present or if force_download is True."""
         output_path = self.llamafile_exe_path
+        expected_sha256 = str(getattr(self.config, "executable_sha256", "") or "").strip().lower()
         self.logger.info(f"Checking for llamafile executable at {output_path}...")
         if output_path.exists() and not force_download:
+            if expected_sha256 and not await asyncio.to_thread(verify_checksum, str(output_path), expected_sha256):
+                raise ModelDownloadError("Existing llamafile executable failed checksum verification.")
             self.logger.debug(f"{output_path.name} already exists. Skipping download.")
             await asyncio.to_thread(os.chmod, output_path, 0o755)  # Ensure executable
             return output_path
 
+        if not getattr(self.config, "allow_executable_auto_download", False):
+            raise ModelDownloadError(
+                "Llamafile executable auto-download is disabled. Configure a local executable or enable it explicitly."
+            )
+        if not expected_sha256:
+            raise ModelDownloadError("Llamafile executable auto-download requires executable_sha256.")
+
         repo = "Mozilla-Ocho/llamafile"
         latest_release_url = f"https://api.github.com/repos/{repo}/releases/latest"
 
-        from tldw_Server_API.app.core.Local_LLM.http_utils import async_stream_download, request_json
+        from tldw_Server_API.app.core.Local_LLM.http_utils import request_json
 
-        async with create_async_client(timeout=60.0) as client:  # Increased timeout for fetching release info
-            try:
+        try:
+            async with create_async_client(timeout=60.0) as client:
                 self.logger.debug(f"Fetching latest release info from {latest_release_url}")
                 latest_release_data = await request_json(client, "GET", latest_release_url)
                 tag_name = latest_release_data['tag_name']
@@ -327,39 +378,30 @@ class LlamafileHandler(BaseLLMHandler):
                         f"No suitable llamafile asset found in release {tag_name}. Assets: {[a['name'] for a in assets]}")
                     raise ModelDownloadError(f"No suitable llamafile asset found for tag {tag_name}.")
 
-                self.logger.info(
-                    f"Found asset: {chosen_asset_name}. Downloading Llamafile from {asset_url} to {output_path}...")
+            self.logger.info(
+                f"Found asset: {chosen_asset_name}. Downloading Llamafile from {http_utils.redacted_url(asset_url)} to {output_path}...")
 
-                # Ensure the target directory exists
-                output_path.parent.mkdir(parents=True, exist_ok=True)
+            # Ensure the target directory exists
+            output_path.parent.mkdir(parents=True, exist_ok=True)
 
-                # Streaming download with retries
-                if chosen_asset_name and chosen_asset_name.lower().endswith(".zip"):
-                    tmp_zip_path = output_path.with_suffix(".zip")
-                    try:
-                        await async_stream_download(asset_url, str(tmp_zip_path))
-                        await asyncio.to_thread(self._extract_llamafile_from_zip, tmp_zip_path, output_path)
-                    finally:
-                        tmp_zip_path.unlink(missing_ok=True)
-                else:
-                    await async_stream_download(asset_url, str(output_path))
-                await asyncio.to_thread(os.chmod, output_path, 0o755)
-                self.logger.info(f"Downloaded {output_path.name} successfully.")
-                return output_path
+            await self._download_and_publish(
+                asset_url, output_path, expected_sha256, executable=True,
+                zipped=bool(chosen_asset_name and chosen_asset_name.lower().endswith(".zip")),
+            )
+            self.logger.info(f"Downloaded {output_path.name} successfully.")
+            return output_path
 
-            except Exception as e:
-                status = http_utils.get_http_status_from_exception(e)
-                if status is not None:
-                    error_text = http_utils.get_http_error_text(e)
-                    self.logger.error(
-                        f"Failed to fetch llamafile release info/download: {status} - {error_text}",
-                        exc_info=True,
-                    )
-                    raise ModelDownloadError(f"Failed to fetch/download llamafile: {status}") from e
-                self.logger.error(f"Unexpected error downloading llamafile: {e}", exc_info=True)
-                if output_path.exists():
-                    output_path.unlink(missing_ok=True)
-                raise ModelDownloadError(f"Unexpected error downloading llamafile: {e}") from e
+        except Exception as e:
+            status = http_utils.get_http_status_from_exception(e)
+            if status is not None:
+                error_text = http_utils.get_http_error_text(e)
+                self.logger.error(
+                    f"Failed to fetch llamafile release info/download: {status} - {error_text}",
+                    exc_info=True,
+                )
+                raise ModelDownloadError(f"Failed to fetch/download llamafile: {status}") from e
+            self.logger.error(f"Unexpected error downloading llamafile: {e}", exc_info=True)
+            raise ModelDownloadError(f"Unexpected error downloading llamafile: {e}") from e
 
     # --- Model Management ---
     async def download_model_file(self, model_name: str, model_url: str, model_filename: Optional[str] = None,
@@ -378,11 +420,9 @@ class LlamafileHandler(BaseLLMHandler):
         self.logger.info(f"Checking availability of model: {model_name} at {model_path}")
         if model_path.exists() and not force_download:
             if expected_hash:
-                # project_utils.verify_checksum needs to be a real function
                 is_valid = await asyncio.to_thread(verify_checksum, str(model_path), expected_hash)
                 if not is_valid:
                     self.logger.warning(f"Checksum mismatch for existing model {model_path}. Re-downloading.")
-                    model_path.unlink()
                 else:
                     self.logger.debug(f"Model '{model_name}' ({filename}) already exists and checksum verified.")
                     return model_path
@@ -392,21 +432,13 @@ class LlamafileHandler(BaseLLMHandler):
                 return model_path
 
         self.models_dir.mkdir(parents=True, exist_ok=True)  # Ensure models dir exists
-        self.logger.info(f"Downloading model: {model_name} from {model_url} to {model_path}")
+        self.logger.info(f"Downloading model: {model_name} from {http_utils.redacted_url(model_url)} to {model_path}")
         try:
-            from tldw_Server_API.app.core.Local_LLM.http_utils import async_stream_download
-            await async_stream_download(model_url, str(model_path))
-            if expected_hash:
-                is_valid = await asyncio.to_thread(verify_checksum, str(model_path), expected_hash)
-                if not is_valid:
-                    model_path.unlink(missing_ok=True)
-                    raise ModelDownloadError("Checksum verification failed for downloaded model.")
+            await self._download_and_publish(model_url, model_path, expected_hash)
             self.logger.info(f"Downloaded model '{model_name}' ({filename}) successfully.")
             return model_path
         except Exception as e:
             self.logger.error(f"Failed to download model {model_name}: {e}", exc_info=True)
-            if model_path.exists():
-                model_path.unlink(missing_ok=True)
             raise ModelDownloadError(f"Failed to download model {model_name}: {e}") from e
 
     async def list_models(self) -> list[str]:
@@ -426,6 +458,10 @@ class LlamafileHandler(BaseLLMHandler):
 
     # --- Server Management ---
     async def start_server(self, model_filename: str, server_args: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+        async with self._lifecycle_lock:
+            return await self._start_server_unlocked(model_filename, server_args=server_args)
+
+    async def _start_server_unlocked(self, model_filename: str, server_args: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         llamafile_exe = await self.download_latest_llamafile_executable()
         if not llamafile_exe or not llamafile_exe.exists():
             raise ServerError("Llamafile executable not found or could not be downloaded.")
@@ -455,11 +491,16 @@ class LlamafileHandler(BaseLLMHandler):
 
         # Corrected check using .returncode for asyncio.subprocess.Process
         if port in self._active_servers and self._active_servers[port].returncode is None:
+            if port in self._starting_ports:
+                raise ServerError(f"A previous llamafile start on port {port} still requires cleanup.")
             active_pid = self._active_servers[port].pid
             self.logger.warning(
                 f"Llamafile server already managed on port {port} with PID {active_pid}.")
             return {"status": "already_managed", "pid": active_pid, "port": port, "host": host,
                     "model": model_filename}
+
+        if port in self._active_servers:
+            await self._stop_server_unlocked(port=port)
 
         # Allowlist of supported args
         allowed_formatters: dict[str, Any] = {
@@ -544,6 +585,13 @@ class LlamafileHandler(BaseLLMHandler):
         redacted_cmd = redact_cmd_args(command)
         self.logger.info(f"Starting llamafile server for {model_filename} with command: {' '.join(redacted_cmd)}")
 
+        stderr_tail = bytearray()
+
+        def adopt(child: asyncio.subprocess.Process) -> None:
+            self._active_servers[port] = child
+            self._starting_ports.add(port)
+            self._start_stream_drainers(port, child, stderr_tail)
+
         try:
             # Using create_subprocess_exec for better security with list of args
             cpe_kwargs = {"stdout": asyncio.subprocess.PIPE, "stderr": asyncio.subprocess.PIPE}
@@ -552,7 +600,8 @@ class LlamafileHandler(BaseLLMHandler):
             else:
                 cpe_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             t0 = time.perf_counter()
-            process = await asyncio.create_subprocess_exec(*command, **cpe_kwargs)
+            process = await handler_utils.spawn_owned(command, cpe_kwargs, adopt)
+            adopt(process)
             # Poll HTTP readiness instead of fixed sleep
             base_url = handler_utils.build_base_url(client_host, port)
             readiness_timeout = getattr(self.config, "readiness_timeout", 30.0) or 30.0
@@ -564,46 +613,33 @@ class LlamafileHandler(BaseLLMHandler):
             )
 
             if process.returncode is not None or not is_ready:
-                stderr_output = ""
-                if process.stderr:
-                    try:
-                        # Use timeout to prevent blocking indefinitely if server is still writing
-                        stderr_timeout = getattr(self.config, "stderr_read_timeout", 5.0) or 5.0
-                        err_bytes = await asyncio.wait_for(process.stderr.read(), timeout=stderr_timeout)
-                        stderr_output = err_bytes.decode(errors='ignore').strip()
-                    except asyncio.TimeoutError:
-                        stderr_output = "(stderr read timed out after 5s)"
-                        self.logger.warning("stderr read timed out during startup failure diagnosis")
-                self.logger.error(
-                    f"Llamafile server failed to start or become ready for {model_filename}. Exit code: {process.returncode}. Stderr: {stderr_output}")
-                stdout_output = ""
-                if process.stdout:
-                    try:
-                        stderr_timeout = getattr(self.config, "stderr_read_timeout", 5.0) or 5.0
-                        out_bytes = await asyncio.wait_for(process.stdout.read(), timeout=stderr_timeout)
-                        stdout_output = out_bytes.decode(errors='ignore').strip()
-                    except asyncio.TimeoutError:
-                        stdout_output = "(stdout read timed out after 5s)"
-                if stdout_output:
-                    self.logger.error(f"Llamafile server stdout: {stdout_output}")
-                await self._terminate_process(process)
-                self.metrics["start_errors"] += 1
-                raise ServerError(f"Llamafile server failed to start. Stderr: {stderr_output}")
+                detail = stderr_tail.decode(errors="replace").strip()
+                raise ServerError(f"Llamafile server failed to start. Stderr: {detail}")
 
-            self._active_servers[port] = process
             t1 = time.perf_counter()
             self.metrics["starts"] += 1
             self.metrics["readiness_time_sum"] += max(0.0, t1 - t0)
             self.metrics["readiness_count"] += 1
-            self._start_stream_drainers(port, process)
             self.logger.info(f"Llamafile server started for {model_filename} on port {port} with PID {process.pid}.")
+            self._starting_ports.discard(port)
             return {"status": "started", "pid": process.pid, "port": port, "host": host, "model": model_filename,
                     "command": ' '.join(redacted_cmd)}  # Return redacted command
-        except Exception as e:
-            self.logger.error(f"Exception starting llamafile server for {model_filename}: {e}", exc_info=True)
-            raise ServerError(f"Exception starting llamafile: {e}") from e
+        except BaseException as exc:
+            self.metrics["start_errors"] += 1
+            if port in self._starting_ports:
+                try:
+                    await handler_utils.await_owned_worker(self._stop_server_unlocked(port=port))
+                except (Exception, asyncio.CancelledError):
+                    self.logger.exception("Could not finish cleanup of the interrupted llamafile launch")
+            if not isinstance(exc, Exception) or isinstance(exc, ServerError):
+                raise
+            raise ServerError(f"Exception starting llamafile: {exc}") from exc
 
     async def stop_server(self, port: Optional[int] = None, pid: Optional[int] = None) -> str:
+        async with self._lifecycle_lock:
+            return await self._stop_server_unlocked(port=port, pid=pid)
+
+    async def _stop_server_unlocked(self, port: Optional[int] = None, pid: Optional[int] = None) -> str:
         process_to_stop: Optional[asyncio.subprocess.Process] = None
         port_to_clear = None
 
@@ -614,24 +650,7 @@ class LlamafileHandler(BaseLLMHandler):
                     port_to_clear = p
                     break
             if not process_to_stop:
-                self.logger.warning(
-                    f"PID {pid} not in managed servers. Attempting to terminate externally (best effort).")
-                try:
-                    # This part is synchronous and for unmanaged processes
-                    target_pid = int(pid)
-                    if platform.system() == "Windows":
-                        subprocess.run(['taskkill', '/F', '/PID', str(target_pid)], check=True, capture_output=True)
-                    else:
-                        os.kill(target_pid, signal.SIGTERM)  # Can use os.killpg if it was started in a group
-                    return f"Attempted to send SIGTERM to unmanaged llamafile server with PID {pid}."
-                except ProcessLookupError:
-                    return f"No process found with PID {pid}."
-                except subprocess.CalledProcessError as e_taskkill:
-                    self.logger.exception(f"taskkill failed for PID {pid}: {e_taskkill.stderr.decode()}")
-                    return f"Failed to stop unmanaged PID {pid} with taskkill."
-                except Exception as e:
-                    self.logger.error(f"Error stopping unmanaged PID {pid}: {e}", exc_info=True)
-                    raise ServerError(f"Error stopping unmanaged PID {pid}: {e}") from e
+                return f"No managed llamafile server found with PID {pid}."
         elif port:
             if port in self._active_servers:
                 process_to_stop = self._active_servers[port]
@@ -649,75 +668,21 @@ class LlamafileHandler(BaseLLMHandler):
         try:
             # Check if still running using returncode
             if process_to_stop.returncode is None:
-                if platform.system() == "Windows":
-                    process_to_stop.terminate()
-                else:
-                    try:
-                        # Get process group ID (pgid) to terminate the entire group
-                        pgid = await asyncio.to_thread(os.getpgid, current_pid)
-                        await asyncio.to_thread(os.killpg, pgid, signal.SIGTERM)
-                        self.logger.info(f"Sent SIGTERM to process group {pgid} (leader PID: {current_pid}).")
-                    except ProcessLookupError:  # Process might have died just now
-                        self.logger.warning(
-                            f"Process {current_pid} not found during getpgid, likely already terminated.")
-                        # Fallback to terminating just the PID if getpgid fails for other reasons
-                        process_to_stop.terminate()
-                        self.logger.info(f"Sent SIGTERM to process PID {current_pid} (fallback).")
-
-                try:
-                    await asyncio.wait_for(process_to_stop.wait(), timeout=10)
-                    self.logger.info(
-                        f"Llamafile server PID {current_pid} terminated gracefully (return code: {process_to_stop.returncode}).")
-                except asyncio.TimeoutError:
-                    self.logger.warning(
-                        f"Llamafile server PID {current_pid} did not terminate gracefully after SIGTERM. Killing.")
-                    if platform.system() == "Windows":
-                        process_to_stop.kill()
-                    else:
-                        try:
-                            pgid = await asyncio.to_thread(os.getpgid, current_pid)
-                            await asyncio.to_thread(os.killpg, pgid, signal.SIGKILL)
-                            self.logger.info(f"Sent SIGKILL to process group {pgid} (leader PID: {current_pid}).")
-                        except ProcessLookupError:
-                            self.logger.warning(f"Process {current_pid} not found during getpgid for SIGKILL.")
-                            # Fallback: try direct SIGKILL to PID; if that fails, try process.kill() if available
-                            try:
-                                await asyncio.to_thread(os.kill, current_pid, signal.SIGKILL)
-                                self.logger.info(f"Sent SIGKILL to process PID {current_pid} (fallback).")
-                            except ProcessLookupError:
-                                self.logger.warning(
-                                    f"Process {current_pid} already exited when attempting SIGKILL fallback.")
-                            except _LLAMAFILE_NONCRITICAL_EXCEPTIONS as e_killpid:
-                                self.logger.debug(
-                                    f"os.kill fallback failed for PID {current_pid}: {e_killpid}; "
-                                    f"checking for process.kill() availability"
-                                )
-                                if hasattr(process_to_stop, "kill"):
-                                    try:
-                                        process_to_stop.kill()
-                                        self.logger.info(
-                                            f"Invoked process.kill() for PID {current_pid} (final fallback)."
-                                        )
-                                    except _LLAMAFILE_NONCRITICAL_EXCEPTIONS as e_pkill:
-                                        self.logger.warning(
-                                            f"process.kill() failed for PID {current_pid}: {e_pkill}")
-
-                    await process_to_stop.wait()  # Ensure it's reaped
-                    self.logger.info(
-                        f"Llamafile server PID {current_pid} killed (return code: {process_to_stop.returncode}).")
+                await self._terminate_process(process_to_stop)
+                self.logger.info(
+                    f"Llamafile server PID {current_pid} terminated (return code: {process_to_stop.returncode}).")
             else:
                 self.logger.info(
                     f"Llamafile server PID {current_pid} was already stopped (return code: {process_to_stop.returncode}).")
 
             if port_to_clear and port_to_clear in self._active_servers:
-                self._stop_stream_drainers(port_to_clear)
+                await asyncio.gather(*self._stop_stream_drainers(port_to_clear), return_exceptions=True)
                 del self._active_servers[port_to_clear]
+                self._starting_ports.discard(port_to_clear)
             return f"Llamafile server PID {current_pid} stopped."
         except Exception as e:
             self.logger.error(f"Error stopping llamafile server PID {current_pid}: {e}", exc_info=True)
-            if port_to_clear and port_to_clear in self._active_servers:
-                self._stop_stream_drainers(port_to_clear)
-                del self._active_servers[port_to_clear]
+            # Keep the port and child owned until a later stop confirms exit.
             raise ServerError(f"Error stopping llamafile server: {e}") from e
 
     async def inference(self,
@@ -739,6 +704,8 @@ class LlamafileHandler(BaseLLMHandler):
         client_host = handler_utils.resolve_client_host(target_host)
         api_url = f"{handler_utils.build_base_url(client_host, port)}/v1/chat/completions"
 
+        if port in self._starting_ports:
+            raise ServerError(f"Llamafile server on port {port} is not ready.")
         if port not in self._active_servers or self._active_servers[port].returncode is not None:
             self.logger.debug(
                 f"Port {port} not in _active_servers or process terminated. Checking for external server responsiveness.")
@@ -832,13 +799,13 @@ class LlamafileHandler(BaseLLMHandler):
                     else:
                         # For processes started with os.setsid, kill the process group
                         try:
-                            pgid = os.getpgid(pid)
-                            os.killpg(pgid, signal.SIGTERM)
+                            pgid = self._signal_managed_process_group(proc, signal.SIGTERM)
                             self._safe_log("debug", f"Sent SIGTERM to process group {pgid} (leader PID {pid}).")
                         except ProcessLookupError:
                             self._safe_log("warning",
                                 f"Process {pid} (or group) not found during SIGTERM, likely already terminated.")
-                            proc.terminate()
+                            if hasattr(proc, "terminate"):
+                                proc.terminate()
 
                     # Best-effort wait: try to reap using running event loop if available
                     try:
@@ -860,8 +827,7 @@ class LlamafileHandler(BaseLLMHandler):
                                     proc.kill()
                         else:
                             try:
-                                pgid = os.getpgid(pid)
-                                os.killpg(pgid, signal.SIGKILL)
+                                self._signal_managed_process_group(proc, signal.SIGKILL)
                             except _LLAMAFILE_NONCRITICAL_EXCEPTIONS:
                                 if hasattr(proc, "kill"):
                                     with contextlib.suppress(_LLAMAFILE_NONCRITICAL_EXCEPTIONS):

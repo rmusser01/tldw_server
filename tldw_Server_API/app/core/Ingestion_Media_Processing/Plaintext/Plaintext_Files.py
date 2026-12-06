@@ -28,6 +28,7 @@ except ImportError:  # pragma: no cover - defusedxml optional dependency
 # Local Imports
 import contextlib
 
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Chunking import improved_chunking_process
 from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import (
     open_safe_local_path,
@@ -55,6 +56,7 @@ _PLAINTEXT_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     UnicodeError,
     ValueError,
     json.JSONDecodeError,
+    LLMPolicyRefusal,  # a blocked analysis is recorded on the item like any failed analysis, never retried
 )
 
 
@@ -89,7 +91,7 @@ def _read_text(path: Path, base_dir: Optional[Path] = None) -> str:
 def convert_to_plain_text(file_path: Path, base_dir: Optional[Path] = None) -> str:
     """
     Converts various document formats (.docx, .rtf) to plain text.
-    Returns original content for .txt/.md.
+    Returns original content for .txt/.md/.markdown.
     Raises ValueError for unsupported types.
     """
     if base_dir is not None:
@@ -116,7 +118,7 @@ def convert_to_plain_text(file_path: Path, base_dir: Optional[Path] = None) -> s
             except Exception as e_rtf: # Catch other pandoc errors
                 logging.error(f"Pandoc conversion error for {file_path}: {e_rtf}")
                 raise ValueError(f"Failed to convert {extension} with Pandoc: {e_rtf}") from e_rtf
-        elif extension in ['.txt', '.md']:
+        elif extension in ['.txt', '.md', '.markdown']:
             content = _read_text(file_path, base_dir) # Use robust reader
         else:
             raise ValueError(f"Unsupported file type for plain text conversion: {extension}")
@@ -133,14 +135,14 @@ def convert_to_plain_text(file_path: Path, base_dir: Optional[Path] = None) -> s
 
 
 def _xml_to_text_simple(element):
-    text = ''
+    parts: list[str] = []
     if element.text:
-        text += element.text.strip()
+        parts.append(element.text.strip())
     for child in element:
-        text += ' ' + _xml_to_text_simple(child)
+        parts.append(' ' + _xml_to_text_simple(child))
     if element.tail:
-        text += ' ' + element.tail.strip()
-    return text.strip()
+        parts.append(' ' + element.tail.strip())
+    return "".join(parts).strip()
 
 # ───────────────────────────  Conversion Function ───────────────────────────
 
@@ -151,7 +153,7 @@ def convert_document_to_text(
     """
     Converts various document formats to plain text and extracts basic metadata.
 
-    Supported input formats: .txt, .md, .html, .htm, .xml, .json, .docx, .rtf
+    Supported input formats: .txt, .md, .markdown, .html, .htm, .xhtml, .xml, .json, .docx, .rtf
     Output format: Plain text (Markdown for HTML/XML for structure).
 
     Returns:
@@ -209,7 +211,7 @@ def convert_document_to_text(
                 else:  # Catch other unexpected errors during RTF conversion
                     logging.error(f"Unexpected Pandoc conversion error for RTF {file_path}: {e_rtf}", exc_info=True)
                     raise ValueError(f"Unexpected RTF conversion error: {str(e_rtf)}") from e_rtf
-        elif extension in ['.txt', '.md']:
+        elif extension in ['.txt', '.md', '.markdown']:
             content = _read_text(file_path, base_dir) # Use robust reader
         elif extension == '.json':
             source_format_used = 'json'
@@ -229,13 +231,14 @@ def convert_document_to_text(
                 content = raw_text
                 raw_metadata = {'json_parse_error': str(e_json)}
                 log_counter("json_conversion_error", labels={"file_path": str(file_path), "error": "JSONDecodeError"})
-        elif extension in ['.html', '.htm']:
+        elif extension in ['.html', '.htm', '.xhtml']:
             source_format_used = 'html'
             h = html2text.HTML2Text()
             h.ignore_links = False # Keep links as text
             h.body_width = 0 # Don't wrap lines
             html_content = _read_text(file_path, base_dir)
             # Defense-in-depth: strip script/style/noscript tags and comments before conversion
+            soup = None
             try:
                 soup = BeautifulSoup(html_content, 'html.parser')
                 for tag_name in ('script', 'style', 'noscript'):
@@ -251,15 +254,18 @@ def convert_document_to_text(
                 sanitized_html = str(soup)
             except (AttributeError, RuntimeError, TypeError, ValueError):
                 # Fallback: use original content if BeautifulSoup fails
+                soup = None
                 sanitized_html = html_content
             content = h.handle(sanitized_html) # Convert to Markdown
-            # Try extracting title/author
-            soup = BeautifulSoup(html_content, 'html.parser')
-            title_tag = soup.find('title')
-            extracted_title = title_tag.string.strip() if title_tag and title_tag.string else None
-            meta_author_tag = soup.find('meta', attrs={'name': 'author'})
-            if meta_author_tag and meta_author_tag.get('content'):
-                extracted_author = meta_author_tag['content'].strip()
+            # Try extracting title/author — from the SAME soup (the original
+            # HTML was parsed once above; a second full parse doubled the cost
+            # of every HTML document ingest).
+            if soup is not None:
+                title_tag = soup.find('title')
+                extracted_title = title_tag.string.strip() if title_tag and title_tag.string else None
+                meta_author_tag = soup.find('meta', attrs={'name': 'author'})
+                if meta_author_tag and meta_author_tag.get('content'):
+                    extracted_author = meta_author_tag['content'].strip()
             raw_metadata = {'html_title': extracted_title, 'html_author': extracted_author}
             log_counter("html_conversion_success", labels={"file_path": str(file_path)})
         elif extension == '.xml':
@@ -302,10 +308,11 @@ def convert_document_to_text(
             # Attempt reading as plain text as a last resort? Or fail? Let's fail for now.
             raise ValueError(f"Unsupported document file type: {extension}")
 
-        # Basic cleanup
-        content = re.sub(r'[ \t]+', ' ', content) # Collapse multiple spaces/tabs
-        content = re.sub(r'\n\s*\n+', '\n\n', content) # Collapse multiple blank lines
-        content = content.strip()
+        # Only normalize extracted text. Whitespace in JSON keys, values and Markdown is significant.
+        if source_format_used in {"docx", "rtf", "html", "xml"}:
+            content = re.sub(r"[ \t]+", " ", content)  # Collapse multiple spaces/tabs
+            content = re.sub(r"\n\s*\n+", "\n\n", content)  # Collapse multiple blank lines
+            content = content.strip()
 
         if not content:
              logging.warning(f"Conversion resulted in empty content for {file_path}")
@@ -347,7 +354,7 @@ def process_document_content( # Renamed from _process_single_document for clarit
 ) -> dict[str, Any]:
     """
     Reads/converts various document formats, chunks (optional), analyses (optional).
-    Handles .txt, .md, .html, .xml, .docx, .rtf (requires pandoc).
+    Handles .txt, .md, .markdown, .html, .htm, .xhtml, .xml, .json, .docx, .rtf (requires pandoc).
     Returns a result dictionary aligned with MediaItemProcessResponse.
     *No DB interaction.*
 
@@ -511,21 +518,25 @@ def process_document_content( # Renamed from _process_single_document for clarit
                         analysis_text_for_chunk = analyze(
                             api_name=api_name,
                             input_data=chunk_text_to_analyze,
+                            input_is_literal_text=True,
                             custom_prompt_arg=custom_prompt,
                             api_key=None,
                             system_message=system_prompt,
                             temp=None,
                             recursive_summarization=False,
                         )
+                        if isinstance(analysis_text_for_chunk, str) and analysis_text_for_chunk.strip().lower().startswith("error:"):
+                            raise ValueError(analysis_text_for_chunk.strip().split(":", 1)[1].strip())
                         if analysis_text_for_chunk and isinstance(analysis_text_for_chunk, str) and analysis_text_for_chunk.strip():
                             chunk_summaries.append(analysis_text_for_chunk)
                             current_chunk_metadata['analysis'] = analysis_text_for_chunk # Store analysis in chunk metadata
                         else:
                             current_chunk_metadata['analysis'] = None
+                            result["warnings"].append(f"Analysis failed for chunk {i+1}: provider returned no analysis.")
                             logging.debug(f"Analysis yielded empty result for chunk {i+1}/{len(processed_chunks)} of {doc_path}.")
                     except _PLAINTEXT_NONCRITICAL_EXCEPTIONS as summ_err:
                         logging.warning(f"Analysis failed for chunk {i+1}/{len(processed_chunks)} of {doc_path}: {summ_err}", exc_info=False)
-                        current_chunk_metadata['analysis'] = f"[Analysis Error: {str(summ_err)}]"
+                        current_chunk_metadata['analysis'] = None
                         result["warnings"].append(f"Analysis failed for chunk {i+1}: {str(summ_err)}")
 
                 # Create a new chunk dict with updated metadata to avoid modifying list while iterating if not careful
@@ -542,12 +553,15 @@ def process_document_content( # Renamed from _process_single_document for clarit
                          final_analysis_text = analyze(
                              api_name=api_name,
                              input_data="\n\n---\n\n".join(chunk_summaries),
+                             input_is_literal_text=True,
                              custom_prompt_arg=custom_prompt or "Provide a concise overall summary of the following text sections.",
                              api_key=None,
                              system_message=system_prompt,
                              temp=None,
                              recursive_summarization=False, # Final pass
                          )
+                         if isinstance(final_analysis_text, str) and final_analysis_text.strip().lower().startswith("error:"):
+                             raise ValueError(final_analysis_text.strip().split(":", 1)[1].strip())
                          if not final_analysis_text or not final_analysis_text.strip():
                             logging.warning(f"Recursive analysis for {doc_path} yielded empty result. Falling back to joined summaries.")
                             final_analysis_text = "\n\n---\n\n".join(chunk_summaries)
@@ -557,7 +571,7 @@ def process_document_content( # Renamed from _process_single_document for clarit
 
                     except _PLAINTEXT_NONCRITICAL_EXCEPTIONS as rec_summ_err:
                          logging.error(f"Recursive analysis failed for {doc_path}: {rec_summ_err}", exc_info=True)
-                         final_analysis_text = f"[Recursive Analysis Error: {str(rec_summ_err)}]\n\n" + "\n\n---\n\n".join(chunk_summaries)
+                         final_analysis_text = "\n\n---\n\n".join(chunk_summaries)
                          result["warnings"].append(f"Recursive analysis failed: {str(rec_summ_err)}")
                          log_counter("document_recursive_analysis_error", labels={"file_path": str(doc_path), "error": str(rec_summ_err)})
                 else:
@@ -576,8 +590,10 @@ def process_document_content( # Renamed from _process_single_document for clarit
             logging.info(f"Analysis disabled for {doc_path}.")
         elif not api_name:
             logging.warning(f"Analysis skipped for {doc_path}: API name missing.")
+            result["warnings"].append("Analysis was not run: choose an analysis provider.")
         elif not processed_chunks:
             logging.warning(f"Analysis skipped for {doc_path}: No processable chunks available.")
+            result["warnings"].append("Analysis was not run: no processable content is available.")
         else:
             logging.warning(f"Analysis skipped for {doc_path} due to unknown condition.")
 

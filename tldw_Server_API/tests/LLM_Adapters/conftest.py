@@ -16,15 +16,47 @@ Note on plugin discovery and subtree runs
   restore deterministic fixture availability.
 """
 
+import copy
 import os
 import sys
 import types
+
 import pytest
 
+from tldw_Server_API.tests._plugins.authnz_fixtures import authnz_schema_ready_sync  # noqa: F401
 from tldw_Server_API.tests.helpers.app_main_state import restore_app_main, set_app_main, snapshot_app_main
+from tldw_Server_API.tests.helpers.offline_network import block_live_network
 
 
-def _merge_csv_env(name: str, values: list[str]) -> None:
+@pytest.fixture
+def no_live_network():
+    """Block every non-loopback DNS lookup and connect; fail the test if any was attempted."""
+    with block_live_network() as attempts:
+        yield attempts
+    assert attempts == [], f"live network attempted: {attempts}"
+
+
+@pytest.fixture
+def loopback_custom_openai_endpoints(monkeypatch):
+    """Point both configured custom OpenAI slots at a loopback origin.
+
+    config.txt defaults both slots to https://api.openai.com/v1, and the adapters read the
+    server-owned endpoint, not the request's base_url. The egress check still runs, against
+    127.0.0.1; nothing listens on port 9 and the tests stub the transport.
+    """
+    for key in ("CUSTOM_OPENAI_API_IP", "CUSTOM_OPENAI2_API_IP"):
+        monkeypatch.setenv(key, "http://127.0.0.1:9/v1")
+
+_DISABLED_ROUTE_KEYS_FOR_ADAPTER_TESTS = [
+    "media",
+    "media-embeddings",
+    "audio",
+    "audio-websocket",
+    "audio-jobs",
+]
+
+
+def _merged_csv_env_value(name: str, values: list[str]) -> str:
     existing_raw = str(os.getenv(name, "") or "")
     parts = [p.strip() for p in existing_raw.replace(" ", ",").split(",") if p.strip()]
     lowered = {p.lower() for p in parts}
@@ -33,21 +65,13 @@ def _merge_csv_env(name: str, values: list[str]) -> None:
         if normalized and normalized.lower() not in lowered:
             parts.append(normalized)
             lowered.add(normalized.lower())
-    os.environ[name] = ",".join(parts)
+    return ",".join(parts)
 
 
 # Keep LLM adapter integration tests isolated from heavy media/audio route imports
 # that pull native STT/ML stacks during app startup in constrained environments.
-_merge_csv_env(
-    "ROUTES_DISABLE",
-    [
-        "media",
-        "media-embeddings",
-        "audio",
-        "audio-websocket",
-        "audio-jobs",
-    ],
-)
+# Scope this to adapter tests only; setting it during collection leaks into
+# later packages that need media routes from the shared FastAPI app.
 
 # Adapter integration tests exercise request/response behavior and provider
 # shims, not provider inventory enforcement. Keep strict model selection off by
@@ -101,10 +125,48 @@ def _resolve_app_for_fallback_client():
 
 
 @pytest.fixture(autouse=True)
-def _preserve_app_main_state():
+def _isolate_inventory_from_adapter_payload_units(monkeypatch, request):
+    """Payload units mock generation; inventory enforcement has separate boundary tests."""
+    if request.node.path.parent.name != "unit":
+        return
+    from tldw_Server_API.app.core.LLM_Calls.providers.base import ChatProvider
+
+    monkeypatch.setattr(ChatProvider, "_validate_model_inventory", lambda _self, _request, *_args: None)
+
+
+@pytest.fixture(autouse=True)
+def _preserve_app_main_state(monkeypatch):
+    monkeypatch.setenv(
+        "ROUTES_DISABLE",
+        _merged_csv_env_value("ROUTES_DISABLE", _DISABLED_ROUTE_KEYS_FOR_ADAPTER_TESTS),
+    )
     previous_main = snapshot_app_main()
     yield
     restore_app_main(previous_main)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_provider_override_cache():
+    """Prevent unit-test refresh workers from poisoning later adapter tests."""
+    from tldw_Server_API.app.core.AuthNZ import (
+        llm_provider_overrides as overrides_module,
+    )
+
+    with overrides_module._OVERRIDE_LOCK:
+        original = copy.deepcopy(overrides_module._OVERRIDE_CACHE)
+        original_healthy = overrides_module._OVERRIDE_CACHE_HEALTHY
+        original_ttl_enabled = (
+            not overrides_module._OVERRIDE_CACHE_TTL_DISABLED_FOR_TESTS
+        )
+    overrides_module.set_llm_provider_overrides_cache_for_tests({})
+    try:
+        yield
+    finally:
+        overrides_module.set_llm_provider_overrides_cache_for_tests(
+            original,
+            healthy=original_healthy,
+            ttl_enabled=original_ttl_enabled,
+        )
 
 # Shared chat fixtures are registered at the repository root conftest.py
 # However, when running this subtree in isolation or with plugin autoloading
@@ -126,13 +188,22 @@ def client_user_only(request):  # noqa: D401 - compatibility alias with fallback
     which does not expose `.stream()` and breaks streaming adapter tests.
     """
     try:
+        request.getfixturevalue("authnz_schema_ready_sync")
         client, _logger = request.getfixturevalue("client_with_single_user")
-        return client
     except Exception:
         # Last resort: construct a minimal TestClient against the app
         from fastapi.testclient import TestClient
         fastapi_app = _resolve_app_for_fallback_client()
-        return TestClient(fastapi_app)
+        client = TestClient(fastapi_app)
+
+    # Lifespan startup replaces the snapshot seeded by the autouse fixture.
+    # Adapter tests need their deterministic policy after startup completes.
+    from tldw_Server_API.app.core.AuthNZ.llm_provider_overrides import (
+        set_llm_provider_overrides_cache_for_tests,
+    )
+
+    set_llm_provider_overrides_cache_for_tests({})
+    return client
 
 
 @pytest.fixture
@@ -148,7 +219,7 @@ def client(client_user_only):
     try:
         resp = test_client.get("/api/v1/health")
         csrf_token = getattr(test_client, "csrf_token", None) or resp.cookies.get("csrf_token", "")
-        setattr(test_client, "csrf_token", csrf_token)
+        test_client.csrf_token = csrf_token
     except Exception:
         csrf_token = ""
 
@@ -169,7 +240,7 @@ def client(client_user_only):
             _ = None
         return test_client.post(url, headers=headers, **kwargs)
 
-    setattr(test_client, "post_with_auth", post_with_auth)
+    test_client.post_with_auth = post_with_auth
     return test_client
 
 
@@ -187,7 +258,7 @@ def authenticated_client(client_user_only, auth_token):
     try:
         resp = test_client.get("/api/v1/health")
         csrf_token = getattr(test_client, "csrf_token", None) or resp.cookies.get("csrf_token", "")
-        setattr(test_client, "csrf_token", csrf_token)
+        test_client.csrf_token = csrf_token
     except Exception:
         csrf_token = getattr(test_client, "csrf_token", "")
 
@@ -236,8 +307,9 @@ def authenticated_client(client_user_only, auth_token):
 def auth_token():  # pragma: no cover - simple token helper
     """Provide a plausible auth token for tests that include it in requests."""
     try:
-        from tldw_Server_API.app.core.AuthNZ.settings import get_settings
         import os as _os
+
+        from tldw_Server_API.app.core.AuthNZ.settings import get_settings
         settings = get_settings()
         if settings.AUTH_MODE == "multi_user":
             # Not generating a real JWT here; tests using this fixture don't validate it.

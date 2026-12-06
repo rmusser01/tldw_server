@@ -1,5 +1,8 @@
 {
   "navigation": {
+    "setupRecovery": "Setup & Recovery",
+    "preferencesWorkflow": "Preferences & Workflow",
+    "dataAdmin": "Data & Administration",
     "connect": "Connect",
     "aiModels": "AI & Models",
     "experience": "Experience",
@@ -9,15 +12,424 @@
     "dataManagement": "Data Management"
   },
   "healthNav": "Health & Diagnostics",
+  "preferencesSettings": {
+    "navTitle": "Preferences",
+    "title": "General preferences"
+  },
+  "setupRecovery": {
+    "title": "Setup & Recovery"
+  },
+  "servicePrompts": {
+    "title": "Workflow prompts",
+    "description": "Review and customize the instructions used by supported content workflows.",
+    "definitions": {
+      "writingFeedbackMood": {
+        "label": "Writing feedback: Mood",
+        "description": "Controls mood classification guidance. The seven allowed moods, one-word response, passage and provider settings remain fixed."
+      },
+      "writingFeedbackEcho": {
+        "label": "Writing feedback: Echo",
+        "description": "Controls the five reader reactions. Persona identities, rotation, passage and provider settings remain fixed."
+      },
+      "writingAgentQuick": {
+        "label": "Writing Agent: Quick",
+        "description": "Controls writing assistance instructions. Manuscript context and provider settings remain fixed."
+      },
+      "writingAgentPlanning": {
+        "label": "Writing Agent: Planning",
+        "description": "Controls writing assistance instructions. Manuscript context and provider settings remain fixed."
+      },
+      "writingAgentBrainstorm": {
+        "label": "Writing Agent: Brainstorm",
+        "description": "Controls writing assistance instructions. Manuscript context and provider settings remain fixed."
+      },
+      "writingContinuationPredict": {
+        "label": "Writing continuation: Predict",
+        "description": "Controls non-chat continuation instructions. Context, fill templates, stopping rules and provider settings remain fixed."
+      },
+      "writingContinuationFill": {
+        "label": "Writing continuation: Fill",
+        "description": "Controls non-chat continuation instructions. Context, fill templates, stopping rules and provider settings remain fixed."
+      },
+      "studyAssistantExplain": {
+        "label": "Study explanation",
+        "description": "Controls study response guidance. Grounding instructions, study context and provider settings remain fixed."
+      },
+      "studyAssistantMnemonic": {
+        "label": "Study mnemonic",
+        "description": "Controls study response guidance. Grounding instructions, study context and provider settings remain fixed."
+      },
+      "studyAssistantFollowup": {
+        "label": "Study follow-up",
+        "description": "Controls study response guidance. Grounding instructions, study context and provider settings remain fixed."
+      },
+      "studyAssistantFreeform": {
+        "label": "Study freeform response",
+        "description": "Controls study response guidance. Grounding instructions, study context and provider settings remain fixed."
+      },
+      "chatRagAnswer": {
+        "label": "RAG answer",
+        "description": "Controls how retrieved context and the current question are presented to the model."
+      },
+      "chatRagQuestionRewrite": {
+        "label": "RAG follow-up rewrite",
+        "description": "Controls how a conversational follow-up is rewritten into a standalone retrieval query."
+      },
+      "chatWebSearchAnswer": {
+        "label": "Web-search answer",
+        "description": "Controls how normalized web-search results are presented for the final answer."
+      },
+      "chatTitleGeneration": {
+        "label": "Conversation title",
+        "description": "Controls the instruction used to generate automatic conversation titles."
+      },
+      "imagePromptRefinement": {
+        "label": "Image prompt refinement",
+        "description": "Controls the semantic instructions used to refine image-generation prompt drafts."
+      },
+      "mediaTextTranslation": {
+        "label": "Text translation",
+        "description": "Controls the visible instructions used by synchronous text translation."
+      },
+      "mediaDocumentSummarization": {
+        "label": "Document summarization",
+        "description": "Controls system instructions for synchronous document analysis. Without a saved override, server defaults apply."
+      },
+      "mediaDocumentInsights": {
+        "label": "Document Insights",
+        "description": "Controls analysis and presentation guidance for document insights. JSON output requirements and requested categories remain fixed."
+      },
+      "mediaPdfSummarization": {
+        "label": "PDF summarization",
+        "description": "Controls system instructions for synchronous PDF analysis. Without a saved override, server defaults apply."
+      },
+      "mediaEbookSummarization": {
+        "label": "EPUB summarization",
+        "description": "Controls system instructions for synchronous EPUB analysis. Without a saved override, server defaults apply."
+      },
+      "mediaAudioAnalysis": {
+        "label": "Audio summarization",
+        "description": "Controls system and user instructions for synchronous audio analysis. Without a saved override, server defaults apply."
+      },
+      "mediaVideoSummarization": {
+        "label": "Video summarization",
+        "description": "Controls system instructions and recursive final-summary instructions for synchronous video analysis. Without a saved override, server defaults apply."
+      },
+      "mediaWebSummarization": {
+        "label": "Web article summarization",
+        "description": "Controls summary instructions for synchronous web scraping and web-content ingestion. Reset restores each scraping engine's existing defaults; the displayed defaults are the deployed web-article prompts."
+      },
+      "mediaEmailSummarization": {
+        "label": "Email summarization",
+        "description": "Controls system instructions for synchronous email analysis. Without a saved override, server defaults apply."
+      },
+      "notesTitleGenerate": {
+        "label": "Notes title",
+        "description": "Controls the wording used by LLM-backed automatic Notes titles."
+      }
+    },
+    "workflows": {
+      "writingAgent": "Writing Playground AI Agent",
+      "writingContinuation": "Writing Playground continuation",
+      "writingFeedback": "Writing Playground feedback",
+      "studyAssistantFlashcard": "Flashcard Study Assistant",
+      "studyAssistantQuiz": "Quiz Study Assistant",
+      "mainChatRag": "Main chat RAG",
+      "tabChatRag": "Tab chat RAG",
+      "documentChatRag": "Document chat RAG",
+      "sidepanelRag": "Sidepanel RAG",
+      "mainChatWebSearch": "Main chat web search",
+      "compareWebSearch": "Compare web search",
+      "automaticConversationTitles": "Automatic conversation titles",
+      "imagePromptRefinement": "Image prompt refinement",
+      "textTranslation": "Text translation",
+      "documentSummarization": "Synchronous document analysis",
+      "pdfSummarization": "Synchronous PDF analysis",
+      "ebookSummarization": "Synchronous EPUB analysis",
+      "emailSummarization": "Synchronous email analysis",
+      "audioAnalysis": "Synchronous audio analysis",
+      "videoSummarization": "Synchronous video analysis",
+      "webSummarization": "Synchronous web scraping and ingestion",
+      "documentInsights": "Document workspace insights",
+      "automaticNotesTitles": "Automatic Notes titles"
+    },
+    "titleGeneration": {
+      "note": "Automatic title generation is enabled or disabled in Chat settings.",
+      "openChatSettings": "Open Chat settings"
+    },
+    "parts": {
+      "classifierGuidance": "Classifier guidance",
+      "classificationSemantics": "Classification instructions",
+      "alexSystem": "Alex instructions",
+      "samSystem": "Sam instructions",
+      "maxSystem": "Max instructions",
+      "rileySystem": "Riley instructions",
+      "jordanSystem": "Jordan instructions",
+      "guidance": "Guidance",
+      "template": "Template",
+      "system": "System instructions",
+      "user": "User instructions",
+      "finalSummary": "Final-summary instructions",
+      "systemSemantics": "Refinement guidance",
+      "analysisGuidance": "Analysis guidance",
+      "presentationGuidance": "Presentation guidance",
+      "rewriteSemantics": "Rewrite guidance",
+      "titleInstruction": "Title instruction",
+      "userTemplate": "User template"
+    },
+    "scope": {
+      "server": "Server",
+      "account": "Account scope",
+      "workflows": "Affected workflows",
+      "changedTitle": "Server or account changed",
+      "changedDescription": "Choose a workflow prompt again after the new server and account scope loads. The previous draft cannot be saved."
+    },
+    "states": {
+      "loadingScope": "Loading server and account scope…",
+      "loadingCatalog": "Loading workflow prompts…",
+      "loadingDetail": "Loading workflow prompt…",
+      "chooseTitle": "Choose a workflow prompt",
+      "chooseDescription": "Select a definition to review its affected workflows and instructions.",
+      "packaged": "Server default",
+      "customized": "Customized",
+      "dirty": "Unsaved"
+    },
+    "actions": {
+      "openLibrary": "Open reusable Prompts workspace",
+      "retry": "Retry",
+      "preview": "Preview",
+      "save": "Save changes",
+      "reset": "Reset to default",
+      "resetConfirm": "Reset"
+    },
+    "errors": {
+      "scopeTitle": "Unable to resolve the connected server and account.",
+      "scopeDescription": "Check the connection and credentials, then try again.",
+      "catalogTitle": "Unable to load workflow prompts",
+      "catalogDescription": "The connected server returned an error. No local values were changed.",
+      "detailTitle": "Unable to load this workflow prompt",
+      "saveFailed": "Unable to save this workflow prompt.",
+      "resetFailed": "Unable to reset this workflow prompt.",
+      "reloadFailed": "Unable to reload the server value."
+    },
+    "unsupported": {
+      "title": "Workflow prompts require a server update",
+      "description": "This older server does not support server-synced editing. Existing browser-local prompt behavior remains active until the server is updated."
+    },
+    "corrupt": {
+      "title": "Saved customization is unavailable",
+      "description": "The saved value cannot be read safely. Reset it to restore the server default.",
+      "resetAction": "Reset corrupt customization",
+      "rebound": "The saved customization changed. The latest revision was loaded. Retry reset."
+    },
+    "conflict": {
+      "title": "This prompt changed on the server.",
+      "description": "Your complete local draft is preserved. Reload only when you are ready to replace it.",
+      "reload": "Reload server value"
+    },
+    "reset": {
+      "title": "Reset {{name}}?",
+      "content": "This will permanently remove the saved customization. There is no history or undo."
+    },
+    "operations": {
+      "saving": "Saving workflow prompt…",
+      "saved": "Workflow prompt saved.",
+      "resetting": "Resetting workflow prompt…",
+      "reset": "Workflow prompt reset to the server default."
+    },
+    "variables": {
+      "label": "Required variables"
+    },
+    "preview": {
+      "label": "Prompt preview",
+      "title": "Local preview"
+    },
+    "listLabel": "Workflow prompt definitions",
+    "editorLabel": "{{name}} editor",
+    "detailRegionLabel": "Workflow prompt details",
+    "migration": {
+      "title": "Browser-local workflow prompts found",
+      "description": "Review these browser-local values before using Chat with this server. Imported overrides are saved to the connected server and account. Portable backups do not include Service Prompt overrides.",
+      "readFailed": "Unable to read browser-local workflow prompts.",
+      "readFailedDescription": "No browser-local values were changed. Retry the browser storage check.",
+      "prepareFailed": "Unable to prepare this import. The browser-local values were preserved.",
+      "repairLabel": "Repair {{name}}",
+      "importAction": "Import to this server",
+      "discardButton": "Discard local values",
+      "replaceTitle": "Replace saved customizations?",
+      "replaceContent": "Importing will replace saved customizations for: {{names}}.",
+      "replaceAction": "Replace and import",
+      "discardTitle": "Discard browser-local workflow prompts?",
+      "discardContent": "This permanently removes only the three mapped browser-local values.",
+      "discardAction": "Discard",
+      "importFailed": "Import failed. The browser-local value was preserved.",
+      "discardFailed": "Discard failed. The browser-local value was preserved.",
+      "remaining_one": "{{count}} browser-local prompt still needs attention.",
+      "remaining_other": "{{count}} browser-local prompts still need attention."
+    },
+    "unsaved": {
+      "leave": "Discard unsaved workflow prompt changes?",
+      "changePrompt": "Discard unsaved changes and open another workflow prompt?"
+    },
+    "backup": {
+      "portableExclusion": "Portable backups do not include server- and account-scoped Service Prompt overrides."
+    }
+  },
   "worldBooksNav": "World Books",
   "chatDictionariesNav": "Chat Dictionaries",
-  "chatbooksNav": "Chatbooks",
+  "chatbooksNav": "Chatbooks settings",
+  "chatbooksPlayground": {
+    "title": "Chatbooks Backup & Import",
+    "subtitle": "Back up and restore account data, with selective export available when you need a smaller archive.",
+    "exportTitle": "Create backup",
+    "exportMode": "Export mode",
+    "backupAllMode": "Backup supported account data",
+    "selectiveMode": "Selective export",
+    "incompleteExportList": "Could not load all {{label}}. Retry, select individual items, or use Backup all.",
+    "backupAllTitle": "Backup supported account data",
+    "backupAllDescription": "Includes all restorable account records, stored media artifacts, embeddings, generated content, and pointer metadata tracked by tldw.",
+    "backupAllExclusions": "This portable backup does not include Service Prompt overrides.",
+    "backupAllScope": "Backup all scope",
+    "scopeLoadError": "Unable to load backup scope",
+    "scopeTotal": "Total items",
+    "scopePointerOnly": "Pointer-only items",
+    "scopeSensitive": "Sensitive categories",
+    "scopeWarnings": "Warnings",
+    "scopeEstimatedSize": "Estimated size",
+    "scopeLoading": "Loading backup scope...",
+    "scopeEmpty": "Backup scope is not loaded yet.",
+    "backupAllCta": "Backup all",
+    "exportSelectedCta": "Export selected",
+    "archiveRestoreDefaults": "Archive restore defaults",
+    "archiveRestoreDefaultsDescription": "Chatbook archives restore all restorable archive data by default, including stored media artifacts and embeddings when present.",
+    "jobArchiveSize": "Archive size",
+    "jobPostWriteVerification": "Post-write verification",
+    "verified": "Verified",
+    "notVerified": "Not verified",
+    "openwebuiSource": "OpenWebUI",
+    "openwebuiSourceDatabase": "OpenWebUI database",
+    "openwebuiSourceJson": "OpenWebUI JSON",
+    "openwebuiConversationCountOne": "{{count}} conversation",
+    "openwebuiConversationCount": "{{count}} conversations",
+    "openwebuiAttachmentReferenceCountOne": "{{count}} attachment ref",
+    "openwebuiAttachmentReferenceCount": "{{count}} attachment refs"
+  },
   "charactersNav": "Characters",
   "mediaNav": "Media",
   "mediaTrashNav": "Media Trash",
   "evaluationsSettingsNav": "Evaluations",
   "promptStudioNav": "Prompt Studio",
   "chatSettingsNav": "Chat",
+  "chatMacrosNav": "Chat Macros",
+  "chatMacrosSettings": {
+    "title": "Chat macros",
+    "description": "Author reusable chat workflows and shape how their results are returned.",
+    "importFile": "Import macro YAML file",
+    "new": "New macro",
+    "importLabel": "Import macro",
+    "import": "Import",
+    "refresh": "Refresh macros",
+    "tabs": "Chat macro settings tabs",
+    "macros": "Macros",
+    "profiles": "Output profiles",
+    "catalog": "Macro catalog",
+    "loadingMacros": "Loading macros",
+    "retryCatalog": "Retry macro list",
+    "empty": "No macros found.",
+    "cloneName": "Clone macro name",
+    "cloning": "Cloning",
+    "loadingProfiles": "Loading output profiles",
+    "retrySettings": "Retry settings",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "valid": "Valid",
+    "invalid": "Invalid",
+    "unknown": "Unknown",
+    "select": "Select /{{command}}",
+    "toggle": "Toggle /{{command}}",
+    "clone": "Clone /{{command}}",
+    "builtin": "Built-in",
+    "user": "User"
+  },
+  "chatMacroEditor": {
+    "title": "Macro editor",
+    "editor": "Macro editor",
+    "mode": "Editor mode",
+    "guided": "Guided",
+    "yaml": "YAML",
+    "identity": "Macro identity",
+    "name": "Name",
+    "command": "Command",
+    "description": "Description",
+    "execution": "Execution settings",
+    "outputProfile": "Output profile",
+    "maxBranches": "Max branches",
+    "concurrency": "Concurrency",
+    "timeout": "Timeout (s)",
+    "mergePrompt": "Merge prompt",
+    "branches": "Branches",
+    "addBranch": "Add branch",
+    "branchLabel": "Branch label",
+    "branchOutput": "Branch output",
+    "branchPrompt": "Branch prompt",
+    "moveBranchUp": "Move branch up",
+    "moveBranchDown": "Move branch down",
+    "deleteBranch": "Delete branch",
+    "source": "Macro source",
+    "sourceYaml": "Macro YAML",
+    "upload": "Upload macro YAML",
+    "download": "Download macro YAML",
+    "copy": "Copy macro YAML",
+    "save": "Save macro",
+    "saving": "Saving",
+    "clone": "Clone macro",
+    "delete": "Delete macro",
+    "confirmDelete": "Delete",
+    "cancel": "Cancel",
+    "deleteTitle": "Delete macro?",
+    "deleteContent": "This macro will be permanently removed.",
+    "validationPassed": "Server validation passed.",
+    "validatedNameMismatch": "Validated macro name must match the selected macro.",
+    "copied": "YAML copied.",
+    "copyError": "Unable to copy YAML.",
+    "importError": "Unable to import YAML.",
+    "guidedSourceError": "Unable to generate YAML.",
+    "guidedUnavailable": "This YAML cannot be edited in Guided mode."
+  },
+  "outputProfileEditor": {
+    "title": "Output profiles",
+    "description": "Choose how macro results are organized and which branch outputs are included.",
+    "profile": "Profile",
+    "newProfileName": "New profile name",
+    "addProfile": "Add profile",
+    "deleteProfile": "Delete profile",
+    "defaultProtected": "The default profile cannot be deleted.",
+    "responseFormat": "Response format",
+    "structuredSections": "Structured sections",
+    "singleResponse": "Single response",
+    "includeBranchOutputs": "Include branch outputs",
+    "sections": "Sections",
+    "addSection": "Add section",
+    "sectionKey": "Section key {{index}}",
+    "sectionHeading": "Section heading {{index}}",
+    "moveSectionUp": "Move section {{index}} up",
+    "moveSectionDown": "Move section {{index}} down",
+    "removeSection": "Remove section {{index}}",
+    "save": "Save profiles",
+    "saving": "Saving",
+    "saved": "Output profiles saved.",
+    "saveFailed": "Failed to save output profiles.",
+    "requestFailed": "Request failed ({{status}})",
+    "validation": {
+      "profileKey": "Profile names must use lowercase letters, numbers, and underscores.",
+      "profileDuplicate": "A profile with this name already exists.",
+      "sectionsRequired": "A profile must contain at least one section.",
+      "tooManySections": "A profile can contain at most 10 sections.",
+      "sectionDuplicate": "Section keys must be unique.",
+      "sectionKey": "Section keys must use lowercase letters, numbers, and underscores.",
+      "headingLength": "Section headings must be 128 characters or fewer."
+    }
+  },
   "quickIngestSettingsNav": "Quick Ingest",
   "speechSettingsNav": "Speech",
   "audioSourcePicker": {
@@ -38,6 +450,81 @@
   "guardianNav": "Guardian & Monitoring",
   "providerKeys": {
     "navTitle": "Provider Keys"
+  },
+  "activeSessions": {
+    "navTitle": "Active sessions",
+    "title": "Active sessions",
+    "intro": "These are the browsers and devices signed in to your account. Sign out any you do not recognise.",
+    "singleUserNote": "If you did not sign in, rotate your API key.",
+    "colDevice": "Device",
+    "colIp": "IP address",
+    "colSignedIn": "Signed in",
+    "colLastActive": "Last active",
+    "colActions": "Actions",
+    "thisDevice": "This device",
+    "signOut": "Sign out",
+    "signOutAria": "Sign out {device}, signed in {time}",
+    "signOutOthers": "Sign out all other sessions",
+    "confirmTitle": "Sign out all other sessions?",
+    "confirmContent": "{count, plural, one {# other session} other {# other sessions}} will be signed out. This device stays signed in.",
+    "confirmOk": "Sign out other sessions",
+    "signedOut": "Signed out {device}.",
+    "signedOutOthers": "{count, plural, one {Signed out # other session.} other {Signed out # other sessions.}}",
+    "remaining": "{count, plural, one {# other session remains.} other {# other sessions remain.}}",
+    "loading": "Loading your sessions...",
+    "emptyTitle": "No sessions to show",
+    "emptyDescription": "Sessions appear here for browsers signed in to this account.",
+    "loadErrorTitle": "Could not load your sessions",
+    "tryAgain": "Try again",
+    "readOnlyTitle": "Sessions are read-only on this connection",
+    "readOnlyBody": "This connection uses an API key. Sign in with the browser to sign sessions out.",
+    "interactiveRequired": "Sign in from a browser to sign sessions out.",
+    "signOutError": "Could not sign out that session. Try again.",
+    "lockAccount": "Lock account",
+    "lockConfirmTitle": "Lock your account?",
+    "lockConfirm1": "Every session of this account ends, including this one.",
+    "lockConfirm2": "Its API keys stop working, including team and organisation keys it owns.",
+    "lockConfirm3": "While the account is locked, scheduled tasks are skipped and queued jobs wait. Running workflows are cancelled. A job that is already running finishes.",
+    "lockConfirm4": "An unlock link goes to {addresses}. If two addresses are listed, the second is the address the account had before its email changed; the link sent there also makes it the account's email again and removes the password.",
+    "lockConfirm5": "To come back, open that link. It works once and expires; the sign-in page can send a new one.",
+    "lockConfirm6": "API keys created in the 7 days before the lock stay suspended after you unlock, until you restore them here.",
+    "lockConfirm7": "You are an administrator. If the unlock email cannot reach you, only an administrator with rights over this account, or the server console (reset_admin_password), can unlock it.",
+    "lockInteractive": "Sign in from a browser to lock the account.",
+    "lockCheckFailed": "Could not check whether the account can be locked. Reload the page to try again.",
+    "lockFailed": "Could not lock the account. Try again.",
+    "lockSignInAgain": "Could not lock the account. Sign in again, then try once more.",
+    "keysTitle": "Suspended API keys",
+    "keysIntro": "An account lock suspended these keys because they were created shortly before it. Restore only keys you created yourself. A suspended key does not work, so leave any you do not recognise as they are.",
+    "keysColName": "Name",
+    "keysColKey": "Key",
+    "keysColCreated": "Created",
+    "keysColLastUsed": "Last used",
+    "keysColLastIp": "Last used from",
+    "keysNever": "Never",
+    "keyUnnamed": "Unnamed key",
+    "keyRestore": "Restore",
+    "keyRestoreAria": "Restore {name}",
+    "keyRestoreAriaPrefixed": "Restore {name}, key {prefix}",
+    "keyRestored": "Restored {name}. It works again.",
+    "keyRestoreInteractive": "Sign in from a browser to restore API keys.",
+    "keyRestoreGone": "That key was already restored or no longer exists. The list below is reloaded; restore any key still in it that you created.",
+    "keyRestoreFailed": "Could not restore the key. Try again.",
+    "unlockedTitle": "Your account is unlocked",
+    "unlockedBody": "Sessions and sign-ins from before the unlock no longer work; the list below shows the sessions signed in since. If you did not lock the account yourself, set a new password.",
+    "unlockedKeysHint": "API keys created in the 7 days before the lock stay suspended until you restore them below.",
+    "takenBackKeysHint": "API keys created in the 7 days before the lock or the email change stay suspended until you restore them below.",
+    "takenBackTitle": "Your account is unlocked and its address restored",
+    "takenBackBody": "The address the link was sent to is the account's email address again, and the password set before the take-back no longer works. Sessions and sign-ins from before the unlock no longer work; the list below shows the sessions signed in since. Set a new password to sign in with a password again. If two-factor authentication was on, it was turned off, because the authenticator may not have been yours. What the take-back paused or removed is listed in your notifications.",
+    "resetLink": "Email me a link to set a new password",
+    "resetNoEmail": "This account has no email address. Ask an administrator to set a password.",
+    "resetFailed": "Could not send the link. Try again.",
+    "lockUnavailable": {
+      "single_user_mode": "Account lock is not available in single-user mode. If someone else may have your API key, rotate it.",
+      "mail_not_configured": "Account lock is not available because this server cannot send email. Ask your administrator to set up SMTP.",
+      "public_url_not_configured": "Account lock is not available because this server has no public web address for the unlock link. Ask your administrator to set PUBLIC_WEB_BASE_URL.",
+      "email_not_verified": "Account lock needs a verified email address. Sign in once with an emailed sign-in link (Settings, Magic link) to verify it.",
+      "other": "Account lock is not available on this server. Ask your administrator."
+    }
   },
   "familyWizard": {
     "title": "Family Guardrails Wizard",
@@ -334,6 +821,17 @@
     }
   },
   "admin": {
+    "users": {
+      "lockedLabel": "Locked",
+      "lockedSince": "since {{time}}",
+      "unlock": "Unlock",
+      "unlockUser": "Unlock {{username}}",
+      "unlockBody": "Unlocking lets the account sign in again. Sessions and tokens from before the lock stay dead, and API keys created in the 7 days before the lock stay suspended until the user restores them.",
+      "unlocked": "Account unlocked",
+      "notLocked": "This account was not locked.",
+      "unlockFailed": "Unable to unlock the account",
+      "passwordGuidance": "Use a long, unique password with uppercase and lowercase letters, a number, and a symbol. Avoid your username and sequences or repeats of three characters."
+    },
     "adminGuardForbiddenTitle": "Admin access required for these controls",
     "adminGuardNotFoundTitle": "Admin APIs are not available on this server",
     "adminGuardForbiddenBody": "Sign in as an admin user on your tldw server to view and manage users, roles, and system statistics.",
@@ -568,9 +1066,42 @@
     "title": "Quick Ingest settings",
     "subtitle": "Customize the presets used in the Quick Ingest Options tab.",
     "presetHint": "Changes apply the next time you open Quick Ingest.",
+    "presetChoice": "Preset to edit",
+    "defaultsHint": "Edits are saved for future ingests that use this preset.",
+    "editorTitle": "{{preset}} preset",
+    "destination": "Destination",
+    "saveToMedia": "Save to Media",
+    "createDrafts": "Create review drafts",
+    "extractOnly": "Extract without saving",
+    "draftHelp": "Review extracted content in this browser before saving it to Media.",
+    "extractHelp": "Extract the source content without creating a Media record.",
+    "mediaHelp": "Completed sources are saved directly to Media.",
+    "providerNeeded": "Choose an analysis provider or turn off Analysis before using this preset.",
+    "providerHelp": "Choose a configured provider or enter its name.",
+    "sourceFormats": "Source formats",
+    "speakers": "Identify speakers in audio",
+    "scans": "Read text from scanned documents",
+    "captions": "Use video captions",
+    "saveFailed": "Could not save the preset change. Try again.",
+    "resetFailed": "Could not reset the presets. Try again.",
+    "undoFailed": "Could not restore the presets. Try Undo again.",
+    "resetOne": "Reset {{preset}} preset",
+    "resetOneNotice": "{{preset}} reset to defaults.",
+    "resetManyNotice": "{{presets}} reset to defaults.",
+    "undo": "Undo",
+    "restored": "Previous preset settings restored.",
+    "sharedOcr": "These text recognition settings apply across presets.",
+    "advancedSearch": "Search advanced fields",
+    "advancedNoMatches": "No matching advanced fields.",
+    "unset": "Unset",
+    "unsetField": "Unset {{field}}",
     "resetAll": "Reset all presets",
     "advancedHeading": "Advanced options",
-    "advancedHint": "Configure advanced ingest fields for this preset."
+    "advancedHint": "Configure advanced ingest fields for this preset.",
+    "ocrDefaults": {
+      "title": "OCR defaults",
+      "description": "Used by ingest flows that extract text from images or scanned documents."
+    }
   },
   "generalSettings": {
     "title": "General Settings",
@@ -624,6 +1155,9 @@
       },
       "stickyChatInput": {
         "label": "Keep chat input visible while scrolling"
+      },
+      "sidepanelStickyChatInput": {
+        "label": "Keep the side panel chat input visible while scrolling"
       },
       "openReasoning": {
         "label": "Open Reasoning Collapse by default"
@@ -751,6 +1285,8 @@
       "export": {
         "label": "Export Chat History, Knowledge Base, and Prompts",
         "button": "Export Data",
+        "description": "Exports a JSON backup of local chats, their attached files, prompts, model nicknames, and custom models.",
+        "error": "Backup failed. Select Export Data to try again.",
         "success": "Export Success"
       },
       "import": {
@@ -761,42 +1297,28 @@
       }
     },
     "chatbooks": {
-      "heading": "Chatbooks",
-      "subheading": "Export conversations into portable archives, or import them later.",
+      "heading": "Chatbooks settings",
+      "subheading": "Use Backup & Import for complete account backups and archive imports. Settings keeps only a selected-conversation export shortcut.",
       "unavailable": "Chatbooks are not available on this server.",
-      "exportTitle": "Export chatbook",
-      "exportName": "Chatbook name",
+      "fullFlowTitle": "Full backup and archive import",
+      "fullFlowDescription": "Complete account backups and archive imports live in the dedicated Backup & Import workflow.",
+      "openBackupImport": "Open Backup & Import",
+      "exportTitle": "Selective conversation export",
+      "exportScopeNote": "Exports only the conversation IDs listed here. This is not a full account backup.",
+      "exportName": "Conversation export name",
       "exportDescription": "Short description",
       "exportConversationIds": "Conversation IDs (comma-separated)",
-      "includeMedia": "Include media",
-      "includeEmbeddings": "Include embeddings",
-      "includeGenerated": "Include generated docs",
+      "includeMedia": "Include selected conversation media",
+      "includeEmbeddings": "Include selected conversation embeddings",
+      "includeGenerated": "Include selected generated conversation content",
       "runAsync": "Run as background job",
-      "exportButton": "Export chatbook",
-      "noExportJobs": "No export jobs yet.",
-      "download": "Download",
-      "importTitle": "Import chatbook",
-      "conflictSkip": "Skip conflicts",
-      "conflictOverwrite": "Overwrite existing",
-      "conflictRename": "Rename imported",
-      "conflictMerge": "Merge when possible",
-      "prefixImported": "Prefix imported",
-      "importMedia": "Import media",
-      "importEmbeddings": "Import embeddings",
-      "importButton": "Import chatbook",
-      "noImportJobs": "No import jobs yet.",
-      "importedCount": "{{count}} items imported",
-      "jobsError": "Unable to load chatbook jobs",
+      "exportButton": "Export selected conversations",
       "exportMissingIds": "Add at least one conversation ID.",
-      "exportDescriptionFallback": "Chatbook export",
-      "exportQueued": "Export job created",
-      "exportComplete": "Chatbook export complete",
-      "exportError": "Chatbook export failed",
-      "downloadError": "Download failed",
-      "importQueued": "Import job created",
-      "importComplete": "Chatbook import complete",
-      "importError": "Chatbook import failed",
-      "defaultName": "Chatbook {{date}}"
+      "exportDescriptionFallback": "Selective conversation export",
+      "exportQueued": "Selective conversation export job created",
+      "exportComplete": "Selective conversation export complete",
+      "exportError": "Selective conversation export failed",
+      "defaultName": "Conversation export {{date}}"
     },
     "sidepanelRag": {
       "heading": "Retrieval Settings",
@@ -809,7 +1331,7 @@
       }
     },
     "webSearch": {
-      "heading": "Manage Web Search",
+      "heading": "Manage web search",
       "searchMode": {
         "label": "Perform Simple Internet Search"
       },
@@ -954,11 +1476,11 @@
       "noModelsAlert": "No STT models available on your server. Configure a transcription engine to enable speech-to-text."
     },
     "empty": {
-      "connectTitle": "Connect tldw Assistant to your server",
+      "connectTitle": "Connect tldw to your server",
       "connectDescription": "Some settings only take effect when your tldw server is reachable. Connect your server to get the full experience.",
       "connectExample1": "Open Settings → tldw server to add your server URL and API key.",
       "connectExample2": "Use Diagnostics to confirm your server is healthy before trying advanced tools.",
-      "title": "Tune how tldw Assistant behaves",
+      "title": "Tune how tldw behaves",
       "description": "Adjust defaults for the Web UI, sidepanel, speech, search, and data handling from one place.",
       "example1": "Choose your default language, theme, and chat resume behavior.",
       "example2": "Control whether chats are temporary, how large pastes are handled, and how reasoning is displayed.",
@@ -1020,6 +1542,65 @@
     "option2": "RAG",
     "questionPrompt": "Question Prompt",
     "search": "Search titles and contents",
+    "structured": {
+      "blockEditor": {
+        "nameLabel": "Block name",
+        "roleLabel": "Block role",
+        "sectionKey": "Section key",
+        "contentLabel": "Block content",
+        "enabledLabel": "Block enabled",
+        "templateLabel": "Block uses variables"
+      },
+      "blockList": {
+        "edit": "Edit {{name}} block",
+        "moveUp": "Move {{name}} up",
+        "moveDown": "Move {{name}} down",
+        "remove": "Remove {{name}}",
+        "number": "Block {{index}}",
+        "disabled": " • disabled"
+      },
+      "variables": {
+        "number": "Variable {{index}}",
+        "unnamed": "variable {{index}}",
+        "remove": "Remove {{name}}",
+        "nameLabel": "Variable name",
+        "inputTypeLabel": "Variable input type",
+        "label": "Label",
+        "labelLabel": "Variable label",
+        "maxLength": "Maximum length",
+        "maxLengthLabel": "Variable maximum length",
+        "description": "Description",
+        "descriptionLabel": "Variable description",
+        "options": "Options, one per line",
+        "optionsLabel": "Variable options",
+        "savedDefaultToggleLabel": "Use a saved starter default for {{name}}",
+        "saveDefault": "Save a starter default",
+        "savedDefault": "Starter default (saved)",
+        "savedDefaultLabel": "Starter default for {{name}} (saved)",
+        "requiredLabel": "Variable required",
+        "runtimeDescription": "Current inputs used only for this preview. They are not saved.",
+        "previewDescription": "Sample values passed to the backend preview endpoint.",
+        "currentValue": "{{name}} current value (not saved)",
+        "currentValueLabel": "Current value for {{name}} (not saved)"
+      }
+    },
+    "recipe": {
+      "starterTitle": "Structured recipe",
+      "starterDescription": "Start with ordered blocks, labels, variables, and editable default instructions.",
+      "starterAction": "Build a recipe",
+      "badge": "Recipe",
+      "targetSystem": "System",
+      "targetUser": "User",
+      "filters": {
+        "all": "Recipes",
+        "system": "System recipes",
+        "user": "User recipes"
+      },
+      "openEditor": "Open recipe editor",
+      "cardOpenLabel": "Open recipe editor for {{name}}",
+      "unavailableTitle": "Recipe unavailable",
+      "unavailableDescription": "This saved recipe cannot be opened safely. Its structured definition is invalid or uses an unsupported version."
+    },
     "filter": {
       "all": "All",
       "system": "System",
@@ -1388,7 +1969,7 @@
       },
       "globalEnable": {
         "label": "Enable or Disable Server Integration Globally",
-        "warning": "By disabling the server integration globally, tldw Browser_Assistant won't fetch models from the server. You can still add providers from the <anchor>OpenAI compatible API</anchor> section if needed."
+        "warning": "By disabling the server integration globally, tldw won't fetch models from the server. You can still add providers from the <anchor>OpenAI compatible API</anchor> section if needed."
       },
       "advanced": {
         "label": "Advanced Server URL Configuration",
@@ -1419,15 +2000,15 @@
     }
   },
   "manageSearch": {
-    "title": "Manage Web Search",
-    "heading": "Configure Web Search"
+    "title": "Manage web search",
+    "heading": "Configure web search"
   },
   "about": {
     "title": "About",
     "heading": "About",
-    "chromeVersion": "tldw Browser_Assistant Version",
+    "chromeVersion": "tldw Version",
     "ollamaVersion": "Server Version",
-    "support": "You can support the tldw Browser_Assistant project by donating or sponsoring through the following platforms:",
+    "support": "You can support the tldw project by donating or sponsoring through the following platforms:",
     "koFi": "Support on Ko-fi",
     "githubSponsor": "Sponsor on GitHub",
     "githubRepo": "GitHub Repository"
@@ -1490,10 +2071,10 @@
       "duplicate": "Duplicate character {{name}}",
       "viewConversations": "View conversations for {{name}}",
       "viewVersionHistory": "View version history for {{name}}",
-      "searchResults": "{{count}} characters found"
+      "searchResults": "{count, plural, one {# character found} other {# characters found}}"
     },
     "confirm": {
-      "delete": "Are you sure you want to delete this character? This action cannot be undone."
+      "delete": "Move this character to Trash? You can restore it later."
     },
     "conversations": {
       "title": "Conversations for {{name}}",
@@ -1554,7 +2135,30 @@
       "send": "Send",
       "openFullChat": "Open full chat",
       "error": "Quick chat failed. Please try again.",
-      "emptyResponse": "No response received from the model."
+      "emptyResponse": "No response received from the model.",
+      "retainFailed": "Your draft could not be kept. Copy it before closing this popup.",
+      "previousAttempt": "An earlier attempt may have saved this character chat. Review retained drafts in full chat before starting another conversation.",
+      "continueFailed": "Could not continue. Your popup and draft are still here. Check draft storage, clipboard access and the saved conversation, then try again.",
+      "savingPolicy": "Confirmed replies are saved in Conversations. If a save is unconfirmed, review it before sending again. Closing keeps the saved chat and retains your unsent draft on this browser.",
+      "previewOnly": "Opening preview · not sent or saved",
+      "messageLabel": "Quick chat message",
+      "copyAndReview": "Copy draft and review",
+      "copyAndContinue": "Copy draft and continue",
+      "reviewFullChat": "Review in full chat",
+      "continueFullChat": "Continue in full chat",
+      "startFullChat": "Start in full chat",
+      "copyExplanation": "Copies your next message for pasting. Your draft in full chat stays unchanged.",
+      "cardLoadFailed": "Could not load this character for your account. Your draft is kept. Retry when the server is available.",
+      "copyFailed": "Could not copy your draft. Select the text and copy it manually; your popup stays open.",
+      "copyDraft": "Copy draft",
+      "copied": "Draft copied. Your popup is still open.",
+      "loadingCharacter": "Loading character…",
+      "characterNotLoaded": "Character not loaded",
+      "verifyingAccount": "Verify your account before chatting.",
+      "retryCharacter": "Retry character",
+      "retryAccount": "Retry verification",
+      "newTab": "(opens in a new tab)",
+      "savedModelGuidance": "This chat uses its saved model and provider. Review its settings in full chat."
     },
     "versionHistory": {
       "title": "Version history: {{name}}",
@@ -1624,6 +2228,7 @@
       "someError": "Something went wrong. Please try again later",
       "updatedSuccess": "Character updated",
       "deletedSuccess": "Character deleted",
+      "deletedWithUndo": "Character {{name}} moved to Trash",
       "defaultSet": "Default character set",
       "defaultSetDesc": "{{name}} will be preselected for new chats.",
       "defaultSetError": "Couldn't set default character",
@@ -1694,14 +2299,14 @@
       "alert": "Configuring the system prompt here is deprecated. Please use the Manage Prompts section to add or edit prompts. This section will be removed in a future release",
       "systemPrompt": "System Prompt",
       "systemPromptPlaceholder": "Enter System Prompt",
-      "webSearchPrompt": "Web Search Prompt",
+      "webSearchPrompt": "Web search prompt",
       "webSearchPromptHelp": "Do not remove `{search_results}` from the prompt.",
       "webSearchPromptError": "Please enter a web search prompt",
-      "webSearchPromptPlaceholder": "Enter Web Search Prompt",
-      "webSearchFollowUpPrompt": "Web Search Follow Up Prompt",
+      "webSearchPromptPlaceholder": "Enter web search prompt",
+      "webSearchFollowUpPrompt": "Web search follow-up prompt",
       "webSearchFollowUpPromptHelp": "Do not remove `{chat_history}` and `{question}` from the prompt.",
-      "webSearchFollowUpPromptError": "Please input your Web Search Follow Up Prompt!",
-      "webSearchFollowUpPromptPlaceholder": "Your Web Search Follow Up Prompt"
+      "webSearchFollowUpPromptError": "Please enter your web search follow-up prompt.",
+      "webSearchFollowUpPromptPlaceholder": "Your web search follow-up prompt"
     }
   },
   "chunkingPlayground": {
@@ -1986,10 +2591,11 @@
   "saveFailed": "Failed to save settings",
   "siteAccessGranted": "Host permission granted for {{origin}}",
   "onboarding": {
-    "title": "Welcome to tldw Browser Assistant— Let’s get you connected",
+    "loginSettingsError": "Login settings could not be opened. Try again.",
+    "title": "Welcome to tldw — Let’s get you connected",
     "description": "Connect this extension to your tldw server (a separate app running on your machine or server). We’ll walk through adding the URL, API key, and checking that everything is reachable.",
     "exploreWithoutServer": "You can explore the UI without a server; some features (chat, media ingest, Knowledge search) will stay disabled until you connect.",
-    "serverDocsUrl": "https://github.com/rmusser01/tldw_browser_assistant",
+    "serverDocsUrl": "https://github.com/rmusser01/tldw_server/blob/main/Docs/Getting_Started/README.md",
     "serverDocsCta": "Learn how tldw server works",
     "learnMoreTldw": "Learn how tldw server works",
     "serverUrl": {
@@ -2017,6 +2623,15 @@
     "apiKey": {
       "label": "API Key",
       "placeholder": "Enter your API key (or use the default demo key THIS-IS-A-SECURE-KEY-123-REPLACE-ME for local single-user setups)"
+    },
+    "rememberApiKey": {
+      "label": "Remember on this device",
+      "deviceHelp": "Stores this API key in this browser until you disconnect or clear browser data. Turn this off on a shared device.",
+      "sessionHelp": "Keep signed in until this browser closes.",
+      "deviceFallback": "Couldn’t remember the key on this device; it will be kept until this browser closes.",
+      "memoryFallback": "This key is available only on this page and will be lost on reload.",
+      "cookieSession": "Connected securely through this WebUI.",
+      "cookieSessionHelp": "Your API key stays on the server and is not stored in this browser."
     },
     "magicLink": {
       "missingEmail": "Enter your email to receive a magic link.",
@@ -2141,6 +2756,7 @@
     "headerShortcuts": "Show quick shortcuts in the header",
     "footerHelp": "Once connected, you can revisit these settings anytime from the extension menu.",
     "errors": {
+      "accountLocked": "This account is locked. Open the link in the \"Your account was locked\" email, or send yourself a new magic link.",
       "invalidCredentials": "Login failed. Check your username and password or confirm multi-user login is enabled on your tldw server.",
       "forbidden": "Forbidden. Check that your user account has permission to log in.",
       "serverUnreachable": "Couldn’t reach your tldw server. Check the server URL or open Health & diagnostics for more details.",
@@ -2148,6 +2764,8 @@
     }
   },
   "tldw": {
+    "draftRetained": "Your draft is retained in this chat. Send it when you are ready.",
+    "draftNotRetained": "The draft could not be retained through this connection change.",
     "setupLink": "Set up server",
     "loadError": "Unable to load tldw server settings. Check your connection and try again.",
     "fields": {
@@ -2219,6 +2837,10 @@
       "title": "Login Required",
       "description": "Please login with your tldw_server credentials"
     },
+    "cookieNotKept": {
+      "title": "The sign-in cookie was not kept or not accepted",
+      "description": "Automatic sign-in stopped. Enter your API key below to connect. Only if you reach tldw solely over http://localhost or http://127.0.0.1, you can instead restart the server with SESSION_COOKIE_SECURE=0 (it applies to the whole server) and reload this page."
+    },
     "loggedIn": {
       "title": "Logged In",
       "description": "You are currently logged in to tldw_server"
@@ -2262,14 +2884,24 @@
     "login": {
       "success": "Login successful!",
       "failed": "Login failed",
+      "accountLocked": "This account is locked. Open the link in the \"Your account was locked\" email, or choose Magic link and send a new one.",
       "invalidCredentials": "Login failed. Check your username/password or confirm multi-user auth is enabled on your tldw server.",
       "forbidden": "Forbidden. Check that this user has permission to log in.",
       "serverUnreachable": "Couldn’t reach your tldw server. Check the server URL or open Health & diagnostics for more details.",
       "generic": "Login failed. See Health & diagnostics for server details."
     },
+    "mfa": {
+      "title": "Verify your sign-in",
+      "code": "Authenticator or backup code",
+      "verify": "Verify code",
+      "incorrect": "Incorrect code. Try another authenticator or backup code.",
+      "expired": "This sign-in request has expired or changed. Cancel and sign in again.",
+      "failed": "Could not verify the code. Please try again."
+    },
     "logout": {
       "success": "Logged out successfully",
-      "failed": "Logout failed"
+      "failed": "Logout failed",
+      "unconfirmed": "The server did not confirm sign-out. This session may still be active."
     },
     "defaultKeyWarning": {
       "title": "Default demo API key in use",
@@ -2404,11 +3036,44 @@
     "privateModeDescription": "Firefox Private Mode does not support saving data to IndexedDB. Please add custom model from a normal window."
   },
   "serverOverview": {
-    "docsUrl": "https://github.com/rmusser01/tldw_browser_assistant"
+    "docsUrl": "https://github.com/rmusser01/tldw_server/blob/main/Docs/Getting_Started/README.md"
   },
   "dataManagement": {
     "navTitle": "Data Management",
     "title": "Data Management",
     "description": "Export, import, sync, or reset local extension and WebUI data."
+  },
+  "sidepanelSettings": {
+    "shortcuts": {
+      "title": "Settings shortcuts",
+      "description": "Jump to the full settings page that owns the change.",
+      "setupRecovery": {
+        "label": "Setup & Recovery",
+        "description": "Connection, auth, provider keys, models, and diagnostics."
+      },
+      "preferences": {
+        "label": "Preferences",
+        "description": "Language, notifications, persona, tutorials, and web search."
+      },
+      "ui": {
+        "label": "UI customization",
+        "description": "Theme, shortcuts, display defaults, and visual behavior."
+      },
+      "dataAdmin": {
+        "label": "Data & Administration",
+        "description": "Data management, moderation, evaluations, and admin tools."
+      },
+      "serverAuth": {
+        "label": "Server & auth",
+        "description": "Change the server URL or API key."
+      },
+      "health": {
+        "label": "Full diagnostics",
+        "description": "Open detailed server and subsystem checks."
+      }
+    },
+    "local": {
+      "title": "Sidepanel behavior"
+    }
   }
 }

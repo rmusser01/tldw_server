@@ -1,7 +1,10 @@
 """
 Scheduler task handler for Watchlists runs.
 
-Task name: 'watchlist_run'
+Task names:
+- 'watchlist_run'
+- 'watchlists_enrich_output'
+- 'watchlists_deliver_briefing'
 Inputs expected in payload:
   payload = {
     'inputs': { 'watchlist_job_id': <int> },
@@ -19,7 +22,10 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.Scheduler.base.registry import task
+from tldw_Server_API.app.core.Usage.llm_roots import llm_call_root
+from tldw_Server_API.app.core.Watchlists import briefing_delivery, output_enrichment_handler
 from tldw_Server_API.app.core.Watchlists.pipeline import run_watchlist_job
 
 
@@ -57,6 +63,90 @@ async def watchlist_run(payload: dict[str, Any]) -> dict[str, Any]:
     except Exception:
         raise ValueError("watchlist_run: user_id must be int-like") from None
 
-    # Execute the real pipeline (handles run row creation, stats, and job history)
-    result = await run_watchlist_job(uid_int, int(job_id))
-    return {"run_id": result.get("run_id"), "status": "succeeded", "items_ingested": int(result.get("items_ingested", 0))}
+    if await blocked_owners.owner_blocked_async(uid_int):
+        return {"status": "skipped", "reason": blocked_owners.OWNER_BLOCKED_REASON}
+
+    tenant_id = payload.get("tenant_id")
+    if tenant_id is not None:
+        tenant_id = str(tenant_id)
+
+    # Execute the real pipeline (handles run row creation, stats, and job history). Its LLM
+    # extraction calls run for this user, whatever request started the Scheduler (TASK-13864).
+    with llm_call_root(uid_int):
+        result = await run_watchlist_job(uid_int, int(job_id), tenant_id=tenant_id)
+    status = str(result.get("status") or "succeeded")
+    return {"run_id": result.get("run_id"), "status": status, "items_ingested": int(result.get("items_ingested", 0))}
+
+
+@task(name="watchlists_enrich_output", max_retries=1, timeout=3600, queue="watchlists")
+async def watchlists_enrich_output(payload: dict[str, Any]) -> dict[str, Any]:
+    """Run deferred enrichment for a generated watchlist output."""
+    output_id = payload.get("output_id")
+    if output_id is None:
+        raise ValueError("watchlists_enrich_output: missing output_id")
+    user_id = payload.get("user_id")
+    if user_id is None:
+        raise ValueError("watchlists_enrich_output: missing user_id")
+    try:
+        output_id_int = int(output_id)
+        user_id_int = int(user_id)
+    except Exception:
+        raise ValueError("watchlists_enrich_output: output_id and user_id must be int-like") from None
+
+    if await blocked_owners.owner_blocked_async(user_id_int):
+        output_enrichment_handler.mark_enrichment_skipped(
+            output_id=output_id_int, user_id=user_id_int, reason=blocked_owners.OWNER_BLOCKED_REASON
+        )
+        return {"status": "skipped", "reason": blocked_owners.OWNER_BLOCKED_REASON}
+
+    grouping_config = payload.get("grouping_config")
+    if grouping_config is not None and not isinstance(grouping_config, dict):
+        raise ValueError("watchlists_enrich_output: grouping_config must be a dict when provided")
+    summary_config = payload.get("summary_config")
+    if summary_config is not None and not isinstance(summary_config, dict):
+        raise ValueError("watchlists_enrich_output: summary_config must be a dict when provided")
+
+    with llm_call_root(user_id_int):
+        status = await output_enrichment_handler.enrich_output(
+            output_id=output_id_int,
+            user_id=user_id_int,
+            grouping_config=grouping_config,
+            summary_config=summary_config,
+            retry_transient=True,
+        )
+    return {"output_id": output_id_int, "status": status}
+
+
+@task(name="watchlists_deliver_briefing", max_retries=0, timeout=300, queue="watchlists")
+async def watchlists_deliver_briefing(payload: dict[str, Any]) -> dict[str, Any]:
+    """Deliver ready artifacts for one owned briefing occurrence."""
+    try:
+        user_id = int(payload["user_id"])
+        occurrence_id = int(payload["occurrence_id"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("watchlists_deliver_briefing: invalid user_id or occurrence_id") from exc
+    requested = payload.get("requested_adapters") or []
+    confirmed = payload.get("confirmed_unknown_adapters") or []
+    if not isinstance(requested, list) or not isinstance(confirmed, list):
+        raise ValueError("watchlists_deliver_briefing: adapter lists must be lists")
+    if await blocked_owners.owner_blocked_async(user_id):
+        briefing_delivery.record_delivery_skipped(
+            user_id=user_id,
+            occurrence_id=occurrence_id,
+            requested_adapters={str(adapter) for adapter in requested},
+            reason=blocked_owners.OWNER_BLOCKED_REASON,
+        )
+        return {"status": "skipped", "reason": blocked_owners.OWNER_BLOCKED_REASON}
+    audio_dependency_task_id = payload.get("audio_dependency_task_id")
+    if audio_dependency_task_id:
+        briefing_delivery.assert_audio_dependency_ready(
+            user_id=user_id,
+            occurrence_id=occurrence_id,
+            audio_task_id=str(audio_dependency_task_id),
+        )
+    return await briefing_delivery.deliver_briefing_for_user(
+        user_id=user_id,
+        occurrence_id=occurrence_id,
+        requested_adapters={str(adapter) for adapter in requested},
+        confirmed_unknown_adapters={str(adapter) for adapter in confirmed},
+    )

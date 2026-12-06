@@ -1,11 +1,10 @@
 import React from "react"
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { screen, waitFor, within } from "@testing-library/react"
+import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { SettingsTab } from "../SettingsTab"
 import { WATCHLISTS_HELP_DOCS } from "../../shared/help-docs"
 import { setViewport } from "../../__tests__/test-utils/viewport"
-
-const ONBOARDING_PATH_STORAGE_KEY = "watchlists:onboarding-path:v1"
 
 const createLocalStorageMock = (): Storage => {
   const values = new Map<string, string>()
@@ -50,22 +49,17 @@ const mocks = vi.hoisted(() => ({
   messageErrorMock: vi.fn()
 }))
 
-const interpolate = (template: string, values?: Record<string, unknown>) => {
-  if (!values) return template
-  return template.replace(/\{\{(\w+)\}\}/g, (_match, token) => {
-    const value = values[token]
-    return value == null ? "" : String(value)
-  })
-}
+vi.mock("react-i18next", () => {
+  const t = (_key: string, defaultValue?: unknown, values?: Record<string, unknown>) =>
+    typeof defaultValue === "string"
+      ? defaultValue.replace(/\{\{(\w+)\}\}/g, (_match, token) => {
+          const value = values?.[token]
+          return value == null ? "" : String(value)
+        })
+      : _key
 
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: (_key: string, defaultValue?: unknown, values?: Record<string, unknown>) =>
-      typeof defaultValue === "string"
-        ? interpolate(defaultValue, values)
-        : _key
-  })
-}))
+  return { useTranslation: () => ({ t }) }
+})
 
 vi.mock("antd", () => {
   const Button = ({ children, onClick, loading: _loading, ...rest }: any) => (
@@ -198,10 +192,6 @@ vi.mock("@/services/watchlists", () => ({
   unsubscribeJobFromCluster: (...args: any[]) => mocks.unsubscribeJobFromClusterMock(...args)
 }))
 
-vi.mock("@/utils/humanize-milliseconds", () => ({
-  humanizeMilliseconds: (value: number) => `${value} ms`
-}))
-
 vi.mock("@/utils/dateFormatters", () => ({
   formatRelativeTime: () => "just now"
 }))
@@ -239,7 +229,7 @@ describe("SettingsTab contextual help", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText("Related Topics (Claim Clusters)")
+        screen.getByText("Related topics")
       ).toBeInTheDocument()
     })
 
@@ -255,7 +245,7 @@ describe("SettingsTab contextual help", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText("TTL values are configured on the server.")
+        screen.getByText("Set on the server by an administrator.")
       ).toBeInTheDocument()
     })
 
@@ -266,14 +256,14 @@ describe("SettingsTab contextual help", () => {
     expect(
       alerts.some((alert) =>
         within(alert as HTMLElement).queryByText(
-          "TTL values are configured on the server."
+          "Set on the server by an administrator."
         )
       )
     ).toBe(true)
     expect(
       alerts.some((alert) =>
         within(alert as HTMLElement).queryByText(
-          "Select a monitor to manage cluster subscriptions."
+          "Choose a monitor to turn topics on or off."
         )
       )
     ).toBe(true)
@@ -284,7 +274,7 @@ describe("SettingsTab contextual help", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText("Related Topics (Claim Clusters)")
+        screen.getByText("Related topics")
       ).toBeInTheDocument()
     })
 
@@ -301,20 +291,17 @@ describe("SettingsTab contextual help", () => {
     })
   })
 
-  it("persists onboarding path selection from settings", async () => {
+  it("does not expose the retired onboarding mode preference", async () => {
     render(<SettingsTab />)
 
     await waitFor(() => {
-      expect(screen.getByText("Onboarding")).toBeInTheDocument()
+      expect(screen.getByText("How long reports are kept")).toBeInTheDocument()
     })
 
-    const select = screen.getByTestId("watchlists-settings-onboarding-path-select")
-    expect(select).toBeInTheDocument()
-
-    ;(select as HTMLSelectElement).value = "advanced"
-    select.dispatchEvent(new Event("change", { bubbles: true }))
-
-    expect(localStorage.getItem(ONBOARDING_PATH_STORAGE_KEY)).toBe("advanced")
+    expect(screen.queryByText("Onboarding")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("watchlists-settings-onboarding-path-select")).not.toBeInTheDocument()
+    expect(screen.queryByText("Beginner (guided)")).not.toBeInTheDocument()
+    expect(screen.queryByText("Advanced (direct forms)")).not.toBeInTheDocument()
   })
 
   it("renders related-topic subscriptions as constrained cards instead of a table", async () => {

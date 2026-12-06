@@ -24,8 +24,8 @@ try:
 except ImportError:  # pragma: no cover
     AuthNZDatabaseError = None  # type: ignore
 
-# Build precise exception tuples we’ll catch in quota-limit helpers
-EXPECTED_DB_EXC = (NameError,)  # NameError if optional imports are unavailable
+# Build precise exception tuples we’ll catch in quota-limit helpers.
+EXPECTED_DB_EXC = ()
 if hasattr(sqlite3, "Error"):
     EXPECTED_DB_EXC = (*EXPECTED_DB_EXC, sqlite3.Error)  # type: ignore[attr-defined]
 if asyncpg and hasattr(asyncpg, "PostgresError"):
@@ -35,7 +35,7 @@ if aiosqlite and hasattr(aiosqlite, "Error"):
 if AuthNZDatabaseError is not None:
     EXPECTED_DB_EXC = (*EXPECTED_DB_EXC, AuthNZDatabaseError)  # type: ignore
 
-EXPECTED_REDIS_EXC = (NameError,)
+EXPECTED_REDIS_EXC = ()
 if redis_exceptions and hasattr(redis_exceptions, "RedisError"):
     EXPECTED_REDIS_EXC = (*EXPECTED_REDIS_EXC, redis_exceptions.RedisError)  # type: ignore[attr-defined]
 
@@ -56,8 +56,8 @@ def _get_failopen_cap_minutes() -> float:
             f = float(v)
             if f > 0:
                 return f
-        except (ValueError, TypeError) as e:
-            logger.debug(f"AUDIO_FAILOPEN_CAP_MINUTES parse failed: {e}")
+        except (ValueError, TypeError):
+            logger.debug("AUDIO_FAILOPEN_CAP_MINUTES parse failed")
     # Config-based override
     try:
         cfg = load_comprehensive_config()
@@ -67,15 +67,15 @@ def _get_failopen_cap_minutes() -> float:
                     f = float(cfg.get("Audio-Quota", "failopen_cap_minutes", fallback=""))
                     if f > 0:
                         return f
-                except (ValueError, TypeError) as e:
-                    logger.debug(f"[Audio-Quota].failopen_cap_minutes parse failed: {e}")
+                except (ValueError, TypeError):
+                    logger.debug("[Audio-Quota].failopen_cap_minutes parse failed")
             if cfg.has_section("Audio"):
                 try:
                     f = float(cfg.get("Audio", "failopen_cap_minutes", fallback=""))
                     if f > 0:
                         return f
-                except (ValueError, TypeError) as e:
-                    logger.debug(f"[Audio].failopen_cap_minutes parse failed: {e}")
-    except Exception as e:
-        logger.debug(f"Config read for failopen cap failed: {e}")
+                except (ValueError, TypeError):
+                    logger.debug("[Audio].failopen_cap_minutes parse failed")
+    except Exception:
+        logger.debug("Config read for failopen cap failed")
     return 5.0

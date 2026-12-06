@@ -11,16 +11,17 @@ from typing import Any
 from loguru import logger
 from pydantic import ValidationError as PydanticValidationError
 
-from tldw_Server_API.app.api.v1.schemas.evaluation_recipe_schemas import (
+from tldw_Server_API.app.core.AuthNZ.settings import is_single_user_mode
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
+from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     ConfidenceSummary,
-    RecommendationSlot,
     RecipeManifest,
     RecipeRunRecord,
+    RecommendationSlot,
+    ReviewState,
 )
-from tldw_Server_API.app.api.v1.schemas.evaluation_schemas_unified import RunStatus
-from tldw_Server_API.app.core.AuthNZ.settings import is_single_user_mode
-from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.Evaluations.recipe_evidence import recover_recipe_evidence
 from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import (
     build_dataset_content_hash,
     build_dataset_snapshot_ref,
@@ -30,8 +31,14 @@ from tldw_Server_API.app.core.Evaluations.recipes.registry import (
     get_builtin_recipe_registry,
 )
 from tldw_Server_API.app.core.Evaluations.recipes.reporting import RecipeRunReport
+from tldw_Server_API.app.core.Evaluations.run_state import RunStatus
+from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import (
+    decrypt_byok_payload,
+    encrypt_byok_payload,
+)
 
 RECIPE_RUN_REUSE_ENTITY_TYPE = "recipe_run_reuse"
+RUN_CONFIG_ENCRYPTED_METADATA_KEY = "run_config_encrypted"
 _SENSITIVE_RUN_CONFIG_KEYS = {
     "api_key",
     "api_keys",
@@ -50,6 +57,38 @@ REQUIRED_RECOMMENDATION_SLOTS: tuple[str, ...] = (
     "best_cheap",
     "best_local",
 )
+
+
+def _clone_json_like(value: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return json.loads(json.dumps(value))
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return dict(value)
+
+
+def encrypt_recipe_run_config_for_metadata(run_config: dict[str, Any]) -> dict[str, Any]:
+    """Encrypt a full recipe run config for durable worker-side execution."""
+
+    try:
+        return encrypt_byok_payload({"run_config": _clone_json_like(run_config)})
+    except ValueError as exc:
+        raise ValueError(
+            "Recipe run config contains sensitive values; configure BYOK_ENCRYPTION_KEY "
+            "so it can be stored encrypted for worker retries."
+        ) from exc
+
+
+def decrypt_recipe_run_config_from_metadata(metadata: dict[str, Any]) -> dict[str, Any] | None:
+    """Decrypt a full recipe run config from persisted metadata when present."""
+
+    envelope = metadata.get(RUN_CONFIG_ENCRYPTED_METADATA_KEY)
+    if not isinstance(envelope, dict):
+        return None
+    payload = decrypt_byok_payload(envelope)
+    run_config = payload.get("run_config")
+    if not isinstance(run_config, dict):
+        raise ValueError("Encrypted recipe run config payload is malformed.")
+    return _clone_json_like(run_config)
 
 
 class RecipeDefinitionNotFoundError(LookupError):
@@ -81,6 +120,13 @@ class RecipeRunsService:
         self.db = db
         self.user_id = (user_id or "").strip()
         self.recipe_registry = recipe_registry or get_builtin_recipe_registry()
+
+    def record_embedding_apply_audit(self, run_id: str, audit: dict[str, Any]) -> None:
+        """Persist a recommendation apply transition for the authenticated run owner."""
+        if not self.db.record_embedding_apply_audit(
+            run_id, audit, owner_user_id=self.user_id, allow_legacy_unowned=is_single_user_mode()
+        ):
+            raise RecipeRunNotFoundError(run_id)
 
     def list_manifests(self) -> list[RecipeManifest]:
         """Return all manifests in stable recipe-id order."""
@@ -154,6 +200,14 @@ class RecipeRunsService:
                 if isinstance(input_value, str) and not input_value.strip():
                     errors.append(f"Dataset sample {index} input must not be empty.")
 
+        if recipe_id == "rag_retrieval_tuning" and dataset_mode == "unlabeled" and not errors:
+            review_payload["review_sample"] = recipe.resolve_review_sample(
+                resolved["samples"], review_payload, normalized_run_config or {},
+                lambda action_id, sample_id: self.db.get_approved_retrieval_review(
+                    action_id, sample_id, self.user_id or ""
+                ),
+            )
+
         result = {
             "valid": not errors,
             "errors": errors,
@@ -195,6 +249,9 @@ class RecipeRunsService:
             "dataset_content_hash": validation["dataset_content_hash"],
             "run_config": normalized_run_config,
         }
+        review_sample = validation.get("review_sample") or {}
+        if "judgments" in review_sample:
+            payload["review_sample"] = review_sample
         serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
         return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
@@ -230,7 +287,8 @@ class RecipeRunsService:
             ]
             if launch_errors:
                 joined = "; ".join(launch_errors)
-                raise ValueError(f"Run config validation failed: {joined}")
+                error_type = getattr(recipe, "launch_validation_error_type", ValueError)
+                raise error_type(f"Run config validation failed: {joined}")
         validation_metadata = {
             key: value
             for key, value in validation.items()
@@ -259,27 +317,43 @@ class RecipeRunsService:
                 self._record_reuse_mapping(reusable.run_id, reuse_hash)
                 return self.get_run(reusable.run_id)
 
+        run_metadata = {
+            "run_config": self._sanitize_run_config_for_metadata(normalized_run_config),
+            "reuse_hash": reuse_hash,
+            "dataset_mode": validation["dataset_mode"],
+            "dataset_id": dataset_id,
+            "inline_dataset": (
+                self._normalize_dataset_samples(dataset)
+                if dataset_id is None and dataset is not None
+                else None
+            ),
+            "owner_user_id": self.user_id,
+            "recipe_validation": validation_metadata,
+            "review_sample": validation_metadata.get("review_sample"),
+        }
+        if self._run_config_contains_sensitive_value(normalized_run_config):
+            run_metadata[RUN_CONFIG_ENCRYPTED_METADATA_KEY] = encrypt_recipe_run_config_for_metadata(
+                normalized_run_config
+            )
+
+        review = validation_metadata.get("review_sample") or {}
+        review_state = ReviewState.NOT_REQUIRED
+        if "judgments" in review:
+            if review["status"] == "reviewed":
+                review_state = ReviewState.APPROVED
+            elif review["judgments"]:
+                review_state = ReviewState.IN_REVIEW
+            else:
+                review_state = ReviewState.NEEDS_REVIEW
+
         run_id = self.db.create_recipe_run(
             recipe_id=manifest.recipe_id,
             recipe_version=manifest.recipe_version,
             status=RunStatus.PENDING,
+            review_state=review_state,
             dataset_snapshot_ref=validation["dataset_snapshot_ref"],
             dataset_content_hash=validation["dataset_content_hash"],
-            metadata={
-                "run_config": self._sanitize_run_config_for_metadata(normalized_run_config),
-                "run_config_internal": normalized_run_config,
-                "reuse_hash": reuse_hash,
-                "dataset_mode": validation["dataset_mode"],
-                "dataset_id": dataset_id,
-                "inline_dataset": (
-                    self._normalize_dataset_samples(dataset)
-                    if dataset_id is None and dataset is not None
-                    else None
-                ),
-                "owner_user_id": self.user_id,
-                "recipe_validation": validation_metadata,
-                "review_sample": validation_metadata.get("review_sample"),
-            },
+            metadata=run_metadata,
         )
         self._record_reuse_mapping(run_id, reuse_hash)
         return self.get_run(run_id)
@@ -584,7 +658,24 @@ class RecipeRunsService:
     def _public_record(self, record: RecipeRunRecord) -> RecipeRunRecord:
         metadata = dict(record.metadata or {})
         metadata.pop("run_config_internal", None)
+        metadata.pop(RUN_CONFIG_ENCRYPTED_METADATA_KEY, None)
         return record.model_copy(update={"metadata": metadata})
+
+    def _run_config_contains_sensitive_value(self, value: Any, *, key_name: str | None = None) -> bool:
+        if key_name:
+            lowered = key_name.lower()
+            if lowered in _SENSITIVE_RUN_CONFIG_KEYS or lowered.endswith(
+                ("_api_key", "_token", "_secret", "_password")
+            ):
+                return True
+        if isinstance(value, dict):
+            return any(
+                self._run_config_contains_sensitive_value(item, key_name=str(key))
+                for key, item in value.items()
+            )
+        if isinstance(value, list):
+            return any(self._run_config_contains_sensitive_value(item) for item in value)
+        return False
 
     def _sanitize_run_config_for_metadata(self, value: Any) -> Any:
         if isinstance(value, dict):
@@ -611,7 +702,7 @@ class RecipeRunsService:
         return "[REDACTED]"
 
     def _extract_recipe_report_inputs(self, record: RecipeRunRecord) -> dict[str, Any] | None:
-        explicit_inputs = record.metadata.get("recipe_report_inputs")
+        explicit_inputs = recover_recipe_evidence(record.recipe_id, record.metadata).get("recipe_report_inputs")
         if isinstance(explicit_inputs, dict):
             return dict(explicit_inputs)
 

@@ -7,7 +7,10 @@ import math
 import statistics
 from typing import Any
 
-from tldw_Server_API.app.api.v1.schemas.evaluation_recipe_schemas import (
+from pydantic import ValidationError
+
+from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import ABTestArm, ABTestRetrieval
+from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     ConfidenceSummary,
     RecipeManifest,
     RecommendationSlot,
@@ -18,13 +21,65 @@ from tldw_Server_API.app.core.Evaluations.metrics_retrieval import (
     recall_at_k,
 )
 from tldw_Server_API.app.core.Evaluations.recipes.base import RecipeDefinition
+from tldw_Server_API.app.core.exceptions import RecipeLaunchConfigError
 
 _SUPPORTED_COMPARISON_MODES = {"embedding_only", "retrieval_stack"}
 _RECOMMENDATION_SLOTS = ("best_overall", "best_cheap", "best_local")
+_DEFAULT_TOP_K = 10
+
+
+def build_embedding_recipe_arms(candidates: Any) -> list[ABTestArm]:
+    """Resolve explicit and provider-qualified candidates to the worker's A/B arms."""
+    if not isinstance(candidates, list) or not candidates:
+        raise RecipeLaunchConfigError("run_config.candidates must contain at least one candidate for launch.")
+
+    arms = []
+    field = "run_config.candidates[]"
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            raise RecipeLaunchConfigError(f"{field} must be an object.")
+        model = candidate.get("model")
+        if not isinstance(model, str) or not model.strip():
+            raise RecipeLaunchConfigError(f"{field}.model must be a non-empty string.")
+        provider = candidate.get("provider")
+        if provider is not None and not isinstance(provider, str):
+            raise RecipeLaunchConfigError(f"{field}.provider must be a string.")
+        provider = (provider or "").strip()
+        model = model.strip()
+        if not provider:
+            provider, separator, model = model.partition(":")
+            if not separator or not provider.strip():
+                raise RecipeLaunchConfigError(f"{field}.provider is required unless model is provider-qualified.")
+            if not model.strip():
+                raise RecipeLaunchConfigError(f"{field}.model must include a model after the provider.")
+        try:
+            arm = ABTestArm(provider=provider.strip(), model=model.strip(), dimensions=candidate.get("dimensions"))
+        except ValidationError:
+            raise RecipeLaunchConfigError(f"{field}.dimensions must be an integer when provided.") from None
+        arms.append(arm)
+    return arms
+
+
+def build_embedding_recipe_retrieval(run_config: dict[str, Any]) -> ABTestRetrieval:
+    """Build the typed retrieval config used for both admission and execution."""
+    top_k = run_config.get("top_k")
+    mode = str(run_config.get("comparison_mode") or "embedding_only").strip()
+    try:
+        return ABTestRetrieval(
+            k=_DEFAULT_TOP_K if top_k is None else top_k,
+            search_mode="hybrid" if mode == "retrieval_stack" else "vector",
+            hybrid_alpha=run_config.get("hybrid_alpha"),
+        )
+    except ValidationError as exc:
+        if any(error["loc"] == ("k",) for error in exc.errors()):
+            raise RecipeLaunchConfigError("run_config.top_k must be an integer between 1 and 1000.") from None
+        raise RecipeLaunchConfigError("run_config.hybrid_alpha must be numeric when provided.") from None
 
 
 class EmbeddingsRetrievalRecipe(RecipeDefinition):
     """Small retrieval recipe focused on dataset validation and report assembly."""
+
+    launch_validation_error_type = RecipeLaunchConfigError
 
     manifest = RecipeManifest(
         recipe_id="embeddings_model_selection",
@@ -63,7 +118,7 @@ class EmbeddingsRetrievalRecipe(RecipeDefinition):
         },
         default_run_config={
             "comparison_mode": "embedding_only",
-            "top_k": 10,
+            "top_k": _DEFAULT_TOP_K,
             "hybrid_alpha": 0.7,
             "guided_source_labeling": True,
             "source_id_contract": "media_id",
@@ -175,9 +230,13 @@ class EmbeddingsRetrievalRecipe(RecipeDefinition):
             raise ValueError(
                 "run_config.comparison_mode must be one of: embedding_only, retrieval_stack."
             )
-        candidates = run_config.get("candidates") or []
+        candidates = run_config.get("candidates")
+        if candidates is None:
+            candidates = []
         if not isinstance(candidates, list):
-            raise ValueError("run_config.candidates must be a list when provided.")
+            raise RecipeLaunchConfigError("run_config.candidates must be a list when provided.")
+        if any(not isinstance(candidate, dict) for candidate in candidates):
+            raise RecipeLaunchConfigError("run_config.candidates must contain objects.")
         normalized_candidates = sorted(
             (dict(candidate) for candidate in candidates),
             key=lambda candidate: (
@@ -195,10 +254,11 @@ class EmbeddingsRetrievalRecipe(RecipeDefinition):
             if not isinstance(media_ids, list):
                 raise ValueError("run_config.media_ids must be a list when provided.")
             normalized["media_ids"] = [int(media_id) for media_id in media_ids]
+        retrieval = build_embedding_recipe_retrieval(run_config)
         if run_config.get("top_k") is not None:
-            normalized["top_k"] = int(run_config["top_k"])
+            normalized["top_k"] = retrieval.k
         if run_config.get("hybrid_alpha") is not None:
-            normalized["hybrid_alpha"] = float(run_config["hybrid_alpha"])
+            normalized["hybrid_alpha"] = retrieval.hybrid_alpha
         if "guided_source_labeling" in run_config:
             normalized["guided_source_labeling"] = bool(run_config["guided_source_labeling"])
         if run_config.get("source_id_contract") is not None:
@@ -206,9 +266,13 @@ class EmbeddingsRetrievalRecipe(RecipeDefinition):
         return normalized
 
     def validate_run_config_for_launch(self, run_config: dict[str, Any]) -> list[str]:
-        candidates = run_config.get("candidates") if isinstance(run_config, dict) else None
-        if not isinstance(candidates, list) or not candidates:
-            return ["run_config.candidates must contain at least one candidate for launch."]
+        if not isinstance(run_config, dict):
+            return ["run_config must be an object."]
+        try:
+            build_embedding_recipe_retrieval(run_config)
+            build_embedding_recipe_arms(run_config.get("candidates"))
+        except RecipeLaunchConfigError as exc:
+            return [str(exc)]
         return []
 
     def build_report(

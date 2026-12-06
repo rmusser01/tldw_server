@@ -1,5 +1,6 @@
 import React from "react"
-import { render, screen } from "@testing-library/react"
+import { screen } from "@testing-library/react"
+import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { TemplateEditor } from "../TemplateEditor"
@@ -199,9 +200,14 @@ vi.mock("../TemplateCodeEditor", () => ({
   )
 }))
 
-vi.mock("../../shared", () => ({
-  WatchlistsHelpTooltip: () => null
-}))
+vi.mock("../../shared", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../shared")>()
+  return {
+    ...actual,
+    WatchlistsHelpTooltip: () => null,
+    useWatchlistsViewport: () => ({ breakpoint: 768, isConstrained: false })
+  }
+})
 
 vi.mock("@/utils/watchlists-prevention-telemetry", () => ({
   trackWatchlistsPreventionTelemetry: vi.fn()

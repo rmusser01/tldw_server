@@ -78,11 +78,16 @@ For host-visible storage instead, see the `docker-compose.host-storage.yml` vari
 
 ### Steps
 
+Choose a unique admin password with at least 10 characters, uppercase and lowercase letters, a number, and a symbol. Avoid your username and three-character repeats or sequences. The prompt below hides your input.
+
 ```bash
 git clone https://github.com/rmusser01/tldw_server.git
 cd tldw_server
 export ADMIN_USERNAME=tldw-admin
-export ADMIN_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+printf 'Admin password: '
+IFS= read -rs ADMIN_PASSWORD
+printf '\n'
+export ADMIN_PASSWORD
 make setup-docker-multi
 make start-docker-multi
 make verify-docker-multi
@@ -98,14 +103,14 @@ make verify-docker-multi
 
 ### Next: create the first admin user
 
-Set `ADMIN_USERNAME` and the generated `ADMIN_PASSWORD` before `make setup-docker-multi` to create the first admin automatically. Keep the variables in the same shell so the manual login example can reuse them:
+Set `ADMIN_USERNAME` and your chosen `ADMIN_PASSWORD` before `make setup-docker-multi` to create the first admin automatically. Keep the variables in the same shell so the manual login example can reuse them:
 
 ```bash
 JWT=$(
   curl -sS -X POST http://127.0.0.1:8000/api/v1/auth/login \
     -H "Content-Type: application/x-www-form-urlencoded" \
-    -d "username=$ADMIN_USERNAME" \
-    -d "password=$ADMIN_PASSWORD" | jq -r '.access_token'
+    --data-urlencode "username=$ADMIN_USERNAME" \
+    --data-urlencode "password=$ADMIN_PASSWORD" | jq -r '.access_token'
 )
 
 curl -sS http://127.0.0.1:8000/api/v1/auth/me \
@@ -133,7 +138,7 @@ The user must have `CREATE TABLE` permissions.
 
 ### Prerequisites
 
-- Python 3.10+
+- Python 3.12+
 - FFmpeg (`ffmpeg -version` to check)
 - Git
 
@@ -155,7 +160,7 @@ The install target creates a `.venv`, installs dependencies, and `make setup-loc
 make verify-local-single
 ```
 
-If your default `python3` is older than 3.10:
+If your default `python3` is older than 3.12:
 
 ```bash
 make install-local PYTHON=python3.12
@@ -168,7 +173,7 @@ make install-local PYTHON=python3.12
 | API server | http://127.0.0.1:8000 |
 | API docs | http://127.0.0.1:8000/docs |
 
-The local profile does not include the WebUI by default. To add it, see the [Local Profile: Add the WebUI](../../README.md#local-profile-add-the-webui) section in the main README.
+The local profile does not include the WebUI by default. To add it, see the [Local Profile: Add the WebUI](https://github.com/rmusser01/tldw_server/blob/main/README.md#local-profile-add-the-webui) section in the main README.
 
 ### Manual alternative (no Make)
 
@@ -178,6 +183,9 @@ source .venv/bin/activate        # Windows: .venv\Scripts\Activate.ps1
 pip install --upgrade pip
 pip install -e .
 cp tldw_Server_API/Config_Files/.env.example tldw_Server_API/Config_Files/.env
+python -m tldw_Server_API.cli.wizard.cli init --profile local-single --env-file tldw_Server_API/Config_Files/.env --default --yes
+# Lower-level equivalent if you already edited .env manually:
+# python -m tldw_Server_API.app.core.AuthNZ.initialize --non-interactive
 python -m uvicorn tldw_Server_API.app.main:app --reload
 ```
 
@@ -259,9 +267,11 @@ curl -sS -X POST http://localhost:8000/api/v1/media/search \
 
 ---
 
-## Guided Setup Wizard (Optional)
+## Backend Setup Recovery Surface (Optional)
 
-For a visual configuration experience, edit `tldw_Server_API/Config_Files/config.txt`:
+The normal solo first-run path is the WebUI at http://localhost:8080 after your selected profile verifies. Use the WebUI first-time setup flow for provider/chat setup, then complete the first successful chat gate and add your first source.
+
+The backend `/setup` page is a backend/operator recovery surface for cases where the WebUI setup flow cannot save provider settings or you need direct server-side recovery. To enable it, edit `tldw_Server_API/Config_Files/config.txt`:
 
 ```ini
 [Setup]
@@ -269,7 +279,7 @@ enable_first_time_setup = true
 setup_completed = false
 ```
 
-Restart the server, then visit http://localhost:8000/setup. The wizard walks you through provider configuration, audio setup, and more.
+Restart the server, then visit http://localhost:8000/setup.
 
 ---
 
@@ -293,7 +303,7 @@ Stop the conflicting process, or change the host port mapping in the compose fil
 ### Local install fails on audio dependencies
 
 - Verify FFmpeg: `ffmpeg -version`
-- Verify Python version: `python3 --version` (must be 3.10+)
+- Verify Python version: `python3 --version` (must be 3.12+)
 
 ### Multi-user: cannot connect to Postgres
 
@@ -317,7 +327,7 @@ docker compose --env-file tldw_Server_API/Config_Files/.env \
 - **Chat**: Open the WebUI and send a message, or use the `/api/v1/chat/completions` endpoint
 - **Ingest media**: Upload a PDF, paste a YouTube URL, or use the `/api/v1/media/process` endpoint
 - **Speech**: Set up audio with the [CPU](./First_Time_Audio_Setup_CPU.md) or [GPU/Accelerated](./First_Time_Audio_Setup_GPU_Accelerated.md) audio guide
-- **Setup wizard**: Try the guided wizard at http://localhost:8000/setup
+- **Setup recovery**: Use the backend/operator recovery surface at http://localhost:8000/setup only when the WebUI setup flow is unavailable or cannot save settings
 - **API reference**: Browse the full API at http://localhost:8000/docs
 
 ---

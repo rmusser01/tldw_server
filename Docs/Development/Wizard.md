@@ -27,16 +27,23 @@ This document describes the setup wizard CLI skeleton, usage patterns, and troub
   - Behavior: reads provider keys from environment variables, writes them into `.env` (masked in output), and optionally updates `config.txt` when `--write-config` is set. Provider checks remain offline/mock and only run when `--check-provider` or `TLDW_CHECK_PROVIDER=1` is set.
 
 - `mcp [add|remove]` — manage MCP client configs
-  - Options: `--json`, `--dry-run`, `--client`, `--config-path`, `--server-url`, `--yes/--no-input`
-  - Behavior: updates per-client JSON settings for Cursor/Claude/VS Code/Zed with a `mcpServers` entry, creating timestamped backups and providing unified diffs in dry-run mode. Removal prompts for confirmation unless `--yes` is provided. Override detection with `--config-path` (single client) and set `TLDW_MCP_URL` or `--server-url` to customize the target endpoint.
+  - Options: `--json`, `--dry-run`, `--client`, `--config-path`, `--server-url`, `--api-key`, `--api-key-env`, `--verify`, `--yes/--no-input`
+  - Behavior: updates per-client JSON settings for Cursor/Claude/VS Code/Zed with a `mcpServers` entry, creating timestamped backups and providing unified diffs in dry-run mode. Removal prompts for confirmation unless `--yes` is provided. Override detection with `--config-path` (single client) and set `TLDW_MCP_URL` or `--server-url` to customize the target endpoint. Without a credential the config is written with a placeholder and reported as configured but not ready.
+
+Examples:
+
+```bash
+python -m tldw_Server_API.cli.wizard mcp add --client cursor --api-key "$SINGLE_USER_API_KEY" --verify
+python -m tldw_Server_API.cli.wizard mcp add --client cursor --api-key-env SINGLE_USER_API_KEY --dry-run
+```
 
 - `verify` — run verification checks (scaffold)
   - Options: `--json`, `--check-provider`, `--dry-run`
   - Behavior: detects `ffmpeg`/CUDA, probes `/api/v1/health`, `/api/v1/healthz`, and `/api/v1/mcp/status`, and can spin up an ephemeral server on a free port (or `TLDW_SERVER_PORT`) when no server is running.
 
-- `format` — format changed files with Black/Ruff when available
-  - Options: `--json`, `--dry-run`
-  - Behavior: if in a Git repo, formats changed/untracked files. Skips gracefully if tools missing.
+- `format` runs the available Black and Ruff tools on changed or untracked `.py` and `.pyi` files from the Git worktree root. It skips symlinks and excludes deleted paths and rename or copy sources from discovery.
+  - Use `--dry-run` to list the paths the available tools would receive. Use `--json` for machine-readable results.
+  - The command exits nonzero if Git discovery fails, a formatter fails, or eligible files exist and neither formatter is available. An empty worktree change set succeeds.
 
 - `doctor` — detect issues and propose fixes (scaffold)
   - Options: `--json`, `--dry-run`, `--yes/--no-input`
@@ -84,8 +91,9 @@ Command-specific additions:
 - `init`/`auth`: include `mode`, `paths.env`, and `actions` entries like `set_env`, `validate_database_url`, `authnz_initializer`.
 - `db`: includes `validate_database_url`, `authnz_db`, `postgres_check`, and `sqlite_files` actions.
 - `verify`: includes `facts.server_mode`, `actions.server`, and `actions.endpoints` for each probed path.
+- `format` reports files that passed all available tools in `actions.checked` and files whose contents changed in `actions.formatted`. A tool can change a file and still fail. Its diagnostics appear under that path in `actions.failed`. The report also lists `skipped` paths, `missing_tools` and the dry-run selection in `would_format`.
 - `providers`: includes `actions.providers`, `set_env`, optional `config_txt`, and optional `provider_checks`.
-- `mcp`: includes `actions.mcp_client` entries with `path`, `status`, and optional `diff/backup`.
+- `mcp`: includes `actions.mcp_client` entries with `path`, `status`, `readiness`, `credential_source`, and optional `diff`, `backup`, or `verification`.
 - `doctor`: includes `actions.env`, `set_env`, `gitignore`, `ffmpeg`, and optional `validate_database_url` or `port` actions.
 
 Error responses keep the same envelope and set `status=error` plus an error-relevant action (for example `validate_database_url`).
@@ -105,7 +113,7 @@ Error responses keep the same envelope and set `status=error` plus an error-rele
   - Pass `--non-interactive` without GPU flags; the wizard only performs passive detection in scaffold.
 
 - Formatting didn’t run
-  - Ensure you’re in a Git repo and Black/Ruff are installed (`pip install black ruff`). Use `--no-format` to skip explicitly.
+  - Run `tldw-setup format --dry-run --json` from the worktree root to check eligible paths and tool availability. Install Black or Ruff to enable formatting.
 
 - Multi-user AuthNZ initializer
   - The full implementation will offer to run: `python -m tldw_Server_API.app.core.AuthNZ.initialize`.

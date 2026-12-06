@@ -4,6 +4,7 @@ import pytest
 
 from tldw_Server_API.app.core.Character_Chat.ccv3_parser import validate_v3_card, parse_v3_card
 from tldw_Server_API.app.core.Character_Chat.modules.character_io import import_character_card_from_json_string
+from tldw_Server_API.app.core.Character_Chat.modules.character_validation import MAX_V2_TEXT_FIELD_LENGTHS
 
 
 def test_ccv3_validate_and_parse_happy_path():
@@ -48,6 +49,40 @@ def test_ccv3_missing_required_fields_returns_none():
     assert parsed is None
 
 
+def test_ccv3_rejects_overlong_name():
+    card = {
+        "spec": "chara_card_v3",
+        "spec_version": "3.0",
+        "data": {
+            "name": "A" * (MAX_V2_TEXT_FIELD_LENGTHS["name"] + 1),
+            "description": "Too much name",
+            "first_mes": "Hello",
+        },
+    }
+
+    ok, errs = validate_v3_card(card)
+    assert not ok
+    assert any("name" in err for err in errs)
+    assert import_character_card_from_json_string(json.dumps(card)) is None
+
+
+def test_ccv3_rejects_wrong_field_type():
+    card = {
+        "spec": "chara_card_v3",
+        "spec_version": "3.0",
+        "data": {
+            "name": "Bad Type",
+            "description": ["not", "text"],
+            "first_mes": "Hello",
+        },
+    }
+
+    ok, errs = validate_v3_card(card)
+    assert not ok
+    assert any("description" in err for err in errs)
+    assert import_character_card_from_json_string(json.dumps(card)) is None
+
+
 @pytest.mark.parametrize("image_key", ["char_image", "image"])
 def test_ccv3_parser_preserves_image_fields(image_key):
     sample_b64 = "aGVsbG8="
@@ -72,3 +107,48 @@ def test_ccv3_parser_preserves_image_fields(image_key):
     imported = import_character_card_from_json_string(json.dumps(card))
     assert imported is not None
     assert imported.get("image_base64") == sample_b64
+
+
+OPTIONAL_V3_TEXT_FIELDS = (
+    "personality", "scenario", "mes_example", "creator_notes", "system_prompt",
+    "post_history_instructions", "creator", "character_version",
+)
+
+
+@pytest.mark.parametrize("field", OPTIONAL_V3_TEXT_FIELDS)
+def test_ccv3_legacy_null_optional_text_uses_omitted_field_default(field):
+    """Already-exported nullable DB text remains importable without mutating input."""
+    card = {
+        "spec": "chara_card_v3", "spec_version": "3.0",
+        "data": {"name": "Legacy export", "description": "Saved", "first_mes": "Hi", field: None},
+    }
+    missing = {**card, "data": {key: value for key, value in card["data"].items() if key != field}}
+
+    imported = import_character_card_from_json_string(json.dumps(card))
+
+    assert imported == parse_v3_card(missing)  # nosec B101
+    assert card["data"][field] is None  # nosec B101
+
+
+@pytest.mark.parametrize("field", ("name", "description", "first_mes"))
+def test_ccv3_null_required_text_remains_invalid(field):
+    card = {"data": {"name": "Invalid", "description": "Saved", "first_mes": "Hi", field: None}}
+
+    assert validate_v3_card(card)[0] is False  # nosec B101
+    assert parse_v3_card(card) is None  # nosec B101
+
+
+@pytest.mark.parametrize("field", OPTIONAL_V3_TEXT_FIELDS + ("alternate_greetings", "tags", "extensions"))
+def test_ccv3_wrong_optional_type_remains_invalid(field):
+    card = {"data": {"name": "Invalid", "description": "Saved", "first_mes": "Hi", field: 17}}
+
+    assert validate_v3_card(card)[0] is False  # nosec B101
+    assert parse_v3_card(card) is None  # nosec B101
+
+
+@pytest.mark.parametrize("field", ("alternate_greetings", "tags", "extensions"))
+def test_ccv3_null_collections_remain_invalid(field):
+    card = {"data": {"name": "Invalid", "description": "Saved", "first_mes": "Hi", field: None}}
+
+    assert validate_v3_card(card)[0] is False  # nosec B101
+    assert parse_v3_card(card) is None  # nosec B101

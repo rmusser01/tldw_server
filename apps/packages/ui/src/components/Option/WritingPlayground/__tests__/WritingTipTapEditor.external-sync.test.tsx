@@ -41,6 +41,36 @@ describe("WritingTipTapEditor external sync", () => {
     })
   })
 
+  it("notifies after applying external content updates", async () => {
+    const onContentChange = vi.fn()
+    let textAtApply = ""
+    let container: HTMLElement
+    const onContentApplied = vi.fn(() => {
+      textAtApply = container.textContent ?? ""
+    })
+    const view = render(
+      <WritingTipTapEditor
+        content={FIRST_DOC}
+        onContentChange={onContentChange}
+        onContentApplied={onContentApplied}
+      />
+    )
+    container = view.container
+
+    view.rerender(
+      <WritingTipTapEditor
+        content={SECOND_DOC}
+        onContentChange={onContentChange}
+        onContentApplied={onContentApplied}
+      />
+    )
+
+    await waitFor(() => {
+      expect(onContentApplied).toHaveBeenCalledTimes(1)
+    })
+    expect(textAtApply).toContain("Second draft")
+  })
+
   it("maps selections to plain-text offsets after paragraph boundaries", async () => {
     const adapterRef: { current: WritingEditorAdapter | null } = {
       current: null
@@ -77,14 +107,14 @@ describe("WritingTipTapEditor external sync", () => {
     })
 
     act(() => {
-      adapterRef.current?.setSelection({ start: 6, end: 10 })
+      adapterRef.current?.setSelection({ start: 7, end: 11 })
     })
 
     await waitFor(() => {
-      expect(adapterRef.current?.getSelectedText("Alpha\nBeta")).toBe("Beta")
+      expect(adapterRef.current?.getSelectedText("Alpha\n\nBeta")).toBe("Beta")
     })
     await waitFor(() => {
-      expect(selectionChanges.at(-1)).toEqual({ start: 6, end: 10 })
+      expect(selectionChanges.at(-1)).toEqual({ start: 7, end: 11 })
     })
   })
 })

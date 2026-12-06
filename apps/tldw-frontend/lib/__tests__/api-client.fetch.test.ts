@@ -44,7 +44,17 @@ function jsonResponse(
   })
 }
 
+// History persistence is debounced (WP-15 / TASK-13522): lib/api buffers
+// entries in lib/history and flushes them in one batched write. Track the
+// fresh module instance each test creates (vi.resetModules re-evaluates it)
+// so helpers flush the exact buffer that lib/api records into.
+type HistoryModule = typeof import("@web/lib/history")
+const historyModules: HistoryModule[] = []
+
 function storedRequestHistory() {
+  // Land any pending debounced writes first, so assertions read what is
+  // actually at rest rather than a pre-flush empty store.
+  historyModules[historyModules.length - 1]?.flushRequestHistory()
   return JSON.parse(localStorage.getItem("tldw-request-history") || "[]")
 }
 
@@ -64,6 +74,10 @@ function getFetchCall(fetchMock: ReturnType<typeof vi.fn>, index = 0) {
 
 async function loadApiModule() {
   vi.resetModules()
+  // Import history BEFORE api so both share the same fresh post-reset
+  // instance of the module (api's static import resolves into the new
+  // registry entry this dynamic import creates).
+  historyModules.push(await import("@web/lib/history"))
   return import("@web/lib/api")
 }
 
@@ -88,6 +102,12 @@ describe("fetch-backed WebUI api client", () => {
   })
 
   afterEach(() => {
+    // Cancel any pending debounced flush on the history module instances this
+    // test created, so a straggler real-time timer can never write phantom
+    // history into a later test's storage.
+    for (const historyModule of historyModules.splice(0)) {
+      historyModule.clearRequestHistory()
+    }
     vi.useRealTimers()
     process.env = { ...ORIGINAL_ENV }
   })
@@ -295,16 +315,25 @@ describe("fetch-backed WebUI api client", () => {
   })
 
   it("keeps CSRF failures normalized to the existing refresh-page message", async () => {
+    const secret = "csrf-upstream-secret"
     const fetchMock = vi.fn().mockResolvedValue(
-      jsonResponse({ detail: "CSRF token missing" }, { status: 403 })
+      jsonResponse({ detail: `CSRF token missing: ${secret}` }, { status: 403 })
     )
     vi.stubGlobal("fetch", fetchMock)
 
     const { apiClient } = await loadApiModule()
 
-    await expect(apiClient.post("/notes", { text: "x" })).rejects.toThrow(
-      "CSRF validation failed. Refresh the page and try again."
-    )
+    await expect(apiClient.post("/notes", { text: "x" })).rejects.toMatchObject({
+      name: "ApiError",
+      status: 403,
+      statusCode: 403,
+      detail: "CSRF validation failed. Refresh the page and try again.",
+      message: "CSRF validation failed. Refresh the page and try again."
+    })
+    expect(storedRequestHistory()[0]?.responseBody).toEqual({
+      detail: "CSRF validation failed. Refresh the page and try again."
+    })
+    expect(JSON.stringify(storedRequestHistory()[0])).not.toContain(secret)
   })
 
   it("extracts JSON error details before applying success response types", async () => {
@@ -323,6 +352,226 @@ describe("fetch-backed WebUI api client", () => {
       detail: "Download denied",
       message: "Download denied"
     })
+  })
+
+  it("maps structured provider errors without object coercion", async () => {
+    const rawBackendDetail = "raw backend detail must not win"
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse(
+        {
+          detail: {
+            error_code: "credential_store_unavailable",
+            message: rawBackendDetail
+          }
+        },
+        { status: 503, statusText: "Service Unavailable" }
+      )
+    )
+    vi.stubGlobal("fetch", fetchMock)
+
+    const { apiClient } = await loadApiModule()
+
+    await expect(apiClient.post("/rag/search", {})).rejects.toMatchObject({
+      name: "ApiError",
+      status: 503,
+      errorCode: "credential_store_unavailable",
+      detail: "Provider credential storage is temporarily unavailable.",
+      message: "Provider credential storage is temporarily unavailable."
+    })
+    expect(storedRequestHistory()[0]?.responseBody).toEqual({
+      detail: {
+        error_code: "credential_store_unavailable",
+        message: "Provider credential storage is temporarily unavailable."
+      }
+    })
+    expect(JSON.stringify(storedRequestHistory()[0])).not.toContain(
+      rawBackendDetail
+    )
+  })
+
+  it.each([
+    ["new_sign_in_protected", "A new sign-in alert can only be dismissed from a browser that was signed in before it, or after 24 hours."],
+    ["interactive_session_required", "This action needs a browser sign-in. API keys, virtual keys and service tokens cannot end sessions."]
+  ])("passes the %s refusal through with fixed text", async (code, text) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(
+      jsonResponse({ detail: { code, message: "raw server text" } }, { status: 403, statusText: "Forbidden" })
+    ))
+    const { apiClient } = await loadApiModule()
+    await expect(apiClient.post("/notifications/1/dismiss")).rejects.toMatchObject({
+      name: "ApiError", status: 403, errorCode: code, detail: text, message: text
+    })
+    expect(JSON.stringify(storedRequestHistory()[0])).not.toContain("raw server text")
+  })
+
+  it("keeps the refusal allowlist closed", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(
+      jsonResponse({ detail: { code: "something_else", message: "m" } }, { status: 403, statusText: "Forbidden" })
+    ))
+    const { apiClient } = await loadApiModule()
+    const err = await apiClient.post("/notifications/1/dismiss").catch((e) => e)
+    expect(err).toMatchObject({ status: 403, message: "Forbidden" })
+    expect(err.errorCode).toBeUndefined()
+  })
+
+  it("does not expose a refusal code on a 500", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(
+      jsonResponse({ detail: { code: "new_sign_in_protected", message: "m" } }, { status: 500, statusText: "Server Error" })
+    ))
+    const { apiClient } = await loadApiModule()
+    const err = await apiClient.post("/notifications/1/dismiss").catch((e) => e)
+    expect(err.status).toBe(500)
+    expect(err.errorCode).toBeUndefined()
+  })
+
+  it("does not expose unknown nested error objects", async () => {
+    const secret = "upstream-secret-provider-body"
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse(
+        {
+          detail: {
+            error_code: "unknown_provider_failure",
+            message: secret
+          }
+        },
+        { status: 502, statusText: "Bad Gateway" }
+      )
+    )
+    vi.stubGlobal("fetch", fetchMock)
+
+    const { apiClient } = await loadApiModule()
+
+    let failure: unknown
+    try {
+      await apiClient.post("/rag/search", {})
+    } catch (error) {
+      failure = error
+    }
+    expect(failure).toMatchObject({
+      name: "ApiError",
+      status: 502,
+      message: "Bad Gateway"
+    })
+    expect(String(failure)).not.toContain("[object Object]")
+    expect(String(failure)).not.toContain(secret)
+    expect(JSON.stringify(storedRequestHistory()[0])).not.toContain(secret)
+  })
+
+  it("preserves only documented VN pre-admission conflicts through the real Retry client", async () => {
+    const secret = "raw recipe data must not reach the browser"
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({
+      detail: { code: "vn_asset_execution_recipe_invalid", message: secret, details: { recipe: secret }, retryable: false }
+    }, { status: 409, statusText: "Conflict" })))
+    await loadApiModule()
+    const { retryVNAssetSlot } = await import("@web/lib/api/vnAssets")
+    await expect(retryVNAssetSlot(7, 12, { idempotency_key: "vn-generation-original-key", source_batch_id: 41 })).rejects.toMatchObject({
+      status: 409, errorCode: "vn_asset_execution_recipe_invalid",
+      message: "The original backend selection cannot be read. Start generation to use current settings."
+    })
+    expect(JSON.stringify(storedRequestHistory())).not.toContain(secret)
+  })
+
+  it.each([
+    ["/rag/search", 409, "vn_asset_execution_recipe_invalid"],
+    ["/vn/vn-assets/packs/7/slots/12/retry", 500, "vn_asset_execution_recipe_invalid"],
+    ["/vn/vn-assets/packs/7/slots/12/retry", 409, "idempotency_key_in_progress"]
+  ])("does not classify ambiguous or unrelated errors as VN rejections (%s, %s, %s)", async (path, status, code) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ detail: { code, message: "private detail", details: {}, retryable: false } }, { status, statusText: "Conflict" })))
+    const { apiClient } = await loadApiModule()
+    let failure: unknown
+    try { await apiClient.post(path as string, {}) } catch (error) { failure = error }
+    expect(failure).toMatchObject({ status, message: "Conflict" })
+    expect((failure as { errorCode?: string }).errorCode).toBeUndefined()
+    expect(JSON.stringify(storedRequestHistory())).not.toContain("private detail")
+  })
+
+  it("does not mistake a provider-shaped field for a VN pre-admission rejection", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({
+      detail: { error_code: "vn_asset_execution_recipe_invalid", message: "private detail" }
+    }, { status: 409, statusText: "Conflict" })))
+    const { apiClient } = await loadApiModule()
+    await expect(apiClient.post("/vn/vn-assets/packs/7/slots/12/retry", {})).rejects.toMatchObject({ status: 409, message: "Conflict" })
+  })
+
+  it("does not expose or persist untyped server-error strings", async () => {
+    const secret = "legacy-upstream-provider-secret"
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse(
+        { detail: secret },
+        { status: 502, statusText: "Bad Gateway" }
+      )
+    )
+    vi.stubGlobal("fetch", fetchMock)
+
+    const { apiClient } = await loadApiModule()
+
+    await expect(apiClient.post("/rag/search", {})).rejects.toMatchObject({
+      name: "ApiError",
+      status: 502,
+      message: "Bad Gateway"
+    })
+    expect(JSON.stringify(storedRequestHistory()[0])).not.toContain(secret)
+  })
+
+  it("keeps app auth when a structured provider error uses status 401", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse(
+        {
+          detail: {
+            error_code: "provider_authentication_failed",
+            message: "raw upstream authentication detail"
+          }
+        },
+        { status: 401, statusText: "Unauthorized" }
+      )
+    )
+    vi.stubGlobal("fetch", fetchMock)
+    localStorage.setItem("access_token", "jwt-token")
+    localStorage.setItem("user", JSON.stringify({ username: "alice" }))
+
+    const { apiClient } = await loadApiModule()
+
+    await expect(apiClient.post("/rag/search", {})).rejects.toMatchObject({
+      name: "ApiError",
+      status: 401,
+      errorCode: "provider_authentication_failed",
+      message: "The selected provider credentials could not be authenticated."
+    })
+    expect(localStorage.getItem("access_token")).toBe("jwt-token")
+    expect(localStorage.getItem("user")).not.toBeNull()
+    expect(window.location.href).toBe("http://localhost:3000/chat")
+  })
+
+  it.each([
+    {
+      label: "status-incompatible provider code",
+      detail: {
+        error_code: "provider_request_invalid",
+        message: "The selected provider or model is invalid."
+      }
+    },
+    {
+      label: "provider-authentication code without its required message",
+      detail: {
+        error_code: "provider_authentication_failed"
+      }
+    }
+  ])("clears app auth for a 401 with $label", async ({ detail }) => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({ detail }, { status: 401, statusText: "Unauthorized" })
+    )
+    vi.stubGlobal("fetch", fetchMock)
+    localStorage.setItem("access_token", "jwt-token")
+    localStorage.setItem("user", JSON.stringify({ username: "alice" }))
+
+    const { apiClient } = await loadApiModule()
+
+    await expect(apiClient.get("/protected")).rejects.toMatchObject({
+      name: "ApiError",
+      status: 401
+    })
+    expect(localStorage.getItem("access_token")).toBeNull()
+    expect(localStorage.getItem("user")).toBeNull()
+    expect(window.location.href).toBe("http://localhost:3000/login")
   })
 
   it("clears auth state and redirects on unauthorized responses with malformed bodies", async () => {
@@ -359,6 +608,128 @@ describe("fetch-backed WebUI api client", () => {
     )
   })
 
+  it("does not clear a newer session when an old-token request returns 401", async () => {
+    let resolveResponse: ((response: Response) => void) | undefined
+    const fetchMock = vi.fn(
+      () => new Promise<Response>((resolve) => { resolveResponse = resolve })
+    )
+    vi.stubGlobal("fetch", fetchMock)
+    localStorage.setItem("access_token", "old-token")
+    localStorage.setItem("user", JSON.stringify({ username: "alice" }))
+    setWindowLocation("http://localhost:3000/chat")
+    const { apiClient } = await loadApiModule()
+
+    const request = apiClient.get("/notifications/unread-count")
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    localStorage.setItem("access_token", "new-token")
+    localStorage.setItem("user", JSON.stringify({ username: "bob" }))
+    resolveResponse?.(jsonResponse({ detail: "Expired" }, { status: 401 }))
+
+    await expect(request).rejects.toMatchObject({ status: 401 })
+    expect(localStorage.getItem("access_token")).toBe("new-token")
+    expect(localStorage.getItem("user")).toContain("bob")
+    expect(window.location.href).toBe("http://localhost:3000/chat")
+  })
+
+  it("does not clear a JWT login established after a non-bearer request started", async () => {
+    let resolveResponse: ((response: Response) => void) | undefined
+    vi.stubGlobal("fetch", vi.fn(
+      () => new Promise<Response>((resolve) => { resolveResponse = resolve })
+    ))
+    setWindowLocation("http://localhost:3000/chat")
+    const { apiClient } = await loadApiModule()
+
+    const request = apiClient.get("/notifications/unread-count", {
+      headers: { "X-API-KEY": "old-api-key" },
+      withCredentials: false
+    })
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
+    localStorage.setItem("access_token", "new-login-token")
+    localStorage.setItem("user", JSON.stringify({ username: "bob" }))
+    resolveResponse?.(jsonResponse({ detail: "Unauthorized" }, { status: 401 }))
+
+    await expect(request).rejects.toMatchObject({ status: 401 })
+    expect(localStorage.getItem("access_token")).toBe("new-login-token")
+    expect(localStorage.getItem("user")).toContain("bob")
+  })
+
+  it("does not clear an unchanged JWT when a non-bearer request returns 401", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        jsonResponse({ detail: "Unauthorized" }, { status: 401 })
+      )
+    )
+    localStorage.setItem("access_token", "jwt-token")
+    localStorage.setItem("user", JSON.stringify({ username: "alice" }))
+    setWindowLocation("http://localhost:3000/chat")
+    const { apiClient } = await loadApiModule()
+
+    await expect(
+      apiClient.get("/single-user-resource", {
+        headers: {
+          Authorization: "Basic c2luZ2xlLXVzZXI=",
+          "X-API-KEY": "single-user-key"
+        },
+        withCredentials: false
+      })
+    ).rejects.toMatchObject({ status: 401 })
+
+    expect(localStorage.getItem("access_token")).toBe("jwt-token")
+    expect(localStorage.getItem("user")).toContain("alice")
+    expect(window.location.href).toBe("http://localhost:3000/chat")
+  })
+
+  it.each([
+    { method: "get", url: "/llm/models/metadata", deadline: 60_000 },
+    { method: "get", url: "/llm/models/metadata?refresh=1", deadline: 60_000 },
+    { method: "get", url: "http://127.0.0.1:8000/api/v1/llm/models/metadata", deadline: 60_000 },
+    { method: "post", url: "/slides/jobs", deadline: 120_000 },
+    { method: "get", url: "/generic-resource", deadline: 30_000 },
+    { method: "get", url: "/llm/models/metadata", deadline: 5_000, override: 5_000 }
+  ])("uses $deadline ms for actual $method $url requests", async ({ method, url, deadline, override }) => {
+    vi.useFakeTimers()
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(new DOMException("Aborted", "AbortError"))
+        })
+      })
+    )
+    vi.stubGlobal("fetch", fetchMock)
+    const { apiClient } = await loadApiModule()
+    const config = { timeout: override }
+    const request = method === "post"
+      ? apiClient.post(url, {}, config)
+      : apiClient.get(url, config)
+    const assertion = expect(request).rejects.toMatchObject({
+      name: "ApiError",
+      message: "Request timed out"
+    })
+    await vi.advanceTimersByTimeAsync(deadline - 1)
+    expect(getFetchCall(fetchMock).init.signal?.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    await assertion
+    expect(getFetchCall(fetchMock).init.signal?.aborted).toBe(true)
+  })
+
+  it.each(["17", "Wed, 14 Oct 2026 12:00:17 GMT"])(
+    "keeps Retry-After %s in web error seconds",
+    async (retryAfter) => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date("2026-10-14T12:00:00Z"))
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(
+        jsonResponse({ detail: "Rate limited" }, { status: 429, headers: { "Retry-After": retryAfter } })
+      ))
+      const { apiClient } = await loadApiModule()
+      await expect(apiClient.get("/rate-limited")).rejects.toMatchObject({
+        name: "ApiError",
+        status: 429,
+        retryAfter: 17
+      })
+    }
+  )
+
   it("supports timeout cancellation and caller-provided abort signals", async () => {
     vi.useFakeTimers()
     const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
@@ -382,6 +753,15 @@ describe("fetch-backed WebUI api client", () => {
     expect((fetchMock.mock.calls[0][1] as RequestInit).signal?.aborted).toBe(
       true
     )
+    expect(storedRequestHistory()[0]).toEqual(
+      expect.objectContaining({
+        url: "/slow",
+        ok: false,
+        errorMessage: "Request timed out"
+      })
+    )
+
+    localStorage.removeItem("tldw-request-history")
 
     const controller = new AbortController()
     const abortedRequest = apiClient.get("/caller-abort", {
@@ -390,8 +770,11 @@ describe("fetch-backed WebUI api client", () => {
     controller.abort()
 
     await expect(abortedRequest).rejects.toMatchObject({
-      name: "ApiError"
+      name: "AbortError",
+      code: "REQUEST_ABORTED",
+      message: "Request aborted"
     })
+    expect(storedRequestHistory()).toEqual([])
   })
 
   it("returns binary and empty responses using the request config response type", async () => {

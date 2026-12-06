@@ -1,6 +1,7 @@
+import asyncio
+from time import perf_counter
 from typing import Optional
 
-import asyncio
 import pytest
 
 from tldw_Server_API.app.core.Chat import command_router
@@ -13,6 +14,18 @@ def _reset_command_router_buckets():
     yield
     command_router._buckets.clear()
     command_router._global_buckets.clear()
+
+
+def _authorized_ctx(user_id: str = "u1", *permissions: str) -> command_router.CommandContext:
+    return command_router.CommandContext(
+        user_id=user_id,
+        auth_user_id=1,
+        request_meta={
+            "permissions": list(permissions or ("chat.commands.*",)),
+            "roles": [],
+            "is_admin": False,
+        },
+    )
 
 
 @pytest.mark.unit
@@ -28,10 +41,62 @@ async def test_parse_and_dispatch_time(monkeypatch):
     assert parsed is not None
     name, args = parsed
     assert name == "time"
-    ctx = command_router.CommandContext(user_id="u1")
+    ctx = _authorized_ctx("u1", "chat.commands.time")
     res = await command_router.async_dispatch_command(ctx, name, args)
     assert res.ok
     assert "Current time" in res.content
+
+
+@pytest.mark.unit
+def test_extract_slash_candidate_returns_unknown_macro_candidate():
+    assert command_router.extract_slash_candidate("/wrapup --preset dev") == ("wrapup", "--preset dev")
+    assert command_router.extract_slash_candidate(" /wrapup  ") == ("wrapup", None)
+    assert command_router.extract_slash_candidate("not a command") is None
+
+
+@pytest.mark.unit
+def test_core_parse_still_only_returns_registered_core_commands():
+    assert command_router.parse_slash_command("/time") == ("time", None)
+    assert command_router.parse_slash_command("/wrapup") is None
+    assert "time" in command_router.reserved_core_command_names()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("parser", [command_router.extract_slash_candidate, command_router.parse_slash_command])
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        (" \t/TIME\n ", ("time", None)),
+        ("/time\t\u2003Europe/Paris  ", ("time", "Europe/Paris")),
+        ("/time\n\t Europe/Paris", ("time", "Europe/Paris")),
+        ("/time first\tsecond", ("time", "first\tsecond")),
+        ("/time first\rsecond", ("time", "first\rsecond")),
+        ("/time first\nsecond", None),
+        ("/time! args", None),
+        ("/ time", None),
+        ("/", None),
+        (None, None),
+    ],
+)
+def test_slash_parsing_preserves_whitespace_and_argument_semantics(parser, message, expected):
+    assert parser(message) == expected
+
+
+@pytest.mark.unit
+def test_slash_candidate_preserves_unicode_command_names():
+    assert command_router.extract_slash_candidate("/CAFÉ_２\u2003résumé") == ("café_２", "résumé")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("parser", [command_router.extract_slash_candidate, command_router.parse_slash_command])
+def test_slash_parsing_rejects_multiline_arguments_without_quadratic_backtracking(parser):
+    message = "/time " + " " * 32_000 + "first\nsecond"
+    started = perf_counter()
+    result = parser(message)
+    elapsed = perf_counter() - started
+    assert result is None
+    # Linear parsing takes milliseconds; leave ample room for loaded CI runners.
+    assert elapsed < 1.0
 
 
 @pytest.mark.asyncio
@@ -40,7 +105,7 @@ async def test_rate_limit_per_user_per_command(monkeypatch):
     monkeypatch.setenv("CHAT_COMMANDS_RATE_LIMIT", "1")
     monkeypatch.setenv("CHAT_COMMANDS_RATE_LIMIT_GLOBAL", "100")
     # Ensure a fresh process bucket by using a unique user id
-    ctx = command_router.CommandContext(user_id="rl_user")
+    ctx = _authorized_ctx("rl_user", "chat.commands.time")
     # First call allowed
     res1 = await command_router.async_dispatch_command(ctx, "time", None)
     assert res1.ok
@@ -68,7 +133,7 @@ async def test_weather_stub(monkeypatch):
 
     monkeypatch.setattr(weather_providers, "get_weather_client", lambda: OkClient())
 
-    ctx = command_router.CommandContext(user_id="u2")
+    ctx = _authorized_ctx("u2", "chat.commands.weather")
     res = await command_router.async_dispatch_command(ctx, "weather", "Boston")
     assert res.ok
     assert "Sunny" in res.content
@@ -140,7 +205,7 @@ async def test_skills_command_lists_only_invocable_skills(monkeypatch):
         ]
 
     monkeypatch.setattr(command_router, "_list_invocable_skills", fake_list)
-    ctx = command_router.CommandContext(user_id="u1", auth_user_id=1)
+    ctx = _authorized_ctx("u1", "chat.commands.skills")
 
     res = await command_router.async_dispatch_command(ctx, "skills", None)
     assert res.ok
@@ -156,7 +221,7 @@ async def test_skills_command_applies_filter(monkeypatch):
         return [{"name": "summarize", "description": "Summarize docs", "argument_hint": None}]
 
     monkeypatch.setattr(command_router, "_list_invocable_skills", fake_list)
-    ctx = command_router.CommandContext(user_id="u1", auth_user_id=1)
+    ctx = _authorized_ctx("u1", "chat.commands.skills")
 
     res = await command_router.async_dispatch_command(ctx, "skills", "sum")
     assert res.ok
@@ -166,7 +231,7 @@ async def test_skills_command_applies_filter(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_skill_command_requires_name():
-    ctx = command_router.CommandContext(user_id="u1", auth_user_id=1)
+    ctx = _authorized_ctx("u1", "chat.commands.skill")
     res = await command_router.async_dispatch_command(ctx, "skill", None)
     assert not res.ok
     assert "Usage" in res.content
@@ -185,7 +250,7 @@ async def test_skill_command_executes_inline(monkeypatch):
         }
 
     monkeypatch.setattr(command_router, "_execute_skill", fake_exec)
-    ctx = command_router.CommandContext(user_id="u1", auth_user_id=1)
+    ctx = _authorized_ctx("u1", "chat.commands.skill")
     res = await command_router.async_dispatch_command(ctx, "skill", "summarize release notes")
     assert res.ok
     assert "Summarized" in res.content
@@ -203,7 +268,7 @@ async def test_skill_command_executes_fork(monkeypatch):
         }
 
     monkeypatch.setattr(command_router, "_execute_skill", fake_exec)
-    ctx = command_router.CommandContext(user_id="u1", auth_user_id=1)
+    ctx = _authorized_ctx("u1", "chat.commands.skill")
     res = await command_router.async_dispatch_command(ctx, "skill", "research-plan q1")
     assert res.ok
     assert "Fork result" in res.content
@@ -216,7 +281,7 @@ async def test_skill_command_rejects_non_invocable_skill(monkeypatch):
         return {"success": False, "error": "skill_not_invocable"}
 
     monkeypatch.setattr(command_router, "_execute_skill", fake_exec)
-    ctx = command_router.CommandContext(user_id="u1", auth_user_id=1)
+    ctx = _authorized_ctx("u1", "chat.commands.skill")
     res = await command_router.async_dispatch_command(ctx, "skill", "hidden-skill x")
     assert not res.ok
     assert "not invocable" in res.content.lower()
@@ -228,10 +293,25 @@ async def test_skill_command_reports_not_found(monkeypatch):
         return {"success": False, "error": "skill_not_found"}
 
     monkeypatch.setattr(command_router, "_execute_skill", fake_exec)
-    ctx = command_router.CommandContext(user_id="u1", auth_user_id=1)
+    ctx = _authorized_ctx("u1", "chat.commands.skill")
     res = await command_router.async_dispatch_command(ctx, "skill", "missing-skill x")
     assert not res.ok
     assert "not found" in res.content.lower()
+
+
+@pytest.mark.asyncio
+async def test_skill_command_reports_context_integrity_block(monkeypatch):
+    async def fake_exec(ctx, skill_name, skill_args):
+        return {"success": False, "error": "context_integrity_blocked"}
+
+    monkeypatch.setattr(command_router, "_execute_skill", fake_exec)
+    ctx = _authorized_ctx("u1", "chat.commands.skill")
+
+    res = await command_router.async_dispatch_command(ctx, "skill", "blocked-skill x")
+
+    assert not res.ok
+    assert "quarantined pending admin review" in res.content
+    assert res.metadata["error"] == "context_integrity_blocked"
 
 
 @pytest.mark.asyncio
@@ -240,12 +320,134 @@ async def test_skill_command_handles_runtime_resolution_exception(monkeypatch):
         raise Exception("resolver exploded")
 
     monkeypatch.setattr(command_router, "_resolve_skills_runtime", fake_resolve)
-    ctx = command_router.CommandContext(user_id="u1", auth_user_id=1)
+    ctx = _authorized_ctx("u1", "chat.commands.skill")
 
     res = await command_router.async_dispatch_command(ctx, "skill", "summarize release notes")
     assert not res.ok
     assert res.metadata.get("error") == "runtime_error"
     assert "execution failed" in res.content.lower()
+
+
+@pytest.mark.asyncio
+async def test_required_command_permission_is_enforced_without_legacy_flag(monkeypatch):
+    monkeypatch.setenv("CHAT_COMMANDS_ENABLED", "1")
+    monkeypatch.delenv("CHAT_COMMANDS_REQUIRE_PERMISSIONS", raising=False)
+
+    denied = await command_router.async_dispatch_command(
+        command_router.CommandContext(user_id="anon", auth_user_id=None),
+        "time",
+        None,
+    )
+
+    assert not denied.ok
+    assert denied.metadata["error"] == "permission_denied"
+    assert denied.metadata["required_permission"] == "chat.commands.time"
+
+
+@pytest.mark.asyncio
+async def test_command_permission_allows_claim_without_db_lookup(monkeypatch):
+    monkeypatch.setenv("CHAT_COMMANDS_ENABLED", "1")
+
+    def fail_if_called(_user_id, _permission):
+        raise AssertionError("permission DB should not be called for claim hit")
+
+    monkeypatch.setattr(command_router, "_user_has_permission", fail_if_called)
+
+    allowed = await command_router.async_dispatch_command(
+        _authorized_ctx("claim-user", "chat.commands.time"),
+        "time",
+        None,
+    )
+
+    assert allowed.ok
+    assert allowed.metadata["rbac"]["source"] == "claims"
+
+
+@pytest.mark.asyncio
+async def test_async_dispatch_command_awaits_custom_awaitable(monkeypatch):
+    monkeypatch.setenv("CHAT_COMMANDS_ENABLED", "1")
+
+    class CustomAwaitable:
+        def __await__(self):
+            async def resolve():
+                return command_router.CommandResult(
+                    ok=True,
+                    command="awaitable",
+                    content="done",
+                    metadata={},
+                )
+
+            return resolve().__await__()
+
+    try:
+        command_router.register_command(
+            "awaitable",
+            "Awaitable test command",
+            lambda _ctx, _args: CustomAwaitable(),  # type: ignore[arg-type]
+            required_permission="chat.commands.awaitable",
+        )
+
+        result = await command_router.async_dispatch_command(
+            _authorized_ctx("awaitable-user", "chat.commands.awaitable"),
+            "awaitable",
+            None,
+        )
+    finally:
+        command_router._registry.pop("awaitable", None)
+
+    assert result.ok
+    assert result.content == "done"
+
+
+@pytest.mark.asyncio
+async def test_command_permission_does_not_allow_child_wildcard_claim(monkeypatch):
+    monkeypatch.setenv("CHAT_COMMANDS_ENABLED", "1")
+
+    denied = await command_router.async_dispatch_command(
+        _authorized_ctx("claim-user", "chat.commands.time.*"),
+        "time",
+        None,
+    )
+
+    assert not denied.ok
+    assert denied.metadata["error"] == "permission_denied"
+    assert denied.metadata["required_permission"] == "chat.commands.time"
+
+
+@pytest.mark.asyncio
+async def test_command_permission_ignores_mapping_claim_keys(monkeypatch):
+    monkeypatch.setenv("CHAT_COMMANDS_ENABLED", "1")
+
+    denied = await command_router.async_dispatch_command(
+        command_router.CommandContext(
+            user_id="mapping-user",
+            auth_user_id=None,
+            request_meta={"permissions": {"chat.commands.time": True}},
+        ),
+        "time",
+        None,
+    )
+
+    assert not denied.ok
+    assert denied.metadata["error"] == "permission_denied"
+
+
+@pytest.mark.asyncio
+async def test_command_permission_allows_single_user_owner(monkeypatch):
+    monkeypatch.setenv("CHAT_COMMANDS_ENABLED", "1")
+
+    allowed = await command_router.async_dispatch_command(
+        command_router.CommandContext(
+            user_id="owner",
+            auth_user_id=None,
+            request_meta={"auth_mode": "single_user", "is_single_user_owner": True},
+        ),
+        "time",
+        None,
+    )
+
+    assert allowed.ok
+    assert allowed.metadata["rbac"]["source"] == "single_user_owner"
 
 
 @pytest.mark.asyncio
@@ -280,7 +482,7 @@ async def test_rate_limit_parses_user_rpm_suffix(monkeypatch):
     monkeypatch.setenv("CHAT_COMMANDS_RATE_LIMIT_USER", "2/min")
     monkeypatch.setenv("CHAT_COMMANDS_RATE_LIMIT_GLOBAL", "100/min")
 
-    ctx = command_router.CommandContext(user_id="rpm_suffix_user")
+    ctx = _authorized_ctx("rpm_suffix_user", "chat.commands.time")
     assert (await command_router.async_dispatch_command(ctx, "time", None)).ok
     assert (await command_router.async_dispatch_command(ctx, "time", None)).ok
 
@@ -295,8 +497,8 @@ async def test_rate_limit_global_per_command(monkeypatch):
     monkeypatch.setenv("CHAT_COMMANDS_RATE_LIMIT_USER", "100/min")
     monkeypatch.setenv("CHAT_COMMANDS_RATE_LIMIT_GLOBAL", "1/min")
 
-    first = await command_router.async_dispatch_command(command_router.CommandContext(user_id="u1"), "time", None)
-    second = await command_router.async_dispatch_command(command_router.CommandContext(user_id="u2"), "time", None)
+    first = await command_router.async_dispatch_command(_authorized_ctx("u1", "chat.commands.time"), "time", None)
+    second = await command_router.async_dispatch_command(_authorized_ctx("u2", "chat.commands.time"), "time", None)
 
     assert first.ok
     assert not second.ok
@@ -324,7 +526,7 @@ async def test_command_output_truncation(monkeypatch):
     monkeypatch.setattr(weather_providers, "get_weather_client", lambda: LongClient())
 
     res = await command_router.async_dispatch_command(
-        command_router.CommandContext(user_id="truncate-user"),
+        _authorized_ctx("truncate-user", "chat.commands.weather"),
         "weather",
         "Boston",
     )
@@ -341,7 +543,7 @@ async def test_async_dispatch_command_concurrent_respects_rate_limit(monkeypatch
     monkeypatch.setenv("CHAT_COMMANDS_RATE_LIMIT", "5")
     monkeypatch.setenv("CHAT_COMMANDS_RATE_LIMIT_GLOBAL", "100")
 
-    ctx = command_router.CommandContext(user_id="async_rl_user")
+    ctx = _authorized_ctx("async_rl_user", "chat.commands.time")
 
     async def call():
         return await command_router.async_dispatch_command(ctx, "time", None)

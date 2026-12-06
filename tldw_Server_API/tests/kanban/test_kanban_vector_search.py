@@ -9,7 +9,7 @@ import hashlib
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.kanban_vector_search import (
+from tldw_Server_API.app.core.Kanban.vector_search import (
     get_kanban_collection_name,
     is_vector_search_available,
     KanbanVectorSearch,
@@ -239,7 +239,7 @@ class TestKanbanVectorSearchHelpers:
         assert result == []
 
     def test_index_card_enqueues_embeddings_job(self, monkeypatch):
-        from tldw_Server_API.app.core.DB_Management import kanban_vector_search as kvs
+        from tldw_Server_API.app.core.Kanban import vector_search as kvs
 
         instance = kvs.KanbanVectorSearch(
             user_id="1",
@@ -281,6 +281,46 @@ class TestKanbanVectorSearchHelpers:
         assert stage_payload["card_id"] == 10
         assert stage_payload["card_version"] == 7
 
+    def test_index_card_fails_root_job_when_enqueue_fails(self, monkeypatch):
+        from tldw_Server_API.app.core.Kanban import vector_search as kvs
+
+        instance = kvs.KanbanVectorSearch(
+            user_id="1",
+            embedding_config={"embedding_model": "test-model", "embedding_provider": "test-provider"},
+        )
+        instance._available = True
+        instance._manager = object()
+
+        captured: dict[str, object] = {}
+
+        class _StubJobManager:
+            def create_job(self, **_kwargs):
+                return {"id": 99, "uuid": "root-uuid"}
+
+            def fail_job(self, job_id, **kwargs):
+                captured["failed_job_id"] = job_id
+                captured["fail_kwargs"] = kwargs
+
+        def _raise_enqueue_error(**_kwargs):
+            raise kvs.redis_pipeline.RedisEnqueueError("redis unavailable")
+
+        monkeypatch.setattr(kvs, "_jobs_manager", lambda: _StubJobManager())
+        monkeypatch.setattr(kvs.redis_pipeline, "enqueue_content_job", _raise_enqueue_error)
+        monkeypatch.setattr(kvs.redis_pipeline, "allow_stub", lambda: False)
+        monkeypatch.delenv("TEST_MODE", raising=False)
+
+        card = {
+            "id": 10,
+            "title": "Queue Test",
+            "description": "Queue content",
+            "board_id": 1,
+            "list_id": 2,
+            "version": 7,
+        }
+        assert instance.index_card(card) is False
+        assert captured["failed_job_id"] == 99
+        assert captured["fail_kwargs"]["retryable"] is False
+
     def test_index_card_returns_false_when_unavailable(self, vector_search_instance):
 
         """Test that index_card returns False when vector search is unavailable."""
@@ -321,7 +361,7 @@ class TestKanbanVectorSearchHelpers:
 
     def test_factory_degrades_on_pyo3_style_panic(self, monkeypatch):
 
-        from tldw_Server_API.app.core.DB_Management import kanban_vector_search as kvs
+        from tldw_Server_API.app.core.Kanban import vector_search as kvs
 
         class PanicException(BaseException):
             pass
@@ -330,7 +370,11 @@ class TestKanbanVectorSearchHelpers:
             def __init__(self, *_args, **_kwargs):
                 raise PanicException("panic from rust backend")
 
-        monkeypatch.setattr(kvs, "_CHROMADB_AVAILABLE", True)
+        # The module gates on is_vector_search_available() now; the old
+        # _CHROMADB_AVAILABLE flag is gone, so patching it raised AttributeError
+        # and this test failed. It went unnoticed because tests/kanban is in no
+        # CI shard and has never run.
+        monkeypatch.setattr(kvs, "is_vector_search_available", lambda: True)
         monkeypatch.setattr(kvs, "KanbanVectorSearch", _RaisingVectorSearch)
 
         result = kvs.create_kanban_vector_search(

@@ -8,11 +8,18 @@ export type WritingEditorSelection = {
   end: number
 }
 
+export type WritingEditorRangeMeasurement = {
+  top: number
+  bottom: number
+  height: number
+}
+
 export type WritingEditorAdapter = {
   getSelection: () => WritingEditorSelection
   setSelection: (selection: WritingEditorSelection) => void
   getSelectedText: (currentValue: string) => string
   focus: () => void
+  measureRange?: (selection: WritingEditorSelection) => WritingEditorRangeMeasurement | null
 }
 
 const clampIndex = (value: number, length: number): number => {
@@ -39,7 +46,7 @@ const normalizeUnboundedSelection = (
   return start <= end ? { start, end } : { start: end, end: start }
 }
 
-const TIPTAP_SCENE_BREAK_TEXT = "\n***\n"
+const TIPTAP_SCENE_BREAK_TEXT = "***"
 
 type TipTapNode = Editor["state"]["doc"]
 
@@ -97,6 +104,19 @@ const pushTipTapMappingPoint = (
   points.push({ position, offset })
 }
 
+const TIPTAP_BLOCK_CONTAINER_TYPES = new Set([
+  "bulletList",
+  "orderedList",
+  "listItem",
+  "blockquote"
+])
+
+const usesTipTapBlockChildSeparators = (node: TipTapNode): boolean =>
+  TIPTAP_BLOCK_CONTAINER_TYPES.has(node.type.name)
+
+const getTipTapBlockSeparatorLength = (previousNode: TipTapNode | null): number =>
+  previousNode ? 2 : 0
+
 const appendTipTapNodeMappings = (
   node: TipTapNode,
   position: number,
@@ -131,21 +151,27 @@ const appendTipTapNodeMappings = (
   }
 
   let nextOffset = offset
+  let previousChildNode: TipTapNode | null = null
+  const shouldSeparateChildren = usesTipTapBlockChildSeparators(node)
   node.forEach((childNode, childOffset) => {
+    if (shouldSeparateChildren) {
+      const separatorLength = getTipTapBlockSeparatorLength(previousChildNode)
+      const childPosition = position + 1 + childOffset
+      for (let index = 1; index <= separatorLength; index += 1) {
+        pushTipTapMappingPoint(points, childPosition, nextOffset + index)
+      }
+      nextOffset += separatorLength
+    }
     nextOffset = appendTipTapNodeMappings(
       childNode,
       position + 1 + childOffset,
       nextOffset,
       points,
     )
+    previousChildNode = childNode
   })
 
   pushTipTapMappingPoint(points, position + node.nodeSize - 1, nextOffset)
-
-  if (node.type.name === "paragraph" || node.type.name === "heading") {
-    nextOffset += 1
-  }
-
   pushTipTapMappingPoint(points, position + node.nodeSize, nextOffset)
   return nextOffset
 }
@@ -155,9 +181,16 @@ const getTipTapPositionOffsetPoints = (
 ): TipTapPositionOffsetPoint[] => {
   const points: TipTapPositionOffsetPoint[] = [{ position: 0, offset: 0 }]
   let offset = 0
+  let previousNode: TipTapNode | null = null
 
   editor.state.doc.forEach((childNode, childOffset) => {
+    const separatorLength = getTipTapBlockSeparatorLength(previousNode)
+    for (let index = 1; index <= separatorLength; index += 1) {
+      pushTipTapMappingPoint(points, childOffset, offset + index)
+    }
+    offset += separatorLength
     offset = appendTipTapNodeMappings(childNode, childOffset, offset, points)
+    previousNode = childNode
   })
 
   return points.sort((a, b) => a.position - b.position || a.offset - b.offset)
@@ -202,6 +235,47 @@ const getTipTapPositionAtPlainTextOffset = (
   return clampIndex(candidatePosition, doc.content.size)
 }
 
+const isMeasurableTipTapSelection = (
+  selection: WritingEditorSelection,
+  plainTextLength: number,
+): boolean =>
+  Number.isFinite(selection.start) &&
+  Number.isFinite(selection.end) &&
+  selection.start >= 0 &&
+  selection.end > selection.start &&
+  selection.end <= plainTextLength
+
+const measureTipTapRange = (
+  editor: Editor,
+  selection: WritingEditorSelection,
+): WritingEditorRangeMeasurement | null => {
+  if (editor.isDestroyed) return null
+
+  const plainTextLength = getTipTapPlainText(editor).length
+  if (!isMeasurableTipTapSelection(selection, plainTextLength)) return null
+
+  const from = getTipTapPositionAtPlainTextOffset(editor, selection.start)
+  const to = getTipTapPositionAtPlainTextOffset(editor, selection.end)
+  if (to <= from) return null
+
+  try {
+    const startCoords = editor.view.coordsAtPos(from)
+    const endCoords = editor.view.coordsAtPos(to)
+    const editorTop = editor.view.dom.getBoundingClientRect().top
+    const top = Math.min(startCoords.top, endCoords.top) - editorTop
+    const bottom = Math.max(startCoords.bottom, endCoords.bottom) - editorTop
+    const height = bottom - top
+
+    if (![top, bottom, height].every(Number.isFinite) || height < 0) {
+      return null
+    }
+
+    return { top, bottom, height }
+  } catch {
+    return null
+  }
+}
+
 export const getTipTapSelection = (editor: Editor): WritingEditorSelection => {
   const { from, to } = editor.state.selection
 
@@ -234,5 +308,6 @@ export const createTipTapEditorAdapter = (
       return currentValue.slice(start, end)
     },
     focus: () => editor.commands.focus(),
+    measureRange: (selection) => measureTipTapRange(editor, selection),
   }
 }

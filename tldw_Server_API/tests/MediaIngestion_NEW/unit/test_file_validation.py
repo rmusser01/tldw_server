@@ -130,6 +130,47 @@ class TestMimeTypeDetection:
         assert "unsupported" in message.lower() or "no validation rules" in message.lower()
 
     @pytest.mark.unit
+    def test_epub_zip_mime_allowed_only_with_epub_marker(self, tmp_path):
+        """Accept ZIP-detected EPUBs only when the required EPUB marker is present."""
+        epub_path = tmp_path / "book.epub"
+        with zipfile.ZipFile(epub_path, "w") as archive:
+            archive.writestr("mimetype", "application/epub+zip")
+            archive.writestr("META-INF/container.xml", "<container />")
+
+        validator = FileValidator()
+        validator.magic_available = False
+        validator.python_magic_available = False
+        with patch("mimetypes.guess_type", return_value=("application/zip", None)):
+            result = validator.validate_file(
+                epub_path,
+                original_filename=epub_path.name,
+                media_type_key="ebook",
+            )
+
+        assert result.is_valid
+        assert result.detected_mime_type == "application/epub+zip"
+
+    @pytest.mark.unit
+    def test_epub_zip_mime_rejected_without_epub_marker(self, tmp_path):
+        """Reject generic ZIP files even when they are named with an EPUB extension."""
+        epub_path = tmp_path / "not-a-book.epub"
+        with zipfile.ZipFile(epub_path, "w") as archive:
+            archive.writestr("payload.txt", "not an epub")
+
+        validator = FileValidator()
+        validator.magic_available = False
+        validator.python_magic_available = False
+        with patch("mimetypes.guess_type", return_value=("application/zip", None)):
+            result = validator.validate_file(
+                epub_path,
+                original_filename=epub_path.name,
+                media_type_key="ebook",
+            )
+
+        assert not result.is_valid
+        assert any("application/zip" in issue for issue in result.issues)
+
+    @pytest.mark.unit
     def test_mime_validation_without_magic_allows_plaintext(self, tmp_path, monkeypatch):
         """Fallback MIME detection should succeed when puremagic is unavailable."""
         from tldw_Server_API.app.core.Ingestion_Media_Processing import Upload_Sink as sink
@@ -150,6 +191,86 @@ class TestMimeTypeDetection:
         result = validator.validate_file(text_path, media_type_key="document")
         assert result.is_valid
         assert result.issues == []
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        ("filename", "mime_type", "media_type_key"),
+        [
+            ("notes.markdown", "text/markdown", "document"),
+            ("page.html", "text/html", "document"),
+            ("page.htm", "text/html", "document"),
+            ("page.xhtml", "application/xhtml+xml", "document"),
+            ("feed.xml", "application/xml", "document"),
+            ("data.json", "application/json", "document"),
+            ("clip.ogg", "application/ogg", "audio"),
+            ("movie.avi", "video/avi", "video"),
+        ],
+    )
+    def test_quick_ingest_advertised_file_types_validate_with_common_mimes(
+        self,
+        tmp_path,
+        filename,
+        mime_type,
+        media_type_key,
+    ):
+        """Quick Ingest advertised file types should pass backend upload validation."""
+        upload_path = tmp_path / filename
+        upload_path.write_bytes(b"quick ingest fixture")
+
+        validator = FileValidator()
+        validator.magic_available = False
+        validator.python_magic_available = False
+
+        with patch("mimetypes.guess_type", return_value=(mime_type, None)):
+            result = validator.validate_file(
+                upload_path,
+                original_filename=filename,
+                media_type_key=media_type_key,
+            )
+
+        assert result.is_valid, result.issues
+
+    @pytest.mark.unit
+    def test_xhtml_validates_when_detected_as_application_xml(self, tmp_path):
+        """XHTML uploads may be detected as XML by MIME sniffing libraries."""
+        upload_path = tmp_path / "page.xhtml"
+        upload_path.write_text(
+            '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body>ok</body></html>',
+            encoding="utf-8",
+        )
+
+        validator = FileValidator()
+        validator.magic_available = False
+        validator.python_magic_available = False
+
+        with patch("mimetypes.guess_type", return_value=("application/xml", None)):
+            result = validator.validate_file(
+                upload_path,
+                original_filename=upload_path.name,
+                media_type_key="html",
+            )
+
+        assert result.is_valid, result.issues
+
+    @pytest.mark.unit
+    def test_legacy_doc_not_advertised_as_supported_document_upload(self, tmp_path):
+        """Legacy binary .doc should be rejected until a real parser/converter exists."""
+        doc_path = tmp_path / "legacy.doc"
+        doc_path.write_bytes(b"legacy word fixture")
+
+        validator = FileValidator()
+        validator.magic_available = False
+        validator.python_magic_available = False
+
+        with patch("mimetypes.guess_type", return_value=("application/msword", None)):
+            result = validator.validate_file(
+                doc_path,
+                original_filename=doc_path.name,
+                media_type_key="document",
+            )
+
+        assert not result.is_valid
+        assert any("not allowed" in issue.lower() for issue in result.issues)
 
 # ========================================================================
 # File Size Validation Tests
@@ -433,3 +554,51 @@ class TestArchiveExtensionHandling:
         assert not result.is_valid
         joined = " ".join(result.issues)
         assert "unsupported link entry" in joined
+
+
+@pytest.mark.parametrize("media_type", ["audio", "video", "pdf", "ebook", "document"])
+def test_standard_media_upload_defaults_to_one_gibibyte(media_type):
+    assert FileValidator().get_media_config(media_type)["max_size_mb"] == 1024
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("configured_mib", "expected_mib"), [(2, 1), (0.5, 0.5)])
+async def test_standard_media_upload_honors_hard_ceiling_and_lower_limits(monkeypatch, tmp_path, configured_mib, expected_mib):
+    from io import BytesIO
+
+    from starlette.datastructures import UploadFile
+
+    from tldw_Server_API.app.core.Ingestion_Media_Processing import Upload_Sink
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing import save_uploaded_files
+
+    monkeypatch.setattr(Upload_Sink, "MAX_STANDARD_MEDIA_UPLOAD_MIB", 1, raising=False)
+    validator = FileValidator(custom_media_configs={"document": {"max_size_mb": configured_mib}})
+    scanned = []
+
+    def scan(path):
+        scanned.append(path.stat().st_size)
+        return True, []
+
+    monkeypatch.setattr(validator, "_scan_file_with_yara", scan)
+    expected_bytes = int(expected_mib * 1024 * 1024)
+    files = [
+        UploadFile(file=BytesIO(b"x" * expected_bytes), filename="exact.txt"),
+        UploadFile(file=BytesIO(b"x" * (expected_bytes + 1)), filename="over.txt"),
+    ]
+
+    saved, errors = await save_uploaded_files(files, tmp_path, validator, expected_media_type_key="document")
+
+    assert [item["original_filename"] for item in saved] == ["exact.txt"]
+    assert [item["original_filename"] for item in errors] == ["over.txt"]
+    assert scanned == [expected_bytes]
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["exact.txt"]
+
+
+def test_specialized_media_upload_defaults_are_unchanged():
+    validator = FileValidator()
+    assert validator.get_media_config("html")["max_size_mb"] == 5
+    assert validator.get_media_config("xml")["max_size_mb"] == 10
+    assert validator.get_media_config("image")["max_size_mb"] == 20
+    assert validator.get_media_config("email")["max_size_mb"] == 50
+    assert validator.get_media_config("code")["max_size_mb"] == 50
+    assert validator.get_media_config("archive")["archive_file_size_mb"] == 200
