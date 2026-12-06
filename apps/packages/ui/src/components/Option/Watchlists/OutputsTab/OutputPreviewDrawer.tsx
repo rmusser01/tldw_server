@@ -263,19 +263,28 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
       }
 
       if (totalChars > WATCHLIST_CHAT_CONTENT_WARN_THRESHOLD) {
-        modalApi.confirm({
-          title: t(
-            "watchlists:outputs.chatLargeContentTitle",
-            "Large report context"
-          ),
-          content: t(
-            "watchlists:outputs.chatLargeContentDescription",
-            "This report contains {{characters}} characters, which may exceed your model context window. Continue to Chat?",
-            { characters: totalChars.toLocaleString() }
-          ),
-          okText: t("watchlists:outputs.chatContinue", "Continue to Chat"),
-          cancelText: t("common:cancel", "Cancel"),
-          onOk: execute
+        await new Promise<void>((resolve) => {
+          modalApi.confirm({
+            title: t(
+              "watchlists:outputs.chatLargeContentTitle",
+              "Large report context"
+            ),
+            content: t(
+              "watchlists:outputs.chatLargeContentDescription",
+              "This report contains {{characters}} characters, which may exceed your model context window. Continue to Chat?",
+              { characters: totalChars.toLocaleString() }
+            ),
+            okText: t("watchlists:outputs.chatContinue", "Continue to Chat"),
+            cancelText: t("common:cancel", "Cancel"),
+            onOk: async () => {
+              try {
+                await execute()
+              } finally {
+                resolve()
+              }
+            },
+            onCancel: () => resolve()
+          })
         })
         return
       }
@@ -286,7 +295,7 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
   )
 
   const handleChatAboutOutput = useCallback(async () => {
-    if (!output || !canChatAboutOutput) return
+    if (!output || !canChatAboutOutput || chatHandoffBusy) return
     setChatHandoffBusy(true)
     try {
       let resolvedContent = content || undefined

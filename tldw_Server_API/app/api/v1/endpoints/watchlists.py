@@ -259,6 +259,7 @@ from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import (  # noqa: E40
     WatchlistsOverviewItemsSummary,
     WatchlistsOverviewJobsSummary,
     WatchlistsOverviewOutputsSummary,
+    WatchlistsOverviewPausedSource,
     WatchlistsOverviewProblemRun,
     WatchlistsOverviewRunsSummary,
     WatchlistsOverviewSourcesSummary,
@@ -389,9 +390,16 @@ async def preview_watchlist_schedule(
         if next_run_at is not None
         else None
     )
+    third_run_at = (
+        trigger.get_next_fire_time(following_run_at, following_run_at)
+        if following_run_at is not None
+        else None
+    )
+    next_runs = [dt for dt in (next_run_at, following_run_at, third_run_at) if dt is not None]
     return WatchlistSchedulePreviewResponse(
         next_run_at=next_run_at,
         following_run_at=following_run_at,
+        next_runs=next_runs,
     )
 
 
@@ -2086,38 +2094,33 @@ def _summarize_watchlist_outputs(
         if not scoped_job_ids:
             return WatchlistsOverviewOutputsSummary()
 
-    total = 0
+    # Bound inspection to the 100 most recent outputs (O(1) per overview load, matching prior client window)
+    # while returning the authoritative total count from collections_db.
+    rows, reported_total = collections_db.list_output_artifacts(
+        job_ids=scoped_job_ids,
+        limit=100,
+        offset=0,
+        metadata_origin="watchlists",
+    )
     expired = 0
     delivery_issues = 0
     audio_issues = 0
-    page_limit = 500
-    offset = 0
-    while True:
-        rows, _reported_total = collections_db.list_output_artifacts(
-            job_ids=scoped_job_ids,
-            limit=page_limit,
-            offset=offset,
-            metadata_origin="watchlists",
-        )
-        if not rows:
-            break
-        for row in rows:
-            metadata = _parse_output_metadata(row)
-            if metadata.get("origin") != "watchlists":
-                continue
-            total += 1
-            if _is_expired(metadata.get("expires_at")):
-                expired += 1
-            if _output_has_delivery_issue(metadata):
-                delivery_issues += 1
-            if _output_has_audio_issue(metadata):
-                audio_issues += 1
-        if len(rows) < page_limit:
-            break
-        offset += len(rows)
+    matching_recent = 0
+    for row in rows:
+        metadata = _parse_output_metadata(row)
+        if metadata.get("origin") != "watchlists":
+            continue
+        matching_recent += 1
+        if _is_expired(metadata.get("expires_at")):
+            expired += 1
+        if _output_has_delivery_issue(metadata):
+            delivery_issues += 1
+        if _output_has_audio_issue(metadata):
+            audio_issues += 1
 
+    total = int(reported_total) if reported_total is not None else matching_recent
     return WatchlistsOverviewOutputsSummary(
-        total=total,
+        total=max(total, matching_recent),
         expired=expired,
         delivery_issues=delivery_issues,
         audio_issues=audio_issues,
@@ -2161,13 +2164,21 @@ async def get_watchlists_overview(
     return WatchlistsOverviewSummaryResponse(
         watchlist_id=summary["watchlist_id"],
         sources=WatchlistsOverviewSourcesSummary(**summary["sources"]),
+        paused_sources=[
+            WatchlistsOverviewPausedSource(**entry)
+            for entry in (summary.get("paused_sources") or [])
+        ],
         jobs=WatchlistsOverviewJobsSummary(**summary["jobs"]),
         runs=WatchlistsOverviewRunsSummary(
             total=runs_data["total"],
             running=runs_data["running"],
             pending=runs_data["pending"],
+            succeeded=runs_data.get("succeeded", 0),
             failed=runs_data["failed"],
             partial=runs_data["partial"],
+            recent_failed=runs_data.get("recent_failed", 0),
+            recent_partial=runs_data.get("recent_partial", 0),
+            recent_source_error_runs=runs_data.get("recent_source_error_runs", 0),
             source_error_runs=runs_data["source_error_runs"],
             recent_problem_runs=[
                 WatchlistsOverviewProblemRun(**entry)

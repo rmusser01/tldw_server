@@ -143,9 +143,9 @@ export const JobsTab: React.FC = () => {
   }, [fetchedJobs, jobsStatusFilter, trimmedSearch])
   const jobsLoading = jobsQuery.isFetching
   const jobsTotal =
-    jobsStatusFilter !== "all" || trimmedSearch
+    jobsStatusFilter !== "all"
       ? jobs.length
-      : (jobsQuery.data?.total ?? 0)
+      : (jobsQuery.data?.total ?? jobs.length)
   const jobsLoadError = jobsQuery.error
     ? mapWatchlistsError(jobsQuery.error, {
         t,

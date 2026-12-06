@@ -547,3 +547,60 @@ def test_ws_stream_run_keeps_pending_open_until_terminal(watchlists_test_ctx, mo
                 break
         assert "run_update" in seen_types
         assert complete_msg == {"type": "complete", "status": "succeeded"}
+
+
+def test_overview_paused_sources_consec_errors_succeeded_and_recent_window(watchlists_test_ctx):
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+
+    wl_id = _create_watchlist(wdb, "Overview Health Fidelity")
+    s_ok = _create_source(wdb, name="Healthy Feed", url="https://example.test/h.xml", watchlist_id=wl_id)
+    s_consec = _create_source(wdb, name="Retry Feed", url="https://example.test/retry.xml", watchlist_id=wl_id)
+    s_defer = _create_source(wdb, name="Backoff Feed", url="https://example.test/defer.xml", watchlist_id=wl_id)
+    s_paused = _create_source(wdb, name="Paused 404 Feed", url="https://example.test/p404.xml", active=False, watchlist_id=wl_id)
+
+    future_defer = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    wdb.update_source_scrape_meta(s_ok, status="ok", active=1, consec_errors=0)
+    wdb.update_source_scrape_meta(s_consec, status="ok", active=1, consec_errors=2)
+    wdb.update_source_scrape_meta(s_defer, status="ok", active=1, defer_until=future_defer)
+    wdb.update_source_scrape_meta(s_paused, status="paused:404", active=0, consec_errors=10)
+
+    job_id = _create_job(wdb, name="Steady Monitor", source_ids=[s_ok], watchlist_id=wl_id)
+    # 1 old partial run followed by 10 succeeded runs -> recent_partial must drop to 0
+    old_partial = wdb.create_run(job_id=job_id, status="partial")
+    wdb.update_run(old_partial.id, status="partial", stats_json=json.dumps({"source_errors": 1}))
+    for _ in range(10):
+        r = wdb.create_run(job_id=job_id, status="succeeded")
+        wdb.update_run(r.id, status="succeeded", stats_json=json.dumps({"source_errors": 0}))
+
+    resp = client.get("/api/v1/watchlists/overview", params={"watchlist_id": wl_id})
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["sources"]["healthy"] == 1
+    assert data["sources"]["degraded"] == 2  # consec_errors + future defer_until
+    assert data["sources"]["paused"] == 1
+    assert len(data["paused_sources"]) == 1
+    assert data["paused_sources"][0]["id"] == s_paused
+    assert data["paused_sources"][0]["status"] == "paused:404"
+
+    assert data["runs"]["succeeded"] == 10
+    assert data["runs"]["partial"] == 1
+    assert data["runs"]["recent_partial"] == 0
+    assert data["runs"]["recent_failed"] == 0
+    assert data["runs"]["recent_source_error_runs"] == 0
+
+
+def test_schedule_preview_returns_three_exact_next_runs(watchlists_test_ctx):
+    client: TestClient = watchlists_test_ctx["client"]
+
+    resp = client.post(
+        "/api/v1/watchlists/schedules/preview",
+        json={"schedule_expr": "0 9 1,15 * *", "timezone": "America/Los_Angeles"},
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert len(data["next_runs"]) == 3
+    days = [datetime.fromisoformat(ts).day for ts in data["next_runs"]]
+    assert all(day in {1, 15} for day in days), days
+    assert data["next_runs"][0] == data["next_run_at"]
+    assert data["next_runs"][1] == data["following_run_at"]

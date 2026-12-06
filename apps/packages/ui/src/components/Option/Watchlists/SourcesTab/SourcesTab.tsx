@@ -230,10 +230,11 @@ export const SourcesTab: React.FC = () => {
     [allFetchedSources, selectedHealthFilter]
   )
   const sourcesLoading = sourcesQuery.isFetching
-  const sourcesTotal = selectedHealthFilter
-    ? sources.length
-    : (sourcesQuery.data?.total ?? sources.length)
+  const serverSourcesTotal = sourcesQuery.data?.total ?? allFetchedSources.length
+  const sourcesTotal = serverSourcesTotal
+  const hasCompleteSourceCatalog = serverSourcesTotal <= allFetchedSources.length
   const sourceCountsByGroupId = useMemo(() => {
+    if (!hasCompleteSourceCatalog) return undefined
     const counts: Record<number, number> = {}
     allFetchedSources.forEach((source) => {
       toNormalizedGroupIds(source).forEach((groupId) => {
@@ -241,7 +242,24 @@ export const SourcesTab: React.FC = () => {
       })
     })
     return counts
-  }, [allFetchedSources])
+  }, [allFetchedSources, hasCompleteSourceCatalog])
+
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    const win = window as { __tldwWatchlistsOpenOpmlImport?: boolean }
+    if (win.__tldwWatchlistsOpenOpmlImport) {
+      delete win.__tldwWatchlistsOpenOpmlImport
+      setImportOpen(true)
+    }
+    const handleOpenOpmlImport = () => {
+      delete win.__tldwWatchlistsOpenOpmlImport
+      setImportOpen(true)
+    }
+    window.addEventListener("tldw-watchlists-open-opml-import", handleOpenOpmlImport)
+    return () => {
+      window.removeEventListener("tldw-watchlists-open-opml-import", handleOpenOpmlImport)
+    }
+  }, [])
   const sourcesLoadError = sourcesQuery.error
     ? mapWatchlistsError(sourcesQuery.error, {
         t,
@@ -1019,8 +1037,24 @@ export const SourcesTab: React.FC = () => {
     if (!isCurrentAccount() || pausedSources.length === 0 || resumingPaused) return
     setResumingPaused(true)
     try {
+      let targets = [...pausedSources]
+      if (!hasCompleteSourceCatalog) {
+        const seen = new Set(targets.map((s) => s.id))
+        const total = serverSourcesTotal
+        for (let page = 1; page <= 5; page += 1) {
+          const batch = await fetchWatchlistSources({ ...sourceFilters, page, size: 200 })
+          const items = Array.isArray(batch?.items) ? batch.items : []
+          items.filter(isSourcePaused).forEach((src) => {
+            if (!seen.has(src.id)) {
+              seen.add(src.id)
+              targets.push(src)
+            }
+          })
+          if (items.length < 200 || page * 200 >= total) break
+        }
+      }
       const results = await Promise.allSettled(
-        pausedSources.map((source) => updateWatchlistSource(source.id, { active: true }))
+        targets.map((source) => updateWatchlistSource(source.id, { active: true }))
       )
       const succeeded = results.filter((r) => r.status === "fulfilled").length
       const failed = results.length - succeeded

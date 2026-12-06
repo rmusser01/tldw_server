@@ -458,7 +458,8 @@ const mapOverviewApiSummary = async (
 ): Promise<WatchlistsOverviewData> => {
   const sourcesTotal = asFiniteNumber(summary.sources?.total, 0)
   const sourcesHealthy = asFiniteNumber(summary.sources?.healthy, 0)
-  const sourcesDegraded = asFiniteNumber(summary.sources?.degraded, 0)
+  const sourcesPaused = asFiniteNumber(summary.sources?.paused, 0)
+  const sourcesDegraded = asFiniteNumber(summary.sources?.degraded, 0) + sourcesPaused
   const sourcesInactive = asFiniteNumber(summary.sources?.inactive, 0)
   const sourcesUnknown = asFiniteNumber(
     summary.sources?.unknown,
@@ -468,7 +469,10 @@ const mapOverviewApiSummary = async (
 
   const jobsTotal = asFiniteNumber(summary.jobs?.total, 0)
   const jobsActive = asFiniteNumber(summary.jobs?.active, 0)
-  const jobsAttention = asFiniteNumber(summary.jobs?.attention, 0)
+  const jobsAttention = asFiniteNumber(
+    summary.jobs?.attention ?? summary.jobs?.without_schedule,
+    0
+  )
   const nextActiveJob = summary.jobs?.next_active_job
     ? {
         id: summary.jobs.next_active_job.id,
@@ -481,12 +485,31 @@ const mapOverviewApiSummary = async (
   const unreadItems = asFiniteNumber(summary.items?.unread, 0)
   const unreadAlerts = asFiniteNumber(summary.alerts?.unread, 0)
 
+  const runsTotal = asFiniteNumber(summary.runs?.total, 0)
   const running = asFiniteNumber(summary.runs?.running, 0)
   const pending = asFiniteNumber(summary.runs?.pending, 0)
   const failed = asFiniteNumber(summary.runs?.failed, 0)
   const partial = asFiniteNumber(summary.runs?.partial, 0)
-  const succeeded = asFiniteNumber(summary.runs?.succeeded, 0)
-  const sourceErrors = asFiniteNumber(summary.runs?.source_errors, 0)
+  const succeeded = asFiniteNumber(
+    summary.runs?.succeeded,
+    Math.max(0, runsTotal - running - pending - failed - partial)
+  )
+  const sourceErrors = asFiniteNumber(
+    summary.runs?.source_errors ?? summary.runs?.source_error_runs,
+    0
+  )
+  const recentFailedCount =
+    typeof summary.runs?.recent_failed === "number"
+      ? asFiniteNumber(summary.runs.recent_failed, 0)
+      : failed
+  const recentPartialCount =
+    typeof summary.runs?.recent_partial === "number"
+      ? asFiniteNumber(summary.runs.recent_partial, 0)
+      : partial
+  const recentSourceErrors =
+    typeof summary.runs?.recent_source_error_runs === "number"
+      ? asFiniteNumber(summary.runs.recent_source_error_runs, 0)
+      : sourceErrors
   const zeroItemSourceErrors = asFiniteNumber(summary.runs?.zero_item_source_errors, 0)
   const recentProblemRuns = Array.isArray(summary.runs?.recent_problem_runs)
     ? summary.runs.recent_problem_runs
@@ -511,7 +534,10 @@ const mapOverviewApiSummary = async (
       ? summary.latest_briefing
       : await getLatestWatchlistBriefing(scopedParams, signal)
 
-  const runsAttention = failed + partial + Math.max(0, sourceErrors - partial)
+  const runsAttention =
+    recentFailedCount +
+    recentPartialCount +
+    Math.max(0, recentSourceErrors - recentPartialCount)
   const health = buildOverviewHealthModel({
     sources: {
       total: sourcesTotal,
@@ -526,8 +552,8 @@ const mapOverviewApiSummary = async (
     runs: {
       running,
       pending,
-      failed,
-      partial,
+      failed: recentFailedCount,
+      partial: recentPartialCount,
       succeeded,
       attention: runsAttention
     },

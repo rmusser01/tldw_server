@@ -139,12 +139,28 @@ class WatchlistsOverviewProblemRun(BaseModel):
     error_msg: str | None = None
 
 
+class WatchlistsOverviewPausedSource(BaseModel):
+    id: int
+    name: str
+    url: str
+    source_type: str = "rss"
+    active: bool = False
+    status: str | None = None
+    consec_errors: int = 0
+    last_scraped_at: str | None = None
+    updated_at: str | None = None
+
+
 class WatchlistsOverviewRunsSummary(BaseModel):
     total: int = 0
     running: int = 0
     pending: int = 0
+    succeeded: int = 0
     failed: int = 0
     partial: int = 0
+    recent_failed: int = 0
+    recent_partial: int = 0
+    recent_source_error_runs: int = 0
     source_error_runs: int = 0
     recent_problem_runs: list[WatchlistsOverviewProblemRun] = Field(default_factory=list)
 
@@ -167,6 +183,7 @@ class WatchlistsOverviewItemsSummary(BaseModel):
 class WatchlistsOverviewSummaryResponse(BaseModel):
     watchlist_id: int | None = None
     sources: WatchlistsOverviewSourcesSummary = Field(default_factory=WatchlistsOverviewSourcesSummary)
+    paused_sources: list[WatchlistsOverviewPausedSource] = Field(default_factory=list)
     jobs: WatchlistsOverviewJobsSummary = Field(default_factory=WatchlistsOverviewJobsSummary)
     runs: WatchlistsOverviewRunsSummary = Field(default_factory=WatchlistsOverviewRunsSummary)
     outputs: WatchlistsOverviewOutputsSummary = Field(default_factory=WatchlistsOverviewOutputsSummary)
@@ -544,6 +561,7 @@ class WatchlistSchedulePreviewRequest(BaseModel):
 class WatchlistSchedulePreviewResponse(BaseModel):
     next_run_at: datetime | None
     following_run_at: datetime | None
+    next_runs: list[datetime] = Field(default_factory=list)
 
 
 class JobUpdateRequest(BaseModel):

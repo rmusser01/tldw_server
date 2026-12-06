@@ -1374,6 +1374,7 @@ export interface WatchlistsOverviewApiSummary {
       timezone?: string | null
     } | null
     attention?: number
+    without_schedule?: number
   }
   items?: {
     unread: number
@@ -1388,9 +1389,12 @@ export interface WatchlistsOverviewApiSummary {
     failed: number
     partial?: number
     succeeded?: number
+    recent_failed?: number | Array<WatchlistRun & { job_name?: string }>
+    recent_partial?: number
+    recent_source_error_runs?: number
     source_errors?: number
+    source_error_runs?: number
     zero_item_source_errors?: number
-    recent_failed?: Array<WatchlistRun & { job_name?: string }>
     recent_problem_runs?: Array<WatchlistRun & { job_name?: string }>
   }
   outputs?: {

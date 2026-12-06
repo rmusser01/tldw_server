@@ -3545,7 +3545,8 @@ class WatchlistsDatabase:
         """Return server-aggregated source, job, run, alert, and unread-item counts."""
         wl_id = int(watchlist_id) if watchlist_id is not None else None
 
-        # 1. Sources grouped by (active, status) — ADR-116 checks paused before inactive.
+        # 1. Sources grouped by (active, status, has_errors, is_deferred) — ADR-116 checks paused before inactive.
+        now_iso = _utcnow_iso()
         src_where = ["s.user_id = ?"]
         src_params: list[Any] = [self.user_id]
         if wl_id is not None:
@@ -3553,14 +3554,19 @@ class WatchlistsDatabase:
                 "EXISTS (SELECT 1 FROM watchlist_sources ws WHERE ws.source_id = s.id AND ws.watchlist_id = ?)"
             )
             src_params.append(wl_id)
+        src_where_sql = " AND ".join(src_where)
         src_rows = self.backend.execute(
             f"""
-            SELECT s.active, s.status, COUNT(*) AS cnt
+            SELECT s.active,
+                   s.status,
+                   CASE WHEN COALESCE(s.consec_errors, 0) > 0 THEN 1 ELSE 0 END AS has_errors,
+                   CASE WHEN s.defer_until IS NOT NULL AND s.defer_until > ? THEN 1 ELSE 0 END AS is_deferred,
+                   COUNT(*) AS cnt
             FROM sources s
-            WHERE {' AND '.join(src_where)}
-            GROUP BY s.active, s.status
+            WHERE {src_where_sql}
+            GROUP BY s.active, s.status, has_errors, is_deferred
             """,  # nosec B608
-            tuple(src_params),
+            tuple([now_iso, *src_params]),
         ).rows
         sources_summary = {
             "total": 0,
@@ -3574,6 +3580,8 @@ class WatchlistsDatabase:
         for row in src_rows:
             cnt = int(row.get("cnt") or 0)
             is_active = bool(row.get("active"))
+            has_errors = bool(row.get("has_errors"))
+            is_deferred = bool(row.get("is_deferred"))
             normalized = _normalize_overview_source_status(row.get("status"))
             sources_summary["total"] += cnt
             if is_active:
@@ -3582,14 +3590,16 @@ class WatchlistsDatabase:
                 sources_summary["paused"] += cnt
             elif not is_active:
                 sources_summary["inactive"] += cnt
-            elif not normalized:
-                sources_summary["unknown"] += cnt
             elif (
-                normalized.startswith("error")
+                has_errors
+                or is_deferred
+                or normalized.startswith("error")
                 or normalized.startswith("partial")
                 or normalized in _OVERVIEW_DEGRADED_SOURCE_STATUSES
             ):
                 sources_summary["degraded"] += cnt
+            elif not normalized:
+                sources_summary["unknown"] += cnt
             elif (
                 normalized.startswith("not modified")
                 or normalized.startswith("304")
@@ -3598,6 +3608,34 @@ class WatchlistsDatabase:
                 sources_summary["healthy"] += cnt
             else:
                 sources_summary["unknown"] += cnt
+
+        paused_source_rows = self.backend.execute(
+            f"""
+            SELECT s.id, s.name, s.url, s.source_type, s.active, s.status,
+                   COALESCE(s.consec_errors, 0) AS consec_errors,
+                   s.last_scraped_at, s.updated_at
+            FROM sources s
+            WHERE {src_where_sql}
+              AND LOWER(COALESCE(s.status, '')) LIKE 'paused%'
+            ORDER BY COALESCE(s.updated_at, s.created_at) DESC, s.id DESC
+            LIMIT 10
+            """,  # nosec B608
+            tuple(src_params),
+        ).rows
+        paused_sources = [
+            {
+                "id": int(row["id"]),
+                "name": str(row.get("name") or ""),
+                "url": str(row.get("url") or ""),
+                "source_type": str(row.get("source_type") or "rss"),
+                "active": bool(row.get("active")),
+                "status": row.get("status"),
+                "consec_errors": int(row.get("consec_errors") or 0),
+                "last_scraped_at": row.get("last_scraped_at"),
+                "updated_at": row.get("updated_at"),
+            }
+            for row in paused_source_rows
+        ]
 
         # 2. Jobs summary
         job_where = ["user_id = ?"]
@@ -3661,6 +3699,7 @@ class WatchlistsDatabase:
         runs_total = 0
         runs_running = 0
         runs_pending = 0
+        runs_succeeded = 0
         runs_failed = 0
         runs_partial = 0
         for row in run_status_rows:
@@ -3671,10 +3710,43 @@ class WatchlistsDatabase:
                 runs_running += cnt
             elif status_norm in {"pending", "queued"}:
                 runs_pending += cnt
+            elif status_norm in {"succeeded", "completed", "done"}:
+                runs_succeeded += cnt
             elif status_norm == "failed":
                 runs_failed += cnt
             elif status_norm == "partial":
                 runs_partial += cnt
+
+        # Compute recent health window over the 10 most recent runs so historical resolved
+        # partial/failed runs do not permanently keep Overview health degraded.
+        latest_run_rows = self.backend.execute(
+            f"""
+            SELECT LOWER(COALESCE(sr.status, '')) AS status_norm, sr.stats_json
+            FROM scrape_runs sr
+            JOIN scrape_jobs j ON j.id = sr.job_id
+            WHERE {run_where_sql}
+            ORDER BY sr.id DESC
+            LIMIT 10
+            """,  # nosec B608
+            tuple(run_params),
+        ).rows
+        recent_failed = 0
+        recent_partial = 0
+        recent_source_error_runs = 0
+        for row in latest_run_rows:
+            st = str(row.get("status_norm") or "")
+            if st == "failed":
+                recent_failed += 1
+            elif st == "partial":
+                recent_partial += 1
+            raw_stats = row.get("stats_json")
+            if raw_stats:
+                try:
+                    loaded = json.loads(raw_stats)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    loaded = None
+                if isinstance(loaded, dict) and _run_stats_has_source_error(loaded):
+                    recent_source_error_runs += 1
 
         problem_rows = self.backend.execute(
             f"""
@@ -3743,8 +3815,12 @@ class WatchlistsDatabase:
             "total": runs_total,
             "running": runs_running,
             "pending": runs_pending,
+            "succeeded": runs_succeeded,
             "failed": runs_failed,
             "partial": runs_partial,
+            "recent_failed": recent_failed,
+            "recent_partial": recent_partial,
+            "recent_source_error_runs": recent_source_error_runs,
             "source_error_runs": source_error_runs,
             "recent_problem_runs": recent_problem_runs,
         }
@@ -3790,6 +3866,7 @@ class WatchlistsDatabase:
         return {
             "watchlist_id": wl_id,
             "sources": sources_summary,
+            "paused_sources": paused_sources,
             "jobs": jobs_summary,
             "runs": runs_summary,
             "alerts": {"unread": unread_alerts},

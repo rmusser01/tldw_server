@@ -632,6 +632,7 @@ const WatchlistsPage: React.FC = () => {
     setSetupWizardOpen(false)
     setSetupWizardConfig({})
     if (result.openOpmlImport && typeof window !== "undefined") {
+      ;(window as { __tldwWatchlistsOpenOpmlImport?: boolean }).__tldwWatchlistsOpenOpmlImport = true
       window.setTimeout(() => {
         window.dispatchEvent(new Event("tldw-watchlists-open-opml-import"))
       }, 0)

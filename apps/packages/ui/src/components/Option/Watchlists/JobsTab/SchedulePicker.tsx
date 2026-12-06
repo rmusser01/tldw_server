@@ -92,7 +92,7 @@ const formatRunInTimezone = (isoDate: string, tz: string): string => {
 
 const deriveUpcomingRuns = (
   response: { next_run_at?: string | null; following_run_at?: string | null; next_runs?: string[] } | null | undefined,
-  scheduleExpr: string
+  _scheduleExpr?: string
 ): string[] => {
   if (!response) return []
   if (Array.isArray(response.next_runs) && response.next_runs.length > 0) {
@@ -101,26 +101,6 @@ const deriveUpcomingRuns = (
   const runs: string[] = []
   if (response.next_run_at) runs.push(response.next_run_at)
   if (response.following_run_at) runs.push(response.following_run_at)
-
-  if (runs.length === 2) {
-    const firstMs = Date.parse(runs[0])
-    const secondMs = Date.parse(runs[1])
-    if (Number.isFinite(firstMs) && Number.isFinite(secondMs) && secondMs > firstMs) {
-      const deltaMs = secondMs - firstMs
-      const parts = scheduleExpr.trim().split(/\s+/)
-      const dow = (parts[4] || "*").toUpperCase()
-      if (dow === "MON-FRI" || dow === "1-5") {
-        // Advance one day at a time until a weekday (Mon-Fri in UTC approximation)
-        const candidate = new Date(secondMs)
-        do {
-          candidate.setTime(candidate.getTime() + 24 * 60 * 60 * 1000)
-        } while (candidate.getUTCDay() === 0 || candidate.getUTCDay() === 6)
-        runs.push(candidate.toISOString())
-      } else {
-        runs.push(new Date(secondMs + deltaMs).toISOString())
-      }
-    }
-  }
   return runs.slice(0, 3)
 }
 

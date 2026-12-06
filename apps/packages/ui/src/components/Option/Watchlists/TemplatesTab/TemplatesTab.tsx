@@ -70,11 +70,32 @@ export const TemplatesTab: React.FC = () => {
   const templates = templatesQuery.data?.items
   const templatesLoading = templatesQuery.isFetching
 
-  // Load jobs globally (across all watchlists) for accurate "Used by monitors" & assignment
+  // Load jobs globally (across all watchlists) for accurate "Used by monitors" & assignment.
+  // Fetch subsequent pages only when the catalog exceeds one page (bounded to 5 pages / 1000 monitors).
   const globalJobsQuery = useWatchlistsQuery(
     "jobs-global",
     { page: 1, size: TEMPLATE_USAGE_CHECK_PAGE_SIZE },
-    ({ signal }) => fetchWatchlistJobs({ page: 1, size: TEMPLATE_USAGE_CHECK_PAGE_SIZE }, signal)
+    async ({ signal }) => {
+      const first = await fetchWatchlistJobs(
+        { page: 1, size: TEMPLATE_USAGE_CHECK_PAGE_SIZE },
+        signal
+      )
+      const items = Array.isArray(first?.items) ? [...first.items] : []
+      const total = typeof first?.total === "number" ? first.total : items.length
+      let page = 2
+      while (items.length < total && page <= 5 && first?.has_more !== false) {
+        const next = await fetchWatchlistJobs(
+          { page, size: TEMPLATE_USAGE_CHECK_PAGE_SIZE },
+          signal
+        )
+        const nextItems = Array.isArray(next?.items) ? next.items : []
+        if (nextItems.length === 0) break
+        items.push(...nextItems)
+        if (!next?.has_more) break
+        page += 1
+      }
+      return { ...first, items, total }
+    }
   )
   const globalJobs = useMemo(
     () => (Array.isArray(globalJobsQuery.data?.items) ? globalJobsQuery.data.items : []),
