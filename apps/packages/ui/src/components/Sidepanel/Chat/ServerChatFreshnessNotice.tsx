@@ -2,6 +2,8 @@ import React from "react"
 import { RefreshCw, X } from "lucide-react"
 import { useTranslation } from "react-i18next"
 
+import { Button } from "@/components/Common/Button"
+
 export type FreshnessNoticeKind =
   /** Newer turns exist, but the tab kept messages that exist only here. */
   | "stale"
@@ -67,25 +69,33 @@ export const ServerChatFreshnessNotice = ({ notice, onRefresh, onDismiss }: Prop
       role={notice.kind === "sendBlocked" ? "alert" : "status"}
       aria-label={t("sidepanel:freshness.label", "Chat update")}
       data-testid="sidepanel-chat-freshness-notice"
-      className="mx-auto mb-2 flex w-full max-w-5xl items-start gap-2 rounded-md border border-border bg-surface2 px-3 py-2 text-xs text-text">
-      <p className="min-w-0 flex-1">{message}</p>
-      {offersRefresh && (
-        <button
+      className="mx-auto mb-2 flex w-full max-w-5xl flex-wrap items-start gap-2 rounded-md border border-border bg-surface2 px-3 py-2 text-text [overflow-wrap:anywhere]">
+      <p className="min-w-0 flex-1 basis-36 text-body">{message}</p>
+      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
+        {offersRefresh && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onRefresh}
+            icon={<RefreshCw className="size-3 shrink-0" aria-hidden="true" />}
+            className="min-w-0 max-w-full">
+            <span className="min-w-0 text-caption">
+              {t("sidepanel:freshness.refresh", "Refresh")}
+            </span>
+          </Button>
+        )}
+        <Button
           type="button"
-          onClick={onRefresh}
-          className="inline-flex flex-shrink-0 items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-text hover:bg-surface">
-          <RefreshCw className="size-3" aria-hidden="true" />
-          {t("sidepanel:freshness.refresh", "Refresh")}
-        </button>
-      )}
-      <button
-        type="button"
-        onClick={onDismiss}
-        aria-label={t("common:dismiss", "Dismiss")}
-        title={t("common:dismiss", "Dismiss")}
-        className="flex-shrink-0 rounded p-0.5 text-text-subtle hover:bg-surface hover:text-text">
-        <X className="size-3" aria-hidden="true" />
-      </button>
+          variant="ghost"
+          size="sm"
+          iconOnly
+          onClick={onDismiss}
+          ariaLabel={t("common:dismiss", "Dismiss")}
+          className="shrink-0">
+          <X className="size-3" aria-hidden="true" />
+        </Button>
+      </div>
     </div>
   )
 }
