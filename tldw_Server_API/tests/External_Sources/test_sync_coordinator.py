@@ -449,6 +449,84 @@ async def test_reconcile_deleted_change_archives_media_and_binding(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mixed_delta", [False, True])
+async def test_onedrive_worker_archives_empty_tombstone_without_downloading(
+    connectors_db, media_db, monkeypatch, mixed_delta
+):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    import httpx
+
+    from tldw_Server_API.app.core import External_Sources
+    from tldw_Server_API.app.core.AuthNZ import database, orgs_teams
+    from tldw_Server_API.app.core.External_Sources import onedrive
+    from tldw_Server_API.app.services import connectors_worker
+
+    _, source = await _create_account_and_source_for_provider(connectors_db, provider="onedrive")
+    source_id = source["id"]
+    created = await reconcile_file_change(
+        connectors_db,
+        media_db,
+        source_id=source_id,
+        provider="onedrive",
+        change=FileSyncChange(event_type="created", remote_id="report", remote_name="report.txt"),
+        content=FileSyncContentPayload(text="Original text"),
+    )
+    await svc.upsert_source_sync_state(connectors_db, source_id=source_id, cursor="https://graph.microsoft.com/delta")
+
+    items = [{"id": "report", "deleted": {}}]
+    if mixed_delta:
+        items.extend(
+            [
+                {"id": "folder", "folder": {"childCount": 1}},
+                {"id": "file", "name": "child.txt", "file": {"mimeType": "text/plain"}},
+            ]
+        )
+    downloads = []
+
+    async def fetch(*, method, url, **kwargs):
+        if url.endswith("/delta"):
+            return httpx.Response(
+                200,
+                request=httpx.Request(method, url),
+                json={
+                    "value": items,
+                    "@odata.deltaLink": "https://graph.microsoft.com/delta?cursor=2",
+                },
+            )
+        if url.endswith("/items/file/content"):
+            downloads.append("file")
+            return httpx.Response(200, request=httpx.Request(method, url), content=b"Child text")
+        pytest.fail(f"Unexpected OneDrive request: {url}")
+
+    @asynccontextmanager
+    async def transaction():
+        yield connectors_db
+
+    monkeypatch.setattr(onedrive, "afetch", fetch)
+    monkeypatch.setattr(database, "get_db_pool", AsyncMock(return_value=SimpleNamespace(transaction=transaction)))
+    monkeypatch.setattr(orgs_teams, "list_memberships_for_user", AsyncMock(return_value=[]))
+    monkeypatch.setattr(External_Sources, "get_connector_by_name", lambda _: onedrive.OneDriveConnector())
+    monkeypatch.setattr(connectors_worker, "create_media_database", lambda **kwargs: media_db)
+    jobs = Mock()
+    await connectors_worker._process_import_job(
+        jobs, jid=17, worker_id="worker", lease_id="lease", source_id=source_id, user_id=11
+    )
+    assert jobs.complete_job.call_args.kwargs["result"]["processed"] == (2 if mixed_delta else 1)
+    assert downloads == (["file"] if mixed_delta else [])
+    assert media_db.get_media_by_id(created.media_id, include_trash=True)["is_trash"] == 1
+    binding = await svc.get_external_item_binding(
+        connectors_db, source_id=source_id, provider="onedrive", external_id="report"
+    )
+    assert binding["sync_status"] == "archived_upstream_removed"
+    async with connectors_db.execute("SELECT event_type FROM external_item_events ORDER BY id") as cursor:
+        events = [row[0] for row in await cursor.fetchall()]
+    assert events == ["created", "deleted_upstream"] + (["created"] if mixed_delta else [])
+
+
+@pytest.mark.asyncio
 @pytest.mark.unit
 async def test_reconcile_restored_change_restores_media_and_binding(
     connectors_db: aiosqlite.Connection,
