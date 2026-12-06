@@ -105,7 +105,7 @@ const PRESET_DESCRIPTION_DEFAULTS: Record<string, string> = {
 }
 
 type FsrsFieldConfig = {
-  key: Exclude<keyof DeckSchedulerDraftState["draft"]["fsrs"], "enable_fuzz" | "fsrs_version">
+  key: Exclude<keyof DeckSchedulerDraftState["draft"]["fsrs"], "enable_fuzz">
   label: string
   placeholder?: string
   testId: string
@@ -276,39 +276,6 @@ export const DeckSchedulerSettingsEditor: React.FC<DeckSchedulerSettingsEditorPr
         </>
       ) : (
         <div className="grid gap-4 md:grid-cols-2">
-          <label className="flex flex-col gap-1 md:col-span-2">
-            <Text strong>
-              {t("option:flashcards.fsrsVersionLabel", {
-                defaultValue: "FSRS algorithm version"
-              })}
-            </Text>
-            <Select
-              value={schedulerDraft.draft.fsrs.fsrs_version ?? "v1_legacy"}
-              onChange={(value) => schedulerDraft.updateFsrsField("fsrs_version", value)}
-              data-testid="deck-scheduler-editor-field-fsrs-version"
-              options={[
-                {
-                  value: "v1_legacy",
-                  label: t("option:flashcards.fsrsVersionLegacy", {
-                    defaultValue: "FSRS Legacy (v1) — preserve existing deck intervals"
-                  })
-                },
-                {
-                  value: "fsrs_5",
-                  label: t("option:flashcards.fsrsVersion5", {
-                    defaultValue: "FSRS-5 (Power-law stability/difficulty/retrievability)"
-                  })
-                }
-              ]}
-            />
-            <Text type="secondary" className="text-xs">
-              {t("option:flashcards.fsrsVersionHelp", {
-                defaultValue:
-                  "Versioned per deck so upgrading to FSRS-5 never causes sudden interval jumps on existing decks."
-              })}
-            </Text>
-          </label>
-
           {FSRS_FIELDS.map((field) => {
             const parsedRetention =
               field.key === "target_retention"

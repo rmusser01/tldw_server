@@ -26,7 +26,6 @@ from tldw_Server_API.app.core.Flashcards.source_review import (
 )
 
 DeckSchedulerType = Literal["sm2_plus", "fsrs"]
-FsrsVersion = Literal["v1_legacy", "fsrs_5"]
 DeckReviewPromptSide = Literal["front", "back"]
 DeckVisibility = Literal["private", "team", "org", "public"]
 DeckShareRole = Literal["owner", "editor", "viewer"]
@@ -107,7 +106,6 @@ class FsrsSchedulerSettings(BaseModel):
     maximum_interval_days: int = Field(36500, ge=1)
     enable_fuzz: bool = False
     leech_threshold: int = Field(8, ge=1)
-    fsrs_version: FsrsVersion = "v1_legacy"
 
 
 class FlashcardFsrsState(BaseModel):

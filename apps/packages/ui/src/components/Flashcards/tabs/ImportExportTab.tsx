@@ -6,6 +6,7 @@ import type { FlashcardsGenerateIntent } from "@/services/tldw/flashcards-genera
 import type { StudyPackIntent } from "@/services/tldw/study-pack-handoff"
 import type { SourceReviewFlashcardsIntent } from "@/services/tldw/source-review-handoff"
 import type { ServicePromptSnapshot } from "@/services/service-prompts"
+import { smoothScrollBehavior } from "@/utils/reduced-motion"
 
 import { StudyPackCreateDrawer } from "../components/StudyPackCreateDrawer"
 import { useImportLimitsQuery } from "../hooks"
@@ -23,6 +24,7 @@ import {
 
 const { Text, Title } = Typography
 export type TransferTaskKey = "create" | "import" | "export"
+export type CreateSubToolKey = "generate" | "studyPack" | "occlusion"
 
 const getGenerateIntentToken = (
   intent: FlashcardsGenerateIntent | null | undefined
@@ -73,6 +75,8 @@ type ImportExportTabProps = {
   studyPackIntent?: StudyPackIntent | null
   initialTask?: TransferTaskKey | null
   initialTaskHandoffKey?: string | null
+  initialCreateTool?: CreateSubToolKey | null
+  initialCreateToolHandoffKey?: string | null
   initialExportDeckId?: number | null
   initialExportDeckHandoffKey?: string | null
   includeWorkspaceItems?: boolean
@@ -88,6 +92,8 @@ export const ImportExportTab: React.FC<ImportExportTabProps> = ({
   studyPackIntent,
   initialTask = null,
   initialTaskHandoffKey = null,
+  initialCreateTool = null,
+  initialCreateToolHandoffKey = null,
   initialExportDeckId = null,
   initialExportDeckHandoffKey = null,
   includeWorkspaceItems = true,
@@ -108,9 +114,15 @@ export const ImportExportTab: React.FC<ImportExportTabProps> = ({
   const [lastTransferAction, setLastTransferAction] =
     React.useState<TransferActionSummary | null>(null)
   const [studyPackDrawerOpen, setStudyPackDrawerOpen] = React.useState(false)
+  const [highlightedCreateTool, setHighlightedCreateTool] =
+    React.useState<CreateSubToolKey | null>(initialCreateTool)
+  const studyPackCardRef = React.useRef<HTMLDivElement | null>(null)
+  const generateCardRef = React.useRef<HTMLDivElement | null>(null)
+  const occlusionCardRef = React.useRef<HTMLDivElement | null>(null)
   const seenGenerateIntentTokenRef = React.useRef<string | null>(null)
   const seenStudyPackIntentTokenRef = React.useRef<string | null>(null)
   const seenTaskHandoffTokenRef = React.useRef<string | null>(null)
+  const seenCreateToolHandoffTokenRef = React.useRef<string | null>(null)
   const seenExportHandoffTokenRef = React.useRef<string | null>(null)
   const importLimitsText = React.useMemo(() => {
     const importLimits = normalizeImportLimits(limitsQuery.data)
@@ -187,6 +199,36 @@ export const ImportExportTab: React.FC<ImportExportTabProps> = ({
     seenTaskHandoffTokenRef.current = token
     setActiveTask(initialTask)
   }, [initialTask, initialTaskHandoffKey])
+
+  React.useEffect(() => {
+    if (!initialCreateTool || !initialCreateToolHandoffKey) {
+      seenCreateToolHandoffTokenRef.current = null
+      return
+    }
+    const token = `${initialCreateTool}:${initialCreateToolHandoffKey}`
+    if (token === seenCreateToolHandoffTokenRef.current) return
+
+    seenCreateToolHandoffTokenRef.current = token
+    setActiveTask("create")
+    setHighlightedCreateTool(initialCreateTool)
+
+    if (initialCreateTool === "studyPack") {
+      setStudyPackDrawerOpen(true)
+    } else {
+      setStudyPackDrawerOpen(false)
+    }
+
+    const targetEl =
+      initialCreateTool === "studyPack"
+        ? studyPackCardRef.current
+        : initialCreateTool === "occlusion"
+          ? occlusionCardRef.current
+          : generateCardRef.current
+    targetEl?.scrollIntoView?.({
+      behavior: smoothScrollBehavior(),
+      block: "start"
+    })
+  }, [initialCreateTool, initialCreateToolHandoffKey])
 
   React.useEffect(() => {
     const token = getExportHandoffToken(initialExportDeckId, initialExportDeckHandoffKey)
@@ -312,36 +354,62 @@ export const ImportExportTab: React.FC<ImportExportTabProps> = ({
             className={`grid grid-cols-1 gap-4 ${isAllMode && activeTask !== "create" ? "hidden" : ""}`}
             data-testid="flashcards-create-task-panel"
           >
-            <Card
-              title={t("option:flashcards.studyPackLauncherTitle", {
-                defaultValue: "Study packs"
-              })}
-              data-testid="flashcards-study-pack-launcher"
+            <div
+              ref={studyPackCardRef}
+              data-focused-tool={highlightedCreateTool === "studyPack" ? "true" : undefined}
             >
-              <StudyPackPanel onLaunch={() => setStudyPackDrawerOpen(true)} />
-            </Card>
-            <Card
-              title={t("option:flashcards.generateTitle", {
-                defaultValue: "Generate Flashcards"
-              })}
+              <Card
+                title={t("option:flashcards.studyPackLauncherTitle", {
+                  defaultValue: "Study packs"
+                })}
+                className={
+                  highlightedCreateTool === "studyPack" ? "border-primary" : undefined
+                }
+                data-testid="flashcards-study-pack-launcher"
+              >
+                <StudyPackPanel onLaunch={() => setStudyPackDrawerOpen(true)} />
+              </Card>
+            </div>
+            <div
+              ref={generateCardRef}
+              data-focused-tool={highlightedCreateTool === "generate" ? "true" : undefined}
             >
-              <GeneratePanel
-                generationScope={generationScope}
-                initialIntent={generateIntent || null}
-                sourceReviewIntent={sourceReviewIntent || null}
-                onTransferAction={handleTransferAction}
-              />
-            </Card>
-            <Card
-              title={t("option:flashcards.occlusionTitle", {
-                defaultValue: "Image Occlusion"
-              })}
+              <Card
+                title={t("option:flashcards.generateTitle", {
+                  defaultValue: "Generate Flashcards"
+                })}
+                className={
+                  highlightedCreateTool === "generate" ? "border-primary" : undefined
+                }
+                data-testid="flashcards-generate-panel-card"
+              >
+                <GeneratePanel
+                  generationScope={generationScope}
+                  initialIntent={generateIntent || null}
+                  sourceReviewIntent={sourceReviewIntent || null}
+                  onTransferAction={handleTransferAction}
+                />
+              </Card>
+            </div>
+            <div
+              ref={occlusionCardRef}
+              data-focused-tool={highlightedCreateTool === "occlusion" ? "true" : undefined}
             >
-              <ImageOcclusionTransferPanel
-                generationScope={generationScope}
-                onTransferAction={handleTransferAction}
-              />
-            </Card>
+              <Card
+                title={t("option:flashcards.occlusionTitle", {
+                  defaultValue: "Image Occlusion"
+                })}
+                className={
+                  highlightedCreateTool === "occlusion" ? "border-primary" : undefined
+                }
+                data-testid="flashcards-occlusion-panel-card"
+              >
+                <ImageOcclusionTransferPanel
+                  generationScope={generationScope}
+                  onTransferAction={handleTransferAction}
+                />
+              </Card>
+            </div>
           </section>
         </section>
       )}

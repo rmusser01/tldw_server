@@ -378,7 +378,7 @@ describe("ReviewTab study-pack remediation", () => {
 
     expect(screen.getByRole("link", { name: "Note #88" })).toHaveAttribute(
       "href",
-      "/notes?note=88"
+      "/notes?source_ref_id=88"
     )
   })
 })

@@ -9,6 +9,7 @@ import {
   ImportExportTab,
   SchedulerTab,
   TemplatesTab,
+  type CreateSubToolKey,
   type TransferTaskKey
 } from "./tabs"
 import {
@@ -45,6 +46,24 @@ type LibrarySectionKey = "cards" | "studyPacks" | "reviewPlans" | "scheduler"
 type CreateSectionKey = "studio" | "templates"
 type DeckScopeMode = "all" | "personal"
 
+const parseCreateToolParam = (raw: string | null): CreateSubToolKey | undefined => {
+  switch (raw?.trim().toLowerCase()) {
+    case "generate":
+    case "ai":
+      return "generate"
+    case "studypack":
+    case "study-pack":
+    case "study_pack":
+      return "studyPack"
+    case "occlusion":
+    case "image-occlusion":
+    case "image_occlusion":
+      return "occlusion"
+    default:
+      return undefined
+  }
+}
+
 const parseInitialFlashcardsRoute = (locationLike: {
   search?: string
   hash?: string
@@ -52,11 +71,13 @@ const parseInitialFlashcardsRoute = (locationLike: {
   tab: PrimaryFlashcardsTab | null
   librarySection?: LibrarySectionKey
   createSection?: CreateSectionKey
+  createTool?: CreateSubToolKey
 } => {
   const search = locationLike.search || ""
   const normalized = search.startsWith("?") ? search.slice(1) : search
   const params = new URLSearchParams(normalized)
   const rawTab = params.get("tab")?.trim().toLowerCase()
+  const parsedCreateTool = parseCreateToolParam(params.get("tool"))
 
   switch (rawTab) {
     case "review":
@@ -75,7 +96,10 @@ const parseInitialFlashcardsRoute = (locationLike: {
     case "scheduler":
       return { tab: "cards", librarySection: "scheduler" }
     case "create":
-      return { tab: "create", createSection: "studio" }
+      return { tab: "create", createSection: "studio", createTool: parsedCreateTool }
+    case "occlusion":
+    case "image-occlusion":
+      return { tab: "create", createSection: "studio", createTool: "occlusion" }
     case "template":
     case "templates":
       return { tab: "create", createSection: "templates" }
@@ -188,6 +212,10 @@ export const FlashcardsManager: React.FC<FlashcardsManagerProps> = ({
     task: TransferTaskKey
     key: string
   } | null>(null)
+  const [createToolHandoff, setCreateToolHandoff] = React.useState<{
+    tool: CreateSubToolKey
+    key: string
+  } | null>(null)
   const [sourceReviewGenerateIntent, setSourceReviewGenerateIntent] =
     React.useState<SourceReviewFlashcardsIntent | null>(null)
   const sourceReviewAuthorityRevision = React.useRef(generateHandoff.authorityRevision)
@@ -197,6 +225,7 @@ export const FlashcardsManager: React.FC<FlashcardsManagerProps> = ({
   }, [])
   const deckHandoffCounterRef = React.useRef(0)
   const transferTaskHandoffCounterRef = React.useRef(0)
+  const createToolHandoffCounterRef = React.useRef(0)
   const nextDeckHandoffKey = React.useCallback((prefix: string, deckId: number) => {
     deckHandoffCounterRef.current += 1
     return `${prefix}:${deckId}:${deckHandoffCounterRef.current}`
@@ -204,6 +233,10 @@ export const FlashcardsManager: React.FC<FlashcardsManagerProps> = ({
   const nextTransferTaskHandoffKey = React.useCallback((task: TransferTaskKey) => {
     transferTaskHandoffCounterRef.current += 1
     return `${task}:${transferTaskHandoffCounterRef.current}`
+  }, [])
+  const nextCreateToolHandoffKey = React.useCallback((tool: CreateSubToolKey) => {
+    createToolHandoffCounterRef.current += 1
+    return `${tool}:${createToolHandoffCounterRef.current}`
   }, [])
   const clearDeckHandoffs = React.useCallback(() => {
     setManageDeckHandoff(null)
@@ -381,12 +414,34 @@ export const FlashcardsManager: React.FC<FlashcardsManagerProps> = ({
     setActiveTab("importExport")
   }, [clearDeckHandoffs, requestTransferTask])
 
+  const navigateToCreateTool = React.useCallback(
+    (tool: CreateSubToolKey) => {
+      clearDeckHandoffs()
+      setSourceReviewGenerateIntent(null)
+      setCreateToolHandoff({
+        tool,
+        key: nextCreateToolHandoffKey(tool)
+      })
+      setCreateSection("studio")
+      setActiveTab("create")
+      const params = new URLSearchParams(location.search)
+      params.set("tab", "create")
+      params.set("tool", tool)
+      navigate(
+        {
+          pathname: location.pathname,
+          search: `?${params.toString()}`,
+          hash: location.hash
+        },
+        { replace: true }
+      )
+    },
+    [clearDeckHandoffs, location, navigate, nextCreateToolHandoffKey]
+  )
+
   const navigateToGenerateTask = React.useCallback(() => {
-    clearDeckHandoffs()
-    setSourceReviewGenerateIntent(null)
-    setCreateSection("studio")
-    setActiveTab("create")
-  }, [clearDeckHandoffs])
+    navigateToCreateTool("generate")
+  }, [navigateToCreateTool])
 
   const navigateToExportDeck = React.useCallback(
     (deckId: number) => {
@@ -524,11 +579,15 @@ export const FlashcardsManager: React.FC<FlashcardsManagerProps> = ({
           setTransferTaskHandoff(null)
         }
         if (nextTab !== "create") {
+          setCreateToolHandoff(null)
           clearSourceReviewGenerateIntent()
         }
         setActiveTab(nextTab)
         const params = new URLSearchParams(location.search)
         params.set("tab", nextTab)
+        if (nextTab !== "create") {
+          params.delete("tool")
+        }
         navigate(
           {
             pathname: location.pathname,
@@ -549,6 +608,7 @@ export const FlashcardsManager: React.FC<FlashcardsManagerProps> = ({
         setLibrarySection(nextSection)
         const params = new URLSearchParams(location.search)
         params.set("tab", nextSection === "cards" ? "cards" : nextSection)
+        params.delete("tool")
         navigate(
           {
             pathname: location.pathname,
@@ -569,6 +629,10 @@ export const FlashcardsManager: React.FC<FlashcardsManagerProps> = ({
         setCreateSection(nextSection)
         const params = new URLSearchParams(location.search)
         params.set("tab", nextSection === "templates" ? "templates" : "create")
+        if (nextSection === "templates") {
+          setCreateToolHandoff(null)
+          params.delete("tool")
+        }
         navigate(
           {
             pathname: location.pathname,
@@ -587,35 +651,48 @@ export const FlashcardsManager: React.FC<FlashcardsManagerProps> = ({
       {
         key: "manual-card",
         label: t("option:flashcards.createMenuNewCard", { defaultValue: "New flashcard" }),
-        onClick: routeToCreateEntryPoint
+        onClick: () => confirmDiscardIfDirty(routeToCreateEntryPoint)
       },
       {
         key: "ai-generate",
         label: t("option:flashcards.createMenuAiGenerate", { defaultValue: "Generate with AI" }),
-        onClick: navigateToGenerateTask
+        onClick: () => confirmDiscardIfDirty(() => navigateToCreateTool("generate"))
       },
       {
         key: "study-pack",
         label: t("option:flashcards.createMenuStudyPack", { defaultValue: "New Study Pack" }),
-        onClick: navigateToGenerateTask
+        onClick: () => confirmDiscardIfDirty(() => navigateToCreateTool("studyPack"))
       },
       {
         key: "image-occlusion",
         label: t("option:flashcards.createMenuImageOcclusion", {
           defaultValue: "Image Occlusion"
         }),
-        onClick: navigateToGenerateTask
+        onClick: () => confirmDiscardIfDirty(() => navigateToCreateTool("occlusion"))
       },
       {
         key: "templates",
         label: t("option:flashcards.tabTemplates", { defaultValue: "Templates" }),
-        onClick: () => {
-          setCreateSection("templates")
-          setActiveTab("create")
-        }
+        onClick: () =>
+          confirmDiscardIfDirty(() => {
+            setCreateToolHandoff(null)
+            setCreateSection("templates")
+            setActiveTab("create")
+            const params = new URLSearchParams(location.search)
+            params.set("tab", "templates")
+            params.delete("tool")
+            navigate(
+              {
+                pathname: location.pathname,
+                search: `?${params.toString()}`,
+                hash: location.hash
+              },
+              { replace: true }
+            )
+          })
       }
     ],
-    [navigateToGenerateTask, routeToCreateEntryPoint, t]
+    [confirmDiscardIfDirty, location, navigate, navigateToCreateTool, routeToCreateEntryPoint, t]
   )
 
   const schedulerEmptyPreview = (
@@ -857,7 +934,7 @@ export const FlashcardsManager: React.FC<FlashcardsManagerProps> = ({
                   <StudyPacksLibraryPanel
                     includeWorkspaceItems={includeWorkspaceItems}
                     onStudyDeck={handleStudyDeck}
-                    onCreateStudyPack={navigateToGenerateTask}
+                    onCreateStudyPack={() => navigateToCreateTool("studyPack")}
                   />
                 )}
                 {librarySection === "reviewPlans" && <SourceReviewPlansPanel />}
@@ -919,6 +996,13 @@ export const FlashcardsManager: React.FC<FlashcardsManagerProps> = ({
                         : null
                     }
                     studyPackIntent={currentStudyPackIntent}
+                    initialCreateTool={createToolHandoff?.tool ?? parsedRoute.createTool ?? null}
+                    initialCreateToolHandoffKey={
+                      createToolHandoff?.key ??
+                      (parsedRoute.createTool
+                        ? `route:${location.search}:${parsedRoute.createTool}`
+                        : null)
+                    }
                     includeWorkspaceItems={includeWorkspaceItems}
                     onSourceReviewIntentExit={clearSourceReviewGenerateIntent}
                   />

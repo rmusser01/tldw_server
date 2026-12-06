@@ -1,5 +1,6 @@
 import React, { useCallback, useState, useRef, useEffect, useLayoutEffect } from "react"
 import { useTranslation } from "react-i18next"
+import { useInRouterContext, useNavigate } from "react-router-dom"
 import { Button, Dropdown, message, Modal, Spin, Select, Tooltip } from "antd"
 import type { MenuProps } from "antd"
 import {
@@ -38,11 +39,33 @@ type SelectionMenu = "highlight" | "ask-ai"
 
 const selectionMenuClass = "document-selection-menu"
 
-export const TextSelectionPopover: React.FC<TextSelectionPopoverProps> = (props) => (
-  <DocumentNarrationConsumer>
-    {(player) => <SelectionActions {...props} player={player} />}
-  </DocumentNarrationConsumer>
-)
+const fallbackNavigateRoute = (route: string) => {
+  if (typeof window !== "undefined") {
+    window.location.assign(route)
+  }
+}
+
+const RouterSelectionActions = (
+  props: TextSelectionPopoverProps & { player: UseDocumentTTSReturn }
+) => {
+  const navigate = useNavigate()
+  return <SelectionActions {...props} navigateRoute={navigate} />
+}
+
+export const TextSelectionPopover: React.FC<TextSelectionPopoverProps> = (props) => {
+  const inRouter = useInRouterContext()
+  return (
+    <DocumentNarrationConsumer>
+      {(player) =>
+        inRouter ? (
+          <RouterSelectionActions {...props} player={player} />
+        ) : (
+          <SelectionActions {...props} player={player} navigateRoute={fallbackNavigateRoute} />
+        )
+      }
+    </DocumentNarrationConsumer>
+  )
+}
 
 const SelectionActions = ({
   documentId,
@@ -51,8 +74,12 @@ const SelectionActions = ({
   onClose,
   epubCfi,
   pdfPage,
-  player
-}: TextSelectionPopoverProps & { player: UseDocumentTTSReturn }) => {
+  player,
+  navigateRoute
+}: TextSelectionPopoverProps & {
+  player: UseDocumentTTSReturn
+  navigateRoute: (route: string) => void
+}) => {
   const { t } = useTranslation(["option", "common"])
   const popoverRef = useRef<HTMLDivElement>(null)
   const focusOrigin = useRef<HTMLElement | null>(null)
@@ -204,12 +231,6 @@ const SelectionActions = ({
   const handleAskAI = useCallback((promptTemplate: string) => {
     if (queueSelectionPrompt(documentId, workspaceAuthority, promptTemplate)) onClose()
   }, [documentId, onClose, queueSelectionPrompt, workspaceAuthority])
-
-  const navigateRoute = useCallback((route: string) => {
-    if (typeof window !== "undefined") {
-      window.location.assign(route)
-    }
-  }, [])
 
   const handleCreateFlashcard = useCallback(async () => {
     if (!isCurrentDocument()) return

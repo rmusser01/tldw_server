@@ -1,5 +1,5 @@
 ---
-id: TASK-16054
+id: TASK-16067
 title: Remediate WebUI /flashcards & Study Ecosystem UX audit findings across Horizons
   0-2
 status: Done
@@ -35,6 +35,7 @@ Implement ADR-144 and address all HCI/UX and backend-to-UI audit findings for /f
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR check: ADR required: yes; ADR path: Docs/ADR/144-flashcards-study-ecosystem-ia-srs-and-lifecycle-boundaries.md; establishes durable 4-tab /flashcards IA, Focus Mode rules, atomic review undo, FSRS versioned scheduling & leech/suspend APIs, default Scope: All workspace visibility, BYOK parity (ADR-083), and cross-route study ecosystem boundaries.
 Live UAT against origin/dev worktree (127.0.0.1:3014 + 127.0.0.1:8014): verified all 7 scenarios (4-tab IA, unified workspace deck visibility + Personal filter, Focus Mode review + atomic undo + slide-over Study Assistant, Library sub-views + server Trash restore + FSRS-6 Scheduler settings, Create vs Transfer separation, /quiz <-> /flashcards alignment, and 390x844 mobile responsive). Fixed 5 UAT findings in-worktree: unmount AntD Tabs nav bar in Focus Mode via renderTabBar, move flashcards-tab-actions into responsive renderTabBar flex layout so mobile 390px renders all 4 tabs without ellipsis/clipping, wrap Library/Create segmented and ManageTab filter/sort bars for mobile, add Image Occlusion to + Create menu, and fix dark-mode contrast in Scheduler selected deck and ImportPanel help collapse. Re-verified live (7/7 PASS), Bandit (0 issues), tsc (0 errors in touched files), pytest (exit 0), Vitest (156/156 on patched suites), and backlog CI checks.
+Renumbered from TASK-16054 to TASK-16067 to avoid Backlog ID collision with open PR #2538.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

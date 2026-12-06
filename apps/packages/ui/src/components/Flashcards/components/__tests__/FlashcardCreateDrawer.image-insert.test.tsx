@@ -16,8 +16,7 @@ const defaultFsrsSettings = {
   target_retention: 0.9,
   maximum_interval_days: 36500,
   leech_threshold: 8,
-  enable_fuzz: false,
-  fsrs_version: "v1_legacy" as const
+  enable_fuzz: false
 }
 
 vi.mock("react-i18next", () => ({

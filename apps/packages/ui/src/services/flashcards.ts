@@ -41,7 +41,6 @@ export type DeckSchedulerSettings = {
 }
 
 export type DeckSchedulerType = "sm2_plus" | "fsrs"
-export type FsrsVersion = "v1_legacy" | "fsrs_5"
 export type DeckReviewPromptSide = "front" | "back"
 export type DeckVisibility = "private" | "team" | "org" | "public"
 export type DeckShareRole = "owner" | "editor" | "viewer"
@@ -52,7 +51,6 @@ export type FsrsSchedulerSettings = {
   maximum_interval_days: number
   enable_fuzz: boolean
   leech_threshold?: number
-  fsrs_version?: FsrsVersion
 }
 
 export type FlashcardFsrsState = {

@@ -860,15 +860,18 @@ def list_decks(
         shared_user_id: int | None = None
         if shared_with_me:
             scope = get_scope()
-            candidate_uid = (
-                getattr(scope, "user_id", None)
-                or getattr(request.state, "user_id", None)
-            )
+            candidate_uid = getattr(scope, "user_id", None)
+            if candidate_uid is None:
+                candidate_uid = getattr(request.state, "user_id", None)
             if candidate_uid is not None:
                 try:
-                    shared_user_id = int(candidate_uid)
+                    parsed_uid = int(candidate_uid)
                 except (TypeError, ValueError):
-                    shared_user_id = None
+                    parsed_uid = None
+                if parsed_uid is not None and parsed_uid > 0:
+                    shared_user_id = parsed_uid
+            if shared_user_id is None:
+                return []
         return db.flashcard_store.list_decks(
             limit=limit,
             offset=offset,
@@ -876,6 +879,7 @@ def list_decks(
             workspace_id=workspace_id,
             include_workspace_items=include_workspace_items,
             shared_with_user_id=shared_user_id,
+            include_cross_owner_shares=shared_with_me,
         )
     except CharactersRAGDBError as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to list decks") from exc
@@ -1566,6 +1570,8 @@ def undo_last_flashcard_review(
     """Atomically roll back the most recent review for a flashcard (ADR-144)."""
     try:
         return db.flashcard_store.undo_last_flashcard_review(card_uuid)
+    except NotFoundError as exc:
+        raise map_db_error_to_http(exc) from exc
     except ConflictError as e:
         raise map_db_error_to_http(
             e,

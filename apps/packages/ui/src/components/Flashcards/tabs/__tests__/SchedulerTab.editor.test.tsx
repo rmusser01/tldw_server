@@ -65,8 +65,7 @@ const biologySettings = {
     target_retention: 0.9,
     maximum_interval_days: 36500,
     leech_threshold: 8,
-    enable_fuzz: false,
-    fsrs_version: "v1_legacy" as const
+    enable_fuzz: false
   }
 }
 
@@ -86,8 +85,7 @@ const chemistrySettings = {
     target_retention: 0.88,
     maximum_interval_days: 1825,
     leech_threshold: 8,
-    enable_fuzz: true,
-    fsrs_version: "v1_legacy" as const
+    enable_fuzz: true
   }
 }
 

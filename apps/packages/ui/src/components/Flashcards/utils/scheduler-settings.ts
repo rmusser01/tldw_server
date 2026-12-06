@@ -2,8 +2,7 @@ import type {
   DeckSchedulerSettings,
   DeckSchedulerSettingsEnvelope,
   DeckSchedulerType,
-  FsrsSchedulerSettings,
-  FsrsVersion
+  FsrsSchedulerSettings
 } from "@/services/flashcards"
 
 type SchedulerSettingsLike =
@@ -36,7 +35,6 @@ export type FsrsSchedulerSettingsDraft = {
   maximum_interval_days: string
   enable_fuzz: boolean
   leech_threshold: string
-  fsrs_version: FsrsVersion
 }
 
 export type SchedulerSettingsDraft = {
@@ -66,8 +64,7 @@ export const DEFAULT_FSRS_SCHEDULER_SETTINGS: FsrsSchedulerSettings = {
   target_retention: 0.9,
   maximum_interval_days: 36500,
   enable_fuzz: false,
-  leech_threshold: 8,
-  fsrs_version: "v1_legacy"
+  leech_threshold: 8
 }
 
 export const DEFAULT_SCHEDULER_SETTINGS_ENVELOPE: DeckSchedulerSettingsEnvelope = {
@@ -199,8 +196,7 @@ const cloneFsrsSettings = (settings: FsrsSchedulerSettings): FsrsSchedulerSettin
   target_retention: settings.target_retention,
   maximum_interval_days: settings.maximum_interval_days,
   enable_fuzz: settings.enable_fuzz,
-  leech_threshold: settings.leech_threshold ?? 8,
-  fsrs_version: settings.fsrs_version ?? "v1_legacy"
+  leech_threshold: settings.leech_threshold ?? 8
 })
 
 export const copySchedulerSettings = (settings: DeckSchedulerSettings): DeckSchedulerSettings =>
@@ -246,8 +242,7 @@ export const createFsrsSchedulerDraft = (settings: FsrsSchedulerSettings): FsrsS
   target_retention: String(settings.target_retention),
   maximum_interval_days: String(settings.maximum_interval_days),
   enable_fuzz: settings.enable_fuzz,
-  leech_threshold: String(settings.leech_threshold ?? 8),
-  fsrs_version: settings.fsrs_version ?? "v1_legacy"
+  leech_threshold: String(settings.leech_threshold ?? 8)
 })
 
 export const createSchedulerDraft = ({
@@ -455,8 +450,7 @@ const validateFsrsDraft = (
       target_retention: targetRetention.value!,
       maximum_interval_days: maxInterval.value!,
       enable_fuzz: draft.enable_fuzz,
-      leech_threshold: leechThreshold.value!,
-      fsrs_version: draft.fsrs_version === "fsrs_5" ? "fsrs_5" : "v1_legacy"
+      leech_threshold: leechThreshold.value!
     },
     errors
   }

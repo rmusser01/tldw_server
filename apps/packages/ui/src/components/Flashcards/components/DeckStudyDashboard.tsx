@@ -1,8 +1,9 @@
 import React from "react"
-import { Button, Tag, Typography } from "antd"
+import { Button, Typography } from "antd"
 import { CalendarClock, Download, Flame, Pencil, Play, Share2, Trash2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 
+import { Badge } from "@/components/ui/primitives"
 import type { Deck, FlashcardDeckProgress } from "@/services/flashcards"
 
 const { Text } = Typography
@@ -148,22 +149,24 @@ export const DeckStudyDashboard: React.FC<DeckStudyDashboardProps> = ({
                       {row.deckName}
                     </Text>
                     {row.deck?.workspace_id && (
-                      <Tag color="cyan" className="!m-0 text-xs">
+                      <Badge variant="info" size="sm">
                         {t("option:flashcards.workspaceDeckBadge", {
                           defaultValue: "Workspace"
                         })}
-                      </Tag>
+                      </Badge>
                     )}
                     {row.deck?.scheduler_type === "fsrs" && (
-                      <Tag className="!m-0 text-xs">FSRS</Tag>
+                      <Badge variant="secondary" size="sm">
+                        FSRS
+                      </Badge>
                     )}
                     {(row.leeches ?? 0) > 0 && (
-                      <Tag color="warning" className="!m-0 text-xs">
+                      <Badge variant="warning" size="sm">
                         {t("option:flashcards.deckLeechesBadge", {
                           defaultValue: "{{count}} leeches",
                           count: row.leeches
                         })}
-                      </Tag>
+                      </Badge>
                     )}
                     {isSelected && (
                       <span className="rounded bg-primary/10 px-2 py-0.5 text-xs text-primary">
