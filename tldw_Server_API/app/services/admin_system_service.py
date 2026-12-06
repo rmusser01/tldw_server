@@ -731,7 +731,8 @@ async def list_system_logs(
             pagination=build_offset_pagination_meta(total=0, limit=limit, offset=offset, count=0),
         )
 
-    items, total = query_system_logs(
+    items, total = await asyncio.to_thread(
+        query_system_logs,
         start=start_dt,
         end=end_dt,
         level=level,
@@ -743,8 +744,14 @@ async def list_system_logs(
         limit=limit,
         offset=offset,
     )
+    # The sorted page can include legacy rows whose timestamp could not be parsed.
+    entries = [
+        SystemLogEntry(**item) if isinstance(item.get("timestamp"), datetime)
+        else SystemLogEntry(**{**item, "timestamp": None})
+        for item in items
+    ]
     return SystemLogsResponse(
-        items=[SystemLogEntry(**item) for item in items],
+        items=entries,
         total=total,
         limit=limit,
         offset=offset,
