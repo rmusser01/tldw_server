@@ -1,5 +1,5 @@
 ---
-id: TASK-16053
+id: TASK-16065
 title: Remediate WebUI /media UX audit findings across Horizons 0-2
 status: Done
 labels:
@@ -28,6 +28,7 @@ Implement all findings and owner product decisions 1-6 from the Senior HCI/UX au
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR-143 accepted and registered in Docs/ADR/README.md. Implemented all Horizons 0-2 backend contracts, frontend UI/UX remediations, and route taxonomy updates.
 Live Browser UAT (2026-12-05, desktop 1440x900 + mobile 390x844, dark/light) against isolated ADR-143 FastAPI backend + Next.js WebUI: caught and fixed 2 real issues before PR: (1) replaced common:loading (object {title,description,content} in en/common.json) with common:loading.title in ContentViewerMetadataEditor.tsx, ContentViewer.tsx, and ViewMediaPage.tsx; (2) added GET /api/v1/media/collections, GET/PATCH/DELETE /api/v1/media/collections/{id}, and DELETE /api/v1/media/collections/{id}/items/{item} to isServicePromptRequestPath in service-prompt-scope-error.ts (+11 unit tests, 288/288 passing). Re-verified all 5 UAT parts with 0 console errors and 0 unexpected 4xx/5xx responses: chrome cleanup, Quick Ingest signposts + document upload, unified ContentViewer header + Right Inspector Drawer (Info/Claims/lazy Intel/Versions), server-backed collections (POST 201, GET collection_id 200, DELETE 204 + legacy local migration banner), Compare view (/media?view=compare), redirects (/media-multi, /review, /items -> /reading, /collections Reading List, /media-trash?from=media), and mobile 390x844 zero horizontal overflow.
+Renumbered from TASK-16053 to avoid collision with open PR #3241.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

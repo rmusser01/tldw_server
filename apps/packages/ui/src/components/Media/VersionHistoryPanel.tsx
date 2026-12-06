@@ -677,81 +677,76 @@ export function VersionHistoryPanel({
                   return (
                     <div
                       key={vNum || idx}
-                      role="button"
-                      tabIndex={0}
-                      aria-pressed={isSelected}
-                      onClick={() => setSelectedIndex(globalIdx)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault()
-                          setSelectedIndex(globalIdx)
-                        }
-                      }}
-                      className={`p-2 rounded border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus ${
+                      className={`p-2 rounded border transition-colors ${
                         isSelected
                           ? 'border-primary bg-surface2'
                           : 'border-border hover:bg-surface2'
                       }`}
                     >
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-medium text-text">
-                            v{vNum}
-                          </span>
-                          {isCurrent && (
-                            <span className="px-1.5 py-0.5 text-[10px] bg-success/10 text-success rounded">
-                              {t('mediaPage.currentVersion', 'Current')}
-                            </span>
-                          )}
+                      <div className="flex items-start justify-between gap-2">
+                        <button
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() => setSelectedIndex(globalIdx)}
+                          className="flex-1 min-w-0 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus rounded"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-medium text-text">
+                                v{vNum}
+                              </span>
+                              {isCurrent && (
+                                <span className="px-1.5 py-0.5 text-[10px] bg-success/10 text-success rounded">
+                                  {t('mediaPage.currentVersion', 'Current')}
+                                </span>
+                              )}
+                              {analysis && (
+                                <span className="px-1.5 py-0.5 text-[10px] bg-primary/10 text-primaryStrong rounded">
+                                  {t('mediaPage.hasAnalysis', 'Has analysis')}
+                                </span>
+                              )}
+                            </div>
+                            {timestamp && (
+                              <span className="text-[10px] text-text-subtle shrink-0">
+                                {timestamp}
+                              </span>
+                            )}
+                          </div>
                           {analysis && (
-                            <span className="px-1.5 py-0.5 text-[10px] bg-primary/10 text-primaryStrong rounded">
-                              {t('mediaPage.hasAnalysis', 'Has analysis')}
-                            </span>
+                            <div className="mt-1 text-xs text-text-muted line-clamp-2">
+                              {analysis.substring(0, 150)}
+                              {analysis.length > 150 && '...'}
+                            </div>
                           )}
-                        </div>
-                        <div className="flex items-center gap-1">
-                          {timestamp && (
-                            <span className="text-[10px] text-text-subtle">
-                              {timestamp}
-                            </span>
+                          {metadataEntries.length > 0 && (
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {metadataEntries.map((entry) => (
+                                <span
+                                  key={entry.key}
+                                  className="px-1.5 py-0.5 text-[10px] bg-surface2 border border-border rounded text-text-muted"
+                                  title={`${entry.label}: ${entry.value}`}
+                                >
+                                  {entry.label}: {entry.value}
+                                </span>
+                              ))}
+                            </div>
                           )}
-                          <Dropdown
-                            menu={{ items: getVersionMenuItems(v, globalIdx) }}
-                            trigger={['click']}
-                            placement="bottomRight"
+                        </button>
+                        <Dropdown
+                          menu={{ items: getVersionMenuItems(v, globalIdx) }}
+                          trigger={['click']}
+                          placement="bottomRight"
+                        >
+                          <button
+                            type="button"
+                            className="p-1 text-text-subtle hover:text-text shrink-0 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                            aria-label={t('mediaPage.actionsLabel', 'Actions')}
+                            title={t('mediaPage.actionsLabel', 'Actions')}
                           >
-                            <button
-                              type="button"
-                              onClick={e => e.stopPropagation()}
-                              onKeyDown={e => e.stopPropagation()}
-                              className="p-1 text-text-subtle hover:text-text"
-                              aria-label={t('mediaPage.actionsLabel', 'Actions')}
-                              title={t('mediaPage.actionsLabel', 'Actions')}
-                            >
-                              <MoreHorizontal className="w-3.5 h-3.5" />
-                            </button>
-                          </Dropdown>
-                        </div>
+                            <MoreHorizontal className="w-3.5 h-3.5" />
+                          </button>
+                        </Dropdown>
                       </div>
-                      {analysis && (
-                        <div className="mt-1 text-xs text-text-muted line-clamp-2">
-                          {analysis.substring(0, 150)}
-                          {analysis.length > 150 && '...'}
-                        </div>
-                      )}
-                      {metadataEntries.length > 0 && (
-                        <div className="mt-1 flex flex-wrap gap-1">
-                          {metadataEntries.map((entry) => (
-                            <span
-                              key={entry.key}
-                              className="px-1.5 py-0.5 text-[10px] bg-surface2 border border-border rounded text-text-muted"
-                              title={`${entry.label}: ${entry.value}`}
-                            >
-                              {entry.label}: {entry.value}
-                            </span>
-                          ))}
-                        </div>
-                      )}
                     </div>
                   )
                 })}

@@ -607,3 +607,36 @@ describe("ACP history scoped reads", () => {
   ])("bounds %s %s", (path, method, allowed) =>
     expect(isServicePromptRequestPath(path, method)).toBe(allowed))
 })
+
+describe("ADR-143 scoped Media Library endpoints", () => {
+  it.each([
+    ["/api/v1/media/progress/batch", "POST", true],
+    ["/api/v1/media/progress/batch", "GET", false],
+    ["/api/v1/media/42/file-token", "POST", true],
+    ["/api/v1/media/0/file-token", "POST", false],
+    ["/api/v1/media/42/file-token", "GET", false],
+    ["/api/v1/media/42/embeddings/status", "GET", true],
+    ["/api/v1/media/42/embeddings/status", "POST", false],
+    ["/api/v1/media/42/embeddings", "POST", true],
+    ["/api/v1/media/42/embeddings", "DELETE", false],
+    ["/api/v1/media/embeddings/batch", "POST", true],
+    ["/api/v1/media/embeddings/search", "POST", true],
+    ["/api/v1/media/embeddings/search", "GET", false],
+    ["/api/v1/claims/42?limit=100&offset=0", "GET", true],
+    ["/api/v1/claims/0", "GET", false],
+    ["/api/v1/claims/42/rebuild", "POST", true],
+    ["/api/v1/claims/42/rebuild", "GET", false],
+    ["/api/v1/claims/verify/fva", "POST", true],
+    ["/api/v1/claims/verify/fva", "GET", false],
+    ["/api/v1/media/ingest/jobs/events/stream", "GET", true],
+    ["/api/v1/media/ingest/jobs/events/stream", "POST", false],
+    ["/api/v1/media/collections/7", "GET", true],
+    ["/api/v1/media/collections/7", "PATCH", true],
+    ["/api/v1/media/collections/7", "DELETE", true],
+    ["/api/v1/media/collections/0", "DELETE", false],
+    ["/api/v1/media/collections/7/items/9", "DELETE", true],
+    ["/api/v1/media/collections/7/items/0", "DELETE", false],
+    ["/api/v1/claims/../media/42", "GET", false]
+  ])("bounds %s %s", (path, method, allowed) =>
+    expect(isServicePromptRequestPath(path, method)).toBe(allowed))
+})

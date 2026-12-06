@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react'
-import { Button, Spin, Tag, message } from 'antd'
-import { ExternalLink, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { Button, message } from 'antd'
+import { ExternalLink, Loader2, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { Badge, type BadgeVariant } from '@/components/ui/primitives/Badge'
 import { tldwClient } from '@/services/tldw/TldwApiClient'
 
 export interface MediaClaimRecord {
@@ -32,18 +33,18 @@ const normalizeClaimsResponse = (raw: any): MediaClaimRecord[] => {
   return []
 }
 
-const resolveStatusColor = (status?: string | null): string => {
+const resolveStatusVariant = (status?: string | null): BadgeVariant => {
   const normalized = String(status || '').toLowerCase()
   if (normalized.includes('support') || normalized.includes('verif') || normalized === 'approved') {
     return 'success'
   }
   if (normalized.includes('refut') || normalized.includes('contradict') || normalized === 'rejected') {
-    return 'error'
+    return 'danger'
   }
   if (normalized.includes('contest') || normalized.includes('flag') || normalized.includes('uncertain')) {
     return 'warning'
   }
-  return 'default'
+  return 'secondary'
 }
 
 export const ContentViewerClaimsTab: React.FC<ContentViewerClaimsTabProps> = ({
@@ -72,26 +73,58 @@ export const ContentViewerClaimsTab: React.FC<ContentViewerClaimsTabProps> = ({
   const [rebuilding, setRebuilding] = useState(false)
   const [verifyingId, setVerifyingId] = useState<string | null>(null)
   const [fvaResults, setFvaResults] = useState<Record<string, { status: string; rationale?: string }>>({})
+  const activeMediaIdRef = useRef(mediaId)
+  const fetchSeqRef = useRef(0)
+  const fetchAbortRef = useRef<AbortController | null>(null)
+  activeMediaIdRef.current = mediaId
 
   const fetchClaims = useCallback(async () => {
+    const requestMediaId = mediaId
+    const requestSeq = ++fetchSeqRef.current
+    fetchAbortRef.current?.abort()
+    const controller = new AbortController()
+    fetchAbortRef.current = controller
+    const isCurrent = () =>
+      !controller.signal.aborted &&
+      activeMediaIdRef.current === requestMediaId &&
+      fetchSeqRef.current === requestSeq
+
     setLoading(true)
     setError(null)
     try {
-      const response = await tldwClient.getMediaClaims(mediaId, { limit: 100, offset: 0 })
+      const response = await tldwClient.getMediaClaims(
+        requestMediaId,
+        { limit: 100, offset: 0 },
+        { signal: controller.signal }
+      )
+      if (!isCurrent()) return
       setClaims(normalizeClaimsResponse(response))
-      setLoadedForMediaId(mediaId)
+      setLoadedForMediaId(requestMediaId)
     } catch (err: any) {
+      if (!isCurrent()) return
       setError(err?.message || t('review:claims.loadFailed', 'Could not load extracted claims.'))
     } finally {
-      setLoading(false)
+      if (isCurrent()) {
+        setLoading(false)
+      }
     }
   }, [mediaId, t])
 
   useEffect(() => {
+    fetchSeqRef.current += 1
+    fetchAbortRef.current?.abort()
+    fetchAbortRef.current = null
     setClaims([])
     setLoadedForMediaId(null)
     setError(null)
+    setLoading(false)
+    setRebuilding(false)
+    setVerifyingId(null)
     setFvaResults({})
+    return () => {
+      fetchAbortRef.current?.abort()
+      fetchAbortRef.current = null
+    }
   }, [mediaId])
 
   useEffect(() => {
@@ -100,39 +133,40 @@ export const ContentViewerClaimsTab: React.FC<ContentViewerClaimsTabProps> = ({
   }, [active, fetchClaims, loadedForMediaId, mediaId])
 
   const handleRebuildClaims = async () => {
+    const requestMediaId = mediaId
     setRebuilding(true)
     try {
-      await tldwClient.rebuildMediaClaims(mediaId)
+      await tldwClient.rebuildMediaClaims(requestMediaId)
+      if (activeMediaIdRef.current !== requestMediaId) return
       message.success(
         t('review:claims.rebuildQueued', 'Claims extraction queued for this item.')
       )
       await fetchClaims()
     } catch (err: any) {
+      if (activeMediaIdRef.current !== requestMediaId) return
       message.error(
         err?.message || t('review:claims.rebuildFailed', 'Failed to queue claims extraction.')
       )
     } finally {
-      setRebuilding(false)
+      if (activeMediaIdRef.current === requestMediaId) {
+        setRebuilding(false)
+      }
     }
   }
 
   const handleVerifyClaim = async (claim: MediaClaimRecord, key: string) => {
+    const requestMediaId = mediaId
     const text = String(claim.claim_text || claim.text || '').trim()
     if (!text) return
     setVerifyingId(key)
     try {
-      const claimIdNum = Number(claim.id ?? claim.claim_id)
       const res = await tldwClient.verifyClaimFva({
-        claims: [
-          {
-            text,
-            ...(Number.isFinite(claimIdNum) && claimIdNum > 0 ? { claim_id: claimIdNum } : {})
-          }
-        ],
+        claims: [{ text }],
         query: mediaTitle || text,
         sources: ['media_db'],
         top_k: 8
       })
+      if (activeMediaIdRef.current !== requestMediaId) return
       const firstResult =
         (Array.isArray(res?.results) ? res.results[0] : null) ||
         (Array.isArray(res?.verifications) ? res.verifications[0] : null) ||
@@ -159,11 +193,14 @@ export const ContentViewerClaimsTab: React.FC<ContentViewerClaimsTabProps> = ({
         })
       )
     } catch (err: any) {
+      if (activeMediaIdRef.current !== requestMediaId) return
       message.error(
         err?.message || t('review:claims.verifyFailed', 'Claim verification failed.')
       )
     } finally {
-      setVerifyingId(null)
+      if (activeMediaIdRef.current === requestMediaId) {
+        setVerifyingId(null)
+      }
     }
   }
 
@@ -203,8 +240,9 @@ export const ContentViewerClaimsTab: React.FC<ContentViewerClaimsTabProps> = ({
       </div>
 
       {loading ? (
-        <div className="flex items-center justify-center py-6">
-          <Spin size="small" />
+        <div className="flex items-center justify-center py-6" role="status">
+          <Loader2 className="h-4 w-4 animate-spin text-primary" aria-hidden="true" />
+          <span className="sr-only">{t('common:loading.title', 'Loading...')}</span>
         </div>
       ) : error ? (
         <div className="rounded-md border border-danger/40 bg-danger/10 p-2.5 text-xs text-danger">
@@ -238,9 +276,9 @@ export const ContentViewerClaimsTab: React.FC<ContentViewerClaimsTabProps> = ({
                 )}
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                   <div className="flex items-center gap-1.5">
-                    <Tag color={resolveStatusColor(badgeStatus)} className="m-0 text-[10px]">
+                    <Badge variant={resolveStatusVariant(badgeStatus)} size="sm" pill={false}>
                       {badgeStatus}
-                    </Tag>
+                    </Badge>
                     {typeof claim.confidence === 'number' && Number.isFinite(claim.confidence) && (
                       <span className="text-[10px] text-text-muted">
                         {Math.round(claim.confidence * 100)}%

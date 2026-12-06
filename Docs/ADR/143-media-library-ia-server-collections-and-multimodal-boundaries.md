@@ -4,7 +4,7 @@
 **Date:** 2026-12-05
 **Backfilled from:** not backfilled
 **Decision owner:** Repository owner (product decisions 1–6)
-**Related task:** TASK-16053
+**Related task:** TASK-16065
 **Related spec/plan:** `IMPLEMENTATION_PLAN_media_ux_remediation.md`
 
 ## Decision
@@ -13,7 +13,7 @@ Establish `/media` as the canonical multimodal Media Library & Inspector with a 
 
 ## Context
 
-An independent HCI/UX and backend-to-UI audit of `/media` (`TASK-16053`) identified systemic structural friction across chrome layering, library taxonomy, scale truthfulness, multimodal consumption, cross-route handoffs, and hidden backend capabilities:
+An independent HCI/UX and backend-to-UI audit of `/media` (`TASK-16065`) identified systemic structural friction across chrome layering, library taxonomy, scale truthfulness, multimodal consumption, cross-route handoffs, and hidden backend capabilities:
 
 - **Chrome layering & scroll trapping:** Five stacked horizontal chrome strips above content (`MediaCollectionManager`, Chapters/Sections rollout checkboxes, standalone `"Create study pack"` row, `MediaKnowledgeActions`, and `ContentViewer` header) plus three-deep nested left-rail scrollers (`Recent imports` `30dvh` -> `max-h-52`, `Find media` `25dvh`, `ResultsList`) consumed 40–58% of reading viewport height.
 - **Taxonomy & Collections collision:** Three disconnected systems shared the name `"Collections"` (`/collections` Reading List, `/media` browser-local `media:collections:v1`, and server-backed `/api/v1/media/collections` whose `listMediaCollections()` was never wired into UI). Meanwhile `/media-multi` carried four different labels across navigation registries, `/items` duplicated Reading List while orphaned from nav, `/content-review` (local Quick Ingest drafts) sat under `safety`, and the half-supported `Notes` tab in `/media` showed false `0` badges and six silently ignored filters.
@@ -45,5 +45,5 @@ An independent HCI/UX and backend-to-UI audit of `/media` (`TASK-16053`) identif
 
 ## Follow-up
 
-- `TASK-16053` tracks Horizons 0–2 implementation, backend contract tests, frontend Vitest suites, TypeScript checks, and Bandit security verification.
+- `TASK-16065` tracks Horizons 0–2 implementation, backend contract tests, frontend Vitest suites, TypeScript checks, and Bandit security verification.
 - Related governing decisions: [ADR-007](007-research-workspace-canonical-first-slice-shell.md), [ADR-008](008-workspace-split-key-persistence-and-indexeddb-offload.md), [ADR-022](022-embeddings-api-and-media-pipeline.md), [ADR-066](066-explicit-web-capture-and-refresh-snapshots.md), [ADR-100](100-document-workspace-chat-association.md), [ADR-103](103-quick-ingest-collection-plan-identity.md), [ADR-141](141-watchlists-cadence-ia-and-ecosystem-boundaries.md), [ADR-142](142-notes-workspace-ia-calm-writing-and-lifecycle-boundaries.md).

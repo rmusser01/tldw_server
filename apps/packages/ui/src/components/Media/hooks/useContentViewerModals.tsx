@@ -4,6 +4,7 @@ import { bgRequest } from '@/services/background-proxy'
 import {
   mediaFilePath,
   mediaFileTokenPath,
+  resolveMediaServerUrl,
   watchlistSourcePath
 } from '@/services/tldw/media-paths'
 import { downloadBlob } from '@/utils/download-blob'
@@ -378,6 +379,9 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
     setAnnotationDraftColor('yellow')
   }, [])
 
+  const activeMediaIdRef = useRef<string | null>(selectedMediaId)
+  activeMediaIdRef.current = selectedMediaId
+
   // Fetch a single document intelligence tab lazily on demand (never auto-fires POST /insights)
   const fetchDocumentIntelligenceTab = useCallback(
     async (
@@ -385,7 +389,9 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
       options?: { enrichReferences?: boolean }
     ) => {
       if (!selectedMediaId || isNote) return
-      const encodedMediaId = encodeURIComponent(selectedMediaId)
+      const requestMediaId = selectedMediaId
+      const isCurrentMedia = () => activeMediaIdRef.current === requestMediaId
+      const encodedMediaId = encodeURIComponent(requestMediaId)
 
       setDocumentIntelligencePanels((prev) => ({
         ...prev,
@@ -397,6 +403,7 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
       }))
 
       const handleTabError = (error: unknown) => {
+        if (!isCurrentMedia()) return
         const statusCode = getErrorStatusCode(error)
         if (statusCode === 404 || statusCode === 410) {
           setDocumentIntelligencePanels((prev) => ({
@@ -432,6 +439,7 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
             path: `/api/v1/media/${encodedMediaId}/outline` as any,
             method: 'GET' as any
           })
+          if (!isCurrentMedia()) return
           setDocumentIntelligencePanels((prev) => ({
             ...prev,
             outline: {
@@ -447,6 +455,7 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
             method: 'POST' as any,
             body: {}
           })
+          if (!isCurrentMedia()) return
           setDocumentIntelligencePanels((prev) => ({
             ...prev,
             insights: {
@@ -462,6 +471,7 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
             path: `/api/v1/media/${encodedMediaId}/references?enrich=${shouldEnrich ? 'true' : 'false'}&limit=25` as any,
             method: 'GET' as any
           })
+          if (!isCurrentMedia()) return
           if (shouldEnrich) {
             setReferencesEnriched(true)
           }
@@ -479,6 +489,7 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
             path: `/api/v1/media/${encodedMediaId}/figures?min_size=50` as any,
             method: 'GET' as any
           })
+          if (!isCurrentMedia()) return
           setDocumentIntelligencePanels((prev) => ({
             ...prev,
             figures: {
@@ -493,6 +504,7 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
             path: `/api/v1/media/${encodedMediaId}/annotations` as any,
             method: 'GET' as any
           })
+          if (!isCurrentMedia()) return
           setDocumentIntelligencePanels((prev) => ({
             ...prev,
             annotations: {
@@ -503,7 +515,9 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
             }
           }))
         }
-        setLoadedDocumentIntelligenceMediaId(selectedMediaId)
+        if (isCurrentMedia()) {
+          setLoadedDocumentIntelligenceMediaId(requestMediaId)
+        }
       } catch (error) {
         handleTabError(error)
       }
@@ -1093,10 +1107,12 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
             abortSignal: controller.signal
           })
           if (controller.signal.aborted) return true
-          const streamUrl = tokenResp?.stream_url || tokenResp?.url
-          if (typeof streamUrl === 'string' && streamUrl.trim().length > 0) {
-            setEmbeddedMediaStreamUrl(streamUrl)
-            setEmbeddedMediaUrl(streamUrl)
+          const rawStreamUrl = tokenResp?.stream_url || tokenResp?.url
+          if (typeof rawStreamUrl === 'string' && rawStreamUrl.trim().length > 0) {
+            const resolvedUrl = await resolveMediaServerUrl(rawStreamUrl)
+            if (controller.signal.aborted) return true
+            setEmbeddedMediaStreamUrl(resolvedUrl)
+            setEmbeddedMediaUrl(resolvedUrl)
             return true
           }
         } catch {
@@ -1171,8 +1187,38 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
 
   const handleDownloadOriginalFile = useCallback(async () => {
     if (!selectedMediaId || isNote) return
+    const fallbackFilename =
+      (typeof mediaDetail?.original_filename === 'string' && mediaDetail.original_filename.trim()) ||
+      (typeof selectedMedia?.title === 'string' && selectedMedia.title.trim()) ||
+      `media-${selectedMediaId}`
+    try {
+      const fileBuffer = await bgRequest<ArrayBuffer>({
+        path: mediaFilePath(selectedMediaId),
+        method: 'GET',
+        responseType: 'arrayBuffer'
+      })
+      const asArrayBuffer =
+        fileBuffer instanceof ArrayBuffer
+          ? fileBuffer
+          : fileBuffer && (fileBuffer as any).buffer instanceof ArrayBuffer
+            ? (fileBuffer as any).buffer
+            : null
+      if (asArrayBuffer) {
+        const blob = new Blob([asArrayBuffer], {
+          type: embeddedMediaMimeType || 'application/octet-stream'
+        })
+        downloadBlob(blob, fallbackFilename)
+        return
+      }
+    } catch (error) {
+      const tooLarge = (error as { code?: string })?.code === 'RESPONSE_TOO_LARGE'
+      if (!tooLarge) {
+        // Fall through to signed stream URL if available
+      }
+    }
     if (embeddedMediaStreamUrl && typeof window !== 'undefined') {
-      window.open(embeddedMediaStreamUrl, '_blank', 'noopener,noreferrer')
+      const resolvedUrl = await resolveMediaServerUrl(embeddedMediaStreamUrl)
+      window.open(resolvedUrl, '_blank', 'noopener,noreferrer')
       return
     }
     try {
@@ -1180,18 +1226,21 @@ export function useContentViewerModals(deps: UseContentViewerModalsDeps) {
         path: mediaFileTokenPath(selectedMediaId),
         method: 'POST'
       })
-      const streamUrl = tokenResp?.stream_url || tokenResp?.url
-      if (streamUrl && typeof window !== 'undefined') {
-        window.open(streamUrl, '_blank', 'noopener,noreferrer')
+      const rawStreamUrl = tokenResp?.stream_url || tokenResp?.url
+      if (rawStreamUrl && typeof window !== 'undefined') {
+        const resolvedUrl = await resolveMediaServerUrl(rawStreamUrl)
+        window.open(resolvedUrl, '_blank', 'noopener,noreferrer')
         return
       }
     } catch {
-      // Fall back to direct file path download
+      // No download transport succeeded
     }
-    if (typeof window !== 'undefined') {
-      window.open(mediaFilePath(selectedMediaId), '_blank', 'noopener,noreferrer')
-    }
-  }, [embeddedMediaStreamUrl, isNote, selectedMediaId])
+    message.error(
+      tRef.current('review:mediaPage.originalFileDownloadFailed', {
+        defaultValue: 'Could not download original file.'
+      })
+    )
+  }, [embeddedMediaMimeType, embeddedMediaStreamUrl, isNote, mediaDetail?.original_filename, selectedMedia?.title, selectedMediaId])
 
   // Show diff handler
   const handleShowDiff = useCallback(

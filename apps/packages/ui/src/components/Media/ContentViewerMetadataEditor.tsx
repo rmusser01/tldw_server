@@ -1,10 +1,25 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import { Button, Input, Tag, message } from 'antd'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Button, Input, message } from 'antd'
 import { Check, Cpu, MessageSquare, Pencil, RefreshCw, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { Badge } from '@/components/ui/primitives/Badge'
 import { tldwClient } from '@/services/tldw/TldwApiClient'
 import { fetchLinkedDocumentChats } from '@/services/tldw/media-paths'
 import type { MediaResultItem } from './types'
+
+const buildSafeDoiHref = (rawDoi: string): string | null => {
+  const cleaned = rawDoi
+    .trim()
+    .replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '')
+    .replace(/^doi:/i, '')
+    .trim()
+  if (!cleaned) return null
+  const segments = cleaned.split('/').filter((segment) => segment.length > 0)
+  if (segments.length === 0 || segments.some((segment) => segment === '.' || segment === '..')) {
+    return null
+  }
+  return `https://doi.org/${segments.map((segment) => encodeURIComponent(segment)).join('/')}`
+}
 
 interface ContentViewerMetadataEditorProps {
   selectedMedia: MediaResultItem
@@ -72,6 +87,10 @@ export const ContentViewerMetadataEditor: React.FC<ContentViewerMetadataEditorPr
 
   const [linkedChats, setLinkedChats] = useState<LinkedChatItem[]>([])
   const [chatsLoading, setChatsLoading] = useState(false)
+  const activeMediaIdRef = useRef(mediaId)
+  const loadSeqRef = useRef(0)
+  const loadAbortRef = useRef<AbortController | null>(null)
+  activeMediaIdRef.current = mediaId
 
   const initialFields = useMemo(() => {
     const raw = selectedMedia.raw || {}
@@ -96,32 +115,67 @@ export const ContentViewerMetadataEditor: React.FC<ContentViewerMetadataEditorPr
   }, [initialFields, mediaId])
 
   useEffect(() => {
+    loadSeqRef.current += 1
+    loadAbortRef.current?.abort()
+    loadAbortRef.current = null
     setEmbeddingStatus(null)
+    setEmbeddingLoading(false)
+    setEmbeddingTriggering(false)
     setLoadedStatusFor(null)
     setLinkedChats([])
+    setChatsLoading(false)
+    return () => {
+      loadAbortRef.current?.abort()
+      loadAbortRef.current = null
+    }
   }, [mediaId])
 
   const loadStatusAndChats = useCallback(async () => {
+    const requestMediaId = mediaId
+    const requestUuid = mediaUuid
+    const requestSeq = ++loadSeqRef.current
+    loadAbortRef.current?.abort()
+    const controller = new AbortController()
+    loadAbortRef.current = controller
+    const isCurrent = () =>
+      !controller.signal.aborted &&
+      activeMediaIdRef.current === requestMediaId &&
+      loadSeqRef.current === requestSeq
+
     setEmbeddingLoading(true)
     try {
-      const status = await tldwClient.getMediaEmbeddingsStatus(mediaId)
+      const status = await tldwClient.getMediaEmbeddingsStatus(requestMediaId, {
+        signal: controller.signal
+      })
+      if (!isCurrent()) return
       setEmbeddingStatus(status)
     } catch {
+      if (!isCurrent()) return
       setEmbeddingStatus(null)
     } finally {
-      setEmbeddingLoading(false)
-      setLoadedStatusFor(mediaId)
+      if (isCurrent()) {
+        setEmbeddingLoading(false)
+        setLoadedStatusFor(requestMediaId)
+      }
     }
 
-    if (mediaUuid) {
+    if (requestUuid && isCurrent()) {
       setChatsLoading(true)
       try {
-        const items = await fetchLinkedDocumentChats(mediaId, mediaUuid, { limit: 10, offset: 0 })
+        const items = await fetchLinkedDocumentChats(requestMediaId, requestUuid, {
+          limit: 10,
+          offset: 0,
+          signal: controller.signal
+        })
+        if (!isCurrent()) return
         setLinkedChats(items)
       } catch {
+        if (!isCurrent()) return
         setLinkedChats([])
       } finally {
-        setChatsLoading(false)
+        if (isCurrent()) {
+          setChatsLoading(false)
+        }
       }
     }
   }, [mediaId, mediaUuid])
@@ -132,6 +186,7 @@ export const ContentViewerMetadataEditor: React.FC<ContentViewerMetadataEditorPr
   }, [active, loadStatusAndChats, loadedStatusFor, mediaId])
 
   const handleSaveMetadata = async () => {
+    const requestMediaId = mediaId
     setSaving(true)
     try {
       const trimmedTitle = title.trim()
@@ -140,7 +195,7 @@ export const ContentViewerMetadataEditor: React.FC<ContentViewerMetadataEditorPr
         trimmedTitle !== initialFields.title ||
         trimmedAuthor !== initialFields.author
       ) {
-        await tldwClient.updateMediaItem(mediaId, {
+        await tldwClient.updateMediaItem(requestMediaId, {
           ...(trimmedTitle ? { title: trimmedTitle } : {}),
           ...(trimmedAuthor !== initialFields.author ? { author: trimmedAuthor } : {})
         })
@@ -153,43 +208,54 @@ export const ContentViewerMetadataEditor: React.FC<ContentViewerMetadataEditorPr
       if (license.trim() !== initialFields.license) safePatch.license = license.trim()
 
       if (Object.keys(safePatch).length > 0) {
-        await tldwClient.patchMediaMetadata(mediaId, {
+        await tldwClient.patchMediaMetadata(requestMediaId, {
           safe_metadata: safePatch,
           merge: true
         })
       }
 
+      if (activeMediaIdRef.current !== requestMediaId) return
       message.success(t('review:mediaPage.metadataSaved', 'Metadata updated'))
       setEditing(false)
       onRefreshMedia?.()
     } catch (err: any) {
+      if (activeMediaIdRef.current !== requestMediaId) return
       message.error(
         err?.message || t('review:mediaPage.metadataSaveError', 'Failed to update metadata')
       )
     } finally {
-      setSaving(false)
+      if (activeMediaIdRef.current === requestMediaId) {
+        setSaving(false)
+      }
     }
   }
 
   const handleGenerateEmbeddings = async (forceRegenerate: boolean) => {
+    const requestMediaId = mediaId
     setEmbeddingTriggering(true)
     try {
-      await tldwClient.generateMediaEmbeddings(mediaId, {
+      await tldwClient.generateMediaEmbeddings(requestMediaId, {
         force_regenerate: forceRegenerate
       })
+      if (activeMediaIdRef.current !== requestMediaId) return
       message.success(
         t('review:mediaPage.embeddingsQueued', 'Embedding generation started for this item.')
       )
       await loadStatusAndChats()
     } catch (err: any) {
+      if (activeMediaIdRef.current !== requestMediaId) return
       message.error(
         err?.message ||
           t('review:mediaPage.embeddingsFailed', 'Failed to generate embeddings.')
       )
     } finally {
-      setEmbeddingTriggering(false)
+      if (activeMediaIdRef.current === requestMediaId) {
+        setEmbeddingTriggering(false)
+      }
     }
   }
+
+  const safeDoiHref = useMemo(() => (doi ? buildSafeDoiHref(doi) : null), [doi])
 
   return (
     <div className="space-y-3" data-testid="media-inspector-metadata-editor">
@@ -205,15 +271,15 @@ export const ContentViewerMetadataEditor: React.FC<ContentViewerMetadataEditorPr
               {t('common:loading.title', 'Loading...')}
             </span>
           ) : embeddingStatus?.has_embeddings ? (
-            <Tag color="success" className="m-0 text-[10px]">
+            <Badge variant="success" size="sm" pill={false}>
               {t('review:mediaPage.embeddingsIndexed', 'Indexed ({{count}})', {
                 count: embeddingStatus.embedding_count ?? 1
               })}
-            </Tag>
+            </Badge>
           ) : (
-            <Tag color="default" className="m-0 text-[10px]">
+            <Badge variant="secondary" size="sm" pill={false}>
               {t('review:mediaPage.embeddingsNotIndexed', 'Not indexed')}
-            </Tag>
+            </Badge>
           )}
         </div>
         {embeddingStatus?.embedding_model && (
@@ -376,9 +442,9 @@ export const ContentViewerMetadataEditor: React.FC<ContentViewerMetadataEditorPr
             <div>
               <dt className="text-[10px] text-text-muted">DOI</dt>
               <dd className="m-0 text-text truncate">
-                {doi ? (
+                {doi && safeDoiHref ? (
                   <a
-                    href={`https://doi.org/${encodeURIComponent(doi)}`}
+                    href={safeDoiHref}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="text-primary hover:underline"
@@ -386,7 +452,7 @@ export const ContentViewerMetadataEditor: React.FC<ContentViewerMetadataEditorPr
                     {doi}
                   </a>
                 ) : (
-                  '—'
+                  doi || '—'
                 )}
               </dd>
             </div>

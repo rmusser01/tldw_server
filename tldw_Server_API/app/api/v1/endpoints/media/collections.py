@@ -33,7 +33,7 @@ from tldw_Server_API.app.api.v1.schemas.media_collections import (
     QuickIngestSourceStatusResponse,
     positive_quick_ingest_media_id,
 )
-from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_CREATE, MEDIA_READ
+from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_CREATE, MEDIA_DELETE, MEDIA_READ
 from tldw_Server_API.app.core.DB_Management.Collections_DB import (
     CollectionsDatabase,
     MediaCollectionItemRow,
@@ -507,8 +507,8 @@ async def update_media_collection_item(
     summary="Delete a durable media collection",
     tags=["Media Collections"],
     dependencies=[
-        Depends(RequirePermission(MEDIA_CREATE)),
-        Depends(rbac_rate_limit("media.create")),
+        Depends(RequirePermission(MEDIA_DELETE)),
+        Depends(rbac_rate_limit("media.delete")),
     ],
 )
 async def delete_media_collection(
@@ -530,8 +530,8 @@ async def delete_media_collection(
     summary="Remove an item reference from a durable media collection",
     tags=["Media Collections"],
     dependencies=[
-        Depends(RequirePermission(MEDIA_CREATE)),
-        Depends(rbac_rate_limit("media.create")),
+        Depends(RequirePermission(MEDIA_DELETE)),
+        Depends(rbac_rate_limit("media.delete")),
     ],
 )
 async def delete_media_collection_item(

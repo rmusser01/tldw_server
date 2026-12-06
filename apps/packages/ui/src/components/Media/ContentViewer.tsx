@@ -43,7 +43,8 @@ import {
 // estimateReadingTimeMinutes moved to useContentMetadata hook
 import type { MediaNavigationTargetLike } from '@/utils/media-navigation-target'
 import { smoothScrollBehavior } from '@/utils/reduced-motion'
-import { mediaAnnotatedFilePath } from '@/services/tldw/media-paths'
+import { downloadBlob } from '@/utils/download-blob'
+import { fetchAnnotatedMediaPdf } from '@/services/tldw/media-paths'
 
 // Hooks
 import {
@@ -470,10 +471,23 @@ export function ContentViewer({
     }
   }, [onNavigate, onOpenDocumentReader, selectedMediaId])
 
-  const handleDownloadAnnotatedPdf = useCallback(() => {
-    if (!numericMediaId || typeof window === 'undefined') return
-    window.open(mediaAnnotatedFilePath(numericMediaId), '_blank', 'noopener,noreferrer')
-  }, [numericMediaId])
+  const handleDownloadAnnotatedPdf = useCallback(async () => {
+    if (!numericMediaId) return
+    try {
+      const bytes = await fetchAnnotatedMediaPdf(numericMediaId)
+      if (!bytes) {
+        throw new Error('No annotated PDF bytes returned')
+      }
+      const blob = new Blob([bytes], { type: 'application/pdf' })
+      downloadBlob(blob, `media-${numericMediaId}-annotated.pdf`)
+    } catch {
+      message.error(
+        t('review:mediaPage.annotatedPdfDownloadFailed', {
+          defaultValue: 'Could not download annotated PDF.'
+        })
+      )
+    }
+  }, [numericMediaId, t])
 
   const handleStopReadAlong = useCallback(() => {
     readAlong.stop()
@@ -1480,6 +1494,7 @@ export function ContentViewer({
                         <video
                           ref={modals.setMediaPlayerRef}
                           src={modals.embeddedMediaUrl}
+                          crossOrigin={modals.embeddedMediaUrl.startsWith('blob:') ? undefined : 'use-credentials'}
                           controls
                           preload="metadata"
                           className="w-full max-h-[45vh] rounded"
@@ -1489,6 +1504,7 @@ export function ContentViewer({
                         <audio
                           ref={modals.setMediaPlayerRef}
                           src={modals.embeddedMediaUrl}
+                          crossOrigin={modals.embeddedMediaUrl.startsWith('blob:') ? undefined : 'use-credentials'}
                           controls
                           preload="metadata"
                           className="w-full"

@@ -8,7 +8,6 @@ import hashlib
 import hmac
 import json
 import os
-import secrets
 import time
 from typing import Any
 from urllib.parse import quote
@@ -17,11 +16,9 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Resp
 from fastapi.responses import StreamingResponse
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import (
-    get_media_db_for_user,
-    managed_media_db_for_owner,
-)
+from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
+from tldw_Server_API.app.core.AuthNZ.settings import get_settings as get_auth_settings
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.Storage.storage_interface import StorageError
 import tldw_Server_API.app.core.Storage as _Storage
@@ -29,18 +26,38 @@ import tldw_Server_API.app.core.Storage as _Storage
 router = APIRouter(tags=["Media Files"])
 
 _STREAM_TOKEN_TTL_SECONDS = 300
-_EPHEMERAL_STREAM_SECRET = secrets.token_bytes(32)
+
+
+def _resolve_user_id_int(current_user: User) -> int:
+    user_id = getattr(current_user, "id_int", None)
+    if user_id is None:
+        user_id = int(getattr(current_user, "id", 0))
+    return int(user_id)
 
 
 def _get_stream_token_secret() -> bytes:
-    configured = (
-        settings.get("JWT_SECRET_KEY")
-        or os.getenv("JWT_SECRET_KEY")
-        or os.getenv("SINGLE_USER_API_KEY")
+    candidates: list[Any] = [
+        settings.get("JWT_SECRET_KEY"),
+        os.getenv("JWT_SECRET_KEY"),
+        os.getenv("SINGLE_USER_API_KEY"),
+    ]
+    try:
+        auth_settings = get_auth_settings()
+        candidates.extend(
+            [
+                getattr(auth_settings, "JWT_SECRET_KEY", None),
+                getattr(auth_settings, "SINGLE_USER_API_KEY", None),
+            ]
+        )
+    except Exception:
+        pass
+    for configured in candidates:
+        if isinstance(configured, str) and configured.strip():
+            return hashlib.sha256(f"media-stream:{configured.strip()}".encode("utf-8")).digest()
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Media stream token signing secret is not configured",
     )
-    if isinstance(configured, str) and configured.strip():
-        return hashlib.sha256(f"media-stream:{configured.strip()}".encode("utf-8")).digest()
-    return _EPHEMERAL_STREAM_SECRET
 
 
 def _create_stream_token(*, user_id: int, media_id: int, file_type: str, ttl_seconds: int = _STREAM_TOKEN_TTL_SECONDS) -> str:
@@ -57,7 +74,13 @@ def _create_stream_token(*, user_id: int, media_id: int, file_type: str, ttl_sec
     return f"{encoded}.{sig_b64}"
 
 
-def _verify_stream_token(token: str, *, expected_media_id: int, expected_file_type: str) -> int:
+def _verify_stream_token(
+    token: str,
+    *,
+    expected_media_id: int,
+    expected_file_type: str,
+    expected_user_id: int | None = None,
+) -> int:
     if not token or "." not in token:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid stream token")
     encoded, sig_b64 = token.split(".", 1)
@@ -82,6 +105,8 @@ def _verify_stream_token(token: str, *, expected_media_id: int, expected_file_ty
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Stream token scope mismatch")
     if user_id <= 0:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid stream token owner")
+    if expected_user_id is not None and user_id != int(expected_user_id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Stream token owner mismatch")
     return user_id
 
 
@@ -533,6 +558,7 @@ async def head_media_file(
     summary="Issue short-lived Range-capable stream token for media file",
 )
 async def create_media_file_stream_token(
+    response: Response,
     media_id: int = Path(..., description="The ID of the media item"),
     file_type: str = Query(
         "original",
@@ -554,11 +580,11 @@ async def create_media_file_stream_token(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"No {file_type} file available for this media item",
         )
-    user_id = getattr(current_user, "id_int", None)
-    if user_id is None:
-        user_id = int(getattr(current_user, "id", 1))
+    user_id = _resolve_user_id_int(current_user)
     token = _create_stream_token(user_id=user_id, media_id=media_id, file_type=file_type)
     stream_url = f"/api/v1/media/{media_id}/stream?token={quote(token, safe='')}&file_type={quote(file_type, safe='')}"
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
     return {
         "token": token,
         "stream_url": stream_url,
@@ -578,23 +604,29 @@ async def stream_media_file_with_token(
     file_type: str = Query("original", description="Type of file to stream"),
     range_header: str | None = Header(None, alias="Range"),
     if_none_match: str | None = Header(None, alias="If-None-Match"),
+    db: Any = Depends(get_media_db_for_user),
+    current_user: User = Depends(get_request_user),
 ):
     """Stream media bytes with HTTP Range support using a verified single-resource token."""
-    owner_user_id = _verify_stream_token(
+    current_user_id = _resolve_user_id_int(current_user)
+    _verify_stream_token(
         token,
         expected_media_id=media_id,
         expected_file_type=file_type,
+        expected_user_id=current_user_id,
     )
-    with managed_media_db_for_owner(owner_user_id) as db:
-        owner_user = User(id=owner_user_id, username=f"owner-{owner_user_id}", email="")
-        return await get_media_file(
-            media_id=media_id,
-            file_type=file_type,
-            range_header=range_header,
-            if_none_match=if_none_match,
-            db=db,
-            current_user=owner_user,
-        )
+    stream_response = await get_media_file(
+        media_id=media_id,
+        file_type=file_type,
+        range_header=range_header,
+        if_none_match=if_none_match,
+        db=db,
+        current_user=current_user,
+    )
+    stream_response.headers["Cache-Control"] = "no-store"
+    stream_response.headers["Pragma"] = "no-cache"
+    stream_response.headers["Referrer-Policy"] = "no-referrer"
+    return stream_response
 
 
 __all__ = ["router"]

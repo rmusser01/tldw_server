@@ -8,7 +8,7 @@ import {
   extractCompletedIngestJobMediaId,
   extractCompletedIngestJobPayload
 } from "@/services/tldw/ingest-job-results"
-import { MEDIA_INGEST_JOBS_EVENTS_STREAM_PATH } from '@/services/tldw/media-paths'
+import { streamMediaIngestJobEvents } from '@/services/tldw/media-paths'
 import { tldwClient } from '@/services/tldw/TldwApiClient'
 import {
   quickIngestAuthority,
@@ -231,24 +231,31 @@ export function MediaIngestJobsPanel() {
     const timer = window.setInterval(() => {
       void loadJobs()
     }, 8000)
-    let eventSource: EventSource | null = null
-    if (typeof window !== 'undefined' && typeof window.EventSource === 'function') {
-      try {
-        eventSource = new window.EventSource(MEDIA_INGEST_JOBS_EVENTS_STREAM_PATH)
-        eventSource.onmessage = () => {
-          void loadJobs()
+    const sseController = new AbortController()
+    const operation = captureHistoryOperation()
+    if (operation) {
+      const combinedSignal = operation.signal
+        ? AbortSignal.any([sseController.signal, operation.signal])
+        : sseController.signal
+      ;(async () => {
+        try {
+          for await (const chunk of streamMediaIngestJobEvents({
+            requestScope: operation.requestScope,
+            signal: combinedSignal
+          })) {
+            if (combinedSignal.aborted || !operation.isCurrent()) break
+            if (chunk.includes("data:")) {
+              void loadJobs()
+            }
+          }
+        } catch {
+          // Fall back to 8s interval polling if authenticated SSE stream is unavailable
         }
-        eventSource.onerror = () => {
-          eventSource?.close()
-          eventSource = null
-        }
-      } catch {
-        // Fallback to interval polling if EventSource cannot connect
-      }
+      })()
     }
     return () => {
       window.clearInterval(timer)
-      eventSource?.close()
+      sseController.abort()
     }
   }, [
     panelCollapsed,
@@ -256,7 +263,8 @@ export function MediaIngestJobsPanel() {
     autoRefreshEnabled,
     jobs,
     selected?.lifecycle,
-    loadJobs
+    loadJobs,
+    captureHistoryOperation
   ])
 
   const reviewSaved = async (item: RecentImport) => {

@@ -1381,7 +1381,7 @@ export const mediaMethods = {
     mediaIds: Array<number | string>,
     options?: { signal?: AbortSignal; requestScope?: ServicePromptRequestScope }
   ): Promise<{
-    items: Record<
+    progress: Record<
       string,
       {
         media_id: number
@@ -1403,7 +1403,7 @@ export const mediaMethods = {
       )
     )
     if (normalized.length === 0) {
-      return { items: {} }
+      return { progress: {} }
     }
     return await bgRequest({
       path: "/api/v1/media/progress/batch" as AllowedPath,
@@ -1605,7 +1605,12 @@ export const mediaMethods = {
 
   async verifyClaimFva(
     payload: {
-      claims: Array<{ text: string; claim_id?: number }>
+      claims: Array<{
+        text: string
+        claim_type?: string
+        span_start?: number
+        span_end?: number
+      }>
       query: string
       sources?: string[]
       top_k?: number

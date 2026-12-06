@@ -442,16 +442,23 @@ async def list_media_endpoint(
         results_per_page = _api.bounded_media_page_size(results_per_page)
         if collection_id is not None:
             collection_media_ids = _resolve_collection_media_ids(current_user, collection_id)
-            active_rows: list[dict[str, Any]] = []
-            for mid in collection_media_ids:
-                record = db.get_media_by_id(mid, include_deleted=False, include_trash=False)
-                if record:
-                    active_rows.append(dict(record))
-            total_items = len(active_rows)
-            total_pages = ceil(total_items / results_per_page) if results_per_page > 0 and total_items > 0 else 0
-            current_page = min(page, total_pages) if total_pages > 0 else 1
-            start_idx = (current_page - 1) * results_per_page
-            rows = active_rows[start_idx : start_idx + results_per_page]
+            if not collection_media_ids:
+                rows = []
+                total_items = 0
+                total_pages = 0
+                current_page = page
+            else:
+                rows, total_items = _api.search_media(
+                    db,
+                    search_query=None,
+                    media_ids_filter=collection_media_ids,
+                    page=page,
+                    results_per_page=results_per_page,
+                    include_trash=False,
+                    include_deleted=False,
+                )
+                total_pages = ceil(total_items / results_per_page) if results_per_page > 0 and total_items > 0 else 0
+                current_page = page
         else:
             rows, total_pages, current_page, total_items = _api.get_paginated_files(
                 db,
@@ -1056,56 +1063,63 @@ async def search_media_items(
         if items_data is not None:
             pass
         elif use_email_operator_bridge:
-            email_rows, total_items = db.search_email_messages(
-                query=query_text_for_match,
-                include_deleted=False,
-                limit=results_per_page,
-                offset=(page - 1) * results_per_page,
-            )
-            items_data = []
-            for row in email_rows:
-                media_id_raw = row.get("media_id")
-                try:
-                    media_id = int(media_id_raw)
-                except (TypeError, ValueError):
-                    continue
-                if allowed_collection_ids is not None and media_id not in allowed_collection_ids:
-                    continue
-                title_value = row.get("media_title") or row.get("subject") or f"Email {media_id}"
-                items_data.append(
-                    {
-                        "id": media_id,
-                        "title": str(title_value),
-                        "type": "email",
-                    }
-                )
             if allowed_collection_ids is not None:
-                total_items = len(items_data)
-        elif allowed_collection_ids is not None:
-            # Fetch bounded candidates and filter/paginate truthfully against server collection membership
-            candidate_limit = max(results_per_page * page, len(allowed_collection_ids), 200)
-            candidate_rows, _ = _api.search_media(
-                db,
-                search_query=query_text_for_match,
-                search_fields=search_params.fields,
-                media_types=search_params.media_types,
-                date_range=search_params.date_range,
-                must_have_keywords=search_params.must_have,
-                must_not_have_keywords=search_params.must_not_have,
-                sort_by=search_params.sort_by,
-                boost_fields=search_params.boost_fields,
-                page=1,
-                results_per_page=min(candidate_limit, 1000),
-                include_trash=False,
-                include_deleted=False,
-            )
-            filtered_rows = [
-                row for row in (candidate_rows or [])
-                if int(row["id"]) in allowed_collection_ids
-            ]
-            total_items = len(filtered_rows)
-            start_idx = (page - 1) * results_per_page
-            items_data = filtered_rows[start_idx : start_idx + results_per_page]
+                matched_email_items: list[dict[str, Any]] = []
+                batch_limit = 500
+                batch_offset = 0
+                while True:
+                    email_rows, raw_email_total = db.search_email_messages(
+                        query=query_text_for_match,
+                        include_deleted=False,
+                        limit=batch_limit,
+                        offset=batch_offset,
+                    )
+                    if not email_rows:
+                        break
+                    for row in email_rows:
+                        media_id_raw = row.get("media_id")
+                        try:
+                            media_id = int(media_id_raw)
+                        except (TypeError, ValueError):
+                            continue
+                        if media_id not in allowed_collection_ids:
+                            continue
+                        title_value = row.get("media_title") or row.get("subject") or f"Email {media_id}"
+                        matched_email_items.append(
+                            {
+                                "id": media_id,
+                                "title": str(title_value),
+                                "type": "email",
+                            }
+                        )
+                    batch_offset += len(email_rows)
+                    if len(email_rows) < batch_limit or (raw_email_total and batch_offset >= raw_email_total):
+                        break
+                total_items = len(matched_email_items)
+                start_idx = (page - 1) * results_per_page
+                items_data = matched_email_items[start_idx : start_idx + results_per_page]
+            else:
+                email_rows, total_items = db.search_email_messages(
+                    query=query_text_for_match,
+                    include_deleted=False,
+                    limit=results_per_page,
+                    offset=(page - 1) * results_per_page,
+                )
+                items_data = []
+                for row in email_rows:
+                    media_id_raw = row.get("media_id")
+                    try:
+                        media_id = int(media_id_raw)
+                    except (TypeError, ValueError):
+                        continue
+                    title_value = row.get("media_title") or row.get("subject") or f"Email {media_id}"
+                    items_data.append(
+                        {
+                            "id": media_id,
+                            "title": str(title_value),
+                            "type": "email",
+                        }
+                    )
         else:
             items_data, total_items = _api.search_media(
                 db,
@@ -1117,6 +1131,7 @@ async def search_media_items(
                 must_not_have_keywords=search_params.must_not_have,
                 sort_by=search_params.sort_by,
                 boost_fields=search_params.boost_fields,
+                media_ids_filter=list(allowed_collection_ids) if allowed_collection_ids is not None else None,
                 page=page,
                 results_per_page=results_per_page,
                 include_trash=False,

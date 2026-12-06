@@ -98,6 +98,7 @@ def test_batch_reading_progress_endpoint(media_db):
 
 
 def test_file_stream_token_and_range_streaming(media_db, monkeypatch):
+    monkeypatch.setenv("JWT_SECRET_KEY", "adr143-test-stream-secret-key-at-least-32-chars")
     media_id, _, _ = media_db.add_media_with_keywords(
         title="Large Podcast",
         content="Transcript content",
@@ -113,7 +114,11 @@ def test_file_stream_token_and_range_streaming(media_db, monkeypatch):
         "file_size": len(sample_bytes),
         "checksum": "abc123",
     }
-    monkeypatch.setattr(media_db, "get_media_file", lambda mid, ftype="original": fake_record if mid == media_id else None)
+    monkeypatch.setattr(
+        media_db,
+        "get_media_file",
+        lambda mid, ftype="original": fake_record if mid == media_id else None,
+    )
 
     class FakeStorage:
         async def exists(self, path: str) -> bool:
@@ -123,16 +128,10 @@ def test_file_stream_token_and_range_streaming(media_db, monkeypatch):
             yield sample_bytes[:10]
             yield sample_bytes[10:]
 
-    monkeypatch.setattr(file_ep._Storage, "get_storage_backend", lambda: FakeStorage())
-
-    from contextlib import contextmanager
-
-    @contextmanager
-    def _fake_managed_db(owner_user_id: int):
-        assert owner_user_id == 42
-        yield media_db
-
-    monkeypatch.setattr(file_ep, "managed_media_db_for_owner", _fake_managed_db)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Storage.get_storage_backend",
+        lambda: FakeStorage(),
+    )
 
     app = FastAPI()
     app.include_router(file_ep.router, prefix="/api/v1/media")
@@ -143,6 +142,7 @@ def test_file_stream_token_and_range_streaming(media_db, monkeypatch):
 
     tok_res = client.post(f"/api/v1/media/{media_id}/file-token")
     assert tok_res.status_code == 200
+    assert tok_res.headers.get("cache-control") == "no-store"
     tok_data = tok_res.json()
     assert tok_data["token"]
     assert tok_data["stream_url"].startswith(f"/api/v1/media/{media_id}/stream?token=")
@@ -153,10 +153,17 @@ def test_file_stream_token_and_range_streaming(media_db, monkeypatch):
     assert stream_res.content == sample_bytes[4:14]
     assert stream_res.headers["content-range"] == f"bytes 4-13/{len(sample_bytes)}"
     assert "inline" in stream_res.headers["content-disposition"]
+    assert stream_res.headers.get("cache-control") == "no-store"
+    assert stream_res.headers.get("referrer-policy") == "no-referrer"
 
     # Scope mismatch on another media ID -> 403
     wrong_id_res = client.get(f"/api/v1/media/{media_id + 1}/stream?token={tok_data['token']}")
     assert wrong_id_res.status_code == 403
+
+    # Owner mismatch (token issued for another user) -> 403
+    other_user_token = file_ep._create_stream_token(user_id=99, media_id=media_id, file_type="original")
+    wrong_owner_res = client.get(f"/api/v1/media/{media_id}/stream?token={other_user_token}")
+    assert wrong_owner_res.status_code == 403
 
     # Tampered token -> 401
     bad_res = client.get(f"/api/v1/media/{media_id}/stream?token=invalid.token")
@@ -166,6 +173,102 @@ def test_file_stream_token_and_range_streaming(media_db, monkeypatch):
     expired = file_ep._create_stream_token(user_id=42, media_id=media_id, file_type="original", ttl_seconds=-5)
     exp_res = client.get(f"/api/v1/media/{media_id}/stream?token={expired}")
     assert exp_res.status_code == 401
+
+
+def test_collection_delete_routes_require_media_delete_permission():
+    import inspect
+    from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_CREATE, MEDIA_DELETE
+
+    delete_paths = {
+        "/collections/{collection_id}",
+        "/collections/{collection_id}/items/{item_id}",
+    }
+    matched: dict[str, set[str]] = {}
+    for route in collections_ep.router.routes:
+        if "DELETE" in getattr(route, "methods", set()) and getattr(route, "path", None) in delete_paths:
+            required_perms: set[str] = set()
+            for dep in getattr(route, "dependencies", []):
+                fn = getattr(dep, "dependency", None)
+                if fn is None:
+                    continue
+                cv = inspect.getclosurevars(fn)
+                for val in cv.nonlocals.values():
+                    if isinstance(val, (tuple, list, set, frozenset)):
+                        for item in val:
+                            if isinstance(item, str):
+                                required_perms.add(item)
+                    elif isinstance(val, str):
+                        required_perms.add(val)
+            matched[route.path] = required_perms
+    assert set(matched.keys()) == delete_paths
+    for path, perms in matched.items():
+        assert MEDIA_DELETE in perms, f"Expected MEDIA_DELETE on DELETE {path}, got {perms}"
+        assert MEDIA_CREATE not in perms, f"Unexpected MEDIA_CREATE on DELETE {path}, got {perms}"
+
+
+def test_collection_listing_and_search_pagination_truthfulness(media_db, collections_db, monkeypatch):
+    ids = []
+    for idx in range(1, 6):
+        mid, _, _ = media_db.add_media_with_keywords(
+            title=f"Collection Paper {idx}",
+            content=f"Shared pagination keyword item {idx}",
+            media_type="pdf",
+            url=f"https://example.com/p/{idx}",
+        )
+        ids.append(mid)
+
+    col = collections_db.create_media_collection(name="Paged Set", kind="media")
+    for mid in ids[:3]:
+        collections_db.add_media_collection_item(
+            collection_id=col.id,
+            source_url=f"https://example.com/p/{mid}",
+            title=f"Item {mid}",
+            media_id=mid,
+            status="completed",
+        )
+
+    monkeypatch.setattr(CollectionsDatabase, "for_user", classmethod(lambda cls, user_id: collections_db))
+
+    app = FastAPI()
+    app.include_router(listing_ep.router, prefix="/api/v1/media")
+    app.dependency_overrides[get_media_db_for_user] = lambda: media_db
+    app.dependency_overrides[get_request_user] = _test_user
+
+    client = TestClient(app)
+
+    # Page 1 and Page 2 of GET /api/v1/media?collection_id=
+    p1 = client.get(f"/api/v1/media?collection_id={col.id}&page=1&results_per_page=2")
+    assert p1.status_code == 200
+    d1 = p1.json()
+    assert len(d1["items"]) == 2
+    assert d1["pagination"]["total_items"] == 3
+    assert d1["pagination"]["total_pages"] == 2
+
+    p2 = client.get(f"/api/v1/media?collection_id={col.id}&page=2&results_per_page=2")
+    assert p2.status_code == 200
+    d2 = p2.json()
+    assert len(d2["items"]) == 1
+    assert set([i["id"] for i in d1["items"]] + [i["id"] for i in d2["items"]]) == set(ids[:3])
+
+    # Out-of-range page must return empty items rather than clamping to last page
+    p3 = client.get(f"/api/v1/media?collection_id={col.id}&page=3&results_per_page=2")
+    assert p3.status_code == 200
+    assert p3.json()["items"] == []
+
+    # Multi-page POST /api/v1/media/search with collection_id
+    sp1 = client.post(
+        "/api/v1/media/search?page=1&results_per_page=2",
+        json={"query": "pagination", "collection_id": col.id},
+    )
+    sp2 = client.post(
+        "/api/v1/media/search?page=2&results_per_page=2",
+        json={"query": "pagination", "collection_id": col.id},
+    )
+    assert sp1.status_code == 200 and sp2.status_code == 200
+    assert sp1.json()["pagination"]["total_items"] == 3
+    assert len(sp1.json()["items"]) == 2
+    assert len(sp2.json()["items"]) == 1
+    assert set([i["id"] for i in sp1.json()["items"]] + [i["id"] for i in sp2.json()["items"]]) == set(ids[:3])
 
 
 def test_server_collection_delete_and_listing_filter(media_db, collections_db, monkeypatch):

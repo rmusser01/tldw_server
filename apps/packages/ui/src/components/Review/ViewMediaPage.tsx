@@ -435,6 +435,7 @@ const MediaPageContent: React.FC = () => {
 
   const selection = useMediaSelection({
     t, message, ownerScope,
+    initialCollectionId: initialUrlFilters.collection || null,
     displayResults: search.results,
     selected: nav.selected,
     setSelected: nav.setSelected,
@@ -445,8 +446,22 @@ const MediaPageContent: React.FC = () => {
   })
 
   useEffect(() => {
+    if (!selection.serverCollectionsLoaded) {
+      const pendingId = selection.activeCollectionId
+      if (pendingId) {
+        const parsed = Number(pendingId)
+        if (Number.isFinite(parsed) && parsed > 0) {
+          setServerCollectionFilterId(Math.trunc(parsed))
+        }
+      }
+      return
+    }
     setServerCollectionFilterId(selection.activeServerCollectionId)
-  }, [selection.activeServerCollectionId])
+  }, [
+    selection.activeCollectionId,
+    selection.activeServerCollectionId,
+    selection.serverCollectionsLoaded
+  ])
 
   // Compute display results with favorites and collection filtering
   const displayResults = useMemo(() => {
@@ -459,6 +474,9 @@ const MediaPageContent: React.FC = () => {
         (entry) => entry.id === selection.activeCollectionId
       )
       if (!collection) {
+        if (!selection.serverCollectionsLoaded && serverCollectionFilterId != null) {
+          return nextResults
+        }
         return []
       }
       // Server-backed collections are filtered truthfully across all pages on the server.
@@ -472,8 +490,10 @@ const MediaPageContent: React.FC = () => {
     selection.activeCollectionId,
     selection.favoritesSet,
     selection.mediaCollections,
+    selection.serverCollectionsLoaded,
     search.results,
-    selection.showFavoritesOnly
+    selection.showFavoritesOnly,
+    serverCollectionFilterId
   ])
 
   // Filtered navigation indices so Previous/Next & j/k always match visible displayResults

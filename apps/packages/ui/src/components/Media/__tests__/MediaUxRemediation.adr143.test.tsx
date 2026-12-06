@@ -140,19 +140,37 @@ describe('ADR-143 Media UX Remediation (Horizons 0-2)', () => {
     // One-click Listen (TTS) button
     expect(screen.getByTestId('media-listen-tts-button')).toBeInTheDocument()
 
-    // Inspector Info tab shows Embeddings readiness
+    // Inspector Info tab shows Embeddings readiness and properly encoded DOI href (preserving '/')
     await waitFor(() => {
-      expect(mocks.getMediaEmbeddingsStatus).toHaveBeenCalledWith(42)
+      expect(mocks.getMediaEmbeddingsStatus).toHaveBeenCalledWith(42, expect.objectContaining({ signal: expect.any(AbortSignal) }))
     })
     expect(await screen.findByText(/Indexed \(4\)/)).toBeInTheDocument()
+    const doiLink = screen.getByRole('link', { name: '10.1000/test' })
+    expect(doiLink).toHaveAttribute('href', 'https://doi.org/10.1000/test')
 
-    // Claims tab lazily fetches claims and supports rebuild
+    // Claims tab lazily fetches claims, supports rebuild, and omits forbidden claim_id in FVA payload
     expect(mocks.getMediaClaims).not.toHaveBeenCalled()
     fireEvent.click(screen.getByTestId('inspector-tab-claims'))
     await waitFor(() => {
-      expect(mocks.getMediaClaims).toHaveBeenCalledWith(42, { limit: 100, offset: 0 })
+      expect(mocks.getMediaClaims).toHaveBeenCalledWith(
+        42,
+        { limit: 100, offset: 0 },
+        expect.objectContaining({ signal: expect.any(AbortSignal) })
+      )
     })
     expect(await screen.findByText('Range requests reduce memory overhead.')).toBeInTheDocument()
+
+    mocks.verifyClaimFva.mockResolvedValue({ results: [{ status: 'verified', rationale: 'Matched source.' }] })
+    fireEvent.click(screen.getByRole('button', { name: /Verify \(FVA\)/i }))
+    await waitFor(() => {
+      expect(mocks.verifyClaimFva).toHaveBeenCalledWith({
+        claims: [{ text: 'Range requests reduce memory overhead.' }],
+        query: 'Research Paper PDF',
+        sources: ['media_db'],
+        top_k: 8
+      })
+    })
+    expect(mocks.verifyClaimFva.mock.calls[0][0].claims[0]).not.toHaveProperty('claim_id')
 
     fireEvent.click(screen.getByTestId('media-claims-rebuild-button'))
     await waitFor(() => {
@@ -162,6 +180,62 @@ describe('ADR-143 Media UX Remediation (Horizons 0-2)', () => {
     // Inspector drawer toggle hides and restores drawer
     fireEvent.click(screen.getByTestId('media-inspector-toggle'))
     expect(screen.queryByTestId('media-inspector-drawer')).not.toBeInTheDocument()
+  })
+
+  it('ignores stale embedding status responses when selectedMedia switches mid-flight', async () => {
+    let resolveFirst!: (value: any) => void
+    const firstPromise = new Promise((resolve) => {
+      resolveFirst = resolve
+    })
+    mocks.getMediaEmbeddingsStatus
+      .mockReturnValueOnce(firstPromise)
+      .mockResolvedValueOnce({
+        media_id: 99,
+        has_embeddings: true,
+        embedding_count: 12,
+        embedding_model: 'model-99'
+      })
+
+    const { rerender } = render(
+      <ContentViewer
+        selectedMedia={{
+          kind: 'media',
+          id: 42,
+          title: 'First Item',
+          meta: { type: 'pdf' },
+          raw: {}
+        }}
+        content="First body"
+      />
+    )
+
+    rerender(
+      <ContentViewer
+        selectedMedia={{
+          kind: 'media',
+          id: 99,
+          title: 'Second Item',
+          meta: { type: 'pdf' },
+          raw: {}
+        }}
+        content="Second body"
+      />
+    )
+
+    expect(await screen.findByText(/Indexed \(12\)/)).toBeInTheDocument()
+
+    // Resolve stale first request AFTER switching to 99; UI must remain on 99's status
+    resolveFirst({
+      media_id: 42,
+      has_embeddings: true,
+      embedding_count: 1,
+      embedding_model: 'stale-model-42'
+    })
+
+    await waitFor(() => {
+      expect(screen.getByText(/Indexed \(12\)/)).toBeInTheDocument()
+      expect(screen.queryByText(/stale-model-42/)).not.toBeInTheDocument()
+    })
   })
 
   it('wires empty-state Keyboard shortcuts button to onOpenShortcuts', () => {

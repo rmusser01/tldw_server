@@ -82,7 +82,10 @@ const resolveReferenceHref = (entry: any): string | null => {
   if (rawDoi) {
     const cleaned = rawDoi.replace(/^https?:\/\/(dx\.)?doi\.org\//i, '').replace(/^doi:/i, '').trim()
     if (cleaned) {
-      return `https://doi.org/${encodeURIComponent(cleaned)}`
+      const segments = cleaned.split('/').filter((segment) => segment.length > 0)
+      if (segments.length > 0 && !segments.some((segment) => segment === '.' || segment === '..')) {
+        return `https://doi.org/${segments.map((segment) => encodeURIComponent(segment)).join('/')}`
+      }
     }
   }
   return null
