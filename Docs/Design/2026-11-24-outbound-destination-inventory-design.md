@@ -2,7 +2,7 @@
 
 **Status:** Approved for Increment 1 planning
 **Backlog:** TASK-15670
-**ADR check:** Required. [ADR-097](../ADR/097-reviewed-outbound-destinations-and-privacy-modes.md) proposes the new release and runtime policy. [ADR-026](../ADR/026-security-outbound-egress-and-ssrf-policy.md), [ADR-030](../ADR/030-configured-local-llm-egress-policy.md), and [ADR-090](../ADR/090-configured-searx-egress-policy.md) continue to govern URL safety and narrowly scoped local endpoints. The gate fits the existing required contexts and the proposed CI tiers in [ADR-096](../ADR/096-tiered-development-and-release-ci.md).
+**ADR check:** Required. [ADR-148](../ADR/148-reviewed-outbound-destinations-and-privacy-modes.md) proposes the new release and runtime policy. [ADR-026](../ADR/026-security-outbound-egress-and-ssrf-policy.md), [ADR-030](../ADR/030-configured-local-llm-egress-policy.md), and [ADR-090](../ADR/090-configured-searx-egress-policy.md) continue to govern URL safety and narrowly scoped local endpoints. The gate fits the existing required contexts and the proposed CI tiers in [ADR-096](../ADR/096-tiered-development-and-release-ci.md).
 
 ## Goal and scope
 

@@ -1,4 +1,4 @@
-# ADR-097: Reviewed outbound destinations and privacy modes
+# ADR-148: Reviewed outbound destinations and privacy modes
 
 **Status:** Proposed
 **Date:** 2026-11-24

@@ -12,7 +12,7 @@
 
 **Backlog:** TASK-15647, dependent on TASK-15670. The earlier stage commits predate the renumbering.
 
-**ADR check:** Required. [Proposed ADR-097](../../ADR/097-reviewed-outbound-destinations-and-privacy-modes.md) covers the reviewed inventory and required checks. [ADR-026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md) governs existing URL safety. Fit the gate into the existing license-admitted contexts and preserve compatibility with the CI tiers in [proposed ADR-096](../../ADR/096-tiered-development-and-release-ci.md).
+**ADR check:** Required. [Proposed ADR-148](../../ADR/148-reviewed-outbound-destinations-and-privacy-modes.md) covers the reviewed inventory and required checks. [ADR-026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md) governs existing URL safety. Fit the gate into the existing license-admitted contexts and preserve compatibility with the CI tiers in [proposed ADR-096](../../ADR/096-tiered-development-and-release-ci.md).
 
 ## Global constraints
 
@@ -317,7 +317,7 @@ Backend scenario IDs are `inventory`, `backend-default`, and `backend-opt-in`. B
 
 ## Pre-push review follow-up
 
-ADR check — proposed ADR-097 still governs the inventory and required checks. These fixes implement that decision and require no new ADR.
+ADR check — proposed ADR-148 still governs the inventory and required checks. These fixes implement that decision and require no new ADR.
 
 | Stage | Success criteria | Verification | Status |
 | --- | --- | --- | --- |
@@ -327,11 +327,11 @@ ADR check — proposed ADR-097 still governs the inventory and required checks. 
 
 ## Hosted CI follow-up
 
-Proposed ADR-097 still governs the privacy checks. This follow-up requires no new ADR.
+Proposed ADR-148 still governs the privacy checks. This follow-up requires no new ADR.
 
 | Stage | Success criteria and tests | Status |
 | --- | --- | --- |
-| 1. Publish ADR-097 | Reproduced the missing mirror and broken strict-build link, then passed 79 docs and inventory tests. Renumbered the two outbound tasks to avoid collisions with `dev`. | Complete |
+| 1. Publish ADR-148 | Reproduced the missing mirror and broken strict-build link, then passed 79 docs and inventory tests. Renumbered the two outbound tasks to avoid collisions with `dev`. | Complete |
 | 2. Integrate `dev` | All 59 RAG and 33 chat gate test files exist, and all 1,147 RAG cases collect. The previously missing file passed with the classifier, admission and Backlog contracts, for 332 passing tests. Actionlint and the Backlog ID check passed. | Complete |
 | 3. Stabilize Chromium trace collection | A synthetic trace gap reproduced the failure. The isolated worker and its calibration passed after the fix, while incomplete app traces and unexpected WebSockets still failed. All 80 focused Python tests and the launch-options regression passed. Hosted x64 verification is pending. | Complete |
 
