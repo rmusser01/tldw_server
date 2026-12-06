@@ -35,7 +35,7 @@ describe("Chat model selector text size", () => {
     const chip = screen.getByTestId("model-selector")
     expect(chip.className).not.toMatch(/\btext-\[(?:[0-9]|10)px\]/)
     // The toolbar's 13px label token (decision [3]).
-    expect(chip).toHaveClass("text-[13px]")
+    expect(chip).toHaveClass("text-control")
     expect(screen.getByTestId("model-selector-status")).toHaveClass("sr-only")
   })
 
@@ -64,6 +64,6 @@ describe("Chat model selector text size", () => {
 
     const switchButton = screen.getByTestId("model-readiness-switch")
     expect(switchButton.className).not.toMatch(/\btext-\[(?:[0-9]|10)px\]/)
-    expect(switchButton).toHaveClass("text-[13px]", "focus-visible:ring-2", "focus-visible:ring-focus")
+    expect(switchButton).toHaveClass("text-control", "focus-visible:ring-2", "focus-visible:ring-focus")
   })
 })
