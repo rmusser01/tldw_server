@@ -89,6 +89,8 @@ This document outlines the current API design for the TL;DW Server (tldw_server)
   - The `tools` router is minimal; web/paper search live under `research` and `paper-search`.
 - Trash:
   - Soft delete exists in DBs, but a public `/api/v1/trash` surface is not exposed yet.
+  - `DELETE /api/v1/media/{media_id}/permanent` returns HTTP 204 when it deletes a trashed item. If a restore makes the item active before deletion, it stays in the library and the request returns HTTP 409. A missing or already deleted item returns HTTP 404.
+  - `POST /api/v1/media/trash/empty` counts completed deletions in `deleted_count`. If a restore makes a listed item active before deletion, the response includes its ID in `failed_ids` and increments `failed_count`.
 - LLM:
   - Text generation flows through Chat completions. `/api/v1/llm/generate` is not present.
 

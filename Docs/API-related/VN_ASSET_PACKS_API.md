@@ -199,6 +199,25 @@ unacknowledged client keys. Accepted generation batches now store a versioned
 recipe; recovery after a crash between output persistence and job completion
 remains tracked in issue #2021.
 
+Supply `slot_ids` and `variant_count` at the top level of the Start request.
+Either key inside `options` returns HTTP 422. Other options are accepted.
+
+Start, Retry, and direct uploads share the pack item limit. Each accepted
+variant occupies one place before its worker starts. A completed image keeps
+one place. Cancellation and terminal failure release unused places. A request
+that would exceed the limit returns HTTP 400. Replaying an accepted request
+with its idempotency key reuses the existing reservation.
+
+For historical batches that lack a saved recipe, the first safe fanout records
+slot IDs and counts using the persisted controls, recorded totals, owned slots,
+and any existing child jobs. It pins the queue for remaining children so
+concurrent or restarted parents share Jobs idempotency. Existing children
+remain on their original queues. Later fanout reuses those pairs. Conflicting
+evidence stops dispatch. Edits made before this first recovery can be
+indistinguishable when they preserve the recorded totals and no child job
+identifies the original slot. After a partial enqueue, a recoverable legacy
+batch retains places for dispatched work and reacquires the rest before replay.
+
 Start generation:
 
 ```bash
@@ -214,6 +233,18 @@ curl -X POST "http://127.0.0.1:8000/api/v1/vn/vn-assets/packs/1/generate" \
 ```
 
 Generation creates one parent fanout job (`vn_asset_enqueue_batch`) in the `vn_assets` domain. The parent job creates idempotent variant jobs (`vn_asset_generate_variant`) gradually, so API callers do not enqueue hundreds of child jobs directly.
+
+For older batches with recipe version 0, redelivery of a completed variant returns
+its original item and file IDs. Each batch, slot and variant index contributes at
+most one terminal outcome. Cancellation prevents in-flight work from publishing.
+For output published before these receipts existed, recovery requires one stored
+item matching the batch, slot, variant and original job. Ambiguous matches fail
+with `vn_asset_legacy_variant_ambiguous`. Historical aggregate counts are
+preserved, and rise only when confirmed distinct successes exceed the stored total.
+Pending V0 renders add an opaque `vn_render:` tag to their generated-file registration.
+If workers overlap or restart, the stored tag identifies the prompt, model and
+dimensions of the registered image. Recovery leaves those fields unknown when
+a registration has no matching tag. The tag contains no Jobs lease credentials.
 
 At acceptance, the per-user VN database freezes each selected slot's rendered
 prompt (including character and enabled world-book context), negative prompt,
@@ -281,6 +312,8 @@ pack and slot settings. Neither action guarantees byte-identical output from a
 nondeterministic provider or a mutable local model file.
 
 ## Review And Manifest
+
+In the WebUI review board, open a variant's **Preview** to inspect its image. Use **Review status** to narrow the list, then select individual items or use **Select visible**. If a review request fails, the board shows the error beside the selected items so you can retry. Use the star on an approved item to make it the preferred variant for its slot.
 
 Generated and uploaded items start as `draft`. Valid review statuses are `draft`, `approved`, `rejected`, and `hidden`.
 

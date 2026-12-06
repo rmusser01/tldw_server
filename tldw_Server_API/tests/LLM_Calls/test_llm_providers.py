@@ -680,6 +680,7 @@ class TestHuggingFaceAPI:
         mock_client = _mock_async_client()
         mock_response = Mock()
         mock_response.json = Mock(return_value=mock_files)
+        mock_response.links = {}
         mock_response.raise_for_status = Mock()
         mock_client.get = AsyncMock(return_value=mock_response)
 

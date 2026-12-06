@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 
 from tldw_Server_API.app.core.VN_Assets.constants import (
     DEFAULT_VN_ASSET_SLOT_VARIANT_LIMIT,
@@ -241,6 +241,15 @@ class VNAssetGenerationRequest(BaseModel):
     options: dict[str, Any] = Field(default_factory=dict)
     source_batch_id: int | None = Field(default=None, strict=True, ge=1)
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=160)
+
+    @field_validator("options")
+    @classmethod
+    def _require_top_level_plan_controls(cls, options: dict[str, Any]) -> dict[str, Any]:
+        """Keep output selection and count in the typed admission fields."""
+        reserved = sorted({"slot_ids", "variant_count"} & options.keys())
+        if reserved:
+            raise ValueError(f"Use top-level generation fields for {', '.join(reserved)}")
+        return options
 
 
 class VNAssetSlotPreflight(BaseModel):

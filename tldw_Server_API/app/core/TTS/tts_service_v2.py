@@ -52,7 +52,7 @@ from .adapters.pocket_tts_cpp_runtime import (
 )
 from .audio_converter import AudioConverter
 from .audio_utils import (
-    crossfade_audio,
+    crossfade_audio_parts,
     evaluate_audio_quality,
     split_text_into_chunks,
     trim_trailing_silence,
@@ -1036,8 +1036,6 @@ class TTSServiceV2:
             return False, 0, 0, 0, 0
         if not request.text:
             return False, 0, 0, 0, 0
-        if len(request.text) <= max_chars:
-            return False, 0, 0, 0, 0
         return True, target, max_chars, min_chars, crossfade_ms
 
     async def _generate_chunked_response(
@@ -1075,7 +1073,7 @@ class TTSServiceV2:
                 max_chars = min(max_chars, max_len)
         except _TTS_NONCRITICAL_EXCEPTIONS:
             pass
-        if max_chars <= 0:
+        if max_chars <= 0 or len(request.text) <= max_chars:
             return None
         if target_chars > max_chars:
             target_chars = max_chars
@@ -1221,14 +1219,7 @@ class TTSServiceV2:
         if sample_rate is None:
             sample_rate = fallback_sample_rate
 
-        merged = audio_parts[0]
-        for part in audio_parts[1:]:
-            merged = crossfade_audio(
-                merged,
-                part,
-                sample_rate=sample_rate,
-                crossfade_ms=crossfade_ms,
-            )
+        merged = crossfade_audio_parts(audio_parts, sample_rate, crossfade_ms)
 
         if check_params.get("enabled"):
             merged, metrics, warnings = self._apply_audio_quality_checks(
