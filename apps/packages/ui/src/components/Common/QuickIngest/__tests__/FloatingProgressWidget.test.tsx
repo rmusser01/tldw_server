@@ -102,6 +102,13 @@ describe("FloatingProgressWidget", () => {
     expect(screen.getByText(/Waiting for server results/)).toBeInTheDocument()
   })
 
+  it("distinguishes sources waiting for dispatch from active and failed sources", () => {
+    renderWidget({ processingStatus: "running", itemStatus: ["failed", "processing", "queued"], lifecycle: "processing" })
+    const widget = screen.getByRole("status")
+    expect(widget).toHaveTextContent("1 active")
+    expect(widget).toHaveTextContent("1 queued")
+  })
+
   it("keeps active and failed sources visible past the terminal dismissal delay", () => {
     vi.useFakeTimers()
     renderWidget({ processingStatus: "running", itemStatus: ["failed", "processing", "complete"], lifecycle: "processing" })

@@ -21,11 +21,15 @@ export type ResultItem = {
   id: string
   status: "ok" | "error"
   outcome?: ResultOutcome
+  /** The server reported a terminal cancellation for this source. */
+  cancellationConfirmed?: boolean
   url?: string
   fileName?: string
   type: string
   data?: unknown
   error?: string
+  /** HTTP status returned when a direct processing or submission request failed. */
+  httpStatus?: number
   warning?: string
   /** Whether the original file was persisted during this ingest run. */
   persisted?: boolean
@@ -145,6 +149,7 @@ export type PersistedQuickIngestTracking = {
   batchId?: string
   batchIds?: string[]
   collectionId?: string
+  planKey?: string
   plannedItemIds?: string[]
   jobIds?: number[]
   submittedItemIds?: string[]
@@ -208,6 +213,7 @@ export type QueueItemValidation = {
 export type PlaylistQueueMetadata = {
   playlistId?: string | null
   playlistTitle?: string | null
+  sourceTitle?: string
   ordinal?: number
   normalizedSourceId?: string | null
   duplicateStatus?: "new" | "duplicate_in_batch" | "duplicate_existing" | "unknown"
@@ -336,6 +342,8 @@ export type ErrorClassification =
  * Extended result item with error classification for the wizard.
  */
 export type WizardResultItem = ResultItem & {
+  /** The source's destination when submitted, even after a peer changes settings. */
+  reviewBeforeStorage?: boolean
   /** Readable extract-only payloads stay in memory for the current WebUI run. */
   omitDataOnReload?: boolean
   /** Classification of the error, if status is "error". */

@@ -6,14 +6,17 @@ from functools import partial
 from typing import Any, Awaitable, Callable
 
 from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call_async
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.LLM_Calls.adapter_registry import get_registry
+from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
 from tldw_Server_API.app.core.Workflows.adapters._common import extract_openai_content
 
 ChatFn = Callable[..., Awaitable[Any]]
 
+MAX_PROMPT_SOURCES = 12
+MAX_PROMPT_NOTES = 20
 
-def _render_sources(source_registry: list[Any], *, max_items: int = 12) -> str:
+
+def _render_sources(source_registry: list[Any], *, max_items: int = MAX_PROMPT_SOURCES) -> str:
     lines: list[str] = []
     for source in source_registry[:max_items]:
         title = getattr(source, "title", "") or "Untitled source"
@@ -24,7 +27,7 @@ def _render_sources(source_registry: list[Any], *, max_items: int = 12) -> str:
     return "\n".join(lines)
 
 
-def _render_notes(evidence_notes: list[Any], *, max_items: int = 20) -> str:
+def _render_notes(evidence_notes: list[Any], *, max_items: int = MAX_PROMPT_NOTES) -> str:
     lines: list[str] = []
     for note in evidence_notes[:max_items]:
         note_id = getattr(note, "note_id", "")
@@ -68,7 +71,9 @@ class SynthesisProvider:
             "Return a JSON object with keys: outline_sections, claims, report_sections, "
             "unresolved_questions, summary.\n"
             "Each outline section must contain title, focus_area, source_ids, note_ids.\n"
-            "Each claim must contain text, focus_area, source_ids, citations, confidence. "
+            "Each claim must contain text, focus_area, source_ids, citations, supporting_note_ids, confidence. "
+            "Use supporting_note_ids for the evidence notes supporting this particular claim. "
+            "Give an array of note IDs from its focus area and cited sources, or [] if there is no supporting note. "
             "Confidence must be a JSON number between 0 and 1, never a qualitative label.\n"
             "Each report section must contain title and markdown, both strings. "
             "source_ids and note_ids must be arrays of strings; "
@@ -93,13 +98,7 @@ class SynthesisProvider:
             **extensions,
         )
         choices = response.get("choices") if isinstance(response, dict) else None
-        if (
-            isinstance(choices, list)
-            and choices
-            and isinstance(choices[0], dict)
-            and choices[0].get("finish_reason") == "content_filter"
-        ):
-            raise LLMPolicyRefusal("Output violates moderation policy")  # not synthesis text
+        raise_if_content_filtered(response)  # refused (ours or the provider's): not synthesis text
         if (
             isinstance(choices, list)
             and choices

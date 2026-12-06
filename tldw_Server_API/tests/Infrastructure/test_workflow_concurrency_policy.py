@@ -23,18 +23,28 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 
-# The required checks: the set whose runs must collapse together.
+# The required checks: the set whose runs must collapse together. Since TASK-15788 one orchestrator,
+# required-checks.yml, runs the former gate workflows as lanes inside its own run, so its group
+# collapses them all.
 TARGET_WORKFLOWS = (
     "ci.yml",
-    "backend-required.yml",
-    "coverage-required.yml",
-    "frontend-required.yml",
+    "required-checks.yml",
     "security-required.yml",
-    "e2e-required.yml",
     "frontend-ux-gates.yml",
-    "pre-commit.yml",
     "pypi-package.yml",
     "sbom.yml",
+)
+# The orchestrator's lanes. A called workflow's own concurrency group would only add a second,
+# competing one, and a group equal to its caller's deadlocks the run.
+LANE_WORKFLOWS = (
+    "backend-required.yml",
+    "frontend-required.yml",
+    "security-lane.yml",
+    "coverage-required.yml",
+    "e2e-required.yml",
+    "container-build-check.yml",
+    "frontend-e2e-tiers.yml",
+    "pre-commit.yml",
 )
 
 # How each trigger names the pull request a run belongs to. These are GitHub's
@@ -155,3 +165,10 @@ def test_required_workflows_agree_on_one_identity_expression() -> None:
         "will not collapse together:\n"
         + "\n".join(f"  {name}: {identity}" for name, identity in sorted(identities.items()))
     )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("name", LANE_WORKFLOWS)
+def test_a_lane_has_no_concurrency_group_of_its_own(name: str) -> None:
+    assert "concurrency" not in _workflow(name), f"{name} runs inside required-checks.yml's run and group"
+    assert "workflow_call" in _triggers(name)

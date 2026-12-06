@@ -41,6 +41,7 @@ export type PersistedQuickIngestTracking = {
   batchId?: string
   batchIds?: string[]
   collectionId?: string
+  planKey?: string
   plannedItemIds?: string[]
   retryItems?: ConferenceRetryRequestItem[]
   jobIds?: number[]
@@ -308,6 +309,7 @@ const sanitizeTracking = (
       (batchIds.length > 0 ? batchIds[batchIds.length - 1] : undefined),
     batchIds: batchIds.length > 0 ? batchIds : undefined,
     collectionId: tracking.collectionId?.trim() || undefined,
+    planKey: typeof tracking.planKey === "string" ? tracking.planKey.trim() || undefined : undefined,
     plannedItemIds: plannedItemIds.length > 0 ? plannedItemIds : undefined,
     retryItems: Array.isArray(tracking.retryItems)
       ? tracking.retryItems.map((item) => ({
@@ -362,6 +364,7 @@ const mergeTracking = (
     batchId: next.batchId || base.batchId,
     batchIds: [...(base.batchIds || []), ...(next.batchIds || [])],
     collectionId: next.collectionId || base.collectionId,
+    planKey: next.planKey || base.planKey,
     retryItems: next.retryItems || base.retryItems,
     plannedItemIds: [
       ...(base.plannedItemIds || []),
@@ -636,13 +639,16 @@ const sanitizeSession = (
   const customBasePreset = isCustomBasePreset(session.customBasePreset)
     ? session.customBasePreset
     : DEFAULT_PRESET
+  // Older wizards let a running import persist an editable draft step.
+  const restoreProcessingStep = session.lifecycle === "processing" && session.tracking &&
+    session.processingState?.status === "running" && session.currentStep < 4
 
   return {
     id: session.id || generateSessionId(),
     authorityKey: session.authorityKey,
     visibility: session.visibility === "hidden" ? "hidden" : "visible",
     lifecycle: session.lifecycle || "draft",
-    currentStep: session.currentStep || 1,
+    currentStep: restoreProcessingStep ? 4 : session.currentStep || 1,
     queueItems: sanitizeQueueItems(session.queueItems),
     selectedPreset: session.selectedPreset || DEFAULT_PRESET,
     customBasePreset,
@@ -697,10 +703,11 @@ const buildPersistedState = (
   if (storedSession) {
     storedSession.results = storedSession.results.map(result => {
       if (!result.omitDataOnReload) return result
-      const { data, omitDataOnReload: _omit, ...receipt } = result
+      const { data, ...receipt } = result
       if (result.status === "error" || result.outcome === "skipped") {
-        const { extraction_failures, errors, db_message } = extractCompletedIngestJobPayload(data) ?? {}
-        return { ...receipt, data: { extraction_failures, errors, db_message } }
+        const { code, extraction_failures, errors, db_message } = extractCompletedIngestJobPayload(data) ?? {}
+        const accountLocked = result.status === "error" && result.httpStatus === 423 && code === "account_locked"
+        return { ...receipt, data: { extraction_failures, errors, db_message, code: accountLocked ? code : undefined } }
       }
       return receipt
     })

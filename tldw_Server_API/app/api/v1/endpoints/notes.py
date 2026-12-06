@@ -1659,6 +1659,12 @@ def _extract_json_note_rows(payload: Any) -> list[dict[str, Any]]:
 
 
 def _normalize_import_note_row(row: dict[str, Any], fallback_title: str | None = None) -> dict[str, Any]:
+    """Normalize one JSON row while preserving the intent of its keyword fields.
+
+    Default exports leave membership unspecified. A missing or null top-level
+    value falls back to historical `metadata.keywords`. An empty list requests
+    removal of existing links.
+    """
     raw_id = row.get("id")
     note_id = str(raw_id).strip() if raw_id is not None else None
     if note_id == "":
@@ -1668,10 +1674,10 @@ def _normalize_import_note_row(row: dict[str, Any], fallback_title: str | None =
     raw_content = row.get("content")
     content = "" if raw_content is None else str(raw_content)
 
+    raw_keywords = row.get("keywords")
     metadata = row.get("metadata")
-    metadata_keywords = metadata.get("keywords") if isinstance(metadata, dict) else None
-    keywords_provided = ("keywords" in row) or (metadata_keywords is not None)
-    keywords = _normalize_import_keywords(row.get("keywords", metadata_keywords))
+    if raw_keywords is None and isinstance(metadata, dict):
+        raw_keywords = metadata.get("keywords")
 
     if not title:
         title = _normalize_keyword_text(fallback_title)
@@ -1699,8 +1705,8 @@ def _normalize_import_note_row(row: dict[str, Any], fallback_title: str | None =
         "id": note_id,
         "title": title[:255],
         "content": content,
-        "keywords": keywords,
-        "keywords_provided": keywords_provided,
+        "keywords": _normalize_import_keywords(raw_keywords),
+        "keywords_provided": raw_keywords is not None,
     }
 
 
@@ -3660,17 +3666,20 @@ async def export_notes_post(
                                 detail="CSV export is available at /api/v1/notes/export.csv")
 
         results: list[dict[str, Any]] = []
+        try:
+            fetched = db.get_notes_by_ids(note_ids) if note_ids else []
+        except _NOTES_NONCRITICAL_EXCEPTIONS as fetch_err:
+            logger.debug(f"Batch note fetch failed during export: {fetch_err}")
+            fetched = []
+        fetched_by_id = {str(nd.get("id")): nd for nd in fetched}
         for nid in note_ids:
-            try:
-                nd = db.get_note_by_id(note_id=nid)
-                if not nd:
-                    continue
-                if include_keywords:
-                    nd["keywords"] = []
-                results.append(nd)
-            except _NOTES_NONCRITICAL_EXCEPTIONS as fetch_err:
-                logger.debug(f"Skipping note ID '{nid}' during export: {fetch_err}")
+            nd = fetched_by_id.get(str(nid))
+            if not nd:
                 continue
+            item = dict(nd)
+            if include_keywords:
+                item["keywords"] = []
+            results.append(item)
 
         if include_keywords and results:
             _attach_keywords_bulk(db, results)
@@ -3723,17 +3732,20 @@ async def export_notes_post_csv(
         include_keywords = bool(payload.include_keywords)
 
         results: list[dict[str, Any]] = []
+        try:
+            fetched = db.get_notes_by_ids(note_ids) if note_ids else []
+        except _NOTES_NONCRITICAL_EXCEPTIONS as fetch_err:
+            logger.debug(f"Batch note fetch failed during CSV export: {fetch_err}")
+            fetched = []
+        fetched_by_id = {str(nd.get("id")): nd for nd in fetched}
         for nid in note_ids:
-            try:
-                nd = db.get_note_by_id(note_id=nid)
-                if not nd:
-                    continue
-                if include_keywords:
-                    nd["keywords"] = []
-                results.append(nd)
-            except _NOTES_NONCRITICAL_EXCEPTIONS as fetch_err:
-                logger.debug(f"Skipping note ID '{nid}' during CSV export: {fetch_err}")
+            nd = fetched_by_id.get(str(nid))
+            if not nd:
                 continue
+            item = dict(nd)
+            if include_keywords:
+                item["keywords"] = []
+            results.append(item)
 
         if include_keywords and results:
             _attach_keywords_bulk(db, results)
@@ -4850,6 +4862,10 @@ async def list_conversation_keyword_links_endpoint(
         _: None = Depends(rbac_rate_limit("notes.list")),
 ):
     try:
+        # Normalize Query-default objects to ints when invoked outside FastAPI
+        # (direct/test calls receive the Query instances as defaults).
+        limit = int(getattr(limit, "default", limit))
+        offset = int(getattr(offset, "default", offset))
         try:
             allowed, meta = await rate_limiter.check_user_rate_limit(int(current_user.id), "notes.list")
         except _NOTES_NONCRITICAL_EXCEPTIONS:
@@ -4871,20 +4887,15 @@ async def list_conversation_keyword_links_endpoint(
 
         links: list[dict[str, Any]] = []
         if conversation_ids:
-            for conversation_id in conversation_ids:
-                kw_rows = db.get_keywords_for_conversation(conversation_id=conversation_id)
-                for kw in kw_rows:
-                    kw_id = kw.get("id") if isinstance(kw, dict) else None
-                    if kw_id is None:
-                        continue
-                    links.append(
-                        {
-                            "conversation_id": conversation_id,
-                            "keyword_id": int(kw_id),
-                        }
-                    )
-            total = len(links)
-            links = links[offset: offset + limit]
+            rows = db.list_conversation_keyword_links_for_ids(conversation_ids, limit, offset)
+            links = [
+                {
+                    "conversation_id": str(row["conversation_id"]),
+                    "keyword_id": int(row["keyword_id"]),
+                }
+                for row in rows
+            ]
+            total = int(db.count_conversation_keyword_links_for_ids(conversation_ids))
         else:
             rows = db.list_conversation_keyword_links(limit, offset)
             links = [
@@ -5893,7 +5904,7 @@ async def upload_note_attachment(
         _reject_inactive_attachment_dataset(dataset_id)
         attachment_dir = _get_note_attachments_dir(current_user.id, note_id, create=True)
         target_path = _resolve_unique_attachment_path(attachment_dir, safe_file_name)
-        target_path.write_bytes(payload)
+        await asyncio.to_thread(target_path.write_bytes, payload)
         legacy_content_type = file.content_type or mimetypes.guess_type(target_path.name)[0]
         uploaded_at = datetime.now(timezone.utc)
         _write_attachment_metadata(

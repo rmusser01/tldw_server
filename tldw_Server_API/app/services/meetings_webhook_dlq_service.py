@@ -9,6 +9,7 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.DB_Management.Meetings_DB import MeetingsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.http_client import RetryPolicy, afetch
@@ -156,6 +157,8 @@ async def run_meetings_webhook_dlq_worker(stop_event: asyncio.Event | None = Non
             for db_path, user_id in targets:
                 if stop.is_set():
                     break
+                if await blocked_owners.owner_blocked_async(user_id):
+                    continue
 
                 cache_key = (str(db_path), str(user_id))
                 db = db_instances.get(cache_key)

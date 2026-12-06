@@ -865,18 +865,14 @@ async def update_data_table_content(
             name_key = name.lower()
             if name_key in seen_names:
                 raise InputError("duplicate_column_name")
-            source_column_id = (col.column_id or "").strip()
-            if source_column_id:
-                if source_column_id in seen_ids:
-                    raise InputError("duplicate_column_id")
-                seen_ids.add(source_column_id)
-            # Always generate new IDs to avoid unique constraint collisions on soft-deleted columns.
-            column_id = str(uuid.uuid4())
+            column_id = (col.column_id or "").strip() or str(uuid.uuid4())
+            if column_id in seen_ids:
+                raise InputError("duplicate_column_id")
+            seen_ids.add(column_id)
             seen_names.add(name_key)
             columns_payload.append(
                 {
                     "column_id": column_id,
-                    "source_column_id": source_column_id or None,
                     "name": name,
                     "type": col.type,
                     "description": col.description,
@@ -887,6 +883,7 @@ async def update_data_table_content(
 
         rows_payload: list[dict[str, Any]] = []
         seen_row_indexes: set[int] = set()
+        seen_row_ids: set[str] = set()
         for idx, row in enumerate(req.rows or []):
             if not isinstance(row, dict):
                 raise InputError("row_payload_invalid")
@@ -901,17 +898,13 @@ async def update_data_table_content(
             for column in columns_payload:
                 col_id = column["column_id"]
                 col_name = column["name"]
-                source_id = column.get("source_column_id")
-                if source_id and source_id in row_payload:
-                    value = row_payload.get(source_id)
-                elif col_id in row_payload:
+                if col_id in row_payload:
                     value = row_payload.get(col_id)
                 elif col_name in row_payload:
                     value = row_payload.get(col_name)
                 else:
                     value = None
                 row_json[col_id] = value
-            row_id = row.get("row_id") if isinstance(row.get("row_id"), str) else None
             row_index = row.get("row_index", idx)
             try:
                 row_index = int(row_index) if row_index is not None else idx
@@ -920,9 +913,15 @@ async def update_data_table_content(
             if row_index in seen_row_indexes:
                 raise InputError("duplicate_row_index")
             seen_row_indexes.add(row_index)
+            row_id = row.get("row_id")
+            if not isinstance(row_id, str) or not row_id:
+                row_id = str(uuid.uuid4())
+            if row_id in seen_row_ids:
+                raise InputError("duplicate_row_id")
+            seen_row_ids.add(row_id)
             rows_payload.append(
                 {
-                    "row_id": row_id or str(uuid.uuid4()),
+                    "row_id": row_id,
                     "row_index": row_index,
                     "row_json": row_json,
                 }

@@ -106,7 +106,7 @@ describe("SourceDetailPage", () => {
       isPending: false
     })
     hookMocks.useReattachIngestionSourceItemMutation.mockReturnValue({
-      mutateAsync: vi.fn(async () => ({ id: "501" })),
+      mutate: vi.fn(),
       isPending: false
     })
   })
@@ -141,7 +141,7 @@ describe("SourceDetailPage", () => {
   it("shows detached items and allows reattach without hiding degraded state", async () => {
     const reattachMutate = vi.fn(async () => ({ id: "501" }))
     hookMocks.useReattachIngestionSourceItemMutation.mockReturnValue({
-      mutateAsync: reattachMutate,
+      mutate: reattachMutate,
       isPending: false
     })
 

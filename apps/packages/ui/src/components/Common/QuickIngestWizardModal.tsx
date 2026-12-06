@@ -8,8 +8,11 @@ import { buildKnowledgeMediaScopePath } from "@/utils/knowledge-scope-handoff"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { type ConferenceRetryRequestItem,
   buildConferenceRetryRequestItems,
+  hasConferenceCollectionMetadata,
+  UNDISPATCHED_PLAN_SOURCE,
   resolveConferenceDuplicatePolicy,
 } from "@/services/tldw/conference-collections"
+import { resolveIngestUrlType } from "@/services/tldw/media-routing"
 import {
   completedIngestJobIndicatesFailure,
   completedIngestJobIndicatesSkipped,
@@ -57,9 +60,10 @@ import { IngestWizardStepper } from "./QuickIngest/IngestWizardStepper"
 import { ProcessingStep } from "./QuickIngest/ProcessingStep"
 import { ReviewStep } from "./QuickIngest/ReviewStep"
 import { WizardConfigureStep } from "./QuickIngest/WizardConfigureStep"
-import { WizardResultsStep } from "./QuickIngest/WizardResultsStep"
+import { WizardResultsStep, type ReviewDraftReceipt } from "./QuickIngest/WizardResultsStep"
 import { WebIngestDraft } from "./QuickIngest/WebIngestDraft"
 import {
+  createQuickIngestId,
   DUPLICATE_SKIP_MESSAGE,
   isDbMessageDuplicate,
 } from "./QuickIngest/constants"
@@ -68,8 +72,8 @@ import {
   DEFAULT_PRESETS,
   type PresetMap,
 } from "./QuickIngest/presets"
-import { getEligibleQueueItems, restoreQueueFile } from "./QuickIngest/queue-items"
-import { canRetryWizardResult, getSavedMediaIds } from "./QuickIngest/result-actions"
+import { classifyQueueItems, getEligibleQueueItems, restoreQueueFile } from "./QuickIngest/queue-items"
+import { canRetryWizardResult, canStartNewAttempt, getSavedMediaIds } from "./QuickIngest/result-actions"
 import type {
   CommonOptions,
   ConferenceBatchMetadata,
@@ -116,7 +120,7 @@ type QuickIngestRequestPayload = {
     id: string
     name: string
     type?: string
-    directFile: File
+    directFile?: File
     defaults?: TypeDefaults
     conferenceOverride?: ConferenceItemMetadataOverride
   }>
@@ -127,6 +131,8 @@ type QuickIngestRequestPayload = {
   fileDefaults: TypeDefaults
   conferenceBatchMetadata?: ConferenceBatchMetadata | null
   conferenceRetry?: { collectionId: string; items: ConferenceRetryRequestItem[] }
+  planKey?: string
+  expectedCollectionId?: string
   __quickIngestSessionId?: string
 }
 
@@ -240,6 +246,7 @@ const normalizeWizardResult = (
   return {
     id,
     status: derivedStatus,
+    cancellationConfirmed: item.cancellationConfirmed === true,
     outcome:
       isDuplicate
         ? "skipped"
@@ -251,6 +258,7 @@ const normalizeWizardResult = (
     type: String(item.type || "item"),
     data: item.data,
     error,
+    httpStatus: item.httpStatus,
     warning: derivedStatus === "ok"
       ? extractCompletedIngestJobWarning(item.data) || item.warning
       : undefined,
@@ -293,6 +301,7 @@ const preserveConfirmedCancellation = (
       ...result,
       status: "error",
       outcome: "cancelled",
+      cancellationConfirmed: true,
       error: "Cancelled by user.",
       mediaId: null,
       persisted: false,
@@ -636,7 +645,8 @@ const buildResultSummaryFromState = (
 }
 
 const buildInitialWizardState = (
-  session: QuickIngestSessionRecord
+  session: QuickIngestSessionRecord,
+  oneScreen: boolean
 ): IngestWizardState => ({
   currentStep: session.currentStep,
   // A restored correction has already visited Results and can submit its retry.
@@ -651,7 +661,10 @@ const buildInitialWizardState = (
     : null,
   firstSourceAddMode: session.firstSourceAddMode ?? null,
   processingState: session.processingState,
-  results: session.results,
+  // Older receipts recorded the destination only on the session. Capture it before editing a retry.
+  results: oneScreen ? session.results.map(item => item.reviewBeforeStorage === undefined
+    ? { ...item, reviewBeforeStorage: session.presetConfig.reviewBeforeStorage && !item.omitDataOnReload }
+    : item) : session.results,
   conferenceBatchMetadata: session.conferenceBatchMetadata ?? null,
   isMinimized:
     session.visibility === "hidden" && session.lifecycle === "processing",
@@ -806,6 +819,7 @@ const buildResultsFromReattachedJobs = (
     return {
       id: item?.id || `reattached-${job.jobId}`,
       status: resultStatus,
+      cancellationConfirmed: jobStatus === "cancelled",
       outcome: isDuplicate
         ? ("skipped" as const)
         : resultStatus === "ok"
@@ -1001,6 +1015,8 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
   const activeSessionIdRef = useRef<string | null>(null)
   const resultsRef = useRef(results)
   const hasStartedRunRef = useRef(false)
+  const restoredPlanRun = useRef(currentStep === 4 && session.lifecycle === "processing" && session.tracking?.planKey
+    ? session.tracking : null)
   const runStartedAtRef = useRef<number | null>(null)
   const cancelledSessionIdsRef = useRef<Set<string>>(new Set())
   const cancelRequestedRef = useRef(false)
@@ -1016,10 +1032,11 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
   )
   const retryRequestsRef = useRef<ConferenceRetryRequestItem[]>(session.tracking?.retryItems ?? (session.tracking?.durableMode === "durable_collection" ? buildConferenceRetryRequestItems(results) : []))
   const retryCollectionIdRef = useRef<string | undefined>(session.tracking?.collectionId)
+  const eligibility = useMemo(() => classifyQueueItems(queueItems), [queueItems])
   const validQueueItems = useMemo(
     () =>
-      getEligibleQueueItems(queueItems).filter(item => (!retryIds || retryIds.includes(item.id)) && !results.some(result => result.id === item.id && result.status === "ok")),
-    [queueItems, retryIds, results]
+      eligibility.eligible.filter(item => (!retryIds || retryIds.includes(item.id)) && !results.some(result => result.id === item.id && result.status === "ok")),
+    [eligibility, retryIds, results]
   )
   const trackedQueueItems = useMemo(
     () => resolveTrackedQueueItems(queueItems, session.tracking),
@@ -1027,9 +1044,11 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
   )
   const replacementItems = useMemo(() => {
     if (!presetConfig.storeRemote || presetConfig.reviewBeforeStorage) return []
-    if (presetConfig.common.overwrite_existing) return validQueueItems
-    return validQueueItems.filter(item =>
-      resolveConferenceDuplicatePolicy(item.playlist?.duplicateStatus, item.conferenceOverride?.duplicatePolicy, item.processAgain).forceOverwrite)
+    return validQueueItems.filter(item => {
+      if (item.url && resolveIngestUrlType(item.url, mapDetectedTypeToEntryType(item.detectedType)) === "html") return false
+      const policy = resolveConferenceDuplicatePolicy(item.playlist?.duplicateStatus, item.conferenceOverride?.duplicatePolicy, item.processAgain)
+      return policy.shouldSubmitJob && (presetConfig.common.overwrite_existing || policy.forceOverwrite)
+    })
   }, [presetConfig, validQueueItems])
   const requiresReplacementReview = replacementItems.length > 0
   const trackedJobIdsByItem = useMemo(() => {
@@ -1048,6 +1067,9 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
   }, [queueItems, session.tracking])
   const initialTrackedQueueItemsRef = useRef(trackedQueueItems)
   const itemProgressRef = useRef(processingState.perItemProgress)
+  const remainingPlanProgress = useRef<ItemProgress[]>([])
+  const checkingPlan = useRef<AbortController | null>(null)
+  useEffect(() => () => checkingPlan.current?.abort(), [])
   itemProgressRef.current = processingState.perItemProgress
   const initialElapsedRef = useRef(state.processingState.elapsed)
   const persistedTrackingRef = useRef(session.tracking)
@@ -1354,8 +1376,11 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
       const extractOnly = oneScreen && !presetConfig.storeRemote && !presetConfig.reviewBeforeStorage
       const confirmedResults = incoming.map((item) => {
         const result = preserveConfirmedCancellation(item, cancelledItemIdsRef.current)
-        return extractOnly && result.data != null
-          ? { ...result, omitDataOnReload: true } : result
+        if (!oneScreen) return result
+        return {
+          ...result, reviewBeforeStorage: presetConfig.reviewBeforeStorage,
+          ...(extractOnly && result.data != null ? { omitDataOnReload: true } : {}),
+        }
       })
       const next = mergeWizardResults(resultsRef.current, confirmedResults)
       resultsRef.current = next
@@ -1389,15 +1414,14 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
       syncElapsed()
       const resolvedIds = new Set([...resultsRef.current, ...incomingResults].map(item => item.id))
       applyResults([...incomingResults, ...buildFailureResults(validQueueItems.filter(item => !resolvedIds.has(item.id)), "The server returned no result for this input. Review the source and try again.", "failed", retryRequestsRef.current.length ? retryRequestsRef.current : persistedTrackingRef.current?.retryItems)])
-      updateProcessingState({
-        status: nextStatus,
-        estimatedRemaining: 0,
-      })
+      const unconfirmed = remainingPlanProgress.current.some(item => !resultsRef.current.some(result => result.id === item.id))
+      if (unconfirmed) markInterrupted(INGEST_JOB_STATUS_INTERRUPTED)
+      updateProcessingState({ status: unconfirmed ? "error" : nextStatus, estimatedRemaining: 0 })
       hasStartedRunRef.current = false
       activeSessionIdRef.current = null
       goNext()
     },
-    [applyResults, goNext, syncElapsed, updateProcessingState, validQueueItems]
+    [applyResults, goNext, markInterrupted, syncElapsed, updateProcessingState, validQueueItems]
   )
 
   const finalizeFailure = useCallback(
@@ -1492,11 +1516,11 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
 
   const markRunActive = useCallback(() => {
     runStartedAtRef.current = Date.now()
-    updateProcessingState({ bulkStop: undefined, perItemProgress: validQueueItems.map(item => ({
-      id: item.id, status: "processing", progressPercent: 0,
-      currentStage: "Waiting for server result", estimatedRemaining: 0,
-    })) })
-  }, [updateProcessingState, validQueueItems])
+    updateProcessingState({ bulkStop: undefined, perItemProgress: [...remainingPlanProgress.current, ...validQueueItems.map<ItemProgress>(item => ({
+      id: item.id, status: oneScreen ? "queued" : "processing", progressPercent: 0,
+      currentStage: oneScreen ? "" : "Waiting for server result", estimatedRemaining: 0,
+    }))] })
+  }, [oneScreen, updateProcessingState, validQueueItems])
 
   const handleRuntimeMessage = useCallback(
     (message: QuickIngestRuntimeMessage) => {
@@ -1612,6 +1636,13 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
         requestPayload.conferenceRetry = { collectionId: retryCollectionIdRef.current, items: retryRequestsRef.current }
       }
 
+      const resumedPlan = session.tracking?.planKey === session.id
+      if (oneScreen && requestPayload.storeRemote && !requestPayload.processOnly && (resumedPlan ||
+          (!requestPayload.conferenceRetry && hasConferenceCollectionMetadata(state.conferenceBatchMetadata, validQueueItems)))) {
+        requestPayload.planKey = session.id
+        if (resumedPlan) requestPayload.expectedCollectionId = session.tracking?.collectionId
+      }
+
       const providerWarning = getQuickIngestAnalysisProviderWarning({
         common: requestPayload.common,
         advancedValues: requestPayload.advancedValues,
@@ -1670,6 +1701,8 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
       markProcessingTracking({
         mode: sessionId.startsWith("qi-direct-") ? "webui-direct" : "extension-runtime",
         sessionId,
+        planKey: requestPayload.planKey,
+        collectionId: requestPayload.expectedCollectionId,
         ...(requestPayload.conferenceRetry
           ? {
               collectionId: requestPayload.conferenceRetry.collectionId,
@@ -1771,6 +1804,10 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
     presetConfig.storeRemote,
     presetConfig.typeDefaults,
     state.conferenceBatchMetadata,
+    oneScreen,
+    session.id,
+    session.tracking?.planKey,
+    session.tracking?.collectionId,
     goToStep,
     restore,
     showSession,
@@ -1790,13 +1827,22 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
       if (session.tracking.mode !== "webui-direct" || canReattachDirectJobs) {
         return
       }
+      if (restoredPlanRun.current && !hasStartedRunRef.current) {
+        // Let hydration publish its initial running snapshot before recording the interruption.
+        queueMicrotask(() => {
+          if (!restoredPlanRun.current || !operation.isCurrent()) return
+          restoredPlanRun.current = null
+          finalizeStatusInterruption([])
+        })
+        return
+      }
       if (processingState.bulkStop && !hasStartedRunRef.current) {
         finalizeStatusInterruption([])
         return
       }
     }
     void startRun()
-  }, [currentStep, processingState.status, processingState.bulkStop, session.lifecycle, session.tracking, startRun, finalizeStatusInterruption])
+  }, [currentStep, processingState.status, processingState.bulkStop, session.lifecycle, session.tracking, startRun, finalizeStatusInterruption, operation])
 
   // Modal title with item count
   const modalTitle = useMemo(() => {
@@ -1868,7 +1914,11 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
 
   const beginRetry = useCallback((ids: string[]) => {
     if (!ids.length) return
+    checkingPlan.current?.abort()
+    checkingPlan.current = null
     setRetryIds(ids)
+    remainingPlanProgress.current = session.lifecycle === "interrupted" && session.tracking?.planKey
+      ? itemProgressRef.current.filter(item => !ids.includes(item.id) && !resultsRef.current.some(result => result.id === item.id)) : []
     const selected = resultsRef.current.filter(item => ids.includes(item.id))
     const requests = session.tracking?.durableMode === "durable_collection"
       ? buildConferenceRetryRequestItems(selected) : []
@@ -1884,7 +1934,9 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
     // A reload before acknowledgment must never reattach the previous attempt's jobs.
     markProcessingTracking({
       mode: "webui-direct",
-      sessionId: `qi-direct-retry-${crypto.randomUUID()}`,
+      sessionId: `qi-direct-retry-${createQuickIngestId()}`,
+      planKey: session.tracking?.planKey,
+      ...(session.tracking?.planKey ? { collectionId: retryCollectionIdRef.current } : {}),
       startedAt: Date.now(),
       ...(retryCollectionIdRef.current && requests.length ? {
         collectionId: retryCollectionIdRef.current, retryItems: requests, durableMode: "durable_collection" as const,
@@ -1894,14 +1946,14 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
       status: "running",
       bulkStop: undefined,
       correctionItemIds: undefined,
-      perItemProgress: ids.map(id => ({
-        id, status: "queued", progressPercent: 0, currentStage: "", estimatedRemaining: 0,
-      })),
+      perItemProgress: [...remainingPlanProgress.current, ...ids.map(id => ({
+        id, status: "queued" as const, progressPercent: 0, currentStage: "", estimatedRemaining: 0,
+      }))],
       elapsed: 0,
       estimatedRemaining: 0,
     })
     goToStep(4)
-  }, [goToStep, markProcessingTracking, session.tracking, setResults, updateProcessingState])
+  }, [goToStep, markProcessingTracking, session.lifecycle, session.tracking, setResults, updateProcessingState])
 
   // Quick-process callback for AddContentStep (skip to processing with defaults)
   const handleQuickProcess = useCallback(() => {
@@ -1983,10 +2035,10 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
     (itemIds: string[], requests?: ConferenceRetryRequestItem[]) => {
       if (!operation.isCurrent() || !isOnlineForIngest || isCheckingConnection) return
       const requested = new Set(requests?.map(item => item.resultId) ?? itemIds)
-      const failed = resultsRef.current.filter(item => requested.has(item.id) && canRetryWizardResult(item, queueItems))
+      const failed = resultsRef.current.filter(item => requested.has(item.id) && canRetryWizardResult(item, eligibility))
       beginRetry(failed.map(item => item.id))
     },
-    [beginRetry, isCheckingConnection, isOnlineForIngest, operation, queueItems]
+    [beginRetry, isCheckingConnection, isOnlineForIngest, operation, eligibility]
   )
 
   const handleReattach = useCallback((id: string, file: File) => {
@@ -1994,6 +2046,14 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
     const mismatch = qi("wizard.results.reattachMismatch", "Choose the original file with the same name and size.")
     setQueueItems(queueItems.map(item => item.id === id ? restoreQueueFile(item, file, "upload", mismatch) : item))
   }, [operation, qi, queueItems, setQueueItems])
+
+  const handleStartNewAttempt = useCallback((id: string) => {
+    if (!operation.isCurrent() || !isOnlineForIngest || isCheckingConnection) return
+    const item = resultsRef.current.find(result => result.id === id)
+    if (item && canStartNewAttempt(item, eligibility, session.tracking?.durableMode === "durable_collection")) {
+      beginRetry([id])
+    }
+  }, [beginRetry, isCheckingConnection, isOnlineForIngest, operation, eligibility, session.tracking?.durableMode])
 
   const handleCorrectItems = useCallback((ids: string[], repairSource = false) => {
     if (!operation.isCurrent()) return
@@ -2046,20 +2106,34 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
       throw error
     }
   }, [navigateInPlace, onClose, operation, qi])
-  const [reviewError, setReviewError] = useState<string | null>(null)
-  const [reviewRetry, setReviewRetry] = useState(0)
-  const reviewSourceKey = useMemo(() => JSON.stringify(results.filter(item => item.status === "ok").map(item => item.id).sort()), [results])
-  const [draftBatch, setDraftBatch] = useState<{ batchId: string; count: number; sourceKey: string } | null>(null)
+  // A failed-only retry can change destination while retaining earlier Media
+  // saves and in-memory extractions alongside the new draft candidates.
+  const reviewResults = useMemo(() => results.filter(item => item.status === "ok" && (
+    !oneScreen || (item.reviewBeforeStorage && !item.omitDataOnReload && item.outcome !== "skipped" && !getSavedMediaIds([item]).length)
+  )), [oneScreen, results])
+  const reviewSourceKey = useMemo(() => reviewResults.length
+    ? JSON.stringify(reviewResults.map(item => item.id).sort()) : null, [reviewResults])
+  const [draftOutcome, setDraftOutcome] = useState<(
+    | { status: "saved"; batchId: string; count: number }
+    | { status: "empty" }
+    | { status: "failed"; error: string }
+  ) & { sourceKey: string } | null>(null)
+  const currentDraftOutcome = draftOutcome?.sourceKey === reviewSourceKey ? draftOutcome : null
   const reviewCreationRef = useRef<{ sourceKey: string; promise: ReturnType<typeof createReviewDraftsFromResults> } | null>(null)
+  const retryDraftWrite = useCallback(() => {
+    if (!operation.isCurrent()) return
+    reviewCreationRef.current = null
+    setDraftOutcome(null)
+  }, [operation])
   useEffect(() => {
-    if (!open || currentStep !== 5 || !presetConfig.reviewBeforeStorage || (!oneScreen && reviewWasOpened()) || draftBatch?.sourceKey === reviewSourceKey || !results.some(item => item.status === "ok")) return
+    if (!open || currentStep !== 5 || (!oneScreen && (!presetConfig.reviewBeforeStorage || reviewWasOpened())) || currentDraftOutcome || !reviewSourceKey) return
     if (reviewCreationRef.current?.sourceKey !== reviewSourceKey) {
-      setReviewError(null)
       const files = new Map<string, File>()
       for (const item of queueItems) if (item.file) files.set(item.id, item.file)
       const promise = createReviewDraftsFromResults({
-        results, files, operation,
+        results: reviewResults, files, operation,
         batchId: "quick-ingest-review:" + session.id,
+        requireReviewableContent: oneScreen,
         processingOptions: {
           perform_analysis: Boolean(presetConfig.common.perform_analysis),
           perform_chunking: Boolean(presetConfig.common.perform_chunking),
@@ -2073,19 +2147,35 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
     // currently open wizard may publish its completion to the UI.
     let cancelled = false
     void reviewCreationRef.current.promise.then(batch => {
-      if (cancelled || !operation.isCurrent() || !batch) return
+      if (cancelled || !operation.isCurrent()) return
       if (oneScreen) {
-        setDraftBatch({ batchId: batch.batchId, count: batch.draftIds.length, sourceKey: reviewSourceKey })
+        setDraftOutcome(batch?.draftIds.length
+          ? { status: "saved", batchId: batch.batchId, count: batch.draftIds.length, sourceKey: reviewSourceKey }
+          : { status: "empty", sourceKey: reviewSourceKey })
         return
       }
-      if (reviewWasOpened()) return
+      if (!batch || reviewWasOpened()) return
       markReviewOpened()
       navigate("/content-review?batch=" + encodeURIComponent(batch.batchId), releaseReviewOpened)
     }).catch(error => {
-      if (!cancelled && operation.isCurrent()) setReviewError(error instanceof Error ? error.message : "Failed to save review drafts.")
+      if (!cancelled && operation.isCurrent()) setDraftOutcome({
+        status: "failed", sourceKey: reviewSourceKey,
+        error: error instanceof Error ? error.message : "Failed to save review drafts.",
+      })
     })
     return () => { cancelled = true }
-  }, [currentStep, draftBatch, navigate, oneScreen, open, operation, presetConfig, queueItems, results, reviewRetry, reviewSourceKey, session.id, reviewWasOpened, markReviewOpened, releaseReviewOpened])
+  }, [currentStep, currentDraftOutcome, navigate, oneScreen, open, operation, presetConfig, queueItems, reviewResults, reviewSourceKey, session.id, reviewWasOpened, markReviewOpened, releaseReviewOpened])
+
+  const reviewDrafts = useMemo<ReviewDraftReceipt | undefined>(() => {
+    if (!oneScreen || !reviewSourceKey) return undefined
+    if (currentDraftOutcome?.status === "empty") return { status: "empty" }
+    if (!currentDraftOutcome) return { status: "pending" }
+    if (currentDraftOutcome.status === "failed") return { status: "failed", onRetry: retryDraftWrite }
+    return {
+      status: "saved", count: currentDraftOutcome.count,
+      onOpen: () => navigate("/content-review?batch=" + encodeURIComponent(currentDraftOutcome.batchId)),
+    }
+  }, [oneScreen, reviewSourceKey, currentDraftOutcome, retryDraftWrite, navigate])
 
   const handleSearchKnowledge = useCallback(
     (mediaIds: number[]) => {
@@ -2158,6 +2248,57 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
     [navigate, operation]
   )
 
+  const [planCheckFailed, setPlanCheckFailed] = useState(false)
+  const [missingPlanSources, setMissingPlanSources] = useState<string[]>([])
+  const checkInterruptedPlan = useCallback(async (ids: string[]) => {
+    if (checkingPlan.current || !operation.isCurrent() || session.tracking?.planKey !== session.id) return
+    const controller = new AbortController()
+    const isCurrentCheck = () => {
+      const live = useQuickIngestSessionStore.getState().session
+      return !controller.signal.aborted && operation.isCurrent() && live?.id === session.id && live.lifecycle === "interrupted" &&
+        live.tracking?.sessionId === session.tracking?.sessionId
+    }
+    checkingPlan.current = controller
+    setPlanCheckFailed(false)
+    setMissingPlanSources([])
+    try {
+      const selected = queueItems.filter(item => ids.includes(item.id))
+      const payload = buildQuickIngestPayload(selected, state.conferenceBatchMetadata, {
+        ...presetConfig.common, storeRemote: true, reviewBeforeStorage: false, typeDefaults: presetConfig.typeDefaults,
+      })
+      // A receipt lookup needs only the stable source identity, including after native bytes were released.
+      for (const item of selected) {
+        if (!item.url && !payload.files.some(file => file.id === item.id)) payload.files.push({ id: item.id,
+          name: item.fileName || "upload", type: item.mimeType, conferenceOverride: item.conferenceOverride })
+      }
+      const trackingUpdates: PersistedQuickIngestTracking[] = []
+      const response = await submitQuickIngestBatch({ ...payload, planKey: session.id, checkPlanOnly: true, expectedCollectionId: session.tracking.collectionId,
+        __quickIngestSessionId: session.tracking.sessionId, requestScope: operation.requestScope,
+        signal: AbortSignal.any([operation.signal, controller.signal]), assertCurrent: operation.assertCurrent,
+        onTrackingMetadata: tracking => { trackingUpdates.push(tracking) },
+      })
+      if (!isCurrentCheck()) return
+      setMissingPlanSources(response.missingPlanSourceIds ?? [])
+      setPlanCheckFailed(Boolean(response.statusCheckUnavailable || !response.ok))
+      for (const tracking of trackingUpdates) markProcessingTracking(tracking)
+      const confirmed = (response.results ?? []).map(item => normalizeWizardResult(
+        (item.data as { code?: string } | undefined)?.code === UNDISPATCHED_PLAN_SOURCE
+          ? { ...item, error: qi("web.planReadySuggestion", "Retry to submit it to the original collection.") } : item
+      )).filter((item): item is WizardResultItem => Boolean(item))
+      applyResults(confirmed)
+      if (response.ok && !response.interruptedItemIds?.length && !response.interruptedJobIds?.length) {
+        updateProcessingState({ status: "complete", estimatedRemaining: 0 })
+      } else {
+        markInterrupted(INGEST_JOB_STATUS_INTERRUPTED)
+      }
+    } catch {
+      if (isCurrentCheck()) setPlanCheckFailed(true)
+    } finally {
+      if (checkingPlan.current === controller) checkingPlan.current = null
+    }
+  }, [applyResults, markProcessingTracking, markInterrupted, operation, presetConfig, qi, queueItems, session.id, session.tracking,
+    state.conferenceBatchMetadata, updateProcessingState])
+
   const interruption = useMemo(() => {
     if (!oneScreen || session.lifecycle !== "interrupted") return
     const activeIds = new Set([
@@ -2174,10 +2315,25 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
       lastProgress: processingState.perItemProgress.find(progress => progress.id === item.id),
     }))
     const tracking = session.tracking
+    const setupSources = !tracking?.collectionId ? sources : sources.filter(source => missingPlanSources.includes(source.id))
     return {
       sources,
       onCheckMedia: () => navigate("/media"),
-      onCheckStatus: tracking?.mode === "webui-direct" && sources.some(source => source.jobIds.length > 0)
+      checkError: planCheckFailed ? qi("web.planCheckFailed", "Could not refresh the collection source status.") : null,
+      onResumeSetup: tracking?.planKey === session.id && setupSources.length ? () => {
+        if (!operation.isCurrent() || checkingPlan.current) return
+        setPlanCheckFailed(false)
+        const ids = new Set(setupSources.map(source => source.id))
+        const eligible = getEligibleQueueItems(queueItems).filter(item => ids.has(item.id))
+        const missing = queueItems.filter(item => ids.has(item.id) && !eligible.some(ready => ready.id === item.id))
+        if (missing.length) applyResults(buildFailureResults(missing, qi("web.reattachToResumeSetup", "Reattach the original file to retry collection setup."), "failed")
+          .map(item => ({ ...item, data: { code: UNDISPATCHED_PLAN_SOURCE } })))
+        if (eligible.length) beginRetry(eligible.map(item => item.id))
+        else if (setupSources.length === sources.length) updateProcessingState({ status: "complete", estimatedRemaining: 0 })
+      } : undefined,
+      onCheckStatus: tracking?.planKey === session.id && sources.length
+        ? () => { void checkInterruptedPlan(sources.map(source => source.id)) }
+        : tracking?.mode === "webui-direct" && sources.some(source => source.jobIds.length > 0)
         ? () => {
           if (!operation.isCurrent()) return
           markProcessingTracking(tracking)
@@ -2186,7 +2342,8 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
         } : undefined,
     }
   }, [oneScreen, session.lifecycle, session.tracking, trackedJobIdsByItem, processingState.perItemProgress,
-    queueItems, results, navigate, operation, markProcessingTracking, updateProcessingState, goToStep])
+    queueItems, results, navigate, operation, markProcessingTracking, updateProcessingState, goToStep, session.id, checkInterruptedPlan,
+    planCheckFailed, missingPlanSources, applyResults, beginRetry, qi])
 
   // Render the current step
   const stepContent = useMemo(() => {
@@ -2247,10 +2404,10 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
               <div role="alert">{INGEST_JOB_STATUS_INTERRUPTED}</div>
             )}
             {navigationError && <div role="alert">{navigationError}</div>}
-            {reviewError && (
+            {!oneScreen && currentDraftOutcome?.status === "failed" && (
               <div role="alert">
-                <p>{reviewError}</p>
-                <Button onClick={() => { reviewCreationRef.current = null; setReviewRetry(value => value + 1) }}>
+                <p>{currentDraftOutcome.error}</p>
+                <Button onClick={retryDraftWrite}>
                   {qi("reviewDraftsRetry", "Retry saving review drafts")}
                 </Button>
               </div>
@@ -2258,10 +2415,7 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
             <WizardResultsStep
             oneScreen={oneScreen}
             interruption={interruption}
-            reviewDrafts={oneScreen && draftBatch?.sourceKey === reviewSourceKey && draftBatch.count > 0 ? {
-              count: draftBatch.count,
-              onOpen: () => navigate("/content-review?batch=" + encodeURIComponent(draftBatch.batchId)),
-            } : undefined}
+            reviewDrafts={reviewDrafts}
             onClose={onClose}
             onIngestMore={handleIngestMore}
             onOpenMedia={handleOpenMedia}
@@ -2269,6 +2423,7 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
             onOpenWorkspace={handleOpenWorkspace}
             onOpenCollection={handleOpenCollection}
             onRetryItems={handleRetryItems}
+            onStartNewAttempt={oneScreen && !interruption && isOnlineForIngest && !isCheckingConnection ? handleStartNewAttempt : undefined}
             onCorrectItems={handleCorrectItems}
             onReattach={handleReattach}
             onReviewSavedItems={handleReviewSavedItems}
@@ -2281,14 +2436,13 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
   }, [
     connectionRecoveryMessage,
     oneScreen,
-    draftBatch,
-    reviewSourceKey,
+    reviewDrafts,
+    retryDraftWrite,
     replacementItems,
     requestStop,
     interruption,
-    navigate,
     currentStep,
-    reviewError,
+    currentDraftOutcome,
     navigationError,
     qi,
     handleCancelAll,
@@ -2301,6 +2455,7 @@ const WizardModalContent: React.FC<WizardModalContentProps> = ({
     handleOpenMedia,
     handleOpenCollection,
     handleRetryItems,
+    handleStartNewAttempt,
     handleCorrectItems,
     handleReattach,
     handleReviewSavedItems,
@@ -2427,7 +2582,7 @@ export const QuickIngestWizardModal: React.FC<QuickIngestWizardModalProps> = ({
       liveQueueRef.current = null
       return undefined
     }
-    const initial = buildInitialWizardState(session)
+    const initial = buildInitialWizardState(session, oneScreen)
     const live = liveQueueRef.current
     if (
       !live ||
@@ -2449,7 +2604,7 @@ export const QuickIngestWizardModal: React.FC<QuickIngestWizardModalProps> = ({
           : item
       })
     }
-  }, [authorityKey, session])
+  }, [authorityKey, session, oneScreen])
   const boundSessionId = session?.id
   const reviewHandoffKey = JSON.stringify([authorityKey, boundSessionId, generation])
   // Keep the receipt outside the provider's openRevision remount.
@@ -2513,7 +2668,7 @@ export const QuickIngestWizardModal: React.FC<QuickIngestWizardModalProps> = ({
 
   if (!authorityKey || !session || !initialState) return null
 
-  const providerKey = `${session.id}:${openRevision}`
+  const providerKey = JSON.stringify([authorityKey, session.id, generation, openRevision])
 
   return (
     <IngestWizardProvider

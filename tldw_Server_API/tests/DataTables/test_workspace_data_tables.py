@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.tests.DataTables.test_data_tables_jobs_integration import _run_worker_once
+from tldw_Server_API.tests.helpers.gateway_routing import route_gateway_adapters
 
 ROOT = "/api/v1/workspaces/workspace-a/research-data-tables"
 NATIVE = "/api/v1/data-tables"
@@ -73,7 +74,7 @@ def owner(tmp_path, monkeypatch, data_tables_app_factory):
         assert provider == "ollama"
         return Adapter()
 
-    monkeypatch.setattr(jobs_worker, "_get_adapter", adapter)
+    route_gateway_adapters(monkeypatch, adapter)
     jobs_worker._MEDIA_DB_CACHE.clear()
     request = {
         "operation_id": "studio-table-1",
@@ -214,3 +215,29 @@ def test_worker_refuses_a_media_revision_changed_after_admission(owner, revision
 
     asyncio.run(invoke())
     assert owner.calls == []
+
+
+def test_workspace_generation_enforces_gateway_policy_and_llm_call_root(owner, monkeypatch):
+    from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_call_context
+
+    observed_users = []
+
+    class FilteredAdapter:
+        def chat(self, _request, **_kwargs):
+            observed_users.append(current_llm_call_context().user_id)
+            return {"choices": [{"finish_reason": "content_filter", "message": {"content": ""}}]}
+
+    route_gateway_adapters(monkeypatch, lambda _provider: FilteredAdapter())
+    reply = owner.client.post(ROOT, json=owner.request)
+    assert reply.status_code == 202, reply.text
+    job_id = reply.json()["job_id"]
+
+    async def invoke():
+        job = owner.jobs.acquire_next_job(domain="data_tables", queue="default", worker_id="policy-check", lease_seconds=30)
+        assert job["id"] == job_id
+        with pytest.raises(jobs_worker.DataTablesJobError, match="llm_policy_refused") as exc_info:
+            await jobs_worker._handle_job(job, owner.jobs)
+        assert exc_info.value.retryable is False
+
+    asyncio.run(invoke())
+    assert observed_users == [1]

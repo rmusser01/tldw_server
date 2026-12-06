@@ -14,6 +14,24 @@ How to apply changes
 - Edit `tldw_Server_API/Config_Files/config.txt` and restart the server.
 - Some modules cache settings at import; prefer restart after edits.
 
+## Migrating provider credentials
+
+Run either command from the repository root. Use `--config-dir PATH` to select another directory containing `config.txt` and `.env`.
+
+```sh
+python tldw_Server_API/Config_Files/migrate_config.py --dry-run
+python tldw_Server_API/Config_Files/migrate_config.py
+python tldw_Server_API/Config_Files/migrate_api_keys.py --remove-from-config
+```
+
+Both commands fill empty dotenv assignments and preserve existing values that already match. The general command asks before overwriting a conflicting value. The focused command leaves conflicts in place unless you pass `--force`. Local credentials use `[Local-API]`, with `[API]` supported for older configurations. An explicitly configured process environment takes precedence at runtime.
+
+A copy leaves credentials in the original INI and any backups. On POSIX, the scripts publish new files and backups with mode `0600`. Each backup name is unique. The general command writes backups under `backups/` unless you pass `--no-backup`. The focused command places its backups alongside the source. Keep these files private when restoring or moving them.
+
+Explicit cleanup reopens the published dotenv file and redacts only source entries that remain equivalent without relying on the migration process's environment. A failed source update can leave both copies intact. Correct the reported problem and repeat cleanup. If the destination changes while a confirmation is pending, rerun the command to review the new settings. A dry run writes no files.
+
+The INI reader preserves percent signs, quoted characters and inline hashes in credentials. Values that the runtime cannot represent literally, including a NUL or a dotenv variable expansion, are reported by setting name before publication.
+
 ---
 
 ## Diagnostics

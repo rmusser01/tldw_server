@@ -28,7 +28,7 @@ export const useWatchlistsQuery = <T>(
   resource: string,
   params: unknown,
   queryFn: QueryFunction<T>,
-  options?: Pick<UseQueryOptions<T>, "enabled" | "refetchInterval" | "refetchIntervalInBackground" | "gcTime">
+  options?: Pick<UseQueryOptions<T>, "enabled" | "refetchInterval" | "refetchIntervalInBackground" | "gcTime" | "placeholderData">
 ) => {
   const generation = useWatchlistsAccountGeneration()
   return useQuery({
@@ -46,6 +46,27 @@ export const useSetWatchlistsQueryData = () => {
   return useCallback(<T>(resource: string, params: unknown, update: (data: T | undefined) => T | undefined) => {
     if (generation !== getWatchlistsAccountGeneration()) return
     client.setQueryData<T>(queryKey(generation, resource, params), update)
+  }, [client, generation])
+}
+
+export const useCancelWatchlistsQuery = () => {
+  const client = useQueryClient()
+  const generation = useWatchlistsAccountGeneration()
+  return useCallback((resource: string, params: unknown) => {
+    if (generation !== getWatchlistsAccountGeneration()) return
+    return client.cancelQueries({ queryKey: queryKey(generation, resource, params), exact: true })
+  }, [client, generation])
+}
+
+export const useRefreshWatchlistsQuery = () => {
+  const client = useQueryClient()
+  const generation = useWatchlistsAccountGeneration()
+  return useCallback(async (resource: string, params: unknown, { exact = true } = {}) => {
+    if (generation !== getWatchlistsAccountGeneration()) return
+    const filter = { queryKey: queryKey(generation, resource, params), exact }
+    await client.cancelQueries(filter)
+    if (generation !== getWatchlistsAccountGeneration()) return
+    await client.invalidateQueries(filter)
   }, [client, generation])
 }
 

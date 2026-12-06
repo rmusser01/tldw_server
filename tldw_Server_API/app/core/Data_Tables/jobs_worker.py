@@ -66,18 +66,27 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_media_source_projection,
 )
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
-from tldw_Server_API.app.core.exceptions import ChatAPIError, ChatModelNotAvailableError, DataTablesJobError
+from tldw_Server_API.app.core.exceptions import (
+    ChatAPIError,
+    ChatModelNotAvailableError,
+    DataTablesJobError,
+    LLMPolicyRefusal,
+)
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
-from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int
-from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env as _jobs_manager
-from tldw_Server_API.app.core.LLM_Calls.adapter_registry import get_registry
+from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int, jobs_manager_from_env as _jobs_manager
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import resolve_provider_model
 from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
-from tldw_Server_API.app.core.LLM_Calls.gateway import validate_provider_model_selection
+from tldw_Server_API.app.core.LLM_Calls.gateway import (
+    has_provider_adapter,
+    perform_chat_api_call,
+    validate_provider_model_selection,
+)
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key
 from tldw_Server_API.app.core.LLM_Calls.provider_model_inventory import has_model_listing
+from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
+from tldw_Server_API.app.core.Usage.llm_roots import llm_call_root
 from tldw_Server_API.app.core.LLM_Calls.structured_output import (
     StructuredOutputNoPayloadError,
     StructuredOutputOptions,
@@ -276,15 +285,7 @@ def _resolve_model(provider: str, model: str | None, app_config: dict[str, Any])
     return resolve_provider_model(canonical_provider_name(provider), app_config)
 
 
-def _get_adapter(provider: str) -> Any:
-    registry = get_registry()
-    adapter = registry.get_adapter(provider)
-    if adapter is None:
-        raise ChatConfigurationError(provider=provider, message="LLM adapter unavailable.")
-    return adapter
-
-
-def workspace_table_route(provider: str, model: str) -> tuple[Any, dict[str, Any]]:
+def workspace_table_route(provider: str, model: str) -> dict[str, Any]:
     """Qualify the exact server-managed route used by Workspace Table jobs."""
     if usage_quotas_enabled():
         raise DataTablesJobError("metered_workspace_table_route_unavailable", retryable=False)
@@ -292,7 +293,8 @@ def workspace_table_route(provider: str, model: str) -> tuple[Any, dict[str, Any
     try:
         override = capture_provider_override_call_snapshot(provider)
         override.enforce(model, require_model=True)
-        adapter = _get_adapter(provider)
+        if not has_provider_adapter(provider):
+            raise ChatConfigurationError(provider=provider, message="LLM adapter unavailable.")
         api_key, _ = resolve_provider_api_key(provider)
         if provider_requires_api_key(provider) and not api_key:
             raise DataTablesJobError("server_provider_credentials_required", retryable=False)
@@ -309,7 +311,7 @@ def workspace_table_route(provider: str, model: str) -> tuple[Any, dict[str, Any
         raise DataTablesJobError("workspace_table_model_unavailable", retryable=False) from None
     except ChatAPIError:
         raise DataTablesJobError("workspace_table_provider_unavailable", retryable=False) from None
-    return adapter, request
+    return request
 
 
 def read_workspace_table_media(db: Any, media_id: int, version: int, owner: str) -> tuple[str, str]:
@@ -330,13 +332,22 @@ def _read_admitted_workspace_source(
     revision = source.get("media_version")
     if source_type != "document" or type(revision) is not int or revision < 1:
         raise DataTablesJobError("workspace_table_source_changed", retryable=False)
-    text, fingerprint = read_workspace_table_media(db, int(source_id), revision, owner)
+    try:
+        owner_int = int(owner)
+    except (TypeError, ValueError):
+        raise DataTablesJobError("invalid_media_owner", retryable=False) from None
+    if owner_int <= 0 or str(owner_int) != owner:
+        raise DataTablesJobError("invalid_media_owner", retryable=False)
+    try:
+        media_id = int(source_id)
+    except (TypeError, ValueError):
+        raise DataTablesJobError("invalid_media_id", retryable=False) from None
+    with scoped_context(user_id=owner_int, is_admin=False):
+        text, fingerprint = read_workspace_table_media(db, media_id, revision, owner)
     retrieval_params = source.get("retrieval_params_json")
     if not isinstance(retrieval_params, dict) or retrieval_params.get("workspace_source_sha256") != fingerprint:
         raise DataTablesJobError("workspace_table_source_changed", retryable=False)
     return text, retrieval_params
-
-
 def _truncate_text(text: str, limit: int) -> str:
     if limit <= 0 or len(text) <= limit:
         return text
@@ -1000,7 +1011,11 @@ async def _generate_table_payload(
         if workspace_provider is not None:
             if model is None:
                 raise DataTablesJobError("workspace_table_model_unavailable", retryable=False)
-            adapter, route = workspace_table_route(workspace_provider, model)
+            route = workspace_table_route(workspace_provider, model)
+            call_provider = canonical_provider_name(workspace_provider)
+            call_api_key = route["api_key"]
+            model_to_use = route["model"]
+            app_config = route["app_config"]
         else:
             app_config = load_and_log_configs() or {}
             try:
@@ -1012,18 +1027,23 @@ async def _generate_table_payload(
                 raise DataTablesJobError(code, retryable=code == "credential_store_unavailable") from None
             if model_to_use is None:
                 raise ChatConfigurationError(provider=provider, message="Model is required for provider.")
-            adapter = _get_adapter(provider)
-            route = {"api_key": api_key, "model": model_to_use, "app_config": app_config}
-        return adapter.chat(
-            {
-                "messages": messages_payload,
-                **route,
-                "temperature": _LLM_TEMPERATURE,
-                "max_tokens": _LLM_MAX_TOKENS,
-                "response_format": response_format,
-            },
+            call_provider = provider
+            call_api_key = api_key
+        # The gateway runs the moderation hooks, quota and model validation (surface data_tables.generation).
+        response = perform_chat_api_call(
+            api_provider=call_provider,
+            messages=messages_payload,
+            api_key=call_api_key,
+            model=model_to_use,
+            temperature=_LLM_TEMPERATURE,
+            max_tokens=_LLM_MAX_TOKENS,
+            response_format=response_format,
+            app_config=app_config,
             timeout=timeout,
+            llm_surface="data_tables.generation",
         )
+        raise_if_content_filtered(response)  # a refused answer is never parsed into a table
+        return response
 
     start = time.time()
     loop = asyncio.get_running_loop()
@@ -1036,6 +1056,9 @@ async def _generate_table_payload(
     except asyncio.TimeoutError as exc:
         jm.update_job_progress(job_id, progress_percent=55.0, progress_message="llm_timeout")
         raise DataTablesJobError("llm_timeout", retryable=True) from exc
+    except LLMPolicyRefusal:
+        # The same prompt is refused again: the table fails, never re-queued.
+        raise DataTablesJobError("llm_policy_refused", retryable=False) from None
     logger.info(
         "data_tables worker: LLM call completed in {:.1f}ms",
         (time.time() - start) * 1000.0,
@@ -1047,6 +1070,20 @@ async def _generate_table_payload(
         raise DataTablesJobError("llm_payload_invalid", retryable=False)
 
     return payload_obj
+
+
+def _build_column_records(columns: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {
+            "column_id": str(uuid.uuid4()),
+            "name": col["name"],
+            "type": col["type"],
+            "description": col.get("description"),
+            "format": col.get("format"),
+            "position": idx,
+        }
+        for idx, col in enumerate(columns)
+    ]
 
 
 @owns_chacha_checkouts
@@ -1274,10 +1311,14 @@ async def _handle_job(job: dict[str, Any], jm: JobManager) -> dict[str, Any]:
             db.update_data_table(table_id, status="cancelled", last_error=None, owner_user_id=user_id, expected_generation_job=generation_job, expected_version=expected_version)
             return {"cancelled": True, "table_id": table_id}
 
-        if workspace_provider is None:
-            payload_obj = await _generate_table_payload(jm, job_id, model, llm_prompt)
-        else:
-            payload_obj = await _generate_table_payload(jm, job_id, model, llm_prompt, workspace_provider=workspace_provider)
+        # The job owner is the LLM user: their moderation overlay and quota apply (the default executor carries it).
+        with llm_call_root(user_id):
+            if workspace_provider is None:
+                payload_obj = await _generate_table_payload(jm, job_id, model, llm_prompt)
+            else:
+                payload_obj = await _generate_table_payload(
+                    jm, job_id, model, llm_prompt, workspace_provider=workspace_provider
+                )
 
         raw_columns = payload_obj.get("columns") or payload_obj.get("schema")
         raw_rows = payload_obj.get("rows") or payload_obj.get("data") or payload_obj.get("records")
@@ -1295,18 +1336,7 @@ async def _handle_job(job: dict[str, Any], jm: JobManager) -> dict[str, Any]:
         if len(rows) > max_rows:
             rows = rows[:max_rows]
 
-        column_records: list[dict[str, Any]] = []
-        for idx, col in enumerate(columns):
-            column_records.append(
-                {
-                    "column_id": str(uuid.uuid4()),
-                    "name": col["name"],
-                    "type": col["type"],
-                    "description": col.get("description"),
-                    "format": col.get("format"),
-                    "position": idx,
-                }
-            )
+        column_records = _build_column_records(columns)
 
         row_records: list[dict[str, Any]] = []
         for idx, row in enumerate(rows):

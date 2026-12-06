@@ -82,6 +82,7 @@ Central data stores and database abstractions for content, prompts, notes, evalu
   - Postgres content mode: ensure `tldw_Server_API/app/core/DB_Management/backends/pg_rls_policies.py` and `validate_postgres_content_backend()` cover new tables and policies.
 - Coding Patterns:
   - Use context managers for transactions; rely on `DatabaseBackend.transaction()` or module-provided helpers.
+  - Use `MediaDatabase.read_transaction()` for related reads such as a count and its page. On SQLite these share a deferred snapshot while other connections can write in WAL mode. Keep read-modify-write operations in `MediaDatabase.transaction()` so they reserve the writer slot before reading. A nested read uses the outer transaction.
   - Prefer backend-agnostic helpers (`tldw_Server_API/app/core/DB_Management/backends/query_utils.py`, `tldw_Server_API/app/core/DB_Management/backends/fts_translator.py`) and avoid dialect-specific SQL unless guarded.
   - Do not store secrets or PII; never build SQL from untrusted strings.
 - Tests:

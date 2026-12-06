@@ -280,6 +280,7 @@ class UpdateEvaluationRequest(BaseModel):
     """Update evaluation request"""
     description: Optional[str] = Field(None, max_length=1000)
     eval_spec: Optional[EvaluationSpec] = Field(None)
+    dataset_id: Optional[str] = Field(None, description="ID of the dataset to attach. Send null to detach it.")
     metadata: Optional[EvaluationMetadata] = Field(None)
 
 

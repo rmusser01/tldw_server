@@ -85,6 +85,12 @@ class CSRFTokenManager:
         self.excluded_paths = {
             "/api/v1/auth/login",  # Login needs to work without existing token
             "/api/v1/auth/refresh",  # Token refresh
+            # Mailed-link routes: called before any session exists, with no ambient
+            # credential; each acts only on the token or address in its own body.
+            "/api/v1/auth/magic-link/request",
+            "/api/v1/auth/magic-link/verify",
+            "/api/v1/auth/forgot-password",
+            "/api/v1/auth/reset-password",
             "/api/v1/health",  # Health checks
             "/docs",  # API documentation
             "/openapi.json",  # OpenAPI schema

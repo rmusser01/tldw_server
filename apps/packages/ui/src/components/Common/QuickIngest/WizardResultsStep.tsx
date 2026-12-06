@@ -12,7 +12,7 @@ import {
   BookOpen,
   Download,
 } from "lucide-react"
-import { canPasteQueueItem, getQueueItemExclusionReason, getEligibleQueueItems } from "./queue-items"
+import { canPasteQueueItem, classifyQueueItems } from "./queue-items"
 import type { ItemProgress, WizardQueueItem, WizardResultItem } from "./types"
 import { getExtractedSourceText } from "./processing-results"
 import { ExtractedTextViewer } from "./ExtractedTextViewer"
@@ -20,6 +20,7 @@ import { shouldKeepOriginalFile } from "@/services/tldw/media-routing"
 import {
   buildConferenceFailedResultExportText,
   buildConferenceRetryRequestItems,
+  UNDISPATCHED_PLAN_SOURCE,
   type ConferenceRetryRequestItem,
 } from "@/services/tldw/conference-collections"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
@@ -31,6 +32,7 @@ import { sanitizeServerErrorMessage } from "@/utils/server-error-message"
 import {
   canOpenMedia,
   canRetryWizardResult,
+  canStartNewAttempt,
   getSavedMediaIds,
   GENERIC_SKIPPED_MESSAGE,
   LIBRARY_DUPLICATE_SKIP_MESSAGE,
@@ -42,16 +44,25 @@ import {
 // Props
 // ---------------------------------------------------------------------------
 
+export type ReviewDraftReceipt =
+  | { status: "pending" }
+  | { status: "saved"; count: number; onOpen: () => void }
+  | { status: "empty" }
+  | { status: "failed"; onRetry: () => void }
+
 type WizardResultsStepProps = {
   oneScreen?: boolean
-  reviewDrafts?: { count: number; onOpen: () => void }
+  reviewDrafts?: ReviewDraftReceipt
   interruption?: {
     sources: Array<{ id: string; name: string; jobIds: number[]; lastProgress?: ItemProgress }>
     onCheckMedia: () => void
     onCheckStatus?: () => void
+    checkError?: string | null
+    onResumeSetup?: () => void
   }
   onClose: () => void
   onIngestMore?: () => void
+  onStartNewAttempt?: (id: string) => void
   onRetryItems?: (
     itemIds: string[],
     retryItems?: ConferenceRetryRequestItem[]
@@ -133,6 +144,15 @@ function groupResultItems(results: WizardResultItem[]): ResultGroups {
 // Sub-components
 // ---------------------------------------------------------------------------
 
+function ResultSourceName({ label, url }: { label: string; url?: string }) {
+  return (
+    <>
+      <span className="qi-result-name block truncate" title={label}>{label}</span>
+      {url && url !== label && <span className="qi-result-name block truncate text-xs font-normal text-text-muted" title={url}>{url}</span>}
+    </>
+  )
+}
+
 type SuccessRowProps = {
   oneScreen?: boolean
   reviewFirst?: boolean
@@ -154,15 +174,15 @@ const SuccessRow: React.FC<SuccessRowProps> = React.memo(
     const handleChat = useCallback(() => onDiscussInChat?.(item), [item, onDiscussInChat])
 
     return (
-      <div className="flex items-center gap-2 rounded-md px-3 py-2 hover:bg-surface2 transition-colors">
+      <div className="qi-result-row flex items-center gap-2 rounded-md px-3 py-2 hover:bg-surface2 transition-colors">
         {item.warning
           ? <AlertTriangle className="h-4 w-4 flex-shrink-0 text-amber-500" aria-hidden="true" />
           : <Check className="h-4 w-4 flex-shrink-0 text-green-500" aria-hidden="true" />}
         <div className="min-w-0 flex-1 text-sm text-text">
-          <div className="truncate" title={label}>{label}</div>
+          <ResultSourceName label={label} url={oneScreen ? item.url : undefined} />
           <p className="text-xs text-text-muted">{getSavedMediaIds([item]).length
             ? qi("wizard.results.savedState", "Saved")
-            : reviewFirst ? qi("web.extractedForReview", "Extracted for review")
+            : (item.reviewBeforeStorage ?? reviewFirst) && !item.omitDataOnReload ? qi("web.extractedForReview", "Extracted for review")
               : qi("wizard.results.extractedState", "Extracted content; not saved")}
             {item.data && typeof item.data === "object" && "analysis" in item.data && typeof item.data.analysis === "string" && item.data.analysis.trim()
               ? ` · ${qi("wizard.results.analysisAvailable", "Analysis available")}` : ""}</p>
@@ -177,7 +197,7 @@ const SuccessRow: React.FC<SuccessRowProps> = React.memo(
             {duration}
           </span>
         )}
-        <div className="flex flex-shrink-0 items-center gap-1">
+        <div className="qi-result-actions flex flex-shrink-0 items-center gap-1">
           {extractedText && onViewText && (
             <button type="button" onClick={event => onViewText(item, event.currentTarget)}
               className="min-h-11 rounded px-2 text-sm font-medium text-primary hover:bg-primary/10"
@@ -217,6 +237,8 @@ SuccessRow.displayName = "SuccessRow"
 // ---------------------------------------------------------------------------
 
 type SkippedRowProps = {
+  oneScreen: boolean
+  libraryDuplicateMessage: string
   localDuplicateMessage: string
   item: WizardResultItem
   qi: (key: string, defaultValue: string, options?: Record<string, unknown>) => string
@@ -225,27 +247,25 @@ type SkippedRowProps = {
 }
 
 const SkippedRow: React.FC<SkippedRowProps> = React.memo(
-  ({ item, qi, onOpenMedia, onDiscussInChat, localDuplicateMessage }) => {
+  ({ item, qi, onOpenMedia, onDiscussInChat, localDuplicateMessage, libraryDuplicateMessage, oneScreen }) => {
     const label = item.title || item.fileName || item.url || item.id
     const showOpenMedia = Boolean(onOpenMedia) && canOpenMedia(item)
     const skippedReason = resolveSkippedResultReason(item)
     const skippedMessage =
       skippedReason === "local-queue-duplicate"
         ? localDuplicateMessage
-        : skippedReason === "library-duplicate"
-          ? qi("wizard.results.skippedAlreadyInLibrary", LIBRARY_DUPLICATE_SKIP_MESSAGE)
+        : skippedReason === "library-duplicate" || (oneScreen && !item.message && getSavedMediaIds([item]).length > 0)
+          ? libraryDuplicateMessage
           : item.message || qi("wizard.results.skippedDefaultMessage", GENERIC_SKIPPED_MESSAGE)
 
     const handleOpen = useCallback(() => onOpenMedia?.(item), [item, onOpenMedia])
     const handleChat = useCallback(() => onDiscussInChat?.(item), [item, onDiscussInChat])
 
     return (
-      <div className="flex items-start gap-2 rounded-md border border-amber-500/20 bg-amber-500/5 px-3 py-2">
+      <div className="qi-result-row flex items-start gap-2 rounded-md border border-amber-500/20 bg-amber-500/5 px-3 py-2">
         <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-500" aria-hidden="true" />
         <div className="min-w-0 flex-1">
-          <span className="block truncate text-sm text-text" title={label}>
-            {label}
-          </span>
+          <div className="text-sm text-text"><ResultSourceName label={label} url={oneScreen ? item.url : undefined} /></div>
           <p className="mt-0.5 text-xs text-text-subtle">
             {skippedMessage}
           </p>
@@ -253,7 +273,7 @@ const SkippedRow: React.FC<SkippedRowProps> = React.memo(
             <p className="mt-0.5 whitespace-pre-line break-words text-xs text-text-subtle">{item.warning}</p>
           )}
         </div>
-        <div className="flex flex-shrink-0 items-center gap-1">
+        <div className="qi-result-actions flex flex-shrink-0 items-center gap-1">
           {showOpenMedia && (
             <button
               type="button"
@@ -290,6 +310,7 @@ type ErrorRowProps = {
   category: ErrorCategory
   qi: (key: string, defaultValue: string, options?: Record<string, unknown>) => string
   onRetry?: (item: WizardResultItem) => void
+  onStartNewAttempt?: (id: string) => void
   onRemove?: (id: string) => void
   onCorrect?: (repairSource?: boolean) => void
   onReattach?: (file: File) => void
@@ -306,14 +327,14 @@ function sourceRepairLabel(source: WizardQueueItem, qi: ErrorRowProps["qi"]): st
 }
 
 const ErrorRow: React.FC<ErrorRowProps> = React.memo(
-  ({ item, category, qi, onRetry, onRemove, onCorrect, onReattach, source, oneScreen }) => {
+  ({ item, category, qi, onRetry, onStartNewAttempt, onRemove, onCorrect, onReattach, source, oneScreen }) => {
     const label = item.title || item.fileName || item.url || item.id
     const missingFile = source && !source.url && !source.file
     const settingsFailure = (
       !category.retryable && /\b(?:api_name|api_provider|analysis provider|transcription model)\b/i.test(item.error ?? "")
     )
     const failedSources = extractionFailureSources(item.data)
-    const rejectedSource = !settingsFailure && (category.classification === "validation" || (!category.retryable && failedSources.length > 0) || /\b(?:404|410|415|422)\b/.test(item.error ?? ""))
+    const rejectedSource = !settingsFailure && (category.classification === "validation" || (!category.retryable && failedSources.length > 0) || (item.httpStatus == null && /\b(?:404|410|415|422)\b/.test(item.error ?? "")))
     const repairLabel = oneScreen && source && (rejectedSource || missingFile)
       ? sourceRepairLabel(source, qi) : null
     const showFilePicker = missingFile && onReattach && (!oneScreen || ((category.retryable || settingsFailure) && source.fileOrigin !== "paste"))
@@ -329,14 +350,14 @@ const ErrorRow: React.FC<ErrorRowProps> = React.memo(
         <div className="flex items-start gap-2">
           <X className="mt-0.5 h-4 w-4 flex-shrink-0 text-danger" aria-hidden="true" />
           <div className="min-w-0 flex-1">
-            <span className="block truncate text-sm font-medium text-text" title={label}>
-              {label}
-            </span>
+            <div className="text-sm font-medium text-text"><ResultSourceName label={label} url={oneScreen ? item.url || source?.url : undefined} /></div>
             {/* Plain-language explanation */}
             <p className="mt-1 text-xs text-text-subtle">
               {oneScreen && rejectedSource && source?.url && !failedSources.length
                 ? qi("source.rejectedLink", "The server could not process this link. Check the address and try again.")
-                : <>{category.userMessage} {category.suggestion}</>}
+                : <>{category.userMessage} {onStartNewAttempt
+                  ? qi("web.onlyRestartSource", "Only this source will run again.")
+                  : category.suggestion}</>}
             </p>
             {item.error && (
               <details className="mt-1 text-xs text-text-subtle">
@@ -357,9 +378,9 @@ const ErrorRow: React.FC<ErrorRowProps> = React.memo(
         </div>
 
         {/* Classification badge + actions */}
-        <div className="mt-2 flex items-center justify-between">
+        <div className="qi-error-actions mt-2 flex items-center justify-between">
           <span
-            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${category.badgeColor}`}
+            className={`qi-result-badge inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${category.badgeColor}`}
           >
             <AlertTriangle className="h-3 w-3" aria-hidden="true" />
             {category.badgeLabel}
@@ -382,6 +403,13 @@ const ErrorRow: React.FC<ErrorRowProps> = React.memo(
               aria-label={oneScreen ? qi("source.editSettingsFor", "Edit settings for {{name}}", { name: label }) : qi("wizard.results.correctItem", "Correct settings for {{name}}", { name: label })}>
               {oneScreen ? qi("source.editSettings", "Edit settings") : qi("wizard.results.correct", "Correct settings")}
             </button>}
+            {onStartNewAttempt && (
+              <button type="button" onClick={() => onStartNewAttempt(item.id)}
+                className="rounded px-2 py-1 text-xs text-primary hover:bg-primary/10"
+                aria-label={qi("web.startAttemptFor", "Start a new attempt for {{name}}", { name: label })}>
+                {qi("web.startAttempt", "Start a new attempt")}
+              </button>
+            )}
             {category.retryable && onRetry && (
               <button
                 type="button"
@@ -423,6 +451,7 @@ export const WizardResultsStep: React.FC<WizardResultsStepProps> = ({
   onClose,
   onIngestMore,
   onRetryItems,
+  onStartNewAttempt,
   onOpenMedia,
   onDiscussInChat,
   onSearchKnowledge,
@@ -436,10 +465,10 @@ export const WizardResultsStep: React.FC<WizardResultsStepProps> = ({
   const { state, reset } = useIngestWizard()
   const { results, processingState } = state
   const queueItems = useMemo(() => state.queueItems ?? [], [state.queueItems]);
-  const eligibleIds = new Set(getEligibleQueueItems(queueItems).map(item => item.id))
-  const savedIds = getSavedMediaIds(results.filter(item => !queueItems.some(source => source.id === item.id) || eligibleIds.has(item.id) || queueItems.some(source => source.id === item.id && source.kind === "file" && !source.file)))
+  const eligibility = useMemo(() => classifyQueueItems(queueItems), [queueItems])
+  const savedIds = getSavedMediaIds(results.filter(item => !queueItems.some(source => source.id === item.id) || eligibility.eligibleById.has(item.id) || queueItems.some(source => source.id === item.id && source.kind === "file" && !source.file)))
   const excludedItems = queueItems.filter(item =>
-    getQueueItemExclusionReason(item, queueItems) &&
+    eligibility.reasons.get(item) &&
     !results.some(result => result.id === item.id) &&
     !interruption?.sources.some(source => source.id === item.id)
   )
@@ -470,6 +499,7 @@ export const WizardResultsStep: React.FC<WizardResultsStepProps> = ({
     ? savedItems.filter(item => !getSavedMediaIds([item]).length)
       .map(item => [item.id, getExtractedSourceText(item.data)] as const)
     : []), [oneScreen, savedItems])
+  const receiptHeading = useRef<HTMLHeadingElement>(null)
   const [viewedItem, setViewedItem] = useState<WizardResultItem | null>(null)
   const viewTrigger = useRef<HTMLButtonElement | null>(null)
   const openExtraction = (item: WizardResultItem, trigger: HTMLButtonElement) => {
@@ -515,7 +545,15 @@ export const WizardResultsStep: React.FC<WizardResultsStepProps> = ({
   const errorCategories = useMemo(() => {
     const map = new Map<string, ErrorCategory>()
     for (const item of failures) {
-      const category = classifyError(item.error, item.data)
+      const category = classifyError(item.error, item.data, item.httpStatus)
+      if ((item.data as { code?: string } | undefined)?.code === UNDISPATCHED_PLAN_SOURCE) {
+        map.set(item.id, { ...category,
+          badgeLabel: qi("web.planReadyBadge", "Ready to submit"),
+          userMessage: qi("web.planReadyMessage", "This source can resume setup."),
+          suggestion: qi("web.planReadySuggestion", "Retry to submit it to the original collection."),
+        })
+        continue
+      }
       map.set(item.id, item.outcome === "cancelled" ? {
         ...category,
         retryable: false,
@@ -530,8 +568,8 @@ export const WizardResultsStep: React.FC<WizardResultsStepProps> = ({
   // -- Retryable error IDs --------------------------------------------------
 
   const conferenceRetryRequests = useMemo(
-    () => (hasDurableCollection ? buildConferenceRetryRequestItems(failures.filter(item => canRetryWizardResult(item, queueItems))) : []),
-    [failures, hasDurableCollection, queueItems]
+    () => (hasDurableCollection ? buildConferenceRetryRequestItems(failures.filter(item => canRetryWizardResult(item, eligibility))) : []),
+    [failures, hasDurableCollection, eligibility]
   )
 
   const conferenceRetryRequestsByResultId = useMemo(
@@ -547,9 +585,9 @@ export const WizardResultsStep: React.FC<WizardResultsStepProps> = ({
       hasDurableCollection
         ? conferenceRetryRequests.map((request) => request.collectionItemId)
         : failures
-            .filter((e) => canRetryWizardResult(e, queueItems))
+            .filter((e) => canRetryWizardResult(e, eligibility))
             .map((e) => e.id),
-    [conferenceRetryRequests, failures, hasDurableCollection, queueItems]
+    [conferenceRetryRequests, failures, hasDurableCollection, eligibility]
   )
 
   // -- Callbacks ------------------------------------------------------------
@@ -613,7 +651,7 @@ export const WizardResultsStep: React.FC<WizardResultsStepProps> = ({
 
   const getRetryHandlerForItem = useCallback(
     (item: WizardResultItem) => {
-      if (!onRetryItems || !canRetryWizardResult(item, queueItems)) return undefined
+      if (!onRetryItems || !canRetryWizardResult(item, eligibility)) return undefined
       if (!hasDurableCollection) return handleRetrySingle
       return conferenceRetryRequestsByResultId.has(item.id)
         ? handleRetrySingle
@@ -624,7 +662,7 @@ export const WizardResultsStep: React.FC<WizardResultsStepProps> = ({
       handleRetrySingle,
       hasDurableCollection,
       onRetryItems,
-      queueItems,
+      eligibility,
     ]
   )
 
@@ -632,9 +670,10 @@ export const WizardResultsStep: React.FC<WizardResultsStepProps> = ({
     <ErrorRow
       key={item.id} item={item} oneScreen={oneScreen}
       source={queueItems.find(source => source.id === item.id)}
-      category={errorCategories.get(item.id) ?? classifyError(item.error, item.data)}
+      category={errorCategories.get(item.id) ?? classifyError(item.error, item.data, item.httpStatus)}
       qi={qi}
       onRetry={getRetryHandlerForItem(item)}
+      onStartNewAttempt={oneScreen && canStartNewAttempt(item, eligibility, hasDurableCollection) ? onStartNewAttempt : undefined}
       onCorrect={onCorrectItems ? repair => repair ? onCorrectItems([item.id], true) : onCorrectItems([item.id]) : undefined}
       onReattach={onReattach ? file => onReattach(item.id, file) : undefined}
     />
@@ -665,29 +704,48 @@ export const WizardResultsStep: React.FC<WizardResultsStepProps> = ({
   const singleSaved = newlySavedIds.length === 1
     ? savedItems.find(item => getSavedMediaIds([item]).includes(newlySavedIds[0]))
     : undefined
-  const extractedCount = savedItems.filter(item => !getSavedMediaIds([item]).length).length
+  const extractedCount = savedItems.filter(item => !getSavedMediaIds([item]).length &&
+    !(reviewDrafts && (item.reviewBeforeStorage ?? !item.omitDataOnReload))).length
   const failedCount = submitFailed.length + failedProcessing.length
   const skippedCount = skippedExisting.length + excludedItems.length
-  const confirmedDrafts = reviewDrafts && reviewDrafts.count > 0 ? reviewDrafts : undefined
+  const confirmedDrafts = reviewDrafts?.status === "saved" && reviewDrafts.count > 0 ? reviewDrafts : undefined
   const localDuplicateMessage = oneScreen
-    ? qi("source.duplicate", "Duplicate · skipped")
+    ? qi("web.resultRepeated", "Repeated in this import")
     : qi("wizard.results.skippedAlreadyQueued", LOCAL_QUEUE_DUPLICATE_SKIP_MESSAGE)
-  const reviewFirst = oneScreen && state.presetConfig.reviewBeforeStorage
+  const libraryDuplicateMessage = oneScreen
+    ? qi("web.resultInMedia", "Already in Media")
+    : qi("wizard.results.skippedAlreadyInLibrary", LIBRARY_DUPLICATE_SKIP_MESSAGE)
+  const reviewFirst = oneScreen && (Boolean(reviewDrafts) || state.presetConfig.reviewBeforeStorage)
+  const draftHelp = reviewDrafts?.status === "failed"
+    ? qi("web.draftWriteFailedHelp", "Retry to save drafts in this browser using the results of this import.")
+    : reviewDrafts?.status === "empty" && Array.from(extractionTexts.values()).some(Boolean)
+      ? qi("web.draftWriteEmptyHelp", "You can still read the extracted text below.")
+      : undefined
   const outcomeLabels = oneScreen ? [
+    reviewDrafts?.status === "pending" && qi("web.draftWritePending", "Creating review drafts…"),
+    reviewDrafts?.status === "failed" && qi("web.draftWriteFailed", "Review drafts couldn’t be saved"),
+    reviewDrafts?.status === "empty" && qi("web.draftWriteEmpty", "No review drafts created"),
     confirmedDrafts && (confirmedDrafts.count === 1 ? qi("web.resultDraft", "1 draft ready for review")
       : qi("web.resultDrafts", "{{count}} drafts ready for review", { count: confirmedDrafts.count })),
     newlySavedIds.length > 0 && qi("web.resultSaved", "{{count}} saved to Media", { count: newlySavedIds.length }),
-    extractedCount > 0 && !confirmedDrafts && (reviewFirst
-      ? qi("web.resultExtractedForReview", "{{count}} extracted for review", { count: extractedCount })
-      : qi("web.resultExtracted", "{{count}} extracted", { count: extractedCount })),
+    extractedCount > 0 && qi("web.resultExtracted", "{{count}} extracted", { count: extractedCount }),
     failedCount > 0 && qi("web.resultFailed", "{{count}} failed", { count: failedCount }),
     skippedCount > 0 && qi("web.resultSkipped", "{{count}} skipped", { count: skippedCount }),
     cancelled.length > 0 && qi("web.resultCancelled", "{{count}} cancelled", { count: cancelled.length }),
   ].filter(Boolean) : []
 
-  let primaryAction: { kind: "retry" | "drafts" | "open" | "review" | "extract"; label: string; run: React.MouseEventHandler<HTMLButtonElement> } | undefined
+  let primaryAction: { kind: "retry" | "retryDrafts" | "drafts" | "open" | "review" | "extract"; label: string; run: React.MouseEventHandler<HTMLButtonElement> } | undefined
   if (oneScreen) {
-    if (retryableIds.length && onRetryItems) {
+    if (reviewDrafts?.status === "failed") {
+      primaryAction = {
+        kind: "retryDrafts",
+        label: qi("web.retryDraftWrite", "Retry saving drafts"),
+        run: () => {
+          receiptHeading.current?.focus()
+          reviewDrafts.onRetry()
+        },
+      }
+    } else if (retryableIds.length && onRetryItems) {
       primaryAction = {
         kind: "retry",
         label: retryableIds.length === 1 ? qi("web.retrySource", "Retry failed source")
@@ -704,7 +762,7 @@ export const WizardResultsStep: React.FC<WizardResultsStepProps> = ({
         label: qi("web.reviewSources", "Review {{count}} saved sources", { count: newlySavedIds.length }),
         run: () => reviewSaved(newlySavedIds),
       }
-    } else if (results.length === 1 && extractionTexts.get(results[0].id)) {
+    } else if (!reviewDrafts && results.length === 1 && extractionTexts.get(results[0].id)) {
       primaryAction = {
         kind: "extract",
         label: qi("web.viewExtractedText", "View extracted text"),
@@ -802,15 +860,56 @@ export const WizardResultsStep: React.FC<WizardResultsStepProps> = ({
     </ActionsPanel>
   )
 
+  const failureSections = (
+    <>
+      {/* Submission failures */}
+      {submitFailed.length > 0 && (
+        <section
+          aria-label={qi("wizard.results.submitFailedSection", "Not submitted items")}
+          className="mt-4"
+        >
+          <h3 className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-danger">
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+            {qi("wizard.results.submitFailedHeading", "Not submitted ({{count}})", {
+              count: submitFailed.length,
+            })}
+          </h3>
+          <div className="space-y-2">
+            {submitFailed.map(renderErrorRow)}
+          </div>
+        </section>
+      )}
+
+      {/* Processing failures */}
+      {failedProcessing.length > 0 && (
+        <section
+          aria-label={qi("wizard.results.errorsSection", "Error items")}
+          className="mt-4"
+        >
+          <h3 className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-danger">
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+            {qi("wizard.results.failedProcessingHeading", "Failed during processing ({{count}})", {
+              count: failedProcessing.length,
+            })}
+          </h3>
+          <div className="space-y-2">
+            {failedProcessing.map(renderErrorRow)}
+          </div>
+        </section>
+      )}
+    </>
+  )
+
   return (
     <>
     {viewedItem && <ExtractedTextViewer item={viewedItem}
       text={extractionTexts.get(viewedItem.id) ?? ""} qi={qi} onBack={() => setViewedItem(null)} />}
-    <div hidden={Boolean(viewedItem)} className={viewedItem ? "hidden" : "flex h-full min-h-0 flex-col"} data-testid="wizard-results-step">
+    <div hidden={Boolean(viewedItem)} className={viewedItem ? "hidden" : "qi-receipt flex h-full min-h-0 flex-col"} data-testid="wizard-results-step">
       {/* Scrollable content area */}
       <div className={oneScreen ? "qi-web-scroll min-h-0 flex-1 overflow-y-auto" : "min-h-0 flex-1 overflow-y-auto px-4 py-3"}>
-        {oneScreen ? <div role="status" className="mb-4">
-          <h2 className="text-xl font-semibold text-text">{outcomeLabels[0] || (interruption ? qi("web.statusUnavailable", "Status unavailable") : qi("web.resultsTitle", "Import results"))}</h2>
+        {oneScreen ? <div role="status" aria-atomic="true" className="mb-4">
+          <h2 ref={receiptHeading} tabIndex={-1} className="text-xl font-semibold text-text">{outcomeLabels[0] || (interruption ? qi("web.statusUnavailable", "Status unavailable") : qi("web.resultsTitle", "Import results"))}</h2>
+          {draftHelp && <p className="mt-1 text-sm text-text-muted">{draftHelp}</p>}
           {outcomeLabels.length > 1 && <p className="mt-1 text-sm text-text-muted">{outcomeLabels.slice(1).join(" · ")}</p>}
         </div> : <p role="status" className="mb-3 text-sm text-text">
           {qi("wizard.results.batchAccounting", "{{added}} added · {{excluded}} excluded/skipped · {{succeeded}} succeeded ({{saved}} saved) · {{failed}} failed · {{cancelled}} cancelled", {
@@ -840,24 +939,34 @@ export const WizardResultsStep: React.FC<WizardResultsStepProps> = ({
           </ul>
           <div className="flex flex-wrap gap-2">
             {interruption.onCheckStatus && <button type="button" className={primaryStyle} onClick={interruption.onCheckStatus}>{qi("web.checkStatus", "Check status")}</button>}
+            {interruption.onResumeSetup && <button type="button" className={secondaryStyle} onClick={interruption.onResumeSetup}>{qi("web.resumeSetup", "Resume original collection setup")}</button>}
             <button type="button" className={secondaryStyle} onClick={interruption.onCheckMedia}>{qi("web.checkMedia", "Check Media")}</button>
           </div>
+          {interruption.checkError && <p role="alert" className="mt-2 text-sm text-text">{interruption.checkError}</p>}
         </section>}
+        {oneScreen && failureSections}
         {excludedItems.length > 0 && <section aria-label={qi("wizard.results.excludedSection", "Excluded inputs")} className="mb-4 space-y-2">
-          {excludedItems.map(item => <div key={item.id} className="text-sm text-text">
-            <p className="break-words">{item.fileName || item.url || item.id}</p>
-            <p className="text-xs text-text-muted">{getQueueItemExclusionReason(item, queueItems) === "invalid"
-              ? item.validation.errors?.join("; ") || qi("wizard.results.invalidExcluded", "Invalid input. Correct it before processing.")
-              : getQueueItemExclusionReason(item, queueItems) === "unselected"
-                ? qi("wizard.results.unselectedExcluded", "Not selected for this run.")
-                : localDuplicateMessage}</p>
-            {oneScreen && onCorrectItems && !item.validation.valid && item.conferenceOverride?.selected !== false && (
-              <button type="button" onClick={() => onCorrectItems([item.id], true)}
-                className="rounded px-2 py-1 text-sm text-primary hover:bg-primary/10">
-                {sourceRepairLabel(item, qi)}
-              </button>
-            )}
-          </div>)}
+          {excludedItems.map(item => {
+            const reason = eligibility.reasons.get(item)
+            const duplicateMessage = oneScreen && item.playlist?.duplicateStatus === "duplicate_existing"
+              ? libraryDuplicateMessage : localDuplicateMessage
+            return (
+              <div key={item.id} className="text-sm text-text">
+                <p className="[overflow-wrap:anywhere]">{item.fileName || item.url || item.id}</p>
+                <p className="text-xs text-text-muted">{reason === "invalid"
+                  ? item.validation.errors?.join("; ") || qi("wizard.results.invalidExcluded", "Invalid input. Correct it before processing.")
+                  : reason === "unselected"
+                    ? qi("wizard.results.unselectedExcluded", "Not selected for this run.")
+                    : duplicateMessage}</p>
+                {oneScreen && onCorrectItems && !item.validation.valid && item.conferenceOverride?.selected !== false && (
+                  <button type="button" onClick={() => onCorrectItems([item.id], true)}
+                    className="rounded px-2 py-1 text-sm text-primary hover:bg-primary/10">
+                    {sourceRepairLabel(item, qi)}
+                  </button>
+                )}
+              </div>
+            )
+          })}
         </section>}
         {/* Successes */}
         {successes.length > 0 && (
@@ -914,7 +1023,7 @@ export const WizardResultsStep: React.FC<WizardResultsStepProps> = ({
           >
             <h3 className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-amber-600">
               <AlertTriangle className="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />
-              {qi("wizard.results.skippedExistingHeading", "Skipped existing ({{count}})", {
+              {oneScreen ? qi("web.skippedSources", "Skipped sources ({{count}})", { count: skippedExisting.length }) : qi("wizard.results.skippedExistingHeading", "Skipped existing ({{count}})", {
                 count: skippedExisting.length,
               })}
             </h3>
@@ -922,6 +1031,8 @@ export const WizardResultsStep: React.FC<WizardResultsStepProps> = ({
               {skippedExisting.map((item) => (
                 <SkippedRow
                   key={item.id}
+                  oneScreen={oneScreen}
+                  libraryDuplicateMessage={libraryDuplicateMessage}
                   localDuplicateMessage={localDuplicateMessage}
                   item={item}
                   qi={qi}
@@ -981,41 +1092,7 @@ export const WizardResultsStep: React.FC<WizardResultsStepProps> = ({
           </div>
         )}
 
-        {/* Submission failures */}
-        {submitFailed.length > 0 && (
-          <section
-            aria-label={qi("wizard.results.submitFailedSection", "Not submitted items")}
-            className="mt-4"
-          >
-            <h3 className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-danger">
-              <X className="h-3.5 w-3.5" aria-hidden="true" />
-              {qi("wizard.results.submitFailedHeading", "Not submitted ({{count}})", {
-                count: submitFailed.length,
-              })}
-            </h3>
-            <div className="space-y-2">
-              {submitFailed.map(renderErrorRow)}
-            </div>
-          </section>
-        )}
-
-        {/* Processing failures */}
-        {failedProcessing.length > 0 && (
-          <section
-            aria-label={qi("wizard.results.errorsSection", "Error items")}
-            className="mt-4"
-          >
-            <h3 className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-danger">
-              <X className="h-3.5 w-3.5" aria-hidden="true" />
-              {qi("wizard.results.failedProcessingHeading", "Failed during processing ({{count}})", {
-                count: failedProcessing.length,
-              })}
-            </h3>
-            <div className="space-y-2">
-              {failedProcessing.map(renderErrorRow)}
-            </div>
-          </section>
-        )}
+        {!oneScreen && failureSections}
 
         {/* Cancelled */}
         {cancelled.length > 0 && (

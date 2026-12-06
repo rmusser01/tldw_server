@@ -35,7 +35,11 @@ SINGLE_USER_API_KEY_PLACEHOLDERS = {
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent.parent))
 
-from tldw_Server_API.app.core.AuthNZ.api_key_manager import APIKeyManager, get_api_key_manager
+from tldw_Server_API.app.core.AuthNZ.api_key_manager import (
+    APIKeyManager,
+    get_api_key_manager,
+    invalidate_api_key_verify_cache,
+)
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthNZDatabaseError
 from tldw_Server_API.app.core.AuthNZ.migrations import check_migration_status, ensure_authnz_tables
@@ -954,6 +958,8 @@ async def ensure_single_user_rbac_seed_if_needed() -> None:
                     scope="admin",
                     is_virtual=False,
                 )
+                # A key hash row was (re)written: drop any cached verifications.
+                invalidate_api_key_verify_cache()
             await _revoke_stale_single_user_test_keys(api_repo, single_user_id, key_hash)
         except _AUTHNZ_SINGLE_USER_OPTIONAL_BACKFILL_EXCEPTIONS as role_assign_err:
             # Log at warning level with context so repeated failures surface operationally
@@ -1286,6 +1292,8 @@ async def bootstrap_single_user_profile() -> bool:
             scope="admin",
             is_virtual=False,
         )
+        # A key hash row was (re)written: drop any cached verifications.
+        invalidate_api_key_verify_cache()
 
         print("✅ Single-user primary API key ensured in AuthNZ store")
         logger.info("Single-user primary API key ensured in AuthNZ store")

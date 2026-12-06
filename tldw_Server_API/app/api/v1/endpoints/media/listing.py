@@ -1,7 +1,8 @@
+import asyncio
 import json
 from collections.abc import Mapping
 from math import ceil
-from typing import Any, Optional
+from typing import Annotated, Any, Optional
 
 from fastapi import (
     APIRouter,
@@ -16,12 +17,12 @@ from fastapi import (
 )
 from loguru import logger
 
+import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequirePermission, User, get_request_user, rbac_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import (
     get_media_db_for_user,
     try_get_media_db_for_user,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.media_request_models import SearchRequest
 from tldw_Server_API.app.api.v1.schemas.media_response_models import (
     MediaListItem,
@@ -30,6 +31,7 @@ from tldw_Server_API.app.api.v1.schemas.media_response_models import (
 )
 from tldw_Server_API.app.api.v1.utils.cache import generate_etag, is_not_modified
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_DELETE
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
@@ -47,7 +49,6 @@ from tldw_Server_API.app.core.Utils.metadata_utils import normalize_safe_metadat
 from .....core.DB_Management.media_db.legacy_maintenance import (
     permanently_delete_item,
 )
-import tldw_Server_API.app.core.DB_Management.media_db.api as _api
 
 router = APIRouter(tags=["Media Management"])
 _NOT_MODIFIED_OPENAPI_RESPONSE = {
@@ -228,6 +229,20 @@ async def list_media_keywords(
     limit: int = Query(100, ge=1, le=500, description="Maximum number of keywords to return."),
     db: Any = Depends(get_media_db_for_user),
 ) -> dict[str, list[str]]:
+    normalized_query = str(query or "").strip()
+    if normalized_query:
+        # Bounded SQL autocomplete (TASK-13516): prefix matches first, then
+        # infix matches, always LIMITed — never a full-table Python filter.
+        try:
+            keywords = _api.search_keywords(db, query=normalized_query, limit=limit)
+        except (DatabaseError, InputError) as exc:
+            logger.error("Failed to search media keywords")
+            raise map_db_error_to_http(
+                exc,
+                default_detail="Failed to load media keywords",
+            ) from exc
+        return {"keywords": keywords}
+
     try:
         keywords = db.fetch_all_keywords()
     except (DatabaseError, InputError) as exc:
@@ -236,10 +251,6 @@ async def list_media_keywords(
             exc,
             default_detail="Failed to load media keywords",
         ) from exc
-
-    normalized_query = str(query or "").strip().lower()
-    if normalized_query:
-        keywords = [keyword for keyword in keywords if normalized_query in str(keyword).lower()]
 
     return {"keywords": keywords[:limit]}
 
@@ -307,6 +318,9 @@ async def list_media_endpoint(
     ),
     db: Any = Depends(get_media_db_for_user),
     if_none_match: Optional[str] = Header(None),
+    include_media_types: Annotated[
+        bool, Query(description="Include up to 500 distinct types from the current user's active library.")
+    ] = False,
 ) -> dict[str, Any]:
     """
     Return paginated list of active media items (basic fields only).
@@ -458,6 +472,12 @@ async def list_media_endpoint(
         if include_keywords and keywords_available is not None:
             payload["keywords_available"] = keywords_available
 
+        if include_media_types:
+            try:
+                payload["media_types"] = _api.get_distinct_media_types(db, limit=500)
+            except (DatabaseError, InputError, TypeError) as exc:
+                logger.warning("Media type lookup unavailable for listing: {}", type(exc).__name__)
+
         if skipped_count > 0:
             payload["skipped_count"] = skipped_count
 
@@ -495,6 +515,9 @@ async def list_media_trash_endpoint(
     ),
     db: Any = Depends(get_media_db_for_user),
     if_none_match: Optional[str] = Header(None),
+    search: Annotated[
+        str | None, Query(description="Case-insensitive substring of title, type, ID, or source URL.")
+    ] = None,
 ) -> dict[str, Any]:
     """
     Return paginated list of trashed media items (basic fields only).
@@ -519,6 +542,7 @@ async def list_media_trash_endpoint(
             db,
             page=page,
             results_per_page=results_per_page,
+            **({"search": search} if search else {}),
         )
 
         try:
@@ -668,23 +692,29 @@ async def empty_media_trash_endpoint(
     try:
         media_ids = list_trashed_media_ids(db)
 
-        deleted_count = 0
-        failed_ids: list[int] = []
-        for media_id in media_ids:
-            try:
-                deleted = permanently_delete_item(db, int(media_id))
-                if deleted:
-                    deleted_count += 1
-                else:
-                    failed_ids.append(int(media_id))
-            except _MEDIA_LISTING_NONCRITICAL_EXCEPTIONS as exc:
-                logger.error(
-                    "Error permanently deleting trashed media {}: {}",
-                    media_id,
-                    exc,
-                    exc_info=True,
-                )
-                failed_ids.append(int(media_id))
+        # Chunked batch delete off the event loop (was one transaction + FTS
+        # cleanup + RAG invalidation per item, synchronously on the loop).
+        requested_ids = [int(mid) for mid in media_ids]
+        deleted_ids: list[int] = []
+        try:
+            deleted_count = await asyncio.to_thread(
+                _api.permanently_delete_items,
+                db,
+                requested_ids,
+                deleted_ids_out=deleted_ids,
+            )
+            if deleted_ids:
+                deleted_set = set(deleted_ids)
+                failed_ids = [mid for mid in requested_ids if mid not in deleted_set]
+            elif deleted_count == len(requested_ids):
+                failed_ids = []
+            else:
+                failed_ids = requested_ids[deleted_count:]
+        except _MEDIA_LISTING_NONCRITICAL_EXCEPTIONS as exc:
+            logger.error("Error permanently deleting trashed media batch: {}", exc, exc_info=True)
+            deleted_set = set(deleted_ids)
+            deleted_count = len(deleted_set)
+            failed_ids = [mid for mid in requested_ids if mid not in deleted_set]
 
         remaining_count = -1
         try:

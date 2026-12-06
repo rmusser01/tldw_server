@@ -34,6 +34,7 @@ from tldw_Server_API.app.core.claims_analytics_export_contract import (
     is_valid_persisted_claims_analytics_export_pagination,
 )
 from tldw_Server_API.app.core.claims_cluster_rebuild_contract import ClusterRebuildSettings, canonical_cluster_settings
+from tldw_Server_API.app.core.claims_pagination import claim_page_bounds
 from tldw_Server_API.app.core.Claims_Extraction import claims_analytics_exports, claims_jobs
 from tldw_Server_API.app.core.Claims_Extraction.alignment import align_claim_span
 from tldw_Server_API.app.core.Claims_Extraction.claims_alert_delivery import (
@@ -72,7 +73,8 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import get_user_media_
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
-from tldw_Server_API.app.core.exceptions import EgressPolicyError, LLMQuotaExceededError, RetryExhaustedError
+from tldw_Server_API.app.core.exceptions import EgressPolicyError, LLMPolicyRefusal, LLMQuotaExceededError, RetryExhaustedError
+from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
 from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env
 from tldw_Server_API.app.core.Jobs.resource_contracts import ResourceAdmission, ResourceAdmissionRequest, ResourceScope
 from tldw_Server_API.app.core.Jobs.resource_policy import resource_requirement_for
@@ -618,10 +620,11 @@ def _fva_claims_analyze_call(
             call_kwargs["topp"] = float(topp)
 
     try:
-        response = perform_chat_api_call(**call_kwargs)
+        response = perform_chat_api_call(**call_kwargs, llm_surface="claims.extraction")
+        raise_if_content_filtered(response)  # a refused answer is never parsed as claims or re-asked
         return coerce_llm_response_text(response)
-    except LLMQuotaExceededError:
-        raise  # the user's limit: not an empty reply for the verifier to score without the LLM
+    except (LLMQuotaExceededError, LLMPolicyRefusal):
+        raise  # the user's limit or a moderation refusal: not an empty reply for the verifier to score without the LLM
     except _CLAIMS_NONCRITICAL_EXCEPTIONS as exc:
         logger.warning(f"FVA analyze function failed: {exc}")
         return ""
@@ -1888,8 +1891,7 @@ def list_all_claims(
         admin_required=True,
         owner_filter=True,
     ) as (target_db, owner_filter):
-        normalized_limit = max(1, int(limit))
-        normalized_offset = max(0, int(offset))
+        normalized_limit, normalized_offset = claim_page_bounds(limit, offset)
         claims = target_db.list_claims(
             media_id=media_id,
             owner_user_id=owner_filter,
@@ -1897,8 +1899,9 @@ def list_all_claims(
             reviewer_id=reviewer_id,
             review_group=review_group,
             claim_cluster_id=claim_cluster_id,
-            limit=normalized_limit + 1 if envelope else limit,
-            offset=normalized_offset if envelope else offset,
+            limit=normalized_limit,
+            offset=normalized_offset,
+            include_lookahead=envelope,
             include_deleted=include_deleted,
         )
         normalized = [_normalize_claim_row(dict(row)) for row in claims]
@@ -2749,8 +2752,7 @@ def get_review_queue(
             if reviewer_id is None and review_group is None:
                 reviewer_id = int(principal.user_id or 0)
 
-        normalized_limit = max(1, int(limit))
-        normalized_offset = max(0, int(offset))
+        normalized_limit, normalized_offset = claim_page_bounds(limit, offset)
         rows = target_db.list_review_queue(
             status=status_filter,
             reviewer_id=reviewer_id,
@@ -2758,8 +2760,9 @@ def get_review_queue(
             media_id=media_id,
             extractor=extractor,
             owner_user_id=owner_filter,
-            limit=normalized_limit + 1 if envelope else limit,
-            offset=normalized_offset if envelope else offset,
+            limit=normalized_limit,
+            offset=normalized_offset,
+            include_lookahead=envelope,
             include_deleted=include_deleted,
         )
         normalized = [_normalize_claim_row(dict(r)) for r in rows]
@@ -4027,28 +4030,28 @@ def list_claim_clusters(
         if not _principal_has_platform_admin_claims(principal):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
         target_user_id = str(int(user_id))
-    normalized_limit = max(1, int(limit))
-    normalized_offset = max(0, int(offset))
+    normalized_limit, normalized_offset = claim_page_bounds(limit, offset)
     clusters = db.list_claim_clusters(
         target_user_id,
-        limit=normalized_limit + 1 if envelope else limit,
-        offset=normalized_offset if envelope else offset,
+        limit=normalized_limit,
+        offset=normalized_offset,
+        include_lookahead=envelope,
         updated_since=updated_since,
         keyword=keyword,
         min_size=min_size,
         watchlisted=watchlisted,
     )
-    counts = _load_watchlist_cluster_counts(target_user_id, [int(c.get("id")) for c in clusters if c.get("id")])
+    items = clusters[:normalized_limit] if envelope else clusters
+    counts = _load_watchlist_cluster_counts(target_user_id, [int(c["id"]) for c in items if c.get("id")])
     if counts:
-        for cluster in clusters:
+        for cluster in items:
             try:
                 cluster_id = int(cluster.get("id"))
             except _CLAIMS_NONCRITICAL_EXCEPTIONS:
                 continue
             cluster["watchlist_count"] = int(counts.get(cluster_id, 0))
     if not envelope:
-        return clusters
-    items = clusters[:normalized_limit]
+        return items
     pagination = build_offset_pagination_meta(
         limit=normalized_limit,
         offset=normalized_offset,
@@ -4359,12 +4362,12 @@ def list_claim_cluster_members(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cluster not found")
     if not _principal_has_platform_admin_claims(principal) and str(cluster.get("user_id")) != str(current_user.id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
-    normalized_limit = max(1, int(limit))
-    normalized_offset = max(0, int(offset))
+    normalized_limit, normalized_offset = claim_page_bounds(limit, offset)
     rows = db.list_claim_cluster_members(
         int(cluster_id),
-        limit=normalized_limit + 1 if envelope else limit,
-        offset=normalized_offset if envelope else offset,
+        limit=normalized_limit,
+        offset=normalized_offset,
+        include_lookahead=envelope,
     )
     normalized = [_normalize_claim_row(dict(r)) for r in rows]
     if not envelope:
@@ -4469,12 +4472,12 @@ def claim_cluster_evidence(
     if not _principal_has_platform_admin_claims(principal) and str(cluster.get("user_id")) != str(current_user.id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
 
-    normalized_limit = max(1, int(limit))
-    normalized_offset = max(0, int(offset))
+    normalized_limit, normalized_offset = claim_page_bounds(limit, offset)
     members = db.list_claim_cluster_members(
         int(cluster_id),
-        limit=normalized_limit + 1 if envelope else limit,
-        offset=normalized_offset if envelope else offset,
+        limit=normalized_limit,
+        offset=normalized_offset,
+        include_lookahead=envelope,
     )
     visible_members = members[:normalized_limit] if envelope else members
     buckets = {"supported": [], "refuted": [], "nei": []}

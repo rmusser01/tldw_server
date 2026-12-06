@@ -650,6 +650,7 @@ async def test_command_service_successful_write_returns_executor_result_and_vers
             "db_conn": write_conn,
             "updated_by": 7,
             "scope": scope,
+            "own_email_authorized": True,
         }
     ]
 

@@ -443,7 +443,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({ sourceNoteId = null
   }, [resetEditorToEmptyState, retireDraftTransition])
   const startDraftSession = React.useCallback(() => {
     setHasActiveDraft(true)
-    ed.resetEditor()
+    ed.resetEditor({ startNewDraft: true })
   }, [ed.resetEditor])
   const focusSearchInput = React.useCallback(() => {
     revealNotesListAndFocusSearch({ isMobileViewport, mobileSidebarOpen, sidebarCollapsed, setMobileSidebarOpen, setSidebarCollapsed, focusSearch: () => searchInputRef.current?.focus() })

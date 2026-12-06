@@ -1,0 +1,40 @@
+---
+id: DOC-9
+title: Live organization directory, member denial and keyboard recovery
+---
+
+## What the administrator saw
+
+| WebUI and authentication | Organization member list | Team member list | Keyboard recovery |
+|---|---|---|---|
+| Audited UI `6fb5d1cb`, API key | With the outer directory adapted, the previously visible member remained after HTTP 401. No member error appeared. | Same result after HTTP 401. | Focus stayed on Refresh in each panel. After restoring the authorized key, Enter made one request to the same roster and returned 200. |
+| Audited UI `6fb5d1cb`, JWT | With the outer directory adapted, revoking the signed-in account’s administrator role produced HTTP 403. The old member remained without a permission message. | Same result after HTTP 403. | Granting the same account its role again and pressing Enter on Refresh issued one request and returned 200. Focus stayed on Refresh. |
+| Receiving UI `0cb8fe10`, API key | The canonical directory expanded. A 401 cleared the member and showed “Organization members unavailable” with Retry. | The member cleared and “Team members unavailable” offered Retry. | One Tab from Refresh reached Retry. Enter made one request, restored the member, and left focus on the document body in both panels. Keeping focus on the persistent Refresh button instead recovered the same rows and preserved focus. |
+| Receiving UI `0cb8fe10`, JWT | A 403 removed the roster and replaced the directory with “Access Denied.” | The same route-wide guard replaced the expanded team and its roster. | Focus moved to the body. After restoring the role, the page offered no Retry or Refresh, and Enter sent zero member requests. Reloading the page and re-expanding with the keyboard returned the authorized member on one roster request in each case. |
+
+### Canonical organization response
+
+`GET /api/v1/admin/orgs?limit=100` returned 200 and a populated `items` array in each auth mode. The envelope also included `total`, `limit`, `offset`, `has_more`, `next_offset` and `pagination`. The audited page showed “No data.” A keyboard directory refresh returned the same seeded organization, still rendered zero matching rows, and sent zero member requests. For the four nested checks at that revision only, the browser harness projected the genuine directory’s `items` into a plain array. Team and member responses, HTTP statuses, and subsequent role decisions came directly from FastAPI.
+
+The receiving WebUI rendered the same unmodified envelopes, expanded both levels from the keyboard, and issued org and team member reads with `limit=20&offset=0`. Using the dev UI and a JWT, an administrator created a disposable organization (HTTP 200). It appeared on the automatic reload and remained visible after a keyboard directory refresh (HTTP 200). The canonical directory repair landed in PR #2916. [Directory finding](../tasks/task-15941.332%20-%20Display-organizations-returned-by-the-canonical-admin-list-API.md) · [Upstream repair](https://github.com/rmusser01/tldw_server/issues/2916)
+
+### Local backend and authentication controls
+
+- Both WebUI revisions used FastAPI from the audited source `6fb5d1cbf21f46f78d6bb77609f7bef3f47091b2`. The comparison WebUI came from `dev` at `0cb8fe10f705ab2b14e46925783c4fdc49b53a51`. Chromium exercised the real Next.js `/admin/orgs` route against private loopback databases with synthetic organizations and members. The frontend smoke harness primed the signed-in browser session. The route used the application’s HTTP client.
+- In single-user mode the configured key passed. A separately issued read-scoped key was rejected at authentication with 401. Only the credential on the selected negative browser request was changed. Direct reads on the directory, teams and both rosters returned `200 → 401 → 200 → 401 → 200`. These checks cover a rejected credential in single-user mode.
+- In multi-user mode the browser reused one password-issued JWT. A separate fixture administrator revoked and re-granted the browser account’s role through the ordinary admin API. Both rosters returned `200 → 403 → 200` with the same bearer. A separate ordinary-member control also returned 403 on both administrative routes. The grant was restored after each check.
+- The browser’s JWT team workflow used SQLite with native directory and roster responses. On the audited backend, stock SQLite password login returned 503 from a writer lock. Sessions were issued by the real password endpoint using the project’s SQLite test transaction adapter with real session storage. A wrong password returned 401. All subsequent browser and membership requests ran against the ordinary FastAPI process with test flags cleared. The receiving branch already corrected this login lock. [Existing login repair](../completed/task-12020.40%20-%20Bind-recipient-shared-workspace-sources-and-chat-to-the-canonical-share.md)
+- On PostgreSQL 18, the ordinary password-login endpoint issued the JWT. The canonical organization directory and both direct member endpoints worked, including role removal and restoration with an unchanged bearer. Both the admin and self-service team lists returned 500 on a valid populated organization because their response model rejected the two driver timestamp values. Both team detail routes returned that same team with 200. A read-only PostgreSQL transaction using the receiving dev query and response model reproduced both timestamp validation failures, while the dev detail path serialized the team. This blocks native navigation to a team on that backend. [PostgreSQL team-list finding](../tasks/task-15941.554%20-%20Normalize-PostgreSQL-team-timestamps-for-organization-team-lists.md)
+- An explicit `org_id` filter on the audited PostgreSQL directory returned 500. The plain canonical directory returned 200. The receiving branch has a fix and a real-driver singleton-filter regression. A read-only query through the dev repository on the same fixture returned exactly the requested ID and a total of one. [Existing filter repair](../tasks/task-13235%20-%20Fix-PostgreSQL-profile-session-schema-and-array-binding-issues-2936-and-2937.md)
+
+### Regression checks
+
+For each roster, start with a known visible member, Tab to its Refresh button and press Enter with access denied. Check the HTTP status, visible row and actions, message, and `document.activeElement`. Restore access through the same authentication mechanism. Activate the available recovery control by keyboard and count GETs to that same resource. For a route-wide guard, press Enter before reloading and also check that protected rows stay hidden until authorization succeeds. The outstanding fix covers guarded recovery and keyboard focus. [Membership finding](../tasks/task-15941.501%20-%20Handle-denied-organization-and-team-member-lists-without-displaying-stale-membership.md)
+
+The existing `OrgsTeamsPage.design-system` tests passed 2/2 at the audited revision. The receiving design-system and pagination suites passed 11/11 combined. Chromium exercised 13 distinct cases across the two revisions, including the two persistent-Refresh controls and the create-and-refresh case. Directory and roster results came from real local HTTP. Initial-denial versus successful-empty states and changed row contents after retry additionally have controlled component or browser coverage in the [earlier continuation](webui-audit-6fb5d1cb-continuation.md). Hardware, assistive-technology sessions, and the full frontend suite were outside this targeted pass.
+
+The original audit’s [file manifest](webui-audit-6fb5d1cb-files.md), [route matrix](webui-audit-6fb5d1cb-routes.md) and [finding index](webui-audit-6fb5d1cb-report.md) retain the module coverage and repair order.
+
+## Merged organization checks
+
+The merged [directory and roster fix](https://github.com/rmusser01/tldw_server/pull/3740) passed 31 mounted tests, including HTTP 401 and 403 recovery by keyboard. The [team-list fix](https://github.com/rmusser01/tldw_server/pull/3736) passed seven backend regression tests. [Both authentication modes and their local backend evidence](webui-audit-6fb5d1cb-follow-ups.md).

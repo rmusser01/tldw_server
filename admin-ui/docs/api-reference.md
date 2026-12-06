@@ -61,6 +61,13 @@ Reset a user's password.
 
 **Body:** `{ temporary_password: string, force_password_change?: boolean, reason: string, admin_password?: string }`
 
+### POST /admin/users/{userId}/security-unlock
+Clear a user's account security lock. Privileged action. API keys created in the 7 days before the lock stay suspended until the user restores them.
+
+**Body:** `{ reason: string, admin_password?: string }`
+
+**Response:** `{ unlocked: boolean }` (`false` when the account was not locked)
+
 ### GET /admin/users/{userId}/org-memberships
 List organizations the user belongs to.
 

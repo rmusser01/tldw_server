@@ -1,5 +1,5 @@
 import { browser } from "wxt/browser"
-import { noteSessionReplaced } from "@/services/tldw/session-identity"
+import { isAccountLockedError, noteAccountLocked, noteSessionReplaced } from "@/services/tldw/session-identity"
 import { captureDocumentGetSignal } from "./document-get-scope"
 import { createSafeStorage } from "@/utils/safe-storage"
 import { formatErrorMessage } from "@/utils/format-error-message"
@@ -26,6 +26,7 @@ import {
 } from "@/services/tldw/direct-browser-config"
 import {
   hasNewerCurrentAccessToken,
+  hasInvalidatedRefreshSession,
   invalidateRefreshSessionIfCurrent,
   storeRefreshRotationIfCurrent,
   waitForNewerCurrentAccessToken
@@ -702,6 +703,11 @@ const refreshAuthDirect = async (
               throw createServicePromptScopeChangedError()
             }
             noteSessionReplaced(error)
+          } else if (isAccountLockedError(error)) {
+            if (!await invalidateRefreshSessionIfCurrent(storage, cfg, assertCurrent)) {
+              throw createServicePromptScopeChangedError()
+            }
+            noteAccountLocked()
           }
           throw error
         } finally {
@@ -730,6 +736,8 @@ export const createDirectRuntime = (
 ) => {
   let originalConfig: TldwConfig | undefined = initialConfig ? { ...initialConfig } : undefined
   let hasInitialConfig = typeof initialConfig !== "undefined"
+  // The config the request was last handed: the one it began with, then the rotated one after a refresh.
+  let lastConfig: TldwConfig | undefined = originalConfig
   const account = new AbortController()
   const releaseAccount = watchChatAccountChanges(invalidated => {
     if (invalidated) account.abort(createServicePromptScopeChangedError())
@@ -753,6 +761,7 @@ export const createDirectRuntime = (
           : await resolveDirectConfig(storage)
       hasInitialConfig = false
       originalConfig ??= current ?? undefined
+      lastConfig = current ?? lastConfig
       return current
     },
     refreshAuth: async (signal?: AbortSignal) => {
@@ -769,6 +778,17 @@ export const createDirectRuntime = (
         signal,
         assertCurrent
       )
+    },
+    // Signs this browser out: the marker drops the tokens at config resolution
+    // and its config-updated event sends the shell to /login.
+    // It ends the session whose tokens the refused attempt was sent with: after a refresh
+    // those are the rotated ones, not the ones this request began with. The marker is
+    // written only while exactly those tokens are still the stored ones, so another
+    // user's sign-in, another server's, or a newer sign-in of this account is left alone.
+    onAccountLocked: async () => {
+      const used = lastConfig
+      if (!used || await hasInvalidatedRefreshSession(storage, used)) return
+      if (await invalidateRefreshSessionIfCurrent(storage, used, assertCurrent)) noteAccountLocked()
     }
   }
 }

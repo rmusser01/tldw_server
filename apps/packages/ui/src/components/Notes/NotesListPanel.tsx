@@ -2,9 +2,10 @@ import { stripKnowledgeNoteProvenance } from '@/utils/knowledge-note-provenance'
 import { toPlainPreview } from '@/utils/plain-text-preview'
 import { formatRelativeTime } from '@/utils/dateFormatters'
 import React from 'react'
-import { Button, Dropdown, Pagination, Spin, Tooltip } from 'antd'
+import { Button, Pagination, Spin, Tooltip } from 'antd'
 import { Clock3 as ClockIcon, Link2 as LinkIcon, MessageSquare as ChatIcon, Star as StarIcon, Tag as TagIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { MenuButton } from '@/components/a11y/MenuButton'
 import type { ServerCapabilities } from '@/services/tldw/server-capabilities'
 import type { NoteListItem } from '@/components/Notes/types'
 import { moveNotesListRowFocus } from './notes-list-keyboard'
@@ -395,66 +396,68 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                   })}
                 </Button>
               </Tooltip>
-              <Dropdown
-                menu={{
-                  items: [
-                    {
-                      key: 'md',
-                      label: t('option:notesSearch.exportMdTooltip', {
-                        defaultValue: 'Export matching notes as Markdown (.md)'
-                      })
-                    },
-                    {
-                      key: 'csv',
-                      label: t('option:notesSearch.exportCsvTooltip', {
-                        defaultValue: 'Export matching notes as CSV'
-                      })
-                    },
-                    {
-                      key: 'json',
-                      label: t('option:notesSearch.exportJsonTooltip', {
-                        defaultValue: 'Export matching notes as JSON'
-                      })
-                    }
-                  ],
-                  onClick: ({ key }) => {
-                    if (exportDisabled) return
-                    if (key === 'md') onExportAllMd()
-                    if (key === 'csv') onExportAllCsv()
-                    if (key === 'json') onExportAllJson()
-                  }
-                }}
-                disabled={exportDisabled}
-              >
+              <Tooltip
+                title={
+                  exportDisabled
+                    ? isExporting
+                      ? t('option:notesSearch.exportProgressDisabled', {
+                          defaultValue: 'Export in progress'
+                        })
+                      : t('option:notesSearch.exportDisabled', {
+                          defaultValue: isOnline
+                            ? 'No results to export'
+                            : 'Connect to export notes'
+                        })
+                    : undefined
+                }>
                 <span className="inline-flex">
-                  <Tooltip
-                    title={
-                      exportDisabled
-                        ? isExporting
-                          ? t('option:notesSearch.exportProgressDisabled', {
-                              defaultValue: 'Export in progress'
-                            })
-                          : t('option:notesSearch.exportDisabled', {
-                              defaultValue: isOnline
-                                ? 'No results to export'
-                                : 'Connect to export notes'
-                            })
-                        : undefined
-                    }
-                  >
-                    <Button
-                      size="small"
-                      type="text"
-                      className="text-xs"
-                      disabled={exportDisabled}
-                    >
-                      {t('option:notesSearch.exportMenuTrigger', {
-                        defaultValue: 'Export'
-                      })}
-                    </Button>
-                  </Tooltip>
+                  <MenuButton
+                    disabled={exportDisabled}
+                    menu={{
+                      items: [
+                        {
+                          key: 'md',
+                          label: t('option:notesSearch.exportMdTooltip', {
+                            defaultValue: 'Export matching notes as Markdown (.md)'
+                          })
+                        },
+                        {
+                          key: 'csv',
+                          label: t('option:notesSearch.exportCsvTooltip', {
+                            defaultValue: 'Export matching notes as CSV'
+                          })
+                        },
+                        {
+                          key: 'json',
+                          label: t('option:notesSearch.exportJsonTooltip', {
+                            defaultValue: 'Export matching notes as JSON'
+                          })
+                        }
+                      ],
+                      onClick: ({ key }) => {
+                        if (exportDisabled) return
+                        if (key === 'md') onExportAllMd()
+                        if (key === 'csv') onExportAllCsv()
+                        if (key === 'json') onExportAllJson()
+                      }
+                    }}>
+                    {(triggerProps) => (
+                      <Button
+                        {...triggerProps}
+                        size="small"
+                        type="text"
+                        className="text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+                        disabled={exportDisabled && !isExporting}
+                        aria-disabled={isExporting || undefined}
+                      >
+                        {t('option:notesSearch.exportMenuTrigger', {
+                          defaultValue: 'Export'
+                        })}
+                      </Button>
+                    )}
+                  </MenuButton>
                 </span>
-              </Dropdown>
+              </Tooltip>
             </div>
           )}
         </div>

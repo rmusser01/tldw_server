@@ -273,6 +273,11 @@ def _admit_table(
             },
         )
 
+    if not table:
+        table = media.get_data_table_by_uuid(table_uuid, include_deleted=True, owner_user_id=owner)
+        if table and table["deleted"]:
+            raise DataTablesJobError("workspace_table_operation_deleted", retryable=False)
+
     job_payload = job.get("payload") or {}
     if isinstance(job_payload, str):
         job_payload = json.loads(job_payload)

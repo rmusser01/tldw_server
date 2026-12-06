@@ -4,7 +4,6 @@ on:
   pull_request:
     branches:
       - main
-      - dev
     paths:
       - pyproject.toml
       - README.md
@@ -131,7 +130,7 @@ jobs:
           wheel_python="$RUNNER_TEMP/tldw-wheel/bin/python"
           "$wheel_python" -m pip install dist/*.whl
           "$wheel_python" -m pip check
-          "$wheel_python" -I -c 'import tldw_Server_API'
+          "$wheel_python" -I Helper_Scripts/Packaging/smoke_installed_server.py
           echo 'checked=true' >> "$GITHUB_OUTPUT"
 
       - name: Upload dist artifacts

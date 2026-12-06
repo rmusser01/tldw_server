@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sqlite3
-from contextlib import suppress
 from typing import Any
 
 from loguru import logger as logging
@@ -146,8 +145,7 @@ def execute_query(
                     if is_select or has_returning:
                         rows = [dict(r) for r in cur.fetchall()]
                     if commit or not is_select:
-                        with suppress(_MEDIA_NONCRITICAL_EXCEPTIONS):
-                            eph.commit()
+                        eph.commit()
                     result = QueryResult(
                         rows=rows,
                         rowcount=cur.rowcount,
@@ -262,8 +260,7 @@ def execute_many(
                     self._apply_sqlite_connection_pragmas(eph)
                     cur = eph.cursor()
                     cur.executemany(prepared_query, prepared_params_list)
-                    with suppress(_MEDIA_NONCRITICAL_EXCEPTIONS):
-                        eph.commit()
+                    eph.commit()
                     result = QueryResult(
                         rows=[],
                         rowcount=cur.rowcount,

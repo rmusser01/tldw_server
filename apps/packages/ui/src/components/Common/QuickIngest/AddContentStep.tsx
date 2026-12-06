@@ -28,6 +28,7 @@ import { useIngestWizard } from "./IngestWizardContext"
 import { PlaylistPreflightPanel } from "./PlaylistPreflightPanel"
 import { FileDropZone } from "./QueueTab/FileDropZone"
 import {
+  createQuickIngestId,
   getQuickIngestFileLimit,
   QUICK_INGEST_ACCEPT_STRING,
   QUICK_INGEST_AV_LIMIT,
@@ -37,9 +38,10 @@ import {
   canPasteQueueItem,
   createUrlQueueItems,
   detectTypeFromUrl,
-  getEligibleQueueItems,
-  getQueueItemExclusionReason,
+  classifyQueueItems,
+  type QueueEligibility,
   isValidQueueUrl,
+  parseQueueUrls,
   restoreQueueFile,
   validateQueueItem
 } from "./queue-items"
@@ -83,7 +85,7 @@ const hostnameMatches = (hostname: string, allowedHost: string): boolean =>
 const detectTypeFromExtension = (name: string): DetectedMediaType => {
   const ext = name.split(".").pop()?.toLowerCase() || ""
   if (["mp3", "wav", "ogg", "flac", "m4a", "aac", "wma", "opus"].includes(ext)) return "audio"
-  if (["mp4", "mkv", "avi", "mov", "webm", "wmv", "flv", "m4v"].includes(ext)) return "video"
+  if (["mp4", "mkv", "ogm", "avi", "mov", "webm", "wmv", "flv", "m4v"].includes(ext)) return "video"
   if (["pdf"].includes(ext)) return "pdf"
   if (["epub"].includes(ext)) return "ebook"
   if (["docx", "txt", "rtf", "md", "markdown", "html", "htm", "xhtml", "xml", "json"].includes(ext)) return "document"
@@ -188,6 +190,15 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
     firstSourceAddMode,
   } = state
 
+  const [clearedItems, setClearedItems] = useState<WizardQueueItem[]>([])
+  const clearButton = React.useRef<React.ComponentRef<typeof Button>>(null)
+  const undoButton = React.useRef<React.ComponentRef<typeof Button>>(null)
+  const focusAfterClear = React.useRef<"undo" | "clear" | null>(null)
+  React.useEffect(() => {
+    if (focusAfterClear.current === "undo") undoButton.current?.focus()
+    if (focusAfterClear.current === "clear") clearButton.current?.focus()
+    focusAfterClear.current = null
+  }, [clearedItems])
   const [fileRejections, setFileRejections] = useState<string[]>([])
   const [urlInput, setUrlInput] = useState("")
   const [pastedTextInput, setPastedTextInput] = useState("")
@@ -225,7 +236,7 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
       for (const file of files) {
         const detectedType = detectTypeFromFile(file)
         const item: WizardQueueItem = {
-          id: crypto.randomUUID(),
+          id: createQuickIngestId(),
           kind: "file",
           fileOrigin: "upload",
           fileName: file.name,
@@ -260,7 +271,7 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
   const handleAddPastedText = useCallback(() => {
     if (!pastedTextInput.trim()) return
 
-    const names = new Set(queueItems.map(item => item.fileName))
+    const names = new Set([...queueItems, ...clearedItems].map(item => item.fileName))
     let name = "pasted-text.txt"
     for (let index = 2; names.has(name); index++) name = `pasted-text-${index}.txt`
     const file = new File([pastedTextInput], name, {
@@ -268,7 +279,7 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
     })
     const detectedType = detectTypeFromFile(file)
     const item: WizardQueueItem = {
-      id: crypto.randomUUID(),
+      id: createQuickIngestId(),
       kind: "file",
       fileOrigin: "paste",
       fileName: file.name,
@@ -282,20 +293,18 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
     item.validation = validateQueueItem(item)
     setQueueItems([...queueItems, item])
     setPastedTextInput("")
-  }, [pastedTextInput, queueItems, setQueueItems])
+  }, [pastedTextInput, queueItems, clearedItems, setQueueItems])
 
-  const playlistCandidateUrls = useMemo(
-    () =>
-      urlInput
-        .split("\n")
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .filter(detectPlaylistPreflightCandidate),
-    [urlInput]
-  )
+  const pastedUrls = useMemo(() => oneScreen
+    ? parseQueueUrls(urlInput)
+    : urlInput.split("\n").map(url => url.trim()).filter(Boolean), [oneScreen, urlInput])
+  const playlistCandidateUrls = pastedUrls.filter(detectPlaylistPreflightCandidate)
   const primaryPlaylistCandidateUrl = playlistCandidateUrls[0] || ""
   const shouldOfferPlaylistPreflight =
     Boolean(capabilities?.hasMediaPlaylistPreflight) && Boolean(primaryPlaylistCandidateUrl)
+  const currentPreview = playlistPreflightUrl === primaryPlaylistCandidateUrl ? playlistPreflight : null
+  const webPlaylistPreview = oneScreen && shouldOfferPlaylistPreflight && Boolean(currentPreview)
+  const otherLinks = webPlaylistPreview ? pastedUrls.filter(url => !detectPlaylistPreflightCandidate(url)) : []
 
   const handlePreviewPlaylist = useCallback(async () => {
     if (!primaryPlaylistCandidateUrl) return
@@ -350,7 +359,7 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
     void handlePreviewPlaylist()
   }, [handlePreviewPlaylist, primaryPlaylistCandidateUrl, shouldOfferPlaylistPreflight])
 
-  const handleAddPreflightItems = useCallback(() => {
+  const handleAddPreflightItems = () => {
     if (!playlistPreflight) return
     const newItems: WizardQueueItem[] = []
     const selectedItems = playlistPreflight.items.filter(
@@ -359,7 +368,7 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
     for (const preflightItem of selectedItems) {
       const detectedType = detectTypeFromUrl(preflightItem.sourceUrl)
       const item: WizardQueueItem = {
-        id: crypto.randomUUID(),
+        id: createQuickIngestId(),
         url: preflightItem.sourceUrl,
         detectedType,
         icon: ICON_NAME_MAP[detectedType],
@@ -368,6 +377,7 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
         playlist: {
           playlistId: playlistPreflight.playlistId,
           playlistTitle: playlistPreflight.playlistTitle,
+          sourceTitle: preflightItem.title,
           ordinal: preflightItem.ordinal,
           normalizedSourceId: preflightItem.normalizedSourceId,
           duplicateStatus: preflightItem.duplicateStatus
@@ -382,9 +392,15 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
       item.validation = validateQueueItem(item)
       newItems.push(item)
     }
+    if (webPlaylistPreview) {
+      // Expand this playlist in place; leave other playlists available to preview.
+      const precedingLinks = pastedUrls.indexOf(playlistPreflightUrl)
+      newItems.unshift(...createUrlQueueItems(otherLinks.slice(0, precedingLinks).join("\n")))
+      newItems.push(...createUrlQueueItems(otherLinks.slice(precedingLinks).join("\n")))
+    }
     if (newItems.length === 0) return
     setQueueItems([...queueItems, ...newItems])
-    setConferenceBatchMetadata({
+    if (selectedItems.length) setConferenceBatchMetadata({
       collectionName:
         conferenceBatchMetadata?.collectionName ||
         playlistPreflight.playlistTitle ||
@@ -396,26 +412,13 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
       sourcePlaylistUrl:
         conferenceBatchMetadata?.sourcePlaylistUrl || playlistPreflightUrl,
     })
-    setUrlInput((current) =>
-      current
-        .split("\n")
-        .map((line) => line.trim())
-        .filter((line) => line && line !== playlistPreflightUrl)
-        .join("\n")
-    )
+    const remainingUrls = webPlaylistPreview ? playlistCandidateUrls : pastedUrls
+    setUrlInput(remainingUrls.filter(url => url !== playlistPreflightUrl).join("\n"))
     setPlaylistPreflight(null)
     setPlaylistPreflightUrl("")
     setDuplicatePolicy("skip")
     setPlaylistPreflightError(null)
-  }, [
-    conferenceBatchMetadata,
-    duplicatePolicy,
-    playlistPreflight,
-    playlistPreflightUrl,
-    queueItems,
-    setConferenceBatchMetadata,
-    setQueueItems,
-  ])
+  }
 
   const handlePreflightItemSelectionChange = useCallback(
     (ordinal: number, selected: boolean) => {
@@ -475,8 +478,12 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
 
   // Clear all items
   const handleClearAll = useCallback(() => {
+    if (oneScreen) {
+      focusAfterClear.current = "undo"
+      setClearedItems(queueItems)
+    }
     setQueueItems([])
-  }, [setQueueItems])
+  }, [oneScreen, queueItems, setQueueItems])
 
   const captureMounted = React.useRef(true)
   const queueRef = React.useRef(queueItems)
@@ -524,10 +531,8 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
     }
   }
   const hasItems = queueItems.length > 0
-  const selectedItems = useMemo(
-    () => getEligibleQueueItems(queueItems),
-    [queueItems]
-  )
+  const eligibility = useMemo(() => classifyQueueItems(queueItems), [queueItems])
+  const selectedItems = eligibility.eligible
   const validItemCount = selectedItems.length
   const invalidItemCount = queueItems.filter(item => !item.validation.valid).length
   const canProceed = validItemCount > 0
@@ -677,7 +682,7 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
               aria-label={qi("urlsInputAria", "URL input area")}
               className="flex-1"
             />
-            <Button
+            {!webPlaylistPreview && <Button
               type={oneScreen ? "default" : "primary"}
               onClick={handleAddUrls}
               disabled={!urlInput.trim()}
@@ -686,7 +691,7 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
             >
               <Plus className="mr-1 h-4 w-4" />
               {oneScreen ? qi("source.addLinks", "Add links") : qi("addUrls", "Add")}
-            </Button>
+            </Button>}
           </div>
         </div>}
 
@@ -695,11 +700,8 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
             candidateUrl={primaryPlaylistCandidateUrl}
             loading={playlistPreflightLoading}
             error={playlistPreflightError}
-            result={
-              playlistPreflightUrl === primaryPlaylistCandidateUrl
-                ? playlistPreflight
-                : null
-            }
+            result={currentPreview}
+            webPreview={oneScreen ? { otherLinks: otherLinks.length, qi } : undefined}
             onPreview={handlePreviewPlaylist}
             onAddItems={handleAddPreflightItems}
             onItemSelectionChange={handlePreflightItemSelectionChange}
@@ -751,14 +753,24 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
       )}
 
       {/* Queued items list */}
-      {oneScreen && hasItems && (
+      {clearedItems.length > 0 && <div className="mb-2 flex items-center justify-between gap-3 rounded-md border border-border bg-surface2 px-3">
+        <p role="status" className="text-sm text-text">{qi("source.cleared", "{count, plural, one {# source cleared.} other {# sources cleared.}}", { count: clearedItems.length })}</p>
+        <Button ref={undoButton} type="link" className="min-h-11" onClick={() => {
+          focusAfterClear.current = "clear"
+          setQueueItems([...clearedItems, ...queueItems])
+          setClearedItems([])
+        }}>{qi("source.undo", "Undo")}</Button>
+      </div>}
+      {oneScreen && (hasItems || clearedItems.length > 0) && (
         <SourceQueue
           items={queueItems}
+          eligibility={eligibility}
           repairId={repairId}
           processingItems={processingItems}
           setItems={setQueueItems}
           remove={handleRemoveItem}
           clear={handleClearAll}
+          clearButton={clearButton}
           qi={qi}
         />
       )}
@@ -802,7 +814,7 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
 
           <div className="mt-2 space-y-1.5">
             {queueItems.map((item) => {
-              const exclusion = getQueueItemExclusionReason(item, queueItems)
+              const exclusion = eligibility.reasons.get(item)
               return (
                 <div
                 key={item.id}
@@ -954,16 +966,18 @@ export const AddContentStep: React.FC<AddContentStepProps> = ({
 export default AddContentStep
 
 type SourceQueueProps = {
+  eligibility: QueueEligibility
   items: WizardQueueItem[]
   repairId?: string
   processingItems?: WizardQueueItem[]
   setItems: (items: WizardQueueItem[]) => void
   remove: (id: string) => void
   clear: () => void
+  clearButton: React.Ref<React.ComponentRef<typeof Button>>
   qi: (key: string, fallback: string, values?: Record<string, unknown>) => string
 }
 
-function SourceQueue({ items, repairId, processingItems, setItems, remove, clear, qi }: SourceQueueProps) {
+function SourceQueue({ items, eligibility, repairId, processingItems, setItems, remove, clear, clearButton, qi }: SourceQueueProps) {
   const [editing, setEditing] = useState<{ id: string; value: string } | null>(() => {
     const source = items.find(item => item.id === repairId && !item.validation.valid)
     return source && (source.url || canPasteQueueItem(source)) ? { id: source.id, value: source.url ?? "" } : null
@@ -971,7 +985,7 @@ function SourceQueue({ items, repairId, processingItems, setItems, remove, clear
   const submittedIds = processingItems && new Set(processingItems.map(item => item.id))
   const counts = { ready: 0, duplicate: 0, invalid: 0, unselected: 0, outside: 0 }
   const rows = items.map(item => {
-    const status = getQueueItemExclusionReason(item, items)
+    const status = eligibility.reasons.get(item)
       ?? (submittedIds && !submittedIds.has(item.id) ? "outside" : "ready")
     counts[status]++
     return { item, status }
@@ -1019,7 +1033,7 @@ function SourceQueue({ items, repairId, processingItems, setItems, remove, clear
     setEditing(null)
   }
   return (
-    <section aria-label={qi("source.queue", "Queued sources")}>
+    <section hidden={!items.length} aria-label={qi("source.queue", "Queued sources")}>
       <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
         <h3 className="text-base font-semibold text-text">
           {qi("source.count", "{count, plural, one {# source} other {# sources}}", { count: items.length })}
@@ -1110,7 +1124,7 @@ function SourceQueue({ items, repairId, processingItems, setItems, remove, clear
           )
         })}
       </ul>
-      {items.length > 1 && <Button size="small" type="text" onClick={clear} className="mt-1">
+      {items.length > 1 && <Button ref={clearButton} size="small" type="text" onClick={clear} className="mt-1">
         {qi("clearAll", "Clear all")}
       </Button>}
     </section>

@@ -37,6 +37,7 @@ from tldw_Server_API.app.core.exceptions import (
     ChatConfigurationError,
     ChatRateLimitError,
     EgressPolicyError,
+    LLMPolicyRefusal,
     NetworkError,
 )
 from tldw_Server_API.app.core.LLM_Calls.adapter_registry import get_registry
@@ -50,8 +51,12 @@ from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
 )
 from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key
 from tldw_Server_API.app.core.LLM_Calls.provider_results import (
+    OUTPUT_REFUSAL_TEXT,
     _extract_text_from_upstream_sse,
+    content_filter_refusal,
     extract_response_content,
+    raise_if_content_filtered,
+    sse_line_is_content_filtered,
 )
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
@@ -60,6 +65,7 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
 from tldw_Server_API.app.core.Usage.llm_call_context import (
     USER_KEY_SOURCE,
     call_credential_source,
+    current_llm_user_id,
     scoped_provider_credentials,
 )
 from tldw_Server_API.app.core.Utils.Utils import logging
@@ -119,9 +125,11 @@ _SUMMARIZATION_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
 # blocks, and a transport failure such as a local server that is down (it falls through to
 # provider_failure). They are caught only to type them for raise_on_error callers; the other
 # callers still get the exception itself.
-_SUMMARY_PASSTHROUGH_EXCEPTIONS = (EgressPolicyError, NetworkError)
+_SUMMARY_PASSTHROUGH_EXCEPTIONS = (EgressPolicyError, NetworkError, LLMPolicyRefusal)
 _TRANSIENT_EGRESS_REASONS = frozenset({"dns_unresolved", "dns_changed", "tls_pin_error"})
 _SUMMARY_ADAPTER_EXCEPTIONS = (ChatAPIError, *_SUMMARY_PASSTHROUGH_EXCEPTIONS) + _SUMMARIZATION_NONCRITICAL_EXCEPTIONS
+
+DEFAULT_SUMMARY_SURFACE = "media.summarization"
 
 _SUMMARY_ERROR_CODES = frozenset(
     {
@@ -252,6 +260,7 @@ def _summarize_via_adapter(
     credentials_resolved: bool,
     raise_on_error: bool,
     provider_credentials: Optional[ProviderCallCredentials] = None,
+    llm_surface: str = DEFAULT_SUMMARY_SURFACE,
 ) -> Union[str, Generator[str, None, None], None]:
     provider = _adapter_provider_name(api_name)
     if not provider:
@@ -380,14 +389,27 @@ def _summarize_via_adapter(
     if provider_credentials is not None:
         request[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = provider_credentials
     timeout = _resolve_adapter_timeout(provider, effective_app_config)
+    # Direct by design (R6: the error taxonomy below depends on the raw adapter errors), so it is moderated
+    # explicitly through the gateway's public hook runners; this module never imports Moderation (layering).
+    from tldw_Server_API.app.core.LLM_Calls import gateway
+
+    call = gateway.GatewayCall(
+        surface=llm_surface, provider=provider, request=request, stream=streaming, user_id=current_llm_user_id()
+    )
+    gateway.run_policy_pre_hooks(call)  # a refusal propagates as itself: no provider call, no wrapped failure
+    request = call.request
     if streaming:
 
         def stream_generator() -> Generator[str, None, None]:
             gen = None
+            ours = False  # the output hook's refusal delta was seen (wording by origin)
             try:
                 gen = adapter.stream(request, timeout=timeout)
-                for raw in gen:
+                for raw in gateway.run_policy_post_hooks(call, gen):
                     line = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+                    ours = ours or OUTPUT_REFUSAL_TEXT in line
+                    if sse_line_is_content_filtered(line):
+                        raise content_filter_refusal(ours=ours)
                     text_chunk, error_payload, _done = _extract_text_from_upstream_sse(line)
                     if error_payload is not None:
                         if raise_on_error:
@@ -396,6 +418,8 @@ def _summarize_via_adapter(
                         return
                     if text_chunk:
                         yield text_chunk
+            except LLMPolicyRefusal:
+                raise  # a moderation refusal is not a provider failure, typed or not
             except _SUMMARY_ADAPTER_EXCEPTIONS as exc:
                 if raise_on_error:
                     logging.error(f"Adapter streaming failed for {provider}")
@@ -413,7 +437,8 @@ def _summarize_via_adapter(
 
         return stream_generator()
     try:
-        response = adapter.chat(request, timeout=timeout)
+        response = gateway.run_policy_post_hooks(call, adapter.chat(request, timeout=timeout))
+        raise_if_content_filtered(response)  # a blocked answer is a refusal, never the summary text
         if isinstance(response, dict):
             choices = response.get("choices")
             first_choice = choices[0] if isinstance(choices, list) and choices else None
@@ -449,6 +474,8 @@ def _summarize_via_adapter(
                 legacy_message="Error: Provider returned no usable analysis. Try again or choose another model.",
             )
         return answer
+    except LLMPolicyRefusal:
+        raise  # a moderation refusal is not a provider failure, typed or not
     except _SUMMARY_ADAPTER_EXCEPTIONS as exc:
         if raise_on_error:
             logging.error(f"Adapter summarization failed for {provider}")
@@ -462,30 +489,18 @@ def _summarize_via_adapter(
 # Helper Function Definitions
 #
 
-# --- Keep existing helper functions ---
-def extract_text_from_segments(segments: list[dict]) -> str:
-    # (Keep existing implementation)
-    logging.debug(f"Segments received: {segments}")
-    logging.debug(f"Type of segments: {type(segments)}")
-    text = ""
-    if isinstance(segments, list):
-        for segment in segments:
-            # logging.debug(f"Current segment: {segment}") # Can be verbose
-            # logging.debug(f"Type of segment: {type(segment)}")
-            if isinstance(segment, dict) and 'Text' in segment:
-                text += segment['Text'] + " "
-            elif isinstance(segment, dict) and 'text' in segment: # Adding flexibility for key case
-                 text += segment['text'] + " "
-            else:
-                logging.warning(f"Skipping segment due to missing 'Text' key or wrong type: {segment}")
-    elif isinstance(segments, str): # Allow passing a pre-joined string
-        logging.debug("Segments received as a single string.")
-        text = segments
-    else:
-        logging.warning(f"Unexpected type of 'segments': {type(segments)}. Trying to convert to string.")
-        text = str(segments) # Attempt conversion
+def extract_text_from_segments(segments: Any) -> str:
+    """Join transcript segments in order, preserving other JSON arrays as data."""
+    if not isinstance(segments, list):
+        return segments.strip() if isinstance(segments, str) else json.dumps(segments, ensure_ascii=False)
 
-    return text.strip()
+    parts = []
+    for segment in segments:
+        text = segment.get("Text", segment.get("text")) if isinstance(segment, dict) else None
+        if not isinstance(text, str):
+            return json.dumps(segments, ensure_ascii=False)
+        parts.append(text)
+    return " ".join(parts).strip()
 
 
 def recursive_summarize_chunks(
@@ -575,6 +590,7 @@ def _dispatch_to_api(
     credentials_resolved: bool = False,
     provider_credentials: Optional[ProviderCallCredentials] = None,
     raise_on_error: bool = False,
+    llm_surface: str = DEFAULT_SUMMARY_SURFACE,
 ) -> Union[str, Generator[str, None, None], None]:
     """
     Internal function to call the appropriate API-specific summarization function.
@@ -600,6 +616,7 @@ def _dispatch_to_api(
             credentials_resolved=credentials_resolved,
             provider_credentials=provider_credentials,
             raise_on_error=raise_on_error,
+            llm_surface=llm_surface,
         )
         if adapter_result is None:
             error_msg = f"Error: LLM adapter unavailable for provider '{api_name}'"
@@ -638,12 +655,13 @@ def analyze(
     credentials_resolved: bool = False,
     provider_credentials: Optional[ProviderCallCredentials] = None,
     raise_on_error: bool = False,
+    llm_surface: str = DEFAULT_SUMMARY_SURFACE,
 ) -> Union[str, Generator[str, None, None]]:
     """
     Performs analysis(summarization by default) using a specified API, with optional chunking strategies. Provide a system prompt to avoid summarization.
 
     Args:
-        input_data: Data to analyze(Default is summarization) (text string, JSON object string, or dict). File paths are never read.
+        input_data: Literal text, a media record (dict or JSON object string), or a list of transcript segments. File paths are never read.
         custom_prompt_arg: Custom prompt instructions for the LLM.
         api_name: Name of the API service to use (e.g., 'openai', 'anthropic', 'ollama').
         api_key: Optional API key. If None, the specific API function will attempt to load from config.
@@ -659,6 +677,8 @@ def analyze(
         chunk_options: Dictionary of options for the chunking process (passed to improved_chunking_process).
                        Defaults: {'method': 'words', 'max_size': 1000, 'overlap': 100}.
         input_is_literal_text: Treat string input as literal text instead of interpreting JSON-like content.
+        llm_surface: The moderation surface of the caller (a literal at the call site, never from user input);
+                     defaults to ``media.summarization``. A moderation refusal raises ``LLMPolicyRefusal``.
 
     Returns:
         - A string containing the final summary.
@@ -761,10 +781,12 @@ def analyze(
                     temp,
                     system_message,  # System message is handled by _dispatch_to_api
                     streaming=False,  # IMPORTANT: Force non-streaming for internal recursive steps
+                    model_override=model_override,
                     app_config=app_config,
                     credentials_resolved=credentials_resolved,
                     provider_credentials=provider_credentials,
                     raise_on_error=raise_on_error,
+                    llm_surface=llm_surface,
                 )
                 # consume_generator handles both strings and generators, returning a string
                 processed_result = consume_generator(api_result)
@@ -807,6 +829,7 @@ def analyze(
                     credentials_resolved=credentials_resolved,
                     provider_credentials=provider_credentials,
                     raise_on_error=raise_on_error,
+                    llm_surface=llm_surface,
                 )
                 # Consume generator immediately
                 processed_chunk_summary = consume_generator(chunk_summary_result)
@@ -834,6 +857,7 @@ def analyze(
                  credentials_resolved=credentials_resolved,
                  provider_credentials=provider_credentials,
                  raise_on_error=raise_on_error,
+                 llm_surface=llm_surface,
             )
 
         # --- Post-processing and Return ---
@@ -878,18 +902,18 @@ def analyze(
 def extract_text_from_input(input_data: Any) -> str:
     """Extract the text ``analyze()`` should send to the provider.
 
-    Strings are never treated as file paths: a string that names a file is
-    returned as literal text, so callers cannot make ``analyze()`` read from disk
-    (TASK-13288, superseding the TASK-2425 shadowing note). A string holding a JSON
-    object is unpacked like a dict; any other string, including scalar or array
-    JSON, is literal text.
+    Native transcript lists join their Text/text segments. A string holding a
+    media object uses the same field formatting as a dict. Other document
+    strings, including filenames and unrecognized JSON, are sent verbatim.
     """
+    if isinstance(input_data, list):
+        return extract_text_from_segments(input_data) if input_data else "[]"
     if isinstance(input_data, str):
+        if not input_data.lstrip().startswith("{"):
+            return input_data
         try:
             data = json.loads(input_data)
-        except json.JSONDecodeError:
-            return input_data
-        if not isinstance(data, dict):
+        except (ValueError, RecursionError):
             return input_data
     elif isinstance(input_data, dict):
         data = input_data
@@ -904,7 +928,7 @@ def extract_text_from_input(input_data: Any) -> str:
         text_parts.append(f"Description: {data['description']}")
     if 'transcription' in data:
         if isinstance(data['transcription'], list):
-            transcription_text = ' '.join([segment.get('Text', '') for segment in data['transcription']])
+            transcription_text = extract_text_from_segments(data['transcription'])
         elif isinstance(data['transcription'], str):
             transcription_text = data['transcription']
         else:
@@ -918,7 +942,9 @@ def extract_text_from_input(input_data: Any) -> str:
     elif 'content' in data:
         text_parts.append(str(data['content']).strip())
 
-    return '\n\n'.join(text_parts)
+    if text_parts:
+        return "\n\n".join(text_parts)
+    return input_data if isinstance(input_data, str) else json.dumps(data, ensure_ascii=False)
 
 
 #

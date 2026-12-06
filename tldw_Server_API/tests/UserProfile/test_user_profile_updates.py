@@ -228,11 +228,35 @@ async def test_user_profile_update_accepts_valid_identity_email_with_pydantic_v2
         dry_run=False,
         db_conn=object(),
         updated_by=7,
+        own_email_authorized=True,
     )
 
     assert result.applied == ["identity.email"]
     assert result.skipped == []
     assert updates == [(7, "restored.profile@example.com")]
+
+
+@pytest.mark.asyncio
+async def test_own_identity_email_is_skipped_without_the_callers_authorization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    updates: list[tuple[int, str]] = []
+
+    async def _capture_update(_db_conn, user_id: int, email: str, *, anchor) -> None:
+        updates.append((user_id, email))
+
+    monkeypatch.setattr(update_service_module, "_update_own_email", _capture_update)
+    result = await update_service_module.UserProfileUpdateService(db_pool=object()).apply_updates(
+        user_id=7,
+        updates=(("identity.email", "new@example.com"),),
+        roles={"user"},
+        dry_run=False,
+        db_conn=object(),
+        updated_by=7,
+    )
+    assert result.applied == []
+    assert result.skipped == [{"key": "identity.email", "message": "current_password_required"}]
+    assert updates == []
 
 
 @pytest.mark.asyncio

@@ -101,6 +101,7 @@ const buildQuery = (params?: Record<string, unknown> | object | null): string =>
 export interface FetchWatchlistsParams {
   status?: "active" | "paused" | "archived"
   include_deleted?: boolean
+  include_summary?: boolean
   page?: number
   size?: number
 }
@@ -117,9 +118,10 @@ export const fetchWatchlists = async (
   })
 }
 
-export const getWatchlist = async (watchlistId: number): Promise<WatchlistContainer> => {
+export const getWatchlist = async (watchlistId: number, signal?: AbortSignal): Promise<WatchlistContainer> => {
   return bgRequest<WatchlistContainer>({
     path: `/api/v1/watchlists/${watchlistId}` as any,
+    ...(signal && { abortSignal: signal }),
     method: "GET"
   })
 }
@@ -881,6 +883,16 @@ export const fetchScrapedItems = async (
     ...(signal && { abortSignal: signal }),
     method: "GET"
   })
+}
+
+/** Ids of updates that report the same story, for up to 200 updates. */
+export const fetchItemStories = async (itemIds: number[], signal?: AbortSignal): Promise<number[][]> => {
+  const response = await bgRequest<{ stories: number[][] }>({
+    path: `/api/v1/watchlists/items/stories${buildQuery({ item_ids: itemIds })}`,
+    ...(signal && { abortSignal: signal }),
+    method: "GET"
+  })
+  return response.stories
 }
 
 export interface FetchItemSmartCountsParams extends ScrapedItemAlertFilterParams {

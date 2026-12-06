@@ -12,10 +12,14 @@ vi.mock("@/design-system", async (importActual) => {
     getDesignSystemState: vi.fn(
       (key: Parameters<typeof actual.getDesignSystemState>[0]) => {
         const state = actual.getDesignSystemState(key)
+        const labels: Partial<Record<typeof key, string>> = {
+          ready: "Ready via registry",
+          permission_denied: "Permission denied via registry"
+        }
 
         return {
           ...state,
-          label: key === "ready" ? "Ready via registry" : state.label
+          label: labels[key] ?? state.label
         }
       }
     )
@@ -122,7 +126,10 @@ describe("InspectorRail", () => {
     expect(screen.getByText("Inherited from workspace")).toBeInTheDocument()
   })
 
-  it("shows unavailable workspace defaults without duplicating persona content", () => {
+  it.each([
+    { reason: "persona_deleted", label: "Persona deleted" },
+    { reason: "permission_denied", label: "Permission denied via registry" }
+  ] as const)("shows the unavailable workspace default for $reason", ({ reason, label }) => {
     render(
       <InspectorRail
         scopeLabel="Default workspace"
@@ -132,7 +139,7 @@ describe("InspectorRail", () => {
         hasModelSelected
         selectedPersonaLabel={null}
         assistantSource="unavailable"
-        workspaceAssistantDegradedReason="persona_deleted"
+        workspaceAssistantDegradedReason={reason}
         backendAvailable
         streaming={false}
         workspaceReady
@@ -140,7 +147,7 @@ describe("InspectorRail", () => {
     )
 
     expect(screen.getByText("Workspace default unavailable")).toBeInTheDocument()
-    expect(screen.getByText("Persona deleted")).toBeInTheDocument()
+    expect(screen.getByText(label)).toBeInTheDocument()
     expect(screen.queryByText("No persona selected")).not.toBeInTheDocument()
   })
 

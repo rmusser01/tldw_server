@@ -56,26 +56,26 @@ def client():
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_batch_full_cache_hit_skips_provider_and_preserves_order(monkeypatch):
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     async def provider_should_not_be_called(*args, **kwargs):
         raise AssertionError("provider should not be called on a full cache hit")
 
     cache_set = AsyncMock()
     monkeypatch.setattr(
-        mod.embedding_cache,
+        emb_runtime.embedding_cache,
         "get",
         AsyncMock(side_effect=[[1.0, 0.0], [0.0, 1.0]]),
     )
-    monkeypatch.setattr(mod.embedding_cache, "set", cache_set)
+    monkeypatch.setattr(emb_runtime.embedding_cache, "set", cache_set)
     monkeypatch.setattr(
-        mod,
+        emb_runtime,
         "create_embeddings_with_circuit_breaker",
         provider_should_not_be_called,
         raising=True,
     )
 
-    result = await mod.create_embeddings_batch_async(
+    result = await emb_runtime.create_embeddings_batch_async(
         ["a", "b"],
         provider="huggingface",
         model_id="sentence-transformers/all-MiniLM-L6-v2",
@@ -88,7 +88,7 @@ async def test_batch_full_cache_hit_skips_provider_and_preserves_order(monkeypat
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_batch_partial_cache_hit_executes_only_misses_and_writes_float_vectors(monkeypatch):
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     async def fake_provider(texts, provider, model_id, config, metadata=None, dimensions=None):
         _ = (provider, model_id, config, metadata, dimensions)
@@ -97,19 +97,19 @@ async def test_batch_partial_cache_hit_executes_only_misses_and_writes_float_vec
 
     cache_set = AsyncMock()
     monkeypatch.setattr(
-        mod.embedding_cache,
+        emb_runtime.embedding_cache,
         "get",
         AsyncMock(side_effect=[[1.0, 0.0], None]),
     )
-    monkeypatch.setattr(mod.embedding_cache, "set", cache_set)
+    monkeypatch.setattr(emb_runtime.embedding_cache, "set", cache_set)
     monkeypatch.setattr(
-        mod,
+        emb_runtime,
         "create_embeddings_with_circuit_breaker",
         fake_provider,
         raising=True,
     )
 
-    result = await mod.create_embeddings_batch_async(
+    result = await emb_runtime.create_embeddings_batch_async(
         ["hit", "miss"],
         provider="huggingface",
         model_id="sentence-transformers/all-MiniLM-L6-v2",
@@ -123,7 +123,7 @@ async def test_batch_partial_cache_hit_executes_only_misses_and_writes_float_vec
 
 @pytest.mark.unit
 def test_endpoint_base64_response_does_not_write_base64_to_cache(client, monkeypatch):
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     async def fake_provider(texts, provider, model_id, config, metadata=None, dimensions=None):
         _ = (provider, model_id, config, metadata, dimensions)
@@ -131,10 +131,10 @@ def test_endpoint_base64_response_does_not_write_base64_to_cache(client, monkeyp
         return [[0.25, 0.75]]
 
     cache_set = AsyncMock()
-    monkeypatch.setattr(mod.embedding_cache, "get", AsyncMock(return_value=None))
-    monkeypatch.setattr(mod.embedding_cache, "set", cache_set)
+    monkeypatch.setattr(emb_runtime.embedding_cache, "get", AsyncMock(return_value=None))
+    monkeypatch.setattr(emb_runtime.embedding_cache, "set", cache_set)
     monkeypatch.setattr(
-        mod,
+        emb_runtime,
         "create_embeddings_with_circuit_breaker",
         fake_provider,
         raising=True,
@@ -162,7 +162,7 @@ def test_endpoint_base64_response_does_not_write_base64_to_cache(client, monkeyp
 
 @pytest.mark.unit
 def test_endpoint_dimension_adjustment_cache_write_order_is_characterized(client, monkeypatch):
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     async def fake_provider(texts, provider, model_id, config, metadata=None, dimensions=None):
         _ = (provider, model_id, config, metadata, dimensions)
@@ -170,10 +170,10 @@ def test_endpoint_dimension_adjustment_cache_write_order_is_characterized(client
         return [[0.1, 0.2, 0.3, 0.4]]
 
     cache_set = AsyncMock()
-    monkeypatch.setattr(mod.embedding_cache, "get", AsyncMock(return_value=None))
-    monkeypatch.setattr(mod.embedding_cache, "set", cache_set)
+    monkeypatch.setattr(emb_runtime.embedding_cache, "get", AsyncMock(return_value=None))
+    monkeypatch.setattr(emb_runtime.embedding_cache, "set", cache_set)
     monkeypatch.setattr(
-        mod,
+        emb_runtime,
         "create_embeddings_with_circuit_breaker",
         fake_provider,
         raising=True,
@@ -199,7 +199,7 @@ def test_endpoint_dimension_adjustment_cache_write_order_is_characterized(client
 
 @pytest.mark.unit
 def test_endpoint_full_cache_hit_still_reserves_and_commits_rg_tokens(client, monkeypatch):
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     async def provider_should_not_be_called(*args, **kwargs):
         raise AssertionError("provider should not be called on a full cache hit")
@@ -224,10 +224,10 @@ def test_endpoint_full_cache_hit_still_reserves_and_commits_rg_tokens(client, mo
     app.state.rg_policy_loader = FakePolicyLoader()
 
     try:
-        monkeypatch.setattr(mod.embedding_cache, "get", AsyncMock(return_value=[0.25, 0.75]))
-        monkeypatch.setattr(mod.embedding_cache, "set", AsyncMock())
+        monkeypatch.setattr(emb_runtime.embedding_cache, "get", AsyncMock(return_value=[0.25, 0.75]))
+        monkeypatch.setattr(emb_runtime.embedding_cache, "set", AsyncMock())
         monkeypatch.setattr(
-            mod,
+            emb_runtime,
             "create_embeddings_with_circuit_breaker",
             provider_should_not_be_called,
             raising=True,
@@ -263,17 +263,17 @@ def test_endpoint_full_cache_hit_still_reserves_and_commits_rg_tokens(client, mo
 
 @pytest.mark.unit
 def test_endpoint_vector_count_mismatch_maps_to_502(client, monkeypatch):
-    import tldw_Server_API.app.api.v1.endpoints.embeddings_v5_production_enhanced as mod
+    import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 
     async def fake_provider(texts, provider, model_id, config, metadata=None, dimensions=None):
         _ = (texts, provider, model_id, config, metadata, dimensions)
         return [[0.25, 0.75]]
 
     cache_set = AsyncMock()
-    monkeypatch.setattr(mod.embedding_cache, "get", AsyncMock(return_value=None))
-    monkeypatch.setattr(mod.embedding_cache, "set", cache_set)
+    monkeypatch.setattr(emb_runtime.embedding_cache, "get", AsyncMock(return_value=None))
+    monkeypatch.setattr(emb_runtime.embedding_cache, "set", cache_set)
     monkeypatch.setattr(
-        mod,
+        emb_runtime,
         "create_embeddings_with_circuit_breaker",
         fake_provider,
         raising=True,

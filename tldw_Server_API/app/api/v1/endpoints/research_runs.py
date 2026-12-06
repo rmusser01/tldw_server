@@ -8,6 +8,7 @@ import os
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
 from fastapi.responses import StreamingResponse
+from loguru import logger
 
 import tldw_Server_API.app.core.Workflows.research_wait_bridge as _research_wait_bridge
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user, require_expected_user_if_present
@@ -33,6 +34,7 @@ from tldw_Server_API.app.core.Streaming.streams import SSEStream
 from tldw_Server_API.app.core.testing import is_test_mode
 
 router = APIRouter(prefix="/research", tags=["research-runs"])
+_RESEARCH_STREAM_PAGE_SIZE = 64
 _RESEARCH_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 
 
@@ -61,7 +63,8 @@ async def create_research_run(
     service: ResearchService = Depends(get_research_service),
 ) -> ResearchRunResponse:
     try:
-        session = service.create_session(
+        session = await asyncio.to_thread(
+            service.create_session,
             owner_user_id=str(current_user.id),
             query=payload.query,
             source_policy=payload.source_policy,
@@ -85,7 +88,8 @@ async def list_research_runs(
     current_user: User = Depends(get_request_user),
     service: ResearchService = Depends(get_research_service),
 ) -> list[ResearchRunListItemResponse]:
-    sessions = service.list_sessions(
+    sessions = await asyncio.to_thread(
+        service.list_sessions,
         owner_user_id=str(current_user.id),
         limit=limit,
         offset=offset,
@@ -107,7 +111,8 @@ async def get_research_run(
     service: ResearchService = Depends(get_research_service),
 ) -> ResearchWorkspaceRunResponse:
     try:
-        session = service.get_session(
+        session = await asyncio.to_thread(
+            service.get_session,
             owner_user_id=str(current_user.id),
             session_id=session_id,
         )
@@ -123,7 +128,8 @@ async def delete_research_run(
     service: ResearchService = Depends(get_research_service),
 ) -> ResearchRunDeleteResponse:
     try:
-        deleted = service.delete_run(
+        deleted = await asyncio.to_thread(
+            service.delete_run,
             owner_user_id=str(current_user.id),
             session_id=session_id,
         )
@@ -149,11 +155,11 @@ async def stream_research_run_events(
     current_user: User = Depends(get_request_user),
     service: ResearchService = Depends(get_research_service),
 ) -> StreamingResponse:
-    job_manager = _job_manager_for_stream(service)
+    owner = str(current_user.id)
+    job_manager = await asyncio.to_thread(_job_manager_for_stream, service)
     try:
-        initial_state = load_research_stream_state(
-            service=service,
-            owner_user_id=str(current_user.id),
+        initial_state = await asyncio.to_thread(
+            load_research_stream_state, service=service, owner_user_id=owner,
             session_id=session_id,
             job_manager=job_manager,
         )
@@ -171,42 +177,31 @@ async def stream_research_run_events(
     stream = SSEStream(
         heartbeat_interval_s=poll_interval,
         heartbeat_mode="data",
+        queue_maxsize=max(1, int(os.getenv("STREAM_QUEUE_MAXSIZE", "256"))),
         max_duration_s=max_duration_s,
         labels={"component": "research", "endpoint": "research_run_events_sse"},
     )
 
-    async def _producer() -> None:
+    async def _produce_events() -> None:
         state = initial_state
         list_run_events_after = getattr(service, "list_run_events_after", None)
         if not callable(list_run_events_after):
             for event in initial_stream_events(state):
                 await stream.send_event(event.event, event.data, event_id=event.event_id)
             if state.snapshot.run.status in _RESEARCH_TERMINAL_STATUSES:
-                await stream.done()
                 return
 
             while True:
                 await asyncio.sleep(poll_interval)
-                try:
-                    current = load_research_stream_state(
-                        service=service,
-                        owner_user_id=str(current_user.id),
-                        session_id=session_id,
-                        job_manager=job_manager,
-                    )
-                except (KeyError, ValueError) as exc:
-                    await stream.error(
-                        "research_stream_error",
-                        str(exc),
-                        close=True,
-                    )
-                    return
+                current = await asyncio.to_thread(
+                    load_research_stream_state, service=service, owner_user_id=owner,
+                    session_id=session_id, job_manager=job_manager,
+                )
 
                 for event in diff_stream_events(previous=state, current=current):
                     await stream.send_event(event.event, event.data, event_id=event.event_id)
                 state = current
                 if state.snapshot.run.status in _RESEARCH_TERMINAL_STATUSES:
-                    await stream.done()
                     return
 
         snapshot_event = initial_stream_events(state)[0]
@@ -217,115 +212,68 @@ async def stream_research_run_events(
         )
 
         cursor = int(after_id)
-        replayed_terminal = False
-        replay_rows = list_run_events_after(
-            owner_user_id=str(current_user.id),
-            session_id=session_id,
-            after_id=cursor,
-        )
-        try:
-            # Read after the event rows so a new checkpoint includes its committed proposal.
-            replay_state = load_research_stream_state(
-                service=service,
-                owner_user_id=str(current_user.id),
-                session_id=session_id,
-                job_manager=job_manager,
-            )
-        except (KeyError, ValueError) as exc:
-            await stream.error("research_stream_error", str(exc), close=True)
-            return
-        for event_row in replay_rows:
-            stream_event = persisted_event_to_stream_event(
-                event_row, replayed=True, checkpoint=replay_state.snapshot.checkpoint
-            )
-            await stream.send_event(
-                stream_event.event,
-                stream_event.data,
-                event_id=stream_event.event_id,
-            )
-            cursor = max(cursor, int(event_row.id))
-            if event_row.event_type == "terminal":
-                replayed_terminal = True
-
-        if state.snapshot.run.status in _RESEARCH_TERMINAL_STATUSES:
-            if not replayed_terminal:
-                synthetic_terminal = synthetic_terminal_payload(state.snapshot)
-                await stream.send_event(
-                    "terminal",
-                    synthetic_terminal,
-                    event_id=(
-                        str(state.snapshot.latest_event_id)
-                        if state.snapshot.latest_event_id > 0
-                        else None
-                    ),
-                )
-            await stream.done()
-            return
+        replay_through = state.snapshot.latest_event_id
+        sent_terminal = False
 
         while True:
-            await asyncio.sleep(poll_interval)
-            try:
-                live_rows = list_run_events_after(
-                    owner_user_id=str(current_user.id),
-                    session_id=session_id,
-                    after_id=cursor,
-                )
-                current = load_research_stream_state(
-                    service=service,
-                    owner_user_id=str(current_user.id),
-                    session_id=session_id,
-                    job_manager=job_manager,
-                )
-            except (KeyError, ValueError) as exc:
-                await stream.error(
-                    "research_stream_error",
-                    str(exc),
-                    close=True,
-                )
-                return
-
-            for event_row in live_rows:
-                stream_event = persisted_event_to_stream_event(
-                    event_row, replayed=False, checkpoint=current.snapshot.checkpoint
-                )
-                await stream.send_event(
-                    stream_event.event,
-                    stream_event.data,
-                    event_id=stream_event.event_id,
-                )
-                cursor = max(cursor, int(event_row.id))
-                if event_row.event_type == "terminal":
-                    await stream.done()
-                    return
-            state = current
-            if (
-                state.snapshot.run.status in _RESEARCH_TERMINAL_STATUSES
-                and state.snapshot.latest_event_id <= cursor
+            rows = await asyncio.to_thread(
+                list_run_events_after, owner_user_id=owner, session_id=session_id,
+                after_id=cursor, limit=_RESEARCH_STREAM_PAGE_SIZE,
+            )
+            # Reuse the snapshot while draining known history. At the live boundary
+            # refresh status, or bind checkpoints to their latest committed proposals.
+            if not rows or rows[-1].id >= state.snapshot.latest_event_id or any(
+                row.event_type == "checkpoint" for row in rows
             ):
-                synthetic_terminal = synthetic_terminal_payload(state.snapshot)
-                await stream.send_event(
-                    "terminal",
-                    synthetic_terminal,
-                    event_id=(
-                        str(state.snapshot.latest_event_id)
-                        if state.snapshot.latest_event_id > 0
-                        else None
-                    ),
+                state = await asyncio.to_thread(
+                    load_research_stream_state, service=service, owner_user_id=owner,
+                    session_id=session_id, job_manager=job_manager,
                 )
-                await stream.done()
+            for row in rows:
+                replayed = row.id <= replay_through
+                event = persisted_event_to_stream_event(
+                    row, replayed=replayed, checkpoint=state.snapshot.checkpoint,
+                )
+                await stream.send_event(event.event, event.data, event_id=event.event_id)
+                cursor = row.id
+                if row.event_type == "terminal":
+                    sent_terminal = True
+                    if not replayed:
+                        return
+
+            snapshot = state.snapshot
+            if snapshot.run.status in _RESEARCH_TERMINAL_STATUSES and snapshot.latest_event_id <= cursor:
+                if not sent_terminal:
+                    await stream.send_event(
+                        "terminal", synthetic_terminal_payload(snapshot),
+                        event_id=str(snapshot.latest_event_id) if snapshot.latest_event_id > 0 else None,
+                    )
                 return
+            # A full page has more history to drain. Waiting on the bounded SSE queue
+            # above carries transport backpressure through to the next SQLite read.
+            if len(rows) < _RESEARCH_STREAM_PAGE_SIZE:
+                await asyncio.sleep(poll_interval)
+
+    async def _producer() -> None:
+        try:
+            await _produce_events()
+        except Exception as exc:
+            # This task owns the open HTTP stream. Keep storage and Jobs details off the wire.
+            logger.warning("Research run stream producer failed ({})", type(exc).__name__)
+            await stream.error("research_stream_error", "Research run updates could not be read.", close=True)
+        else:
+            await stream.done()
 
     async def _gen():
-        producer = asyncio.create_task(_producer())
+        producer = asyncio.create_task(_producer(), name="research_run_events_producer")
         try:
             async for line in stream.iter_sse():
                 yield line
         finally:
             if not producer.done():
-                with contextlib.suppress(asyncio.CancelledError, RuntimeError, OSError):
-                    producer.cancel()
-                with contextlib.suppress(asyncio.CancelledError, RuntimeError, OSError):
-                    await producer
+                producer.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await producer
 
     return StreamingResponse(
         _gen(),
@@ -341,7 +289,8 @@ async def pause_research_run(
     service: ResearchService = Depends(get_research_service),
 ) -> ResearchRunResponse:
     try:
-        session = service.pause_run(
+        session = await asyncio.to_thread(
+            service.pause_run,
             owner_user_id=str(current_user.id),
             session_id=session_id,
         )
@@ -357,7 +306,8 @@ async def resume_research_run(
     service: ResearchService = Depends(get_research_service),
 ) -> ResearchRunResponse:
     try:
-        session = service.resume_run(
+        session = await asyncio.to_thread(
+            service.resume_run,
             owner_user_id=str(current_user.id),
             session_id=session_id,
         )
@@ -373,7 +323,8 @@ async def cancel_research_run(
     service: ResearchService = Depends(get_research_service),
 ) -> ResearchRunResponse:
     try:
-        session = service.cancel_run(
+        session = await asyncio.to_thread(
+            service.cancel_run,
             owner_user_id=str(current_user.id),
             session_id=session_id,
         )
@@ -393,7 +344,8 @@ async def get_research_bundle(
     service: ResearchService = Depends(get_research_service),
 ) -> dict:
     try:
-        return service.get_bundle(
+        return await asyncio.to_thread(
+            service.get_bundle,
             owner_user_id=str(current_user.id),
             session_id=session_id,
         )
@@ -413,7 +365,8 @@ async def get_research_artifact(
     service: ResearchService = Depends(get_research_service),
 ) -> ResearchArtifactResponse:
     try:
-        artifact = service.get_artifact(
+        artifact = await asyncio.to_thread(
+            service.get_artifact,
             owner_user_id=str(current_user.id),
             session_id=session_id,
             artifact_name=artifact_name,
@@ -436,7 +389,8 @@ async def patch_and_approve_research_checkpoint(
     service: ResearchService = Depends(get_research_service),
 ) -> ResearchRunResponse:
     try:
-        session = service.approve_checkpoint(
+        session = await asyncio.to_thread(
+            service.approve_checkpoint,
             owner_user_id=str(current_user.id),
             session_id=session_id,
             checkpoint_id=checkpoint_id,

@@ -272,8 +272,8 @@ def apply_id_case(monkeypatch, tmp_path):
         parser = _id_parser(cfg_id)
         monkeypatch.setattr(config, "load_comprehensive_config", lambda: parser)
         monkeypatch.setattr(authnz_settings, "load_comprehensive_config", lambda: parser)
-        # websub's directory scan calls DatabasePaths.get_base_directory, which does not exist, so it
-        # always takes the single-user fallback (a latent dead scan, left alone here).
+        # Exercise WebSub's single-user fallback with no readable owner directory.
+        monkeypatch.setattr(db_path_utils.DatabasePaths, "resolve_user_db_base_dir", lambda **kw: tmp_path / "missing")
         authnz_settings.reset_settings()
         return parser
 
@@ -741,7 +741,7 @@ def test_governor_factory_probes_the_live_redis_url_today(monkeypatch, redis_env
     [("unset", None, False), ("blank", None, False), ("set", None, True), ("blank", "redis://e:1/0", True)],
 )
 def test_embeddings_backpressure_redis_switch_today(monkeypatch, redis_env, state, embeddings_url, expected):
-    from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced as embeddings_endpoint
+    import tldw_Server_API.app.api.v1.utils.embeddings_requests as emb_requests
 
     redis_env(state)
     monkeypatch.delenv("REDIS_ENABLED", raising=False)
@@ -750,7 +750,7 @@ def test_embeddings_backpressure_redis_switch_today(monkeypatch, redis_env, stat
         monkeypatch.delenv("EMBEDDINGS_REDIS_URL", raising=False)
     else:
         monkeypatch.setenv("EMBEDDINGS_REDIS_URL", embeddings_url)
-    assert embeddings_endpoint._is_embeddings_backpressure_redis_enabled() is expected
+    assert emb_requests._is_embeddings_backpressure_redis_enabled() is expected
 
 
 @pytest.mark.parametrize(

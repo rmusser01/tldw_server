@@ -9,9 +9,12 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Generator, Optional
 
@@ -35,6 +38,16 @@ except ImportError:  # pragma: no cover
 
 class LockAcquisitionError(RuntimeError):
     """Raised when a distributed lock cannot be acquired within the timeout."""
+
+
+_active_lease_check: ContextVar[Callable[[], None] | None] = ContextVar("migration_lease_check", default=None)
+
+
+def check_migration_lock_ownership() -> None:
+    """Confirm the current Redis migration lease before starting or committing a schema step."""
+    check = _active_lease_check.get()
+    if check is not None:
+        check()
 
 
 def _acquire_platform_file_lock(fd: int) -> None:
@@ -248,7 +261,7 @@ class RedisLock:
             )
             return bool(renewed)
         except Exception as exc:
-            logger.debug("RedisLock renew failed: {}", exc)
+            logger.debug("RedisLock renewal failed ({})", type(exc).__name__)
             return False
 
     # ------------------------------------------------------------------
@@ -270,6 +283,42 @@ class RedisLock:
 # ----------------------------------------------------------------------
 # Factory
 # ----------------------------------------------------------------------
+
+@contextmanager
+def _maintain_migration_lease(lock: RedisLock) -> Generator[None, None, None]:
+    """Renew a held token and remember any lost or unconfirmed ownership until exit."""
+    stop = threading.Event()
+    renewal_lock = threading.Lock()
+    lost = False
+
+    def confirm() -> None:
+        nonlocal lost
+        with renewal_lock:
+            if lost or not lock.renew():
+                lost = True
+                raise LockAcquisitionError(f"Redis migration lease ownership lost for '{lock.key}'")
+
+    def keep_alive() -> None:
+        while not stop.wait(lock.ttl / 3):
+            try:
+                confirm()
+            except LockAcquisitionError:
+                logger.error("Redis migration lease ownership lost for '{}'", lock.key)
+                return
+
+    confirm()
+    worker = threading.Thread(target=keep_alive, name="migration-lease-renewal", daemon=True)
+    worker.start()
+    context = _active_lease_check.set(confirm)
+    try:
+        yield
+    finally:
+        stop.set()
+        worker.join()
+        _active_lease_check.reset(context)
+    # Only a successful body reaches this point. Preserve a migration's own exception.
+    confirm()
+
 
 @contextmanager
 def acquire_migration_lock(
@@ -309,7 +358,9 @@ def acquire_migration_lock(
             client = None
             lock = None
             try:
-                client = _redis_mod.from_url(redis_url, decode_responses=True)
+                client = _redis_mod.from_url(
+                    redis_url, decode_responses=True, socket_connect_timeout=5, socket_timeout=5,
+                )
                 client.ping()
                 key = f"tldw:{lock_name}:lock"
                 lock = RedisLock(client, key=key, timeout=timeout)
@@ -334,7 +385,7 @@ def acquire_migration_lock(
 
             if client is not None and lock is not None:
                 try:
-                    with lock:
+                    with lock, _maintain_migration_lease(lock):
                         yield lock
                     return
                 finally:
@@ -360,4 +411,5 @@ __all__ = [
     "FileLock",
     "RedisLock",
     "acquire_migration_lock",
+    "check_migration_lock_ownership",
 ]

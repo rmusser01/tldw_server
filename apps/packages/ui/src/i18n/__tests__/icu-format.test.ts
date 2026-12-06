@@ -33,6 +33,29 @@ const createI18n = async () => {
 }
 
 describe("ICUWithInterpolation", () => {
+  it("selects i18next plural keys by count and falls back to the base key", async () => {
+    const i18n = createInstance()
+    await i18n.use(ICUWithInterpolation).init({
+      lng: "en",
+      fallbackLng: false,
+      resources: {
+        en: {
+          translation: {
+            sources: "{{count}} sources",
+            sources_one: "{{count}} source",
+            sources_other: "{{count}} sources",
+            runs: "{{count}} runs"
+          }
+        }
+      },
+      interpolation: { escapeValue: false }
+    })
+
+    expect(i18n.t("sources", { count: 1 })).toBe("1 source")
+    expect(i18n.t("sources", { count: 2 })).toBe("2 sources")
+    expect(i18n.t("runs", { count: 1 })).toBe("1 runs")
+  })
+
   it("formats each deleted character's name through the English ICU resource", async () => {
     const i18n = createInstance()
     await i18n.use(ICUWithInterpolation).init({

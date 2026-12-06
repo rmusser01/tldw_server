@@ -354,7 +354,7 @@ export const characterMethods = {
     options?: {
       pageSize?: number
       maxPages?: number
-    }
+    } & Pick<ScopedRequestOptions, "signal" | "requestScope">
   ): Promise<any[]> {
     const requestedPageSize =
       typeof options?.pageSize === "number" && Number.isFinite(options.pageSize)
@@ -371,8 +371,10 @@ export const characterMethods = {
     const seen = new Set<string>()
 
     for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
+      options?.signal?.throwIfAborted()
       const offset = pageIndex * pageSize
-      const page = await this.listCharacters({ limit: pageSize, offset })
+      const page = await this.listCharacters({ limit: pageSize, offset }, options)
+      options?.signal?.throwIfAborted()
       const pageList = Array.isArray(page) ? page : []
       if (pageList.length === 0) {
         break

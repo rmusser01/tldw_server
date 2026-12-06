@@ -12,12 +12,12 @@ import asyncio
 import hashlib
 import json
 import statistics
-import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from typing import Any, Optional
+from uuid import uuid4
 
 from loguru import logger
 
@@ -479,7 +479,7 @@ class UserFeedbackStore:
         Returns:
             Feedback ID
         """
-        feedback_id = f"fb_{int(time.time() * 1000)}_{hashlib.md5(query.encode(), usedforsecurity=False).hexdigest()[:8]}"
+        feedback_id = f"fb_{uuid4().hex}"
 
         helpful_value: Optional[bool]
         helpful_value = None if helpful is None else bool(helpful)

@@ -2,7 +2,9 @@
 
 ## Overview
 
-Converts various document formats to text (or Markdown), extracts simple metadata, optionally chunks and summarizes. Supports `.txt`, `.md`, `.html`, `.htm`, `.xml`, `.docx`, `.rtf` (Pandoc required for RTF).
+Converts documents to text or Markdown, extracts metadata, and optionally chunks and summarizes the result. Supports `.txt`, `.md`, `.markdown`, `.json`, `.html`, `.htm`, `.xhtml`, `.xml`, `.docx`, and `.rtf`. RTF conversion requires Pandoc.
+
+Valid JSON is rendered with two-space indentation and retains the decoded keys and values, including whitespace inside strings. The rendering can differ from the upload in indentation and Unicode escaping. If JSON parsing fails, conversion returns the decoded source text and records `json_parse_error` in the raw metadata. Plain text and Markdown retain their source spacing, including indented code and Markdown hard breaks.
 
 ## Primary Functions
 

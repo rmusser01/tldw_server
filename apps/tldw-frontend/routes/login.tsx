@@ -5,11 +5,18 @@ import Head from "next/head"
 import { useRouter } from "next/router"
 
 import { RouteRedirect } from "@web/components/navigation/RouteRedirect"
+import { useMfaLoginPrompt } from "@/components/Common/useMfaLoginPrompt"
 import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
 import {
+  ACCOUNT_LOCKED_MAIL_FAILED_MESSAGE,
+  ACCOUNT_LOCKED_MESSAGE,
+  accountLockedNotice,
   hasSessionReplacedNotice,
-  SESSION_REPLACED_MESSAGE
+  isAccountLockedError,
+  SESSION_REPLACED_MESSAGE,
+  type AccountLockedNotice
 } from "@/services/tldw/session-identity"
+import { EMAIL_SHAPE, EmailLinkForm } from "@web/components/auth/EmailLinkForm"
 
 const TldwSettings = dynamic(
   () => import("@/components/Option/Settings/tldw").then((m) => m.TldwSettings),
@@ -32,14 +39,19 @@ type LoginTarget = {
  * settings, one small link away.
  */
 const SelfHostLogin: React.FC<{ serverUrl: string }> = ({ serverUrl }) => {
+  const { confirmMfa, mfaPrompt } = useMfaLoginPrompt()
   const router = useRouter()
   const [username, setUsername] = React.useState("")
   const [password, setPassword] = React.useState("")
   const [error, setError] = React.useState<string | null>(null)
   const [submitting, setSubmitting] = React.useState(false)
+  const [forgot, setForgot] = React.useState(false)
   // A read, not a consume: StrictMode double-invokes initializers. The next
   // successful login clears it.
   const [replaced] = React.useState(hasSessionReplacedNotice)
+  const [locked, setLocked] = React.useState<AccountLockedNotice | null>(
+    accountLockedNotice
+  )
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -51,9 +63,17 @@ const SelfHostLogin: React.FC<{ serverUrl: string }> = ({ serverUrl }) => {
     setError(null)
     try {
       const { tldwAuth } = await import("@/services/tldw/TldwAuth")
-      await tldwAuth.login({ username: username.trim(), password })
+      const result = await tldwAuth.login({ username: username.trim(), password })
+      if (result?.mfa_required) {
+        setPassword("")
+        if (!await confirmMfa(result)) return
+      }
       void router.push("/")
     } catch (err) {
+      if (isAccountLockedError(err)) {
+        setLocked("locked")
+        return
+      }
       const { mapMultiUserLoginErrorMessage } = await import(
         "@/services/auth-errors"
       )
@@ -73,6 +93,7 @@ const SelfHostLogin: React.FC<{ serverUrl: string }> = ({ serverUrl }) => {
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-bg px-4">
+      {mfaPrompt}
       <div className="w-full max-w-sm rounded-xl border border-border bg-surface p-8 shadow-sm">
         <h1 className="text-2xl font-semibold text-text">Sign in to tldw</h1>
         <p className="mt-1 text-sm text-text-muted">
@@ -81,9 +102,31 @@ const SelfHostLogin: React.FC<{ serverUrl: string }> = ({ serverUrl }) => {
             Change server
           </Link>
         </p>
-        {replaced ? (
+        {locked ? (
+          <div className="mt-4 space-y-3">
+            <p role="alert" className="text-sm text-text">
+              {locked === "mail-failed"
+                ? ACCOUNT_LOCKED_MAIL_FAILED_MESSAGE
+                : ACCOUNT_LOCKED_MESSAGE}
+            </p>
+            <EmailLinkForm
+              emailLabel="Email address of the account"
+              submitLabel="Send me a new link"
+              send={async (email) => {
+                const { tldwAuth } = await import("@/services/tldw/TldwAuth")
+                return tldwAuth.requestMagicLink(email)
+              }}
+              initialEmail={EMAIL_SHAPE.test(username.trim()) ? username.trim() : ""}
+            />
+          </div>
+        ) : replaced ? (
           <p role="status" className="mt-4 text-sm text-text">
             {SESSION_REPLACED_MESSAGE}
+          </p>
+        ) : null}
+        {router.query.password_reset === "done" ? (
+          <p role="status" className="mt-4 text-sm text-text">
+            Your password was changed. Sign in with the new password.
           </p>
         ) : null}
         <form className="mt-6 space-y-4" onSubmit={handleSubmit}>
@@ -122,6 +165,27 @@ const SelfHostLogin: React.FC<{ serverUrl: string }> = ({ serverUrl }) => {
             {submitting ? "Signing in…" : "Sign in"}
           </button>
         </form>
+        {forgot ? (
+          <div className="mt-4">
+            <EmailLinkForm
+              emailLabel="Your email address"
+              submitLabel="Email me a reset link"
+              send={async (email) => {
+                const { tldwAuth } = await import("@/services/tldw/TldwAuth")
+                return tldwAuth.requestPasswordReset(email)
+              }}
+              initialEmail={EMAIL_SHAPE.test(username.trim()) ? username.trim() : ""}
+            />
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setForgot(true)}
+            className="mt-4 text-sm underline hover:text-text"
+          >
+            Forgot password?
+          </button>
+        )}
         <p className="mt-4 text-xs text-text-muted">
           Trouble signing in? Server URL and auth mode are configured in{" "}
           <Link className="underline hover:text-text" href="/settings/tldw">
