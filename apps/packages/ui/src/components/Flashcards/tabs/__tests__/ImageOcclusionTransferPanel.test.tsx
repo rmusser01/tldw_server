@@ -493,7 +493,9 @@ describe("ImageOcclusionTransferPanel", () => {
       fsrs: {
         target_retention: 0.9,
         maximum_interval_days: 36500,
-        enable_fuzz: false
+        leech_threshold: 8,
+        enable_fuzz: false,
+        fsrs_version: "v1_legacy" as const
       }
     }
     createDeckMutateAsync.mockResolvedValue({

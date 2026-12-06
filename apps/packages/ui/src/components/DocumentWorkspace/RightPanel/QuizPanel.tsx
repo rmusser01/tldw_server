@@ -20,8 +20,12 @@ import {
   RotateCcw,
   Download,
   ChevronRight,
-  ChevronDown
+  ChevronDown,
+  ExternalLink,
+  Layers,
+  BookOpen
 } from "lucide-react"
+import { SafeFlashcardLink } from "@/components/Flashcards/components/SafeFlashcardLink"
 import { useDocumentWorkspaceStore } from "@/store/document-workspace"
 import {
   useDocumentQuiz,
@@ -425,6 +429,38 @@ export const QuizPanel: React.FC = () => {
                 {DIFFICULTY_INFO[difficulty].description}
               </p>
             </div>
+
+            {/* Study Ecosystem Bridges (ADR-144) */}
+            {activeDocumentId != null && (
+              <div className="border-t border-border pt-3">
+                <div className="mb-2 text-xs font-medium text-text-muted">
+                  {t("option:documentWorkspace.studyToolsHandoff", "Study Tools")}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <SafeFlashcardLink
+                    to={`/quiz?media_id=${encodeURIComponent(String(activeDocumentId))}`}
+                    className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5 text-primary" />
+                    {t("option:documentWorkspace.openQuizStudio", "Quiz Studio")}
+                  </SafeFlashcardLink>
+                  <SafeFlashcardLink
+                    to={`/flashcards?tab=create&media_id=${encodeURIComponent(String(activeDocumentId))}`}
+                    className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2"
+                  >
+                    <Layers className="h-3.5 w-3.5 text-primary" />
+                    {t("option:documentWorkspace.createFlashcards", "Flashcards")}
+                  </SafeFlashcardLink>
+                  <SafeFlashcardLink
+                    to="/flashcards?tab=study-packs"
+                    className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-text hover:bg-surface2"
+                  >
+                    <BookOpen className="h-3.5 w-3.5 text-primary" />
+                    {t("option:documentWorkspace.studyPacks", "Study Packs")}
+                  </SafeFlashcardLink>
+                </div>
+              </div>
+            )}
 
             {/* Quiz History */}
             {quizHistory.length > 0 && (

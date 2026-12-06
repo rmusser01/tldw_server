@@ -3857,6 +3857,10 @@ def _ensure_flashcard_scheduler_schema_sqlite(ctx, conn: sqlite3.Connection) -> 
                 conn.execute("ALTER TABLE flashcard_reviews ADD COLUMN next_due_at DATETIME")
             if "review_session_id" not in review_cols:
                 conn.execute("ALTER TABLE flashcard_reviews ADD COLUMN review_session_id INTEGER")
+            if "pre_review_state_json" not in review_cols:
+                conn.execute("ALTER TABLE flashcard_reviews ADD COLUMN pre_review_state_json TEXT")
+            if "deleted" not in review_cols:
+                conn.execute("ALTER TABLE flashcard_reviews ADD COLUMN deleted BOOLEAN NOT NULL DEFAULT 0")
     except sqlite3.Error as exc:
         raise SchemaError(f"Failed ensuring flashcard review scheduler columns: {exc}") from exc  # noqa: TRY003
 

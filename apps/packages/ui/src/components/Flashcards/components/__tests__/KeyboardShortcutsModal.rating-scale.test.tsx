@@ -59,11 +59,11 @@ describe("KeyboardShortcutsModal rating scale guidance", () => {
       />
     )
 
-    expect(screen.getByText("Rating Scale (SM-2 values)")).toBeInTheDocument()
-    expect(screen.getByText("Again = 0 (forgot it, repeat very soon)")).toBeInTheDocument()
-    expect(screen.getByText("Hard = 2 (remembered with strain, short gap)")).toBeInTheDocument()
-    expect(screen.getByText("Good = 3 (normal recall, default step)")).toBeInTheDocument()
-    expect(screen.getByText("Easy = 5 (effortless recall, longest jump)")).toBeInTheDocument()
+    expect(screen.getByText("Rating Guide")).toBeInTheDocument()
+    expect(screen.getByText("Again (1): Forgot it — repeat soon.")).toBeInTheDocument()
+    expect(screen.getByText("Hard (2): Remembered with effort — shorter interval.")).toBeInTheDocument()
+    expect(screen.getByText("Good (3): Normal recall — standard spaced interval.")).toBeInTheDocument()
+    expect(screen.getByText("Easy (4): Effortless recall — longest interval jump.")).toBeInTheDocument()
   })
 
   it("maps review shortcuts to visible review controls", () => {
@@ -77,6 +77,6 @@ describe("KeyboardShortcutsModal rating scale guidance", () => {
 
     expect(screen.getByText("Show answer")).toBeInTheDocument()
     expect(screen.getByText("Rate with Again, Hard, Good, or Easy")).toBeInTheDocument()
-    expect(screen.getByText("Re-rate last card when the Re-rate button is available")).toBeInTheDocument()
+    expect(screen.getByText("Undo last rating")).toBeInTheDocument()
   })
 })
