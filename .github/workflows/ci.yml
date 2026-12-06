@@ -1652,6 +1652,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_items_api.py
           - name: product-claims-monitoring
             paths: >-
+              tldw_Server_API/tests/Claims/test_claims_assignment_notification_batch.py
               tldw_Server_API/tests/Claims/test_claims_monitoring_*.py
               tldw_Server_API/tests/Claims/test_claims_output_parser.py
               tldw_Server_API/tests/Claims/test_claims_prompt_validation.py
@@ -3421,6 +3422,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_items_api.py
           - name: product-claims-monitoring
             paths: >-
+              tldw_Server_API/tests/Claims/test_claims_assignment_notification_batch.py
               tldw_Server_API/tests/Claims/test_claims_monitoring_*.py
               tldw_Server_API/tests/Claims/test_claims_output_parser.py
               tldw_Server_API/tests/Claims/test_claims_prompt_validation.py
@@ -4996,6 +4998,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_items_api.py
           - name: product-claims-monitoring
             paths: >-
+              tldw_Server_API/tests/Claims/test_claims_assignment_notification_batch.py
               tldw_Server_API/tests/Claims/test_claims_monitoring_*.py
               tldw_Server_API/tests/Claims/test_claims_output_parser.py
               tldw_Server_API/tests/Claims/test_claims_prompt_validation.py
@@ -6475,6 +6478,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_items_api.py
           - name: product-claims-monitoring
             paths: >-
+              tldw_Server_API/tests/Claims/test_claims_assignment_notification_batch.py
               tldw_Server_API/tests/Claims/test_claims_monitoring_*.py
               tldw_Server_API/tests/Claims/test_claims_output_parser.py
               tldw_Server_API/tests/Claims/test_claims_prompt_validation.py
@@ -7945,6 +7949,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_items_api.py
           - name: product-claims-monitoring
             paths: >-
+              tldw_Server_API/tests/Claims/test_claims_assignment_notification_batch.py
               tldw_Server_API/tests/Claims/test_claims_monitoring_*.py
               tldw_Server_API/tests/Claims/test_claims_output_parser.py
               tldw_Server_API/tests/Claims/test_claims_prompt_validation.py
