@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -25,8 +26,11 @@ from apscheduler.triggers.date import DateTrigger
 from loguru import logger
 
 from tldw_Server_API.app.core.config import settings as core_settings
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, ReminderTaskRow
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERRORS
+from tldw_Server_API.app.core.exceptions import StorageUnavailableError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.testing import env_flag_enabled
 
@@ -35,12 +39,16 @@ REMINDER_JOB_TYPE = "reminder_due"
 _MIN_RESCAN_SECONDS = 30
 _NONCRITICAL_EXCEPTIONS = (
     AttributeError,
+    DatabaseError,
     LookupError,
     OSError,
     RuntimeError,
+    StorageUnavailableError,
     TimeoutError,
     TypeError,
     ValueError,
+    sqlite3.Error,
+    *_PG_ERRORS,
 )
 
 
@@ -325,7 +333,13 @@ class _RemindersScheduler:
                 next_run_at=next_iso,
                 last_run_at=now_utc.isoformat(),
                 last_status="queued",
-                disallow_statuses=("queued", "running"),
+                # A recurring claim advances next_run_at. Once that next slot is due,
+                # an abandoned or delayed older job must not block it indefinitely.
+                disallow_statuses=(
+                    ("queued", "running")
+                    if task.schedule_kind == "one_time" or scheduled_utc is None or scheduled_utc > now_utc
+                    else None
+                ),
             )
         except _NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("Reminders scheduler claim failed for {}: {}", task_id, exc)
@@ -338,6 +352,7 @@ class _RemindersScheduler:
             "task_id": task.id,
             "user_id": int(task.user_id),
             "scheduled_for": run_slot_utc,
+            "claimed_at": now_utc.isoformat(),
         }
         idempotency_key = f"task:{task.id}:{run_slot_utc}"
         try:
@@ -353,12 +368,9 @@ class _RemindersScheduler:
         except _NONCRITICAL_EXCEPTIONS as exc:
             logger.warning("Reminder task enqueue failed for {}: {}", task_id, exc)
             with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
-                db.update_reminder_task(
-                    task_id,
-                    {
-                        "next_run_at": expected_next_raw,
-                        "last_status": "error",
-                    },
+                db.try_claim_reminder_task_slot(
+                    task_id, expected_next_run_at=next_iso, next_run_at=expected_next_raw,
+                    last_run_at=now_utc.isoformat(), last_status="error", queued_claim_at=now_utc.isoformat(),
                 )
 
 
