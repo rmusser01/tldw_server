@@ -1165,14 +1165,14 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
         if (!isOpen) returnFocusRef?.current?.focus()
       }}
       footer={
-        <div className="space-y-2">
+        <div className="space-y-2 break-words text-body">
           {personaIdentityUnavailable && (
-            <p id={personaGuidanceId} role="status" className="text-sm text-text-muted">
+            <p id={personaGuidanceId} role="status" className="text-text-muted">
               {t("option:assistant.trackedPersonaUnavailable", "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.")}
             </p>
           )}
           {applyError ? (
-            <p role="alert" className="rounded-md border border-danger/40 bg-danger/10 p-2 text-sm text-text">
+            <p role="alert" className="rounded-md border border-danger/40 bg-danger/10 p-2 text-text">
               {applyError}
             </p>
           ) : null}
@@ -1221,7 +1221,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
       <fieldset
         ref={contentRef}
         disabled={saving || loading || Boolean(sceneLoadError) || !isDraftCurrent()}
-        className="min-w-0 space-y-4"
+        className="min-w-0 space-y-4 break-words text-body"
         data-testid="role-play-setup-drawer">
         {loading && !sceneDraft ? (
           <div role="status" aria-live="polite">
@@ -1235,7 +1235,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
           </div>
         ) : null}
         {sceneLoadError ? (
-          <p role="alert" className="rounded-md border border-warn/40 bg-warn/10 p-2 text-xs text-warn">
+          <p role="alert" className="rounded-md border border-warn/40 bg-warn/10 p-2 text-caption text-warn">
             {sceneLoadError}
           </p>
         ) : null}
@@ -1247,9 +1247,9 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
         <section
           aria-label={t("playground:composer.rolePlayLayers", "Role-play layers")}
           className="space-y-2 rounded-md border border-border bg-surface p-3">
-          <div className="grid gap-3">
+          <div className="grid grid-cols-1 gap-3">
             <div className="space-y-1">
-              <div className="text-xs font-medium text-text">
+              <div className="text-caption font-medium text-text">
                 {t("playground:composer.context.character", "Character")}
               </div>
               <AssistantSelect
@@ -1265,16 +1265,21 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               />
             </div>
             <div className="space-y-1">
-              <div className="text-xs font-medium text-text">
+              <div className="text-caption font-medium text-text">
                 {t("playground:composer.context.behavior", "Behavior")}
               </div>
-              <Button block onClick={() => { if (isDraftCurrent()) setTemplatesOpen(true) }}>
-                {stagedBehaviorTemplate
-                  ? stagedBehaviorTemplate.title
-                  : t(
-                      "playground:composer.chooseBehaviorTemplate",
-                      "Choose behavior template"
-                    )}
+              <Button
+                block
+                className="!h-auto min-h-8 !whitespace-normal"
+                onClick={() => { if (isDraftCurrent()) setTemplatesOpen(true) }}>
+                <span className="min-w-0 text-body">
+                  {stagedBehaviorTemplate
+                    ? stagedBehaviorTemplate.title
+                    : t(
+                        "playground:composer.chooseBehaviorTemplate",
+                        "Choose behavior template"
+                      )}
+                </span>
               </Button>
             </div>
           </div>
@@ -1284,11 +1289,11 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
           aria-label={t("playground:composer.context.scene", "Scene")}
           className="space-y-3 rounded-md border border-border bg-surface p-3">
           <div className="flex items-center justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-semibold text-text">
+            <div className="min-w-0">
+              <h3 className="font-semibold text-text">
                 {t("playground:composer.context.scene", "Scene")}
               </h3>
-              <p className="text-xs text-text-muted">
+              <p className="text-caption text-text-muted">
                 {scenePreview.tokenCount > 0
                   ? `${scenePreview.tokenCount} tokens`
                   : scenePreview.active
@@ -1297,6 +1302,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               </p>
             </div>
             <Switch
+              className="shrink-0"
               checked={draft.isEnabled}
               onChange={updateSceneEnabled}
               aria-label={t("playground:composer.sceneEnabled", "Scene enabled")}
@@ -1304,7 +1310,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
           </div>
 
           <details open={draft.isEnabled} className="space-y-3">
-            <summary className="cursor-pointer text-xs font-medium text-text-muted">
+            <summary className="cursor-pointer text-caption font-medium text-text-muted">
               {t("playground:composer.sceneDetails", "Scene details")}
             </summary>
             <Input.TextArea
@@ -1318,9 +1324,9 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               )}
             />
 
-            <div className="grid gap-2 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {visibleAspects.map((aspect) => (
-                <label key={aspect.id} className="space-y-1 text-xs text-text-muted">
+                <label key={aspect.id} className="space-y-1 text-caption text-text-muted">
                   <span>{aspect.name}</span>
                   <Input
                     aria-label={aspect.name}
@@ -1347,7 +1353,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
         <section
           aria-label={t("playground:presets.generationStyle", "Generation style")}
           className="space-y-3 rounded-md border border-border bg-surface p-3">
-          <h3 className="text-sm font-semibold text-text">
+          <h3 className="font-semibold text-text">
             {t("playground:presets.generationStyle", "Generation style")}
           </h3>
           <div
@@ -1356,7 +1362,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               "playground:presets.generationStyle",
               "Generation style"
             )}
-            className="grid gap-2 sm:grid-cols-4">
+            className="grid grid-cols-1 gap-2 sm:grid-cols-4">
             {PRESETS.map((preset) => {
               const selected = activeGenerationKey === preset.key
               const label = String(
@@ -1368,7 +1374,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
               return (
                 <label
                   key={preset.key}
-                  className={`flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-left text-xs transition ${
+                  className={`flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-left text-caption transition ${
                     selected
                       ? "border-primary bg-primary/10 text-primaryStrong"
                       : "border-border bg-surface2 text-text-muted hover:border-primary/50 hover:text-text"
@@ -1379,9 +1385,9 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
                     value={preset.key}
                     checked={selected}
                     onChange={() => selectGenerationPreset(preset.key)}
-                    className="h-3.5 w-3.5 accent-primary"
+                    className="h-3.5 w-3.5 shrink-0 accent-primary"
                   />
-                  <span className="font-medium">
+                  <span className="min-w-0 font-medium">
                     {label}
                   </span>
                 </label>
@@ -1409,7 +1415,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
         </section>
 
         <details open={previewChanged} className="space-y-2">
-          <summary className="cursor-pointer rounded-md border border-border bg-surface p-3 text-sm font-semibold text-text">
+          <summary className="cursor-pointer rounded-md border border-border bg-surface p-3 font-semibold text-text">
             {t("playground:composer.previewChanges", "Preview changes")}
           </summary>
           <RolePlaySetupPreview before={beforeState} after={afterState} />
@@ -1422,7 +1428,7 @@ export const RolePlaySetupDrawer: React.FC<RolePlaySetupDrawerProps> = ({
         onRenameSavedSetup &&
         onDeleteSavedSetup ? (
           <details open={savedRolePlaySetups.length > 0} className="space-y-2">
-            <summary className="cursor-pointer rounded-md border border-border bg-surface p-3 text-sm font-semibold text-text">
+            <summary className="cursor-pointer rounded-md border border-border bg-surface p-3 font-semibold text-text">
               {t("playground:composer.savedRolePlaySetups", "Saved role-play setups")}
             </summary>
             <SavedRolePlaySetupsPanel
