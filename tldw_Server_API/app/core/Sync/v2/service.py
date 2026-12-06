@@ -190,6 +190,7 @@ from .security import (
 )
 
 if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.Sync_DB import SyncRetentionDevice
     from tldw_Server_API.app.core.Personalization.personal_context_publication import (
         AuthorityStageReceipt,
         CanonicalApplyReceipt,
@@ -197,7 +198,7 @@ if TYPE_CHECKING:
         PublicationSourceRow,
     )
 
-from .store import PersonalContextAuthorityScan, SyncV2Store
+from .store import PersonalContextAuthorityScan, SyncRetentionAcknowledgments, SyncV2Store
 
 SYNC_PULL_TOKEN_MAX_ENCODED_BYTES = 32_768
 SYNC_PULL_TOKEN_MAX_DECODED_BYTES = 24_576
@@ -218,6 +219,14 @@ APPLIED_ON_RETRY_RESOLUTION_ACTION = "apply_on_retry"
 # A dataset holds at most one projection blocker at a time, so this only bounds the loop
 # against a settlement that does not take effect.
 _MAX_STRANDED_TOMBSTONE_SETTLEMENTS = 8
+# The conflict each materializer used to record for a tombstone of an object the dataset
+# holds no state for (#3198 for messages; §5.4 Q7 for chats and notes). Such a tombstone
+# is now applied as satisfied, so a conflict of this shape is one the old rule stranded.
+_STRANDED_TOMBSTONE_CONFLICTS: dict[str, tuple[str, str]] = {
+    "chat.message": ("message_base_conflict", "missing_server_message"),
+    "chat.conversation": ("whole_object_conflict", "missing_server_object"),
+    "notes.note": ("whole_object_conflict", "missing_server_object"),
+}
 
 
 def _routing_metadata_without_authority_tag(
@@ -575,7 +584,7 @@ def _decode_pull_token_segment(segment: str) -> bytes:
 
 
 def _device_supports_adapter_version(
-    device: SyncDevice,
+    device: SyncDevice | SyncRetentionDevice,
     domain: SyncDomain,
     adapter_version: int,
 ) -> bool:
@@ -3479,7 +3488,6 @@ class SyncV2Service:
         selected_domains = [
             domain for domain in dataset.domains if domains is None or domain in domains
         ]
-        active_devices = self._retention_active_devices(dataset)
         pinned_envelopes = self.store.list_conflict_pinned_envelopes(dataset_id, limit=scan_limit)
         remaining_limit = scan_limit - len(pinned_envelopes)
         envelopes = (
@@ -3495,13 +3503,7 @@ class SyncV2Service:
         pinned_cursors = {item.server_cursor for item in pinned_envelopes}
         seen_cursors = {item.server_cursor for item in envelopes}
         envelopes.extend(item for item in pinned_envelopes if item.server_cursor not in seen_cursors)
-        restore_window_blocked = self._retention_restore_window_active(
-            active_devices,
-            offline_restore_window_seconds,
-        )
-        workspace_ack_scope_blocked = self._retention_workspace_ack_scope_blocked(dataset)
-        candidates: list[SyncRetentionCandidate] = []
-
+        envelope_candidates: list[tuple[SyncEnvelope, str]] = []
         for envelope in envelopes:
             if envelope.domain not in selected_domains:
                 continue
@@ -3512,8 +3514,29 @@ class SyncV2Service:
             if envelope.server_cursor in pinned_cursors:
                 # Preserve informational pins without inventing eligible compaction work.
                 candidate_type = candidate_type or "conflict_pin"
-            if candidate_type is None:
-                continue
+            if candidate_type is not None:
+                envelope_candidates.append((envelope, candidate_type))
+
+        remaining = scan_limit - len(envelopes) if "attachment.ref" in selected_domains else 0
+        bindings = self._retention_unreleased_bindings(dataset, remaining)
+        blobs = self._retention_blob_page(dataset.dataset_id, remaining - len(bindings))
+        acknowledgments = self.store.retention_acknowledgments(
+            dataset,
+            domain_versions={
+                (envelope.domain, envelope.adapter_version) for envelope, _ in envelope_candidates
+            },
+            bindings=bindings,
+            blobs=blobs,
+        )
+        active_devices = acknowledgments.devices
+        restore_window_blocked = self._retention_restore_window_active(
+            active_devices,
+            offline_restore_window_seconds,
+        )
+        workspace_ack_scope_blocked = self._retention_workspace_ack_scope_blocked(dataset)
+        candidates: list[SyncRetentionCandidate] = []
+
+        for envelope, candidate_type in envelope_candidates:
             blockers: list[str] = []
             if envelope.server_cursor in pinned_cursors:
                 blockers.append("retention_conflict_pinned")
@@ -3536,7 +3559,7 @@ class SyncV2Service:
             if workspace_ack_scope_blocked:
                 blockers.append("retention_workspace_ack_scope_unknown")
             unacknowledged = self._retention_unacknowledged_devices(
-                dataset_id=dataset_id,
+                acknowledgments=acknowledgments,
                 domain=envelope.domain,
                 adapter_version=envelope.adapter_version,
                 server_sequence=envelope.server_sequence,
@@ -3572,30 +3595,31 @@ class SyncV2Service:
                 )
             )
 
-        remaining_budget = scan_limit - len(envelopes)
-        if "attachment.ref" in selected_domains and remaining_budget > 0:
-            binding_candidates = self._retention_binding_release_candidates(
+        candidates.extend(
+            self._retention_binding_release_candidate(
                 dataset=dataset,
+                binding=binding,
+                acknowledgments=acknowledgments,
                 active_devices=active_devices,
                 audit_mode=audit_mode,
                 restore_window_blocked=restore_window_blocked,
                 minimum_envelope_age_seconds=minimum_envelope_age_seconds,
                 minimum_tombstone_age_seconds=minimum_tombstone_age_seconds,
-                limit=remaining_budget,
             )
-            candidates.extend(binding_candidates)
-            remaining_budget -= len(binding_candidates)
-        if "attachment.ref" in selected_domains and remaining_budget > 0:
-            candidates.extend(
-                self._retention_blob_candidates(
-                    dataset=dataset,
-                    active_devices=active_devices,
-                    audit_mode=audit_mode,
-                    restore_window_blocked=restore_window_blocked,
-                    minimum_tombstone_age_seconds=minimum_tombstone_age_seconds,
-                    limit=remaining_budget,
-                )
+            for binding in bindings
+        )
+        candidates.extend(
+            self._retention_blob_candidate(
+                dataset=dataset,
+                blob=blob,
+                acknowledgments=acknowledgments,
+                active_devices=active_devices,
+                audit_mode=audit_mode,
+                restore_window_blocked=restore_window_blocked,
+                minimum_tombstone_age_seconds=minimum_tombstone_age_seconds,
             )
+            for blob in blobs
+        )
 
         blocker_counts = _retention_blocker_counts(candidates)
         return SyncRetentionDryRunResult(
@@ -4659,8 +4683,8 @@ class SyncV2Service:
             else None
         )
         device = self._require_registered_device(user_id, device_id)
-        # A stranded chat.message tombstone would refuse every envelope below. Settling it
-        # here lets a user who writes only from devices recover without a server write.
+        # A stranded tombstone would refuse every envelope below. Settling it here lets a
+        # user who writes only from devices recover without a server write.
         self.recover_stranded_tombstones(user_id=user_id, dataset_id=dataset.dataset_id)
 
         accepted: list[SyncPushAccepted] = []
@@ -4942,6 +4966,8 @@ class SyncV2Service:
                     )
                 )
                 continue
+            if isinstance(outcome, AdapterAccepted):
+                outcome = self._foreign_device_tombstone_conflict(envelope) or outcome
 
             if isinstance(outcome, AdapterRejected):
                 rejected.append(
@@ -7713,6 +7739,33 @@ class SyncV2Service:
             list_heads=list_heads,
         )
 
+    def _foreign_device_tombstone_conflict(self, envelope: SyncEnvelopeCreate) -> AdapterConflict | None:
+        """Refuse a device's tombstone of an object other Sync history holds, blocking nothing.
+
+        A chat, note or message this dataset has no history for, but that
+        another dataset of the owner (or a native chat, or a message row with
+        its own Sync history) holds, is not this tombstone's to delete. Applying
+        it would record a projection conflict that holds up every later write in
+        the dataset, so the push refuses it instead: the device is told, the
+        object stays, and nothing waits on it (owner decision, PR #3299). The
+        materializers keep their own check for an object that turns foreign
+        between push and apply.
+        """
+
+        if envelope.operation != "tombstone" or not envelope.object_id:
+            return None
+        probe = getattr(self.materializers.get(envelope.domain), "foreign_device_tombstone", None)
+        if probe is None or not probe(self.store, envelope):
+            return None
+        return AdapterConflict(
+            client_envelope_id=envelope.client_envelope_id,
+            domain=envelope.domain,
+            entity_id=envelope.object_id,
+            conflict_type="message_base_conflict" if envelope.domain == "chat.message" else "whole_object_conflict",
+            message=f"{envelope.domain} tombstone names an object that other Sync history holds",
+            metadata={"reason": "held_by_other_sync_history"},
+        )
+
     def _evaluate_envelope(
         self,
         dataset: SyncDataset,
@@ -8642,21 +8695,22 @@ class SyncV2Service:
                 domain,
                 object_ids,
             ) as guarded:
-                active_devices = self._retention_active_devices(
+                envelopes = {
+                    candidate.server_sequence: guarded.get_envelope_by_server_cursor(candidate.server_sequence)
+                    for candidate in domain_candidates
+                    if candidate.server_sequence is not None
+                }
+                acknowledgments = guarded.retention_acknowledgments(
                     dataset,
-                    store=guarded,
+                    domain_versions={(domain, env.adapter_version) for env in envelopes.values() if env},
                 )
+                active_devices = acknowledgments.devices
                 restore_window_blocked = self._retention_restore_window_active(
-                    active_devices,
-                    offline_restore_window_seconds,
+                    active_devices, offline_restore_window_seconds
                 )
                 revalidated: list[SyncRetentionCandidate] = []
                 for candidate in domain_candidates:
-                    envelope = (
-                        guarded.get_envelope_by_server_cursor(candidate.server_sequence)
-                        if candidate.server_sequence is not None
-                        else None
-                    )
+                    envelope = envelopes.get(candidate.server_sequence) if candidate.server_sequence is not None else None
                     current_head = (
                         guarded.get_current_head(
                             dataset.dataset_id,
@@ -8711,12 +8765,11 @@ class SyncV2Service:
                         if self._retention_workspace_ack_scope_blocked(dataset):
                             blockers.append("retention_workspace_ack_scope_unknown")
                         unacknowledged = self._retention_unacknowledged_devices(
-                            dataset_id=dataset.dataset_id,
+                            acknowledgments=acknowledgments,
                             domain=domain,
                             adapter_version=envelope.adapter_version,
                             server_sequence=envelope.server_sequence,
                             active_devices=active_devices,
-                            store=guarded,
                         )
                         if unacknowledged:
                             blockers.append("retention_unacknowledged_device")
@@ -8879,13 +8932,12 @@ class SyncV2Service:
                     or binding.retention_released_at is not None
                 ):
                     continue
-                current_devices = self._retention_active_devices(
-                    current_dataset,
-                    store=guarded,
-                )
+                acknowledgments = guarded.retention_acknowledgments(current_dataset, bindings=[binding])
+                current_devices = acknowledgments.devices
                 revalidated = self._retention_binding_release_candidate(
                     dataset=current_dataset,
                     binding=binding,
+                    acknowledgments=acknowledgments,
                     active_devices=current_devices,
                     audit_mode=False,
                     restore_window_blocked=self._retention_restore_window_active(
@@ -8954,17 +9006,12 @@ class SyncV2Service:
                     continue
                 if blob.status == "deleted":
                     continue
-                active_devices = (
-                    []
-                    if blob.status == "deleting"
-                    else self._retention_active_devices(
-                        current_dataset,
-                        store=guarded,
-                    )
-                )
+                acknowledgments = guarded.retention_acknowledgments(current_dataset, blobs=[blob])
+                active_devices = acknowledgments.devices
                 revalidated = self._retention_blob_candidate(
                     dataset=current_dataset,
                     blob=blob,
+                    acknowledgments=acknowledgments,
                     active_devices=active_devices,
                     audit_mode=False,
                     restore_window_blocked=(
@@ -9107,7 +9154,7 @@ class SyncV2Service:
 
     def _retention_restore_window_active(
         self,
-        active_devices: Sequence[SyncDevice],
+        active_devices: Sequence[SyncRetentionDevice],
         offline_restore_window_seconds: int,
     ) -> bool:
         if offline_restore_window_seconds <= 0:
@@ -9123,89 +9170,43 @@ class SyncV2Service:
     def _retention_unacknowledged_devices(
         self,
         *,
-        dataset_id: str,
+        acknowledgments: SyncRetentionAcknowledgments,
         domain: SyncDomain,
         adapter_version: int,
         server_sequence: int,
-        active_devices: Sequence[SyncDevice],
-        store: SyncV2Store | None = None,
+        active_devices: Sequence[SyncRetentionDevice],
     ) -> list[str]:
-        active_store = store or self.store
-        unacknowledged: list[str] = []
-        for device in active_devices:
-            if not _device_supports_adapter_version(
-                device,
-                domain,
-                adapter_version,
-            ):
-                continue
-            ack = active_store.get_device_domain_ack(
-                dataset_id,
-                device.device_id,
-                domain,
-                adapter_version=adapter_version,
-            )
-            if ack is None or ack.through_server_sequence < server_sequence:
-                unacknowledged.append(device.device_id)
-        return unacknowledged
+        return [
+            device.device_id
+            for device in active_devices
+            if _device_supports_adapter_version(device, domain, adapter_version)
+            and acknowledgments.through_sequences.get((device.device_id, domain, adapter_version), -1)
+            < server_sequence
+        ]
 
-    def _retention_blob_candidates(
-        self,
-        *,
-        dataset: SyncDataset,
-        active_devices: Sequence[SyncDevice],
-        audit_mode: bool,
-        restore_window_blocked: bool,
-        minimum_tombstone_age_seconds: int,
-        limit: int,
-        store: SyncV2Store | None = None,
-    ) -> list[SyncRetentionCandidate]:
-        active_store = store or self.store
-        candidates: list[SyncRetentionCandidate] = []
+    def _retention_blob_page(self, dataset_id: str, limit: int) -> list[SyncBlobObject]:
+        blobs: list[SyncBlobObject] = []
         for status in ("deleting", "available"):
-            remaining = limit - len(candidates)
+            remaining = limit - len(blobs)
             if remaining <= 0:
                 break
-            for blob in active_store.list_blob_objects_for_dataset_page(
-                dataset.dataset_id,
-                status=status,
-                limit=remaining,
-            ):
-                candidates.append(
-                    self._retention_blob_candidate(
-                        dataset=dataset,
-                        blob=blob,
-                        active_devices=active_devices,
-                        audit_mode=audit_mode,
-                        restore_window_blocked=restore_window_blocked,
-                        minimum_tombstone_age_seconds=minimum_tombstone_age_seconds,
-                        store=active_store,
-                    )
-                )
-        return candidates
+            blobs.extend(
+                self.store.list_blob_objects_for_dataset_page(dataset_id, status=status, limit=remaining)
+            )
+        return blobs
 
-    def _retention_binding_release_candidates(
-        self,
-        *,
-        dataset: SyncDataset,
-        active_devices: Sequence[SyncDevice],
-        audit_mode: bool,
-        restore_window_blocked: bool,
-        minimum_envelope_age_seconds: int,
-        minimum_tombstone_age_seconds: int,
-        limit: int,
-        store: SyncV2Store | None = None,
-    ) -> list[SyncRetentionCandidate]:
-        """Return a bounded keyset scan of unreleased binding candidates."""
+    def _retention_unreleased_bindings(
+        self, dataset: SyncDataset, limit: int
+    ) -> list[SyncAttachmentRevisionBinding]:
+        """Return a bounded keyset scan of unreleased bindings."""
 
-        active_store = store or self.store
-        candidates: list[SyncRetentionCandidate] = []
+        bindings: list[SyncAttachmentRevisionBinding] = []
         after_cursor = 0
         after_attachment_id = ""
         after_attachment_revision = 0
-        while len(candidates) < limit:
-            page_limit = min(SYNC_RETENTION_BINDING_PAGE_SIZE, limit - len(candidates))
-            bindings = active_store.list_unreleased_attachment_revision_bindings(
+        while len(bindings) < limit:
+            page_limit = min(SYNC_RETENTION_BINDING_PAGE_SIZE, limit - len(bindings))
+            page = self.store.list_unreleased_attachment_revision_bindings(
                 dataset.dataset_id,
                 owner_user_id=dataset.owner_user_id,
                 after_establishing_server_cursor=after_cursor,
@@ -9213,35 +9214,22 @@ class SyncV2Service:
                 after_attachment_revision=after_attachment_revision,
                 limit=page_limit,
             )
-            if not bindings:
+            bindings.extend(page)
+            if len(page) < page_limit:
                 break
-            candidates.extend(
-                self._retention_binding_release_candidate(
-                    dataset=dataset,
-                    binding=binding,
-                    active_devices=active_devices,
-                    audit_mode=audit_mode,
-                    restore_window_blocked=restore_window_blocked,
-                    minimum_envelope_age_seconds=minimum_envelope_age_seconds,
-                    minimum_tombstone_age_seconds=minimum_tombstone_age_seconds,
-                    store=active_store,
-                )
-                for binding in bindings
-            )
-            last = bindings[-1]
+            last = page[-1]
             after_cursor = last.establishing_server_cursor
             after_attachment_id = last.attachment_id
             after_attachment_revision = last.attachment_revision
-            if len(bindings) < page_limit:
-                break
-        return candidates
+        return bindings
 
     def _retention_binding_release_candidate(
         self,
         *,
         dataset: SyncDataset,
         binding: SyncAttachmentRevisionBinding,
-        active_devices: Sequence[SyncDevice],
+        acknowledgments: SyncRetentionAcknowledgments,
+        active_devices: Sequence[SyncRetentionDevice],
         audit_mode: bool,
         restore_window_blocked: bool,
         minimum_envelope_age_seconds: int,
@@ -9320,12 +9308,11 @@ class SyncV2Service:
         blob: SyncBlobObject | None = None
         if not current_live:
             ref_unacknowledged = self._retention_unacknowledged_devices(
-                dataset_id=dataset.dataset_id,
+                acknowledgments=acknowledgments,
                 domain="attachment.ref",
                 adapter_version=2,
                 server_sequence=binding.establishing_server_cursor,
                 active_devices=required_devices,
-                store=active_store,
             )
             if ref_unacknowledged:
                 blockers.append("retention_blob_ref_unacknowledged")
@@ -9347,13 +9334,12 @@ class SyncV2Service:
                 elif blob.status not in {"available", "deleted"}:
                     blockers.append("retention_blob_repair_pending")
                 blob_unacknowledged = self._retention_blob_unacknowledged_devices(
-                    dataset_id=dataset.dataset_id,
+                    acknowledgments=acknowledgments,
                     attachment_id=binding.attachment_id,
                     blob_id=binding.resolved_blob_id,
                     payload_hash=binding.blob_hash,
                     adapter_version=2,
                     active_devices=required_devices,
-                    store=active_store,
                 )
                 if blob_unacknowledged:
                     blockers.append("retention_blob_unverified_by_device")
@@ -9382,7 +9368,8 @@ class SyncV2Service:
         *,
         dataset: SyncDataset,
         blob: SyncBlobObject,
-        active_devices: Sequence[SyncDevice],
+        acknowledgments: SyncRetentionAcknowledgments,
+        active_devices: Sequence[SyncRetentionDevice],
         audit_mode: bool,
         restore_window_blocked: bool,
         minimum_tombstone_age_seconds: int,
@@ -9466,12 +9453,11 @@ class SyncV2Service:
             blockers.append("retention_blob_binding_invalid")
         ref_unacknowledged = (
             self._retention_unacknowledged_devices(
-                dataset_id=dataset.dataset_id,
+                acknowledgments=acknowledgments,
                 domain="attachment.ref",
                 adapter_version=2,
                 server_sequence=binding_cursor,
                 active_devices=required_devices,
-                store=active_store,
             )
             if adapter_version == 2
             and binding_valid
@@ -9481,13 +9467,12 @@ class SyncV2Service:
         if ref_unacknowledged:
             blockers.append("retention_blob_ref_unacknowledged")
         blob_unacknowledged = self._retention_blob_unacknowledged_devices(
-            dataset_id=dataset.dataset_id,
+            acknowledgments=acknowledgments,
             attachment_id=blob.attachment_id,
             blob_id=blob.blob_id,
             payload_hash=blob.payload_hash,
             adapter_version=adapter_version,
             active_devices=required_devices,
-            store=active_store,
         )
         if blob_unacknowledged:
             blockers.append("retention_blob_unverified_by_device")
@@ -9743,35 +9728,18 @@ class SyncV2Service:
     def _retention_blob_unacknowledged_devices(
         self,
         *,
-        dataset_id: str,
+        acknowledgments: SyncRetentionAcknowledgments,
         attachment_id: str,
         blob_id: str,
         payload_hash: str,
         adapter_version: int,
-        active_devices: Sequence[SyncDevice],
-        store: SyncV2Store | None = None,
+        active_devices: Sequence[SyncRetentionDevice],
     ) -> list[str]:
-        active_store = store or self.store
-        unacknowledged: list[str] = []
-        for device in active_devices:
-            summary = active_store.list_device_acknowledgments(
-                dataset_id,
-                device.device_id,
-            )
-            acknowledged = (
-                any(
-                    ack.blob_id == blob_id and ack.payload_hash == payload_hash
-                    for ack in summary.blob_id_acks
-                )
-                if adapter_version == 2
-                else any(
-                    ack.attachment_id == attachment_id and ack.payload_hash == payload_hash
-                    for ack in summary.blob_acks
-                )
-            )
-            if not acknowledged:
-                unacknowledged.append(device.device_id)
-        return unacknowledged
+        item_id = blob_id if adapter_version == 2 else attachment_id
+        return [
+            device.device_id for device in active_devices
+            if acknowledgments.blob_hashes.get((device.device_id, item_id, adapter_version)) != payload_hash
+        ]
 
     def _retention_window_active(
         self,
@@ -10083,7 +10051,7 @@ class SyncV2Service:
             )
 
     def recover_stranded_tombstones(self, *, user_id: str, dataset_id: str) -> bool:
-        """Unblock a dataset held up by a stranded ``chat.message`` tombstone, if it is.
+        """Unblock a dataset held up by a stranded tombstone, if it is.
 
         Best effort and safe to call before any write: it never raises, and it
         reports whether a tombstone was settled. See ``settle_stranded_tombstones``.
@@ -10114,17 +10082,21 @@ class SyncV2Service:
         dataset_id: str,
         store: SyncV2Store,
     ) -> tuple[SyncConflict | None, bool]:
-        """Settle the projection conflict a tombstone of an unknown chat message left behind.
+        """Settle the projection conflict a tombstone of an object without Sync state left behind.
 
-        A ``chat.message`` tombstone for a message the dataset holds no state
-        for used to be rejected as ``message_base_conflict`` /
-        ``missing_server_message``, and the unresolved conflict refused every
-        later append. Such a tombstone is now applied as satisfied, so the
-        conflict is settled by where the tombstone came from:
+        A tombstone of a ``chat.message``, ``chat.conversation`` or
+        ``notes.note`` the dataset holds no state for used to be rejected as a
+        projection conflict (``message_base_conflict`` /
+        ``missing_server_message`` for a message, ``whole_object_conflict`` /
+        ``missing_server_object`` for a chat or a note), and the unresolved
+        conflict refused every later append. Such a tombstone is now applied as
+        satisfied, so the conflict is settled by where the tombstone came from:
 
         * A device's tombstone is applied under the current rule. The device
-          deleted the message on its side and was told "conflict"; applying the
+          deleted the object on its side and was told "conflict"; applying the
           delete makes both sides agree and delivers it to the other devices.
+          If the rule still refuses it (the row has other Sync history), the
+          conflict stays for review.
         * The server's own tombstone (a delete route, before those routes
           deleted such rows directly) is resolved with ``skip``. Its request
           answered 503, so no client was told the delete happened, and the row
@@ -10173,18 +10145,20 @@ class SyncV2Service:
                             raise SyncStoreError("Sync stranded tombstone could not be applied as satisfied")
             except SyncStoreError as exc:
                 logger.warning(
-                    "Sync could not settle a stranded chat.message tombstone. dataset={} conflict={} error={}",
+                    "Sync could not settle a stranded tombstone. dataset={} conflict={} domain={} error={}",
                     dataset_id,
                     blocker.conflict_id,
+                    blocker.domain,
                     type(exc).__name__,
                 )
                 break
             settled = True
             logger.warning(
-                "Sync settled a stranded chat.message tombstone of an object without Sync state. "
-                "dataset={} conflict={} object={} origin={} outcome={}",
+                "Sync settled a stranded tombstone of an object without Sync state. "
+                "dataset={} conflict={} domain={} object={} origin={} outcome={}",
                 dataset_id,
                 blocker.conflict_id,
+                blocker.domain,
                 blocker.object_id,
                 "server" if from_server else "device",
                 "skipped" if from_server else "applied",
@@ -10198,12 +10172,16 @@ class SyncV2Service:
         dataset_id: str,
         conflict: SyncConflict,
     ) -> SyncEnvelope | None:
-        """Return the conflict's envelope if it is a tombstone of a message with no Sync state."""
+        """Return the conflict's envelope if it is a tombstone of an object with no Sync state.
+
+        A message tombstone must also have no base, as before (#3198). The chat
+        and notes materializers recorded ``missing_server_object`` only for a
+        tombstone that named a base, so for those a base is expected.
+        """
 
         if (
-            conflict.domain != "chat.message"
-            or conflict.conflict_type != "message_base_conflict"
-            or conflict.metadata.get("reason") != "missing_server_message"
+            _STRANDED_TOMBSTONE_CONFLICTS.get(conflict.domain)
+            != (conflict.conflict_type, conflict.metadata.get("reason"))
             or conflict.server_sequence is None
         ):
             return None
@@ -10217,10 +10195,13 @@ class SyncV2Service:
             or source.operation != "tombstone"
             or source.status != "accepted"
             or source.apply_status != "conflict"
-            or source.base_server_cursor is not None
+            or store.get_object_state(dataset_id, source.domain, source.object_id) is not None
+        ):
+            return None
+        if source.domain == "chat.message" and (
+            source.base_server_cursor is not None
             or source.base_object_revision is not None
             or source.base_object_hash is not None
-            or store.get_object_state(dataset_id, source.domain, source.object_id) is not None
         ):
             return None
         return source

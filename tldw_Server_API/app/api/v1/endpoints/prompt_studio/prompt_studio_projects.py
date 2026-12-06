@@ -28,6 +28,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, status
 from fastapi.encoders import jsonable_encoder
 from loguru import logger
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import require_expected_user_if_present
 
 from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import (
     PromptStudioDatabase,
@@ -39,7 +40,7 @@ from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import (
     require_project_access,
     require_project_write_access,
 )
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import (
+from tldw_Server_API.app.api.v1.utils.pagination import (
     build_page_pagination_meta,
     resolve_page_pagination_metadata,
 )
@@ -54,13 +55,14 @@ from tldw_Server_API.app.api.v1.schemas.prompt_studio_project import (
     ProjectUpdate,
 )
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import ConflictError, DatabaseError, InputError
-from tldw_Server_API.app.core.Logging.log_context import ensure_request_id, ensure_traceparent, get_ps_logger
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
+import tldw_Server_API.app.core.Logging.log_context as _log_context
 
 ########################################################################################################################
 # Router Setup
 
 router = APIRouter(
+    dependencies=[Depends(require_expected_user_if_present)],
     prefix="/api/v1/prompt-studio/projects",
     tags=["prompt-studio"],
     responses={
@@ -204,9 +206,9 @@ async def create_project(
             user_id=user_id_str
         )
 
-        rid = ensure_request_id(request)
-        tp = ensure_traceparent(request)
-        get_ps_logger(request_id=rid, ps_component="endpoint", ps_job_kind="prompt_studio", traceparent=tp).info(
+        rid = _log_context.ensure_request_id(request)
+        tp = _log_context.ensure_traceparent(request)
+        _log_context.get_ps_logger(request_id=rid, ps_component="endpoint", ps_job_kind="prompt_studio", traceparent=tp).info(
             "User {} created project: {}", user_context.get('user_id'), project.get('name')
         )
 
@@ -337,9 +339,6 @@ async def list_projects_simple(
     user_context: dict = Depends(get_prompt_studio_user),
     db: PromptStudioDatabase = Depends(get_prompt_studio_db)
 ) -> ListResponse:
-    # Explicit unauthorized check for no-slash path to satisfy tests
-    if not (request.headers.get("Authorization") or request.headers.get("X-API-KEY")):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
     return await list_projects(
         page=page,
         per_page=per_page,
@@ -393,11 +392,8 @@ async def get_project_simple(
     _: bool = Depends(require_project_access),
     db: PromptStudioDatabase = Depends(get_prompt_studio_db)
 ) -> dict[str, Any]:
-    resp = await get_project(project_id, _, db)  # type: ignore[arg-type]
-    if isinstance(resp, dict) and resp.get("data"):
-        data = resp["data"]
-        return data if isinstance(data, dict) else data.model_dump()  # type: ignore[attr-defined]
-    return resp
+    resp = model_dump_compat(await get_project(project_id, _, db))
+    return resp["data"]
 
 @router.put("/update/{project_id}", response_model=StandardResponse, openapi_extra={
     "responses": {
@@ -510,21 +506,9 @@ async def delete_project(
             data={"message": f"Project {'permanently' if permanent else 'soft'} deleted"}
         )
 
-    except DatabaseError:
+    except DatabaseError as e:
         logger.error("Database error deleting project")
-        # Fallback: try to mark as archived to keep operation idempotent for tests
-        try:
-            _ = db.update_project(project_id, {"status": "archived"})
-            logger.warning("Fallback archive applied after project delete failure")
-            return StandardResponse(
-                success=True,
-                data={"message": "Project soft deleted (fallback archive applied)"}
-            )
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Failed to delete project"
-            ) from None
+        raise map_db_error_to_http(e, default_detail="Failed to delete project", log_error=False) from e
 
 @router.post("/archive/{project_id}", response_model=StandardResponse, openapi_extra={
     "responses": {
@@ -554,9 +538,9 @@ async def archive_project(
         # Update status to archived
         project = db.update_project(project_id, {"status": "archived"})
 
-        rid = ensure_request_id(request) if request is not None else None
-        tp = ensure_traceparent(request)
-        get_ps_logger(request_id=rid, ps_component="endpoint", ps_job_kind="prompt_studio", project_id=project_id, traceparent=tp).info(
+        rid = _log_context.ensure_request_id(request) if request is not None else None
+        tp = _log_context.ensure_traceparent(request)
+        _log_context.get_ps_logger(request_id=rid, ps_component="endpoint", ps_job_kind="prompt_studio", project_id=project_id, traceparent=tp).info(
             "User {} archived project {}", user_context.get('user_id'), project_id
         )
 
@@ -602,9 +586,9 @@ async def unarchive_project(
         # Update status to active
         project = db.update_project(project_id, {"status": "active"})
 
-        rid = ensure_request_id(request) if request is not None else None
-        tp = ensure_traceparent(request)
-        get_ps_logger(request_id=rid, ps_component="endpoint", ps_job_kind="prompt_studio", project_id=project_id, traceparent=tp).info(
+        rid = _log_context.ensure_request_id(request) if request is not None else None
+        tp = _log_context.ensure_traceparent(request)
+        _log_context.get_ps_logger(request_id=rid, ps_component="endpoint", ps_job_kind="prompt_studio", project_id=project_id, traceparent=tp).info(
             "User {} unarchived project {}", user_context.get('user_id'), project_id
         )
 

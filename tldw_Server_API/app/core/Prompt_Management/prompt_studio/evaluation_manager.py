@@ -10,22 +10,23 @@ from typing import Any, Optional
 
 from loguru import logger
 
-from ....core.AuthNZ.provider_credential_runtime import (
-    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
-    ProviderCallCredentials,
-    is_runtime_issued_provider_call_credentials,
-)
 from ....core.Chat.Chat_Deps import ChatConfigurationError
 from ....core.Chat.streaming_utils import sanitized_provider_stream_exception
+from ....core.exceptions import LLMQuotaExceededError
 from ....core.LLM_Calls.adapter_utils import (
     ensure_app_config,
-    get_adapter_or_raise,
     normalize_provider,
     resolve_provider_api_key_from_config,
     resolve_provider_model,
     split_system_message,
 )
+from ....core.Provider_Credentials.provider_credential_runtime import (
+    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
+    ProviderCallCredentials,
+    is_runtime_issued_provider_call_credentials,
+)
 from ....core.testing import is_test_mode
+from .gateway_call import call_prompt_studio_llm
 from .test_runner import TestRunner
 
 
@@ -105,7 +106,7 @@ class EvaluationManager:
         }
         if provider_credentials is not None:
             request[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = provider_credentials
-        response = get_adapter_or_raise(provider_name).chat(request, timeout=timeout)
+        response = call_prompt_studio_llm(provider_name, request, timeout=timeout)
         return TestRunner._extract_response_text(response)
 
     async def run_evaluation_with_existing_record(
@@ -232,7 +233,8 @@ class EvaluationManager:
                     on_provider_success=on_provider_success,
                 )
                 score = float((run_result.get("scores") or {}).get("aggregate_score", 0.0))
-                passed = score >= 0.5
+                sample_error = bool((run_result.get("scores") or {}).get("sample_error"))
+                passed = score >= 0.5 and not sample_error
                 run_id = run_result.get("id")
                 if isinstance(run_id, int):
                     test_run_ids.append(run_id)
@@ -245,6 +247,7 @@ class EvaluationManager:
                         "actual": run_result.get("actual") or {},
                         "score": score,
                         "passed": passed,
+                        **({"sample_error": True} if sample_error else {}),
                     }
                 )
                 _log.debug(
@@ -254,6 +257,18 @@ class EvaluationManager:
                     round(score, 4),
                     passed,
                 )
+            except LLMQuotaExceededError as refusal:
+                # Stop at the user's limit and record it; the remaining cases would be refused too.
+                self.db.update_evaluation(
+                    evaluation_id,
+                    {
+                        "status": "failed",
+                        "completed_at": datetime.utcnow(),
+                        "test_run_ids": test_run_ids,
+                        "error_message": f"{refusal.failure_code}: {refusal.detail['message']}",
+                    },
+                )
+                raise
             except Exception as e:
                 safe_error = sanitized_provider_stream_exception(e)
                 _log.error(
@@ -277,7 +292,9 @@ class EvaluationManager:
 
         passed_count = sum(1 for r in results if bool(r.get("passed")))
         total = len(results)
-        avg_score = (sum(float(r.get("score", 0.0)) for r in results) / total) if total else 0.0
+        # A refused case is a sample error: out of the average, like any failed model call.
+        scored = [r for r in results if not r.get("sample_error")]
+        avg_score = (sum(float(r.get("score", 0.0)) for r in scored) / len(scored)) if scored else 0.0
         duration_ms = int((time.perf_counter() - t0) * 1000)
 
         aggregate_metrics = {
@@ -332,6 +349,9 @@ class EvaluationManager:
         provider_credentials: ProviderCallCredentials | None = None,
         timeout_seconds: Optional[float] = None,
         on_provider_success: Callable[[], Awaitable[None]] | None = None,
+        name: str | None = None,
+        description: str | None = None,
+        model_configs: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Create and run an evaluation asynchronously."""
         prompt = self.db.get_prompt(prompt_id)
@@ -341,7 +361,7 @@ class EvaluationManager:
         evaluation_record = self.db.create_evaluation(
             prompt_id=prompt_id,
             project_id=prompt.get("project_id"),
-            model_configs={
+            model_configs=model_configs if model_configs is not None else {
                 "provider": provider,
                 "model": model,
                 "temperature": temperature,
@@ -350,6 +370,8 @@ class EvaluationManager:
             },
             test_case_ids=test_case_ids,
             client_id=self.db.client_id,
+            name=name,
+            description=description,
         )
         eval_id = int(evaluation_record.get("id"))
         return await self.run_evaluation_with_existing_record(

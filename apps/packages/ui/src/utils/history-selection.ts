@@ -1,7 +1,7 @@
 import { sha256 } from "@noble/hashes/sha2.js"
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
 import type {
-  CompareHistorySelectionV1, HistoryCursorV1, HistoryNodeV1, HistoryResolutionV1,
+  CompareHistorySelectionV1, HistoryEditTargetV1, HistoryCursorV1, HistoryNodeV1, HistoryResolutionV1,
   HistorySelectedContentV1, HistorySelectionSnapshotV1, HistorySelectionV1, HistoryViewSelectionV1
 } from "@/types/history-selection"
 
@@ -223,3 +223,118 @@ export const resolveHistorySelection = (
     return { status: error.code === "missing_cursor" ? "stale_selection" : "invalid_history", code: error.code }
   }
 }
+
+/**
+ * Transports wrap the server's response (TldwChat throws "Stream completion
+ * failed" with the HTTP error as its `cause`), so a refusal is read through
+ * wrappers. The walk stops at the first error with an HTTP status: that is the
+ * response this request got, and anything below it is not evidence about it.
+ */
+const someErrorInCauseChain = (
+  error: unknown,
+  matches: (value: unknown) => boolean
+): boolean => {
+  let current = error
+  for (let depth = 0; depth < 8 && current && typeof current === "object"; depth++) {
+    if (matches(current)) return true
+    if (typeof (current as { status?: unknown }).status === "number") return false
+    current = (current as { cause?: unknown }).cause
+  }
+  return false
+}
+
+const isBranchRejectionResponse = (
+  error: unknown,
+  selection: { conversation_id: string; messages: readonly { id: string }[] }
+): boolean => {
+  const response = error as {
+    status?: unknown
+    details?: { detail?: unknown }
+  } | null
+  const value = response?.details?.detail
+  if (
+    response?.status !== 409 ||
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value)
+  )
+    return false
+  const detail = value as Record<string, unknown>
+  return (
+    detail.status === "stale_selection" &&
+    detail.code === "history_branch_changed" &&
+    detail.conversation_id === selection.conversation_id &&
+    detail.parent_message_id === (selection.messages.at(-1)?.id ?? null) &&
+    Array.isArray(detail.leaf_ids) &&
+    detail.leaf_ids.length > 0 &&
+    detail.leaf_ids.every((id) => typeof id === "string" && id.length > 0) &&
+    new Set(detail.leaf_ids).size === detail.leaf_ids.length &&
+    typeof detail.history_version === "number" &&
+    Number.isSafeInteger(detail.history_version) &&
+    detail.history_version >= 0
+  )
+}
+
+const isEditRejectionResponse = (
+  error: unknown,
+  selection: Pick<
+    HistorySelectionV1,
+    "conversation_id" | "cursor" | "selection_digest"
+  >,
+  target: HistoryEditTargetV1
+): boolean => {
+  const response = error as {
+    status?: unknown
+    details?: { detail?: unknown }
+    detail?: unknown
+  } | null
+  if (
+    response?.status !== 409 ||
+    target.version !== 1 ||
+    !target.message_id ||
+    !target.message_revision ||
+    !selection.conversation_id ||
+    !selection.selection_digest ||
+    selection.cursor.kind !== "before_message" ||
+    selection.cursor.message_id !== target.message_id
+  )
+    return false
+  const nested = response.details?.detail
+  const direct = response.detail
+  const matches = (value: unknown) => {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+      return false
+    const detail = value as Record<string, unknown>
+    return (
+      detail.status === "stale_selection" &&
+      detail.code === "history_edit_target_changed" &&
+      detail.conversation_id === selection.conversation_id &&
+      detail.message_id === target.message_id &&
+      detail.message_revision === target.message_revision &&
+      detail.selection_digest === selection.selection_digest
+    )
+  }
+  return (
+    (nested !== undefined || direct !== undefined) &&
+    (nested === undefined || matches(nested)) &&
+    (direct === undefined || matches(direct))
+  )
+}
+
+/** Only this exact scoped leaf-check response proves that input was not admitted. */
+export const isDefinitiveNativeBranchRejection = (
+  error: unknown,
+  selection: { conversation_id: string; messages: readonly { id: string }[] }
+): boolean =>
+  someErrorInCauseChain(error, (value) => isBranchRejectionResponse(value, selection))
+
+/** Only the original excluded-target refusal proves a protected Edit was not admitted. */
+export const isDefinitiveNativeEditRejection = (
+  error: unknown,
+  selection: Pick<
+    HistorySelectionV1,
+    "conversation_id" | "cursor" | "selection_digest"
+  >,
+  target: HistoryEditTargetV1
+): boolean =>
+  someErrorInCauseChain(error, (value) => isEditRejectionResponse(value, selection, target))

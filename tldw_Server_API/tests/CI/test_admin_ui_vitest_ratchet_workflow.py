@@ -18,7 +18,6 @@ def test_vitest_digest_contract_documents_event_dependent_trust() -> None:
     )
 
     assert "DIGEST_TRUST_BOUNDARY:" in workflow_source
-    assert "workflow_run uses the default-branch workflow definition" in workflow_source
     assert "pull_request is a same-workflow consistency check" in workflow_source
     assert "workflow_dispatch follows the selected workflow ref" in workflow_source
     assert "trusted workflow digest" not in workflow_source
@@ -32,9 +31,9 @@ def test_admin_ui_unit_gate_uses_fail_closed_exact_base_ratchet() -> None:
         Path(".github/workflows/frontend-required.yml").read_text(encoding="utf-8")
     )
     triggers = workflow.get("on", workflow.get(True))
-    dispatch_input = triggers["workflow_dispatch"]["inputs"]["base_sha"]
-    assert dispatch_input["required"] is True
-    assert dispatch_input["type"] == "string"
+    # A lane of required-checks.yml (TASK-15788), which runs only for pull requests: the base is
+    # the PR's, and the ratchet steps refuse an empty one, so a run without it fails loudly.
+    assert "base_sha" not in triggers["workflow_call"]["inputs"]
 
     steps = workflow["jobs"]["frontend-required"]["steps"]
     named_steps = {step.get("name"): step for step in steps}
@@ -46,10 +45,7 @@ def test_admin_ui_unit_gate_uses_fail_closed_exact_base_ratchet() -> None:
     assert unit_step["shell"] == "bash"
     assert unit_step.get("continue-on-error") is not True
     assert "working-directory" not in unit_step
-    assert unit_step["env"]["RATCHET_BASE_SHA"] == (
-        "${{ needs.admission.outputs.base_sha || "
-        "github.event.pull_request.base.sha || inputs.base_sha }}"
-    )
+    assert unit_step["env"]["RATCHET_BASE_SHA"] == "${{ github.event.pull_request.base.sha }}"
 
     run_script = str(unit_step["run"])
     required_contracts = (
@@ -127,7 +123,9 @@ def test_admin_ui_ratchet_retains_exact_reports_after_failure() -> None:
     named_steps = {step.get("name"): step for step in steps}
     upload = named_steps["Upload admin-ui ratchet reports"]
 
-    assert upload["if"] == "${{ always() && needs.changes.outputs.admin_ui_changed == 'true' }}"
+    assert upload["if"] == (
+        "${{ always() && github.base_ref != 'dev' && inputs.admin_ui_changed == 'true' }}"
+    )
     assert upload["uses"] == "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"
     assert upload["with"]["path"].splitlines() == [
         "${{ runner.temp }}/admin-ui-unit-head.json",
@@ -224,10 +222,7 @@ def test_package_ratchet_uses_required_base_and_trusted_helper() -> None:
     )
     run_script = str(unit_step["run"])
 
-    assert unit_step["env"]["RATCHET_BASE_SHA"] == (
-        "${{ needs.admission.outputs.base_sha || "
-        "github.event.pull_request.base.sha || inputs.base_sha }}"
-    )
+    assert unit_step["env"]["RATCHET_BASE_SHA"] == "${{ github.event.pull_request.base.sha }}"
     assert 'BASE_SHA="$RATCHET_BASE_SHA"' in run_script
     assert "${{ inputs.base_sha }}" not in run_script
     assert "HEAD^" not in run_script
@@ -437,11 +432,8 @@ def _evaluate_flat_expression(expression: str, context: dict[str, str]) -> objec
 
 @pytest.mark.unit
 def test_manual_dispatch_cannot_publish_the_required_check_name() -> None:
-    """Keep diagnostic manual ratchets from satisfying branch protection.
-
-    The one dispatch that may publish the protected name is the merge queue's, which is made
-    with GITHUB_TOKEN and therefore runs as `github-actions[bot]` (TASK-13462, spec 4.8).
-    """
+    """Keep diagnostic manual ratchets from satisfying branch protection: no dispatch, by anyone,
+    publishes the protected name (D2 of the 2026-10-11 merge-queue redesign)."""
 
     workflow = yaml.safe_load(
         Path(".github/workflows/frontend-required.yml").read_text(encoding="utf-8")
@@ -453,12 +445,8 @@ def test_manual_dispatch_cannot_publish_the_required_check_name() -> None:
             name, {"github.event_name": event_name, "github.actor": actor}
         )
 
-    # A dispatch started by anyone but the queue stays diagnostic. `[` cannot appear in a
-    # user login, so no account can be named like the exempted actor.
-    for actor in ("octocat", "github-actions", "dependabot[bot]", ""):
+    for actor in ("octocat", "github-actions", "github-actions[bot]", "dependabot[bot]", ""):
         assert published("workflow_dispatch", actor) == "frontend-required-diagnostic"
-    # The queue's own dispatch publishes the required name.
-    assert published("workflow_dispatch", "github-actions[bot]") == "frontend-required"
     # The events that always published the required name still do, whoever the actor is.
     for event_name in ("pull_request", "workflow_run"):
         for actor in ("octocat", "github-actions[bot]"):
@@ -476,6 +464,7 @@ def test_canonical_admin_webhooks_use_a_dedicated_full_suite_shard() -> None:
         "full-suite-macos-312-shards",
         "full-suite-windows-312-shards",
         "full-suite-os-313-release-shards",
+        "full-suite-windows-313-release-shards",
     )
 
     for job_name in matrix_jobs:

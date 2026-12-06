@@ -20,14 +20,27 @@ const state = vi.hoisted(() => ({
   selectedModel: undefined as string | undefined
 }))
 
+vi.mock('@/services/tldw/quick-ingest-authority', () => ({
+  useQuickIngestAuthority: () => 'owned-analysis',
+  quickIngestAuthority: { capture: () => ({ authorityRevision: 1,
+    requestScope: { config: { serverUrl: 'http://owned-server', authMode: 'multi-user', expectedUserId: 'alice' } },
+    signal: new AbortController().signal, assertCurrent: () => {} }) }
+}))
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, fallbackOrOptions?: string | { defaultValue?: string }) => {
-      if (typeof fallbackOrOptions === 'string') return fallbackOrOptions
-      return (fallbackOrOptions?.defaultValue || key).replace('{{version}}', String((fallbackOrOptions as any)?.version ?? ''))
-    }
-  })
-}))
+    t: (
+      key: string,
+      fallbackOrOptions?: string | { defaultValue?: string; version?: number },
+    ) => {
+      if (typeof fallbackOrOptions === "string") return fallbackOrOptions;
+      return (fallbackOrOptions?.defaultValue || key).replace(
+        "{{version}}",
+        String(fallbackOrOptions?.version ?? ""),
+      );
+    },
+  }),
+}));
 
 vi.mock('antd', async (importOriginal) => {
   const actual = await importOriginal<typeof import('antd')>()
@@ -144,7 +157,7 @@ vi.mock('@/hooks/useAntdMessage', () => ({
 }))
 
 const streamChunk = (text: string) =>
-  `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}`
+  `data: ${JSON.stringify({ tldw_media_source_sha256: "a".repeat(64), choices: [{ delta: { content: text } }] })}`
 
 describe('AnalysisModal stage 3 regression coverage', () => {
   beforeEach(() => {
@@ -179,7 +192,6 @@ describe('AnalysisModal stage 3 regression coverage', () => {
         open
         onClose={vi.fn()}
         mediaId={42}
-        mediaContent="Source text"
       />,
     )
     expect(screen.getByRole('button', { name: 'Summary' })).toBeVisible()
@@ -214,7 +226,6 @@ describe('AnalysisModal stage 3 regression coverage', () => {
         open
         onClose={vi.fn()}
         mediaId={42}
-        mediaContent="media body"
         onAnalysisGenerated={vi.fn()}
       />
     )
@@ -253,7 +264,6 @@ describe('AnalysisModal stage 3 regression coverage', () => {
         open
         onClose={vi.fn()}
         mediaId={42}
-        mediaContent="media body"
         onAnalysisGenerated={vi.fn()}
       />
     )
@@ -289,7 +299,6 @@ describe('AnalysisModal stage 3 regression coverage', () => {
         open
         onClose={vi.fn()}
         mediaId={42}
-        mediaContent="media body"
         onAnalysisGenerated={vi.fn()}
       />
     )
@@ -315,7 +324,6 @@ describe('AnalysisModal stage 3 regression coverage', () => {
         open
         onClose={vi.fn()}
         mediaId={42}
-        mediaContent="media body"
         onAnalysisGenerated={vi.fn()}
       />
     )
@@ -336,6 +344,50 @@ describe('AnalysisModal stage 3 regression coverage', () => {
         })
       )
     })
+  })
+
+  it('generates and saves an analysis using only the stored media ID', async () => {
+    mocks.bgStream.mockImplementation(async function* () { yield streamChunk('Book analysis') })
+    mocks.bgRequest.mockResolvedValue({ analysis: 'Book analysis' })
+    const onGenerated = vi.fn()
+    render(<AnalysisModal open onClose={vi.fn()} mediaId={42} onAnalysisGenerated={onGenerated} />)
+    const button = screen.getByRole('button', { name: 'Generate Analysis' })
+    await waitFor(() => expect(button).not.toBeDisabled())
+    fireEvent.click(button)
+    await waitFor(() => expect(onGenerated).toHaveBeenCalled())
+    expect(mocks.bgStream.mock.calls[0][0].path).toBe('/api/v1/chat/completions/media/42')
+    expect(JSON.stringify(mocks.bgStream.mock.calls[0][0].body).length).toBeLessThan(4096)
+    expect(mocks.bgRequest.mock.calls[0][0].body).not.toHaveProperty('content')
+    expect(mocks.bgRequest.mock.calls[0][0].body.source_sha256).toBe('a'.repeat(64))
+  })
+
+  it('reports a size rejection without retrying generation or saving', async () => {
+    mocks.bgStream.mockImplementation(() => { throw Object.assign(new Error('Payload too large'), { status: 413 }) })
+    render(<AnalysisModal open onClose={vi.fn()} mediaId={42} />)
+    const button = screen.getByRole('button', { name: 'Generate Analysis' })
+    await waitFor(() => expect(button).not.toBeDisabled())
+    fireEvent.click(button)
+    await waitFor(() => expect(mocks.messageError).toHaveBeenCalledWith(
+      'This item is too large to analyze in one request. Choose a model with a larger context window or split the item into smaller parts.'
+    ))
+    expect(mocks.bgRequest).not.toHaveBeenCalled()
+  })
+
+  it('asks to rerun if the item changed before saving', async () => {
+    mocks.bgStream.mockImplementation(async function* () { yield streamChunk('Old analysis') })
+    mocks.bgRequest.mockRejectedValue({
+      status: 409,
+      details: { detail: { code: 'media_analysis_source_changed' } }
+    })
+    const onGenerated = vi.fn()
+    render(<AnalysisModal open onClose={vi.fn()} mediaId={42} onAnalysisGenerated={onGenerated} />)
+    const button = screen.getByRole('button', { name: 'Generate Analysis' })
+    await waitFor(() => expect(button).not.toBeDisabled())
+    fireEvent.click(button)
+    await waitFor(() => expect(mocks.messageError).toHaveBeenCalledWith(
+      'This item changed during analysis. Run the analysis again.'
+    ))
+    expect(onGenerated).not.toHaveBeenCalled()
   })
 
   it('preserves preset/custom prompt behavior and sends expected request body', async () => {
@@ -362,7 +414,6 @@ describe('AnalysisModal stage 3 regression coverage', () => {
         open
         onClose={onClose}
         mediaId={42}
-        mediaContent="media body"
         onAnalysisGenerated={onAnalysisGenerated}
       />
     )
@@ -392,7 +443,7 @@ describe('AnalysisModal stage 3 regression coverage', () => {
 
     expect(mocks.bgStream).toHaveBeenCalledWith(
       expect.objectContaining({
-        path: '/api/v1/chat/completions',
+        path: '/api/v1/chat/completions/media/42',
         method: 'POST',
         body: expect.objectContaining({
           stream: true,
@@ -403,7 +454,7 @@ describe('AnalysisModal stage 3 regression coverage', () => {
             }),
             expect.objectContaining({
               role: 'user',
-              content: 'CUSTOM PREFIX\n\nmedia body'
+              content: 'CUSTOM PREFIX'
             })
           ]
         })
@@ -416,7 +467,6 @@ describe('AnalysisModal stage 3 regression coverage', () => {
           path: '/api/v1/media/42/versions',
           method: 'POST',
           body: expect.objectContaining({
-            content: 'media body',
             analysis_content: 'Generated analysis output',
             prompt: expect.stringContaining('Act as a critical reviewer.')
           })
@@ -456,7 +506,6 @@ describe('AnalysisModal stage 3 regression coverage', () => {
         open
         onClose={vi.fn()}
         mediaId={42}
-        mediaContent="media body"
         onAnalysisGenerated={onAnalysisGenerated}
       />
     )
@@ -514,7 +563,6 @@ describe('AnalysisModal stage 3 regression coverage', () => {
         open
         onClose={vi.fn()}
         mediaId={42}
-        mediaContent="media body"
         onAnalysisGenerated={onAnalysisGenerated}
       />
     )
@@ -562,7 +610,6 @@ describe('AnalysisModal stage 3 regression coverage', () => {
         open
         onClose={vi.fn()}
         mediaId={42}
-        mediaContent="media body"
         onAnalysisGenerated={onAnalysisGenerated}
       />
     )
@@ -583,40 +630,12 @@ describe('AnalysisModal stage 3 regression coverage', () => {
     )
   })
 
-  it('recovers missing media content from a cache-busted detail request', async () => {
-    mocks.bgRequest.mockImplementation(
-      async (request: { path?: string; method?: string }) => {
-        if (
-          request.method === 'GET' &&
-          request.path?.startsWith('/api/v1/media/42?include_content=true')
-        ) {
-          return { content: { text: 'Recovered media body' } }
-        }
-        return {}
-      }
-    )
-
-    render(
-      <AnalysisModal
-        open
-        onClose={vi.fn()}
-        mediaId={42}
-        mediaContent=""
-        onAnalysisGenerated={vi.fn()}
-      />
-    )
-
-    await waitFor(() => {
+  it('does not fetch media content to open the analysis modal', async () => {
+    render(<AnalysisModal open onClose={vi.fn()} mediaId={42} />)
+    await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Generate Analysis' })).not.toBeDisabled()
-    })
-    expect(mocks.bgRequest).toHaveBeenCalledWith(
-      expect.objectContaining({
-        method: 'GET',
-        path: expect.stringMatching(
-          /^\/api\/v1\/media\/42\?include_content=true&include_versions=false&cache_bust=\d+$/
-        )
-      })
     )
+    expect(mocks.bgRequest).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -630,7 +649,7 @@ describe('AnalysisModal stage 3 regression coverage', () => {
     mocks.bgRequest.mockRejectedValue(failure)
     const onClose = vi.fn(), onGenerated = vi.fn()
     try {
-      render(<AnalysisModal open onClose={onClose} mediaId={42} mediaContent="Original source" onAnalysisGenerated={onGenerated} />)
+      render(<AnalysisModal open onClose={onClose} mediaId={42} onAnalysisGenerated={onGenerated} />)
       const button = screen.getByRole('button', { name: 'Generate Analysis' })
       await waitFor(() => expect(button).not.toBeDisabled())
       fireEvent.click(button)
@@ -664,7 +683,6 @@ describe('AnalysisModal stage 3 regression coverage', () => {
         open
         onClose={vi.fn()}
         mediaId={42}
-        mediaContent="media body"
         onAnalysisGenerated={vi.fn()}
       />
     )
@@ -699,7 +717,6 @@ describe('AnalysisModal stage 3 regression coverage', () => {
         open
         onClose={vi.fn()}
         mediaId={42}
-        mediaContent="Body"
         onAnalysisGenerated={generated}
       />,
     )
@@ -728,4 +745,65 @@ describe('AnalysisModal stage 3 regression coverage', () => {
       screen.queryByText('Saved analysis · version 4'),
     ).not.toBeInTheDocument()
   })
+  it('B09 never persists an interrupted partial stream when fallback also fails', async () => {
+    mocks.bgStream.mockImplementation(async function* () { yield streamChunk('Incomplete prefix'); throw new Error('Stream interrupted') });
+    mocks.bgRequest.mockRejectedValue(new Error('Fallback unavailable'));
+    const onGenerated = vi.fn();
+    render(<AnalysisModal open onClose={vi.fn()} mediaId={42} onAnalysisGenerated={onGenerated} />);
+    const button = screen.getByRole('button', { name: 'Generate Analysis' });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    await waitFor(() => expect(mocks.messageError).toHaveBeenCalled());
+    expect(mocks.bgRequest.mock.calls.filter(([request]) => request.method === 'POST' && request.path.endsWith('/versions'))).toEqual([]);
+    expect(mocks.bgRequest).toHaveBeenCalledWith(expect.objectContaining({ path: '/api/v1/chat/completions/media/42', body: expect.objectContaining({ stream: false }), abortSignal: expect.any(AbortSignal) }));
+    expect(onGenerated).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { event: 'stream_transport_interrupted' },
+    { error: { code: 'provider_error', message: 'The stream failed' } },
+  ])('discards partial analysis after a terminal frame %j', async (event) => {
+    mocks.bgStream.mockImplementation(async function* () {
+      yield streamChunk('Incomplete prefix')
+      yield JSON.stringify(event)
+    })
+    mocks.bgRequest.mockRejectedValue(new Error('Fallback unavailable'))
+    const onGenerated = vi.fn()
+    render(<AnalysisModal open onClose={vi.fn()} mediaId={42} onAnalysisGenerated={onGenerated} />)
+    const button = screen.getByRole('button', { name: 'Generate Analysis' })
+    await waitFor(() => expect(button).toBeEnabled())
+    fireEvent.click(button)
+
+    await waitFor(() => expect(mocks.messageError).toHaveBeenCalled())
+    expect(mocks.bgStream).toHaveBeenCalledWith(expect.objectContaining({ expectDoneSentinel: true }))
+    expect(mocks.bgRequest).toHaveBeenCalledWith(expect.objectContaining({
+      path: '/api/v1/chat/completions/media/42',
+      body: expect.objectContaining({ stream: false }),
+    }))
+    expect(mocks.bgRequest.mock.calls.some(([request]) => request.path.endsWith('/versions'))).toBe(false)
+    expect(onGenerated).not.toHaveBeenCalled()
+  })
+
+  it('B09 cancellation aborts a fallback request before it can save a version', async () => {
+    mocks.bgStream.mockImplementation(() => ({ [Symbol.asyncIterator]: () => ({ next: async () => { throw new Error('Stream unavailable') } }) }));
+    let request: { abortSignal?: AbortSignal } | undefined;
+    let release!: (value: unknown) => void;
+    mocks.bgRequest.mockImplementation((init: { path: string; abortSignal?: AbortSignal }) => {
+      request = init;
+      return new Promise(resolve => { release = resolve });
+    });
+    const onGenerated = vi.fn();
+    render(<AnalysisModal open onClose={vi.fn()} mediaId={42} onAnalysisGenerated={onGenerated} />);
+    const button = screen.getByRole('button', { name: 'Generate Analysis' });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    await waitFor(() => expect(request).toBeDefined());
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel generation' }));
+    release({ choices: [{ message: { content: 'Late fallback' } }] });
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(request?.abortSignal?.aborted).toBe(true);
+    expect(onGenerated).not.toHaveBeenCalled();
+    expect(mocks.bgRequest.mock.calls.some(([init]) => init.path.endsWith('/versions'))).toBe(false);
+  });
+
 })

@@ -6,11 +6,12 @@ import {
   TableIcon,
   ExpandIcon
 } from "lucide-react"
-import { FC, useEffect, useRef, useState } from "react"
+import { FC, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { IconButton } from "./IconButton"
 import { useArtifactsStore, type ArtifactTableData } from "@/store/artifacts"
 import { useUiModeStore } from "@/store/ui-mode"
+import { useHorizontalOverflow } from "./useHorizontalOverflow"
 
 interface TableProps {
   children: React.ReactNode
@@ -21,11 +22,85 @@ interface TableData {
   rows: string[][]
 }
 
+/** Header cells named in a table region's label; more are left out. */
+const LABEL_COLUMN_LIMIT = 4
+
+/** The table's first column headers, joined for its region label. */
+function columnSummary(table: HTMLTableElement | null): string {
+  if (!table) return ""
+  const headers = Array.from(table.querySelectorAll("thead th"))
+    .map((cell) => (cell.textContent || "").trim())
+    .filter(Boolean)
+  const shown = headers.slice(0, LABEL_COLUMN_LIMIT).join(", ")
+  return headers.length > LABEL_COLUMN_LIMIT ? `${shown}, …` : shown
+}
+
+/** The table's caption when it has one, otherwise its columns. */
+function tableRegionName(table: HTMLTableElement | null): string {
+  const caption = table?.querySelector("caption")?.textContent?.replace(/\s+/g, " ").trim()
+  return caption || columnSummary(table)
+}
+
+function syncStackedTable(table: HTMLTableElement): void {
+  const head = table.tHead
+  const headerRow = head?.rows[0]
+  const headers = Array.from(headerRow?.cells ?? [])
+  const groups = Array.from(table.tBodies)
+  const rows = groups.flatMap((group) => Array.from(group.rows))
+  const labels = headers.map((cell) => cell.textContent?.replace(/\s+/g, " ").trim() ?? "")
+  const isUnmerged = (cell: HTMLTableCellElement) => cell.colSpan === 1 && cell.rowSpan === 1
+
+  // Only ordinary text headings can become labels. Rich or interactive headers
+  // keep their original display and scope in the scroll layout.
+  const canStack = head?.rows.length === 1 &&
+    headerRow !== undefined &&
+    !table.tFoot &&
+    !head.querySelector("th :not(code, del, em, strong), [tabindex], [contenteditable]") &&
+    headers.length > 0 &&
+    headers.every((cell) =>
+      cell.localName === "th" && isUnmerged(cell) && (!cell.scope || cell.scope === "col")) &&
+    labels.every(Boolean) &&
+    rows.length > 0 &&
+    rows.every((row) => row.cells.length === headers.length &&
+      Array.from(row.cells).every((cell) => cell.localName === "td" && isUnmerged(cell)))
+
+  table.toggleAttribute("data-stackable", canStack)
+  if (!canStack) return
+
+  // Explicit roles retain the native structure when the narrow CSS changes display.
+  head.setAttribute("role", "rowgroup")
+  headerRow.setAttribute("role", "row")
+  headers.forEach((cell) => {
+    cell.setAttribute("role", "columnheader")
+    cell.scope ||= "col"
+  })
+  groups.forEach((group) => group.setAttribute("role", "rowgroup"))
+  rows.forEach((row) => {
+    row.setAttribute("role", "row")
+    Array.from(row.cells).forEach((cell, column) => {
+      cell.setAttribute("role", "cell")
+      cell.dataset.columnLabel = labels[column]
+    })
+  })
+}
+
 export const TableBlock: FC<TableProps> = ({ children }) => {
   const [copyStatus, setCopyStatus] = useState<string>("")
   const [artifactOriginId, setArtifactOriginId] = useState<string | null>(null)
   const { t } = useTranslation("common")
-  const ref = useRef<HTMLDivElement>(null)
+  const ref = useRef<HTMLTableElement>(null)
+  const scrollRegionRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (ref.current) syncStackedTable(ref.current)
+  }, [children])
+  const { hasMoreRight } = useHorizontalOverflow(scrollRegionRef)
+  // Several tables in one answer need distinct region names (AX-10, XS-14),
+  // so the label uses the caption, or else the columns once they render.
+  const [tableLabel, setTableLabel] = useState("")
+  useEffect(() => {
+    const next = tableRegionName(ref.current)
+    setTableLabel((current) => (current === next ? current : next))
+  })
   const { openArtifact, isPinned } = useArtifactsStore()
   const uiMode = useUiModeStore((state) => state.mode)
   const isProMode = uiMode === "pro"
@@ -166,7 +241,9 @@ export const TableBlock: FC<TableProps> = ({ children }) => {
       { auto: true }
     )
     autoOpenStateMap.set(artifactId, true)
-  }, [autoOpenStateMap, isPinned, isProMode, openArtifact, t])
+    // `children` re-runs this as rows stream in; the id guard above stops
+    // repeat opens of the same table state.
+  }, [autoOpenStateMap, children, isPinned, isProMode, openArtifact, t])
 
   const downloadFile = (
     content: string,
@@ -194,11 +271,16 @@ export const TableBlock: FC<TableProps> = ({ children }) => {
     >
       <div className="my-4 bg-surface rounded-xl border border-border overflow-hidden">
         <div className="flex flex-row px-4 py-2 rounded-t-xl bg-surface2 border-b border-border">
-          <div className="flex items-center gap-2 flex-1">
+          <div className="flex min-w-0 items-center gap-2 flex-1">
             <TableIcon className="size-4 text-text-muted" />
             <span className="font-mono text-xs text-text-muted">
               Table
             </span>
+            {hasMoreRight && (
+              <span className="truncate text-[11px] text-text-muted">
+                {t("table.scrollForMore", "Scroll for more columns →")}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-1">
@@ -216,7 +298,7 @@ export const TableBlock: FC<TableProps> = ({ children }) => {
               <IconButton
                 ariaLabel={t('table.copyCsv', 'Copy as CSV') as string}
                 onClick={handleCopyCSV}
-                className="flex gap-1.5 items-center rounded bg-none p-1 text-xs text-text-muted hover:bg-surface2 hover:text-text focus:outline-none transition-colors h-11 w-11 sm:h-7 sm:w-7 sm:min-w-0 sm:min-h-0">
+                className="flex gap-1.5 items-center rounded bg-none p-1 text-xs text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors h-11 w-11 sm:h-7 sm:w-7 sm:min-w-0 sm:min-h-0">
                 {copyStatus === "csv" ? (
                   <CopyCheckIcon className="size-4 text-success" />
                 ) : (
@@ -242,7 +324,7 @@ export const TableBlock: FC<TableProps> = ({ children }) => {
                 <IconButton
                   ariaLabel={t('table.downloadCsv', 'Download CSV') as string}
                   onClick={handleDownloadCSV}
-                  className="flex gap-1.5 items-center rounded bg-none p-1 text-xs text-text-muted hover:bg-surface2 hover:text-text focus:outline-none transition-colors h-11 w-11 sm:h-7 sm:w-7 sm:min-w-0 sm:min-h-0">
+                  className="flex gap-1.5 items-center rounded bg-none p-1 text-xs text-text-muted hover:bg-surface2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors h-11 w-11 sm:h-7 sm:w-7 sm:min-w-0 sm:min-h-0">
                   <DownloadIcon className="size-4" />
                 </IconButton>
               </Tooltip>
@@ -250,12 +332,39 @@ export const TableBlock: FC<TableProps> = ({ children }) => {
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="relative">
+          {/* A real <table> keeps row/column semantics for screen readers (AX-10);
+              the focusable region lets keyboard users scroll wide tables. */}
           <div
-            ref={ref}
-            className={`prose dark:prose-invert max-w-none [&_table]:table-fixed [&_table]:text-sm [&_table]:w-full [&_table]:border-collapse [&_thead]:bg-surface2 [&_th]:px-6 [&_th]:py-4 [&_th]:text-left [&_th]:font-semibold [&_th]:text-text [&_th]:text-xs [&_th]:uppercase [&_th]:tracking-wider [&_th]:whitespace-nowrap [&_th:nth-child(1)]:w-1/2 [&_th:nth-child(2)]:w-1/2 [&_th:nth-child(3)]:w-1/3 [&_th]:border-b [&_th]:border-border [&_td]:px-6 [&_td]:py-4 [&_td]:text-text-muted [&_td]:text-sm [&_td]:text-left [&_td]:whitespace-nowrap  [&_td]:border-b [&_td]:border-border [&_tr:last-child_td]:border-b-0`}>
-            {children}
+            ref={scrollRegionRef}
+            data-testid="table-scroll-region"
+            role="region"
+            aria-label={
+              tableLabel
+                ? t("table.labelWithColumns", {
+                    defaultValue: "Table: {{columns}}",
+                    columns: tableLabel
+                  })
+                : t("table.label", "Table")
+            }
+            tabIndex={0}
+            className="overflow-x-auto rounded-b-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus">
+            <div className="prose dark:prose-invert max-w-none">
+              <table
+                ref={ref}
+                role="table"
+                className="markdown-table my-0 table-fixed text-sm w-full border-collapse [&_thead]:bg-surface2 [&_th]:px-6 [&_th]:py-4 [&_th]:text-left [&_th]:font-semibold [&_th]:text-text [&_th]:text-xs [&_th]:uppercase [&_th]:tracking-wider [&_th]:whitespace-nowrap [&_th:nth-child(1)]:w-1/2 [&_th:nth-child(2)]:w-1/2 [&_th:nth-child(3)]:w-1/3 [&_th]:border-b [&_th]:border-border [&_td]:px-6 [&_td]:py-4 [&_td]:text-text-muted [&_td]:text-sm [&_td]:text-left [&_td]:whitespace-nowrap [&_td]:border-b [&_td]:border-border [&_tr:last-child_td]:border-b-0">
+                {children}
+              </table>
+            </div>
           </div>
+          {hasMoreRight && (
+            <div
+              aria-hidden="true"
+              data-testid="table-scroll-fade"
+              className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-surface to-transparent"
+            />
+          )}
         </div>
       </div>
     </div>

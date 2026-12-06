@@ -133,6 +133,12 @@ const nextConfig = {
           },
         ],
       },
+      // Mailed links put a token in the /auth page URL: no request the page
+      // makes may carry it in Referer. The last matching rule wins for a key.
+      {
+        source: '/auth/:path*',
+        headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }],
+      },
     ];
   },
   async redirects() {
@@ -153,6 +159,10 @@ const nextConfig = {
       {
         source: '/health',
         destination: `${internalApiOrigin}/health`,
+      },
+      {
+        source: '/openapi.json',
+        destination: `${internalApiOrigin}/openapi.json`,
       },
       {
         source: '/api/v1/media',
@@ -179,7 +189,11 @@ const nextConfig = {
   experimental: {
     // Generation already allows 180s on the client. Next's 30s rewrite default
     // otherwise drops valid backend responses before that budget expires.
-    ...(deploymentMode === 'quickstart' ? { proxyTimeout: 180000 } : {}),
+    ...(deploymentMode === 'quickstart' ? {
+      proxyTimeout: 180000,
+      // A complete 68 MiB Buddy archive needs room for multipart metadata.
+      proxyClientMaxBodySize: 69 * 1024 * 1024,
+    } : {}),
     // Isolated UAT runs rebuild from fresh state; avoid multi-GB dev caches.
     ...(liveTierDistDir ? { turbopackFileSystemCacheForDev: false } : {}),
   },
@@ -203,7 +217,7 @@ const nextConfig = {
   outputFileTracingIncludes: {
     '/api/documentation/*': [
       '../../Docs/Published/**/*.{md,mdx}',
-      '../../Docs/User_Documentation/**/*.{md,mdx}',
+      '../extension/docs/User_Documentation/**/*.{md,mdx}',
     ],
   },
   transpilePackages: ['@tldw/ui'],

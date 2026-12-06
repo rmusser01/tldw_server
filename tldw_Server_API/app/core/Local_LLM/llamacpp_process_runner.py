@@ -11,7 +11,6 @@ import signal
 
 # Used without shell for managed llama-server process control.
 import subprocess  # nosec B404
-import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -172,6 +171,7 @@ class LlamaCppProcessRunner:
         self._last_error: str | None = None
         self._warnings: list[str] = []
         self._health: dict[str, object] = {}
+        self._launch_pending = False
         self._failed = False
         self._message: str | None = None
         self._stream_drain_tasks: list[asyncio.Task[None]] = []
@@ -191,8 +191,7 @@ class LlamaCppProcessRunner:
 
     async def start(self, model_path: Path, profile: LlamaCppProfile) -> LlamaCppRuntime:
         """Start this runner's process for the supplied profile and model."""
-        owned = self._process or self.snapshot_process
-        if owned is not None and owned.returncode is None:
+        if self._process is not None or (self.snapshot_process is not None and self.snapshot_process.returncode is None):
             await self.stop()
 
         resolved_model_path = self._validate_model_path(model_path)
@@ -221,6 +220,8 @@ class LlamaCppProcessRunner:
         self.snapshot_options = command[7:]
         redacted_command = http_utils.redact_cmd_args(command)
         log_handle = None
+        self._launch_pending = True
+        self._health = {"ready": False}
         try:
             if profile.snapshots_enabled:
                 if self.snapshot_store is None:
@@ -252,33 +253,44 @@ class LlamaCppProcessRunner:
             )
 
             process = await self._spawn(command, stdout_target=stdout_target, stderr_target=stderr_target)
-            self._process = process
-            self.snapshot_process = process
-            self._start_stream_drainers(process)
+            self._adopt_process(process)
             readiness_timeout = getattr(self.config, "readiness_timeout", 30.0) or 30.0
             is_ready = await wait_for_http_ready(base_url, timeout_total=readiness_timeout, interval=0.5)
             if process.returncode is not None or not is_ready:
-                await self._terminate_process(process)
-                message = "Llama.cpp server failed to start or become ready."
-                self._record_failure(message, process)
-                raise ServerError(message)
+                raise ServerError("Llama.cpp server failed to start or become ready.")
         except BaseException as exc:
+            child = self._process
+            if child is not None:
+                try:
+                    await handler_utils.await_owned_worker(self.stop())
+                except (Exception, asyncio.CancelledError):  # noqa: BLE001 - preserve the original startup failure.
+                    logger.exception("Could not finish cleanup of the interrupted llama.cpp launch")
             try:
                 if profile.snapshots_enabled and self.snapshot_store is not None and self.snapshot_process is None:
                     # disk_call finishes a cancelled directory creation but discards its
                     # result. The known generation still identifies the unowned files.
                     await disk_call(self.snapshot_store.cleanup_launch, self.profile_id, self.snapshot_generation)
                     self.snapshot_working = None
-            finally:
-                if log_handle is not None and not log_handle.closed:
-                    log_handle.close()
-            if not isinstance(exc, Exception):
+            except Exception as cleanup_error:
+                if isinstance(exc, asyncio.CancelledError):
+                    raise exc from cleanup_error
                 raise
+            finally:
+                if self._process is None:
+                    self._close_log_handle()
+                    if log_handle is not None and not log_handle.closed:
+                        log_handle.close()
+            if not isinstance(exc, Exception):
+                if self._process is not None:
+                    self._record_failure("Llama.cpp startup interrupted.", child)
+                raise
+            message = str(exc) if isinstance(exc, ServerError) else f"Exception starting Llama.cpp server: {exc}"
+            self._record_failure(message, child)
             if isinstance(exc, ServerError):
                 raise
-            message = f"Exception starting Llama.cpp server: {exc}"
-            self._record_failure(message)
             raise ServerError(message) from exc
+        finally:
+            self._launch_pending = False
 
         self._started_at = _utc_now()
         self._stopped_at = None
@@ -295,6 +307,7 @@ class LlamaCppProcessRunner:
         """Stop this runner's process if it is currently running."""
         process = self._process or self.snapshot_process
         if process is None:
+            self._health = {"ready": False}
             self._stopped_at = self._stopped_at or _utc_now()
             return self.status()
 
@@ -304,7 +317,8 @@ class LlamaCppProcessRunner:
             self._exit_code = process.returncode
         if process.returncode is None:
             raise ServerError("Managed child exit is not confirmed.")
-        self._stop_stream_drainers()
+        self._health = {"ready": False}
+        await asyncio.gather(*self._stop_stream_drainers(), return_exceptions=True)
         self._close_log_handle()
         self._process = None
         self._failed = False
@@ -316,8 +330,15 @@ class LlamaCppProcessRunner:
         """Return the current observed runtime state."""
         process = self._process
         if process is not None and process.returncode is None:
-            state = LlamaCppRuntimeState.RUNNING
+            if self._failed:
+                state = LlamaCppRuntimeState.FAILED
+            else:
+                state = LlamaCppRuntimeState.RUNNING if self._health.get("ready") is True else LlamaCppRuntimeState.STARTING
             pid = process.pid
+            exit_code = None
+        elif self._launch_pending and process is None:
+            state = LlamaCppRuntimeState.STARTING
+            pid = None
             exit_code = None
         elif self._failed:
             state = LlamaCppRuntimeState.FAILED
@@ -384,6 +405,7 @@ class LlamaCppProcessRunner:
         self._stop_stream_drainers()
         self._close_log_handle()
         self._process = None
+        self._health = {"ready": False}
         self._stopped_at = self._stopped_at or _utc_now()
 
     def _runtime(
@@ -452,9 +474,11 @@ class LlamaCppProcessRunner:
         self._message = message
         self._last_error = message
         self._health = {"ready": False}
-        self._stopped_at = _utc_now()
         if process is not None:
             self._exit_code = process.returncode
+            if process.returncode is None:
+                return  # Keep the child, its pipes and log owned for another stop attempt.
+        self._stopped_at = _utc_now()
         self._stop_stream_drainers()
         self._close_log_handle()
         self._process = None
@@ -598,26 +622,15 @@ class LlamaCppProcessRunner:
         create_kwargs: dict[str, Any] = {"stdout": stdout_target, "stderr": stderr_target}
         if platform.system() == "Windows":
             create_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        elif sys.version_info >= (3, 11):
-            create_kwargs["process_group"] = 0
         else:
-            create_kwargs["preexec_fn"] = os.setsid
-        task = asyncio.create_task(asyncio.create_subprocess_exec(*command, **create_kwargs))
-        try:
-            return await asyncio.shield(task)
-        except asyncio.CancelledError:
-            # Creation may already have forked a child. Resolve the spawn before
-            # the supervisor records this generation or releases storage ownership.
-            while not task.done():
-                try:
-                    await asyncio.shield(task)
-                except asyncio.CancelledError:
-                    continue
-            process = task.result()
-            self._process = process
-            self.snapshot_process = process
-            self._start_stream_drainers(process)
-            raise
+            # uvloop supports sessions but rejects asyncio's process_group keyword.
+            create_kwargs["start_new_session"] = True
+        return await handler_utils.spawn_owned(command, create_kwargs, self._adopt_process)
+
+    def _adopt_process(self, process: asyncio.subprocess.Process) -> None:
+        self._process = process
+        self.snapshot_process = process
+        self._start_stream_drainers(process)
 
     async def _drain_stream(self, stream: Any, label: str) -> None:
         try:
@@ -649,11 +662,12 @@ class LlamaCppProcessRunner:
         except Exception:
             logger.debug("llama.cpp stream drain task failed", exc_info=True)
 
-    def _stop_stream_drainers(self) -> None:
-        for task in self._stream_drain_tasks:
+    def _stop_stream_drainers(self) -> list[asyncio.Task[None]]:
+        tasks, self._stream_drain_tasks = self._stream_drain_tasks, []
+        for task in tasks:
             if not task.done():
                 task.cancel()
-        self._stream_drain_tasks = []
+        return tasks
 
     async def _terminate_process(self, process: asyncio.subprocess.Process) -> None:
         if process.returncode is not None:

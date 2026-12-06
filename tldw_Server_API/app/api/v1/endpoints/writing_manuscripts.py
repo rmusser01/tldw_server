@@ -17,7 +17,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_offset_pagination_meta
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.writing_manuscript_schemas import (
     AnnotationAnchorStatus,
     AnnotationCategory,
@@ -95,18 +95,19 @@ from tldw_Server_API.app.core.Writing.manuscript_annotations import (
     create_selected_text_review_annotation,
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
-from tldw_Server_API.app.core.Chat.chat_service import is_model_known_for_provider
-from tldw_Server_API.app.core.Chat.provider_manager import get_provider_manager
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
     ConflictError,
     InputError,
+    NotFoundError,
 )
 from tldw_Server_API.app.core.DB_Management.ManuscriptDB import ManuscriptDBHelper
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.LLM_Calls.provider_metadata import PROVIDER_CAPABILITIES
 from tldw_Server_API.app.core.exceptions import WritingAnnotationReviewEnqueueError
+import tldw_Server_API.app.core.Chat.chat_service as _chat_service
+import tldw_Server_API.app.core.Chat.provider_manager as _provider_manager
 
 router = APIRouter()
 ManuscriptVersionEntityType = Literal["manuscript", "part", "chapter", "scene"]
@@ -128,6 +129,7 @@ _MANUSCRIPT_NONCRITICAL_EXCEPTIONS = (
     InputError,
     KeyError,
     LookupError,
+    NotFoundError,
     OSError,
     PermissionError,
     RuntimeError,
@@ -161,6 +163,8 @@ def _handle_db_errors(exc: Exception, entity_label: str) -> NoReturn:
     """Translate database exceptions into HTTP errors."""
     if isinstance(exc, HTTPException):
         raise exc
+    if isinstance(exc, NotFoundError):
+        raise map_db_error_to_http(exc) from exc
     if isinstance(exc, InputError):
         logger.warning("Input error for {}: {}", entity_label, exc)
         raise map_db_error_to_http(exc) from exc
@@ -542,7 +546,7 @@ async def reorder_entities(
     items = []
     for item in payload.items:
         entry: dict[str, Any] = {"id": item.id, "sort_order": item.sort_order, "version": item.version}
-        if item.new_parent_id is not None and entity_type == "chapter":
+        if entity_type == "chapter" and _field_present(item, "new_parent_id"):
             entry["part_id"] = item.new_parent_id
         items.append(entry)
 
@@ -2590,7 +2594,7 @@ def _validate_analysis_overrides(
     normalized_provider = _normalize_analysis_override(provider)
     normalized_model = _normalize_analysis_override(model)
 
-    provider_manager = get_provider_manager()
+    provider_manager = _provider_manager.get_provider_manager()
     configured_providers = {
         str(entry).strip().lower()
         for entry in getattr(provider_manager, "providers", [])
@@ -2617,7 +2621,7 @@ def _validate_analysis_overrides(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Model override requires a configured analysis provider",
             )
-        model_known = is_model_known_for_provider(provider_key, normalized_model)
+        model_known = _chat_service.is_model_known_for_provider(provider_key, normalized_model)
         if model_known is False:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,

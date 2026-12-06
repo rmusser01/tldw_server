@@ -63,6 +63,24 @@ const makeTurn = () => {
   }
   return turn
 }
+const makeExistingTurn = () => {
+  const turn = makeTurn()
+  turn.existingSelection = true
+  turn.capture.view = {
+    ...turn.capture.view,
+    cursor: { kind: "after_message", message_id: "question" }
+  }
+  turn.capture.snapshot.nodes = [{
+    id: "question", revision: "question-revision", parent_id: null,
+    role: "user", settled: true, preview: "question"
+  }]
+  turn.capture.rows = turn.capture.snapshot.nodes
+  turn.capture.selected_content = [{
+    id: "question", revision: "question-revision", message: "question", images: []
+  }]
+  turn.currentView = () => turn.capture.view
+  return turn
+}
 const mode: any = {
   id: "normal",
   buildUserMessage: (ctx: any) => ({
@@ -80,13 +98,13 @@ const mode: any = {
     humanMessage: new HumanMessage("question")
   })
 }
-const invoke = (turn: any, overrides = {}, customMode = mode) =>
+const invoke = (turn: Parameters<typeof runChatPipeline>[7]["historyTurn"], overrides = {}, customMode = mode, visibleMessages: Parameters<typeof runChatPipeline>[4] = []) =>
   runChatPipeline(
     customMode,
     "question",
     "",
     false,
-    [],
+    visibleMessages,
     [],
     new AbortController().signal,
     {
@@ -137,6 +155,54 @@ beforeEach(() => {
   })
 })
 describe("selected normal send admission boundary", () => {
+  it("Regenerate loses its view after the accepted-intent write before provider dispatch", async () => {
+    const turn = makeExistingTurn()
+    turn.afterAdmission = vi.fn(async () => {
+      turn.canUpdateView = () => false
+    })
+    await invoke(turn, { userMessageId: "question" })
+    expect(turn.afterAdmission).toHaveBeenCalledTimes(1)
+    expect(mocks.append).not.toHaveBeenCalled()
+    expect(mocks.stream).not.toHaveBeenCalled()
+    expect(turn.recover).toHaveBeenCalledTimes(1)
+  })
+
+  it("Regenerate preserves the original display rows while its provider is paused", async () => {
+    const turn = makeExistingTurn()
+    const original: Parameters<typeof runChatPipeline>[4] = [
+      { id: "question", message: "question", isBot: false, name: "Original You",
+        sources: [{ name: "original-source", url: "https://example.test/source" }] },
+      { id: "old-answer", message: "old answer", isBot: true,
+        parentMessageId: "question", name: "Original model", sources: [] }
+    ]
+    let displayed = original
+    const setMessages: Parameters<typeof runChatPipeline>[7]["setMessages"] = (next) => {
+      displayed = typeof next === "function" ? next(displayed) : next
+    }
+    let entered!: () => void
+    let release!: () => void
+    const started = new Promise<void>((resolve) => { entered = resolve })
+    const paused = new Promise<void>((resolve) => { release = resolve })
+    mocks.stream.mockImplementation(async function* () {
+      entered()
+      await paused
+      yield "another answer"
+    })
+    const pending = invoke(turn, { userMessageId: "question", setMessages }, mode, original)
+    try {
+      await Promise.race([
+        started,
+        pending.then((result) => { throw new Error(`Regenerate provider did not start: ${JSON.stringify(result)}`) })
+      ])
+      expect(displayed.slice(0, 2)).toEqual(original)
+      expect(displayed[0]).toBe(original[0])
+      expect(mocks.append).not.toHaveBeenCalled()
+    } finally {
+      release()
+      await pending
+    }
+  })
+
   it("admits once before provider dispatch and carries accepted parent to settlement", async () => {
     const turn = makeTurn()
     const save = vi.fn(async () => "chat")
@@ -279,6 +345,67 @@ describe("Retry of a reply that ended early (CS-04)", () => {
   })
 })
 
+describe("Edit and send in a server-settled chat (D7 P5)", () => {
+  const makeNativeEditTurn = (supported: boolean) => {
+    const view = {
+      owner_key: "native-key",
+      conversation_id: "server-chat",
+      view_session_id: "view",
+      cursor: { kind: "before_message", message_id: "question" },
+      interpretation: { kind: "parent_graph_v1" },
+      selection_revision: 1
+    }
+    const turn = makeTurn()
+    turn.owner = { kind: "native", conversation_id: "server-chat", owner_key: "native-key", validate_lease: () => true }
+    turn.capture = {
+      ...turn.capture,
+      view,
+      snapshot: { ...turn.capture.snapshot, owner_key: "native-key", conversation_id: "server-chat" },
+      native_completion_v1: { policy: "selected_history_v1", supported, storage_context_digest: "storage" }
+    }
+    turn.currentView = () => view
+    turn.historyBranch = true
+    turn.historyEdit = Object.freeze({ version: 1, message_id: "question", message_revision: "1" })
+    return turn
+  }
+  const nativeMode = {
+    ...mode,
+    preparePrompt: async () => ({
+      chatHistory: [new SystemMessage("system")],
+      nativeCurrentInput: [new SystemMessage("system")],
+      humanMessage: new HumanMessage("question")
+    })
+  }
+  const modelClient = () => {
+    const client = {
+      saveToDb: false,
+      prepareNativeHistoryRequest: vi.fn(() => ({ messages: [{ role: "user", content: "question" }], model: "test", stream: true })),
+      prepareClientManagedRequest: vi.fn(() => ({ messages: [{ role: "user", content: "question" }], model: "test", stream: true })),
+      stream: mocks.stream
+    }
+    mocks.model.mockResolvedValue(client)
+    return client
+  }
+
+  it("asks the server to save the edited question and its reply", async () => {
+    const client = modelClient()
+    await invoke(makeNativeEditTurn(true), {}, nativeMode).catch(() => undefined)
+    expect(mocks.model).toHaveBeenCalledOnce()
+    const options = mocks.model.mock.calls[0][0]
+    expect(options).toMatchObject({ saveToDb: true, conversationId: "server-chat" })
+    expect(options).not.toHaveProperty("clientManagedHistory")
+    expect(client.prepareNativeHistoryRequest).toHaveBeenCalledOnce()
+    expect(client.prepareClientManagedRequest).not.toHaveBeenCalled()
+  })
+
+  it("stays client-managed when the server does not settle turns (Sync v2 owners, older servers)", async () => {
+    const client = modelClient()
+    await invoke(makeNativeEditTurn(false), {}, nativeMode).catch(() => undefined)
+    expect(mocks.model.mock.calls[0][0]).toMatchObject({ clientManagedHistory: true, saveToDb: false })
+    expect(client.prepareNativeHistoryRequest).not.toHaveBeenCalled()
+  })
+})
+
 it("clears owned streaming state before following a settled result changes the cursor", async () => {
   const turn = makeTurn()
   const streaming = vi.fn()
@@ -361,17 +488,20 @@ describe("replies that end early after admission (CS-04)", () => {
     expect(reply.generationInfo.stopped).toBeUndefined()
   })
 
-  it("records a reply that finished but could not be saved as complete", async () => {
+  it.each([false, true])("distinguishes a lost save receipt from acknowledged cleanup failure (acknowledged=%s)", async acknowledged => {
     const turn = makeTurn()
     const save = vi.fn(async () => {
-      throw new Error("request_config_scope_changed")
+      if (acknowledged) turn.resultId = "assistant-new"
+      throw new Error("Save response or cleanup lost")
     })
-    await invoke(turn, { saveMessageOnSuccess: save })
-    expect(turn.outcome).toBe("complete")
+    const result = await invoke(turn, { saveMessageOnSuccess: save })
+    expect(result.status).toBe(acknowledged ? "submitted" : "failed")
+    expect(turn.outcome).toBe(acknowledged ? "complete" : undefined)
     expect(turn.recover).toHaveBeenCalledWith(
-      expect.objectContaining({ content: "answer", outcome: "complete" }),
+      expect.objectContaining({ content: "answer", outcome: acknowledged ? "complete" : undefined }),
       expect.anything()
     )
+    expect(save).toHaveBeenCalledOnce()
   })
 
   it("leaves a failure with nothing to show, or a changed account, in review", async () => {

@@ -1,11 +1,12 @@
-import { useQuery } from "@tanstack/react-query"
+import { EMPTY_CHAT_MODELS, useChatModelCatalog } from "@/hooks/useChatModelCatalog"
 import React from "react"
+import { useTranslation } from "react-i18next"
+import { Alert } from "@/components/ui/primitives/Alert"
 import { Link } from "react-router-dom"
 import { browser } from "wxt/browser"
 
 import { useIsConnected } from "@/hooks/useConnectionState"
 import { useSafeDemoMode } from "@/context/demo-mode"
-import { fetchChatModels } from "@/services/tldw-server"
 import { StorageQuotaBanner } from "@/components/Common/StorageQuotaBanner"
 import { CompanionHomePage } from "./CompanionHomePage"
 
@@ -26,17 +27,14 @@ export function CompanionHomeShell({
   surface,
   onPersonalizationEnabled
 }: CompanionHomeShellProps) {
+  const { t } = useTranslation(["common", "settings"])
   const { demoEnabled, setDemoEnabled } = useSafeDemoMode()
   const demoExitPath = surface === "sidepanel" ? "/settings" : "/setup"
 
   const isConnected = useIsConnected()
-  const { data: models = [], isSuccess } = useQuery({
-    queryKey: ["companion-home:chatModels"],
-    queryFn: () => fetchChatModels(),
-    enabled: isConnected && !demoEnabled,
-    staleTime: 30_000,
-  })
-  const needsProvider = isConnected && !demoEnabled && isSuccess && models.length === 0
+  const discoverModels = isConnected && !demoEnabled
+  const { data: models = EMPTY_CHAT_MODELS, isSuccess, isError, refetch } = useChatModelCatalog(discoverModels)
+  const needsProvider = discoverModels && isSuccess && models.length === 0
 
   const actions: QuickAction[] =
     surface === "sidepanel"
@@ -118,6 +116,14 @@ export function CompanionHomeShell({
             </Link>
           </div>
         </div>
+      )}
+
+      {discoverModels && isError && (
+        <Alert
+          variant="error"
+          title={t("settings:models.loadErrorTitle", "Unable to load models from server")}
+          action={{ label: t("common:retry", "Retry"), onClick: () => void refetch() }}
+        />
       )}
 
       {needsProvider && (

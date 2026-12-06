@@ -145,6 +145,9 @@ async def test_list_evaluations_honors_non_multiple_offset() -> None:
         def __init__(self) -> None:
             self.calls: list[dict[str, int | None]] = []
 
+        def get_project(self, project_id):
+            return {"id": project_id, "user_id": "pagination-owner"}
+
         def list_evaluations(self, *, project_id, prompt_id=None, status=None, page=1, per_page=20):
             self.calls.append(
                 {
@@ -174,7 +177,7 @@ async def test_list_evaluations_honors_non_multiple_offset() -> None:
         limit=3,
         offset=4,
         db=db,
-        user_context={},
+        user_context={"user_id": "pagination-owner", "is_admin": False},
     )
 
     assert [item.id for item in response["evaluations"]] == [4, 5, 6]
@@ -224,7 +227,7 @@ def test_db():
 def auth_headers():
     """Create authentication headers for testing."""
     return {
-        "Authorization": "Bearer test-token",
+        "X-API-KEY": get_auth_settings().SINGLE_USER_API_KEY,
         "Content-Type": "application/json"
     }
 
@@ -258,7 +261,7 @@ def owned_websocket_project(test_db, websocket_auth):
         user_id=user_id,
     )
     with patch(
-        "tldw_Server_API.app.api.v1.endpoints.prompt_studio.prompt_studio_websocket.managed_prompt_studio_db",
+        "tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps.managed_prompt_studio_db",
         return_value=nullcontext(test_db),
     ):
         yield headers, project
@@ -1365,11 +1368,11 @@ class TestTestCaseEndpoints:
                     side_effect=_run_batch,
                 ),
                 patch(
-                    'tldw_Server_API.app.api.v1.endpoints.prompt_studio.prompt_studio_test_cases.derive_trusted_credential_scope',
+                    "tldw_Server_API.app.core.Provider_Credentials.byok_helpers.derive_trusted_credential_scope",
                     return_value=(7, [71], [72], False),
                 ),
                 patch(
-                    'tldw_Server_API.app.api.v1.endpoints.prompt_studio.prompt_studio_test_cases.ProviderCredentialRuntime',
+                    "tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime",
                     return_value=credential_runtime,
                 ),
             ):
@@ -1462,8 +1465,8 @@ class TestEvaluationEndpoints:
             async def close(self):
                 return None
 
-        monkeypatch.setattr(ps_eval, "_is_prompt_studio_test_mode", lambda: False)
-        monkeypatch.setattr(ps_eval, "ProviderCredentialRuntime", lambda **_kwargs: _MissingRuntime())
+        monkeypatch.setattr("tldw_Server_API.app.core.testing.is_test_context", lambda: False)
+        monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime", lambda **_kwargs: _MissingRuntime())
 
         with patch('tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps.get_current_active_user', return_value=mock_user):
             evaluation_data = {
@@ -1742,9 +1745,11 @@ class TestWebSocketEndpoints:
 class TestErrorHandling:
     """Test API error handling."""
 
-    def test_unauthorized_access(self, client):
+    def test_unauthorized_access(self, client, monkeypatch):
 
         """Test accessing endpoints without authentication."""
+        monkeypatch.setenv("TEST_MODE", "false")
+        monkeypatch.setenv("TLDW_TEST_MODE", "false")
         response = client.get("/api/v1/prompt-studio/projects")
         assert response.status_code == 401
 

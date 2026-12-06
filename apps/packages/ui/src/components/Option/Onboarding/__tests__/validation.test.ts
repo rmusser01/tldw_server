@@ -24,7 +24,7 @@ vi.mock("@/services/tldw/TldwAuth", () => ({
 import {
   categorizeConnectionError,
   commitManualServerTransition,
-  validateApiKey
+  validateApiKey, validateMultiUserAuth
 } from "../validation"
 
 describe("onboarding validation error classification", () => {
@@ -34,6 +34,16 @@ describe("onboarding validation error classification", () => {
     mocks.login.mockReset()
     mocks.verifyMagicLink.mockReset()
     mocks.saveManualSingleUserCredential.mockResolvedValue("device")
+  })
+
+  it("requires completion of the password challenge before advancing onboarding", async () => {
+    const challenge = { mfa_required: true, verify: vi.fn() }
+    mocks.login.mockResolvedValue(challenge)
+    const complete = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    const translate = ((key: string) => key) as Parameters<typeof validateMultiUserAuth>[2]
+    expect(await validateMultiUserAuth("enrolled", "fixture-password", translate, complete)).toMatchObject({ success: false })
+    expect(await validateMultiUserAuth("enrolled", "fixture-password", translate, complete)).toMatchObject({ success: true })
+    expect(complete).toHaveBeenCalledWith(challenge)
   })
 
   it("classifies browser fetch network errors as cors/network blocked", () => {
@@ -121,6 +131,19 @@ describe("onboarding validation error classification", () => {
     ).rejects.toThrow(/invalid server url/i)
 
     expect(mocks.testApiKey).not.toHaveBeenCalled()
+    expect(mocks.saveManualSingleUserCredential).not.toHaveBeenCalled()
+  })
+
+  it("rejects a stale visible Save after held key validation before persisting credentials", async () => {
+    let release!: (valid: boolean) => void
+    mocks.testApiKey.mockReturnValueOnce(new Promise<boolean>(resolve => { release = resolve }))
+    let current = true
+    const save = commitManualServerTransition({ serverUrl: "https://new.example.test", apiKey: "new-key", persistence: "device",
+      assertCurrent: () => { if (!current) throw new Error("Save source changed") } })
+    const result = expect(save).rejects.toThrow("Save source changed")
+    current = false
+    release(true)
+    await result
     expect(mocks.saveManualSingleUserCredential).not.toHaveBeenCalled()
   })
 

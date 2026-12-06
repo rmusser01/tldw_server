@@ -18,16 +18,16 @@ import configparser
 import contextlib
 import os
 import uuid
-from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from functools import lru_cache
-from typing import Any
 
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.config import usage_quotas_enabled
 from tldw_Server_API.app.core.exceptions import AudioQuotaStoreUnavailable
+from tldw_Server_API.app.core.Usage import concurrency_quota
 from tldw_Server_API.app.core.Usage.quota_checks import ledger_used_this_month, ledger_used_today
 from tldw_Server_API.app.core.Usage.quota_resolver import user_quota
 
@@ -311,6 +311,12 @@ async def set_user_tier(user_id: int, tier: str) -> None:
         raise
 
 
+STREAMS_KEY = "limits.audio_concurrent_streams"
+# The stream slot the current request task holds. can_start_stream and finish_stream
+# always run in the same handler task, so a task-local binds each release to its own slot.
+_stream_slot: ContextVar[concurrency_quota.ConcurrencySlot | None] = ContextVar("audio_stream_slot", default=None)
+
+
 # Every audio limit when usage quotas are off: no tier applies (spec 2).
 _UNLIMITED_AUDIO_LIMITS: dict[str, float | None] = {
     "daily_minutes": None,
@@ -330,6 +336,7 @@ async def get_limits_for_user(user_id: int) -> dict[str, float | None]:
     limits["daily_minutes"] = await user_quota(uid, "limits.audio_daily_minutes")
     limits["monthly_minutes"] = await user_quota(uid, "limits.transcription_minutes_per_month")
     limits["concurrent_jobs"] = await user_quota(uid, "limits.audio_concurrent_jobs")
+    limits["concurrent_streams"] = await user_quota(uid, STREAMS_KEY)
     return limits
 
 
@@ -350,6 +357,7 @@ async def _monthly_minutes_exhausted(user_id: int, monthly_limit: float | None, 
 async def get_daily_minutes_used(user_id: int) -> float:
     """Audio minutes used today (UTC), from the resource ledger; 0.0 if it can't be read."""
     try:
+        await _get_daily_ledger()
         return float(await ledger_used_today(str(int(user_id)), "minutes")) / 60.0
     except _AUDIO_QUOTA_NONCRITICAL_EXCEPTIONS:
         logger.debug("get_daily_minutes_used failed")
@@ -359,6 +367,7 @@ async def get_daily_minutes_used(user_id: int) -> float:
 async def get_monthly_minutes_used(user_id: int) -> float:
     """Audio minutes used this calendar month (UTC), from the resource ledger; 0.0 if it can't be read."""
     try:
+        await _get_daily_ledger()
         return float(await ledger_used_this_month(str(int(user_id)), "minutes")) / 60.0
     except _AUDIO_QUOTA_NONCRITICAL_EXCEPTIONS:
         logger.debug("get_monthly_minutes_used failed")
@@ -432,15 +441,19 @@ async def _backfill_audio_usage_daily_to_ledger(ledger: ResourceDailyLedger) -> 
         return
     try:
         pool = await get_db_pool()
-        # Ensure legacy tables exist if callers created them previously; this
-        # is a no-op when they do not.
-        await _ensure_tables(pool)
+        if pool.pool:
+            # Reporting must not provision an optional legacy store under the serving role.
+            if not await pool.fetchval("SELECT to_regclass('public.audio_usage_daily') IS NOT NULL"):
+                _audio_minutes_legacy_backfill_done = True
+                return
+        else:
+            await _ensure_tables(pool)
         day = datetime.now(timezone.utc).date()
         rows = []
         if pool.pool:
             try:
                 rows = await pool.fetch(
-                    "SELECT user_id, minutes_used FROM audio_usage_daily WHERE day=$1",
+                    "SELECT user_id, minutes_used FROM public.audio_usage_daily WHERE day=$1",
                     day,
                 )
                 iterable = [(int(r["user_id"]), float(r["minutes_used"])) for r in rows or []]
@@ -628,69 +641,6 @@ async def consume_daily_minutes(
         raise AudioQuotaStoreUnavailable("audio quota daily ledger consume failed") from exc
 
 
-AudioQuotaCheckFn = Callable[[int, float], Awaitable[tuple[bool, float | None]]]
-AudioQuotaAddFn = Callable[[int, float], Awaitable[Any]]
-AudioQuotaConsumeFn = Callable[..., Awaitable[tuple[bool, float | None]]]
-AudioQuotaHelperResolver = Callable[[str], Any]
-
-
-def _resolve_audio_quota_helper(
-    resolver: AudioQuotaHelperResolver | None,
-    name: str,
-    default: Any,
-    *,
-    optional: bool = False,
-) -> Any:
-    """Resolve an endpoint shim helper while preserving core defaults."""
-    if resolver is None:
-        return default
-    try:
-        return resolver(name)
-    except (AttributeError, KeyError, NameError):
-        if optional:
-            return None
-        return default
-
-
-async def consume_daily_minutes_with_compat(
-    user_id: int,
-    minutes: float,
-    *,
-    operation_id: str | None = None,
-    quota_helper_resolver: AudioQuotaHelperResolver | None = None,
-) -> tuple[bool, float | None]:
-    """Consume daily minutes while honoring legacy endpoint quota shims."""
-    check_fn: AudioQuotaCheckFn = _resolve_audio_quota_helper(
-        quota_helper_resolver,
-        "check_daily_minutes_allow",
-        check_daily_minutes_allow,
-    )
-    add_fn: AudioQuotaAddFn = _resolve_audio_quota_helper(
-        quota_helper_resolver,
-        "add_daily_minutes",
-        add_daily_minutes,
-    )
-    consume_fn: AudioQuotaConsumeFn | None = _resolve_audio_quota_helper(
-        quota_helper_resolver,
-        "consume_daily_minutes",
-        consume_daily_minutes,
-        optional=True,
-    )
-    legacy_quota_override = (
-        consume_fn is None
-        or (
-            consume_fn is consume_daily_minutes
-            and (check_fn is not check_daily_minutes_allow or add_fn is not add_daily_minutes)
-        )
-    )
-    if legacy_quota_override:
-        allowed, remaining_after = await check_fn(user_id, minutes)
-        if allowed:
-            await add_fn(user_id, minutes)
-        return allowed, remaining_after
-    return await consume_fn(user_id, minutes, operation_id=operation_id)
-
-
 async def consume_daily_minutes_if_allowed(
     user_id: int,
     minutes: float,
@@ -760,23 +710,32 @@ async def increment_jobs_started(user_id: int) -> None:
 
 
 async def can_start_job(user_id: int) -> tuple[bool, str]:
-    """Per-user synchronous concurrency is deferred (spec 2 Non-goals); always admits."""
+    """Always admits: queued audio jobs are limited by ``limits.audio_concurrent_jobs`` in the workers."""
     return True, "OK"
 
 
 async def finish_job(user_id: int) -> None:
-    """No-op hook: per-user job concurrency isn't tracked (see TASK-13435)."""
+    """No-op hook: queued audio jobs are counted by the workers, not here."""
     return None
 
 
 async def can_start_stream(user_id: int) -> tuple[bool, str]:
-    """Per-user synchronous concurrency is deferred (spec 2 Non-goals); always admits."""
+    """Hold one of the user's audio stream slots (``limits.audio_concurrent_streams``) for this task."""
+    try:
+        slot = await concurrency_quota.acquire_slot(user_id, STREAMS_KEY, "streams")
+    except concurrency_quota.ConcurrencyQuotaExceeded as exc:
+        _metrics_increment("audio_quota_violations_total", {"type": "concurrent_streams"})
+        return False, f"Concurrent streams limit reached ({exc.limit})"
+    _stream_slot.set(slot)
     return True, "OK"
 
 
 async def finish_stream(user_id: int) -> None:
-    """No-op hook: per-user stream concurrency isn't tracked (see TASK-13435)."""
-    return None
+    """Give back the stream slot this task took in ``can_start_stream``; a no-op when it holds none."""
+    slot = _stream_slot.get()
+    _stream_slot.set(None)
+    if slot is not None:
+        await slot.release()
 
 
 async def check_daily_minutes_allow(user_id: int, minutes_requested: float) -> tuple[bool, float | None]:
@@ -836,7 +795,7 @@ def bytes_to_seconds(byte_count: int, sample_rate: int) -> float:
 
 
 async def heartbeat_stream(user_id: int) -> None:
-    """No-op hook: per-user stream concurrency isn't tracked (see TASK-13435)."""
+    """No-op hook: a held stream slot renews its own lease (ConcurrencySlot)."""
     return None
 
 
@@ -875,7 +834,7 @@ def get_job_heartbeat_interval_seconds() -> int:
 
 
 async def heartbeat_jobs(user_id: int) -> None:
-    """No-op hook: per-user job concurrency isn't tracked (see TASK-13435)."""
+    """No-op hook: a held job slot renews its own lease (ConcurrencySlot)."""
     return None
 
 

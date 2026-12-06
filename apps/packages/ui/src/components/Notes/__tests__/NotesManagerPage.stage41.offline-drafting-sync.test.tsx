@@ -1,3 +1,5 @@
+import { readSurfaceOfflineDraftQueue, retainSurfaceOfflineDraft, type OfflineDraftEntry } from "../notes-manager-utils"
+vi.mock("@plasmohq/storage", () => import("../../../../../../tldw-frontend/extension/shims/plasmo-storage"))
 import React from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -188,6 +190,20 @@ const renderPage = () => {
   })
 }
 
+const titleInput = () => screen.getByPlaceholderText('Title') as HTMLInputElement
+const contentInput = () =>
+  screen.getByPlaceholderText('Write your note here... (Markdown supported)') as HTMLTextAreaElement
+
+const changeDraft = (title: string, content: string) => {
+  fireEvent.change(titleInput(), { target: { value: title } })
+  fireEvent.change(contentInput(), { target: { value: content } })
+}
+
+const queued = (): OfflineDraftEntry[] => {
+  const raw = window.localStorage.getItem(OFFLINE_QUEUE_KEY)
+  return Object.values(JSON.parse(raw || '{}'))
+}
+
 const postCreateCalls = () =>
   mockBgRequest.mock.calls.filter(([request]) => {
     const path = String(request?.path || '')
@@ -256,6 +272,49 @@ describe('NotesManagerPage stage 41 offline drafting and sync', () => {
     })
   })
 
+  it("recovers a malformed ordinary queue during offline save without touching legacy readable or per-record surface recovery", async () => {
+    const surface: OfflineDraftEntry = {
+      key: "surface:knowledge-export:malformed-neighbor",
+      noteId: null,
+      baseVersion: null,
+      title: "Retained export",
+      content: "Immutable answer",
+      keywords: [],
+      metadata: null,
+      backlinkConversationId: null,
+      backlinkMessageId: null,
+      updatedAt: "2026-02-18T11:00:00.000Z",
+      syncState: "queued",
+      lastError: null,
+      pendingWrite: {
+        key: "immutable-neighbor",
+        body: { content: "Immutable answer" },
+        expectedVersion: null,
+      },
+    };
+    await retainSurfaceOfflineDraft("alice", surface);
+    window.localStorage.setItem(OFFLINE_QUEUE_KEY, "{invalid JSON");
+    mockOnlineState.value = false;
+    renderPage();
+    fireEvent.change(
+      screen.getByPlaceholderText(
+        "Write your note here... (Markdown supported)",
+      ),
+      { target: { value: "Recovered offline draft" } },
+    );
+    fireEvent.click(screen.getByTestId("notes-save-button"));
+    await waitFor(() =>
+      expect(window.localStorage.getItem(OFFLINE_QUEUE_KEY)).toContain(
+        "Recovered offline draft",
+      ),
+    );
+    expect(queued().map(draft => draft.content)).toEqual(["Recovered offline draft"]);
+    expect((await readSurfaceOfflineDraftQueue("alice"))[surface.key]).toEqual(
+      surface,
+    );
+    expect(postCreateCalls()).toHaveLength(0);
+  });
+
   it('queues an offline save locally without hitting create/update endpoints', async () => {
     mockOnlineState.value = false
     renderPage()
@@ -284,10 +343,133 @@ describe('NotesManagerPage stage 41 offline drafting and sync', () => {
     expect(postCreateCalls()).toHaveLength(0)
     expect(putUpdateCalls()).toHaveLength(0)
 
-    const rawQueue = window.localStorage.getItem(OFFLINE_QUEUE_KEY)
-    expect(rawQueue).toBeTruthy()
-    const parsedQueue = JSON.parse(String(rawQueue)) as Record<string, { content?: string }>
-    expect(parsedQueue['draft:new']?.content).toBe('Offline draft content')
+    expect(queued().map(draft => draft.content)).toEqual(['Offline draft content'])
+  })
+
+  it('leaves a blank focused editor after queuing Save & new, including when opened again offline', async () => {
+    mockOnlineState.value = false
+    const first = renderPage()
+    changeDraft('Alpha', 'First body')
+    fireEvent.click(screen.getByTestId('notes-save-and-new-button'))
+    await waitFor(() => expect(queued().map(draft => draft.content)).toEqual(['First body']))
+    await waitFor(() => expect(titleInput()).toHaveFocus())
+    expect(titleInput()).toHaveValue('')
+    expect(contentInput()).toHaveValue('')
+    first.unmount()
+    renderPage()
+    await waitFor(() => expect(screen.getByTestId('notes-offline-sync-status')).toBeInTheDocument())
+    expect(titleInput()).toHaveValue('')
+    expect(queued()).toHaveLength(1)
+    expect(postCreateCalls()).toHaveLength(0)
+  })
+
+  it('retains separate drafts through offline reopening and creates each once without changing the active editor to its sibling', async () => {
+    const standardRequest = mockBgRequest.getMockImplementation()!
+    let releaseFirst!: () => void
+    const firstReply = new Promise<void>(resolve => { releaseFirst = resolve })
+    let releaseSecond!: () => void
+    const secondReply = new Promise<void>(resolve => { releaseSecond = resolve })
+    const accepted: Record<number, { title: string; content: string }> = {}
+    mockBgRequest.mockImplementation(async (request) => {
+      if (request.path === '/api/v1/notes/' && request.method === 'POST') {
+        const id = request.body.title === 'Alpha' ? 101 : 102
+        await (id === 101 ? firstReply : secondReply)
+        accepted[id] = { title: request.body.title, content: request.body.content }
+        return { id, ...accepted[id], version: 1 }
+      }
+      const id = Number(String(request.path).split('/').pop())
+      if (accepted[id] && (!request.method || request.method === 'GET')) {
+        return { id, ...accepted[id], metadata: {}, version: 1 }
+      }
+      return standardRequest(request)
+    })
+    mockOnlineState.value = false
+    const first = renderPage()
+    changeDraft('Alpha', 'First body')
+    fireEvent.click(screen.getByTestId('notes-save-and-new-button'))
+    await waitFor(() => expect(queued()).toHaveLength(1))
+    await waitFor(() => expect(titleInput()).toHaveFocus())
+    changeDraft('Beta', 'Second body')
+    fireEvent.click(screen.getByTestId('notes-save-button'))
+    await waitFor(() => expect(queued().map(draft => draft.title).sort()).toEqual(['Alpha', 'Beta']))
+    const betaKey = queued().find(draft => draft.title === 'Beta')!.key
+    changeDraft('Beta revised', 'Final second body')
+    fireEvent.click(screen.getByTestId('notes-save-button'))
+    await waitFor(() => expect(queued().find(draft => draft.key === betaKey)?.content).toBe('Final second body'))
+    expect(queued()).toHaveLength(2)
+    expect(postCreateCalls()).toHaveLength(0)
+
+    first.unmount()
+    const reopened = renderPage()
+    await waitFor(() => expect(titleInput()).toHaveValue('Beta revised'))
+    expect(contentInput()).toHaveValue('Final second body')
+    expect(queued()).toHaveLength(2)
+    mockOnlineState.value = true
+    reopened.rerender(<NotesManagerPage />)
+    await waitFor(() => expect(postCreateCalls()).toHaveLength(1))
+    expect(postCreateCalls()[0][0].body.title).toBe('Alpha')
+    expect(titleInput()).toHaveValue('Beta revised')
+    await act(async () => { releaseFirst() })
+    await waitFor(() => expect(postCreateCalls()).toHaveLength(2))
+    expect(queued().map(draft => draft.title)).toEqual(['Beta revised'])
+    expect(titleInput()).toHaveValue('Beta revised')
+    await act(async () => { releaseSecond() })
+    await waitFor(() => expect(queued()).toHaveLength(0))
+    const creates = postCreateCalls().map(([request]) => request)
+    expect(creates.map(request => [request.body.title, request.body.content])).toEqual([
+      ['Alpha', 'First body'], ['Beta revised', 'Final second body']
+    ])
+    const keys = creates.map(request => request.headers['Idempotency-Key'])
+    expect(keys).toEqual([expect.any(String), expect.any(String)])
+    expect(new Set(keys).size).toBe(2)
+    expect(titleInput()).toHaveValue('Beta revised')
+    act(() => window.dispatchEvent(new Event('online')))
+    await act(async () => {})
+    expect(postCreateCalls()).toHaveLength(2)
+  })
+
+  it('retries a legacy create with its original key after a second new note has already synced', async () => {
+    const body = { title: 'Legacy', content: 'First body', keywords: [] }
+    window.localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify({
+      'draft:new': {
+        ...body, noteId: null, key: 'draft:new', updatedAt: '2026-02-01T09:00:00Z',
+        pendingWrite: { key: 'original-create-key', body, expectedVersion: null }
+      }
+    }))
+    const standardRequest = mockBgRequest.getMockImplementation()!
+    let legacyAttempts = 0
+    mockBgRequest.mockImplementation(async request => {
+      if (request.path === '/api/v1/notes/' && request.method === 'POST') {
+        if (request.body.title === 'Legacy' && ++legacyAttempts === 1) {
+          throw Object.assign(new Error('Service unavailable'), { status: 503 })
+        }
+        return { id: request.body.title === 'Legacy' ? 101 : 102, ...request.body, version: 1 }
+      }
+      if (request.path === '/api/v1/notes/102') {
+        return { id: 102, title: 'Second', content: 'Second body', version: 1 }
+      }
+      return standardRequest(request)
+    })
+    mockOnlineState.value = false
+    const view = renderPage()
+    await waitFor(() => expect(titleInput()).toHaveValue('Legacy'))
+    fireEvent.click(screen.getByTestId('notes-save-and-new-button'))
+    await waitFor(() => expect(titleInput()).toHaveFocus())
+    changeDraft('Second', 'Second body')
+    fireEvent.click(screen.getByTestId('notes-save-button'))
+    await waitFor(() => expect(queued()).toHaveLength(2))
+
+    mockOnlineState.value = true
+    view.rerender(<NotesManagerPage />)
+    await waitFor(() => expect(queued().map(draft => [draft.key, draft.syncState])).toEqual([['draft:new', 'error']]))
+    expect(titleInput()).toHaveValue('Second')
+    act(() => window.dispatchEvent(new Event('online')))
+    await waitFor(() => expect(queued()).toHaveLength(0))
+    const creates = postCreateCalls().map(([request]) => request)
+    expect(creates.map(request => request.body.title)).toEqual(['Legacy', 'Second', 'Legacy'])
+    expect(creates[0].headers['Idempotency-Key']).toBe('original-create-key')
+    expect(creates[2].headers['Idempotency-Key']).toBe('original-create-key')
+    expect(creates[2].body).toEqual(body)
   })
 
   it('recovers a persisted queued draft and syncs it once online', async () => {
@@ -324,6 +506,67 @@ describe('NotesManagerPage stage 41 offline drafting and sync', () => {
 
     expect(mockMessageSuccess).toHaveBeenCalledWith('Synced {{count}} queued offline draft(s).')
   })
+
+  it("preserves surface pending operations while hydrating, syncing and editing ordinary drafts", async () => {
+    const surfaceKey = "surface:knowledge-export:thread-1";
+    const surface: OfflineDraftEntry = {
+      key: surfaceKey,
+      noteId: null,
+      baseVersion: null,
+      title: "Export pending",
+      content: "Original answer",
+      keywords: [],
+      metadata: null,
+      backlinkConversationId: null,
+      backlinkMessageId: null,
+      updatedAt: "2026-02-18T11:00:00.000Z",
+      syncState: "queued",
+      lastError: null,
+      pendingWrite: {
+        key: "immutable-export-key",
+        expectedVersion: null,
+        body: {
+          id: "46e83da7-44ca-49df-9e40-78b106d76050",
+          content: "Original answer",
+        },
+      },
+    };
+    const ordinary = {
+      ...surface,
+      key: "draft:new",
+      title: "Ordinary draft",
+      content: "Ordinary body",
+      pendingWrite: undefined,
+    };
+    window.localStorage.setItem(
+      OFFLINE_QUEUE_KEY,
+      JSON.stringify({ "draft:new": ordinary }),
+    );
+    await retainSurfaceOfflineDraft("alice", surface);
+    renderPage();
+    await waitFor(() => expect(postCreateCalls()).toHaveLength(1));
+    expect((await readSurfaceOfflineDraftQueue("alice"))[surfaceKey]).toEqual(
+      surface,
+    );
+    expect(postCreateCalls()[0][0].body.content).toBe("Ordinary body");
+    mockOnlineState.value = false;
+    fireEvent.change(
+      screen.getByPlaceholderText(
+        "Write your note here... (Markdown supported)",
+      ),
+      { target: { value: "Later ordinary draft" } },
+    );
+    fireEvent.click(screen.getByTestId("notes-save-button"));
+    await waitFor(() =>
+      expect(window.localStorage.getItem(OFFLINE_QUEUE_KEY)).toContain(
+        "Later ordinary draft",
+      ),
+    );
+    expect((await readSurfaceOfflineDraftQueue("alice"))[surfaceKey]).toEqual(
+      surface,
+    );
+    expect(postCreateCalls()).toHaveLength(1);
+  });
 
   it('keeps queued updates when reconnect detects newer server versions', async () => {
     renderPage()

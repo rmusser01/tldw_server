@@ -3,6 +3,7 @@ import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 import pytest
@@ -26,6 +27,7 @@ from tldw_Server_API.app.core.Jobs.pg_migrations import (
 )
 
 pytestmark = [pytest.mark.pg_jobs]
+NOW = datetime(2026, 9, 2, 12, 0, tzinfo=timezone.utc)
 
 _LEGACY_DELIVERY_ID = "00000000-0000-4000-8000-000000000001"
 _LEGACY_ATTEMPT_ID = "00000000-0000-4000-8000-000000000002"
@@ -165,6 +167,121 @@ def test_pg_archive_upgrade_accepts_name_only_description_columns() -> None:
             return ()
 
     jobs_pg_migrations._upgrade_legacy_admin_webhook_archives_pg(_Cursor())
+
+
+def test_pg_semantic_health_sweep_checkpoint_is_durable_and_survives_restart(
+    jobs_pg_dsn,
+):
+    ensure_jobs_tables_pg(jobs_pg_dsn)
+    with psycopg.connect(jobs_pg_dsn, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema=current_schema() "
+                "AND table_name='notes_semantic_health_sweep'"
+            )
+            assert {row[0] for row in cur.fetchall()} == {
+                "singleton_id",
+                "revision",
+                "after_owner_id",
+                "after_dataset_id",
+                "totals_json",
+                "updated_at",
+                "last_completed_at",
+            }
+            cur.execute(
+                "UPDATE notes_semantic_health_sweep SET revision=0,after_owner_id=NULL,"
+                "after_dataset_id=NULL,totals_json='[]',updated_at=%s,"
+                "last_completed_at=NULL WHERE singleton_id=1",
+                (NOW,),
+            )
+
+    totals = json.dumps(
+        [
+            {
+                "backend": backend,
+                "indexed_notes": 0,
+                "excluded_notes": 0,
+                "failed_notes": 3 if backend == "pgvector" else 0,
+                "dirty_notes": 0,
+                "pending_notes": 0,
+                "stale_generations": 0,
+                "cleanup_backlog": 0,
+                "cleanup_retries": 0,
+                "oldest_cleanup_created_at": None,
+            }
+            for backend in ("chromadb", "pgvector", "unavailable")
+        ]
+    )
+    manager = JobManager(None, backend="postgres", db_url=jobs_pg_dsn)
+    assert manager.checkpoint_notes_semantic_health_sweep(
+        expected_revision=0,
+        after_owner_id=2,
+        after_dataset_id="dataset-z",
+        totals_json=totals,
+        completed=False,
+        now=NOW,
+    )
+
+    restarted = JobManager(None, backend="postgres", db_url=jobs_pg_dsn)
+    state = restarted.get_notes_semantic_health_sweep()
+    assert state["revision"] == 1
+    assert state["after_owner_id"] == 2
+    assert state["after_dataset_id"] == "dataset-z"
+    assert json.loads(state["totals_json"]) == json.loads(totals)
+    assert state["updated_at"] == NOW
+    assert state["last_completed_at"] is None
+
+    with pytest.raises(ValueError):
+        restarted.checkpoint_notes_semantic_health_sweep(
+            expected_revision=1,
+            after_owner_id=None,
+            after_dataset_id=None,
+            totals_json=totals,
+            completed=False,
+            now=NOW,
+        )
+    with pytest.raises(ValueError):
+        restarted.checkpoint_notes_semantic_health_sweep(
+            expected_revision=1,
+            after_owner_id=2,
+            after_dataset_id=None,
+            totals_json="[]",
+            completed=False,
+            now=NOW,
+        )
+    with pytest.raises(ValueError):
+        restarted.checkpoint_notes_semantic_health_sweep(
+            expected_revision=1,
+            after_owner_id=None,
+            after_dataset_id="dataset-z",
+            totals_json="[]",
+            completed=False,
+            now=NOW,
+        )
+    assert not restarted.checkpoint_notes_semantic_health_sweep(
+        expected_revision=0,
+        after_owner_id=9,
+        after_dataset_id=None,
+        totals_json=totals,
+        completed=False,
+        now=NOW,
+    )
+    assert restarted.get_notes_semantic_health_sweep()["revision"] == 1
+    assert restarted.checkpoint_notes_semantic_health_sweep(
+        expected_revision=1,
+        after_owner_id=None,
+        after_dataset_id=None,
+        totals_json="[]",
+        completed=True,
+        now=NOW,
+    )
+    completed = restarted.get_notes_semantic_health_sweep()
+    assert completed["revision"] == 2
+    assert completed["after_owner_id"] is None
+    assert completed["after_dataset_id"] is None
+    assert completed["totals_json"] == "[]"
+    assert completed["last_completed_at"] == NOW
 
 
 def test_pg_schema_persists_owner_scoped_idempotency_receipts(jobs_pg_dsn):
@@ -1557,6 +1674,8 @@ def test_pg_ensure_configures_timeouts_before_each_schema_phase(
         def __init__(self) -> None:
             """Record statements and model only this test's required catalog reads."""
             self.calls: list[tuple[str, object]] = []
+            self.in_transaction = False
+            self.transaction_states: list[bool] = []
             self.description = ()
             self.retry_index_created = False
 
@@ -1572,6 +1691,7 @@ def test_pg_ensure_configures_timeouts_before_each_schema_phase(
             """Record DDL and expose the created retry index to later verification."""
             statement = str(query)
             self.calls.append((statement, params))
+            self.transaction_states.append(self.in_transaction)
             if statement.startswith(
                 "CREATE INDEX CONCURRENTLY idx_job_events_retry_admissions "
             ):
@@ -1583,7 +1703,7 @@ def test_pg_ensure_configures_timeouts_before_each_schema_phase(
             if "FROM pg_settings" in query:
                 return (30_000,)
             if query.startswith("SELECT pg_try_advisory_lock("):
-                assert params == ("tldw.jobs.job_events.retry_admission_index.v1",)
+                assert params in {("tldw.jobs.schema_startup",), ("tldw.jobs.job_events.retry_admission_index.v1",)}
                 return (True,)
             if "idx.relname='idx_job_events_retry_admissions'" in query:
                 return (True, True, True) if self.retry_index_created else None
@@ -1612,8 +1732,14 @@ def test_pg_ensure_configures_timeouts_before_each_schema_phase(
         def cursor(self):
             return self.recording_cursor
 
-        def commit(self):
-            return None
+        @contextmanager
+        def transaction(self):
+            assert not self.recording_cursor.in_transaction
+            self.recording_cursor.in_transaction = True
+            try:
+                yield
+            finally:
+                self.recording_cursor.in_transaction = False
 
     def _connect(_dsn, *, autocommit=False):
         connection = _RecordingConnection(autocommit=autocommit)
@@ -1628,7 +1754,7 @@ def test_pg_ensure_configures_timeouts_before_each_schema_phase(
     monkeypatch.setattr(
         jobs_pg_migrations,
         "_ensure_pg_archive_locators",
-        lambda _dsn: None,
+        lambda _dsn, *, _connection: None,
     )
     monkeypatch.setattr(
         jobs_pg_migrations,
@@ -1649,49 +1775,39 @@ def test_pg_ensure_configures_timeouts_before_each_schema_phase(
     monkeypatch.setattr(
         jobs_pg_migrations,
         "ensure_job_events_pg",
-        lambda _dsn: None,
+        lambda _dsn, *, _connection: None,
     )
     monkeypatch.setattr(
         jobs_pg_migrations,
         "ensure_job_counters_pg",
-        lambda _dsn: None,
+        lambda _dsn, *, _connection: None,
     )
     monkeypatch.delenv("JOBS_PG_RLS_ENABLE", raising=False)
 
     jobs_pg_migrations.ensure_jobs_tables_pg("postgresql://jobs.test/jobs")
 
-    configured_connections = [
-        connection
-        for connection in connections
-        if connection.recording_cursor.calls
-        and "set_config('statement_timeout'" in connection.recording_cursor.calls[0][0]
-    ]
-    assert [connection.autocommit for connection in configured_connections] == [
-        False,
-        False,
-        True,
-        True,
-    ]
-    expected_local = (True, True, False, False)
-    for connection, local in zip(
-        configured_connections,
-        expected_local,
-        strict=True,
-    ):
-        first_calls = connection.recording_cursor.calls[:2]
-        assert first_calls == [
-            (
-                "SELECT set_config('statement_timeout', %s, %s)",
-                ("300000ms", local),
-            ),
-            (
-                "SELECT set_config('lock_timeout', %s, %s)",
-                ("30000ms", local),
-            ),
-        ]
-
-    index_calls = configured_connections[-1].recording_cursor.calls
+    (owner,) = connections
+    assert owner.autocommit
+    cursor = owner.recording_cursor
+    index_calls = cursor.calls
     index_statements = [query for query, _params in index_calls]
+    timeout_calls = [
+        (params, cursor.transaction_states[i])
+        for i, (query, params) in enumerate(index_calls)
+        if query.startswith("SELECT set_config(")
+    ]
+    assert timeout_calls == [
+        ((value, local), local)
+        for local in (False, True, True, False, False)
+        for value in ("300000ms", "30000ms")
+    ]
+    assert cursor.transaction_states[index_statements.index(jobs_pg_migrations.JOBS_POSTGRES_DDL)]
+    assert cursor.transaction_states[index_statements.index("SAVEPOINT slides_generation_audit")]
+    assert all(
+        not in_transaction
+        for query, in_transaction in zip(index_statements, cursor.transaction_states, strict=True)
+        if "INDEX CONCURRENTLY" in query
+    )
     assert sum(
         "idx.relname='idx_job_events_retry_admissions'" in query
         for query in index_statements

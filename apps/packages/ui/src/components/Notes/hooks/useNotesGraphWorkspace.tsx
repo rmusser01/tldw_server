@@ -1,8 +1,11 @@
 import {
+  NOTES_GRAPH_SEMANTIC_MAX_TOP_K,
   type NotesGraphEdge,
   type NotesGraphEdgeType,
   type NotesGraphNode,
   type NotesGraphResponse,
+  NotesGraphSuggestionClientError,
+  createSemanticManualLink,
   fetchNotesGraph
 } from "@/services/note-graph-suggestions"
 import {
@@ -14,13 +17,25 @@ import {
 } from "@tanstack/react-query"
 import * as React from "react"
 
-const DEFAULT_EDGE_TYPES: NotesGraphEdgeType[] = [
+import { NOTES_GRAPH_LIBRARY_REQUEST } from "../notes-graph-view"
+import { normalizeGraphNoteId } from "../notes-manager-utils"
+import { useNotesSemanticIndex } from "./useNotesSemanticIndex"
+
+const ORDINARY_EDGE_TYPES: NotesGraphEdgeType[] = [
   "manual",
   "wikilink",
   "backlink",
   "tag_membership",
   "source_membership"
 ]
+const DEFAULT_SEMANTIC_THRESHOLD = 0.75
+const DEFAULT_SEMANTIC_TOP_K = 10
+
+const boundSemanticThreshold = (value: number): number =>
+  Math.min(1, Math.max(0, value))
+
+const boundSemanticTopK = (value: number, maxTopK: number): number =>
+  Math.min(maxTopK, Math.max(1, Math.trunc(value)))
 
 export const notesGraphWorkspaceQueryKey = ["notes-graph-workspace"] as const
 
@@ -35,12 +50,15 @@ export type UseNotesGraphWorkspaceOptions = {
   radius?: 1 | 2
   maxNodes?: number
   maxEdges?: number
+  semanticManagementEnabled?: boolean
 }
 
 type NavigationState = {
   inputIdentity: string
   focusNoteId: string | null
   scope: "focused" | "all"
+  /** A tag that narrows the All-notes graph; null in the focused scope. */
+  tag: string | null
 }
 
 type GraphInfiniteData = InfiniteData<NotesGraphResponse, string | undefined>
@@ -157,9 +175,15 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
   activeAuthorityRef.current = authorityScope
   const deniedAuthorityRef = React.useRef(deniedAuthority)
   deniedAuthorityRef.current = deniedAuthority
-  const isPermissionDenied = Boolean(
+  const isAuthorityDenied = Boolean(
     authorityScope && deniedAuthority === authorityScope
   )
+  const semanticIndex = useNotesSemanticIndex({
+    authorityScope,
+    enabled: Boolean(options.enabled && options.semanticManagementEnabled),
+    isOnline: options.isOnline,
+    datasetId: options.datasetId
+  })
   const inputIdentity = JSON.stringify([
     authorityScope,
     options.datasetId ?? null,
@@ -169,7 +193,8 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
     () => ({
       inputIdentity,
       focusNoteId: options.initialFocusNoteId,
-      scope: "focused"
+      scope: "focused",
+      tag: null
     }),
     [inputIdentity, options.initialFocusNoteId]
   )
@@ -180,8 +205,12 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
   const [layout, setLayout] = React.useState<NotesGraphLayout>("dagre")
   const [search, setSearch] = React.useState("")
   const [visibleEdgeTypes, setVisibleEdgeTypes] = React.useState(
-    () => new Set<NotesGraphEdgeType>(DEFAULT_EDGE_TYPES)
+    () => new Set<NotesGraphEdgeType>(ORDINARY_EDGE_TYPES)
   )
+  const [semanticThreshold, setSemanticThreshold] = React.useState(
+    DEFAULT_SEMANTIC_THRESHOLD
+  )
+  const [semanticTopK, setSemanticTopK] = React.useState(DEFAULT_SEMANTIC_TOP_K)
   React.useEffect(() => {
     setNavigation((current) =>
       current.inputIdentity === inputIdentity ? current : initialNavigation
@@ -192,16 +221,33 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
     effectiveNavigation.scope === "focused"
       ? effectiveNavigation.focusNoteId ?? undefined
       : undefined
-  const radius = options.radius ?? 1
-  const maxNodes = options.maxNodes ?? 120
-  const maxEdges = options.maxEdges ?? 480
+  const libraryScope = effectiveNavigation.scope === "all"
+  const tagFilter = libraryScope ? effectiveNavigation.tag : null
+  // Every note is a seed in a library graph, so a second ring adds nothing and
+  // the server's radius-2 caps would refuse a library over 200 notes.
+  const radius = libraryScope ? 1 : options.radius ?? 1
+  const maxNodes = libraryScope
+    ? NOTES_GRAPH_LIBRARY_REQUEST.maxNodes
+    : options.maxNodes ?? 120
+  const maxEdges = libraryScope
+    ? NOTES_GRAPH_LIBRARY_REQUEST.maxEdges
+    : options.maxEdges ?? 480
+  const semanticEnabled = visibleEdgeTypes.has("semantic")
+  const semanticQueryEnabled = semanticEnabled && Boolean(centerNoteId)
+  const requestedEdgeTypes = React.useMemo<NotesGraphEdgeType[]>(
+    () =>
+      semanticQueryEnabled
+        ? [...ORDINARY_EDGE_TYPES, "semantic"]
+        : [...ORDINARY_EDGE_TYPES],
+    [semanticQueryEnabled]
+  )
   const canRequest = Boolean(
     authorityScope &&
       options.enabled &&
       options.isOnline &&
-      (effectiveNavigation.scope === "all" || centerNoteId)
+      (libraryScope || centerNoteId)
   )
-  const enabled = canRequest && !isPermissionDenied
+  const enabled = canRequest && !isAuthorityDenied
 
   const queryKey = React.useMemo(
     () =>
@@ -214,7 +260,12 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
         centerNoteId ?? null,
         radius,
         maxNodes,
-        maxEdges
+        maxEdges,
+        semanticQueryEnabled,
+        requestedEdgeTypes,
+        semanticQueryEnabled ? semanticThreshold : null,
+        semanticQueryEnabled ? semanticTopK : null,
+        tagFilter
       ] as const,
     [
       authorityScope,
@@ -224,7 +275,12 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
       maxEdges,
       maxNodes,
       options.datasetId,
-      radius
+      radius,
+      requestedEdgeTypes,
+      semanticQueryEnabled,
+      semanticThreshold,
+      semanticTopK,
+      tagFilter
     ]
   )
   const queryIdentity = JSON.stringify(queryKey)
@@ -234,14 +290,22 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
       requestKey: QueryKey,
       signal: AbortSignal
     ) => {
+      const includeSemantic = semanticQueryEnabled && pageParam === undefined
       try {
         return await fetchNotesGraph({
           centerNoteId,
           datasetId: options.datasetId,
           radius,
+          tag: tagFilter ?? undefined,
+          // "Linked notes only" reads the server's link status (NL-11 review).
+          includeLinkStatus: true,
+          edgeTypes: includeSemantic ? requestedEdgeTypes : ORDINARY_EDGE_TYPES,
           maxNodes,
           maxEdges,
-          cursor: pageParam
+          cursor: pageParam,
+          semanticThreshold: includeSemantic ? semanticThreshold : undefined,
+          semanticTopK: includeSemantic ? semanticTopK : undefined,
+          signal
         })
       } catch (error) {
         if (isPermissionError(error) && !signal.aborted) {
@@ -279,7 +343,12 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
       maxNodes,
       options.datasetId,
       queryClient,
-      radius
+      radius,
+      requestedEdgeTypes,
+      semanticQueryEnabled,
+      semanticThreshold,
+      semanticTopK,
+      tagFilter
     ]
   )
   const graphQuery = useInfiniteQuery<
@@ -315,19 +384,120 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
     }
   })
 
-  const graph = React.useMemo(
+  const isPermissionDenied =
+    isAuthorityDenied || isPermissionError(graphQuery.error)
+
+  const currentGraph = React.useMemo(
     () => (isPermissionDenied ? null : aggregatePages(graphQuery.data)),
     [graphQuery.data, isPermissionDenied]
   )
+  const fallbackIdentity = JSON.stringify([
+    authorityScope,
+    options.datasetId ?? null,
+    effectiveNavigation.scope,
+    effectiveNavigation.focusNoteId,
+    centerNoteId ?? null,
+    tagFilter,
+    radius,
+    maxNodes,
+    maxEdges
+  ])
+  const lastGoodGraph = React.useRef<{
+    identity: string
+    graph: NotesGraphResponse
+  } | null>(null)
+  if (isPermissionDenied || graphQuery.data?.pages.length === 0) {
+    lastGoodGraph.current = null
+  }
+  if (currentGraph) {
+    lastGoodGraph.current = {
+      identity: fallbackIdentity,
+      graph: {
+        ...currentGraph,
+        edges: currentGraph.edges.filter((edge) => edge.type !== "semantic"),
+        semantic_status: undefined
+      }
+    }
+  }
+  const semanticControlDefaults = React.useRef<{
+    identity: string
+    topK: number
+    threshold: number
+    maxTopK: number
+  } | null>(null)
+  const semanticControlValues = React.useRef({
+    topK: semanticTopK,
+    threshold: semanticThreshold
+  })
+  semanticControlValues.current = {
+    topK: semanticTopK,
+    threshold: semanticThreshold
+  }
+  const responseSemanticStatus = currentGraph?.semantic_status
+  const responseMaxTopK = Math.max(
+    1,
+    Math.min(
+      NOTES_GRAPH_SEMANTIC_MAX_TOP_K,
+      responseSemanticStatus?.max_top_k ?? NOTES_GRAPH_SEMANTIC_MAX_TOP_K
+    )
+  )
+  const semanticMaxTopK = responseSemanticStatus
+    ? responseMaxTopK
+    : semanticControlDefaults.current?.identity === fallbackIdentity
+      ? semanticControlDefaults.current.maxTopK
+      : NOTES_GRAPH_SEMANTIC_MAX_TOP_K
+  React.useEffect(() => {
+    if (!semanticQueryEnabled || !responseSemanticStatus) return
+    const effectiveTopK =
+      typeof responseSemanticStatus.effective_top_k === "number"
+        ? boundSemanticTopK(
+            responseSemanticStatus.effective_top_k,
+            semanticMaxTopK
+          )
+        : boundSemanticTopK(semanticControlValues.current.topK, semanticMaxTopK)
+    const effectiveThreshold =
+      typeof responseSemanticStatus.effective_threshold === "number"
+        ? boundSemanticThreshold(responseSemanticStatus.effective_threshold)
+        : semanticControlValues.current.threshold
+    if (semanticControlDefaults.current?.identity !== fallbackIdentity) {
+      semanticControlDefaults.current = {
+        identity: fallbackIdentity,
+        topK: effectiveTopK,
+        threshold: effectiveThreshold,
+        maxTopK: semanticMaxTopK
+      }
+    } else {
+      semanticControlDefaults.current.topK = boundSemanticTopK(
+        semanticControlDefaults.current.topK,
+        semanticMaxTopK
+      )
+      semanticControlDefaults.current.maxTopK = semanticMaxTopK
+    }
+    setSemanticTopK((current) =>
+      current === effectiveTopK ? current : effectiveTopK
+    )
+    setSemanticThreshold((current) =>
+      current === effectiveThreshold ? current : effectiveThreshold
+    )
+  }, [
+    fallbackIdentity,
+    responseSemanticStatus,
+    semanticMaxTopK,
+    semanticQueryEnabled
+  ])
+  const graph = isPermissionDenied ? null :
+    currentGraph ??
+    (lastGoodGraph.current?.identity === fallbackIdentity
+      ? lastGoodGraph.current.graph
+      : null)
 
   const allNotes = React.useMemo(() => {
     if (!graph) {
       return { activeNoteCount: 0, effectiveNoteCap: 0, eligible: false }
     }
-    const effectiveNoteCap = Math.min(
-      graph.all_notes_note_cap,
-      graph.limits.max_nodes
-    )
+    // An All-notes request has its own node budget, so the focused graph's
+    // max_nodes does not bound it; the server's cap is the one limit (NL-11).
+    const effectiveNoteCap = graph.all_notes_note_cap
     return {
       activeNoteCount: graph.active_note_count,
       effectiveNoteCap,
@@ -335,6 +505,15 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
         graph.all_notes_eligible && graph.active_note_count <= effectiveNoteCap
     }
   }, [graph])
+
+  // While a graph loads there is no response to read eligibility from, so
+  // keep the last one for this authority (NL-11 review).
+  const lastEligibilityRef = React.useRef({ authorityScope, eligible: false })
+  if (graph) lastEligibilityRef.current = { authorityScope, eligible: allNotes.eligible }
+  const eligibleNow = graph
+    ? allNotes.eligible
+    : lastEligibilityRef.current.authorityScope === authorityScope &&
+      lastEligibilityRef.current.eligible
 
   const searchResults = React.useMemo(() => {
     const needle = search.trim().toLocaleLowerCase()
@@ -417,7 +596,12 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
 
   const focus = React.useCallback(
     (noteId: string) => {
-      setNavigation({ inputIdentity, focusNoteId: noteId, scope: "focused" })
+      setNavigation({
+        inputIdentity,
+        focusNoteId: noteId,
+        scope: "focused",
+        tag: null
+      })
     },
     [inputIdentity]
   )
@@ -430,10 +614,35 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
         current.inputIdentity === inputIdentity
           ? current.focusNoteId
           : options.initialFocusNoteId,
-      scope: "all"
+      scope: "all",
+      tag: null
     }))
     return true
   }, [allNotes.eligible, inputIdentity, options.initialFocusNoteId])
+
+  /**
+   * Narrows the library graph to one tag, which works however large the
+   * library is. Clearing it returns to All notes when the library is under
+   * the cap, otherwise to the focus note.
+   */
+  const filterByTag = React.useCallback(
+    (tag: string | null) => {
+      const nextTag = tag?.trim() || null
+      setNavigation((current) => {
+        const focusNoteId =
+          current.inputIdentity === inputIdentity
+            ? current.focusNoteId
+            : options.initialFocusNoteId
+        return {
+          inputIdentity,
+          focusNoteId,
+          scope: nextTag || eligibleNow ? "all" : "focused",
+          tag: nextTag
+        }
+      })
+    },
+    [eligibleNow, inputIdentity, options.initialFocusNoteId]
+  )
 
   const toggleEdgeType = React.useCallback((edgeType: NotesGraphEdgeType) => {
     setVisibleEdgeTypes((current) => {
@@ -456,11 +665,84 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
     return aggregatePages(queryClient.getQueryData<GraphInfiniteData>(queryKey))
   }, [authorityScope, canRequest, graph, graphQuery, queryClient, queryKey])
 
+  const manualLinkInFlight = React.useRef(new Map<string, Promise<boolean>>())
+  const [manualLinkPendingEdgeIds, setManualLinkPendingEdgeIds] =
+    React.useState<ReadonlySet<string>>(() => new Set())
+  const createManualLink = React.useCallback(
+    (edge: NotesGraphEdge): Promise<boolean> => {
+      const pending = manualLinkInFlight.current.get(edge.id)
+      if (pending) return pending
+      const responseEdge = currentGraph?.edges.find(
+        (candidate) => candidate.id === edge.id && candidate.type === "semantic"
+      )
+      const generationId = currentGraph?.semantic_status?.generation_id
+      if (
+        edge.type !== "semantic" ||
+        !responseEdge ||
+        !generationId ||
+        currentGraph?.manual_link_authorized !== true ||
+        (responseEdge.evidence
+          ? responseEdge.evidence.generation_id !== generationId
+          : responseEdge.evidence_omitted !== "response_byte_cap")
+      ) {
+        return Promise.resolve(false)
+      }
+      const idempotencyKey =
+        globalThis.crypto?.randomUUID?.() ??
+        `semantic-${Date.now()}-${Math.random().toString(16).slice(2)}`
+      const conversion = (async () => {
+        try {
+          await createSemanticManualLink({
+            sourceNoteId: normalizeGraphNoteId(responseEdge.source),
+            targetNoteId: normalizeGraphNoteId(responseEdge.target),
+            datasetId: options.datasetId,
+            generationId,
+            idempotencyKey
+          })
+        } catch (error) {
+          if (
+            !(
+              error instanceof NotesGraphSuggestionClientError &&
+              error.code === "notes_semantic_conversion_manual_link_exists"
+            )
+          ) {
+            throw error
+          }
+        }
+        await queryClient.invalidateQueries({
+          queryKey: notesGraphWorkspaceQueryKey
+        })
+        return true
+      })()
+      manualLinkInFlight.current.set(edge.id, conversion)
+      setManualLinkPendingEdgeIds((current) => {
+        const next = new Set(current)
+        next.add(edge.id)
+        return next
+      })
+      const clearPending = () => {
+        if (manualLinkInFlight.current.get(edge.id) === conversion) {
+          manualLinkInFlight.current.delete(edge.id)
+          setManualLinkPendingEdgeIds((current) => {
+            const next = new Set(current)
+            next.delete(edge.id)
+            return next
+          })
+        }
+      }
+      void conversion.then(clearPending, clearPending)
+      return conversion
+    },
+    [currentGraph, options.datasetId, queryClient]
+  )
+
   return {
     graph,
     graphQuery,
     focusNoteId: effectiveNavigation.focusNoteId,
     scope: effectiveNavigation.scope,
+    tagFilter,
+    filterByTag,
     layout,
     setLayout,
     search,
@@ -468,6 +750,40 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
     searchResults,
     visibleEdgeTypes,
     toggleEdgeType,
+    semantic: {
+      enabled: semanticEnabled,
+      setEnabled: (next: boolean) => {
+        setVisibleEdgeTypes((current) => {
+          const enabledNow = current.has("semantic")
+          if (enabledNow === next) return current
+          const updated = new Set(current)
+          if (next) updated.add("semantic")
+          else updated.delete("semantic")
+          return updated
+        })
+      },
+      threshold: semanticThreshold,
+      setThreshold: (next: number) =>
+        setSemanticThreshold(boundSemanticThreshold(next)),
+      topK: boundSemanticTopK(semanticTopK, semanticMaxTopK),
+      maxTopK: semanticMaxTopK,
+      setTopK: (next: number) =>
+        setSemanticTopK(boundSemanticTopK(next, semanticMaxTopK)),
+      focusRequired: semanticEnabled && !centerNoteId,
+      reset: () => {
+        const defaults = semanticControlDefaults.current
+        if (defaults?.identity === fallbackIdentity) {
+          setSemanticTopK(boundSemanticTopK(defaults.topK, semanticMaxTopK))
+          setSemanticThreshold(boundSemanticThreshold(defaults.threshold))
+          return
+        }
+        setSemanticTopK(
+          boundSemanticTopK(DEFAULT_SEMANTIC_TOP_K, semanticMaxTopK)
+        )
+        setSemanticThreshold(DEFAULT_SEMANTIC_THRESHOLD)
+      }
+    },
+    semanticIndex,
     allNotes,
     canExpand: Boolean(
       enabled &&
@@ -480,6 +796,9 @@ export function useNotesGraphWorkspace(options: UseNotesGraphWorkspaceOptions) {
     showAllNotes,
     refresh,
     isPermissionDenied,
+    createManualLink,
+    manualLinkPendingEdgeIds,
+    queryIdentity,
     isOffline: !options.isOnline,
     isLoading: Boolean(authorityScope && graphQuery.isLoading && !graph),
     error: graphQuery.error

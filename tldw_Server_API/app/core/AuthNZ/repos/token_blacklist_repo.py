@@ -77,6 +77,16 @@ class AuthnzTokenBlacklistRepo:
         try:
             async with self.db_pool.transaction() as conn:
                 if self._is_postgres_backend():
+                    from tldw_Server_API.app.core.AuthNZ.postgres_runtime_schema import (
+                        POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL,
+                    )
+
+                    if not await conn.fetchval(POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL):
+                        await conn.fetch(
+                            "SELECT id, jti, user_id, token_type, revoked_at, expires_at, reason, revoked_by, ip_address "
+                            "FROM public.token_blacklist LIMIT 0"
+                        )
+                        return
                     # IF NOT EXISTS does not serialize concurrent catalog writes.
                     # The transaction releases this lock on commit or rollback.
                     await acquire_schema_lock(
@@ -237,6 +247,31 @@ class AuthnzTokenBlacklistRepo:
             logger.error(
                 f"AuthnzTokenBlacklistRepo.get_active_expiry_for_jti failed: {exc}"
             )
+            raise
+
+    async def get_reason_for_jti(self, jti: str) -> str | None:
+        """
+        Return the ``reason`` stored for a blacklisted JTI, or None.
+        """
+        try:
+            async with self.db_pool.acquire() as conn:
+                if self._is_postgres_backend():
+                    row = await conn.fetchrow(
+                        "SELECT reason FROM token_blacklist WHERE jti = $1 "
+                        "ORDER BY expires_at DESC LIMIT 1",
+                        jti,
+                    )
+                    return row["reason"] if row else None
+
+                cursor = await conn.execute(
+                    "SELECT reason FROM token_blacklist WHERE jti = ? "
+                    "ORDER BY expires_at DESC LIMIT 1",
+                    (jti,),
+                )
+                result = await cursor.fetchone()
+                return result[0] if result else None
+        except Exception as exc:  # pragma: no cover - surfaced via callers
+            logger.error(f"AuthnzTokenBlacklistRepo.get_reason_for_jti failed: {exc}")
             raise
 
     async def cleanup_expired(self, now: datetime) -> int:

@@ -206,10 +206,12 @@ def _temp_db_generator(pg_server) -> Generator[Dict[str, object], None, None]:
     password = str(pg_server.get("password") or "")  # type: ignore[index]
     db_name = f"tldw_test_{uuid.uuid4().hex[:8]}"
 
+    require_pg = os.getenv("TLDW_TEST_POSTGRES_REQUIRED", "").lower() in ("1", "true", "yes", "y", "on")
     if _PG_DRIVER is None:  # pragma: no cover - env dependent
+        if require_pg:
+            pytest.fail("psycopg not installed while TLDW_TEST_POSTGRES_REQUIRED is set")
         pytest.skip("psycopg not installed; skipping Postgres‑backed tests")
 
-    require_pg = os.getenv("TLDW_TEST_POSTGRES_REQUIRED", "").lower() in ("1", "true", "yes", "y", "on")
     debug = os.getenv("TLDW_TEST_PG_DEBUG", "").lower() in ("1", "true", "yes", "y", "on")
 
     try:
@@ -241,7 +243,7 @@ def _temp_db_generator(pg_server) -> Generator[Dict[str, object], None, None]:
         msg = (
             f"Unable to create temporary Postgres database as user '{user}' on {host}:{port}. "
             f"This usually means the resolved credentials lack CREATEDB privileges or are incorrect.\n"
-            f"Hint: set POSTGRES_TEST_DSN (or JOBS_DB_URL/TEST_DATABASE_URL) to a superuser DSN, e.g. postgresql://tldw_user:TestPassword123!@127.0.0.1:{port}/postgres (or postgres:postgres).\n"
+            f"Hint: set POSTGRES_TEST_DSN (or JOBS_DB_URL/TEST_DATABASE_URL) to an admin DSN (a superuser, used for fixture setup only; deployments must use a NOSUPERUSER NOBYPASSRLS role), e.g. postgresql://tldw_user:TestPassword123!@127.0.0.1:{port}/postgres (or postgres:postgres).\n"
             + ("Tried Docker fallback on alternate port and still failed.\n" if tried_docker else "")
             + f"Error: {e}"
         )
@@ -323,12 +325,23 @@ def pg_database_config_session(pg_temp_db_session):
 
 
 @pytest.fixture(scope="function")
+def pg_secondary_database_config(pg_server):
+    """Give a restore target its own per-test database and official cleanup."""
+    from contextlib import closing
+
+    with closing(_temp_db_generator(pg_server)) as databases:
+        yield pg_database_config.__wrapped__(next(databases))
+
+
+@pytest.fixture(scope="function")
 def pg_restricted_backend(pg_database_config):
     """Yield a PostgreSQL backend whose role cannot bypass row-level security.
 
-    ``pg_database_config`` connects with the admin DSN, and every supported
-    setup documents that DSN as a superuser -- the bundled container's
-    ``tldw_user`` is ``rolsuper=true, rolbypassrls=true``.  A superuser is
+    ``pg_database_config`` connects with the test admin DSN, a superuser used
+    for fixture setup only -- the bundled container's ``tldw_user`` is
+    ``rolsuper=true, rolbypassrls=true``.  Deployments must use a NOSUPERUSER
+    NOBYPASSRLS role, which startup enforces for the content backend
+    (``media_db/runtime/factory.py:93-129``).  A superuser is
     exempt from RLS *even under* ``FORCE ROW LEVEL SECURITY``, so a test that
     asserts a policy through the plain config passes whether or not the policy
     exists.  That is finding F1 of the cross-user isolation audit, reproduced
@@ -401,11 +414,72 @@ def pg_restricted_backend(pg_database_config):
         assert not flags["rolsuper"], f"{role} unexpectedly holds SUPERUSER"
         assert not flags["rolbypassrls"], f"{role} unexpectedly holds BYPASSRLS"
 
+        # Provisioning must not leave an idle writer during an offline handoff.
+        admin.get_pool().close_all()
         yield backend
     finally:
         if backend is not None:
             backend.get_pool().close_all()
+        admin.get_pool().close_all()
+        admin = DatabaseBackendFactory.create_backend(pg_database_config)
+        try:
+            _drop_restricted_role(admin, role)
+        finally:
+            admin.get_pool().close_all()
+
+
+_RESTRICTED_ROLE_LOCK_TIMEOUT = "10s"
+
+
+def _drop_restricted_role(admin, role: str) -> None:
+    """Drop the role, failing fast and naming the sessions that still hold a lock.
+
+    A session the test leaked in a transaction keeps its locks, and ``DROP OWNED BY``
+    would wait for them until pytest-timeout ends the whole run. ``admin`` is
+    connected to the test's own database, so every other open transaction on it
+    belongs to the test, whichever role it runs as.
+    """
+    from psycopg import errors, sql
+
+    def drop() -> None:
         with admin.transaction() as conn:
+            conn.execute(sql.SQL("SET LOCAL lock_timeout = {}").format(sql.Literal(_RESTRICTED_ROLE_LOCK_TIMEOUT)))
             conn.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(role)))
             conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role)))
-        admin.get_pool().close_all()
+
+    try:
+        drop()
+        return
+    except errors.LockNotAvailable:
+        pass
+    others = (
+        "FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()"
+        " AND backend_type = 'client backend' AND state <> 'idle'"
+    )
+    with admin.transaction() as conn:
+        sessions = conn.execute(f"SELECT pid, usename, state, left(query, 120) AS query {others}").fetchall()
+        conn.execute(f"SELECT pg_terminate_backend(pid, 5000) {others}")
+    report = f"The test left {len(sessions)} session(s) of {role} or its database holding locks (a leaked checkout?): {sessions}"
+    try:
+        drop()
+    except errors.LockNotAvailable as exc:
+        raise AssertionError(f"{report}; still blocked after terminating them") from exc
+    raise AssertionError(report)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Turn a skipped ``owner_isolation`` test into a failure when Postgres is required."""
+    outcome = yield
+    report = outcome.get_result()
+    if (
+        report.when in ("setup", "call")
+        and report.skipped
+        and not hasattr(report, "wasxfail")
+        and item.get_closest_marker("owner_isolation") is not None
+        and os.getenv("TLDW_TEST_POSTGRES_REQUIRED", "").lower() in ("1", "true", "yes", "y", "on")
+    ):
+        longrepr = report.longrepr
+        reason = longrepr[2] if isinstance(longrepr, tuple) else str(longrepr)
+        report.outcome = "failed"
+        report.longrepr = f"owner_isolation test skipped while TLDW_TEST_POSTGRES_REQUIRED is set: {reason.removeprefix('Skipped: ')}"

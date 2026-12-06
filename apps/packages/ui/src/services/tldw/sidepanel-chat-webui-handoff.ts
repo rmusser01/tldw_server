@@ -115,6 +115,42 @@ const normalizeOriginBaseUrl = (value: string | null | undefined): URL | null =>
   }
 }
 
+/**
+ * The WebUI address the user configured (`tldwConfig.webUiUrl`, or the legacy
+ * `webUiUrl`/`webuiUrl` keys), or null. Unlike the base-URL fallback below it
+ * never guesses one from the server address (XP-09).
+ */
+export const readExplicitSidepanelChatWebUiUrl = async (
+  read: (key: string) => Promise<unknown>
+): Promise<string | null> => (await readSidepanelChatWebUiConfig(read)).webUiUrl ?? null
+
+/**
+ * The config a WebUI hand-off opens with: the configured WebUI URL when it is
+ * valid, otherwise only the server URL for the base-URL fallback below. Both
+ * the extension's "Open in WebUI" and the web-hosted panel read it here.
+ */
+export const readSidepanelChatWebUiConfig = async (
+  read: (key: string) => Promise<unknown>
+): Promise<SidepanelChatWebUiConfig> => {
+  const safeRead = async (key: string) => {
+    try {
+      return await read(key)
+    } catch {
+      return null
+    }
+  }
+  const config = await safeRead("tldwConfig")
+  const record =
+    config && typeof config === "object" ? (config as Record<string, unknown>) : {}
+  const asString = (value: unknown) => (typeof value === "string" ? value : null)
+  const webUiUrl =
+    normalizeWebUiBaseUrl(asString(record.webUiUrl)) ??
+    normalizeWebUiBaseUrl(asString(record.webuiUrl)) ??
+    normalizeWebUiBaseUrl(asString(await safeRead("webUiUrl"))) ??
+    normalizeWebUiBaseUrl(asString(await safeRead("webuiUrl")))
+  return webUiUrl ? { webUiUrl } : { serverUrl: asString(record.serverUrl) }
+}
+
 export const resolveSidepanelChatWebUiBaseUrl = (
   config: SidepanelChatWebUiConfig = {}
 ) => {
@@ -177,14 +213,24 @@ export const encodeSidepanelChatWebUiHandoff = (
   payload: SidepanelChatWebUiHandoffPayload
 ) => encodeBase64Url(JSON.stringify(payload))
 
+const parseEncodedHandoff = (value: string | null | undefined): Record<string, unknown> | null => {
+  const encoded = normalizeOptionalString(value)
+  if (!encoded) return null
+  try {
+    const parsed: unknown = JSON.parse(decodeBase64Url(encoded))
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown> : null
+  } catch { return null }
+}
+
+// Format recognition must not change when the same packet expires.
+export const isEncodedSidepanelChatWebUiHandoff = (value: string) => parseEncodedHandoff(value) !== null
+
 export const decodeSidepanelChatWebUiHandoff = (
   value: string | null | undefined
 ): SidepanelChatWebUiHandoffPayload | null => {
-  const encoded = normalizeOptionalString(value)
-  if (!encoded) return null
-
   try {
-    const parsed = JSON.parse(decodeBase64Url(encoded)) as Record<string, unknown>
+    const parsed = parseEncodedHandoff(value)
     if (
       !parsed ||
       parsed.source !== SIDEPANEL_CHAT_WEBUI_HANDOFF_SOURCE ||
@@ -205,7 +251,7 @@ export const decodeSidepanelChatWebUiHandoff = (
       if (nextValue !== undefined) decoded[key] = nextValue
     }
 
-    assignIfPresent("draft", normalizeOptionalString(parsed.draft) ?? undefined)
+    assignIfPresent("draft", typeof parsed.draft === "string" ? parsed.draft : undefined)
     assignIfPresent("historyId", normalizeNullableStringField(parsed, "historyId"))
     assignIfPresent("serverChatId", normalizeNullableStringField(parsed, "serverChatId"))
     assignIfPresent("chatMode", isChatMode(parsed.chatMode) ? parsed.chatMode : undefined)

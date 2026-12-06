@@ -33,8 +33,8 @@ from tldw_Server_API.app.core.TTS.gateway_preflight import (
     preflight_gateway_speech,
     reject_gateway_persistence_authority,
 )
-from tldw_Server_API.app.core.TTS.tts_config import get_tts_config_manager
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
+import tldw_Server_API.app.core.TTS.tts_config as _tts_config
 
 router = APIRouter(
     tags=["Audio"],
@@ -67,7 +67,6 @@ _BROWSER_TTS_WARNING = AudioPresetValidationWarning(
     message="Browser TTS presets depend on the current browser and must be revalidated before use.",
     field="config.provider",
 )
-_MAX_AUDIO_PRESETS_PER_USER = 200
 
 
 def _user_id(request_user: User) -> str:
@@ -91,7 +90,7 @@ def _normalize_audio_preset_config(kind: str, config: dict[str, Any]) -> dict[st
                 supplied_fields=frozenset(normalized).intersection(
                     _TTS_PRESET_GATEWAY_PREFLIGHT_FIELDS
                 ),
-                gateway_specs=get_tts_config_manager().get_gateway_specs(),
+                gateway_specs=_tts_config.get_tts_config_manager().get_gateway_specs(),
                 speed=normalized.get("speed"),
                 lang_code=normalized.get("lang_code"),
                 language=normalized.get("language"),
@@ -194,11 +193,6 @@ def create_audio_preset_endpoint(
     data["config"] = _normalize_audio_preset_config(str(data["kind"]), data.get("config") or {})
     user_id = _user_id(request_user)
     try:
-        total_presets = media_db.count_audio_presets(user_id=user_id)
-        if total_presets >= _MAX_AUDIO_PRESETS_PER_USER:
-            raise ConflictError(
-                f"Audio preset limit reached ({_MAX_AUDIO_PRESETS_PER_USER} per user)."
-            )
         return media_db.create_audio_preset(
             user_id=user_id,
             kind=str(data["kind"]),

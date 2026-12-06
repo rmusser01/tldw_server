@@ -13,13 +13,15 @@ and yield OpenAI-compatible SSE lines for streaming.
 
 from __future__ import annotations
 
+import asyncio
+import time
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Iterable
 from typing import Any, NoReturn
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
+from tldw_Server_API.app.core.exceptions import ChatAPIError
 
 
 def raise_if_in_band_provider_error(
@@ -30,13 +32,13 @@ def raise_if_in_band_provider_error(
 ) -> None:
     """Reject structured HTTP-200 and SSE error envelopes safely."""
 
-    from tldw_Server_API.app.core.Chat.streaming_utils import (
-        normalize_provider_stream_error,
-    )
     from tldw_Server_API.app.core.exceptions import raise_detached_error
     from tldw_Server_API.app.core.LLM_Calls.error_utils import (
         build_sanitized_chat_error,
         log_provider_failure,
+    )
+    from tldw_Server_API.app.core.LLM_Calls.provider_results import (
+        normalize_provider_stream_error,
     )
 
     normalized = normalize_provider_stream_error(value)
@@ -87,7 +89,44 @@ class ChatProvider(ABC):
             bind_provider_call_credentials,
         )
 
-        return bind_provider_call_credentials(self.name, request, consume=True)
+        bound, credentials = bind_provider_call_credentials(self.name, request, consume=True)
+        self._validate_model_inventory(bound, getattr(credentials, "auth_source", None) == "oauth")
+        from tldw_Server_API.app.core.LLM_Calls.commercial_model_defaults import apply_commercial_output_default
+
+        apply_commercial_output_default(self.name, bound)
+        return bound, credentials
+
+    def _validate_model_inventory(self, request: dict[str, Any], refreshable_oauth: bool = False) -> None:
+        """Cover direct adapter callers as well as the ordinary Chat dispatcher."""
+        from tldw_Server_API.app.core.LLM_Calls.gateway import (
+            _call_policy_after_model_discovery,
+            _validate_provider_model_selection,
+        )
+        from tldw_Server_API.app.core.LLM_Calls.provider_model_inventory import has_model_listing
+
+        if not has_model_listing(self.name):
+            return  # local, or a cloud provider with no listing: the provider itself rejects a bad model
+        if self.name in {"cohere", "moonshot"}:
+            from importlib import import_module
+
+            config = request.get("app_config")
+            if not config and request.get("credentials_resolved") is not True:
+                module = import_module(f"tldw_Server_API.app.core.LLM_Calls.providers.{self.name}_adapter")
+                config = module.load_and_log_configs() or {}
+            request["app_config"] = config if isinstance(config, dict) else {}
+            section = request["app_config"].get(f"{self.name}_api")
+            if section is None and self.name == "cohere":
+                section = request["app_config"].get("API", {}).get("cohere", {})
+                request["app_config"] = {**request["app_config"], "cohere_api": section}
+            section = section or {}
+            request["api_key"] = request.get("api_key") or section.get("api_key")
+            if request.get("model") is None or (self.name == "cohere" and not request.get("model")):
+                request["model"] = section.get("model")
+        elif request.get("app_config") is None:
+            request["app_config"] = {}
+        started_at = time.monotonic()
+        _validate_provider_model_selection(self.name, request, refreshable_oauth=refreshable_oauth)
+        _call_policy_after_model_discovery(self.name, request, started_at)
 
     def _raise_sanitized_provider_failure(
         self,
@@ -107,7 +146,7 @@ class ChatProvider(ABC):
 
         status = get_http_status_from_exception(exc)
         log_provider_failure(self.name, exc, phase=phase, status_code=status)
-        error = build_sanitized_chat_error(self.name, status_code=status)
+        error = build_sanitized_chat_error(self.name, status_code=status, upstream=exc)
         if status is not None:
             error.upstream_status_code = status
         if credential_refresh_retry_safe and status == 401:
@@ -189,7 +228,7 @@ class ChatProvider(ABC):
                 phase="normalize_http_error",
                 status_code=status,
             )
-            return build_sanitized_chat_error(self.name, status_code=status)
+            return build_sanitized_chat_error(self.name, status_code=status, upstream=exc)
 
         # Fallback
         log_provider_failure(
@@ -223,6 +262,19 @@ class EmbeddingsAdapterUnavailableError(NotImplementedError):
     """Signal that an embedding adapter declined before any provider dispatch."""
 
 
+class EmbeddingsUpstreamError(Exception):
+    """An embeddings upstream refused or returned an unusable reply.
+
+    Deliberately not a ``RuntimeError``: noncritical-exception tuples must not
+    swallow it. ``message`` is fixed text and never carries upstream content.
+    """
+
+    def __init__(self, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
+
+
 class EmbeddingsProvider(ABC):
     """Abstract base for embeddings providers.
 
@@ -231,6 +283,12 @@ class EmbeddingsProvider(ABC):
     """
 
     name: str = "embeddings_provider"
+    # False: the adapter has no usable synchronous ``embed`` (the flagged path skips it).
+    supports_sync_embed: bool = True
+
+    async def aembed(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Async entry the endpoint's default path calls; runs ``embed`` in the default executor."""
+        return await asyncio.get_running_loop().run_in_executor(None, self.embed, request)
 
     @abstractmethod
     def capabilities(self) -> dict[str, Any]:

@@ -1,6 +1,5 @@
-import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
+import { useChatModelCatalog } from "@/hooks/useChatModelCatalog"
 import { Input, InputNumber, Popover, Radio, Select, Switch, Tooltip, Upload } from "antd"
-import { useQuery } from "@tanstack/react-query"
 import {
   Search,
   MoreHorizontal,
@@ -14,6 +13,7 @@ import {
   X
 } from "lucide-react"
 import React from "react"
+import { createPortal } from "react-dom"
 import { useTranslation } from "react-i18next"
 import {
   ModelSelect,
@@ -28,32 +28,21 @@ import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import { useMcpTools } from "@/hooks/useMcpTools"
 import { browser } from "wxt/browser"
 import { useStorage } from "@plasmohq/storage/hook"
-import { fetchChatModels } from "@/services/tldw-server"
-import {
-  buildSidepanelChatHandoffRoute,
-  consumeSidepanelChatHandoff,
-  createSidepanelChatHandoff,
-  type SidepanelChatHandoffPageContext
-} from "@/services/sidepanel-chat-handoff"
 import {
   buildQuickIngestOpenDetailFromUrl,
   requestQuickIngestOpen,
   type QuickIngestOpenDetail
 } from "@/utils/quick-ingest-open"
 import { useSelectedAssistant } from "@/hooks/useSelectedAssistant"
-import { buildSidepanelFullAppChatPath } from "@/utils/sidepanel-full-app-route"
 import type { ToolChoice } from "@/store/option"
 import { useStoreChatModelSettings } from "@/store/model"
-import { normalizeModelSettingsScope } from "@/store/model-settings-scope"
 import {
-  getModelId,
-  getModelProvider
+  resolveModelSelectorSelection
 } from "@/hooks/playground/modelSelectorUtils"
-import { parseProviderQualifiedModelSelection } from "@/utils/resolve-api-provider"
 import { DEFAULT_CHAT_SETTINGS } from "@/types/chat-settings"
 import type { ConversationContextComposition } from "@/types/conversation-context"
 import type { ConversationContextCompositionStatus } from "@/hooks/chat/useConversationContextComposition"
-import type { SidepanelChatWebUiHandoffOverrides } from "@/services/tldw/sidepanel-chat-webui-handoff"
+import type { SidepanelOpenFullPage } from "./hooks/useSidepanelOpenFullPage"
 
 interface ControlRowProps {
   // Prompt selection
@@ -88,21 +77,16 @@ interface ControlRowProps {
   chatLoopStatus?: "idle" | "running" | "complete" | "error" | "cancelled"
   pendingApprovalsCount?: number
   runningToolCount?: number
-  draftMessage?: string
-  hasVisiblePageContextForHandoff?: boolean
-  getVisiblePageContextForHandoff?: () =>
-    | Promise<SidepanelChatHandoffPageContext | undefined>
-    | SidepanelChatHandoffPageContext
-    | undefined
+  /** The side panel's one "Open in full page" action (XP-09). */
+  fullPage?: SidepanelOpenFullPage
   // Image upload
   onImageUpload: (file: File) => void
   // RAG toggle
   onToggleRag: () => void
   // Connection state
   isConnected: boolean
-  onOpenChatInWebUi?: (
-    overrides?: SidepanelChatWebUiHandoffOverrides
-  ) => Promise<void> | void
+  /** Lets the form open this row's model picker when a Send is blocked by the model (XS-02). */
+  modelPickerRef?: React.Ref<ModelSelectHandle>
 }
 
 const ControlRowBase: React.FC<ControlRowProps> = ({
@@ -129,24 +113,15 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
   chatLoopStatus = "idle",
   pendingApprovalsCount = 0,
   runningToolCount = 0,
-  draftMessage = "",
-  hasVisiblePageContextForHandoff = false,
-  getVisiblePageContextForHandoff,
+  fullPage,
   onImageUpload,
   onToggleRag,
   isConnected,
-  onOpenChatInWebUi
+  modelPickerRef
 }) => {
   const { t } = useTranslation(["sidepanel", "playground", "common"])
   const [selectedAssistant, setSelectedAssistant] = useSelectedAssistant(null)
   const [moreOpen, setMoreOpen] = React.useState(false)
-  const [handoffFeedback, setHandoffFeedback] = React.useState<{
-    tone: "warning" | "error"
-    message: string
-  } | null>(null)
-  const continueInWebUIPendingRef = React.useRef(false)
-  const [continueInWebUIPending, setContinueInWebUIPending] =
-    React.useState(false)
   const updateScopedChatModelSetting = useStoreChatModelSettings(
     (state) => state.updateScopedSetting
   )
@@ -158,6 +133,12 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
   const knowledgeBtnRef = React.useRef<HTMLButtonElement>(null)
   const modelSelectRef = React.useRef<ModelSelectHandle | null>(null)
   const fullAppHandoffDescriptionId = React.useId()
+  const rowRef = React.useRef<HTMLDivElement>(null)
+  const [hintSlot, setHintSlot] = React.useState<HTMLElement | null>(null)
+  React.useLayoutEffect(() => {
+    setHintSlot(rowRef.current?.closest("form")?.querySelector<HTMLElement>("[data-sidepanel-dock-optional]") ?? null)
+  }, [])
+  const webUiHandoffDescriptionId = React.useId()
   const { capabilities } = useServerCapabilities()
   const [activePlaylistDetail, setActivePlaylistDetail] =
     React.useState<QuickIngestOpenDetail | null>(null)
@@ -265,50 +246,17 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
     [setToolModules]
   )
 
-  const { data: chatModels } = useQuery({
-    queryKey: ["mcp-small-models"],
-    queryFn: () => fetchChatModels({ returnEmpty: true })
-  })
-  const selectedModelSelection = React.useMemo(
-    () => parseProviderQualifiedModelSelection(selectedModel),
-    [selectedModel]
+  const { data: chatModels } = useChatModelCatalog()
+  const activeSettingsScope = useStoreChatModelSettings(state => state.activeSettingsScope)
+  const scopedApiProvider = useStoreChatModelSettings(state => state.activeSettingsScope ? state.scopedSettingsByModelKey?.[state.activeSettingsScope]?.apiProvider : undefined)
+  const selectedSelection = React.useMemo(
+    () => resolveModelSelectorSelection(chatModels, selectedModel, currentProvider, { scope: activeSettingsScope, providerOverride: scopedApiProvider }),
+    [chatModels, selectedModel, currentProvider, activeSettingsScope, scopedApiProvider]
   )
-  const selectedModelId = React.useMemo(
-    () => getModelId({ model: selectedModelSelection.modelId }),
-    [selectedModelSelection.modelId]
-  )
-  const explicitProvider = React.useMemo(() => {
-    const provider = getModelProvider({ provider: currentProvider })
-    return provider === "other" || provider === "unknown" ? null : provider
-  }, [currentProvider])
-  const qualifiedProvider = selectedModelSelection.provider ?? null
-  const matchingModelMetadata = React.useMemo(() => {
-    if (!selectedModelId || !Array.isArray(chatModels)) return []
-    return chatModels.filter((model) => getModelId(model) === selectedModelId)
-  }, [chatModels, selectedModelId])
-  const catalogProvider = React.useMemo(() => {
-    const providers = new Set(
-      matchingModelMetadata
-        .map((model) => getModelProvider(model))
-        .filter((provider) => provider !== "other" && provider !== "unknown")
-    )
-    return providers.size === 1 ? Array.from(providers)[0] : null
-  }, [matchingModelMetadata])
-  const resolvedProvider =
-    qualifiedProvider ?? explicitProvider ?? catalogProvider
-  const selectedModelSettingsScope = React.useMemo(
-    () => normalizeModelSettingsScope(resolvedProvider, selectedModelId),
-    [resolvedProvider, selectedModelId]
-  )
-  const selectedModelMeta = React.useMemo(() => {
-    if (matchingModelMetadata.length === 0) return null
-    if (!resolvedProvider) return matchingModelMetadata[0] ?? null
-    return (
-      matchingModelMetadata.find(
-        (model) => getModelProvider(model) === resolvedProvider
-      ) ?? null
-    )
-  }, [matchingModelMetadata, resolvedProvider])
+  const resolvedProvider = selectedSelection.provider
+  const selectedModelSettingsScope = selectedSelection.settingsScope
+  const selectedModelMeta = selectedSelection.model
+
   const systemPromptOverride = useStoreChatModelSettings((state) =>
     selectedModelSettingsScope
       ? state.getEffectiveSettings(selectedModelSettingsScope).systemPrompt
@@ -358,6 +306,11 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
   const openSidepanelModelSelector = React.useCallback(() => {
     modelSelectRef.current?.openAndFocus()
   }, [])
+  React.useImperativeHandle(
+    modelPickerRef,
+    () => ({ openAndFocus: openSidepanelModelSelector }),
+    [openSidepanelModelSelector]
+  )
 
   React.useEffect(() => {
     setActiveChatModelSettingsScope(selectedModelSettingsScope)
@@ -463,64 +416,6 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
         }
       )
     : ""
-  const fullAppChatPath = React.useMemo(
-    () =>
-      buildSidepanelFullAppChatPath({
-        selectedAssistant,
-        selectedCharacterId
-      }),
-    [selectedAssistant, selectedCharacterId]
-  )
-  const historySelection = useHistorySelectionContext()
-  const fullAppButtonLabel = historySelection ? t("playground:historySelection.expand", "Expand in full page") : rolePlayActive
-    ? t(
-        "sidepanel:controlRow.openCharacterChatInFullUI",
-        "Open Character Chat in full app"
-      )
-    : t("sidepanel:controlRow.openInFullUI", "Open full app")
-  const fullAppHandoffDescription = historySelection ? t("playground:historySelection.expandDescription", "Opens this selected history in the extension full page. Active streaming stays in this panel.") : rolePlayActive
-    ? t(
-        "sidepanel:controlRow.openRolePlayFullAppDescription",
-        "Opens /chat in a new tab with the active role-play route. Use Continue in WebUI to carry a draft or page context."
-      )
-    : t(
-        "sidepanel:controlRow.openFullAppDescription",
-        "Opens /chat in a new tab. Use Continue in WebUI to carry a draft or page context."
-      )
-  const continueInWebUIButtonLabel = t(
-    "sidepanel:controlRow.continueInWebUI",
-    "Continue in WebUI"
-  )
-  const continueInWebUIDescription = t(
-    "sidepanel:controlRow.continueInWebUIDescription",
-    "Creates a short-lived handoff with the sidepanel draft and visible page context, then opens /chat in the WebUI."
-  )
-  const draftText = draftMessage ?? ""
-  const hasDraftForHandoff = draftText.trim().length > 0
-  const continueInWebUIEnabled =
-    hasDraftForHandoff || hasVisiblePageContextForHandoff
-  const continueInWebUIButtonDisabled =
-    !continueInWebUIEnabled || continueInWebUIPending
-  const activeCharacterIdForRouteIntent =
-    selectedAssistant?.kind === "character"
-      ? String(selectedAssistant.id ?? "").trim()
-      : selectedAssistant?.kind === "persona"
-        ? ""
-      : selectedCharacterId == null
-        ? ""
-        : String(selectedCharacterId).trim()
-  const routeIntent = React.useMemo(
-    () => ({
-      path: fullAppChatPath,
-      ...(activeCharacterIdForRouteIntent
-        ? {
-            mode: "character" as const,
-            characterId: activeCharacterIdForRouteIntent
-          }
-        : {})
-    }),
-    [activeCharacterIdForRouteIntent, fullAppChatPath]
-  )
   const openRolePlayPicker = React.useCallback(() => {
     if (typeof window === "undefined") return
     window.dispatchEvent(
@@ -546,124 +441,6 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
     requestAnimationFrame(() => moreBtnRef.current?.focus())
   }
 
-  const openFullAppPath = React.useCallback(async (routePath: string) => {
-    const path = `/options.html#${routePath}`
-    const restoreFocus = () => {
-      setMoreOpen(false)
-      requestAnimationFrame(() => moreBtnRef.current?.focus())
-    }
-    const openFallback = (url: string) => {
-      const opened = window.open(url, "_blank")
-      if (opened) {
-        restoreFocus()
-        return true
-      }
-      return false
-    }
-
-    try {
-      const runtime = browser.runtime
-      const url = runtime?.id && runtime.getURL ? runtime.getURL(path) : null
-      if (url) {
-        if (browser.tabs?.create) {
-          try {
-            await browser.tabs.create({ url })
-            restoreFocus()
-            return true
-          } catch {
-            return openFallback(url)
-          }
-        }
-        return openFallback(url)
-      }
-    } catch {}
-    return openFallback(routePath)
-  }, [])
-
-  const openFullApp = async () => {
-    if (historySelection) { const route = await historySelection.prepareExpansionPath(); if (route) void openFullAppPath(route); return }
-    if (onOpenChatInWebUi) {
-      Promise.resolve(onOpenChatInWebUi())
-        .catch((error) => {
-          console.error("Failed to open WebUI chat handoff:", error)
-        })
-        .finally(() => {
-          setMoreOpen(false)
-          requestAnimationFrame(() => moreBtnRef.current?.focus())
-        })
-      return
-    }
-    void openFullAppPath(fullAppChatPath)
-  }
-
-  const pageContextHasVisibleContent = (
-    pageContext: SidepanelChatHandoffPageContext | undefined
-  ) =>
-    Boolean(
-      pageContext &&
-        (pageContext.title?.trim() ||
-          pageContext.url?.trim() ||
-          pageContext.snippets.some((snippet) => snippet.text.trim().length > 0))
-    )
-
-  const continueInWebUI = async () => {
-    if (!continueInWebUIEnabled || continueInWebUIPendingRef.current) return
-    continueInWebUIPendingRef.current = true
-    setContinueInWebUIPending(true)
-    setHandoffFeedback(null)
-
-    try {
-      let pageContext: SidepanelChatHandoffPageContext | undefined
-      try {
-        pageContext = await getVisiblePageContextForHandoff?.()
-      } catch {
-        pageContext = undefined
-      }
-
-      if (!hasDraftForHandoff && !pageContextHasVisibleContent(pageContext)) {
-        setHandoffFeedback({
-          tone: "warning",
-          message: t(
-            "sidepanel:controlRow.continueInWebUINothingToSend",
-            "Nothing to continue in WebUI"
-          )
-        })
-        return
-      }
-
-      try {
-        const pkg = await createSidepanelChatHandoff({
-          draftText,
-          pageContext,
-          routeIntent
-        })
-        const handoffPath = buildSidepanelChatHandoffRoute(fullAppChatPath, pkg.id)
-        const opened = await openFullAppPath(handoffPath)
-        if (!opened) {
-          await consumeSidepanelChatHandoff(pkg.id).catch(() => undefined)
-          setHandoffFeedback({
-            tone: "error",
-            message: t(
-              "sidepanel:controlRow.continueInWebUIFailed",
-              "Could not continue in WebUI"
-            )
-          })
-        }
-      } catch {
-        setHandoffFeedback({
-          tone: "error",
-          message: t(
-            "sidepanel:controlRow.continueInWebUIFailed",
-            "Could not continue in WebUI"
-          )
-        })
-      }
-    } finally {
-      continueInWebUIPendingRef.current = false
-      setContinueInWebUIPending(false)
-    }
-  }
-
   const moreMenuContent = (
     <div
       className="flex flex-col gap-2 p-2 min-w-[200px]"
@@ -675,9 +452,9 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
         }
       }}
     >
-      {/* Search & Vision Section */}
+      {/* XP-12: the full page's groups and names, in its order */}
       <div className="text-caption text-text-muted font-medium">
-        {t("sidepanel:controlRow.searchSection", "Search & Vision")}
+        {t("playground:composer.groups.contextSetup", "Context setup")}
       </div>
 
       {/* Web Search - only show if server supports it */}
@@ -685,7 +462,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
         <div className="flex items-center justify-between gap-2">
           <span className="text-sm flex items-center gap-2">
             <Globe className="size-3.5" />
-            {t("sidepanel:controlRow.webSearch", "Web Search")}
+            {t("playground:tools.webSearch", "Web search")}
           </span>
           <Switch
             size="small"
@@ -695,33 +472,12 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
         </div>
       )}
 
-      {/* Vision */}
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-sm flex items-center gap-2">
-          <Eye className="size-3.5" />
-          {t("sidepanel:controlRow.vision", "Vision")}
-        </span>
-        {/* L12: Always show tooltip for disabled controls for better accessibility */}
-        <Tooltip
-          title={
-            chatMode === "rag"
-              ? t("sidepanel:controlRow.visionDisabledKnowledge", "Disable Knowledge Search to use Vision")
-              : t("sidepanel:controlRow.visionTooltip", "Enable Vision to analyze images")
-          }
-          open={chatMode === "rag" ? undefined : false}
-        >
-          <Switch
-            size="small"
-            checked={chatMode === "vision"}
-            disabled={chatMode === "rag"}
-            onChange={(checked) => setChatMode(checked ? "vision" : "normal")}
-          />
-        </Tooltip>
-      </div>
-
       <div className="panel-divider my-1" />
 
       <div className="text-caption text-text-muted font-medium">
+        {t("playground:composer.responseAndTools", "Response & tools")}
+      </div>
+      <div className="text-xs text-text-muted">
         {t("sidepanel:controlRow.toolChoiceLabel", "Tool choice")}
       </div>
       <Tooltip
@@ -926,6 +682,37 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
 
       <div className="panel-divider my-1" />
 
+      {/* XS-15/XP-12 review: lane 7A's full page ends Tools with "More tools". */}
+      <div className="text-caption text-text-muted font-medium">
+        {t("playground:composer.moreTools", "More tools")}
+      </div>
+      <div className="text-xs text-text-muted">
+        {t("playground:tools.images", "Images")}
+      </div>
+      {/* Vision */}
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm flex items-center gap-2">
+          <Eye className="size-3.5" />
+          {t("sidepanel:controlRow.vision", "Vision")}
+        </span>
+        {/* L12: Always show tooltip for disabled controls for better accessibility */}
+        <Tooltip
+          title={
+            chatMode === "rag"
+              ? t("sidepanel:controlRow.visionDisabledKnowledge", "Turn off Search & Context to use Vision")
+              : t("sidepanel:controlRow.visionTooltip", "Enable Vision to analyze images")
+          }
+          open={chatMode === "rag" ? undefined : false}
+        >
+          <Switch
+            size="small"
+            checked={chatMode === "vision"}
+            disabled={chatMode === "rag"}
+            onChange={(checked) => setChatMode(checked ? "vision" : "normal")}
+          />
+        </Tooltip>
+      </div>
+
       {/* Upload Image */}
       <Upload
         accept="image/*"
@@ -939,15 +726,12 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
         <button
           data-testid="chat-upload-image"
           className="w-full text-left text-sm px-3 py-2 rounded flex items-center gap-2 hover:bg-surface2"
-          title={t("sidepanel:controlRow.uploadImage", "Upload Image")}
+          title={t("playground:actions.attachImage", "Attach image")}
         >
           <ImageIcon className="size-4 text-text-subtle" />
-          {t("sidepanel:controlRow.uploadImage", "Upload Image")}
+          {t("playground:actions.attachImage", "Attach image")}
         </button>
       </Upload>
-
-      <div className="panel-divider my-1" />
-
       <button
         type="button"
         onClick={() => setAdvancedToolsExpanded((open) => !open)}
@@ -1027,11 +811,6 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
         </div>
       )}
 
-      <div className="panel-divider my-1" />
-
-      <div className="text-caption text-text-muted font-medium">
-        {t("sidepanel:controlRow.quickActions", "Quick actions")}
-      </div>
       <button
         type="button"
         onClick={() => {
@@ -1044,73 +823,85 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
         <UploadCloud className="size-4 text-text-subtle" />
         {quickIngestLabel}
       </button>
-      <button
-        type="button"
-        onClick={openFullApp}
-        aria-describedby={fullAppHandoffDescriptionId}
-        data-testid="chat-open-full-app"
-        className="w-full text-left text-sm px-3 py-2 rounded flex items-center gap-2 hover:bg-surface2"
-        title={fullAppHandoffDescription}
-      >
-        <ExternalLink className="size-4 text-text-subtle" />
-        {fullAppButtonLabel}
-      </button>
-      <button
-        type="button"
-        onClick={() => {
-          void continueInWebUI()
-        }}
-        disabled={continueInWebUIButtonDisabled}
-        aria-disabled={continueInWebUIButtonDisabled}
-        aria-busy={continueInWebUIPending || undefined}
-        data-testid="chat-continue-in-webui"
-        className={`w-full text-left text-sm px-3 py-2 rounded flex items-center gap-2 ${
-          !continueInWebUIButtonDisabled
-            ? "hover:bg-surface2"
-            : "cursor-not-allowed opacity-50"
-        }`}
-        title={continueInWebUIDescription}
-      >
-        <ExternalLink className="size-4 text-text-subtle" />
-        {continueInWebUIButtonLabel}
-      </button>
-      {handoffFeedback && (
-        <div
-          role={handoffFeedback.tone === "error" ? "alert" : "status"}
-          className={`px-3 text-xs ${
-            handoffFeedback.tone === "error" ? "text-danger" : "text-warning"
-          }`}
-        >
-          {handoffFeedback.message}
-        </div>
+      {fullPage && (
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              void fullPage.open()
+              setMoreOpen(false)
+              requestAnimationFrame(() => moreBtnRef.current?.focus())
+            }}
+            disabled={fullPage.disabled || fullPage.pending}
+            aria-busy={fullPage.pending || undefined}
+            aria-describedby={fullAppHandoffDescriptionId}
+            data-testid="chat-open-full-app"
+            className={`w-full text-left text-sm px-3 py-2 rounded flex items-center gap-2 ${
+              fullPage.disabled || fullPage.pending
+                ? "cursor-not-allowed opacity-50"
+                : "hover:bg-surface2"
+            }`}
+            title={fullPage.description}
+          >
+            <ExternalLink className="size-4 text-text-subtle" />
+            {fullPage.label}
+          </button>
+          <p id={fullAppHandoffDescriptionId} className="px-3 text-xs text-text-muted">
+            {fullPage.description}
+          </p>
+          {fullPage.webUi && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  void fullPage.webUi?.open()
+                  setMoreOpen(false)
+                  requestAnimationFrame(() => moreBtnRef.current?.focus())
+                }}
+                disabled={fullPage.disabled || fullPage.pending}
+                aria-describedby={webUiHandoffDescriptionId}
+                data-testid="chat-open-webui"
+                className={`w-full text-left text-sm px-3 py-2 rounded flex items-center gap-2 ${
+                  fullPage.disabled || fullPage.pending ? "cursor-not-allowed opacity-50" : "hover:bg-surface2"
+                }`}
+              >
+                <ExternalLink className="size-4 text-text-subtle" />
+                {fullPage.webUi.label}
+              </button>
+              <p id={webUiHandoffDescriptionId} className="px-3 text-xs text-text-muted">
+                {fullPage.webUi.description}
+              </p>
+            </>
+          )}
+        </>
       )}
-      <span id={fullAppHandoffDescriptionId} className="sr-only">
-        {fullAppHandoffDescription}
-      </span>
 
     </div>
   )
 
+  // XS-15: the hint card is optional, so it goes to the dock's scrolling region.
+  const placeHint = (hint: React.ReactElement) => (hintSlot ? createPortal(hint, hintSlot) : hint)
+
   return (
-    <div data-testid="control-row" className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-        {activeHint && (
+    <div ref={rowRef} data-testid="control-row" className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+        {activeHint && placeHint(
           <FeatureHint
             key={activeHint}
             featureKey={activeHint}
             title={
               activeHint === "knowledge-search"
-                ? t("common:featureHints.knowledge.title", "Search your knowledge")
-                : t("common:featureHints.moreTools.title", "More tools available")
+                ? t("common:featureHints.knowledge.title", "Search & Context")
+                : t("common:featureHints.moreTools.title", "Tools")
             }
             description={
               activeHint === "knowledge-search"
                 ? t(
                     "common:featureHints.knowledge.description",
-                    "Open the knowledge search panel to find snippets and insert them into your chat."
+                    "Open Search & Context to find snippets and insert them into your chat."
                   )
                 : t(
                     "common:featureHints.moreTools.description",
-                    "Access vision mode, image upload, quick ingest, and the full app."
+                    "Web search and MCP tools are under Tools; images, quick ingest and Open in full page are under More tools."
                   )
             }
             className="basis-full"
@@ -1209,12 +1000,12 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
             type="button"
             data-testid="control-rag-toggle"
             onClick={onToggleRag}
-            className="flex items-center gap-2 px-3 py-2 sm:px-2 sm:py-1 rounded text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors min-h-[44px] sm:min-h-0 text-text-muted hover:bg-surface2 hover:text-text"
-            aria-label={t("sidepanel:controlRow.knowledgeSearch", "Open knowledge search")}
-            title={t("sidepanel:controlRow.knowledgeSearch", "Open knowledge search")}
+            className="flex items-center gap-2 px-2 py-1 [@media(pointer:coarse)]:px-3 [@media(pointer:coarse)]:py-2 rounded text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors min-h-8 [@media(pointer:coarse)]:min-h-11 text-text-muted hover:bg-surface2 hover:text-text"
+            aria-label={t("playground:composer.contextKnowledge", "Search & Context")}
+            title={t("playground:composer.contextKnowledge", "Search & Context")}
           >
             <Search className="size-3.5" />
-            <span className="hidden sm:inline">{t("sidepanel:controlRow.knowledge", "Knowledge search")}</span>
+            <span className="hidden sm:inline">{t("playground:composer.contextKnowledge", "Search & Context")}</span>
           </button>
         </div>
 
@@ -1224,17 +1015,17 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
             type="button"
             data-testid="control-web-toggle"
             onClick={() => setWebSearch(!webSearch)}
-            className={`flex items-center gap-2 px-3 py-2 sm:px-2 sm:py-1 rounded text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors min-h-[44px] sm:min-h-0 ${
+            className={`flex items-center gap-2 px-2 py-1 [@media(pointer:coarse)]:px-3 [@media(pointer:coarse)]:py-2 rounded text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors min-h-8 [@media(pointer:coarse)]:min-h-11 ${
               webSearch
                 ? "bg-primary/10 text-primary hover:bg-primary/20"
                 : "text-text-muted hover:bg-surface2 hover:text-text"
             }`}
-            aria-label={t("sidepanel:controlRow.webSearch", "Web Search")}
+            aria-label={t("playground:tools.webSearch", "Web search")}
             aria-pressed={webSearch}
-            title={t("sidepanel:controlRow.webSearch", "Web Search")}
+            title={t("playground:tools.webSearch", "Web search")}
           >
             <Globe className="size-3.5" />
-            <span className="hidden sm:inline">{t("sidepanel:controlRow.web", "Web")}</span>
+            <span className="hidden sm:inline">{t("playground:tools.webSearch", "Web search")}</span>
           </button>
         )}
 
@@ -1249,13 +1040,13 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
           <button
             type="button"
             data-testid="chat-attach-image"
-            className="flex items-center gap-2 px-3 py-2 sm:px-2 sm:py-1 rounded text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors min-h-[44px] sm:min-h-0 text-text-muted hover:bg-surface2 hover:text-text"
-            aria-label={t("sidepanel:controlRow.attachImage", "Attach image")}
-            title={t("sidepanel:controlRow.attachImage", "Attach image")}
+            className="flex items-center gap-2 px-2 py-1 [@media(pointer:coarse)]:px-3 [@media(pointer:coarse)]:py-2 rounded text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-focus transition-colors min-h-8 [@media(pointer:coarse)]:min-h-11 text-text-muted hover:bg-surface2 hover:text-text"
+            aria-label={t("playground:actions.attachImage", "Attach image")}
+            title={t("playground:actions.attachImage", "Attach image")}
           >
             <ImageIcon className="size-3.5" />
             <span className="hidden sm:inline">
-              {t("sidepanel:controlRow.attach", "Attach")}
+              {t("playground:actions.attach", "Attach")}
             </span>
           </button>
         </Upload>
@@ -1278,11 +1069,11 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
               ref={moreBtnRef}
               type="button"
               data-testid="control-more-menu"
-              className="p-2 min-h-[44px] sm:min-h-0 rounded hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-              aria-label={t("sidepanel:controlRow.moreTools", "More tools")}
+              className="p-2 min-h-8 [@media(pointer:coarse)]:min-h-11 rounded hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              aria-label={t("playground:composer.toolsLabel", "Tools")}
               aria-haspopup="menu"
               aria-expanded={moreOpen}
-              title={t("sidepanel:controlRow.moreTools", "More tools")}
+              title={t("playground:composer.toolsLabel", "Tools")}
             >
               <MoreHorizontal className="size-4 text-text-subtle" />
             </button>

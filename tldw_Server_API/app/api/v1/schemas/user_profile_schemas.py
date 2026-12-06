@@ -4,7 +4,7 @@
 from datetime import datetime
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 
 from tldw_Server_API.app.api.v1.schemas.pagination import PagePaginationMeta
 
@@ -120,6 +120,11 @@ class UserProfileQuotas(BaseModel):
         None,
         description="Prompt Studio quota summary",
     )
+    llm: Optional[dict[str, Any]] = Field(
+        None,
+        description="LLM tokens used this month and USD spent today and this month, with the user's LLM limits; "
+        "an unset limit is absent",
+    )
 
 
 class UserProfileRawOverrideEntry(BaseModel):
@@ -174,6 +179,10 @@ class UserProfileUpdateRequest(BaseModel):
         description="Optional optimistic lock token from the last profile read",
     )
     dry_run: bool = Field(False, description="Validate only, do not persist")
+    current_password: Optional[SecretStr] = Field(
+        None,
+        description="Your current password. Required when the request changes your own email address (multi-user mode).",
+    )
 
 
 class UserProfileUpdateError(BaseModel):

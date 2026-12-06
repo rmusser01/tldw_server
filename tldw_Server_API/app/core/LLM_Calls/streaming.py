@@ -12,21 +12,22 @@ import concurrent.futures
 import os
 import threading
 from collections.abc import AsyncIterator, Iterable, Iterator
+from contextlib import suppress
 from typing import Any, Callable, Optional
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Chat.bounded_daemon import (
+from tldw_Server_API.app.core.http_client import RetryPolicy, astream_sse
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import (
     DaemonCapacityError,
     await_owned_worker,
     start_bounded_stream_cleanup_daemon,
     start_bounded_stream_daemon,
 )
-from tldw_Server_API.app.core.Chat.streaming_utils import (
+from tldw_Server_API.app.core.LLM_Calls.error_utils import is_chunked_encoding_error, log_provider_failure
+from tldw_Server_API.app.core.LLM_Calls.provider_results import (
     normalize_provider_stream_error,
 )
-from tldw_Server_API.app.core.http_client import RetryPolicy, astream_sse
-from tldw_Server_API.app.core.LLM_Calls.error_utils import is_chunked_encoding_error, log_provider_failure
 
 from .sse import finalize_stream, is_done_line, normalize_provider_line, sse_data, sse_done
 
@@ -34,6 +35,31 @@ _DEFAULT_SYNC_STREAM_QUEUE_SIZE = 16
 _SYNC_STREAM_QUEUE_TIMEOUT_SECONDS = 0.05
 _PROVIDER_STREAM_ERROR_CODE = "provider_unavailable"
 _PROVIDER_STREAM_ERROR_MESSAGE = "The chat service provider is currently unavailable."
+
+
+def close_before_first_read(iterator: Iterator[Any], *resources: Any) -> Iterator[Any]:
+    """Forward reads, including close() when a caller abandons an eager stream before reading.
+
+    Python skips an unstarted generator's finally block. Prime only this guard so
+    close() can release the owners without pulling a provider frame or running a quota check.
+    After the first read the iterator takes over its normal cleanup.
+    """
+
+    def guarded() -> Iterator[Any]:
+        try:
+            yield None
+        except BaseException:
+            for resource in resources:
+                close = getattr(resource, "close", None)
+                if callable(close):
+                    with suppress(Exception):
+                        close()
+            raise
+        yield from iterator
+
+    stream = guarded()
+    next(stream)
+    return stream
 
 
 def _bounded_provider_name(value: Any) -> str:

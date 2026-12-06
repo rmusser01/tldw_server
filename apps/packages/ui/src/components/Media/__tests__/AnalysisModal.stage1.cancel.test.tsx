@@ -15,6 +15,13 @@ const mocks = vi.hoisted(() => ({
   setSelectedModel: vi.fn()
 }))
 
+vi.mock('@/services/tldw/quick-ingest-authority', () => ({
+  useQuickIngestAuthority: () => 'owned-analysis',
+  quickIngestAuthority: { capture: () => ({ authorityRevision: 1,
+    requestScope: { config: { serverUrl: 'http://owned-server', authMode: 'multi-user', expectedUserId: 'alice' } },
+    signal: new AbortController().signal, assertCurrent: () => {} }) }
+}))
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, fallbackOrOptions?: string | { defaultValue?: string }) => {
@@ -128,7 +135,7 @@ vi.mock('@/hooks/useAntdMessage', () => ({
 }))
 
 const streamChunk = (text: string) =>
-  `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}`
+  `data: ${JSON.stringify({ tldw_media_source_sha256: "a".repeat(64), choices: [{ delta: { content: text } }] })}`
 
 const createAbortableStream = (finalText: string) => {
   return ({ abortSignal }: { abortSignal?: AbortSignal }) =>
@@ -179,7 +186,6 @@ describe('AnalysisModal stage 1 cancel plumbing', () => {
         open
         onClose={vi.fn()}
         mediaId={42}
-        mediaContent="input media content"
       />
     )
 
@@ -210,20 +216,23 @@ describe('AnalysisModal stage 1 cancel plumbing', () => {
     expect(streamCall.abortSignal?.aborted).toBe(true)
     expect(mocks.bgRequest).not.toHaveBeenCalledWith(
       expect.objectContaining({
-        path: '/api/v1/chat/completions',
+        path: '/api/v1/chat/completions/media/42',
         method: 'POST'
       })
     )
   })
 
   it('treats cancellation differently from real generation failures', async () => {
-    mocks.bgStream.mockImplementation(() =>
-      (async function* () {
-        throw new Error('stream failed')
-      })()
-    )
+    mocks.bgStream.mockImplementation(() => ({
+      [Symbol.asyncIterator]() {
+        return this;
+      },
+      next: async () => {
+        throw new Error("stream failed");
+      },
+    }));
     mocks.bgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
-      if (request.path === '/api/v1/chat/completions' && request.method === 'POST') {
+      if (request.path === '/api/v1/chat/completions/media/42' && request.method === 'POST') {
         throw new Error('fallback failed')
       }
       return {}
@@ -234,7 +243,6 @@ describe('AnalysisModal stage 1 cancel plumbing', () => {
         open
         onClose={vi.fn()}
         mediaId={42}
-        mediaContent="input media content"
       />
     )
 
@@ -279,7 +287,6 @@ describe('AnalysisModal stage 1 cancel plumbing', () => {
         open
         onClose={onClose}
         mediaId={42}
-        mediaContent="input media content"
         onAnalysisGenerated={onAnalysisGenerated}
       />
     )

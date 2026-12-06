@@ -61,6 +61,13 @@ Reset a user's password.
 
 **Body:** `{ temporary_password: string, force_password_change?: boolean, reason: string, admin_password?: string }`
 
+### POST /admin/users/{userId}/security-unlock
+Clear a user's account security lock. Privileged action. API keys created in the 7 days before the lock stay suspended until the user restores them.
+
+**Body:** `{ reason: string, admin_password?: string }`
+
+**Response:** `{ unlocked: boolean }` (`false` when the account was not locked)
+
 ### GET /admin/users/{userId}/org-memberships
 List organizations the user belongs to.
 
@@ -800,7 +807,7 @@ List provider overrides.
 Get override for a provider.
 
 ### PUT /admin/llm/providers/overrides/{provider}
-Set override for a provider.
+Set override for a provider. `is_enabled: false` refuses the provider on every key; `allowed_models` lists the models the server's key offers (a user's own key may run others); `denied_models` lists models refused on every key, and wins when a model is on both lists. An empty list clears it.
 
 ### DELETE /admin/llm/providers/overrides/{provider}
 Remove override for a provider.

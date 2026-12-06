@@ -2,7 +2,7 @@ import React from "react"
 import { existsSync, readFileSync } from "node:fs"
 import path from "node:path"
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 // ---------------------------------------------------------------------------
@@ -356,7 +356,7 @@ vi.mock(
               onFilesAdded?.([
                 {
                   name: "large-audio.mp3",
-                  size: 45 * 1024 * 1024,
+                  size: 850 * 1024 * 1024,
                   type: "audio/mpeg",
                 },
               ])
@@ -381,7 +381,7 @@ vi.mock(
               onFilesAdded?.([
                 {
                   name: "large-audio.mp3",
-                  size: 45 * 1024 * 1024,
+                  size: 850 * 1024 * 1024,
                   type: "audio/mpeg",
                 },
               ])
@@ -1099,7 +1099,7 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
       if (invalidProvider) {
         await user.type(provider, invalidProvider)
       }
-      await user.click(screen.getByRole("button", { name: "Next", exact: true }))
+      await user.click(screen.getByRole("button", { name: "Next" }))
 
       expect(screen.queryByText("Ready to Process")).not.toBeInTheDocument()
       expect(provider).toHaveFocus()
@@ -1111,7 +1111,7 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
       await user.clear(provider)
       await user.type(provider, "llama.cpp")
       expect(provider).not.toHaveAttribute("aria-invalid", "true")
-      await user.click(screen.getByRole("button", { name: "Next", exact: true }))
+      await user.click(screen.getByRole("button", { name: "Next" }))
       expect(screen.getByText("Ready to Process")).toBeInTheDocument()
     }
   )
@@ -1125,7 +1125,7 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
       />
     )
     await user.click(screen.getByRole("button", { name: /quick preset/i }))
-    await user.click(screen.getByRole("button", { name: "Next", exact: true }))
+    await user.click(screen.getByRole("button", { name: "Next" }))
 
     expect(screen.getByText("Ready to Process")).toBeInTheDocument()
   })
@@ -1139,10 +1139,10 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
       />
     )
     await user.type(screen.getByRole("combobox", { name: "Analysis provider" }), "llama.cpp")
-    await user.click(screen.getByRole("button", { name: "Next", exact: true }))
+    await user.click(screen.getByRole("button", { name: "Next" }))
     await user.click(screen.getByRole("button", { name: "Back to Settings" }))
     await user.click(screen.getByRole("button", { name: "Clear analysis provider" }))
-    await user.click(screen.getByRole("button", { name: "Next", exact: true }))
+    await user.click(screen.getByRole("button", { name: "Next" }))
 
     expect(screen.queryByText("Ready to Process")).not.toBeInTheDocument()
     expect(screen.getByRole("combobox", { name: "Analysis provider" })).toHaveFocus()
@@ -1184,6 +1184,37 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
     expect(screen.getByRole("progressbar", { name: "Processing https://example.com/reported" })).toHaveAttribute("aria-valuenow", "42")
     expect(screen.getByText("42%")).toBeInTheDocument()
     expect(screen.getByRole("progressbar", { name: "Finished items" })).toHaveAttribute("aria-valuenow", "0")
+  })
+
+  it("leads WebUI progress with confirmed counts and the active source, with tracking on demand", async () => {
+    useQuickIngestSessionStore.getState().createDraftSession({
+      lifecycle: "processing", tracking: { mode: "webui-direct", jobIds: [77, 78], startedAt: 1 },
+    })
+    render(<IngestWizardProvider initialState={{
+      currentStep: 4, queueItems: ["done", "current", "later"].map(id => ({
+        id, fileName: id + ".txt", detectedType: "document", icon: "File", fileSize: 4, validation: { valid: true },
+      })),
+      processingState: { status: "running", elapsed: 360, estimatedRemaining: 0, bulkStop: "unconfirmed",
+        perItemProgress: [
+          { id: "done", status: "complete", currentStage: "Complete", progressPercent: 100, estimatedRemaining: 0 },
+          { id: "current", status: "processing", currentStage: "Extracting words", progressPercent: 40, estimatedRemaining: 0 },
+          { id: "later", status: "queued", currentStage: "Queued", progressPercent: 0, estimatedRemaining: 0 },
+        ] },
+    }}><ProcessingStep oneScreen jobStatusUnavailable /></IngestWizardProvider>)
+    expect(screen.getByRole("heading", { name: "1 of 3 finished" })).toBeVisible()
+    expect(screen.getAllByRole("listitem")[0]).toHaveTextContent("current.txt")
+    expect(screen.getAllByText("Extracting words")).toHaveLength(1)
+    expect(screen.getAllByText("Queued", { exact: true })).toHaveLength(1)
+    expect(screen.getAllByText(/Elapsed: 6:00/)).toHaveLength(1)
+    expect(screen.queryByText("Waiting for server results")).toBeNull()
+    expect(screen.getByText(/still waiting for server results/i)).toBeVisible()
+    expect(screen.getByText(/server job status is unavailable/i)).toBeVisible()
+    expect(screen.getByText(/could not confirm the stop/i)).toBeVisible()
+    const disclosure = screen.getByText("Tracking details")
+    expect(disclosure.tagName).toBe("SUMMARY")
+    expect(screen.getByText("Job IDs: 77, 78")).not.toBeVisible()
+    fireEvent.click(disclosure)
+    expect(screen.getByText("Job IDs: 77, 78")).toBeVisible()
   })
 
   it("Step 2 -> Step 3 — clicking Next advances to review summary", async () => {
@@ -1722,6 +1753,29 @@ describe("QuickIngestWizardModal — full wizard flow integration", () => {
     expect(screen.getByText("Strange Loop")).toBeTruthy()
     expect(screen.getAllByText("2012").length).toBeGreaterThan(0)
     expect(screen.getByText(/conference, clojure/i)).toBeTruthy()
+  })
+
+  it("keeps all four metadata fields and inclusion with their source", async () => {
+    const user = userEvent.setup()
+    render(<WizardTestHarness onClose={onClose} />)
+    fireEvent.change(screen.getByPlaceholderText(/https:\/\/example\.com/i), {
+      target: { value: "https://youtu.be/talk-1\nhttps://youtu.be/talk-2" },
+    })
+    await user.click(screen.getByRole("button", { name: /Add URLs to queue/i }))
+
+    const second = within(screen.getByRole("group", { name: "Source 2" }))
+    await user.click(second.getByRole("button"))
+    await user.type(second.getByLabelText("Title override for item 2"), "Tidal archives")
+    await user.type(second.getByLabelText("Speaker for item 2"), "Maya Chen")
+    await user.type(second.getByLabelText("Track for item 2"), "Field methods")
+    await user.type(second.getByLabelText("Tags for item 2"), "coast, archive{Enter}")
+    await user.click(second.getByRole("button"))
+    await user.click(second.getByRole("checkbox"))
+    expect(ctxRef!.state.queueItems[1].conferenceOverride).toEqual({
+      title: "Tidal archives", speaker: "Maya Chen", track: "Field methods",
+      tags: ["coast", "archive"], selected: false,
+    })
+    expect(ctxRef!.state.queueItems[0].conferenceOverride?.title).toBeUndefined()
   })
 
   it("allows overriding one talk title and speaker inside a conference batch", async () => {

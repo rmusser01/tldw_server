@@ -333,15 +333,18 @@ describe("SkillsManager imports", () => {
     )
 
   const openFilters = async () => {
-    if (!screen.queryByRole("combobox", { name: "Skill mode filter" })) {
+    const mountedFilter = screen.queryByLabelText("Skill mode filter")
+    if (!mountedFilter || !within(mountedFilter.parentElement!).queryByRole("combobox", { name: "Skill mode filter" })) {
       fireEvent.click(screen.getByRole("button", { name: /^Filters/ }))
     }
-    return screen.findByRole("combobox", { name: "Skill mode filter" })
+    const modeFilter = await screen.findByLabelText("Skill mode filter")
+    return within(modeFilter.parentElement!).getByRole("combobox", { name: "Skill mode filter" })
   }
 
   const chooseFilter = async (label: string, option: string) => {
     await openFilters()
-    const combobox = screen.getByRole("combobox", { name: label })
+    const filter = screen.getByLabelText(label)
+    const combobox = within(filter.parentElement!).getByRole("combobox", { name: label })
     fireEvent.mouseDown(combobox)
     fireEvent.click(await screen.findByText(option))
   }
@@ -1477,6 +1480,7 @@ describe("SkillsManager imports", () => {
     renderManager("/skills?view=trash")
 
     expect(await screen.findByText("trashed-skill")).toBeInTheDocument()
+    expect(screen.getByText("Ready to restore")).toHaveAttribute("data-ds-variant", "success")
     expect(tldwClientMock.listSkillTrash).toHaveBeenCalledWith(
       expect.objectContaining({ limit: 10, offset: 0 })
     )
@@ -1555,6 +1559,7 @@ describe("SkillsManager imports", () => {
     renderManager("/skills?view=trash")
 
     expect(await screen.findByText("Archived skill files are missing.")).toBeInTheDocument()
+    expect(screen.getByText("Restore unavailable")).toHaveAttribute("data-ds-variant", "warning")
     const restoreButton = screen.getByRole("button", { name: "Restore broken-archive" })
     expect(restoreButton).toBeDisabled()
     const reasonId = restoreButton.getAttribute("aria-describedby")
@@ -2607,7 +2612,8 @@ describe("SkillsManager imports", () => {
     expect(within(row as HTMLTableRowElement).getByText("Test may call model")).toBeInTheDocument()
     expect(within(row as HTMLTableRowElement).getByText("2 tools declared")).toBeInTheDocument()
     expect(within(row as HTMLTableRowElement).getByText("Model override")).toBeInTheDocument()
-    expect(within(row as HTMLTableRowElement).getByText("Auto invocation off")).toBeInTheDocument()
+    const autoInvocation = within(row as HTMLTableRowElement).getByText("Auto invocation off")
+    expect(autoInvocation).toHaveAttribute("data-ds-variant", "warning")
 
     fireEvent.click(screen.getByRole("button", { name: "Test run runtime-skill" }))
     expect(skillPreviewMock).toHaveBeenLastCalledWith(
@@ -2790,6 +2796,7 @@ describe("SkillsManager imports", () => {
     })
     expect(tldwClientMock.importSkill).not.toHaveBeenCalled()
     expect(await within(dialog).findByText("Import review")).toBeInTheDocument()
+    expect(within(dialog).getByText("Ready", { exact: true })).toHaveAttribute("data-ds-variant", "success")
     expect(within(dialog).getByText("imported-skill")).toBeInTheDocument()
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Import skill" }))
@@ -2816,6 +2823,28 @@ describe("SkillsManager imports", () => {
       "Skill details: imported-skill"
     )
     expect(tldwClientMock.getSkill).not.toHaveBeenCalled()
+  })
+
+  it("shows an error badge and keeps invalid imports in review", async () => {
+    tldwClientMock.previewSkillImport.mockResolvedValueOnce({
+      valid: false,
+      conflict: false,
+      errors: ["Missing skill description"]
+    })
+    renderManager()
+
+    fireEvent.click(await screen.findByRole("button", { name: "Import" }))
+    fireEvent.click(await screen.findByText("Import Text"))
+    const dialog = within(await screen.findByRole("dialog", { name: "Import Skill from Text" }))
+    fireEvent.change(dialog.getByLabelText("SKILL.md Content"), {
+      target: { value: "not a valid skill" }
+    })
+    fireEvent.click(dialog.getByRole("button", { name: "Review import" }))
+
+    expect(await dialog.findByText("Needs fixes")).toHaveAttribute("data-ds-variant", "danger")
+    expect(dialog.getByText("Missing skill description")).toBeInTheDocument()
+    expect(dialog.queryByRole("button", { name: "Import skill" })).not.toBeInTheDocument()
+    expect(tldwClientMock.importSkill).not.toHaveBeenCalled()
   })
 
   it("starts a replacement text preview while the stale request remains unresolved", async () => {
@@ -2986,7 +3015,7 @@ describe("SkillsManager imports", () => {
           offset: 0
         }
     ))
-    renderManager()
+    await act(async () => { renderManager() })
 
     fireEvent.click(await screen.findByRole("checkbox", { name: "Select shared-skill" }))
     fireEvent.click(screen.getByRole("button", { name: "View shared-skill" }))
@@ -3245,6 +3274,7 @@ describe("SkillsManager imports", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Review import" }))
 
     expect(await within(dialog).findByText("Existing skill detected")).toBeInTheDocument()
+    expect(within(dialog).getByText("Conflict", { exact: true })).toHaveAttribute("data-ds-variant", "warning")
     expect(within(dialog).getByText("Version 3")).toBeInTheDocument()
     const importButton = within(dialog).getByRole("button", { name: "Import skill" })
     expect(importButton).toBeDisabled()

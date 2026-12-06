@@ -9,6 +9,7 @@ import { usePlaygroundSessionStore } from "@/store/playground-session"
 import { Playground } from "@/components/Option/Playground/Playground"
 import { selectedAssistantStorage } from "@/utils/selected-assistant-storage"
 import { resolveEffectiveAssistantState } from "@/hooks/chat/effective-assistant-state"
+import { useChatSettingsRecord } from "@/hooks/chat/useChatSettingsRecord"
 
 const {
   mockBgRequest,
@@ -118,7 +119,10 @@ const chatAuthority = vi.hoisted(() => ({
   controller: new AbortController(), setSelection: vi.fn()
 }))
 vi.mock("@/hooks/useSelectedAssistant", () => ({ useSelectedAssistant: () => [chatAuthority.selection, chatAuthority.setSelection] }))
-vi.mock("@/services/service-prompts", () => ({ loadServicePromptSnapshot: async () => ({
+vi.mock("@/services/service-prompts", () => ({
+  isServicePromptScopeUnresolvedError: () => false,
+  resolveServicePromptScope: async () => ({ config: { serverUrl: "http://server", authMode: "multi-user" }, userId: "A" }),
+  loadServicePromptSnapshot: async () => ({
   scopeKey: "scope-A", scopeSignal: chatAuthority.controller.signal, scopeInvalidatedSignal: chatAuthority.controller.signal,
   requestScope: { config: { serverUrl: "http://server", authMode: "multi-user" }, userId: "A" }, release: vi.fn()
 }) }))
@@ -147,17 +151,25 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
 
 vi.mock("@/hooks/useMessageOption", () => ({ useMessageOption: () => {
   const state = useStoreMessageOption()
+  const { settings } = useChatSettingsRecord({ historyId: state.historyId, serverChatId: state.serverChatId })
+  const selection = chatAuthority.selection
+  const canonicalId = state.serverChatAssistantKind === "character" ? state.serverChatCharacterId : state.serverChatAssistantId
+  const canonicalAssistant = selection?.kind === state.serverChatAssistantKind && String(selection.id) === String(canonicalId) ? selection : null
   return {
-    ...state, selectedAssistant: chatAuthority.selection,
+    ...state, selectedAssistant: selection,
     effectiveAssistantState: resolveEffectiveAssistantState({
       tracked: {
         assistantKind: state.serverChatAssistantKind,
         assistantId: state.serverChatAssistantId,
-        characterId: state.serverChatCharacterId
+        characterId: state.serverChatCharacterId,
+        displayName: canonicalAssistant?.name,
+        avatarUrl: canonicalAssistant?.avatar_url,
+        systemPromptSnapshot: canonicalAssistant?.system_prompt
       },
-      draftSelection: chatAuthority.selection
+      settings,
+      draftSelection: selection
     }),
-    selectedCharacter: chatAuthority.selection?.kind === "character" ? { id: chatAuthority.selection.id, name: chatAuthority.selection.name } : null,
+    selectedCharacter: selection?.kind === "character" ? { id: selection.id, name: selection.name } : null,
     setSelectedAssistant: chatAuthority.setSelection, setSelectedCharacter: vi.fn(), onSubmit: vi.fn(), regenerateLastMessage: vi.fn()
   }
 } }))
@@ -168,7 +180,10 @@ vi.mock("@/components/Sidepanel/Chat/ArtifactsPanel", () => ({ ArtifactsPanel: (
 vi.mock("@/hooks/useCharacterGreeting", () => ({ useCharacterGreeting: () => undefined }))
 vi.mock("@/hooks/useLoadLocalConversation", () => ({ useLoadLocalConversation: () => vi.fn() }))
 vi.mock("@/services/app", () => ({ webUIResumeLastChat: async () => false }))
-vi.mock("@/services/chat-settings", () => ({ syncChatSettingsForServerChat: async () => null }))
+vi.mock("@/services/chat-settings", async original => ({
+  ...await original<typeof import("@/services/chat-settings")>(),
+  syncChatSettingsForServerChat: async () => null
+}))
 vi.mock("@/services/chat-surface-scope", async original => ({ ...await original<typeof import("@/services/chat-surface-scope")>(), buildChatSurfaceScopeKeyFromConfig: () => "scope-A" }))
 vi.mock("@/services/tldw-server", async original => ({ ...await original<typeof import("@/services/tldw-server")>(), fetchChatModels: async () => [] }))
 vi.mock("@/services/tldw/TldwAuth", () => ({
@@ -229,7 +244,7 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     chatAuthority.controller = new AbortController()
     chatAuthority.selection = { kind: "character", id: "5", name: "Robot", metadata: { selectionMode: "tracked" } }
     chatAuthority.setSelection.mockImplementation(async (selection, options) => { if (options?.isCurrent?.() !== false) chatAuthority.selection = selection })
-    useStoreMessageOption.setState({ messages: [], history: [], historyId: null, serverChatId: "robot", serverChatCharacterId: "5", serverChatMetaLoaded: true, streaming: false, isProcessing: false })
+    useStoreMessageOption.setState({ messages: [], history: [], historyId: null, serverChatId: "robot", serverChatCharacterId: "5", serverChatMetaLoaded: true, temporaryChat: false, streaming: false, isProcessing: false })
     usePlaygroundSessionStore.getState().saveSession({ historyId: "robot-history", serverChatId: "robot", scopeKey: "scope-A" })
     mockInitialize.mockResolvedValue(undefined)
     mockGetConfig.mockResolvedValue({
@@ -304,7 +319,7 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     expect(await screen.findByText("Verified session")).toBeInTheDocument()
   })
 
-  it("shows conversation title labels with UUID debug tooltip in list and header", async () => {
+  it("shows conversation title labels in the list's 'From chat' link and the header", async () => {
     configureCommonRequests("conv-1234")
     mockGetChat.mockResolvedValue({
       id: "conv-1234",
@@ -315,15 +330,15 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     renderPage()
 
     const listLabel = await screen.findByText("Research session")
-    fireEvent.mouseEnter(listLabel)
-    expect(await screen.findByText("Conversation ID: conv-1234")).toBeInTheDocument()
+    // NL-04: the row names the chat; its ids stay out of the list.
+    expect(screen.getByTestId("notes-from-chat-note-backlink-1")).toContainElement(listLabel)
 
     fireEvent.click(await screen.findByTestId("notes-open-button-note-backlink-1"))
     await waitFor(() => {
       const labels = screen.getAllByText("Research session")
       expect(labels.length).toBeGreaterThan(1)
     })
-    expect(mockGetChat).toHaveBeenCalledWith("conv-1234")
+    expect(mockGetChat).toHaveBeenCalledWith("conv-1234", expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 
   it("falls back to topic label when conversation title is empty", async () => {
@@ -338,14 +353,16 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     expect(await screen.findByText("Topic label")).toBeInTheDocument()
   })
 
-  it("falls back to raw conversation ID when metadata lookup fails", async () => {
+  // XP-14: the raw id stays in the tooltip, never in the row.
+  it("shows 'Linked chat', not the raw conversation ID, when metadata lookup fails", async () => {
     configureCommonRequests("conv-unavailable")
     mockGetChat.mockRejectedValue(new Error("missing chat"))
 
     renderPage()
-    expect(await screen.findByText("conv-unavailable")).toBeInTheDocument()
+    expect(await screen.findByText("From chat")).toBeInTheDocument()
+    expect(screen.queryByText("conv-unavailable")).not.toBeInTheDocument()
     await waitFor(() => {
-      expect(mockGetChat).toHaveBeenCalledWith("conv-unavailable")
+      expect(mockGetChat).toHaveBeenCalledWith("conv-unavailable", expect.objectContaining({ signal: expect.any(AbortSignal) }))
     })
   })
 
@@ -361,7 +378,7 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
 
     renderPage()
 
-    expect(await screen.findByText("conv-retry")).toBeInTheDocument()
+    expect(await screen.findByText("From chat")).toBeInTheDocument()
     expect(mockGetChat).toHaveBeenCalledTimes(1)
 
     await waitFor(
@@ -378,7 +395,7 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     mockGetChat.mockRejectedValue(new Error("Chat session conv-unavailable not found"))
 
     renderPage()
-    expect(await screen.findByText("conv-unavailable")).toBeInTheDocument()
+    expect(await screen.findByText("From chat")).toBeInTheDocument()
 
     fireEvent.click(await screen.findByTestId("notes-open-button-note-backlink-1"))
     await waitFor(() => {
@@ -388,26 +405,39 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     expect(mockGetChat).toHaveBeenCalledTimes(1)
   })
 
-  it("does not auto-fetch UUID conversation labels until the linked note is opened", async () => {
+  // NL-04: visible rows resolve their chat titles, UUID ids included.
+  it("resolves UUID conversation titles for the visible rows without opening the note", async () => {
     const uuidConversationId = "acd86f3a-492e-4a8b-90fb-ff282b9721fb"
     configureCommonRequests(uuidConversationId)
-    mockGetChat.mockRejectedValue(
-      new Error(`Chat session ${uuidConversationId} not found`)
-    )
+    mockGetChat.mockResolvedValue({ id: uuidConversationId, title: "Saved research chat" })
 
     renderPage()
-    expect(await screen.findByText(uuidConversationId)).toBeInTheDocument()
+    const label = await screen.findByText("Saved research chat")
+    expect(screen.getByTestId("notes-from-chat-note-backlink-1")).toContainElement(label)
+    expect(mockGetChat).toHaveBeenCalledWith(uuidConversationId, expect.objectContaining({ signal: expect.any(AbortSignal) }))
+    expect(screen.queryByText(uuidConversationId)).not.toBeInTheDocument()
+  })
+
+  it("opens the linked chat from a row's 'From chat' link without opening the note", async () => {
+    configureCommonRequests("conv-row")
+    mockGetChat.mockResolvedValue({
+      id: "conv-row",
+      title: "Row chat",
+      state: "in-progress",
+      source: "chat",
+      external_ref: null
+    })
+    mockListChatMessages.mockResolvedValue([
+      { id: "msg-1", role: "user", content: "hello", created_at: "2026-02-18T10:01:00.000Z", version: 1 }
+    ])
+
+    renderPage()
+    fireEvent.click(await screen.findByTestId("notes-from-chat-note-backlink-1"))
 
     await waitFor(() => {
-      expect(mockGetChat).not.toHaveBeenCalled()
+      expect(mockNavigate).toHaveBeenCalledWith("/chat?chat=conv-row")
     })
-
-    fireEvent.click(await screen.findByTestId("notes-open-button-note-backlink-1"))
-
-    await waitFor(() => {
-      expect(mockGetChat).toHaveBeenCalledTimes(1)
-    })
-    expect(mockGetChat).toHaveBeenCalledWith(uuidConversationId)
+    expect(mockBgRequest.mock.calls.some(([request]) => request?.path === "/api/v1/notes/note-backlink-1")).toBe(false)
   })
 
   it("opens linked conversations in the same tab by default", async () => {
@@ -439,7 +469,7 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     fireEvent.click(await screen.findByText(/open linked conversation/i))
 
     await waitFor(() => {
-      expect(mockNavigate).toHaveBeenCalledWith("/chat")
+      expect(mockNavigate).toHaveBeenCalledWith("/chat?chat=conv-same-tab")
     })
     expect(openSpy).not.toHaveBeenCalled()
     openSpy.mockRestore()
@@ -454,11 +484,29 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     fireEvent.click(await screen.findByTestId("notes-open-button-note-backlink-1"))
     fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
     fireEvent.click(await screen.findByText(/open linked conversation/i))
-    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/chat"))
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/chat?chat=cedar"))
     expect(atNavigation[0]).toMatchObject({ chat: "cedar", selection: { kind: "character", id: "4", metadata: { selectionMode: "tracked" } } })
-    expect(useStoreMessageOption.getState()).toMatchObject({ serverChatId: "cedar", serverChatCharacterId: 4, serverChatVersion: 3, serverChatMetaLoaded: true, temporaryChat: false })
+    // H1 publishes identity/messages first; metadata admission remains pending at navigation.
+    expect(useStoreMessageOption.getState()).toMatchObject({ serverChatId: "cedar", serverChatCharacterId: 4, serverChatVersion: 3, serverChatMetaLoaded: false, temporaryChat: false })
     expect(useStoreMessageOption.getState().messages).toMatchObject([{ serverMessageId: "q" }, { serverMessageId: "a", message: "08:30" }])
     expect(usePlaygroundSessionStore.getState()).toMatchObject({ serverChatId: "cedar", historyId: null, trackedCharacterId: "4", scopeKey: "scope-A" })
+  })
+
+  it("opens a linked branched chat on its newest path, without its older alternative reply (CM-N2)", async () => {
+    configureCommonRequests("branched")
+    mockGetChat.mockResolvedValue({ id: "branched", title: "Branched chat", version: 1 })
+    mockListChatMessages.mockResolvedValue([
+      { id: "q", role: "user", content: "When?", created_at: "2026-02-18T10:00:00Z", version: 1, parent_message_id: null },
+      { id: "a-old", role: "assistant", content: "Noon", created_at: "2026-02-18T10:01:00Z", version: 1, parent_message_id: "q" },
+      { id: "a-new", role: "assistant", content: "08:30", created_at: "2026-02-18T10:02:00Z", version: 1, parent_message_id: "q" }
+    ])
+    renderPage()
+    fireEvent.click(await screen.findByTestId("notes-open-button-note-backlink-1"))
+    fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
+    fireEvent.click(await screen.findByText(/open linked conversation/i))
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/chat?chat=branched"))
+    expect(useStoreMessageOption.getState().messages.map((row) => row.serverMessageId)).toEqual(["q", "a-new"])
+    expect(useStoreMessageOption.getState().history.map((row) => row.content)).toEqual(["When?", "08:30"])
   })
 
   it("keeps the linked Cedar reply through the real Playground mismatch and persisted-session initialization effects", async () => {
@@ -509,7 +557,7 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     } finally { view.unmount(); localStorage.clear() }
   })
 
-  it.each(["stream", "new-draft", "image-draft", "note-edit", "account"])("does not replace current work when %s changes during a linked read", async change => {
+  it.each(["stream", "new-draft", "image-draft", "note-edit", "account", "restore", "selection"])("does not replace current work when %s changes during a linked read", async change => {
     configureCommonRequests("cedar")
     const chat = { id: "cedar", title: "Cedar chat", character_id: 4, source: "webui-character-chat" }
     let release!: (rows: unknown[]) => void
@@ -522,9 +570,11 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     await waitFor(() => expect(mockListChatMessages).toHaveBeenCalled())
     act(() => {
       if (change === "stream") useStoreMessageOption.setState({ streaming: true })
-      if (change === "new-draft") useStoreMessageOption.setState({ messages: [{ id: "draft", role: "user", isBot: false, name: "You", message: "Keep this thought" }] })
-      if (change === "image-draft") useStoreMessageOption.setState({ messages: [{ id: "draft", role: "assistant", isBot: true, name: "Assistant", message: "", images: ["data:image/png;base64,YQ=="] }] })
+      if (change === "new-draft") useStoreMessageOption.setState({ messages: [{ id: "draft", role: "user", isBot: false, name: "You", message: "Keep this thought" , sources: [] }] })
+      if (change === "image-draft") useStoreMessageOption.setState({ messages: [{ id: "draft", role: "assistant", isBot: true, name: "Assistant", message: "", images: ["data:image/png;base64,YQ=="] , sources: [] }] })
       if (change === "account") chatAuthority.controller.abort()
+      if (change === "restore") usePlaygroundSessionStore.getState().cancelPendingRestore()
+      if (change === "selection") usePlaygroundSessionStore.getState().markSourceSelectionIntent()
     })
     if (change === "note-edit") fireEvent.change(screen.getByPlaceholderText("Write your note here... (Markdown supported)"), { target: { value: "New note edits" } })
     await act(async () => { release([{ id: "a", role: "assistant", content: "Late Cedar", version: 1 }]); await Promise.resolve(); await Promise.resolve() })
@@ -539,16 +589,16 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     mockListChatMessages.mockResolvedValue([{ id: "server-user", role: "user", content: "Question" }, { id: "server-answer", role: "assistant", content: "Answer" }])
     const error = '__tldw_error__:{"summary":"Provider failed","hint":"Try again","detail":"Stream completion failed"}'
     useStoreMessageOption.setState({ historyId: "local-normal", serverChatId: "normal-saved", messages: [
-      { id: "local-user", serverMessageId: "server-user", isBot: false, name: "You", message: "Question" },
-      { id: "local-error", isBot: !kind.startsWith("user-"), role: kind.startsWith("user-") ? "user" : "assistant", name: "Assistant", images: kind.includes("image") ? ["data:image/png;base64,YQ=="] : undefined, message: kind.endsWith("image-only") ? "" : kind === "assistant-draft" ? "Unfinished reply" : kind === "malformed-error" ? "__tldw_error__:{broken" : error },
-      { id: "local-answer", serverMessageId: "server-answer", isBot: true, name: "Assistant", message: "Answer" }
+      { id: "local-user", serverMessageId: "server-user", isBot: false, name: "You", message: "Question" , sources: [] },
+      { id: "local-error", isBot: !kind.startsWith("user-"), role: kind.startsWith("user-") ? "user" : "assistant", name: "Assistant", images: kind.includes("image") ? ["data:image/png;base64,YQ=="] : undefined, message: kind.endsWith("image-only") ? "" : kind === "assistant-draft" ? "Unfinished reply" : kind === "malformed-error" ? "__tldw_error__:{broken" : error , sources: [] },
+      { id: "local-answer", serverMessageId: "server-answer", isBot: true, name: "Assistant", message: "Answer" , sources: [] }
     ], streaming: false, isProcessing: false })
     renderPage()
     fireEvent.click(await screen.findByTestId("notes-open-button-note-backlink-1"))
     fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
     fireEvent.click(await screen.findByText(/open linked conversation/i))
     if (kind === "display-error") {
-      await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/chat"))
+      await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/chat?chat=normal-saved"))
       expect(useStoreMessageOption.getState().messages).toMatchObject([{ serverMessageId: "server-user" }, { serverMessageId: "server-answer" }])
     } else {
       expect(mockNavigate).not.toHaveBeenCalled()
@@ -567,9 +617,9 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
     fireEvent.click(await screen.findByText(/open linked conversation/i))
     await waitFor(() => expect(mockListChatMessages).toHaveBeenCalled())
-    act(() => useStoreMessageOption.setState({ messages: [{ id: "restored-error", role: "assistant", isBot: true, name: "Assistant", message: '__tldw_error__:{"summary":"Provider failed","hint":"Try again"}' }] }))
+    act(() => useStoreMessageOption.setState({ messages: [{ id: "restored-error", role: "assistant", isBot: true, name: "Assistant", message: '__tldw_error__:{"summary":"Provider failed","hint":"Try again"}' , sources: [] }] }))
     await act(async () => { release([{ id: "saved-answer", role: "assistant", content: "Recovered answer" }]); await Promise.resolve(); await Promise.resolve() })
-    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/chat"))
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/chat?chat=normal-saved"))
     expect(useStoreMessageOption.getState().messages).toMatchObject([{ serverMessageId: "saved-answer", message: "Recovered answer" }])
   })
 
@@ -582,9 +632,9 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
     ])
     chatAuthority.selection = null
     useStoreMessageOption.setState({ historyId: "local-normal", serverChatId: "normal-saved", serverChatCharacterId: null, serverChatMetaLoaded: true, messages: [
-      { id: "local-user", serverMessageId: "server-user", isBot: false, name: "You", message: "Question" },
-      { id: "local-answer", serverMessageId: "server-answer", isBot: true, name: "Assistant", message: "Answer" },
-      ...(withDraft ? [{ id: "unsent", isBot: false, name: "You", message: "Question" }] : [])
+      { id: "local-user", serverMessageId: "server-user", isBot: false, name: "You", message: "Question" , sources: [] },
+      { id: "local-answer", serverMessageId: "server-answer", isBot: true, name: "Assistant", message: "Answer" , sources: [] },
+      ...(withDraft ? [{ id: "unsent", isBot: false, name: "You", message: "Question" , sources: [] }] : [])
     ], history: [], streaming: false, isProcessing: false })
     renderPage()
     fireEvent.click(await screen.findByTestId("notes-open-button-note-backlink-1"))
@@ -595,9 +645,82 @@ describe("NotesManagerPage stage 26 conversation backlink labels", () => {
       expect(mockNavigate).not.toHaveBeenCalled()
       expect(mockListChatMessages).not.toHaveBeenCalled()
     } else {
-      await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/chat"))
+      await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/chat?chat=normal-saved"))
       expect(useStoreMessageOption.getState().serverChatId).toBe("normal-saved")
       expect(chatAuthority.selection).toBeNull()
+    }
+  })
+
+  it.each(["history", "greeting"])("keeps the Temporary %s source and identity before linked-chat publication on Cancel", async kind => {
+    configureCommonRequests("cedar")
+    mockGetChat.mockResolvedValue({ id: "cedar", title: "Cedar chat", character_id: 4, version: 3 })
+    mockListChatMessages.mockResolvedValue([{ id: "saved-a", role: "assistant", content: "Destination answer", version: 1 }])
+    renderPage()
+    fireEvent.click(await screen.findByTestId("notes-open-button-note-backlink-1"))
+    act(() => useStoreMessageOption.setState({ temporaryChat: true, serverChatId: null, historyId: "temp",
+      messages: kind === "greeting" ? [{ id: "greeting", role: "assistant", isBot: true, name: "Guide", message: "Keep this opening", messageType: "character:greeting", sources: [] }] : [],
+      history: [{ role: "assistant", content: "Keep this opening" }] }))
+    const source = useStoreMessageOption.getState()
+    const session = usePlaygroundSessionStore.getState()
+    const selection = chatAuthority.selection
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false)
+    try {
+      fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
+      fireEvent.click(await screen.findByText(/open linked conversation/i))
+      await waitFor(() => expect(confirm).toHaveBeenCalledOnce())
+      expect(useStoreMessageOption.getState()).toBe(source)
+      expect(usePlaygroundSessionStore.getState()).toBe(session)
+      expect(chatAuthority.selection).toBe(selection)
+      expect(mockNavigate).not.toHaveBeenCalled()
+    } finally { confirm.mockRestore() }
+  })
+
+  it("publishes an accepted Temporary linked replacement after exactly one Settings and discard admission", async () => {
+    configureCommonRequests("cedar")
+    mockGetChat.mockResolvedValue({ id: "cedar", title: "Cedar chat", character_id: 4, source: "webui-character-chat", version: 3 })
+    mockListChatMessages.mockResolvedValue([{ id: "saved-a", role: "assistant", content: "Destination answer", version: 1 }])
+    renderPage()
+    fireEvent.click(await screen.findByTestId("notes-open-button-note-backlink-1"))
+    act(() => useStoreMessageOption.setState({ temporaryChat: true, serverChatId: null, historyId: "temp", messages: [], history: [{ role: "assistant", content: "Keep this opening" }] }))
+    const settings = vi.fn()
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true)
+    window.addEventListener("tldw:settings-navigation-request", settings)
+    try {
+      fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
+      fireEvent.click(await screen.findByText(/open linked conversation/i))
+      await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/chat?chat=cedar"))
+      expect(settings).toHaveBeenCalledOnce()
+      expect(confirm).toHaveBeenCalledOnce()
+      expect(useStoreMessageOption.getState()).toMatchObject({ temporaryChat: false, serverChatId: "cedar", messages: [{ serverMessageId: "saved-a", message: "Destination answer" }] })
+      expect(usePlaygroundSessionStore.getState()).toMatchObject({ serverChatId: "cedar", trackedCharacterId: "4" })
+      expect(usePlaygroundSessionStore.getState().serverChatSelectionIntent?.isCurrent?.()).toBe(true)
+    } finally {
+      window.removeEventListener("tldw:settings-navigation-request", settings)
+      confirm.mockRestore()
+    }
+  })
+
+  it("declines linked-chat Settings navigation before identity, session, and conversation publication", async () => {
+    configureCommonRequests("cedar")
+    renderPage()
+    fireEvent.click(await screen.findByTestId("notes-open-button-note-backlink-1"))
+    const source = useStoreMessageOption.getState()
+    const session = usePlaygroundSessionStore.getState()
+    const selection = chatAuthority.selection
+    const settings = (event: Event) => event.preventDefault()
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true)
+    window.addEventListener("tldw:settings-navigation-request", settings)
+    try {
+      fireEvent.click(await screen.findByTestId("notes-overflow-menu-button"))
+      fireEvent.click(await screen.findByText(/open linked conversation/i))
+      expect(useStoreMessageOption.getState()).toBe(source)
+      expect(usePlaygroundSessionStore.getState()).toBe(session)
+      expect(chatAuthority.selection).toBe(selection)
+      expect(mockNavigate).not.toHaveBeenCalled()
+      expect(confirm).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener("tldw:settings-navigation-request", settings)
+      confirm.mockRestore()
     }
   })
 

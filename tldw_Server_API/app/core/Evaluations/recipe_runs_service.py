@@ -11,20 +11,16 @@ from typing import Any
 from loguru import logger
 from pydantic import ValidationError as PydanticValidationError
 
-from tldw_Server_API.app.api.v1.schemas.evaluation_recipe_schemas import (
+from tldw_Server_API.app.core.AuthNZ.settings import is_single_user_mode
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
+from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     ConfidenceSummary,
-    RecommendationSlot,
     RecipeManifest,
     RecipeRunRecord,
+    RecommendationSlot,
+    ReviewState,
 )
-from tldw_Server_API.app.api.v1.schemas.evaluation_schemas_unified import RunStatus
-from tldw_Server_API.app.core.AuthNZ.settings import is_single_user_mode
-from tldw_Server_API.app.core.AuthNZ.user_provider_secrets import (
-    decrypt_byok_payload,
-    encrypt_byok_payload,
-)
-from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import (
     build_dataset_content_hash,
     build_dataset_snapshot_ref,
@@ -34,6 +30,11 @@ from tldw_Server_API.app.core.Evaluations.recipes.registry import (
     get_builtin_recipe_registry,
 )
 from tldw_Server_API.app.core.Evaluations.recipes.reporting import RecipeRunReport
+from tldw_Server_API.app.core.Evaluations.run_state import RunStatus
+from tldw_Server_API.app.core.Provider_Credentials.user_provider_secrets import (
+    decrypt_byok_payload,
+    encrypt_byok_payload,
+)
 
 RECIPE_RUN_REUSE_ENTITY_TYPE = "recipe_run_reuse"
 RUN_CONFIG_ENCRYPTED_METADATA_KEY = "run_config_encrypted"
@@ -191,6 +192,14 @@ class RecipeRunsService:
                 if isinstance(input_value, str) and not input_value.strip():
                     errors.append(f"Dataset sample {index} input must not be empty.")
 
+        if recipe_id == "rag_retrieval_tuning" and dataset_mode == "unlabeled" and not errors:
+            review_payload["review_sample"] = recipe.resolve_review_sample(
+                resolved["samples"], review_payload, normalized_run_config or {},
+                lambda action_id, sample_id: self.db.get_approved_retrieval_review(
+                    action_id, sample_id, self.user_id or ""
+                ),
+            )
+
         result = {
             "valid": not errors,
             "errors": errors,
@@ -232,6 +241,9 @@ class RecipeRunsService:
             "dataset_content_hash": validation["dataset_content_hash"],
             "run_config": normalized_run_config,
         }
+        review_sample = validation.get("review_sample") or {}
+        if "judgments" in review_sample:
+            payload["review_sample"] = review_sample
         serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
         return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
@@ -315,10 +327,21 @@ class RecipeRunsService:
                 normalized_run_config
             )
 
+        review = validation_metadata.get("review_sample") or {}
+        review_state = ReviewState.NOT_REQUIRED
+        if "judgments" in review:
+            if review["status"] == "reviewed":
+                review_state = ReviewState.APPROVED
+            elif review["judgments"]:
+                review_state = ReviewState.IN_REVIEW
+            else:
+                review_state = ReviewState.NEEDS_REVIEW
+
         run_id = self.db.create_recipe_run(
             recipe_id=manifest.recipe_id,
             recipe_version=manifest.recipe_version,
             status=RunStatus.PENDING,
+            review_state=review_state,
             dataset_snapshot_ref=validation["dataset_snapshot_ref"],
             dataset_content_hash=validation["dataset_content_hash"],
             metadata=run_metadata,

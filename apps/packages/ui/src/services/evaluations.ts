@@ -32,6 +32,7 @@ export type EvaluationListResponse = {
   object?: "list"
   data: EvaluationSummary[]
   has_more?: boolean
+  next_cursor?: string | null
   first_id?: string | null
   last_id?: string | null
 }
@@ -75,20 +76,14 @@ export type EvaluationRateLimitStatus = {
     evaluations_per_minute: number
     evaluations_per_day: number | null
     tokens_per_day: number | null
-    cost_per_day: number
-    cost_per_month: number
   }
   usage: {
     evaluations_today: number
     tokens_today: number
-    cost_today: number
-    cost_month: number
   }
   remaining: {
     daily_evaluations: number | null
     daily_tokens: number | null
-    daily_cost: number
-    monthly_cost: number
   }
   reset_at: string
 }
@@ -116,6 +111,10 @@ export type CreateEvaluationPayload = {
   dataset_id?: string
   dataset?: DatasetSample[]
   metadata?: Record<string, any>
+}
+
+export type UpdateEvaluationPayload = Partial<Omit<CreateEvaluationPayload, "dataset_id">> & {
+  dataset_id?: string | null
 }
 
 export type CreateRunPayload = {
@@ -420,7 +419,7 @@ export async function getEvaluation(evalId: string) {
 
 export async function updateEvaluation(
   evalId: string,
-  payload: Partial<CreateEvaluationPayload>
+  payload: UpdateEvaluationPayload
 ) {
   return await apiSend<EvaluationDetail>({
     path: `/api/v1/evaluations/${encodeURIComponent(evalId)}` as any,

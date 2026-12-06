@@ -15,10 +15,10 @@ from tldw_Server_API.app.api.v1.API_Deps import Prompts_DB_Deps
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import flashcards, quizzes, service_prompts
+from tldw_Server_API.app.core import config_llm_providers
 from tldw_Server_API.app.core.AuthNZ import llm_provider_overrides
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
-from tldw_Server_API.app.core.Chat import chat_target_resolution
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import PromptsDatabase
 from tldw_Server_API.app.core.Flashcards import study_assistant
@@ -48,7 +48,7 @@ def context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleN
     # Supply healthy server settings while retaining actual target and policy resolution.
     monkeypatch.setattr(llm_provider_overrides, "_get_healthy_override_snapshot", lambda _provider="": {})
     monkeypatch.setattr(
-        chat_target_resolution, "load_and_log_configs", lambda: {"llm_api_settings": {"default_api": "openai"}}
+        config_llm_providers, "load_and_log_configs", lambda: {"llm_api_settings": {"default_api": "openai"}}
     )
     monkeypatch.setenv("DEFAULT_MODEL_OPENAI", "test-model")
     state = SimpleNamespace(owner=1, calls=[], reads=[], databases={}, prompts={}, paths={}, during_model=None)
@@ -56,8 +56,8 @@ def context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleN
         db = CharactersRAGDB(str(tmp_path / f"study-{owner}.db"), client_id="study-prompts-test")
         state.databases[owner] = db
         state.prompts[owner] = PromptsDatabase(tmp_path / f"prompts-{owner}.db", "study-prompts-test")
-        deck = db.add_deck("Biology")
-        card = db.add_flashcard({"deck_id": deck, "front": "What is a nephron?", "back": "Kidney functional unit."})
+        deck = db.flashcard_store.add_deck("Biology")
+        card = db.flashcard_store.add_flashcard({"deck_id": deck, "front": "What is a nephron?", "back": "Kidney functional unit."})
         quiz = db.create_quiz(name="Biology")
         question = db.create_question(
             quiz_id=quiz,

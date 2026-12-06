@@ -61,7 +61,7 @@ const SidepanelMemoryRouter: React.FC<{ children: React.ReactNode }> = ({
 
 export const SidepanelApp: React.FC = () => {
   const { direction, t } = useSidepanelInit({
-    titleDefaultValue: "tldw Assistant — Sidebar"
+    titleDefaultValue: "Sidebar | tldw"
   })
   const Router =
     platformConfig.routers.sidepanel === "hash"
@@ -71,7 +71,7 @@ export const SidepanelApp: React.FC = () => {
     <>
       {platformConfig.features.showQuickChatHelper && <QuickChatHelperButton />}
       {platformConfig.features.showKeyboardShortcutsModal && (
-        <PageHelpModalHost />
+        <PageHelpModalHost scope="sidepanel" />
       )}
     </>
   )
@@ -104,11 +104,7 @@ export const OptionsApp: React.FC = () => {
     }
   }, [i18n, i18n.resolvedLanguage])
 
-  useEffect(() => {
-    document.title = t("common:titles.options", {
-      defaultValue: "tldw Assistant — Options"
-    })
-  }, [t])
+  // OptionsRouteShell names the tab after the route (XP-19).
 
   return (
     <AppShell

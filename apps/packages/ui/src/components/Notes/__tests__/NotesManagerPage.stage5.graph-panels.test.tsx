@@ -1,6 +1,6 @@
 import React from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getDesignSystemState } from '@/design-system'
 import type { NotesGraphEdge, NotesGraphNode } from '@/services/note-graph-suggestions'
@@ -58,6 +58,8 @@ const {
     mockClearSetting: vi.fn()
   }
 })
+
+const mockGraphWorkspace = vi.hoisted(() => vi.fn())
 
 const registryLabels = vi.hoisted(() => ({
   unavailable: 'Registry Unavailable'
@@ -183,6 +185,14 @@ vi.mock('@/components/Notes/NotesListPanel', () => ({
   default: () => <div data-testid='notes-list-panel' />
 }))
 
+// The Graph view replaces the editor pane; a stub is enough to unmount it.
+vi.mock('@/components/Notes/NotesGraphWorkspace', () => ({
+  default: (props: Record<string, unknown>) => {
+    mockGraphWorkspace(props)
+    return <div data-testid='notes-graph-workspace' />
+  }
+}))
+
 const renderPage = () => {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -273,16 +283,16 @@ describe('NotesManagerPage graph stage 1 related/backlinks panels', () => {
     renderPage()
     await seedAndSaveNote()
 
-    const relatedList = await screen.findByTestId('notes-related-list')
+    const manualList = await screen.findByTestId('notes-manual-links-list')
     const backlinksList = await screen.findByTestId('notes-backlinks-list')
-    expect(within(relatedList).getByRole('button', { name: 'Linked note' })).toBeInTheDocument()
+    expect(within(manualList).getByRole('button', { name: 'Linked note' })).toBeInTheDocument()
     expect(within(backlinksList).getByRole('button', { name: 'Referencing note' })).toBeInTheDocument()
 
     const backlinksPanel = screen.getByTestId('notes-backlinks-heading').closest('div')
     expect(backlinksPanel).toHaveTextContent('Referencing note')
     expect(backlinksPanel).not.toHaveTextContent('Linked note')
 
-    fireEvent.click(within(relatedList).getByRole('button', { name: 'Linked note' }))
+    fireEvent.click(within(manualList).getByRole('button', { name: 'Linked note' }))
 
     await waitFor(() => {
       const called = mockBgRequest.mock.calls.some(([request]) => String(request?.path || '') === '/api/v1/notes/note-b')
@@ -341,10 +351,10 @@ describe('NotesManagerPage graph stage 1 related/backlinks panels', () => {
     renderPage()
     await seedAndSaveNote()
 
-    const relatedList = await screen.findByTestId('notes-related-list')
-    const linkedNoteChip = within(relatedList).getByTestId('notes-related-note-note-b')
+    const linkedNoteChip = await screen.findByTestId('notes-manual-link-e1')
     expect(linkedNoteChip).toHaveTextContent('Linked note')
     expect(linkedNoteChip).toHaveTextContent('Manual link')
+    const relatedList = await screen.findByTestId('notes-related-list')
     expect(relatedList).not.toHaveTextContent('web: media-77')
     expect(relatedList).not.toHaveTextContent('Note source:web:media-77')
 
@@ -398,12 +408,9 @@ describe('NotesManagerPage graph stage 1 related/backlinks panels', () => {
     renderPage()
     await seedAndSaveNote()
 
-    const relatedChip = await screen.findByTestId('notes-related-note-note-deleted')
-    expect(relatedChip).toHaveTextContent('Archived target')
-    expect(relatedChip).toHaveTextContent(registryLabels.unavailable)
-    expect(within(relatedChip).getByRole('button', { name: /Archived target/i })).toBeDisabled()
-
     const manualLinkChip = await screen.findByTestId('notes-manual-link-e_deleted')
+    // Listed once, as a manual link (NE-10).
+    expect(screen.queryByTestId('notes-related-note-note-deleted')).not.toBeInTheDocument()
     expect(manualLinkChip).toHaveTextContent('Archived target')
     expect(manualLinkChip).toHaveTextContent(registryLabels.unavailable)
     expect(vi.mocked(getDesignSystemState)).toHaveBeenCalledWith('unavailable')
@@ -412,7 +419,7 @@ describe('NotesManagerPage graph stage 1 related/backlinks panels', () => {
       .find((button) => button.getAttribute('aria-label')?.startsWith('Archived target'))
     expect(manualOpenButton).toBeDisabled()
 
-    fireEvent.click(within(relatedChip).getByRole('button', { name: /Archived target/i }))
+    fireEvent.click(manualOpenButton!)
     await waitFor(() => {
       const openedDeletedTarget = mockBgRequest.mock.calls.some(
         ([request]) => String(request?.path || '') === '/api/v1/notes/note-deleted'
@@ -454,7 +461,7 @@ describe('NotesManagerPage graph stage 1 related/backlinks panels', () => {
             { id: 'note-a', type: 'note', label: 'Graph seed note' },
             { id: 'note-b', type: 'note', label: 'Linked note' }
           ],
-          edges: [{ id: 'e1', source: 'note-a', target: 'note-b', type: 'manual', directed: false }]
+          edges: [{ id: 'e1', source: 'note-a', target: 'note-b', type: 'wikilink', directed: true }]
         }
       }
       if (path === '/api/v1/notes/note-b' && method === 'GET') {
@@ -488,6 +495,273 @@ describe('NotesManagerPage graph stage 1 related/backlinks panels', () => {
           String(request?.method || '').toUpperCase() === 'PUT'
       )
       expect(putCalled).toBe(true)
+    })
+  })
+
+  it('lists a manual link once in Connections (NE-10)', async () => {
+    mockBgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
+      const path = String(request.path || '')
+      const method = String(request.method || 'GET').toUpperCase()
+      if (path.startsWith('/api/v1/notes/?')) {
+        return { items: [], pagination: { total_items: 0, total_pages: 1 } }
+      }
+      if (path === '/api/v1/notes/' && method === 'POST') {
+        return { id: 'note-a', version: 1, last_modified: '2026-02-18T10:00:00.000Z' }
+      }
+      if (path === '/api/v1/notes/note-a' && method === 'GET') {
+        return {
+          id: 'note-a',
+          title: 'Graph seed note',
+          content: 'Seed content',
+          metadata: { keywords: [] },
+          version: 1,
+          last_modified: '2026-02-18T10:00:00.000Z'
+        }
+      }
+      if (path.startsWith('/api/v1/notes/note-a/neighbors')) {
+        return {
+          nodes: [
+            { id: 'note-a', type: 'note', label: 'Graph seed note' },
+            { id: 'note-b', type: 'note', label: 'My first note' }
+          ],
+          edges: [{ id: 'e1', source: 'note-a', target: 'note-b', type: 'manual', directed: false }]
+        }
+      }
+      return {}
+    })
+
+    renderPage()
+    await seedAndSaveNote()
+
+    const panels = await screen.findByTestId('notes-graph-relation-panels')
+    await within(panels).findByTestId('notes-manual-link-e1')
+    expect(within(panels).getAllByRole('button', { name: 'My first note' })).toHaveLength(1)
+    // No "No related notes yet." under a link that is right there.
+    expect(screen.queryByTestId('notes-related-empty')).not.toBeInTheDocument()
+    // AX-14: Connections sits under the note title's h2.
+    expect(
+      within(screen.getByTestId('notes-section-connections')).getByRole('heading', {
+        level: 3,
+        name: /^Connections/
+      })
+    ).toBeInTheDocument()
+  })
+
+  it('lists an incoming manual link once and keeps the [[link]] to a manually linked note (NE-10)', async () => {
+    mockBgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
+      const path = String(request.path || '')
+      const method = String(request.method || 'GET').toUpperCase()
+      if (path.startsWith('/api/v1/notes/?')) {
+        return { items: [], pagination: { total_items: 0, total_pages: 1 } }
+      }
+      if (path === '/api/v1/notes/' && method === 'POST') {
+        return { id: 'note-a', version: 1, last_modified: '2026-02-18T10:00:00.000Z' }
+      }
+      if (path === '/api/v1/notes/note-a' && method === 'GET') {
+        return {
+          id: 'note-a',
+          title: 'Graph seed note',
+          content: 'Seed content',
+          metadata: { keywords: [] },
+          version: 1,
+          last_modified: '2026-02-18T10:00:00.000Z'
+        }
+      }
+      if (path.startsWith('/api/v1/notes/note-a/neighbors')) {
+        return {
+          nodes: [
+            { id: 'note-a', type: 'note', label: 'Graph seed note' },
+            { id: 'note-b', type: 'note', label: 'Incoming note' },
+            { id: 'note-c', type: 'note', label: 'Both ways note' }
+          ],
+          edges: [
+            // Someone linked note-b to this note by hand, one way.
+            { id: 'e-in', source: 'note-b', target: 'note-a', type: 'manual', directed: true },
+            // note-c is linked by hand and by a [[link]] in this note.
+            { id: 'e-manual-c', source: 'note-a', target: 'note-c', type: 'manual', directed: false },
+            { id: 'e-wiki-c', source: 'note-a', target: 'note-c', type: 'wikilink', directed: true }
+          ]
+        }
+      }
+      return {}
+    })
+
+    renderPage()
+    await seedAndSaveNote()
+
+    const panels = await screen.findByTestId('notes-graph-relation-panels')
+    const incoming = await within(panels).findByTestId('notes-manual-link-e-in')
+    // Once, on the row that can remove it, and still marked as incoming.
+    expect(within(panels).getAllByRole('button', { name: 'Incoming note' })).toHaveLength(1)
+    expect(incoming).toHaveTextContent('Manual backlink')
+    expect(screen.queryByTestId('notes-backlinks-list')).not.toBeInTheDocument()
+
+    // The [[link]] to note-c still shows under Related, beside its manual link.
+    expect(within(panels).getByTestId('notes-manual-link-e-manual-c')).toHaveTextContent('Both ways note')
+    const related = within(panels).getByTestId('notes-related-note-note-c')
+    expect(related).toHaveTextContent('Note link')
+  })
+
+  it('keeps Connections open when opening another note from it (NE-10)', async () => {
+    const noteRecord = (id: string, title: string) => ({
+      id,
+      title,
+      content: `${title} body`,
+      metadata: { keywords: [] },
+      version: 1,
+      last_modified: '2026-02-18T10:00:00.000Z'
+    })
+    mockBgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
+      const path = String(request.path || '')
+      const method = String(request.method || 'GET').toUpperCase()
+      if (path.startsWith('/api/v1/notes/?')) {
+        return { items: [], pagination: { total_items: 0, total_pages: 1 } }
+      }
+      if (path === '/api/v1/notes/' && method === 'POST') {
+        return { id: 'note-a', version: 1, last_modified: '2026-02-18T10:00:00.000Z' }
+      }
+      if (path === '/api/v1/notes/note-a' && method === 'GET') return noteRecord('note-a', 'Graph seed note')
+      if (path === '/api/v1/notes/note-b' && method === 'GET') return noteRecord('note-b', 'Linked note')
+      if (path.startsWith('/api/v1/notes/note-a/neighbors')) {
+        return {
+          nodes: [
+            { id: 'note-a', type: 'note', label: 'Graph seed note' },
+            { id: 'note-b', type: 'note', label: 'Linked note' }
+          ],
+          edges: [{ id: 'e1', source: 'note-a', target: 'note-b', type: 'wikilink', directed: true }]
+        }
+      }
+      if (path.startsWith('/api/v1/notes/note-b/neighbors')) {
+        return {
+          nodes: [
+            { id: 'note-b', type: 'note', label: 'Linked note' },
+            { id: 'note-a', type: 'note', label: 'Graph seed note' }
+          ],
+          edges: [{ id: 'e1', source: 'note-a', target: 'note-b', type: 'wikilink', directed: true }]
+        }
+      }
+      return {}
+    })
+
+    renderPage()
+    await seedAndSaveNote()
+
+    const relatedList = await screen.findByTestId('notes-related-list')
+    fireEvent.click(within(relatedList).getByRole('button', { name: 'Linked note' }))
+
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText('Title')).toHaveValue('Linked note')
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('notes-section-connections-toggle')).toHaveAttribute(
+        'aria-expanded',
+        'true'
+      )
+    })
+    const backlinksList = await screen.findByTestId('notes-backlinks-list')
+    expect(within(backlinksList).getByRole('button', { name: 'Graph seed note' })).toBeInTheDocument()
+  })
+
+  it('keeps Connections open after a visit to the Graph view (NE-10)', async () => {
+    mockBgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
+      const path = String(request.path || '')
+      const method = String(request.method || 'GET').toUpperCase()
+      if (path.startsWith('/api/v1/notes/?')) {
+        return { items: [], pagination: { total_items: 0, total_pages: 1 } }
+      }
+      if (path === '/api/v1/notes/' && method === 'POST') {
+        return { id: 'note-a', version: 1, last_modified: '2026-02-18T10:00:00.000Z' }
+      }
+      if (path === '/api/v1/notes/note-a' && method === 'GET') {
+        return {
+          id: 'note-a',
+          title: 'Graph seed note',
+          content: 'Seed content',
+          metadata: { keywords: [] },
+          version: 1,
+          last_modified: '2026-02-18T10:00:00.000Z'
+        }
+      }
+      if (path.startsWith('/api/v1/notes/note-a/neighbors')) {
+        return {
+          nodes: [
+            { id: 'note-a', type: 'note', label: 'Graph seed note' },
+            { id: 'note-b', type: 'note', label: 'Linked note' }
+          ],
+          edges: [{ id: 'e1', source: 'note-a', target: 'note-b', type: 'wikilink', directed: true }]
+        }
+      }
+      return {}
+    })
+
+    renderPage()
+    // Opens Connections on the saved note.
+    await seedAndSaveNote()
+    await screen.findByTestId('notes-related-list')
+
+    fireEvent.click(screen.getByTestId('notes-view-mode-graph'))
+    await screen.findByTestId('notes-graph-workspace')
+    fireEvent.click(screen.getByTestId('notes-view-mode-list'))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('notes-section-connections-toggle')).toHaveAttribute(
+        'aria-expanded',
+        'true'
+      )
+    })
+    expect(await screen.findByTestId('notes-related-list')).toHaveTextContent('Linked note')
+  })
+
+  it('previews the open note in Graph and opens it in the editor from there (NL-11)', async () => {
+    mockBgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
+      const path = String(request.path || '')
+      const method = String(request.method || 'GET').toUpperCase()
+      if (path.startsWith('/api/v1/notes/?')) {
+        return { items: [], pagination: { total_items: 0, total_pages: 1 } }
+      }
+      if (path === '/api/v1/notes/' && method === 'POST') {
+        return { id: 'note-a', version: 1, last_modified: '2026-02-18T10:00:00.000Z' }
+      }
+      if (path === '/api/v1/notes/note-a' && method === 'GET') {
+        return {
+          id: 'note-a',
+          title: 'Graph seed note',
+          content: 'Seed content',
+          metadata: { keywords: [] },
+          version: 1,
+          last_modified: '2026-02-18T10:00:00.000Z'
+        }
+      }
+      return {}
+    })
+
+    renderPage()
+    await seedAndSaveNote()
+    fireEvent.click(screen.getByTestId('notes-view-mode-graph'))
+    await screen.findByTestId('notes-graph-workspace')
+
+    const props = mockGraphWorkspace.mock.calls.at(-1)?.[0] as {
+      notePreview: { noteId: string; title: string; content: string } | null
+      onOpenInEditor: (noteId: string) => void
+      tagOptions: string[]
+    }
+    expect(props.notePreview).toEqual(
+      expect.objectContaining({ noteId: 'note-a', title: 'Graph seed note', content: 'Seed content' })
+    )
+    expect(Array.isArray(props.tagOptions)).toBe(true)
+
+    act(() => props.onOpenInEditor('note-a'))
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('notes-graph-workspace')).not.toBeInTheDocument()
+    })
+    expect(screen.getByPlaceholderText('Title')).toHaveValue('Graph seed note')
+    expect(screen.getByTestId('notes-view-mode-list')).toHaveAttribute('aria-pressed', 'true')
+    // Keyboard focus follows the reader into the editor (NL-11 review).
+    await waitFor(() => {
+      expect(
+        screen.getByPlaceholderText('Write your note here... (Markdown supported)')
+      ).toHaveFocus()
     })
   })
 

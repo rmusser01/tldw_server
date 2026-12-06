@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.chacha import schema_sql
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, SchemaError
 
 pytestmark = pytest.mark.unit
@@ -445,6 +446,7 @@ def test_sqlite_v63_to_v64_upgrade_creates_graph_suggestion_schema(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db_path = tmp_path / "chacha-v63-upgrade.sqlite"
+    monkeypatch.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 64)
     base = _prepare_v63_database(db_path)
     base.close_all_connections()
     upgraded = _initialize(db_path)
@@ -483,7 +485,7 @@ def test_sqlite_v64_failure_rolls_back_partial_ddl_and_preserves_v63(
 
     try:
         monkeypatch.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 64)
-        monkeypatch.setattr(CharactersRAGDB, "_MIGRATION_SQL_V63_TO_V64", injected_sql)
+        monkeypatch.setattr(schema_sql, "_MIGRATION_SQL_V63_TO_V64", injected_sql)
 
         with pytest.raises(SchemaError, match="Notes graph suggestion v64 SQLite migration failed"):
             db._initialize_schema_sqlite()

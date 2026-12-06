@@ -218,7 +218,7 @@ export const historyUrl = (base: string, id = 'h1-source') => `${base}?historySe
 export async function review(page: Page) {
   await expect(page.getByRole('button', { name: 'Review conversation history', exact: true })).toBeVisible({ timeout: 20000 })
   await page.getByRole('button', { name: 'Review conversation history', exact: true }).click()
-  await expect(page.getByRole('list', { name: 'Complete source messages' })).toBeVisible()
+  await expect(page.getByRole('list', { name: 'All messages in this chat' })).toBeVisible()
   await page.screenshot({ path: test.info().outputPath('selected-history-review.png') })
 }
 
@@ -241,7 +241,7 @@ export async function forkAt(page: Page, id: string) {
   const card = page.locator(`[data-testid="chat-message"][data-message-id="${id}"]`)
   await card.hover()
   await card.getByRole('button', { name: 'More actions', exact: true }).click()
-  await page.getByRole('button', { name: /New Branch/i }).click()
+  await page.getByRole('menuitem', { name: /New Branch/i }).click()
 }
 
 export async function localForkAndSend(page: Page, server: Awaited<ReturnType<typeof startHistoryServer>>) {
@@ -291,10 +291,12 @@ export async function legacyBoundaries(page: Page) {
   await page.reload()
   expect((await readStore(page, 'historySelections')).some(row => row.client_session_id !== 'fixture-origin' && row.view.cursor.kind === 'before_message' && row.view.cursor.message_id === 'h1-user')).toBe(true)
   await expect(page.getByText('H1 original question', { exact: true })).toHaveCount(0)
-  await page.getByRole('button', { name: 'Use no prior messages', exact: true }).click()
+  // CC-04: starting fresh is a choice inside the review.
+  await review(page)
+  await page.getByRole('button', { name: 'Start fresh', exact: true }).click()
   await expect.poll(async () => (await readStore(page, 'historySelections')).some(row => row.client_session_id !== 'fixture-origin' && row.view.cursor.kind === 'empty')).toBe(true)
   await page.reload()
-  await expect(page.getByRole('button', { name: 'Use no prior messages', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Restore all', exact: true })).toBeVisible()
   expect((await readStore(page, 'historySelections')).some(row => row.client_session_id !== 'fixture-origin' && row.view.cursor.kind === 'empty')).toBe(true)
   expect((await readStore(page, 'messages')).length).toBe(3)
 }
@@ -348,8 +350,8 @@ export async function abortLocalFork(page: Page) {
 
 export async function largeLegacyReview(page: Page, fullTip = false, bubble = false) {
   await review(page)
-  await expect(page.getByText('Complete source / included path: 20001 / 20001', { exact: true })).toBeVisible()
-  const list = page.getByRole('list', { name: 'Complete source messages' })
+  await expect(page.getByText('20001 of 20001 messages included', { exact: true })).toBeVisible()
+  const list = page.getByRole('list', { name: 'All messages in this chat' })
   expect(await list.getByRole('listitem').count()).toBeLessThan(30)
   await list.evaluate(element => { element.scrollTop = element.scrollHeight })
   await expect(page.locator('[data-history-message-id="legacy-20000"]')).toBeVisible()
@@ -364,13 +366,14 @@ export async function largeLegacyReview(page: Page, fullTip = false, bubble = fa
   expect(projection.ordered_path_ids).not.toContain('legacy-20000')
   expect((await readStore(page, 'messages'))).toHaveLength(20001)
   if (fullTip) {
+    // The message log sits inside the transcript's scroller (AX-11).
     const transcript = page.getByRole('log', { name: 'Chat messages' })
-    await transcript.evaluate(element => { element.scrollTop = element.scrollHeight })
+    await transcript.evaluate(element => { const scroller = element.closest('.overflow-y-auto') ?? element; scroller.scrollTop = scroller.scrollHeight })
     await expect(page.locator('[data-message-id="legacy-19999"][data-testid="chat-message"]')).toBeVisible()
     expect(await page.getByTestId('chat-message').count()).toBeLessThan(100)
     await page.reload()
     await expect(page.getByTestId('chat-message').first()).toBeVisible()
-    await transcript.evaluate(element => { element.scrollTop = element.scrollHeight })
+    await transcript.evaluate(element => { const scroller = element.closest('.overflow-y-auto') ?? element; scroller.scrollTop = scroller.scrollHeight })
     await expect(page.locator('[data-message-id="legacy-19999"][data-testid="chat-message"]')).toBeVisible()
     await page.keyboard.press('Control+f')
     await page.getByPlaceholder('Search messages in this conversation').fill('Legacy row 12345')
@@ -381,7 +384,8 @@ export async function largeLegacyReview(page: Page, fullTip = false, bubble = fa
     const assertEditorFits = async () => {
       const bounds = await editor.evaluate(element => {
         const form = element.closest('form')!
-        const parent = document.querySelector('[role="log"][aria-label="Chat messages"]')!
+        // The log holds the message rows; its scroller is the scrollport (AX-11).
+        const parent = document.querySelector('[role="log"][aria-label="Chat messages"]')!.closest('.overflow-y-auto')!
         const box = (node: Element) => { const r = node.getBoundingClientRect(); return { left: r.left, right: r.right, width: r.width } }
         return { scrollport: box(parent), elements: [element, form, ...form.querySelectorAll('button')].map(node => ({ name: node.tagName === 'BUTTON' ? node.textContent : node.tagName, ...box(node) })) }
       })
@@ -393,7 +397,7 @@ export async function largeLegacyReview(page: Page, fullTip = false, bubble = fa
     }
     const sourceBefore = await readStore(page, 'messages')
     await editor.fill('UNSAVED REVIEW DRAFT')
-    await transcript.evaluate(element => { element.scrollTop = element.scrollHeight })
+    await transcript.evaluate(element => { const scroller = element.closest('.overflow-y-auto') ?? element; scroller.scrollTop = scroller.scrollHeight })
     await expect(page.locator('[data-message-id="legacy-19999"][data-testid="chat-message"]')).toBeVisible()
     expect(await page.getByTestId('chat-message').count()).toBeLessThan(100)
     await page.getByPlaceholder('Search messages in this conversation').fill('Legacy row 42')
@@ -409,7 +413,7 @@ export async function largeLegacyReview(page: Page, fullTip = false, bubble = fa
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('tldw:timeline-action', { detail: { action: 'edit', historyId: 'h1-source', messageId: 'legacy-42' } })))
     if (bubble) await expect(page.locator('[data-message-id="legacy-42"] .message-bubble textarea')).toBeVisible()
     await editor.fill('CANCEL ONLY THIS DRAFT')
-    await transcript.evaluate(element => { element.scrollTop = element.scrollHeight })
+    await transcript.evaluate(element => { const scroller = element.closest('.overflow-y-auto') ?? element; scroller.scrollTop = scroller.scrollHeight })
     await expect(page.locator('[data-message-id="legacy-19999"][data-testid="chat-message"]')).toBeVisible()
     await page.getByPlaceholder('Search messages in this conversation').fill('UNSAVED REVIEW')
     await expect(editor).toBeVisible()
@@ -422,7 +426,7 @@ export async function largeLegacyReview(page: Page, fullTip = false, bubble = fa
     await page.locator('[data-message-id="legacy-42"]').getByRole('button', { name: 'Cancel', exact: true }).click()
     await expect(editor).toHaveCount(0)
     expect((await readStore(page, 'messages')).find(row => row.id === 'legacy-42').content).toBe('UNSAVED REVIEW DRAFT')
-    await transcript.evaluate(element => { element.scrollTop = element.scrollHeight })
+    await transcript.evaluate(element => { const scroller = element.closest('.overflow-y-auto') ?? element; scroller.scrollTop = scroller.scrollHeight })
     await expect(page.locator('[data-message-id="legacy-19999"][data-testid="chat-message"]')).toBeVisible()
     await expect(page.locator('[data-message-id="legacy-42"]')).toHaveCount(0)
     if (bubble) {
@@ -776,7 +780,7 @@ export async function qualifyChildIsolation(page: Page, server: Awaited<ReturnTy
   const answerCard = page.locator(`[data-message-id="${answer.id}"]`)
   await answerCard.hover()
   await answerCard.getByRole('button', { name: 'More actions', exact: true }).click()
-  await page.getByRole('button', { name: 'Delete', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Delete', exact: true }).click()
   await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click()
   await expect.poll(async () => (await readStore(page, 'messages')).some(row => row.id === answer.id)).toBe(false)
   await page.reload()
@@ -837,14 +841,14 @@ export async function uncertainNativeCharacterSend(page: Page, server: Awaited<R
  await selectNativeCharacter(page)
  await page.getByTestId('chat-input').fill('Uncertain native character question')
  await page.getByRole('button', { name: 'Send message', exact: true }).click()
- await expect(page.getByText('Turn needs review', { exact: true })).toBeVisible()
+ await expect(page.getByText(/^(No reply to this message|Reply not saved|Reply not confirmed)$/)).toBeVisible()
  const pending = () => readStore(page, 'historySelections').then(rows => rows.flatMap(row => Object.values(row.pending_turns || {})))
  await expect.poll(async () => (await pending()).length).toBe(1)
  const original = await pending()
  expect(server.nativeChats.get('native-child-1')).toHaveLength(2)
  expect((await readStore(page, 'historySelections')).some(row => row.conversation_id === 'native-child-1' && row.view.cursor.kind === 'empty')).toBe(true)
  await page.reload()
- await expect(page.getByText('Turn needs review', { exact: true })).toBeVisible()
+ await expect(page.getByText(/^(No reply to this message|Reply not saved|Reply not confirmed)$/)).toBeVisible()
  expect(await pending()).toEqual(original)
  expect(server.requests.filter(row => row.method === 'POST' && row.path.endsWith('/chat/completions'))).toHaveLength(1)
  await page.screenshot({ path: test.info().outputPath('native-character-uncertain.png'), fullPage: true })

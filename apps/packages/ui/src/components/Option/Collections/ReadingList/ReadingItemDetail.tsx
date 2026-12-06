@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import DOMPurify from "dompurify"
 import {
   Button,
@@ -41,16 +41,24 @@ interface ReadingItemDetailProps {
   onRefresh?: () => void
 }
 
-export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
-  onRefresh
-}) => {
+export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = (props) => {
+  const selectedItemId = useCollectionsStore((s) => s.selectedItemId)
+  const open = useCollectionsStore((s) => s.itemDetailOpen)
+  const visit = useCollectionsStore((s) => s.itemDetailVisit)
+  if (!open || !selectedItemId) return null
+  return <ReadingItemVisit key={visit} {...props} selectedItemId={selectedItemId} visit={visit} />
+}
+
+function ReadingItemVisit({
+  onRefresh,
+  selectedItemId,
+  visit
+}: ReadingItemDetailProps & { selectedItemId: string; visit: number }) {
   const { t } = useTranslation(["collections", "common"])
   const api = useTldwApiClient()
 
-  const selectedItemId = useCollectionsStore((s) => s.selectedItemId)
   const currentItem = useCollectionsStore((s) => s.currentItem)
   const currentItemLoading = useCollectionsStore((s) => s.currentItemLoading)
-  const itemDetailOpen = useCollectionsStore((s) => s.itemDetailOpen)
   const readingNoteLinksEnabled = useCollectionsStore((s) => s.readingNoteLinksEnabled)
 
   const setCurrentItem = useCollectionsStore((s) => s.setCurrentItem)
@@ -97,31 +105,51 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
   const contentRef = useRef<HTMLDivElement | null>(null)
   const notesAutosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastEditedItemId = useRef<string | null>(null)
+  const mounted = useRef(false)
+  const discardPrompt = useRef<ReturnType<typeof Modal.confirm> | null>(null)
+
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      discardPrompt.current?.destroy()
+    }
+  }, [])
+
+  const isCurrentVisit = useCallback(() => {
+    const state = useCollectionsStore.getState()
+    return mounted.current && state.itemDetailOpen && state.itemDetailVisit === visit
+  }, [visit])
 
   // Fetch item details
   useEffect(() => {
-    if (!selectedItemId || !itemDetailOpen) return
+    let active = true
 
     const fetchItem = async () => {
       setCurrentItemLoading(true)
       try {
         const item = await api.getReadingItem(selectedItemId)
+        if (!active || !isCurrentVisit()) return
         setCurrentItem(item)
         setNotesValue(item.notes || "")
         setNotesDirty(false)
         setNotesSaveState("idle")
       } catch (error: any) {
+        if (!active || !isCurrentVisit()) return
         message.error(error?.message || "Failed to load article details")
         closeItemDetail()
       } finally {
-        setCurrentItemLoading(false)
+        if (active && isCurrentVisit()) setCurrentItemLoading(false)
       }
     }
 
     fetchItem()
+    return () => {
+      active = false
+    }
   }, [
     selectedItemId,
-    itemDetailOpen,
+    isCurrentVisit,
     api,
     setCurrentItem,
     setCurrentItemLoading,
@@ -129,30 +157,25 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
   ])
 
   const fetchItemHighlights = useCallback(async () => {
-    if (!selectedItemId || !itemDetailOpen) return
     setItemHighlightsLoading(true)
     setItemHighlightsError(null)
     try {
       const highlights = await api.getHighlights(selectedItemId)
-      const enriched = highlights.map((highlight: any) => ({
-        ...highlight,
-        item_title: highlight.item_title || currentItem?.title
-      }))
-      setItemHighlights(enriched)
+      setItemHighlights(highlights)
     } catch (error: any) {
       const errorMsg = error?.message || "Failed to load highlights"
       setItemHighlightsError(errorMsg)
     } finally {
       setItemHighlightsLoading(false)
     }
-  }, [api, selectedItemId, itemDetailOpen, currentItem?.title])
+  }, [api, selectedItemId])
 
   useEffect(() => {
     fetchItemHighlights()
   }, [fetchItemHighlights])
 
   const fetchLinkedNotes = useCallback(async () => {
-    if (!selectedItemId || !itemDetailOpen || !readingNoteLinksEnabled) {
+    if (!readingNoteLinksEnabled) {
       setLinkedNotes([])
       return
     }
@@ -161,6 +184,7 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
       const links = await api.listReadingItemNoteLinks(selectedItemId)
       setLinkedNotes(links)
     } catch (error: any) {
+      if (!isCurrentVisit()) return
       const errorMsg = error?.message || "Failed to load linked notes"
       if (errorMsg.includes("reading_note_links_disabled")) {
         setReadingNoteLinksEnabled(false)
@@ -171,7 +195,7 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
     } finally {
       setLinkedNotesLoading(false)
     }
-  }, [api, itemDetailOpen, readingNoteLinksEnabled, selectedItemId, setReadingNoteLinksEnabled])
+  }, [api, isCurrentVisit, readingNoteLinksEnabled, selectedItemId, setReadingNoteLinksEnabled])
 
   useEffect(() => {
     void fetchLinkedNotes()
@@ -247,9 +271,8 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
       setNotesSaveState("saving")
       try {
         await api.updateReadingItem(currentItem.id, { notes: notesValue })
-        const updated = { ...currentItem, notes: notesValue }
-        setCurrentItem(updated)
-        updateItemInList(currentItem.id, { notes: notesValue })
+        updateItemInList(currentItem.id, { notes: notesValue }, isCurrentVisit())
+        if (!isCurrentVisit()) return false
         setNotesDirty(false)
         setNotesSaveState("saved")
         if (showSuccess) {
@@ -257,6 +280,7 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
         }
         return true
       } catch (error: any) {
+        if (!isCurrentVisit()) return false
         setNotesSaveState("error")
         message.error(error?.message || "Failed to save notes")
         return false
@@ -264,7 +288,7 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
         setNotesSaving(false)
       }
     },
-    [api, currentItem, notesValue, setCurrentItem, t, updateItemInList]
+    [api, currentItem, isCurrentVisit, notesValue, t, updateItemInList]
   )
 
   useEffect(() => {
@@ -322,6 +346,7 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
           note: updated.note,
           state: updated.state
         })
+        if (!isCurrentVisit()) return
         message.success(t("collections:highlights.updated", "Highlight updated"))
       } else {
         const created = await api.createHighlight({
@@ -335,11 +360,12 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
           : { ...created, item_title: currentItem.title }
         setItemHighlights((prev) => [normalized, ...prev])
         addHighlight(normalized)
+        if (!isCurrentVisit()) return
         message.success(t("collections:highlights.created", "Highlight created"))
       }
       clearSelectionDraft()
     } catch (error: any) {
-      message.error(error?.message || "Failed to save highlight")
+      if (isCurrentVisit()) message.error(error?.message || "Failed to save highlight")
     } finally {
       setHighlightSaving(false)
     }
@@ -348,6 +374,7 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
     api,
     clearSelectionDraft,
     currentItem,
+    isCurrentVisit,
     selectedColor,
     selectedMatchId,
     selectedNote,
@@ -363,14 +390,15 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
       await api.deleteHighlight(selectedMatchId)
       setItemHighlights((prev) => prev.filter((highlight) => highlight.id !== selectedMatchId))
       removeHighlight(selectedMatchId)
+      if (!isCurrentVisit()) return
       message.success(t("collections:highlights.deleted", "Highlight deleted"))
       clearSelectionDraft()
     } catch (error: any) {
-      message.error(error?.message || "Failed to delete highlight")
+      if (isCurrentVisit()) message.error(error?.message || "Failed to delete highlight")
     } finally {
       setHighlightDeleteLoading(false)
     }
-  }, [api, clearSelectionDraft, removeHighlight, selectedMatchId, t])
+  }, [api, clearSelectionDraft, isCurrentVisit, removeHighlight, selectedMatchId, t])
 
   const notesSaveStateLabel = useMemo(() => {
     if (!editingNotes) return null
@@ -396,13 +424,14 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
     }
     void (async () => {
       const saved = await saveNotes(false)
+      if (!isCurrentVisit()) return
       if (saved) {
         closeItemDetail()
         setEditingNotes(false)
         clearSelectionDraft()
         return
       }
-      Modal.confirm({
+      discardPrompt.current = Modal.confirm({
         title: t("collections:reading.notesDiscardConfirmTitle", "Discard unsaved notes?"),
         content: t(
           "collections:reading.notesDiscardConfirmMessage",
@@ -412,6 +441,7 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
         okButtonProps: { danger: true },
         cancelText: t("common:cancel", "Cancel"),
         onOk: () => {
+          if (!isCurrentVisit()) return
           closeItemDetail()
           setEditingNotes(false)
           clearSelectionDraft()
@@ -420,6 +450,7 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
     })()
   }, [
     clearNotesAutosaveTimer,
+    isCurrentVisit,
     editingNotes,
     notesDirty,
     closeItemDetail,
@@ -435,15 +466,13 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
       await api.updateReadingItem(currentItem.id, {
         favorite: !currentItem.favorite
       })
-      const updated = { ...currentItem, favorite: !currentItem.favorite }
-      setCurrentItem(updated)
-      updateItemInList(currentItem.id, { favorite: updated.favorite })
+      updateItemInList(currentItem.id, { favorite: !currentItem.favorite }, isCurrentVisit())
     } catch (error: any) {
-      message.error(error?.message || "Failed to update favorite status")
+      if (isCurrentVisit()) message.error(error?.message || "Failed to update favorite status")
     } finally {
       setActionLoading(false)
     }
-  }, [api, currentItem, setCurrentItem, updateItemInList])
+  }, [api, currentItem, isCurrentVisit, updateItemInList])
 
   const handleStatusChange = useCallback(
     async (newStatus: ReadingStatus) => {
@@ -451,21 +480,20 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
       setActionLoading(true)
       try {
         await api.updateReadingItem(currentItem.id, { status: newStatus })
-        const updated = { ...currentItem, status: newStatus }
-        setCurrentItem(updated)
-        updateItemInList(currentItem.id, { status: newStatus })
+        updateItemInList(currentItem.id, { status: newStatus }, isCurrentVisit())
+        if (!isCurrentVisit()) return
         message.success(
           t("collections:reading.statusUpdated", "Status updated to {{status}}", {
             status: newStatus
           })
         )
       } catch (error: any) {
-        message.error(error?.message || "Failed to update status")
+        if (isCurrentVisit()) message.error(error?.message || "Failed to update status")
       } finally {
         setActionLoading(false)
       }
     },
-    [api, currentItem, setCurrentItem, updateItemInList, t]
+    [api, currentItem, isCurrentVisit, updateItemInList, t]
   )
 
   const handleTagsChange = useCallback(
@@ -473,14 +501,12 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
       if (!currentItem) return
       try {
         await api.updateReadingItem(currentItem.id, { tags })
-        const updated = { ...currentItem, tags }
-        setCurrentItem(updated)
-        updateItemInList(currentItem.id, { tags })
+        updateItemInList(currentItem.id, { tags }, isCurrentVisit())
       } catch (error: any) {
-        message.error(error?.message || "Failed to update tags")
+        if (isCurrentVisit()) message.error(error?.message || "Failed to update tags")
       }
     },
-    [api, currentItem, setCurrentItem, updateItemInList]
+    [api, currentItem, isCurrentVisit, updateItemInList]
   )
 
   const handleSaveNotes = useCallback(async () => {
@@ -500,10 +526,12 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
     setLinkingNote(true)
     try {
       await api.linkReadingItemToNote(currentItem.id, noteId)
+      if (!isCurrentVisit()) return
       setLinkNoteId("")
       await fetchLinkedNotes()
-      message.success(t("collections:reading.linkedNotes.linked", "Note linked"))
+      if (isCurrentVisit()) message.success(t("collections:reading.linkedNotes.linked", "Note linked"))
     } catch (error: any) {
+      if (!isCurrentVisit()) return
       const errorMsg = error?.message || "Failed to link note"
       if (errorMsg.includes("reading_note_links_disabled")) {
         setReadingNoteLinksEnabled(false)
@@ -518,6 +546,7 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
     api,
     currentItem,
     fetchLinkedNotes,
+    isCurrentVisit,
     linkNoteId,
     setReadingNoteLinksEnabled,
     t
@@ -529,9 +558,11 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
       setUnlinkingNoteId(noteId)
       try {
         await api.unlinkReadingItemNote(currentItem.id, noteId)
+        if (!isCurrentVisit()) return
         setLinkedNotes((prev) => prev.filter((link) => link.note_id !== noteId))
         message.success(t("collections:reading.linkedNotes.unlinked", "Note unlinked"))
       } catch (error: any) {
+        if (!isCurrentVisit()) return
         const errorMsg = error?.message || "Failed to unlink note"
         if (errorMsg.includes("reading_note_links_disabled")) {
           setReadingNoteLinksEnabled(false)
@@ -543,7 +574,7 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
         setUnlinkingNoteId(null)
       }
     },
-    [api, currentItem, setReadingNoteLinksEnabled, t]
+    [api, currentItem, isCurrentVisit, setReadingNoteLinksEnabled, t]
   )
 
   const handleSummarize = useCallback(async () => {
@@ -551,47 +582,50 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
     setSummarizing(true)
     try {
       const result = await api.summarizeReadingItem(currentItem.id)
-      const updated = { ...currentItem, summary: result.summary }
-      setCurrentItem(updated)
+      updateItemInList(currentItem.id, { summary: result.summary }, isCurrentVisit())
+      if (!isCurrentVisit()) return
       message.success(t("collections:reading.summarized", "Summary generated"))
     } catch (error: any) {
-      message.error(error?.message || "Failed to generate summary")
+      if (isCurrentVisit()) message.error(error?.message || "Failed to generate summary")
     } finally {
       setSummarizing(false)
     }
-  }, [api, currentItem, setCurrentItem, t])
+  }, [api, currentItem, isCurrentVisit, t, updateItemInList])
 
   const handleGenerateTts = useCallback(async () => {
     if (!currentItem) return
     setGeneratingTts(true)
     try {
       const result = await api.generateReadingItemTts(currentItem.id)
-      const updated = { ...currentItem, tts_audio_url: result.audio_url }
-      setCurrentItem(updated)
+      updateItemInList(currentItem.id, { tts_audio_url: result.audio_url }, isCurrentVisit())
+      if (!isCurrentVisit()) return
       message.success(t("collections:reading.ttsGenerated", "Audio generated"))
     } catch (error: any) {
-      message.error(error?.message || "Failed to generate audio")
+      if (isCurrentVisit()) message.error(error?.message || "Failed to generate audio")
     } finally {
       setGeneratingTts(false)
     }
-  }, [api, currentItem, setCurrentItem, t])
+  }, [api, currentItem, isCurrentVisit, t, updateItemInList])
 
   const handleDelete = useCallback(async () => {
     if (!currentItem) return
     setActionLoading(true)
     try {
       await api.deleteReadingItem(currentItem.id, { hard: true })
-      removeItem(currentItem.id)
-      message.success(t("collections:reading.deleted", "Article deleted"))
-      handleClose()
-      onRefresh?.()
+      const active = isCurrentVisit()
+      removeItem(currentItem.id, active)
+      if (active) {
+        message.success(t("collections:reading.deleted", "Article deleted"))
+        closeItemDetail()
+        onRefresh?.()
+      }
     } catch (error: any) {
-      message.error(error?.message || "Failed to delete article")
+      if (isCurrentVisit()) message.error(error?.message || "Failed to delete article")
     } finally {
       setActionLoading(false)
       setDeleteModalOpen(false)
     }
-  }, [api, currentItem, removeItem, handleClose, onRefresh, t])
+  }, [api, currentItem, isCurrentVisit, removeItem, closeItemDetail, onRefresh, t])
 
   const handleCreateHighlight = useCallback(async () => {
     if (!currentItem) return
@@ -615,15 +649,16 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
         : { ...created, item_title: currentItem.title }
       setItemHighlights((prev) => [normalized, ...prev])
       addHighlight(normalized)
+      if (!isCurrentVisit()) return
       setHighlightQuote("")
       setHighlightNote("")
       message.success(t("collections:highlights.created", "Highlight created"))
     } catch (error: any) {
-      message.error(error?.message || "Failed to create highlight")
+      if (isCurrentVisit()) message.error(error?.message || "Failed to create highlight")
     } finally {
       setHighlightSaving(false)
     }
-  }, [addHighlight, api, currentItem, highlightColor, highlightNote, highlightQuote, t])
+  }, [addHighlight, api, currentItem, highlightColor, highlightNote, highlightQuote, isCurrentVisit, t])
 
   const handleHighlightDeleteClick = useCallback((id: string) => {
     setHighlightDeleteId(id)
@@ -637,15 +672,16 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
       await api.deleteHighlight(highlightDeleteId)
       setItemHighlights((prev) => prev.filter((h) => h.id !== highlightDeleteId))
       removeHighlight(highlightDeleteId)
+      if (!isCurrentVisit()) return
       message.success(t("collections:highlights.deleted", "Highlight deleted"))
       setHighlightDeleteOpen(false)
       setHighlightDeleteId(null)
     } catch (error: any) {
-      message.error(error?.message || "Failed to delete highlight")
+      if (isCurrentVisit()) message.error(error?.message || "Failed to delete highlight")
     } finally {
       setHighlightDeleteLoading(false)
     }
-  }, [api, highlightDeleteId, removeHighlight, t])
+  }, [api, highlightDeleteId, isCurrentVisit, removeHighlight, t])
 
   const formatDate = (dateStr: string) => {
     return new Date(dateStr).toLocaleDateString(undefined, {
@@ -876,7 +912,9 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
               {itemHighlights.map((highlight) => (
                 <HighlightCard
                   key={highlight.id}
-                  highlight={highlight}
+                  highlight={highlight.item_title
+                    ? highlight
+                    : { ...highlight, item_title: currentItem?.title }}
                   onDelete={handleHighlightDeleteClick}
                   onEdit={openHighlightEditor}
                 />
@@ -1006,7 +1044,7 @@ export const ReadingItemDetail: React.FC<ReadingItemDetailProps> = ({
     <>
       <Drawer
         title={null}
-        open={itemDetailOpen}
+        open
         onClose={handleClose}
         size={640}
         className="reading-item-detail-drawer"

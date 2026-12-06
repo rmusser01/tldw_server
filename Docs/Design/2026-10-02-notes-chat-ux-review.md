@@ -155,7 +155,7 @@ Next in line: XP-02 (Save to Notes missing on most server chats, S), NL-03 (bulk
 ### 2.5 Verification
 
 - Every candidate issue was **re-checked adversarially**, live in the running stack, in code, or both. Claims that didn't hold were narrowed or dropped. Where verification changed a severity or a claim, the section entry says so.
-- Every issue at **severity 3 or higher** was re-checked by an **independent skeptic** who tried to refute it. Disagreements were settled by a tiebreak review.
+- Most issues at **severity 3 or higher** were re-checked by an **independent skeptic** who tried to refute them. CM-N1, CS-N2, NS-N1, CC-N1 and CS-N1 remain severity-3, single-verifier findings in this report and its JSON. Disagreements in independently reviewed findings were settled by a tiebreak review.
 - No finding was rejected outright (Appendix A). Several were narrowed. For example, the "unnamed in-bubble Stop" claim (CM-02, AX-13) and the "failures announced as status" claim (AX-13) were refuted and dropped from the write-ups, and seven Notes severities were adjusted (shown, for example, as "2 (from 3)" in §5).
 
 ### 2.6 Severity, priority and effort
@@ -1674,7 +1674,7 @@ Chrome's default side panel is about 320-360px wide. Several reports were captur
 | ID | Issue | Sev | Effort | Recommendation |
 |---|---|---|---|---|
 | XP-07 | The shortcut sheets contradict actual behaviour. "?" opens the page navigator, because `Layout.tsx:276-301` handles it before Notes can. Ctrl+B toggles the global sidebar mid-typing instead of making text bold; Notes has no Mod+B/I handler. Ctrl+K is documented as "focus notes search" but opens the palette. The WebUI sheet lists Ctrl+E and Alt+W, which exist only in the side panel. The navigator shows ⌘1-9 while the header sheet shows Alt+1-7. Lowered from 3: toolbar buttons are a workaround. | 2 | M | Short term: set `ignoreIfEditable` on `toggleSidebar`, add Mod+B/I to the Notes textarea, let a route register its own "?" help, and remove or wire the undocumented keys. Medium term: one scoped shortcut registry that generates the sheets, plus a test that every documented shortcut has a handler. |
-| XP-10 | The Alt+1…0 area shortcuts never fire from /chat. The composer is autofocused and `ignoreIfEditable` skips the shortcut (`hooks/keyboard/useKeyboardShortcuts.ts:63-73, 150`). Matching on `event.key` probably also breaks Option+digit on macOS (plausible; a headless browser cannot reproduce Mac keyboard layouts). | 2 | S | Match on `event.code` (`Digit5`, `KeyN`) and fall back to `event.key`. Allow Alt/Meta+digit chords inside editable fields. Show ⌥ on macOS. Add a unit test with `{key:'∞', code:'Digit5', altKey:true}`. |
+| XP-10 | The Alt+1…0 area shortcuts never fire from /chat. The composer is autofocused and `ignoreIfEditable` skips the shortcut (`hooks/keyboard/useKeyboardShortcuts.ts:63-73, 150`). Matching on `event.key` probably also breaks Option+digit on macOS (plausible; a headless browser cannot reproduce Mac keyboard layouts). | 2 | S | Match on `event.code` (`Digit5`, `KeyN`) and fall back to `event.key`. Allow Alt/Meta+digit chords inside editable fields only when the chord types no character there. On macOS an Option chord does type one (US Option+5 is "∞", German Option+5 is "["), so in a text field it must type it and the shortcut fires only outside text fields; Windows and Linux Alt+digit types nothing and may fire from the composer. *(Corrected after Wave 3; the first version said Alt/Meta+digit never types wanted text.)* Show ⌥ on macOS. Add unit tests with `{key:'∞', code:'Digit5', altKey:true}`: it fires outside a text field and types "∞" inside one. |
 
 #### 7.2.5 Visual system, copy, consistency and performance (severity ≤ 2)
 
@@ -2033,7 +2033,7 @@ Five shared rules hold the loop together:
 - **Sketch:**
   - ⌘K / Ctrl+K with an empty query shows Recent: the last 8 notes and chats mixed, with type icons and relative dates.
   - Typing searches, in parallel, note titles and bodies, chat titles and messages, prompts (server and local), characters and models. Results appear in grouped sections and are fully keyboard-operable.
-  - Enter opens the item's URL (N4) and ⌘Enter opens it in a new tab. Tab cycles a type filter.
+  - Enter opens the item's URL (N4). Cmd/Ctrl+Enter opens it beside the current page (Notes Dock now; chat split view after S4); Shift+Enter opens a new browser tab (D11). Tab cycles a type filter.
   - A `>` prefix shows today's commands and `@` shows entities. The last row offers 'Create note "&lt;query&gt;"' and 'New chat about "&lt;query&gt;"'.
   - ⌘P is an alias that opens pre-filtered to notes and chats.
   - The shortcut sheet describes ⌘K as "Search everything".
@@ -2087,7 +2087,7 @@ Five shared rules hold the loop together:
 - **Sketch:**
   - Row 1: [textarea] [**Send** (filled primary)].
   - Row 2: [+ Attach ▾ (Image, Document, From knowledge)] [Knowledge] [Web] [Model: mock-gpt-4o ▾] … [⋯ More: Compare models, Character, Tools, Response style, System prompt, Voice, Interactive answer]. Hovering the model chip shows the token estimate.
-  - Casual is this layout. Pro adds the full toolbar, the right panel and a token chip. The choice is remembered per user.
+  - Casual is this layout. Pro adds a persistent right panel that absorbs the cockpit rails, without adding toolbar buttons (D9). The choice is remembered per user.
   - The side panel uses the same composer and the same placeholder.
 
 **N13 · Mobile composer as a bottom sheet** (IDEA-12)
@@ -2501,7 +2501,7 @@ This guide consolidates the lens-visual reviewer's glossary (19 entries, finding
 | Saved (mode pill/chip) / Save chat to history / Saved · Locally + Server | /chat header pill and composer chip (shown before anything is sent); side-panel switch | "Saved" is used as a mode and as a status, and claims server saves that never happen. (CS-03, XS-05, NS-06) | Mode: the **Temporary chat** toggle (or "Save chats: On / Off"). Status: **Saved · 2m ago** only after a confirmed write, **Saved on this device** when stored locally, **Not saved** otherwise |
 | keywords / tags | Notes "Tags" and "Assign tags" vs "Keyword filter", "Comma-separated keywords"; test ID `notes-bulk-assign-keywords` | Two names for one concept. Newcomers wonder whether they are different. (XP-13) | **tags** everywhere: "Filter by tag", "Add tags (press Enter after each)" |
 | Character / Persona / Buddy / Assistant ("Buddy & Persona", "Conversation Persona", "Use this Buddy", "Open Persona Garden") | Composer toolbar, Buddy modal, side-panel header, message headers | Four overlapping names. "Artwork is independent of the conversation's Persona" is unreadable to a newcomer. (XP-13, CO-03) | **Character** for who replies and **Avatar** for its artwork. Use "Assistant" only as the default character's name. If Persona remains a separate product feature, define it once and keep it off chat surfaces |
-| Search & Context / Knowledge panel / Manage in Knowledge Panel / Knowledge QA / RAG / `/search` | Composer toolbar, Modes menu ("Knowledge panel: Closed"), More tools, Attach menu, nav, slash command | Five names, and panel state listed as if it were a mode. (CC-08, CC-10) | **Knowledge**: the toggle "Knowledge" and the panel "Knowledge: search your notes and media". `/search` stays as an alias |
+| Search & Context / Knowledge panel / Manage in Knowledge Panel / Knowledge QA / RAG / `/search` | Composer toolbar, Modes menu ("Knowledge panel: Closed"), More tools, Attach menu, nav, slash command | Five names, and panel state listed as if it were a mode. (CC-08, CC-10) | **Search & Context** (owner decision [1], 2026-11-19: the October redesign's name stays). The Tools-tray toggle, the panel title and the attach menu ("Manage in Search & Context") use it; the Context rail's action is "Add sources". The panel is not a mode, so it is not in Modes. `/search` stays as an alias |
 | Compare responses / Compare models | Modes menu vs More tools (styled as a link) | Two names for one feature. (CC-08, CM-05) | **Compare models** |
 | Collection (moodboard) / Saved filter (`collections` in the backend) / notebook | Notes Views, ORGANIZE section | One word covers both hand-picked groups and rule-based filters. | **Board** for hand-picked groups, **Smart filter** for rule-based ones ("Auto: anything tagged rag") |
 | Inbox (view) / Captured (filter chip) | Notes Views grid; FILTERS chip "Show notes saved from browser capture" | Two controls do the same thing. (NL-12) | **Inbox** only, described as "Notes saved from the browser extension" |
@@ -2513,7 +2513,7 @@ This guide consolidates the lens-visual reviewer's glossary (19 entries, finding
 
 | Current term(s) | Where | Problem | Recommended term / plain-language rewrite |
 |---|---|---|---|
-| Cockpit rails / Context rail / Runtime rail / "Restore context sidechannel" / "Cockpit rails hidden" | /chat vertical tabs and their tooltips, screen-reader note | Engineering metaphors. The accessible name doesn't match the visible label. (CO-04, AX-17) | **Side panels: Context, Run info** (or "Details"). Tooltip: "Show context panel" |
+| Cockpit rails / Context rail / Runtime rail / "Restore context sidechannel" / "Cockpit rails hidden" | /chat vertical tabs and their tooltips, screen-reader note | Engineering metaphors. The accessible name doesn't match the visible label. (CO-04, AX-17) | **Side panels: Context, Runtime** (owner decision [1], 2026-11-19: the redesign's "Runtime" stays). Tabs read "Context" and "Runtime"; tooltip "Show context" |
 | Composition / Scope: tldw:gemma3:1b / Provider route / Turn idle / Context stack | Rail contents | Internal state written as labels. (CO-04, CC-06) | Plain summaries: "Model: gemma3:1b (Ollama)", "Idle", "What the model will read: 3 items". Move the rest to Details |
 | MCP None / Tool choice Auto · Required · None / Tool run: Idle | Composer toolbar chip, tools menu | "MCP" means nothing to most users. "None" reads like an error. (CO-03) | **Tools: Auto / Always / Off**, with the tooltip "Uses MCP tools configured on your server" |
 | OpenUI / "Answer with an OpenUI interface for the next message" | Composer toolbar | Unexplained brand term. (CO-03) | **Interactive answer**: "Reply with buttons and forms where useful" |

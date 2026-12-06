@@ -20,8 +20,8 @@ generation metadata the server writes or accepts:
       Server settlement never writes it, because a reply with no usable
       output is not saved.
 
-    The WebUI maps ``interrupted`` to ``generationInfo.interrupted`` and
-    ``stopped`` to ``generationInfo.interrupted`` plus ``generationInfo.stopped``.
+    The WebUI displays saved status passively. It must not create legacy
+    recovery flags, retry admission or history authority from these keys.
 ``model_id``
     The model the request resolved to.
 ``provider``
@@ -68,6 +68,21 @@ GENERATION_METADATA_KEYS = frozenset(
 _MAX_MODEL_ID_LENGTH = 256
 _MAX_TOKEN_COUNT = 2**53
 _IDENTIFIER_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}")
+
+
+# Only the server's save callback may issue this terminal event.
+MOONSHOT_REASONING_EVENT = "moonshot_history_reasoning"
+
+
+def moonshot_reasoning_event(reasoning: str) -> dict[str, Any]:
+    """Build the settlement event from an already approved trace."""
+    return {
+        "event": MOONSHOT_REASONING_EVENT,
+        "data": {
+            "event": MOONSHOT_REASONING_EVENT,
+            "data": {"reasoning_content": reasoning},
+        },
+    }
 
 
 class GenerationMetadataError(ValueError):

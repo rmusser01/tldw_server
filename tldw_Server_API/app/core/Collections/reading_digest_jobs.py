@@ -7,15 +7,18 @@ import re
 import sqlite3
 from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from html import escape
 from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, publish_output_text
 from tldw_Server_API.app.core.Collections.reading_service import ReadingService
 from tldw_Server_API.app.core.Collections.utils import is_supported_reading_url
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 from tldw_Server_API.app.core.exceptions import ReadingDigestJobError
 from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.services.outputs_service import (
@@ -227,7 +230,7 @@ def _score_suggestion_candidate(
     tags = getattr(row, "tags", None)
     if not isinstance(tags, list):
         tags = []
-    normalized_tags = {str(tag).strip().lower() for tag in tags if str(tag).strip()}
+    normalized_tags = {normalize_keyword_identity(str(tag)) for tag in tags if str(tag).strip()}
     overlap = len(digest_tags.intersection(normalized_tags))
     if overlap:
         overlap_bonus = min(1.0, 0.25 * overlap)
@@ -250,8 +253,8 @@ def _select_suggestion_candidates(
     suggestions_config: dict[str, Any],
 ) -> tuple[list[Any], dict[str, Any]]:
     digest_item_ids = {getattr(row, "id", None) for row in digest_rows if getattr(row, "id", None) is not None}
-    normalized_digest_tags = {tag.strip().lower() for tag in digest_tags if isinstance(tag, str) and tag.strip()}
-    exclude_tags = {tag.strip().lower() for tag in suggestions_config.get("exclude_tags", [])}
+    normalized_digest_tags = {normalize_keyword_identity(tag) for tag in digest_tags if isinstance(tag, str) and tag.strip()}
+    exclude_tags = {normalize_keyword_identity(tag) for tag in suggestions_config.get("exclude_tags", [])}
     max_age_days = suggestions_config.get("max_age_days")
     now = datetime.now(tz=timezone.utc)
 
@@ -277,7 +280,7 @@ def _select_suggestion_candidates(
         tags = getattr(row, "tags", None)
         if not isinstance(tags, list):
             tags = []
-        normalized_tags = {str(tag).strip().lower() for tag in tags if str(tag).strip()}
+        normalized_tags = {normalize_keyword_identity(str(tag)) for tag in tags if str(tag).strip()}
         if exclude_tags and normalized_tags.intersection(exclude_tags):
             continue
         if max_age_days:
@@ -580,11 +583,6 @@ async def handle_reading_digest_job(job: dict[str, Any]) -> dict[str, Any]:
         filename = _build_output_filename(title, "digest", ts, output_format)
         path = _resolve_output_path_for_user(user_id, filename)
 
-        try:
-            await asyncio.to_thread(path.write_text, content or "", encoding="utf-8")
-        except Exception as exc:
-            raise ReadingDigestJobError("reading_digest_write_failed", retryable=False) from exc
-
         retention_until = _resolve_retention_until(schedule.retention_days)
         item_ids = [
             item_id
@@ -626,40 +624,21 @@ async def handle_reading_digest_job(job: dict[str, Any]) -> dict[str, Any]:
             if output_template.description:
                 metadata["template_description"] = output_template.description
 
+        register = partial(
+            collections_db.create_output_artifact,
+            disambiguate_title=True,
+            type_="reading_digest",
+            title=title,
+            format_=output_format,
+            metadata_json=json.dumps(metadata),
+            job_id=job.get("id"),
+            retention_until=retention_until,
+        )
         try:
-            row = await asyncio.to_thread(
-                lambda: collections_db.create_output_artifact(
-                    type_="reading_digest",
-                    title=title,
-                    format_=output_format,
-                    storage_path=filename,
-                    metadata_json=json.dumps(metadata),
-                    job_id=job.get("id"),
-                    retention_until=retention_until,
-                )
-            )
+            row = await asyncio.to_thread(publish_output_text, path, content or "", register)
+        except OutputFileWriteError as exc:
+            raise ReadingDigestJobError("reading_digest_write_failed", retryable=False) from exc
         except Exception as exc:
-            try:
-                await asyncio.to_thread(path.unlink)
-            except FileNotFoundError as cleanup_exc:
-                logger.debug(
-                    "reading_digest: cleanup missing file after db insert failure "
-                    "(schedule_id={}, job_id={}, path={}): {}",
-                    schedule.id,
-                    job.get("id"),
-                    path,
-                    cleanup_exc,
-                )
-            except _READING_DIGEST_NONCRITICAL_EXCEPTIONS as cleanup_exc:
-                logger.debug(
-                    "reading_digest: cleanup unlink failed after db insert failure "
-                    "(schedule_id={}, job_id={}, path={}): {}",
-                    schedule.id,
-                    job.get("id"),
-                    path,
-                    cleanup_exc,
-                    exc_info=True,
-                )
             raise ReadingDigestJobError("reading_digest_db_insert_failed", retryable=False) from exc
 
         try:

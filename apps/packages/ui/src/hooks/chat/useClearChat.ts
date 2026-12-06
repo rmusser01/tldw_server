@@ -1,4 +1,5 @@
 import React from "react"
+import { captureChatDraftSource, confirmTemporaryChatDiscard } from "./chat-draft-transition"
 import { useNavigate } from "react-router-dom"
 import { Modal } from "antd"
 import { shallow } from "zustand/shallow"
@@ -14,6 +15,8 @@ import { cleanupAntOverlays } from "@/utils/cleanup-ant-overlays"
 import { requestSettingsNavigation } from "@/utils/settings-return"
 import { updatePageTitle } from "@/utils/update-page-title"
 import { dispatchChatRouteReplacement } from "@/utils/character-chat-mode-intent"
+import { withoutNotePins } from "@/utils/note-pins"
+import { planServerChatNavigation } from "@/hooks/chat/server-chat-route"
 
 type UseClearChatOptions = {
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>
@@ -35,6 +38,8 @@ type ResettableChatBase = {
 export const useClearChat = ({ textareaRef }: UseClearChatOptions = {}) => {
   const navigate = useNavigate()
   const historySelection = useHistorySelectionContext()
+  const resetHistorySelection = historySelection?.reset
+  const captureSelectionFence = historySelection?.fence
   const currentChatModelSettings = useStoreChatModelSettings()
   const [defaultInternetSearchOn] = useStorage("defaultInternetSearchOn", false)
 
@@ -92,21 +97,31 @@ export const useClearChat = ({ textareaRef }: UseClearChatOptions = {}) => {
     shallow
   )
 
-  return React.useCallback(() => {
+  return React.useCallback((options?: { discardTemporaryConfirmed: true } | React.SyntheticEvent) => {
+    const source = captureChatDraftSource(captureSelectionFence?.())
     const destination = resolveClearChatPath()
-    if (!requestSettingsNavigation(destination)) return false
+    if (!requestSettingsNavigation(destination) || !source.isCurrent()) return false
+    const confirmed = options &&
+      "discardTemporaryConfirmed" in options &&
+      options.discardTemporaryConfirmed === true
+    if (!confirmed && !confirmTemporaryChatDiscard()) return false
+    if (!source.isCurrent()) return false
+    useStoreMessageOption.getState().startNewChatDraft()
+    resetHistorySelection?.()
     const current = useStoreMessageOption.getState()
     dispatchChatRouteReplacement({
       serverChatId: current.serverChatId,
       historyId: current.historyId,
       restoreRevision: usePlaygroundSessionStore.getState().restoreRevision
     })
-    historySelection?.reset()
     if (typeof window !== "undefined") {
       Modal.destroyAll()
       cleanupAntOverlays()
     }
-    navigate(destination)
+    // New chat is a navigation of its own: Back returns to the chat it left (#3119).
+    const target = destination === "/chat" ? planServerChatNavigation(null) : { to: destination, replace: false }
+    if (target.replace) navigate(target.to, { replace: true })
+    else navigate(target.to)
     const resetBaseState = (base: ResettableChatBase) => {
       base.setMessages([])
       base.setHistory([])
@@ -122,7 +137,7 @@ export const useClearChat = ({ textareaRef }: UseClearChatOptions = {}) => {
     setServerChatVersion(null)
     setContextFiles([])
     updatePageTitle()
-    currentChatModelSettings.reset()
+    currentChatModelSettings.reset(useStoreChatModelSettings.getState().apiProvider)
     if (defaultInternetSearchOn) {
       setWebSearch(true)
     }
@@ -146,7 +161,9 @@ export const useClearChat = ({ textareaRef }: UseClearChatOptions = {}) => {
       compareContinuationModeByCluster: {},
       compareSplitChats: {},
       compareActiveModelsByCluster: {},
-      compareParentByHistory: {}
+      compareParentByHistory: {},
+      // Attached notes belong to a message in the old chat (decision [4]).
+      ragPinnedResults: withoutNotePins(useStoreMessageOption.getState().ragPinnedResults)
     })
     clearReplyTarget()
     usePlaygroundSessionStore.getState().clearSession()
@@ -154,10 +171,11 @@ export const useClearChat = ({ textareaRef }: UseClearChatOptions = {}) => {
   }, [
     clearQueuedMessages,
     clearReplyTarget,
+    captureSelectionFence,
     currentChatModelSettings,
     defaultInternetSearchOn,
-    historySelection,
     navigate,
+    resetHistorySelection,
     resolveClearChatPath,
     setActionInfo,
     setCompareMode,

@@ -8,7 +8,8 @@ import {
   Square,
   Download
 } from "lucide-react"
-import { useDocumentTTS } from "@/hooks/document-workspace/useDocumentTTS"
+import type { UseDocumentTTSReturn } from "@/hooks/document-workspace/useDocumentTTS"
+import { DocumentNarrationConsumer } from "./DocumentNarration"
 
 interface TTSPanelProps {
   /** Text to speak when play is clicked without prior selection */
@@ -23,7 +24,16 @@ interface TTSPanelProps {
  * - Voice selection
  * - Speed control
  */
-export const TTSPanel: React.FC<TTSPanelProps> = ({ defaultText }) => {
+export const TTSPanel: React.FC<TTSPanelProps> = (props) => (
+  <DocumentNarrationConsumer>
+    {(player) => <PlaybackControls {...props} player={player} />}
+  </DocumentNarrationConsumer>
+)
+
+const PlaybackControls = ({
+  defaultText,
+  player
+}: TTSPanelProps & { player: UseDocumentTTSReturn }) => {
   const { t } = useTranslation(["option", "common"])
   const {
     state,
@@ -41,7 +51,7 @@ export const TTSPanel: React.FC<TTSPanelProps> = ({ defaultText }) => {
     setVoice,
     setSpeed,
     setVolume
-  } = useDocumentTTS()
+  } = player
 
   const textToSpeak = defaultText || state.lastSpokenText
   const canPlay = !!(textToSpeak || state.currentText)
@@ -70,6 +80,7 @@ export const TTSPanel: React.FC<TTSPanelProps> = ({ defaultText }) => {
         <Tooltip title={state.isPlaying ? t("common:pause", "Pause") : t("common:play", "Play")}>
           <button
             onClick={handlePlayPause}
+            aria-label={state.isPlaying ? t("common:pause", "Pause") : t("common:play", "Play")}
             disabled={state.isLoading || !canPlay}
             className="flex h-10 w-10 items-center justify-center rounded-full bg-primary text-white hover:bg-primary/90 disabled:bg-muted disabled:cursor-not-allowed"
           >

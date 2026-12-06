@@ -5,7 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import BackendType, CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import BackendType, CharactersRAGDB, InputError
+from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
 from tldw_Server_API.app.core.DB_Management.chacha.conversation_store import ConversationStore
 
 
@@ -25,6 +26,7 @@ _DELEGATED_CONVERSATION_METHODS = {
     "add_conversation",
     "upsert_conversation_from_sync",
     "tombstone_conversation_from_sync",
+    "tombstone_unsynced_conversation_from_sync",
     "get_conversation_by_id",
     "get_conversation_by_source_ref",
     "conversation_title_exists",
@@ -68,7 +70,7 @@ def db(tmp_path):
         client_id="conversation-store-user",
     )
     instance.add_character_card({"name": "Conversation Store Character"})
-    instance.upsert_workspace("ws-store", "Conversation Store Workspace")
+    instance.workspace_store.upsert_workspace("ws-store", "Conversation Store Workspace")
     return instance
 
 
@@ -123,6 +125,65 @@ def test_conversation_store_sync_helpers_upsert_and_tombstone_include_deleted(db
     assert deleted is not None
     assert bool(deleted["deleted"]) is True
     assert deleted["version"] == 3
+
+
+def _tombstone_unsynced(db, conversation_id):
+    return db.tombstone_unsynced_conversation_from_sync(
+        conversation_id=conversation_id,
+        sync_client_id="conversation-store-user",
+        object_revision=1,
+        object_hash="sha256:tombstone",
+    )
+
+
+def test_unsynced_tombstone_of_a_chat_that_does_not_exist_changes_nothing(db):
+    db.add_conversation({"id": "neighbour", "character_id": None, "title": "Stays"})
+
+    assert _tombstone_unsynced(db, "never-existed") == "absent"
+
+    assert db.get_conversation_by_id("never-existed", include_deleted=True) is None
+    assert db.get_conversation_by_id("neighbour") is not None
+
+
+def test_unsynced_tombstone_deletes_a_chat_kept_outside_sync_and_replays(db):
+    db.add_conversation({"id": "outside-sync", "character_id": None, "title": "Copy"})
+    db.add_conversation({"id": "neighbour", "character_id": None, "title": "Stays"})
+
+    assert _tombstone_unsynced(db, "outside-sync") == "deleted"
+
+    assert db.get_conversation_by_id("outside-sync") is None
+    row = db.get_conversation_by_id("outside-sync", include_deleted=True)
+    assert (bool(row["deleted"]), row["version"], row["client_id"]) == (True, 1, "conversation-store-user")
+    assert db.get_conversation_by_id("neighbour") is not None
+    # A replay finds the chat already deleted and leaves it as it is.
+    assert _tombstone_unsynced(db, "outside-sync") == "deleted"
+
+
+def test_unsynced_tombstone_only_reaches_chats_the_projection_owner_holds(db):
+    with db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO conversations (id, root_id, title, client_id) VALUES (?, ?, ?, ?)",
+            ("their-chat", "their-chat", "Theirs", "another-owner"),
+        )
+
+    assert _tombstone_unsynced(db, "their-chat") == "absent"
+
+    assert bool(db.get_conversation_by_id("their-chat", include_deleted=True)["deleted"]) is False
+
+
+def test_unsynced_tombstone_leaves_a_native_chat_sync_cannot_carry(db):
+    db.add_conversation({"id": "native-chat", "character_id": None, "title": "Native"})
+    with db.transaction() as conn:
+        conn.execute("UPDATE conversations SET native_bundle_json = ? WHERE id = ?", ("{}", "native-chat"))
+
+    assert _tombstone_unsynced(db, "native-chat") == "foreign"
+
+    assert db.get_conversation_by_id("native-chat") is not None
+
+
+def test_unsynced_tombstone_requires_a_chat_id(db):
+    with pytest.raises(InputError):
+        _tombstone_unsynced(db, "  ")
 
 
 def test_conversation_store_roundtrip_preserves_scope_and_settings(db):
@@ -285,7 +346,7 @@ def test_conversation_store_source_ref_maps_tuple_style_postgres_result():
             return str(value).strip() or None
 
     fake_db = FakeDB()
-    store = ConversationStore(fake_db)
+    store = ConversationStore(ChaChaContext(fake_db))
 
     assert store.get_conversation_by_source_ref("openwebui", "chat-1") == {
         "id": "conversation-1",
@@ -324,7 +385,7 @@ def test_conversation_store_title_exists_uses_postgres_placeholders():
             return str(value).strip() or None
 
     fake_db = FakeDB()
-    store = ConversationStore(fake_db)
+    store = ConversationStore(ChaChaContext(fake_db))
 
     assert store.conversation_title_exists("Existing title") is True
     assert "title = %s" in fake_db.backend.query

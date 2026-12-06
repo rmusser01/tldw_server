@@ -56,6 +56,7 @@ import {
   SourceReviewDuePanel
 } from "../components"
 import { RecentStudySessions } from "../components/RecentStudySessions"
+import { StudyPackCardBrowser } from "../components/StudyPackCardBrowser"
 import { calculateIntervals } from "../utils/calculateIntervals"
 import {
   formatFlashcardLongDateTime,
@@ -172,6 +173,9 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
   const [reviewedCount, setReviewedCount] = React.useState(0)
   const [localOverrideCard, setLocalOverrideCard] = React.useState<Flashcard | null>(null)
   const [editDrawerOpen, setEditDrawerOpen] = React.useState(false)
+  const [browseDeckId, setBrowseDeckId] = React.useState<number | null>(null)
+  const closeCardBrowser = React.useCallback(() => setBrowseDeckId(null), [])
+  const browseOpen = isActive && reviewDeckId != null && browseDeckId === reviewDeckId
   const [showRatingRationale, setShowRatingRationale] = React.useState(false)
   const [reviewMode, setReviewMode] = React.useState<"due" | "cram">("due")
   const [cramTag, setCramTag] = React.useState("")
@@ -1071,9 +1075,14 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
     setShowAnswer(false)
     setAssistantOpen(false)
     setEditDrawerOpen(false)
+    setBrowseDeckId(null)
     if (undoTimeoutRef.current) window.clearTimeout(undoTimeoutRef.current)
     if (undoIntervalRef.current) window.clearInterval(undoIntervalRef.current)
   }, [reviewScopeKey, reviewRun.authorityRevision])
+
+  React.useEffect(() => {
+    if (!isActive) closeCardBrowser()
+  }, [closeCardBrowser, isActive])
 
   React.useEffect(() => {
     if (reviewOverrideCard) {
@@ -1083,7 +1092,7 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
 
   // Keyboard shortcuts for review
   useFlashcardShortcuts({
-    enabled: isActive && !!activeCard,
+    enabled: isActive && !!activeCard && !browseOpen,
     showingAnswer: showAnswer,
     onFlip: handleShowAnswer,
     onRate: onSubmitReview,
@@ -1126,6 +1135,16 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
             value: d.id
           }))}
         />
+        {isActive && reviewDeckId != null ? (
+          <Button
+            onClick={() => setBrowseDeckId(reviewDeckId)}
+            onKeyDown={(event) => {
+              if (event.key === " ") event.stopPropagation()
+            }}
+          >
+            {t("option:flashcards.studyPackBrowseCards", { defaultValue: "Browse cards" })}
+          </Button>
+        ) : null}
         <Segmented
           value={reviewMode}
           onChange={(value) => {
@@ -1206,6 +1225,13 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
           </Button>
         )}
       </div>
+
+      <StudyPackCardBrowser
+        deckId={reviewDeckId}
+        deckName={currentDeckName}
+        open={browseOpen}
+        onClose={closeCardBrowser}
+      />
 
       {onSourceReviewGenerate && onSourceReviewQuiz ? (
         <SourceReviewDuePanel
@@ -1529,7 +1555,7 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
                         defaultValue: "How well did you remember this card?"
                       })}
                     </Text>
-                    <div className="flex flex-wrap gap-2 justify-center" role="group" aria-label={t("option:flashcards.ratingGroup", { defaultValue: "Rating options" })}>
+                    <div className="flex flex-wrap gap-2 justify-center" role="group" aria-busy={reviewRun.isRating} aria-label={t("option:flashcards.ratingGroup", { defaultValue: "Rating options" })}>
                       {ratingOptions.map((opt) => {
                         const Icon = opt.icon
                         return (
@@ -1538,6 +1564,7 @@ export const ReviewTab: React.FC<ReviewTabProps> = ({
                             title={`${opt.description} (${opt.key})`}
                           >
                             <Button
+                              disabled={reviewRun.isRating}
                               onClick={() => onSubmitReview(opt.value)}
                               aria-label={`${opt.label}: ${opt.description} Press ${opt.key}`}
                               className={`${opt.bgClass} ${opt.primary ? "!px-6" : ""} min-h-11 focus:ring-2 focus:ring-offset-2 focus:ring-current focus:outline-none`}

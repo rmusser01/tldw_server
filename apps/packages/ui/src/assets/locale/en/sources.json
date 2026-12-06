@@ -3,11 +3,25 @@
   "description": "Manage local folders and archive snapshots that sync into notes or media.",
   "offline": "Server is offline. Connect to manage ingestion sources.",
   "actions": {
+    "back": "Back to sources",
     "new": "New source",
     "sync": "Sync now",
     "uploadArchive": "Upload archive",
     "reattach": "Reattach",
     "showRoots": "Show roots"
+  },
+  "detail": {
+    "title": "Source details",
+    "loading": "Loading source details",
+    "notFound": "Source not found",
+    "notFoundMessage": "This source is no longer available to this account.",
+    "refreshError": "Showing the last loaded data. Try again to refresh it.",
+    "retryMessage": "Try again to load the latest data from the server."
+  },
+  "items": {
+    "title": "Tracked items",
+    "loading": "Loading tracked items",
+    "reattachError": "Could not reattach this item. Try again."
   },
   "states": {
     "unsupported": "This server does not advertise ingestion source support.",

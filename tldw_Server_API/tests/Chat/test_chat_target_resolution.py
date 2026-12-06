@@ -172,6 +172,9 @@ class _Registry:
     def list_providers(self) -> list[str]:
         return sorted(self._providers)
 
+    def is_local_provider_name(self, name: str | None) -> bool:
+        return self.resolve_provider_name(name) in {"llama.cpp", "local-llm"}
+
     def resolve_provider_name(self, name: str | None) -> str:
         aliases = {"llamacpp": "llama.cpp", "llama": "llama.cpp"}
         normalized = str(name or "").strip().lower()
@@ -195,7 +198,7 @@ def target_module(monkeypatch):
         "get_registry",
         lambda: _Registry("openai", "anthropic", "llama.cpp", "local-llm"),
     )
-    monkeypatch.setattr(target, "validate_provider_override", lambda provider, model: None)
+    monkeypatch.setattr(target, "validate_provider_override", lambda provider, model, **_kwargs: None)
     monkeypatch.setattr(target, "get_default_provider", lambda: "openai")
     monkeypatch.setattr(
         target,
@@ -262,7 +265,7 @@ def test_resolve_chat_target_enforces_provider_override_policy(
     monkeypatch.setattr(
         target_module,
         "validate_provider_override",
-        lambda provider, model: {
+        lambda provider, model, **_kwargs: {
             "error_code": "model_not_allowed",
             "message": "sensitive admin text",
         },
@@ -356,9 +359,11 @@ def test_request_provider_identity_uses_qualified_model_alias_and_default(
 @pytest.mark.parametrize(
     ("catalog_providers", "expected_provider"),
     [
-        (("anthropic",), "anthropic"),
-        (("anthropic", "openrouter"), "openai"),
-        ((), "openai"),
+        (("local-llm",), "local-llm"),
+        (("local-llm", "llama.cpp"), "llama.cpp"),
+        # Commercial IDs need a credentialed live list, so the catalog never picks one (TASK-13460).
+        (("anthropic",), "llama.cpp"),
+        ((), "llama.cpp"),
     ],
 )
 def test_request_provider_identity_uses_only_unique_catalog_inference(
@@ -367,27 +372,28 @@ def test_request_provider_identity_uses_only_unique_catalog_inference(
     catalog_providers: tuple[str, ...],
     expected_provider: str,
 ) -> None:
-    from tldw_Server_API.app.core.Chat import chat_service
+    from tldw_Server_API.app.core.LLM_Calls import gateway
 
-    monkeypatch.setattr(chat_service, "_load_models_with_case_cached", lambda provider: [])
+    monkeypatch.setattr(target_module, "get_default_provider", lambda: "llama.cpp")
+    monkeypatch.setattr(gateway, "_load_models_with_case_cached", lambda provider: [])
     monkeypatch.setattr(
-        chat_service,
+        gateway,
         "_provider_has_model_cached",
         lambda provider, model: False,
     )
     monkeypatch.setattr(
-        chat_service,
+        gateway,
         "_find_catalog_providers_for_model_cached",
         lambda model: catalog_providers,
     )
 
     identity = target_module.resolve_chat_provider_identity(
         requested_provider=None,
-        requested_model="claude-special",
+        requested_model="special-model",
     )
     target = target_module.resolve_chat_target(
         requested_provider=None,
-        requested_model="claude-special",
+        requested_model="special-model",
     )
 
     assert identity == target.provider == expected_provider
@@ -398,16 +404,16 @@ def test_request_provider_identity_never_infers_over_explicit_provider(
     target_module,
     monkeypatch,
 ) -> None:
-    from tldw_Server_API.app.core.Chat import chat_service
+    from tldw_Server_API.app.core.LLM_Calls import gateway
 
-    monkeypatch.setattr(chat_service, "_load_models_with_case_cached", lambda provider: [])
+    monkeypatch.setattr(gateway, "_load_models_with_case_cached", lambda provider: [])
     monkeypatch.setattr(
-        chat_service,
+        gateway,
         "_provider_has_model_cached",
         lambda provider, model: False,
     )
     monkeypatch.setattr(
-        chat_service,
+        gateway,
         "_find_catalog_providers_for_model_cached",
         lambda model: ("anthropic",),
     )
@@ -485,16 +491,15 @@ async def test_bootstrap_generation_default_uses_same_target_and_exact_team_scop
         )
 
     monkeypatch.setattr(
-        sharing,
-        "resolve_chat_target",
+        "tldw_Server_API.app.core.Chat.chat_target_resolution.resolve_chat_target",
         lambda **kwargs: ResolvedChatTarget("openai", "gpt-default"),
         raising=False,
     )
     monkeypatch.setattr(
-        sharing, "resolve_byok_credentials", _resolve_credentials, raising=False
+        "tldw_Server_API.app.core.Provider_Credentials.byok_runtime.resolve_byok_credentials", _resolve_credentials, raising=False
     )
     monkeypatch.setattr(
-        sharing, "provider_requires_api_key", lambda provider: True, raising=False
+        "tldw_Server_API.app.core.LLM_Calls.provider_metadata.provider_requires_api_key", lambda provider: True, raising=False
     )
 
     payload = await sharing._resolve_recipient_generation_default(_share_context())
@@ -526,16 +531,15 @@ async def test_bootstrap_generation_default_uses_exact_org_scope(monkeypatch) ->
         return _Credentials(api_key="secret", source="org")
 
     monkeypatch.setattr(
-        sharing,
-        "resolve_chat_target",
+        "tldw_Server_API.app.core.Chat.chat_target_resolution.resolve_chat_target",
         lambda **kwargs: ResolvedChatTarget("openai", "gpt-default"),
         raising=False,
     )
     monkeypatch.setattr(
-        sharing, "resolve_byok_credentials", _resolve_credentials, raising=False
+        "tldw_Server_API.app.core.Provider_Credentials.byok_runtime.resolve_byok_credentials", _resolve_credentials, raising=False
     )
     monkeypatch.setattr(
-        sharing, "provider_requires_api_key", lambda provider: True, raising=False
+        "tldw_Server_API.app.core.LLM_Calls.provider_metadata.provider_requires_api_key", lambda provider: True, raising=False
     )
 
     await sharing._resolve_recipient_generation_default(
@@ -552,14 +556,12 @@ async def test_bootstrap_allows_local_provider_without_api_key(monkeypatch) -> N
     from tldw_Server_API.app.core.Chat.chat_target_resolution import ResolvedChatTarget
 
     monkeypatch.setattr(
-        sharing,
-        "resolve_chat_target",
+        "tldw_Server_API.app.core.Chat.chat_target_resolution.resolve_chat_target",
         lambda **kwargs: ResolvedChatTarget("llama.cpp", "local-model"),
         raising=False,
     )
     monkeypatch.setattr(
-        sharing,
-        "resolve_byok_credentials",
+        "tldw_Server_API.app.core.Provider_Credentials.byok_runtime.resolve_byok_credentials",
         lambda *args, **kwargs: pytest.fail("async stub must be installed"),
         raising=False,
     )
@@ -568,10 +570,10 @@ async def test_bootstrap_allows_local_provider_without_api_key(monkeypatch) -> N
         return _Credentials(api_key=None, source="server_default")
 
     monkeypatch.setattr(
-        sharing, "resolve_byok_credentials", _local_credentials, raising=False
+        "tldw_Server_API.app.core.Provider_Credentials.byok_runtime.resolve_byok_credentials", _local_credentials, raising=False
     )
     monkeypatch.setattr(
-        sharing, "provider_requires_api_key", lambda provider: False, raising=False
+        "tldw_Server_API.app.core.LLM_Calls.provider_metadata.provider_requires_api_key", lambda provider: False, raising=False
     )
 
     payload = await sharing._resolve_recipient_generation_default(_share_context())
@@ -590,16 +592,15 @@ async def test_bootstrap_fails_closed_when_required_credentials_are_absent(
         return _Credentials(api_key=None, app_config={"credential_source": "hidden"})
 
     monkeypatch.setattr(
-        sharing,
-        "resolve_chat_target",
+        "tldw_Server_API.app.core.Chat.chat_target_resolution.resolve_chat_target",
         lambda **kwargs: ResolvedChatTarget("openai", "gpt-default"),
         raising=False,
     )
     monkeypatch.setattr(
-        sharing, "resolve_byok_credentials", _missing_credentials, raising=False
+        "tldw_Server_API.app.core.Provider_Credentials.byok_runtime.resolve_byok_credentials", _missing_credentials, raising=False
     )
     monkeypatch.setattr(
-        sharing, "provider_requires_api_key", lambda provider: True, raising=False
+        "tldw_Server_API.app.core.LLM_Calls.provider_metadata.provider_requires_api_key", lambda provider: True, raising=False
     )
 
     payload = await sharing._resolve_recipient_generation_default(_share_context())
@@ -619,7 +620,7 @@ async def test_bootstrap_fails_closed_without_configured_target(monkeypatch) -> 
     def _unavailable(**kwargs):
         raise ChatConfigurationError(message="private adapter diagnostics")
 
-    monkeypatch.setattr(sharing, "resolve_chat_target", _unavailable, raising=False)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_target_resolution.resolve_chat_target", _unavailable, raising=False)
 
     payload = await sharing._resolve_recipient_generation_default(_share_context())
 
@@ -642,7 +643,7 @@ async def test_bootstrap_reports_stable_unready_for_disabled_adapter(
         "get_registry",
         lambda: _Registry("openai", unavailable={"openai"}),
     )
-    monkeypatch.setattr(sharing, "resolve_chat_target", target_module.resolve_chat_target)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_target_resolution.resolve_chat_target", target_module.resolve_chat_target)
 
     payload = await sharing._resolve_recipient_generation_default(_share_context())
 

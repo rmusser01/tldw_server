@@ -24,21 +24,26 @@ Implements soft delete, archive, versioning, and FTS5 search.
 """
 
 import contextlib  # noqa: E402
+import hashlib  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
 import sqlite3  # noqa: E402
 import threading  # noqa: E402
 import uuid as uuid_module  # noqa: E402
+from collections.abc import Callable, Iterator  # noqa: E402
 from datetime import datetime, timedelta, timezone  # noqa: E402
 from pathlib import Path  # noqa: E402
-from typing import Any  # noqa: E402
+from typing import Any, NoReturn  # noqa: E402
 
 from loguru import logger  # noqa: E402
 
 from tldw_Server_API.app.core.config import settings  # noqa: E402
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths, _is_test_context  # noqa: E402
-from tldw_Server_API.app.core.DB_Management.kanban_vector_search import create_kanban_vector_search  # noqa: E402
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths  # noqa: E402
 from tldw_Server_API.app.core.exceptions import StorageUnavailableError  # noqa: E402
+from tldw_Server_API.app.core.testing import is_test_context  # noqa: E402
+
+# Builds the vector index from (user_id, embedding_config); the openers pass core.Kanban's factory.
+KanbanVectorSearchFactory = Callable[[str, dict[str, Any]], Any]
 
 _KANBAN_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -76,7 +81,7 @@ def _generate_uuid() -> str:
 def _normalize_user_id_for_records(user_id: str) -> str:
     """Normalize user IDs for storage; in tests, prefix numeric IDs with test_user_."""
     raw = str(user_id).strip()
-    if _is_test_context() and raw.isdigit():
+    if is_test_context() and raw.isdigit():
         return f"test_user_{raw}"
     return raw
 
@@ -268,7 +273,13 @@ class KanbanDB:
         ("impl", "done", 1, 0, None, None, None, 0, 1),
     )
 
-    def __init__(self, db_path: str, user_id: str) -> None:
+    def __init__(
+        self,
+        db_path: str,
+        user_id: str,
+        *,
+        vector_search_factory: KanbanVectorSearchFactory | None = None,
+    ) -> None:
         """
         Initialize the KanbanDB instance.
 
@@ -277,6 +288,8 @@ class KanbanDB:
                 user-scoped database directory.
             user_id: The user ID for this database instance. In test context,
                 purely numeric IDs are stored as test_user_<id>.
+            vector_search_factory: Builds the vector index from (user_id, embedding_config).
+                Without one, the DB does no vector indexing or search.
         """
         raw_user_id = str(user_id)
         if not raw_user_id.strip():
@@ -288,6 +301,7 @@ class KanbanDB:
             raw_user_id,
         )
         self._memory_conn: _KanbanMemoryConnection | None = None
+        self._vector_search_factory = vector_search_factory
         self._vector_search = None
         self._vector_search_initialized = False
         self._vector_index_retry_pending: set[tuple[str, int]] = set()
@@ -399,6 +413,15 @@ class KanbanDB:
                 conn.close()
                 raise
             return conn
+
+    @contextlib.contextmanager
+    def _transaction(self, *, write: bool = True) -> Iterator[sqlite3.Connection]:
+        """Run one command on an autocommit connection while the caller holds the facade lock."""
+        with contextlib.closing(self._connect()) as conn:
+            # Reserve the writer before reading preconditions. WAL readers can still see the last commit.
+            conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            with conn:
+                yield conn
 
     def _ensure_schema(self) -> None:
         """Create all tables, indexes, and triggers if they don't exist."""
@@ -1227,9 +1250,8 @@ END;
         metadata: dict[str, Any] | None | object = _WORKFLOW_METADATA_UNSET,
     ) -> dict[str, Any]:
         with self._lock:
-            conn = self._connect()
-            try:
-                policy = self._upsert_workflow_policy_internal(
+            with self._transaction() as conn:
+                return self._upsert_workflow_policy_internal(
                     conn,
                     board_id=board_id,
                     statuses=statuses,
@@ -1240,10 +1262,6 @@ END;
                     strict_projection=strict_projection,
                     metadata=metadata,
                 )
-                conn.commit()
-                return policy
-            finally:
-                conn.close()
 
     def update_workflow_policy_flags(
         self,
@@ -1254,8 +1272,7 @@ END;
     ) -> dict[str, Any]:
         """Update policy control flags without rewriting statuses/transitions."""
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._transaction() as conn:
                 policy = self._ensure_workflow_policy_for_board(conn, board_id)
                 policy_row = self._get_workflow_policy_row(conn, board_id)
                 if not policy_row:
@@ -1283,42 +1300,23 @@ END;
                 updated = self._get_workflow_policy_internal(conn, board_id)
                 if not updated:
                     raise KanbanDBError("workflow_policy_update_failed")  # noqa: TRY003
-                conn.commit()
                 return updated
-            finally:
-                conn.close()
 
-    def get_workflow_policy(self, board_id: int) -> dict[str, Any] | None:
+    def get_workflow_policy(self, board_id: int) -> dict[str, Any]:
         with self._lock:
-            conn = self._connect()
-            try:
-                policy = self._ensure_workflow_policy_for_board(conn, board_id)
-                conn.commit()
-                return policy
-            finally:
-                conn.close()
+            # The policy row, statuses and transitions must describe a single committed revision.
+            with self._transaction(write=False) as conn:
+                policy = self._get_workflow_policy_internal(conn, board_id)
+                if policy is not None:
+                    return policy
+            with self._transaction() as conn:
+                return self._ensure_workflow_policy_for_board(conn, board_id)
 
     def list_workflow_statuses(self, board_id: int) -> list[dict[str, Any]]:
-        with self._lock:
-            conn = self._connect()
-            try:
-                policy = self._ensure_workflow_policy_for_board(conn, board_id)
-                statuses = self._list_workflow_statuses_for_policy(conn, int(policy["id"]))
-                conn.commit()
-                return statuses
-            finally:
-                conn.close()
+        return self.get_workflow_policy(board_id)["statuses"]
 
     def list_workflow_transitions(self, board_id: int) -> list[dict[str, Any]]:
-        with self._lock:
-            conn = self._connect()
-            try:
-                policy = self._ensure_workflow_policy_for_board(conn, board_id)
-                transitions = self._list_workflow_transitions_for_policy(conn, int(policy["id"]))
-                conn.commit()
-                return transitions
-            finally:
-                conn.close()
+        return self.get_workflow_policy(board_id)["transitions"]
 
     def _get_card_workflow_state_row(self, conn: sqlite3.Connection, card_id: int) -> sqlite3.Row | None:
         return conn.execute(
@@ -1383,13 +1381,13 @@ END;
 
     def get_card_workflow_state(self, card_id: int) -> dict[str, Any]:
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._transaction(write=False) as conn:
+                state_row = self._get_card_workflow_state_row(conn, card_id)
+                if state_row is not None:
+                    return self._row_to_card_workflow_state_dict(state_row)
+            with self._transaction() as conn:
                 state_row = self._ensure_card_workflow_state(conn, card_id)
-                conn.commit()
                 return self._row_to_card_workflow_state_dict(state_row)
-            finally:
-                conn.close()
 
     def patch_card_workflow_state(
         self,
@@ -1411,8 +1409,7 @@ END;
         corr_id = correlation_id.strip() if correlation_id and correlation_id.strip() else None
 
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._transaction() as conn:
                 state_row = self._ensure_card_workflow_state(conn, card_id)
                 current_state = self._row_to_card_workflow_state_dict(state_row)
 
@@ -1425,7 +1422,6 @@ END;
                     (card_id, idempotency_key.strip()),
                 ).fetchone()
                 if replay:
-                    conn.commit()
                     return current_state
 
                 if int(current_state["version"]) != int(expected_version):
@@ -1503,10 +1499,7 @@ END;
                     ),
                 )
 
-                conn.commit()
                 return updated_state
-            finally:
-                conn.close()
 
     def claim_card_workflow(
         self,
@@ -1524,8 +1517,7 @@ END;
         corr_id = correlation_id.strip() if correlation_id and correlation_id.strip() else None
 
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._transaction() as conn:
                 state_row = self._ensure_card_workflow_state(conn, card_id)
                 current_state = self._row_to_card_workflow_state_dict(state_row)
 
@@ -1538,7 +1530,6 @@ END;
                     (card_id, idempotency_key.strip()),
                 ).fetchone()
                 if replay:
-                    conn.commit()
                     return current_state
 
                 if lease_ttl_sec is None:
@@ -1623,10 +1614,7 @@ END;
                     ),
                 )
 
-                conn.commit()
                 return updated_state
-            finally:
-                conn.close()
 
     def release_card_workflow(
         self,
@@ -1643,8 +1631,7 @@ END;
         corr_id = correlation_id.strip() if correlation_id and correlation_id.strip() else None
 
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._transaction() as conn:
                 state_row = self._ensure_card_workflow_state(conn, card_id)
                 current_state = self._row_to_card_workflow_state_dict(state_row)
 
@@ -1657,7 +1644,6 @@ END;
                     (card_id, idempotency_key.strip()),
                 ).fetchone()
                 if replay:
-                    conn.commit()
                     return current_state
 
                 if current_state["lease_owner"] and current_state["lease_owner"] != owner.strip():
@@ -1705,10 +1691,7 @@ END;
                     ),
                 )
 
-                conn.commit()
                 return updated_state
-            finally:
-                conn.close()
 
     def transition_card_workflow(
         self,
@@ -1735,8 +1718,7 @@ END;
         corr_id = correlation_id.strip() if correlation_id and correlation_id.strip() else None
 
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._transaction() as conn:
                 state_row = self._ensure_card_workflow_state(conn, card_id)
                 current_state = self._row_to_card_workflow_state_dict(state_row)
                 card_row = conn.execute(
@@ -1750,13 +1732,6 @@ END;
                 if not card_row:
                     raise NotFoundError("Card not found", entity="card", entity_id=card_id)  # noqa: TRY003
 
-                policy_row = conn.execute(
-                    "SELECT is_paused, strict_projection FROM board_workflow_policies WHERE id = ?",
-                    (current_state["policy_id"],),
-                ).fetchone()
-                if policy_row and bool(policy_row["is_paused"]):
-                    raise ConflictError("policy_paused", entity="workflow_policy", entity_id=current_state["policy_id"])  # noqa: TRY003
-
                 replay = conn.execute(
                     """
                     SELECT id
@@ -1768,8 +1743,14 @@ END;
                     (card_id, idempotency_key.strip()),
                 ).fetchone()
                 if replay:
-                    conn.commit()
                     return current_state
+
+                policy_row = conn.execute(
+                    "SELECT is_paused, strict_projection FROM board_workflow_policies WHERE id = ?",
+                    (current_state["policy_id"],),
+                ).fetchone()
+                if policy_row and bool(policy_row["is_paused"]):
+                    raise ConflictError("policy_paused", entity="workflow_policy", entity_id=current_state["policy_id"])  # noqa: TRY003
 
                 if int(current_state["version"]) != int(expected_version):
                     raise ConflictError("version_conflict", entity="card_workflow_state", entity_id=card_id)  # noqa: TRY003
@@ -1868,7 +1849,6 @@ END;
                         ),
                     )
 
-                    conn.commit()
                     return updated_state
 
                 update_cur = conn.execute(
@@ -1926,10 +1906,7 @@ END;
                     ),
                 )
 
-                conn.commit()
                 return updated_state
-            finally:
-                conn.close()
 
     def decide_card_workflow_approval(
         self,
@@ -1955,8 +1932,7 @@ END;
         corr_id = correlation_id.strip() if correlation_id and correlation_id.strip() else None
 
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._transaction() as conn:
                 state_row = self._ensure_card_workflow_state(conn, card_id)
                 current_state = self._row_to_card_workflow_state_dict(state_row)
 
@@ -1969,7 +1945,6 @@ END;
                     (card_id, idempotency_key.strip()),
                 ).fetchone()
                 if replay:
-                    conn.commit()
                     return current_state
 
                 if int(current_state["version"]) != int(expected_version):
@@ -2025,7 +2000,7 @@ END;
                     if projected_row:
                         projected_list_id = int(projected_row["id"])
 
-                conn.execute(
+                approval_update = conn.execute(
                     """
                     UPDATE kanban_card_workflow_approvals
                     SET state = ?, reviewer = ?, decision_reason = ?, updated_at = ?
@@ -2033,6 +2008,8 @@ END;
                     """,
                     (decision, reviewer_name, reason, now, card_id, transition_row["id"]),
                 )
+                if approval_update.rowcount != 1:
+                    raise ConflictError("approval_required", entity="card_workflow_state", entity_id=card_id)  # noqa: TRY003
 
                 update_cur = conn.execute(
                     """
@@ -2089,10 +2066,7 @@ END;
                     ),
                 )
 
-                conn.commit()
                 return updated_state
-            finally:
-                conn.close()
 
     def list_card_workflow_events(
         self,
@@ -2214,8 +2188,7 @@ END;
         owner = new_owner.strip()
         corr_id = correlation_id.strip() if correlation_id and correlation_id.strip() else None
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._transaction() as conn:
                 state_row = self._ensure_card_workflow_state(conn, card_id)
                 current_state = self._row_to_card_workflow_state_dict(state_row)
 
@@ -2228,7 +2201,6 @@ END;
                     (card_id, idempotency_key.strip()),
                 ).fetchone()
                 if replay:
-                    conn.commit()
                     return current_state
 
                 ttl_row = conn.execute(
@@ -2280,10 +2252,7 @@ END;
                     ),
                 )
 
-                conn.commit()
                 return updated_state
-            finally:
-                conn.close()
 
     # =========================================================================
     # BOARD OPERATIONS
@@ -2449,7 +2418,10 @@ END;
         include_archived: bool = False,
         include_deleted: bool = False,
         limit: int = 50,
-        offset: int = 0
+        offset: int = 0,
+        *,
+        name: str | None = None,
+        archived_only: bool = False,
     ) -> tuple[list[dict[str, Any]], int]:
         """
         List boards for the user with pagination.
@@ -2459,6 +2431,8 @@ END;
             include_deleted: If True, include soft-deleted boards.
             limit: Maximum number of boards to return.
             offset: Number of boards to skip.
+            name: Case-insensitive literal substring of the board name.
+            archived_only: Return archived boards exclusively.
 
         Returns:
             Tuple of (list of boards, total count).
@@ -2469,8 +2443,13 @@ END;
                 conditions = ["user_id = ?"]
                 params: list[Any] = [self.user_id]
 
-                if not include_archived:
+                if archived_only:
+                    conditions.append("archived = 1")
+                elif not include_archived:
                     conditions.append("archived = 0")
+                if name:
+                    conditions.append("instr(lower(name), lower(?)) > 0")
+                    params.append(name)
                 if not include_deleted:
                     conditions.append("deleted = 0")
 
@@ -2488,7 +2467,7 @@ END;
                            deleted, deleted_at, version, metadata
                     FROM kanban_boards
                     WHERE {where_clause}
-                    ORDER BY updated_at DESC
+                    ORDER BY updated_at DESC, id DESC
                     LIMIT ? OFFSET ?
                 """.format_map(locals())  # nosec B608
                 params.extend([limit, offset])
@@ -2573,8 +2552,7 @@ END;
             ConflictError: If expected_version doesn't match.
         """
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._transaction() as conn:
                 # Get current board
                 board = self._get_board_by_id(conn, board_id)
                 if not board:
@@ -2624,8 +2602,13 @@ END;
                 params.append(_utcnow_iso())
                 params.append(board_id)
 
-                sql = f"UPDATE kanban_boards SET {', '.join(updates)} WHERE id = ?"  # nosec B608
-                conn.execute(sql, params)
+                sql = (
+                    f"UPDATE kanban_boards SET {', '.join(updates)} "  # nosec B608
+                    "WHERE id = ? AND deleted = 0 AND (? IS NULL OR version = ?)"
+                )
+                cur = conn.execute(sql, [*params, expected_version, expected_version])
+                if cur.rowcount != 1:
+                    raise ConflictError("Version conflict", entity="board", entity_id=board_id)  # noqa: TRY003
 
                 # Log activity
                 self._log_activity_internal(
@@ -2633,12 +2616,7 @@ END;
                     entity_id=board_id, details={"updated_fields": [u.split(" = ")[0] for u in updates if "version" not in u and "updated_at" not in u]}
                 )
 
-                conn.commit()
-
                 return self._get_board_by_id(conn, board_id)
-
-            finally:
-                conn.close()
 
     def archive_board(self, board_id: int, archive: bool = True) -> dict[str, Any]:
         """
@@ -3159,8 +3137,7 @@ END;
     ) -> dict[str, Any]:
         """Update a list."""
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._transaction() as conn:
                 lst = self._get_list_by_id(conn, list_id)
                 if not lst:
                     raise NotFoundError("List not found", entity="list", entity_id=list_id)  # noqa: TRY003
@@ -3238,8 +3215,13 @@ END;
                 params.append(_utcnow_iso())
                 params.append(list_id)
 
-                sql = f"UPDATE kanban_lists SET {', '.join(updates)} WHERE id = ?"  # nosec B608
-                conn.execute(sql, params)
+                sql = (
+                    f"UPDATE kanban_lists SET {', '.join(updates)} "  # nosec B608
+                    "WHERE id = ? AND deleted = 0 AND (? IS NULL OR version = ?)"
+                )
+                cur = conn.execute(sql, [*params, expected_version, expected_version])
+                if cur.rowcount != 1:
+                    raise ConflictError("Version conflict", entity="list", entity_id=list_id)  # noqa: TRY003
 
                 # Log activity with updated fields
                 updated_fields = []
@@ -3252,12 +3234,7 @@ END;
                     list_id=list_id, details={"updated_fields": updated_fields}
                 )
 
-                conn.commit()
-
                 return self._get_list_by_id(conn, list_id)
-
-            finally:
-                conn.close()
 
     def reorder_lists(self, board_id: int, list_ids: list[int]) -> list[dict[str, Any]]:
         """
@@ -3834,6 +3811,8 @@ END;
         with self._lock:
             if self._vector_search_initialized:
                 return self._vector_search
+            if self._vector_search_factory is None:
+                return None
             embedding_config = dict(settings.get("EMBEDDING_CONFIG") or {})
             user_db_base_dir = None
             if not self._is_memory_db:
@@ -3850,7 +3829,7 @@ END;
                 user_db_base_dir = settings.get("USER_DB_BASE_DIR")
             if user_db_base_dir:
                 embedding_config["USER_DB_BASE_DIR"] = user_db_base_dir
-            self._vector_search = create_kanban_vector_search(self.user_id, embedding_config)
+            self._vector_search = self._vector_search_factory(self.user_id, embedding_config)
             self._vector_search_initialized = True
             return self._vector_search
 
@@ -3907,7 +3886,7 @@ END;
         retry_attempt: int,
     ) -> None:
         """Schedule a best-effort retry for vector index operations."""
-        if _is_test_context():
+        if is_test_context():
             return
         if retry_attempt >= self.VECTOR_INDEX_MAX_RETRY_ATTEMPTS:
             return
@@ -4179,8 +4158,7 @@ END;
         """Update a card."""
         card: dict[str, Any] | None = None
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._transaction() as conn:
                 card = self._get_card_by_id(conn, card_id)
                 if not card:
                     raise NotFoundError("Card not found", entity="card", entity_id=card_id)  # noqa: TRY003
@@ -4255,8 +4233,13 @@ END;
                 params.append(_utcnow_iso())
                 params.append(card_id)
 
-                sql = f"UPDATE kanban_cards SET {', '.join(updates)} WHERE id = ?"  # nosec B608
-                conn.execute(sql, params)
+                sql = (
+                    f"UPDATE kanban_cards SET {', '.join(updates)} "  # nosec B608
+                    "WHERE id = ? AND deleted = 0 AND (? IS NULL OR version = ?)"
+                )
+                cur = conn.execute(sql, [*params, expected_version, expected_version])
+                if cur.rowcount != 1:
+                    raise ConflictError("Version conflict", entity="card", entity_id=card_id)  # noqa: TRY003
 
                 # Log activity
                 self._log_activity_internal(
@@ -4265,12 +4248,7 @@ END;
                     details={"updated_fields": updated_fields}
                 )
 
-                conn.commit()
-
                 card = self._get_card_by_id(conn, card_id)
-
-            finally:
-                conn.close()
 
         if card:
             self._sync_vector_index_for_card_id(card_id)
@@ -5327,6 +5305,34 @@ END;
                     (list_id,)
                 )
                 return cur.fetchone()["cnt"]
+            finally:
+                conn.close()
+
+    def get_card_counts_for_list_ids(self, list_ids: list[int]) -> dict[int, int]:
+        """Get non-deleted, non-archived card counts for many lists in batched queries.
+
+        Lists with zero cards are present with value 0. An empty id list
+        returns ``{}`` without querying.
+        """
+        unique_ids = list(dict.fromkeys(list_ids))
+        counts = {list_id: 0 for list_id in unique_ids}
+        if not unique_ids:
+            return counts
+        with self._lock:
+            conn = self._connect()
+            try:
+                for start in range(0, len(unique_ids), 900):
+                    chunk = unique_ids[start:start + 900]
+                    placeholders = ",".join("?" * len(chunk))
+                    cur = conn.execute(
+                        "SELECT list_id, COUNT(*) as cnt FROM kanban_cards "
+                        f"WHERE list_id IN ({placeholders}) AND deleted = 0 AND archived = 0 "  # nosec B608 - placeholders only; values bound
+                        "GROUP BY list_id",
+                        tuple(chunk),
+                    )
+                    for row in cur.fetchall():
+                        counts[row["list_id"]] = row["cnt"]
+                return counts
             finally:
                 conn.close()
 
@@ -6866,7 +6872,7 @@ END;
         """
         Import a board from exported JSON data.
 
-        Supports both tldw_kanban_v1 format and Trello JSON export format.
+        Supports native exports, atomic generated drafts and Trello JSON exports.
 
         Args:
             data: The exported board data.
@@ -6882,19 +6888,211 @@ END;
         # Detect format
         format_type = data.get("format")
 
-        if format_type == "tldw_kanban_v1":
+        if format_type == "tldw_kanban_draft_v1":
+            result = self._import_generated_draft(data, board_name, board_client_id)
+        elif format_type == "tldw_kanban_v1":
             result = self._import_tldw_format(data, board_name, board_client_id)
         elif "cards" in data and "lists" in data and "name" in data:
             # Trello format detection
             result = self._import_trello_format(data, board_name, board_client_id)
         else:
-            raise InputError("Unrecognized import format. Must be tldw_kanban_v1 or Trello JSON format.")  # noqa: TRY003
+            raise InputError("Unrecognized import format. Must be tldw_kanban_v1, tldw_kanban_draft_v1 or Trello JSON format.")  # noqa: TRY003
 
         try:
             self.optimize_fts()
         except _KANBAN_NONCRITICAL_EXCEPTIONS as exc:
             logger.warning(f"Kanban FTS optimize after import failed: {exc}")
         return result
+
+    def _import_generated_draft(
+        self,
+        data: dict[str, Any],
+        board_name: str | None,
+        board_client_id: str | None,
+    ) -> dict[str, Any]:
+        """Validate a bounded generated tree and save it atomically under one client identity."""
+
+        def invalid() -> NoReturn:
+            raise InputError("Invalid generated board draft")  # noqa: TRY003
+
+        def text(value: Any, limit: int, *, required: bool = False) -> str | None:
+            if value is None and not required:
+                return None
+            if not isinstance(value, str) or len(value) > limit:
+                invalid()
+            if required:
+                value = value.strip()
+                if not value:
+                    invalid()
+            return value
+
+        if set(data) != {"format", "client_id", "board", "lists"}:
+            invalid()
+        client_id = text(board_client_id if board_client_id is not None else data["client_id"], 100, required=True)
+        raw_board, raw_lists = data["board"], data["lists"]
+        if not isinstance(raw_board, dict) or not {"name"} <= set(raw_board) <= {"name", "description"}:
+            invalid()
+        board_data = {
+            "name": text(board_name if board_name is not None else raw_board["name"], 255, required=True),
+            "description": text(raw_board.get("description"), 5000),
+        }
+        if not isinstance(raw_lists, list) or not 1 <= len(raw_lists) <= self.MAX_LISTS_PER_BOARD:
+            invalid()
+        lists = []
+        card_count = 0
+        for raw_list in raw_lists:
+            if not isinstance(raw_list, dict) or set(raw_list) != {"name", "cards"}:
+                invalid()
+            cards = raw_list["cards"]
+            if not isinstance(cards, list) or len(cards) > self.MAX_CARDS_PER_LIST:
+                invalid()
+            card_count += len(cards)
+            if card_count > self.MAX_CARDS_PER_BOARD:
+                invalid()
+            normalized = {"name": text(raw_list["name"], 255, required=True), "cards": []}
+            for raw_card in cards:
+                if not isinstance(raw_card, dict) or not {"title"} <= set(raw_card) <= {"title", "description"}:
+                    invalid()
+                normalized["cards"].append(
+                    {
+                        "title": text(raw_card["title"], 500, required=True),
+                        "description": text(raw_card.get("description"), 5000),
+                    }
+                )
+            lists.append(normalized)
+        if not card_count:
+            invalid()
+        try:
+            payload = json.dumps(
+                {"format": data["format"], "board": board_data, "lists": lists},
+                sort_keys=True,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        except UnicodeError as error:
+            raise InputError("Invalid generated board draft") from error  # noqa: TRY003
+        if len(payload) > 128_000:
+            invalid()
+        fingerprint = hashlib.sha256(payload).hexdigest()
+        now = _utcnow_iso()
+        card_ids = []
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                existing = conn.execute(
+                    "SELECT id, metadata, deleted FROM kanban_boards WHERE user_id = ? AND client_id = ?",
+                    (self.user_id, client_id),
+                ).fetchone()
+                if existing is not None:
+                    metadata = json.loads(existing["metadata"] or "{}")
+                    if (
+                        existing["deleted"]
+                        or not isinstance(metadata, dict)
+                        or metadata.get("generated_draft_sha256") != fingerprint
+                    ):
+                        raise ConflictError(
+                            "Generated board draft identity already used", entity="board", entity_id=client_id
+                        )  # noqa: TRY003
+                    board_id = existing["id"]
+                else:
+                    count = conn.execute(
+                        "SELECT COUNT(*) FROM kanban_boards WHERE user_id = ? AND deleted = 0", (self.user_id,)
+                    ).fetchone()[0]
+                    if count >= self.MAX_BOARDS_PER_USER:
+                        raise InputError(f"Maximum boards ({self.MAX_BOARDS_PER_USER}) reached")  # noqa: TRY003
+                    cursor = conn.execute(
+                        "INSERT INTO kanban_boards (uuid, user_id, client_id, name, description, metadata, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            _generate_uuid(),
+                            self.user_id,
+                            client_id,
+                            board_data["name"],
+                            board_data["description"],
+                            json.dumps({"generated_draft_sha256": fingerprint}),
+                            now,
+                            now,
+                        ),
+                    )
+                    board_id = cursor.lastrowid
+                    self._log_activity_internal(
+                        conn, board_id, "board_created", "board", entity_id=board_id, details={"name": board_data["name"]}
+                    )
+                    for position, item in enumerate(lists):
+                        identity = _generate_uuid()
+                        cursor = conn.execute(
+                            "INSERT INTO kanban_lists (uuid, board_id, client_id, name, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (identity, board_id, identity, item["name"], position, now, now),
+                        )
+                        list_id = cursor.lastrowid
+                        self._log_activity_internal(
+                            conn,
+                            board_id,
+                            "list_created",
+                            "list",
+                            entity_id=list_id,
+                            list_id=list_id,
+                            details={"name": item["name"]},
+                        )
+                        for card_position, card in enumerate(item["cards"]):
+                            identity = _generate_uuid()
+                            cursor = conn.execute(
+                                "INSERT INTO kanban_cards (uuid, board_id, list_id, client_id, title, description, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                (
+                                    identity,
+                                    board_id,
+                                    list_id,
+                                    identity,
+                                    card["title"],
+                                    card["description"],
+                                    card_position,
+                                    now,
+                                    now,
+                                ),
+                            )
+                            card_id = cursor.lastrowid
+                            self._log_activity_internal(
+                                conn,
+                                board_id,
+                                "card_created",
+                                "card",
+                                entity_id=card_id,
+                                list_id=list_id,
+                                card_id=card_id,
+                                details={"title": card["title"]},
+                            )
+                            card_ids.append(card_id)
+                    self._log_activity_internal(
+                        conn,
+                        board_id,
+                        "board_imported",
+                        "board",
+                        entity_id=board_id,
+                        details={"lists_imported": len(lists), "cards_imported": card_count},
+                    )
+                board = self._get_board_by_id(conn, board_id)
+                conn.commit()
+            except sqlite3.Error as error:
+                conn.rollback()
+                raise KanbanDBError("Failed to save generated board draft") from error  # noqa: TRY003
+            except BaseException:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+        self._sync_vector_index_for_card_ids(card_ids)
+        return {
+            "board": board,
+            "import_stats": {
+                "board_id": board_id,
+                "lists_imported": len(lists),
+                "cards_imported": card_count,
+                "labels_imported": 0,
+                "checklists_imported": 0,
+                "checklist_items_imported": 0,
+                "comments_imported": 0,
+            },
+        }
 
     def _run_fts_maintenance(self, action: str) -> None:
         """Run FTS5 maintenance commands (optimize or rebuild)."""

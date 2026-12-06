@@ -13,7 +13,7 @@ import os
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path as PathlibPath
-from typing import Any
+from typing import Annotated, Any
 from uuid import uuid4
 
 from cachetools import LRUCache
@@ -25,7 +25,7 @@ from starlette import status
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, check_rate_limit, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_offset_pagination_meta
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.audiobook_schemas import (
     AlignmentPayload,
     ArtifactInfo,
@@ -72,7 +72,7 @@ from tldw_Server_API.app.core.TTS.gateway_preflight import (
     preflight_gateway_speech,
     reject_gateway_persistence_authority,
 )
-from tldw_Server_API.app.core.TTS.tts_config import get_tts_config_manager
+import tldw_Server_API.app.core.TTS.tts_config as _tts_config
 
 router = APIRouter(prefix="/audiobooks", tags=["audiobooks"])
 
@@ -198,7 +198,7 @@ def _preflight_audiobook_gateway_routes(payload: dict[str, Any]) -> None:
 
     try:
         reject_gateway_persistence_authority(payload)
-        specs = get_tts_config_manager().get_gateway_specs()
+        specs = _tts_config.get_tts_config_manager().get_gateway_specs()
 
         def resolve_record(
             record: dict[str, Any],
@@ -680,16 +680,14 @@ async def parse_audiobook_source(
         raise HTTPException(status_code=400, detail="no_source_text")
 
     normalized_text = _normalize_subtitles(text, input_type)
-    tag_result = parse_tagged_text(normalized_text)
+    tag_result = parse_tagged_text(normalized_text, max_chars=request.max_chars)
     normalized_text = tag_result.clean_text
-    if request.max_chars and len(normalized_text) > request.max_chars:
-        normalized_text = normalized_text[: request.max_chars]
 
     chapters: list[ChapterPreview] = []
     if tag_result.chapter_markers:
         chapters = build_chapters_from_markers(
             normalized_text,
-            tag_result.chapter_markers,
+            tag_result.source_chapter_markers or tag_result.chapter_markers,
             warnings=tag_result.warnings,
         )
     elif request.detect_chapters:
@@ -836,6 +834,9 @@ async def get_audiobook_job_artifacts(
     job_id: int = Path(..., ge=1, description="Audiobook job id"),
     _current_user: User = Depends(get_request_user),
     collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
+    *,
+    limit: Annotated[int, Query(ge=1, le=2000)] = 200,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> AudiobookArtifactsResponse:
     job_manager = _get_job_manager()
     job = job_manager.get_job(job_id)
@@ -849,8 +850,6 @@ async def get_audiobook_job_artifacts(
     if not owner_user_id or str(owner_user_id) != str(current_user_id):
         raise HTTPException(status_code=404, detail="job_not_found")
 
-    limit = 200
-    offset = 0
     rows, total = collections_db.list_output_artifacts(job_id=int(job_id), limit=limit, offset=offset)
     artifacts: list[ArtifactInfo] = []
     type_map = {

@@ -32,7 +32,7 @@ from tldw_Server_API.app.core.Workflows.adapters import (
     run_translate_adapter,
 )
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("healthy_no_override_tts_credential_snapshot")]
 
 
 def _real_moderation_service(policy: ModerationPolicy) -> ModerationService:
@@ -107,7 +107,7 @@ async def test_llm_adapter_template_fallback_log_sanitizes_backend_error(monkeyp
     monkeypatch.delenv("TEST_MODE", raising=False)
 
     import tldw_Server_API.app.core.Chat.chat_service as chat_service
-    import tldw_Server_API.app.core.Chat.prompt_template_manager as prompt_template_manager
+    import tldw_Server_API.app.core.Utils.template_render as template_render
     from tldw_Server_API.app.core.Workflows.adapters.llm import llm
 
     async def fake_call(**kwargs):
@@ -117,7 +117,7 @@ async def test_llm_adapter_template_fallback_log_sanitizes_backend_error(monkeyp
         raise RuntimeError("template backend exploded at /private/templates.db")
 
     monkeypatch.setattr(chat_service, "perform_chat_api_call_async", fake_call)
-    monkeypatch.setattr(prompt_template_manager, "apply_template_to_string", broken_template)
+    monkeypatch.setattr(template_render, "apply_template_to_string", broken_template)
 
     messages = []
     sink_id = llm.logger.add(lambda message: messages.append(str(message)), level="DEBUG")
@@ -976,7 +976,7 @@ async def test_moderation_adapter_sanitizes_invalid_custom_pattern_logs(monkeypa
         redact_replacement = "[REDACTED]"
 
     class _Service:
-        def get_effective_policy(self, _user_id):
+        def get_effective_policy(self, _user_id, surface=None):
             return _Policy()
 
         def redact_text_with_count(self, text, _policy):
@@ -1179,19 +1179,12 @@ async def test_translate_adapter_with_provider(monkeypatch):
     """Test translate adapter with OpenAI provider."""
     monkeypatch.delenv("TEST_MODE", raising=False)
 
-    # Import the translate module directly to patch get_registry at its usage site
-    import tldw_Server_API.app.core.Workflows.adapters.llm.translate as translate_module
+    async def fake_chat(**kwargs):
+        assert kwargs["llm_surface"] == "workflows.step"
+        return {"choices": [{"message": {"content": "Hola mundo"}}]}
 
-    class FakeAdapter:
-        async def achat(self, config):
-            return {"choices": [{"message": {"content": "Hola mundo"}}]}
-
-    class FakeRegistry:
-        def get_adapter(self, name):
-            return FakeAdapter()
-
-    # Patch get_registry where it's used in the translate module
-    monkeypatch.setattr(translate_module, "get_registry", lambda: FakeRegistry())
+    # Translate calls the gateway through chat_service (imported at call time)
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", fake_chat)
 
     config = {"input": "Hello world", "target_lang": "es"}
     context = {"user_id": "1"}
@@ -1230,13 +1223,10 @@ async def test_translate_adapter_fallback_on_error(monkeypatch):
     """Test translate adapter fallback when provider fails."""
     monkeypatch.delenv("TEST_MODE", raising=False)
 
-    import tldw_Server_API.app.core.LLM_Calls.adapter_registry as adapter_registry
+    async def failing_chat(**_kwargs):
+        raise Exception("Provider unavailable")
 
-    class FakeRegistry:
-        def get_adapter(self, name):
-            raise Exception("Provider unavailable")
-
-    monkeypatch.setattr(adapter_registry, "get_registry", lambda: FakeRegistry())
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", failing_chat)
 
     config = {"input": "Hello", "target_lang": "de"}
     context = {"user_id": "1"}

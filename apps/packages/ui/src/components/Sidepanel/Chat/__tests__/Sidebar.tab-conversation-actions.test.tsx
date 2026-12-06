@@ -22,7 +22,15 @@ const io = vi.hoisted(() => ({
   updateHistory: vi.fn(),
   renameTab: vi.fn(),
   showUndoNotification: vi.fn(),
-  messageError: vi.fn()
+  messageError: vi.fn(),
+  messageInfo: vi.fn(),
+  messageSuccess: vi.fn(),
+  messageWarning: vi.fn(),
+  exportServerChat: vi.fn()
+}))
+vi.mock("@/services/chat-transcript-export", () => ({
+  exportServerChat: (...args: unknown[]) => io.exportServerChat(...args),
+  ChatExportTooLargeError: class ChatExportTooLargeError extends Error {}
 }))
 
 vi.mock("react-i18next", () => ({
@@ -44,12 +52,14 @@ vi.mock("react-i18next", () => ({
 }))
 vi.mock("antd", async (importOriginal) => {
   const actual = await importOriginal<typeof import("antd")>()
-  return { ...actual, message: { ...actual.message, error: io.messageError, success: vi.fn(), info: vi.fn() } }
+  return { ...actual, message: { ...actual.message, error: io.messageError, success: io.messageSuccess, info: io.messageInfo, warning: io.messageWarning,
+    loading: vi.fn(), destroy: vi.fn() } }
 })
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
     initialize: async () => {},
     searchConversationsWithMeta: async () => ({ chats: [], total: 0 }),
+    listChatsWithMeta: async () => ({ chats: [], total: 0 }),
     deleteChat: (...args: unknown[]) => io.deleteChat(...args),
     updateChat: (...args: unknown[]) => io.updateChat(...args),
     restoreChat: (...args: unknown[]) => io.restoreChat(...args),
@@ -64,8 +74,10 @@ vi.mock("@/db/dexie/helpers", () => ({
   getTitleById: (...args: unknown[]) => io.getTitleById(...args)
 }))
 vi.mock("@/db/dexie/chat", () => ({
+  watchOnDeviceHistoryChanges: () => () => {},
   PageAssistDatabase: vi.fn(function MockPageAssistDatabase(this: Record<string, unknown>) {
     this.fullTextSearchChatHistories = async () => []
+    this.getRecentChatHistories = async () => []
   })
 }))
 vi.mock("@/hooks/useUndoNotification", () => ({
@@ -88,13 +100,6 @@ vi.mock("@/store/folder", () => {
       typeof select === "function" ? select(state) : state
   }
 })
-vi.mock("@/hooks/useBulkChatOperations", () => ({
-  useBulkChatOperations: () => ({
-    openBulkFolderPicker: vi.fn(),
-    openBulkTagPicker: vi.fn(),
-    applyBulkDelete: vi.fn()
-  })
-}))
 vi.mock("@plasmohq/storage/hook", () => ({ useStorage: () => [288, vi.fn()] }))
 vi.mock("../ModeToggle", () => ({ ModeToggle: () => null }))
 vi.mock("../FolderPickerModal", () => ({ FolderPickerModal: () => null }))
@@ -160,12 +165,12 @@ const renderSidebar = (overrides: Partial<React.ComponentProps<typeof SidepanelC
     onSearchQueryChange: vi.fn(),
     ...overrides
   }
-  render(
+  const view = render(
     <QueryClientProvider client={client}>
       <SidepanelChatSidebar {...props} />
     </QueryClientProvider>
   )
-  return { ...props, client }
+  return { ...props, client, view }
 }
 
 /** Right-click a tab row and pick an item from its menu, as a user does. */
@@ -201,46 +206,436 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
     io.renameTab.mockReset()
     io.showUndoNotification.mockReset()
     io.messageError.mockReset()
+    io.messageInfo.mockReset()
+    io.messageSuccess.mockReset()
+    io.messageWarning.mockReset()
   })
   afterEach(() => {
     document.body.innerHTML = ""
   })
 
-  it("moves a server chat to Trash, drops its local copy and closes its tab, with Undo", async () => {
-    const props = renderSidebar()
-    await chooseTabMenuItem("Quarterly plan", "Delete")
-    const dialog = await screen.findByRole("dialog", { name: "Delete conversation" })
-    expect(dialog).not.toHaveTextContent(/cannot be undone/i)
-    expect(dialog).toHaveTextContent(/Trash/)
-    fireEvent.click(within(dialog).getByRole("button", { name: "Move to Trash" }))
+  const openBulkDialog = async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Select chats" }))
+    fireEvent.click(screen.getByRole("button", { name: "Select all" }))
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }))
+    return screen.findByRole("dialog", { name: "Delete selected chats?" })
+  }
 
-    await waitFor(() => expect(props.onCloseTab).toHaveBeenCalledWith("tab-server"))
-    expect(io.deleteChat).toHaveBeenCalledWith("chat-1", { requestScope: owner.snapshot.requestScope })
-    expect(io.deleteChat.mock.calls[0][1]).not.toHaveProperty("hardDelete")
-    expect(io.removeServerChatMirror).toHaveBeenCalledWith({ chatId: "chat-1", ownerKey: "alice-owner" })
-    expect(io.showUndoNotification).toHaveBeenCalledTimes(1)
+  /** Bulk Delete of saved chats only: no dialog, they go to Trash at once (XP-17). */
+  const deleteAllSelected = () => {
+    fireEvent.click(screen.getByRole("button", { name: "Select chats" }))
+    fireEvent.click(screen.getByRole("button", { name: "Select all" }))
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }))
+  }
 
-    const undo = io.showUndoNotification.mock.calls[0][0] as { title: string; onUndo: () => Promise<void> }
-    expect(undo.title).toBe("Moved to Trash")
-    await act(async () => {
-      await undo.onUndo()
-    })
-    expect(io.restoreChat).toHaveBeenCalledWith("chat-1")
-    expect(props.onOpenServerChat).toHaveBeenCalledWith(expect.objectContaining({ id: "chat-1", title: "Quarterly plan" }))
+  // XP-17 review: only a selection that would discard a local or Temporary
+  // tab asks first; saved chats go to Trash at once with one inline Undo.
+  it("moves selected saved chats to Trash without asking and offers one Undo for them", async () => {
+    const props = renderSidebar({ tabs: [serverTab] })
+    deleteAllSelected()
+
+    await waitFor(() => expect(io.deleteChat).toHaveBeenCalledWith("chat-1", { requestScope: owner.snapshot.requestScope }))
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    const offer = await screen.findByTestId("sidepanel-chat-undo")
+    await waitFor(() => expect(offer).toHaveTextContent('Moved "Quarterly plan" to Trash.'))
+    expect(io.messageSuccess).not.toHaveBeenCalled()
+
+    fireEvent.click(within(offer).getByRole("button", { name: "Undo" }))
+    await waitFor(() => expect(io.restoreChat).toHaveBeenCalledWith("chat-1", { requestScope: owner.snapshot.requestScope }))
+    await waitFor(() =>
+      expect(props.onOpenServerChat).toHaveBeenCalledWith(expect.objectContaining({ id: "chat-1" }))
+    )
   })
 
-  it("keeps the tab and the dialog when the server cannot move the chat to Trash", async () => {
+  it("asks first when the selection would close a local tab, then offers Undo for the trashed chats", async () => {
+    renderSidebar()
+    const dialog = await openBulkDialog()
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }))
+
+    const offer = await screen.findByTestId("sidepanel-chat-undo")
+    await waitFor(() => expect(offer).toHaveTextContent('Moved "Quarterly plan" to Trash.'))
+  })
+
+  it("names local Temporary discard before accepting one bulk choice, and Cancel closes nothing", async () => {
+    const props = renderSidebar({ tabs: [localTab] })
+    const dialog = await openBulkDialog()
+    expect(dialog).toHaveTextContent(
+      "Closing a Temporary tab discards its messages."
+    )
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }))
+    expect(props.onCloseTab).not.toHaveBeenCalled()
+    expect(io.deleteChat).not.toHaveBeenCalled()
+  })
+
+  it("awaits each local closure and counts only accepted tabs", async () => {
+    let finish!: (accepted: boolean) => void
+    const second = { ...localTab, id: "tab-second", label: "Second local" }
+    const close = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            finish = resolve
+          })
+      )
+      .mockResolvedValueOnce(false)
+    renderSidebar({ tabs: [localTab, second], onCloseTab: close })
+    const dialog = await openBulkDialog()
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }))
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(1))
+    expect(close).toHaveBeenCalledWith(
+      "tab-local",
+      expect.objectContaining({
+        discardTemporaryConfirmed: true,
+        isCurrent: expect.any(Function)
+      })
+    )
+    expect(io.messageInfo).not.toHaveBeenCalled()
+    await act(async () => {
+      finish(true)
+    })
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(2))
+    expect(io.messageInfo).toHaveBeenCalledWith("1 local chat(s) were closed.")
+    expect(screen.getByText("1 selected")).toBeInTheDocument()
+  })
+
+  it("keeps declined local tabs selected without reporting closure", async () => {
+    renderSidebar({ tabs: [localTab], onCloseTab: vi.fn(async () => false) })
+    const dialog = await openBulkDialog()
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }))
+    await waitFor(() => expect(isClosing(dialog)).toBe(true))
+    expect(io.messageInfo).not.toHaveBeenCalled()
+    expect(screen.getByText("1 selected")).toBeInTheDocument()
+  })
+
+  it("uses the verified request scope for bulk Trash and retains failed server tabs", async () => {
+    io.deleteChat.mockRejectedValue(new Error("Trash unavailable"))
+    const props = renderSidebar()
+    const dialog = await openBulkDialog()
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }))
+    await waitFor(() => expect(isClosing(dialog)).toBe(true))
+    expect(io.deleteChat).toHaveBeenCalledWith("chat-1", {
+      requestScope: owner.snapshot.requestScope
+    })
+    expect(props.onCloseTab).toHaveBeenCalledExactlyOnceWith(
+      "tab-local",
+      expect.objectContaining({
+        discardTemporaryConfirmed: true,
+        isCurrent: expect.any(Function)
+      })
+    )
+    expect(screen.getByText("1 selected")).toBeInTheDocument()
+  })
+
+  it.each(["server", "local"])(
+    "retires aggregate closure and feedback after held %s work loses its owner",
+    async (boundary) => {
+      let current = true
+      let finish!: () => void
+      const held = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      const owned = { ...owner, isCurrent: () => current }
+      const close = boundary === "local" ? vi.fn(() => held) : vi.fn()
+      if (boundary === "server") io.deleteChat.mockReturnValue(held)
+      renderSidebar({
+        owner: owned,
+        tabs:
+          boundary === "local"
+            ? [localTab, { ...localTab, id: "second", label: "Second local" }]
+            : [serverTab, localTab],
+        onCloseTab: close
+      })
+      const dialog = await openBulkDialog()
+      fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }))
+      await waitFor(() =>
+        expect(
+          boundary === "local" ? close : io.deleteChat
+        ).toHaveBeenCalledTimes(1)
+      )
+      current = false
+      await act(async () => {
+        finish()
+      })
+      expect(close).toHaveBeenCalledTimes(boundary === "local" ? 1 : 0)
+      expect(io.messageSuccess).not.toHaveBeenCalled()
+      expect(io.messageInfo).not.toHaveBeenCalled()
+      expect(screen.getByText("2 selected")).toBeInTheDocument()
+    }
+  )
+
+  it("retires held bulk Trash when a selected tab binds a different conversation under the same ID", async () => {
+    let finish!: () => void
+    io.deleteChat.mockReturnValue(
+      new Promise<void>((resolve) => {
+        finish = resolve
+      })
+    )
+    const props = renderSidebar()
+    const dialog = await openBulkDialog()
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }))
+    await waitFor(() => expect(io.deleteChat).toHaveBeenCalledTimes(1))
+    props.view.rerender(
+      <QueryClientProvider client={props.client}>
+        <SidepanelChatSidebar
+          {...props}
+          tabs={[{ ...serverTab, serverChatId: "replacement-chat" }, localTab]}
+        />
+      </QueryClientProvider>
+    )
+    await act(async () => {
+      finish()
+    })
+    expect(props.onCloseTab).not.toHaveBeenCalled()
+    expect(io.messageInfo).not.toHaveBeenCalled()
+    expect(io.messageSuccess).not.toHaveBeenCalled()
+    expect(screen.getByText("2 selected")).toBeInTheDocument()
+  })
+
+  it.each(["cancel", "selection", "unmount"])(
+    "retires held local closure after %s without later closes or aggregate feedback",
+    async (ending) => {
+      let finish!: () => void
+      const close = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            finish = resolve
+          })
+      )
+      const props = renderSidebar({
+        tabs: [localTab, { ...localTab, id: "second", label: "Second local" }],
+        onCloseTab: close
+      })
+      const dialog = await openBulkDialog()
+      fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }))
+      await waitFor(() => expect(close).toHaveBeenCalledTimes(1))
+      if (ending === "cancel")
+        fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }))
+      else if (ending === "selection")
+        fireEvent.click(screen.getByRole("button", { name: "Clear" }))
+      else props.view.unmount()
+      await act(async () => {
+        finish()
+      })
+      expect(close).toHaveBeenCalledTimes(1)
+      expect(io.messageInfo).not.toHaveBeenCalled()
+      if (ending === "cancel")
+        expect(screen.getByText("2 selected")).toBeInTheDocument()
+      if (ending === "selection")
+        expect(screen.getByText("0 selected")).toBeInTheDocument()
+    }
+  )
+
+  it("allows a new bulk attempt after Cancel and prevents old completion from clearing its loading state", async () => {
+    let finishOld!: () => void
+    let finishNew!: () => void
+    const close = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            finishOld = resolve
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            finishNew = resolve
+          })
+      )
+    renderSidebar({ tabs: [localTab], onCloseTab: close })
+    const dialog = await openBulkDialog()
+    fireEvent.click(within(dialog).getByRole("button", { name: /Delete$/ }))
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(1))
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }))
+    fireEvent.click(
+      within(screen.getByTestId("sidepanel-chat-sidebar")).getByRole("button", {
+        name: "Delete"
+      })
+    )
+    const currentDialog = await screen.findByRole("dialog", {
+      name: "Delete selected chats?"
+    })
+    fireEvent.click(
+      within(currentDialog).getByRole("button", { name: /Delete$/ })
+    )
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(2))
+    await act(async () => {
+      finishOld()
+    })
+    expect(
+      within(currentDialog).getByRole("button", { name: /Delete$/ }).className
+    ).toContain("ant-btn-loading")
+    expect(io.messageInfo).not.toHaveBeenCalled()
+    await act(async () => {
+      finishNew()
+    })
+    expect(io.messageInfo).toHaveBeenCalledExactlyOnceWith(
+      "1 local chat(s) were closed."
+    )
+  })
+
+  it.each(["owner", "unmount"])(
+    "silences an old single Trash failure after %s retirement",
+    async (ending) => {
+      let current = true
+      let fail!: (error: Error) => void
+      io.deleteChat.mockReturnValue(
+        new Promise<void>((_resolve, reject) => {
+          fail = reject
+        })
+      )
+      const props = renderSidebar({
+        owner: { ...owner, isCurrent: () => current }
+      })
+      await chooseTabMenuItem("Quarterly plan", "Move to Trash")
+      await waitFor(() => expect(io.deleteChat).toHaveBeenCalledTimes(1))
+      if (ending === "owner") current = false
+      else props.view.unmount()
+      await act(async () => {
+        fail(new Error("Old Trash failure"))
+      })
+      expect(io.messageError).not.toHaveBeenCalled()
+      expect(props.onCloseTab).not.toHaveBeenCalled()
+      expect(io.removeServerChatMirror).not.toHaveBeenCalled()
+    }
+  )
+
+  it("removes acknowledged Trash from device discovery even when tab closure declines", async () => {
+    let finish!: (accepted: boolean) => void
+    const props = renderSidebar({
+      onCloseTab: vi.fn(
+        () =>
+          new Promise<boolean>((resolve) => {
+            finish = resolve
+          })
+      )
+    })
+    await chooseTabMenuItem("Quarterly plan", "Move to Trash")
+    await waitFor(() => expect(props.onCloseTab).toHaveBeenCalled())
+    expect(io.removeServerChatMirror).toHaveBeenCalledWith(
+      expect.objectContaining({ chatId: "chat-1", ownerKey: "alice-owner" })
+    )
+    await act(async () => {
+      finish(false)
+    })
+    expect(io.removeServerChatMirror).toHaveBeenCalledTimes(1)
+    expect(io.deleteChat).toHaveBeenCalledExactlyOnceWith("chat-1", {
+      requestScope: owner.snapshot.requestScope
+    })
+    // Trash already succeeded; keep its Undo available even when the tab stays open.
+    expect(await screen.findByTestId("sidepanel-chat-undo-undo")).toBeInTheDocument()
+  })
+  it.each(["clear", "binding", "owner"])(
+    "retires held compact cleanup at %s before any close or aggregate feedback",
+    async (ending) => {
+      let current = true
+      let finish!: () => void
+      io.removeServerChatMirror.mockReturnValue(
+        new Promise<void>((resolve) => {
+          finish = resolve
+        })
+      )
+      const props = renderSidebar({
+        owner: { ...owner, isCurrent: () => current },
+        tabs: [serverTab]
+      })
+      deleteAllSelected()
+      await waitFor(() => expect(io.removeServerChatMirror).toHaveBeenCalled())
+      const lease = io.removeServerChatMirror.mock.calls[0][0]
+        .validate_lease as () => boolean
+      if (ending === "clear")
+        fireEvent.click(screen.getByRole("button", { name: "Clear" }))
+      else if (ending === "owner") current = false
+      else
+        props.view.rerender(
+          <QueryClientProvider client={props.client}>
+            <SidepanelChatSidebar
+              {...props}
+              tabs={[{ ...serverTab, serverChatId: "new-chat" }]}
+            />
+          </QueryClientProvider>
+        )
+      expect(lease()).toBe(false)
+      await act(async () => {
+        finish()
+      })
+      expect(props.onCloseTab).not.toHaveBeenCalled()
+      expect(io.messageWarning).not.toHaveBeenCalled()
+      expect(io.messageInfo).not.toHaveBeenCalled()
+    }
+  )
+
+  it("cleans acknowledged bulk Trash even if the saved tab close is refused", async () => {
+    const props = renderSidebar({
+      tabs: [serverTab],
+      onCloseTab: vi.fn().mockResolvedValue(false)
+    })
+    deleteAllSelected()
+    await waitFor(() => expect(props.onCloseTab).toHaveBeenCalled())
+    expect(io.removeServerChatMirror).toHaveBeenCalledWith(
+      expect.objectContaining({
+        chatId: "chat-1",
+        ownerKey: "alice-owner",
+        scope: { type: "global" },
+        validate_lease: expect.any(Function)
+      })
+    )
+    expect(io.deleteChat).toHaveBeenCalledTimes(1)
+    expect(io.messageInfo).not.toHaveBeenCalled()
+  })
+  it("warns about the retained device cache without retrying acknowledged bulk Trash", async () => {
+    io.removeServerChatMirror.mockRejectedValue(
+      new Error("Pending local settings")
+    )
+    const props = renderSidebar({
+      tabs: [serverTab],
+      onCloseTab: vi.fn().mockResolvedValue(true)
+    })
+    deleteAllSelected()
+    await waitFor(() => expect(io.messageWarning).toHaveBeenCalled())
+    expect(props.onCloseTab).toHaveBeenCalledTimes(1)
+    expect(io.deleteChat).toHaveBeenCalledTimes(1)
+    expect(io.messageError).not.toHaveBeenCalled()
+    // The inline Undo offer reports the move, in place of a success toast.
+    expect(await screen.findByTestId("sidepanel-chat-undo")).toHaveTextContent("to Trash.")
+  })
+
+  // XP-17 (#3101, decision 8): Move to Trash happens at once, with no
+  // dialog, and Undo stays inline in the panel until it is dismissed.
+  it("moves a server chat to Trash without asking, drops its local copy and closes its tab, with inline Undo", async () => {
+    const props = renderSidebar()
+    await chooseTabMenuItem("Quarterly plan", "Move to Trash")
+
+    await waitFor(() => expect(props.onCloseTab).toHaveBeenCalledWith("tab-server"))
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    expect(io.deleteChat).toHaveBeenCalledWith("chat-1", { requestScope: owner.snapshot.requestScope })
+    expect(io.deleteChat.mock.calls[0][1]).not.toHaveProperty("hardDelete")
+    expect(io.removeServerChatMirror).toHaveBeenCalledWith(expect.objectContaining({ chatId: "chat-1", ownerKey: "alice-owner" }))
+    expect(io.showUndoNotification).not.toHaveBeenCalled()
+
+    const offer = await screen.findByTestId("sidepanel-chat-undo")
+    expect(offer).toHaveTextContent('Moved "Quarterly plan" to Trash.')
+    fireEvent.click(within(offer).getByRole("button", { name: "Undo" }))
+
+    await waitFor(() =>
+      expect(io.restoreChat).toHaveBeenCalledWith("chat-1", { requestScope: owner.snapshot.requestScope })
+    )
+    await waitFor(() =>
+      expect(props.onOpenServerChat).toHaveBeenCalledWith(expect.objectContaining({ id: "chat-1", title: "Quarterly plan" }))
+    )
+    await waitFor(() => expect(within(offer).queryByRole("button", { name: "Undo" })).not.toBeInTheDocument())
+  })
+
+  it("keeps the tab and offers no Undo when the server cannot move the chat to Trash", async () => {
     io.deleteChat.mockRejectedValue(new Error("HTTP 500"))
     const props = renderSidebar()
-    await chooseTabMenuItem("Quarterly plan", "Delete")
-    const dialog = await screen.findByRole("dialog", { name: "Delete conversation" })
-    fireEvent.click(within(dialog).getByRole("button", { name: "Move to Trash" }))
+    await chooseTabMenuItem("Quarterly plan", "Move to Trash")
 
     await waitFor(() => expect(io.messageError).toHaveBeenCalled())
     expect(props.onCloseTab).not.toHaveBeenCalled()
     expect(io.removeServerChatMirror).not.toHaveBeenCalled()
-    expect(io.showUndoNotification).not.toHaveBeenCalled()
-    expect(isClosing(screen.getByRole("dialog", { name: "Delete conversation" }))).toBe(false)
+    expect(screen.queryByTestId("sidepanel-chat-undo-undo")).not.toBeInTheDocument()
   })
 
   it("offers 'Close tab' rather than 'Delete' for a tab with no server chat", async () => {
@@ -324,5 +719,54 @@ describe("side-panel tab menu acts on the real conversation (XS-07)", () => {
     const { textbox } = await openRenameDialog(longTab.label)
     expect(textbox).toHaveValue(fullTitle)
     expect(io.getTitleById).toHaveBeenCalledWith("mirror-long")
+  })
+})
+
+describe("side-panel tab menu: visible button and server export (CS-09)", () => {
+  beforeEach(() => {
+    io.getChat.mockReset().mockImplementation(async (id: string) => ({ id, title: serverTitles[id] }))
+    io.getTitleById.mockReset().mockImplementation(async (id: string) => localTitles[id] ?? "")
+    io.exportServerChat.mockReset().mockResolvedValue(undefined)
+    io.messageError.mockReset()
+    io.messageSuccess.mockReset()
+  })
+  afterEach(() => {
+    document.body.innerHTML = ""
+  })
+
+  it("opens the same menu from a visible button on the tab", async () => {
+    renderSidebar()
+    const button = screen.getByRole("button", { name: "Chat actions: Quarterly plan" })
+    expect(button).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(button)
+    await waitFor(() => expect(button).toHaveAttribute("aria-expanded", "true"))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }))
+    expect(await screen.findByRole("dialog", { name: "Rename conversation" })).toBeInTheDocument()
+  })
+
+  it("exports a chat saved only on the server, reading it from the server", async () => {
+    const serverOnly: SidepanelChatTab = { ...serverTab, historyId: null }
+    renderSidebar({ tabs: [serverOnly, localTab] })
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Quarterly plan" }))
+    fireEvent.mouseEnter(await screen.findByRole("menuitem", { name: /^Export/ }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Export as Markdown" }))
+    await waitFor(() =>
+      expect(io.exportServerChat).toHaveBeenCalledWith("chat-1", "markdown", {
+        title: "Quarterly plan",
+        requestScope: owner.snapshot.requestScope
+      })
+    )
+    await waitFor(() => expect(io.messageSuccess).toHaveBeenCalledWith(expect.objectContaining({ content: "Chat exported." })))
+    expect(io.messageError).not.toHaveBeenCalled()
+  })
+
+  it("says when the server export fails", async () => {
+    io.exportServerChat.mockRejectedValue(new Error("HTTP 503"))
+    renderSidebar()
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Quarterly plan" }))
+    fireEvent.mouseEnter(await screen.findByRole("menuitem", { name: /^Export/ }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Export as JSON" }))
+    await waitFor(() => expect(io.messageError).toHaveBeenCalledWith(expect.objectContaining({ content: "Couldn't export this chat. Try again." })))
+    expect(io.exportServerChat).toHaveBeenCalledWith("chat-1", "json", expect.any(Object))
   })
 })

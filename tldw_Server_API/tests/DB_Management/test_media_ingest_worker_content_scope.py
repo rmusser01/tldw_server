@@ -424,12 +424,19 @@ async def test_failed_keyword_write_rolls_back_media_and_scope(ingest_store, mon
     processor(monkeypatch)
     jm, job = queued_job(store)
     if store.backend is None:
-        # Keep this transaction fault at the same real repository boundary on SQLite.
-        from tldw_Server_API.app.core.DB_Management.media_db.repositories.keywords_repository import KeywordsRepository
+        # Keep this transaction fault at the same real boundary on SQLite: the
+        # keyword INSERT itself. The repository writes keywords in one batch
+        # rather than through its single-keyword ``add``.
+        from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 
-        monkeypatch.setattr(
-            KeywordsRepository, "add", lambda *_, **__: (_ for _ in ()).throw(DatabaseError("fixture keyword failure"))
-        )
+        execute_with_connection = MediaDatabase._execute_with_connection
+
+        def fail_keyword(db_self, conn, query, params=None):
+            if str(query).strip().lower().startswith("insert into keywords"):
+                raise DatabaseError("fixture keyword failure")
+            return execute_with_connection(db_self, conn, query, params)
+
+        monkeypatch.setattr(MediaDatabase, "_execute_with_connection", fail_keyword)
     else:
         execute = store.backend.execute
 

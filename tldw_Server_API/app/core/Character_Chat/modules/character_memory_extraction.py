@@ -11,9 +11,15 @@ from __future__ import annotations
 import difflib
 import json
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
+
+from tldw_Server_API.app.core.exceptions import ChatProviderError, LLMPolicyRefusal, LLMQuotaExceededError
+from tldw_Server_API.app.core.LLM_Calls.provider_results import extract_response_content
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 
 # ---------------------------------------------------------------------------
@@ -89,7 +95,20 @@ def build_extraction_prompt(
 # Response parsing
 # ---------------------------------------------------------------------------
 
-def parse_extraction_response(raw_text: str) -> list[dict[str, Any]]:
+def _memory_list(payload: Any, *, strict: bool) -> list[dict[str, Any]] | None:
+    """Distinguish an explicitly empty memory array from a malformed provider payload."""
+    items = payload.get("memories") if isinstance(payload, dict) else payload
+    if not isinstance(items, list):
+        return None
+    if strict and any(
+        not isinstance(item, dict) or not isinstance(item.get("content"), str) or not item["content"].strip()
+        for item in items
+    ):
+        raise ChatProviderError("Memory extraction provider returned an invalid memory")
+    return _validate_memory_list(items)
+
+
+def parse_extraction_response(raw_text: str, *, strict: bool = False) -> list[dict[str, Any]]:
     """Parse the LLM extraction response into a list of memory dicts.
 
     Handles:
@@ -104,35 +123,24 @@ def parse_extraction_response(raw_text: str) -> list[dict[str, Any]]:
     if fence_match:
         text = fence_match.group(1).strip()
 
-    def _coerce_memory_payload(parsed: Any) -> tuple[bool, list[dict[str, Any]]]:
-        if isinstance(parsed, list):
-            return True, _validate_memory_list(parsed)
-        if isinstance(parsed, dict):
-            memories = parsed.get("memories")
-            if isinstance(memories, list):
-                return True, _validate_memory_list(memories)
-        return False, []
-
-    # Try direct parse
-    try:
-        parsed = json.loads(text)
-        is_memory_payload, memories = _coerce_memory_payload(parsed)
-        if is_memory_payload:
-            return memories
-    except json.JSONDecodeError:
-        pass
-
-    # Try to recover a JSON object/array embedded in surrounding LLM text.
+    # Read complete objects/arrays, including JSON embedded in surrounding prose.
     decoder = json.JSONDecoder()
+    next_offset = 0
     for match in re.finditer(r"[\[{]", text):
-        try:
-            parsed, _ = decoder.raw_decode(text[match.start():])
-        except json.JSONDecodeError:
+        if match.start() < next_offset:
             continue
-        is_memory_payload, memories = _coerce_memory_payload(parsed)
-        if is_memory_payload:
+        try:
+            parsed, next_offset = decoder.raw_decode(text, match.start())
+        except json.JSONDecodeError:
+            if strict:
+                break
+            continue
+        memories = _memory_list(parsed, strict=strict)
+        if memories is not None:
             return memories
 
+    if strict:
+        raise ChatProviderError("Memory extraction provider returned invalid JSON memory data")
     logger.warning("Failed to parse extraction response as JSON memory payload")
     return []
 
@@ -186,12 +194,30 @@ def deduplicate_memories(
                 break
         if not is_dup:
             unique.append(mem)
+            existing_contents.append(content)
     return unique
 
 
 # ---------------------------------------------------------------------------
 # Orchestrator
 # ---------------------------------------------------------------------------
+
+def persist_extracted_memories(
+    db: CharactersRAGDB, memories: list[dict[str, Any]], *, user_id: str, persona_id: str, chat_id: str,
+) -> list[dict[str, Any]]:
+    """Commit the accepted facts together and return their canonical rows in provider order."""
+    return db.add_persona_memory_entries([
+        {
+            "persona_id": persona_id,
+            "user_id": user_id,
+            "memory_type": mem["category"],
+            "content": mem["content"],
+            "salience": mem["salience"],
+            "source_conversation_id": chat_id,
+        }
+        for mem in memories
+    ])
+
 
 class ExtractionResult:
     """Result of memory extraction with dedup stats."""
@@ -236,15 +262,22 @@ def extract_character_memories(
             max_tokens=1024,
             response_format={"type": "json_object"},
             app_config=app_config,
+            llm_surface="character.memory_extraction",
         )
+    except (LLMQuotaExceededError, LLMPolicyRefusal):
+        raise  # the user's limit or a moderation refusal, not "no memories found"
     except Exception:
-        logger.exception("Character memory extraction LLM call failed")
-        return ExtractionResult(unique=[], total_parsed=0, duplicates_skipped=0)
+        raise ChatProviderError("Memory extraction provider request failed") from None
 
-    # ``chat_api_call`` returns the response text (or a streaming iterator).
-    raw_text = result if isinstance(result, str) else str(result)
-
-    parsed = parse_extraction_response(raw_text)
+    parsed = _memory_list(result, strict=True)
+    if parsed is None:
+        try:
+            raw_text = extract_response_content(result)
+        except (AttributeError, KeyError, IndexError, TypeError):
+            raise ChatProviderError("Memory extraction provider returned an invalid completion") from None
+        if not isinstance(raw_text, str):
+            raise ChatProviderError("Memory extraction provider returned no text")
+        parsed = parse_extraction_response(raw_text, strict=True)
     unique = deduplicate_memories(parsed, existing_memories)
     duplicates_skipped = len(parsed) - len(unique)
     logger.info(

@@ -1,5 +1,11 @@
 {
+  "catalogPage": "Page {{page}}",
+  "evaluationPages": "Evaluation pages",
+  "datasetPages": "Dataset pages",
+  "emptyEvaluationPage": "No evaluations on this page.",
+  "emptyDatasetPage": "No datasets on this page.",
   "title": "Evaluations playground",
+  "recoveryPermissionMessage": "Use an account with access to Evaluations API.",
   "subtitle": "Define evaluations against your tldw server and inspect recent runs.",
   "listTitle": "Recent evaluations",
   "newEvaluationCta": "New evaluation",
@@ -51,6 +57,8 @@
   "samplesJsonPlaceholder": "[{\"input\": {\"question\": \"Q1\"}, \"expected\": {\"answer\": \"A\"}}]",
   "datasetLabel": "Dataset (optional)",
   "datasetPlaceholder": "Select dataset",
+  "loadMoreDatasets": "Load more datasets",
+  "datasetChoicesError": "Unable to load dataset choices.",
   "datasetCreateSuccessTitle": "Dataset created",
   "datasetCreateSuccessDescription": "Your dataset is ready to use in evaluations.",
   "datasetCreateErrorTitle": "Failed to create dataset",
@@ -121,6 +129,7 @@
   "webhooksEmpty": "No webhooks registered yet.",
   "webhookSecretTitle": "Secret",
   "idempotencyKeyLabel": "Idempotency key",
+  "copyRecordId": "Copy ID {{id}}",
   "runLabel": "Run {{id}}",
   "emptyConnectTitle": "Connect to use Evaluations",
   "emptyConnectDescription": "To create and run evaluations, first connect to your tldw server.",
@@ -293,5 +302,8 @@
   "compareEmpty": "Select two runs with metrics to compare.",
   "sampleInputRequired": "Provide a sample input or upload samples JSON.",
   "invalidJsonError": "Invalid JSON",
-  "errorLabel": "Error"
+  "errorLabel": "Error",
+  "recipePersonaSetupTitle": "Persona scenario setup",
+  "recipePersonaSetupDescription": "Use Advanced JSON to define scenarios and at least one Persona or Character target. This recipe runs offline without candidate models or a judge.",
+  "recipePersonaJsonInvalidDescription": "Correct the JSON in Advanced JSON before validating or running."
 }

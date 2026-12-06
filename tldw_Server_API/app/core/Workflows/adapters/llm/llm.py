@@ -13,6 +13,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.exceptions import AdapterError
+from tldw_Server_API.app.core.LLM_Calls.provider_results import OUTPUT_REFUSAL_TEXT, content_filter_refusal
 from tldw_Server_API.app.core.LLM_Calls.sse import is_done_line
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Workflows.adapters._common import extract_openai_content
@@ -49,9 +50,9 @@ async def run_llm_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
       - metadata: token_usage/cost if available
       - response: raw provider response (optional)
     """
-    from tldw_Server_API.app.api.v1.schemas.chat_request_schemas import DEFAULT_LLM_PROVIDER
     from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call_async
-    from tldw_Server_API.app.core.Chat.prompt_template_manager import apply_template_to_string as _tmpl
+    from tldw_Server_API.app.core.config_llm_providers import get_default_provider
+    from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string as _tmpl
 
     def _render_str(val: Any) -> Any:
         if isinstance(val, str):
@@ -76,7 +77,7 @@ async def run_llm_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
         config.get("provider")
         or config.get("api_provider")
         or config.get("api_endpoint")
-        or DEFAULT_LLM_PROVIDER
+        or get_default_provider()
     )
     provider = str(_render_str(provider_raw) or "").strip().lower()
     if not provider:
@@ -151,6 +152,17 @@ async def run_llm_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
     stream = bool(config.get("stream", False))
     include_response = bool(config.get("include_response", False))
 
+    from tldw_Server_API.app.core.LLM_Calls.adapter_utils import ensure_app_config, resolve_provider_model
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+        capture_provider_override_call_snapshot,
+    )
+
+    # Bind the configured default so policy checks the same model sent to dispatch.
+    override_snapshot = capture_provider_override_call_snapshot(provider)
+    if not model:
+        model = resolve_provider_model(override_snapshot.provider, ensure_app_config())
+    override_snapshot.enforce(model, require_model=True)
+
     call_args: dict[str, Any] = {
         "api_endpoint": provider,
         "messages_payload": messages,
@@ -175,8 +187,9 @@ async def run_llm_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
     call_args = {k: v for k, v in call_args.items() if v is not None}
 
     if stream:
-        stream_iter = await perform_chat_api_call_async(**call_args)
+        stream_iter = await perform_chat_api_call_async(**call_args, llm_surface="workflows.step")
         text = ""
+        ours = False  # the output hook's refusal delta was seen (wording by origin)
         async for line in stream_iter:
             if not line:
                 continue
@@ -197,6 +210,9 @@ async def run_llm_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
                     if choices:
                         delta = choices[0].get("delta") or {}
                         chunk = delta.get("content")
+                        ours = ours or chunk == OUTPUT_REFUSAL_TEXT
+                        if choices[0].get("finish_reason") == "content_filter":
+                            raise content_filter_refusal(ours=ours)  # refused: the step fails, no text is its output
                         if isinstance(chunk, str) and chunk:
                             text += chunk
                             try:
@@ -209,7 +225,7 @@ async def run_llm_adapter(config: dict[str, Any], context: dict[str, Any]) -> di
             text += raw
         return {"text": text, "streamed": True}
 
-    response = await perform_chat_api_call_async(**call_args)
+    response = await perform_chat_api_call_async(**call_args, llm_surface="workflows.step")
     text = extract_openai_content(response) or ""
     out: dict[str, Any] = {"text": text}
     metadata: dict[str, Any] = {}
@@ -247,7 +263,7 @@ async def run_llm_with_tools_adapter(config: dict[str, Any], context: dict[str, 
       - system_message: str
     Output: { "text": str, "tool_results": list, "iterations": int }
     """
-    from tldw_Server_API.app.core.Chat.prompt_template_manager import apply_template_to_string as _tmpl
+    from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string as _tmpl
 
     if callable(context.get("is_cancelled")) and context["is_cancelled"]():
         return {"__status__": "cancelled"}
@@ -280,6 +296,7 @@ async def run_llm_with_tools_adapter(config: dict[str, Any], context: dict[str, 
                 return {"__status__": "cancelled"}
 
             response = await perform_chat_api_call_async(
+                llm_surface="workflows.step",
                 messages=messages,
                 api_provider=provider,
                 model=model,
@@ -351,7 +368,7 @@ async def run_llm_compare_adapter(config: dict[str, Any], context: dict[str, Any
       - responses: list[dict] - Responses from each provider
       - comparison: dict - Comparison metadata
     """
-    from tldw_Server_API.app.core.Chat.prompt_template_manager import apply_template_to_string as _tmpl
+    from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string as _tmpl
 
     if callable(context.get("is_cancelled")) and context["is_cancelled"]():
         return {"__status__": "cancelled"}
@@ -389,6 +406,7 @@ async def run_llm_compare_adapter(config: dict[str, Any], context: dict[str, Any
             try:
                 messages = [{"role": "user", "content": prompt}]
                 response = await perform_chat_api_call_async(
+                    llm_surface="workflows.step",
                     messages=messages,
                     api_provider=provider,
                     model=model,
@@ -445,7 +463,7 @@ async def run_llm_critique_adapter(config: dict[str, Any], context: dict[str, An
       - model: str
     Output: { "critique": str, "revised": str, "criteria": list }
     """
-    from tldw_Server_API.app.core.Chat.prompt_template_manager import apply_template_to_string as _tmpl
+    from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string as _tmpl
 
     if callable(context.get("is_cancelled")) and context["is_cancelled"]():
         return {"__status__": "cancelled"}
@@ -481,6 +499,7 @@ Provide specific, actionable feedback."""
 
         messages = [{"role": "user", "content": critique_prompt}]
         response = await perform_chat_api_call_async(
+            llm_surface="workflows.step",
             messages=messages,
             api_provider=provider,
             model=model,
@@ -504,6 +523,7 @@ Revise the content to address the critique while maintaining the original intent
 
             messages = [{"role": "user", "content": revise_prompt}]
             response = await perform_chat_api_call_async(
+                llm_surface="workflows.step",
                 messages=messages,
                 api_provider=provider,
                 model=model,

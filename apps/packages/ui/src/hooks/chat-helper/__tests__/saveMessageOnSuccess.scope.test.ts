@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
   acknowledgeUser: vi.fn(async () => undefined),
+  getHistory: vi.fn(),
+  updateHistory: vi.fn(),
   events: [] as string[],
   settle: vi.fn<(...args: any[]) => Promise<any>>(async () => ({
     id: "assistant-1"
@@ -52,6 +54,10 @@ const mocks = vi.hoisted(() => ({
   })
 }))
 
+vi.mock("@/db/dexie/schema", () => ({
+  db: { chatHistories: { get: mocks.getHistory, update: mocks.updateHistory } }
+}))
+
 vi.mock("@/db/dexie/helpers", () => ({
   acknowledgeSavedUserMessage: mocks.acknowledgeUser,
   addFileToSession: mocks.addFileToSession,
@@ -84,6 +90,7 @@ vi.mock("@/services/chat-history-selection", () => ({
 }))
 
 import { saveMessageOnSuccess, saveMessageOnError } from "../index"
+import { serverChatMirrorOwnerKey } from "@/db/dexie/server-chat-mirror"
 
 const requestScope = Object.freeze({
   config: Object.freeze({
@@ -127,6 +134,84 @@ describe("saveMessageOnSuccess request scope", () => {
       })
     }
     expect(mocks.saveHistory).toHaveBeenCalledWith("Generated title", false, "web-ui", undefined, undefined, requestScope)
+  })
+
+  it("indexes a completed first document turn under its document and verified account", async () => {
+    await saveMessageOnSuccess(payload({
+      historyId: null, historyDocumentId: "document:81", requestScope
+    }))
+    expect(mocks.saveHistory).toHaveBeenCalledWith(
+      "Generated title", false, "web-ui", "document:81", undefined, requestScope
+    )
+  })
+
+  it("indexes the first interrupted answer under the verified document", async () => {
+    await saveMessageOnError({
+      e: new Error("Provider interrupted"), history: [], setHistory: vi.fn(),
+      historyId: null, setHistoryId: vi.fn(), image: "", userMessage: "question",
+      botMessage: "partial reply", selectedModel: "model-1", isRegenerating: false,
+      historyDocumentId: "document:81", requestScope
+    })
+    expect(mocks.saveHistory).toHaveBeenCalledWith(
+      "Generated title", false, "web-ui", "document:81", undefined, requestScope
+    )
+  })
+
+  it("indexes an existing owned document mirror without creating a second history", async () => {
+    mocks.getHistory.mockResolvedValueOnce({ server_scope_key: serverChatMirrorOwnerKey({ requestScope }) })
+    await saveMessageOnSuccess(payload({ historyDocumentId: "document:81", requestScope }))
+    expect(mocks.updateHistory).toHaveBeenCalledWith("history-1", { doc_id: "document:81" })
+    expect(mocks.saveHistory).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { server_scope_key: "different-account" },
+    { server_scope_key: serverChatMirrorOwnerKey({ requestScope }), doc_id: "document:82" }
+  ])("does not associate another account or document's history", async row => {
+    mocks.getHistory.mockResolvedValueOnce(row)
+    await expect(saveMessageOnSuccess(payload({ historyDocumentId: "document:81", requestScope })))
+      .rejects.toMatchObject({ status: 412 })
+    expect(mocks.updateHistory).not.toHaveBeenCalled()
+    expect(mocks.saveMessage).not.toHaveBeenCalled()
+  })
+
+  it("resolves owned assistant media after the user write and immediately before insertion", async () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    mocks.saveMessage.mockImplementationOnce(async () => {
+      await held
+    })
+    const currentMedia = {
+      assistantImages: ["latest-image"],
+      generationInfo: { selected: "latest" }
+    }
+    const resolveAssistantMedia = vi.fn(() => currentMedia)
+    const saving = saveMessageOnSuccess(
+      payload({
+        assistantImages: ["original-image"],
+        generationInfo: { selected: "original" },
+        resolveAssistantMedia
+      })
+    )
+    try {
+      await vi.waitFor(() => expect(mocks.saveMessage).toHaveBeenCalledOnce())
+      expect(resolveAssistantMedia).not.toHaveBeenCalled()
+      release()
+      await saving
+      expect(mocks.saveMessage).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          role: "assistant",
+          images: currentMedia.assistantImages,
+          generationInfo: currentMedia.generationInfo
+        })
+      )
+      expect(resolveAssistantMedia).toHaveBeenCalledOnce()
+    } finally {
+      release()
+      await saving
+    }
   })
 
   it("retains the server acknowledgement on each matching locally persisted row", async () => {
@@ -354,7 +439,7 @@ it("settles an accepted native parent without duplicating the user or serializin
     createdAt: 123,
     images: [],
     parent_message_id: "accepted"
-  })
+  }, undefined, [])
   expect(mocks.saveMessage).not.toHaveBeenCalled()
   expect(turn.complete).toHaveBeenCalledOnce()
 })
@@ -408,4 +493,21 @@ it("local tool-only settlement preserves canonical tool metadata for the next ow
     content: "",
     metadataExtra: { tool_calls: calls }
   })
+})
+
+
+it.each([false, true])("retains the assistant receipt before cleanup fails (acknowledged=%s)", async acknowledged => {
+  const turn = {
+    resultId: undefined as string | undefined,
+    owner: { kind: "native", conversation_id: "original" },
+    admission: { input_message_id: "accepted" },
+    createdAt: 123,
+    complete: vi.fn(async () => { throw new Error("cleanup failed") })
+  }
+  if (!acknowledged) mocks.settle.mockRejectedValueOnce(new Error("save response lost"))
+  await expect(saveMessageOnSuccess(payload({ historyTurn: turn }) as Parameters<typeof saveMessageOnSuccess>[0])).rejects.toThrow(
+    acknowledged ? "cleanup failed" : "save response lost"
+  )
+  expect(turn.resultId).toBe(acknowledged ? "assistant-1" : undefined)
+  expect(turn.complete).toHaveBeenCalledTimes(acknowledged ? 1 : 0)
 })

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import re
 import time
 from collections.abc import Iterator
@@ -29,7 +30,6 @@ from typing import Any, Literal
 
 from loguru import logger
 
-from tldw_Server_API.app.core.AuthNZ.byok_runtime import ByokResolutionError
 from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
@@ -38,6 +38,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import (
     SummaryProviderError,
 )
+from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 
 from . import agentic_execution as _agentic_execution
 from .advanced_cache import AGENTIC_CACHE
@@ -172,6 +173,7 @@ def _resolve_agentic_request_contract(
     top_k: int,
     min_score: float,
     index_namespace: str | None,
+    user_id: str | None,
     resolved_request: ResolvedRAGRequest | None,
     retrieval_plan: RetrievalPlan | None,
 ) -> tuple[ResolvedRAGRequest, RetrievalPlan]:
@@ -189,8 +191,8 @@ def _resolve_agentic_request_contract(
             },
             index_namespace=index_namespace,
             rag_profile=None,
-            user_id=None,
-            feedback_user_id=None,
+            user_id=user_id,
+            feedback_user_id=user_id,
         )
     if retrieval_plan is None:
         retrieval_plan = build_retrieval_plan(resolved_request)
@@ -240,6 +242,7 @@ async def agentic_rag_pipeline(
     top_k: int = 10,
     min_score: float = 0.0,
     index_namespace: str | None = None,
+    user_id: str | None = None,
     # agentic config
     agentic: AgenticConfig | None = None,
     # generation config passthrough
@@ -284,6 +287,7 @@ async def agentic_rag_pipeline(
         top_k=top_k,
         min_score=min_score,
         index_namespace=index_namespace,
+        user_id=user_id,
         resolved_request=resolved_request,
         retrieval_plan=retrieval_plan,
     )
@@ -359,8 +363,7 @@ async def agentic_rag_pipeline(
     # ensures quality-gate tests have at least one document when media exists.
     if (not docs) and media_db_path and effective_search_mode in ("fts", "hybrid"):
         try:
-            from .database_retrievers import MediaDBRetriever as _MDBR
-            from .database_retrievers import RetrievalConfig as _RCfg
+            from .database_retrievers import MediaDBRetriever as _MDBR, RetrievalConfig as _RCfg
             fb_cfg = _RCfg(
                 max_results=effective_top_k,
                 min_score=effective_min_score,
@@ -497,7 +500,12 @@ async def agentic_rag_pipeline(
         length = str(len(d.content or ""))
         return f"{d.id}|{created}|{length}"
 
-    key_raw = "|".join([effective_query.strip().lower()] + sorted(_hashable_doc(d) for d in docs[: cfg.top_k_docs]))
+    key_raw = json.dumps([
+        resolved_request.user_id,
+        effective_index_namespace,
+        effective_query.strip().lower(),
+        sorted(_hashable_doc(d) for d in docs[: cfg.top_k_docs]),
+    ])
     cache_key = hashlib.sha256(key_raw.encode("utf-8")).hexdigest()
     agentic_embedding_metadata: dict[str, Any] = {}
     use_ephemeral_cache = not (
@@ -726,6 +734,7 @@ async def agentic_rag_pipeline(
                 def _analyze(api_name: str, input_data: Any, custom_prompt_arg: str | None = None,
                              api_key: str | None = None, system_message: str | None = None,
                              temp: float | None = None, **kwargs):
+                    kwargs["llm_surface"] = "rag.auxiliary"
                     if claims_handle is None:
                         return sgl.analyze(
                             api_name,

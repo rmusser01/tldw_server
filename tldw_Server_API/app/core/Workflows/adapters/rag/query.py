@@ -16,7 +16,7 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Chat.prompt_template_manager import apply_template_to_string
+from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Workflows.adapters._common import (
     extract_openai_content,
@@ -149,6 +149,7 @@ Return exactly {max_rewrites} rewritten queries, one per line. No numbering, no 
 
         messages = [{"role": "user", "content": user_prompt}]
         response = await perform_chat_api_call_async(
+            llm_surface="workflows.step",
             messages=messages,
             api_provider=provider,
             model=model,
@@ -381,6 +382,7 @@ Generate {num_hypothetical} hypothetical document(s). If multiple, separate with
 
         messages = [{"role": "user", "content": user_prompt}]
         response = await perform_chat_api_call_async(
+            llm_surface="workflows.step",
             messages=messages,
             api_provider=provider,
             model=model,

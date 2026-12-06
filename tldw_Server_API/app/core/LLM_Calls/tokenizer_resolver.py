@@ -17,6 +17,7 @@ from urllib.parse import parse_qsl, quote, quote_plus, urlparse
 from loguru import logger
 
 from tldw_Server_API.app.core.config import load_comprehensive_config
+from tldw_Server_API.app.core.config_sections.providers import local_provider_api_key
 from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_config_option_names,
     custom_openai_provider_name,
@@ -25,6 +26,7 @@ from tldw_Server_API.app.core.custom_openai_providers import (
     iter_custom_openai_provider_numbers,
 )
 from tldw_Server_API.app.core.exceptions import TokenizerUnavailable
+from tldw_Server_API.app.core.LLM_Calls.anthropic_model_ids import canonical_anthropic_model_id
 from tldw_Server_API.app.core.LLM_Calls.payload_utils import encode_provider_model_path
 
 _TRUE_VALUES = {"1", "true", "yes", "on"}
@@ -370,7 +372,7 @@ class AnthropicCountOnlyHTTPAdapter(_HTTPJSONAdapterBase):
 
     def count_tokens(self, text: str) -> int:
         payload = {
-            "model": self.model,
+            "model": canonical_anthropic_model_id(self.model),
             "messages": [
                 {
                     "role": "user",
@@ -1227,7 +1229,7 @@ def resolve_provider_native_tokenizer(
 
     api_key = None
     if api_key_field and parser.has_option(section, api_key_field):
-        raw_api_key = parser.get(section, api_key_field, fallback="").strip()
+        raw_api_key = _safe_config_string(parser, section, api_key_field) or ""
         if raw_api_key and not raw_api_key.startswith("<"):
             api_key = raw_api_key
 
@@ -1243,6 +1245,17 @@ def resolve_provider_native_tokenizer(
             strict_mode_effective=strict_flag,
             error=f"{provider_key} endpoint points to OpenAI-hosted API; provider-native tokenizer endpoint is unavailable",
         )
+
+    if (
+        section == "Local-API"
+        and config_parser is None
+        and (config_loader is None or config_loader is load_comprehensive_config)
+        and endpoint == parser.get(section, endpoint_field, fallback="").strip()
+    ):
+        # Environment credentials belong only to this operator-configured endpoint.
+        configured_key = local_provider_api_key(parser, api_key_field)
+        if configured_key and not configured_key.startswith("<"):
+            api_key = configured_key
 
     adapter = adapter_cls(
         base_url=base_url,

@@ -188,6 +188,9 @@
   "chatbooksPlayground_exportSelectedCta": {
     "message": "Export selected"
   },
+  "chatbooksPlayground_incompleteExportList": {
+    "message": "Could not load all {{label}}. Retry, select individual items, or use Backup all."
+  },
   "chatbooksPlayground_archiveRestoreDefaults": {
     "message": "Archive restore defaults"
   },
@@ -560,6 +563,12 @@
   "generalSettings_systemData_export_button": {
     "message": "Export Data"
   },
+  "generalSettings_systemData_export_description": {
+    "message": "Exports a JSON backup of local chats, their attached files, prompts, model nicknames, and custom models."
+  },
+  "generalSettings_systemData_export_error": {
+    "message": "Backup failed. Select Export Data to try again."
+  },
   "generalSettings_systemData_export_success": {
     "message": "Export Success"
   },
@@ -654,7 +663,7 @@
     "message": "Content size (default 4028)"
   },
   "generalSettings_webSearch_heading": {
-    "message": "Manage Web Search"
+    "message": "Manage web search"
   },
   "generalSettings_webSearch_searchMode_label": {
     "message": "Perform Simple Internet Search"
@@ -825,7 +834,7 @@
     "message": "Segmentation embeddings model"
   },
   "generalSettings_empty_connectTitle": {
-    "message": "Connect tldw Assistant to your server"
+    "message": "Connect tldw to your server"
   },
   "generalSettings_empty_connectDescription": {
     "message": "Some settings only take effect when your tldw server is reachable. Connect your server to get the full experience."
@@ -837,7 +846,7 @@
     "message": "Use Diagnostics to confirm your server is healthy before trying advanced tools."
   },
   "generalSettings_empty_title": {
-    "message": "Tune how tldw Assistant behaves"
+    "message": "Tune how tldw behaves"
   },
   "generalSettings_empty_description": {
     "message": "Adjust defaults for the Web UI, sidepanel, speech, search, and data handling from one place."
@@ -1242,7 +1251,7 @@
     "message": "Enable or Disable Server Integration Globally"
   },
   "ollamaSettings_settings_globalEnable_warning": {
-    "message": "By disabling the server integration globally, tldw Browser_Assistant won't fetch models from the server. You can still add providers from the <anchor>OpenAI compatible API</anchor> section if needed."
+    "message": "By disabling the server integration globally, tldw won't fetch models from the server. You can still add providers from the <anchor>OpenAI compatible API</anchor> section if needed."
   },
   "ollamaSettings_settings_advanced_label": {
     "message": "Advanced Server URL Configuration"
@@ -1281,10 +1290,10 @@
     "message": "If you have connection issues with the server, you can configure a custom origin URL. To learn more about the configuration, <anchor>click here</anchor>."
   },
   "manageSearch_title": {
-    "message": "Manage Web Search"
+    "message": "Manage web search"
   },
   "manageSearch_heading": {
-    "message": "Configure Web Search"
+    "message": "Configure web search"
   },
   "about_title": {
     "message": "About"
@@ -1293,13 +1302,13 @@
     "message": "About"
   },
   "about_chromeVersion": {
-    "message": "tldw Browser_Assistant Version"
+    "message": "tldw Version"
   },
   "about_ollamaVersion": {
     "message": "Server Version"
   },
   "about_support": {
-    "message": "You can support the tldw Browser_Assistant project by donating or sponsoring through the following platforms:"
+    "message": "You can support the tldw project by donating or sponsoring through the following platforms:"
   },
   "about_koFi": {
     "message": "Support on Ko-fi"
@@ -1440,7 +1449,7 @@
     "message": "{{count}} characters found"
   },
   "manageCharacters_confirm_delete": {
-    "message": "Are you sure you want to delete this character? This action cannot be undone."
+    "message": "Move this character to Trash? You can restore it later."
   },
   "manageCharacters_conversations_title": {
     "message": "Conversations for {{name}}"
@@ -1742,6 +1751,9 @@
   "manageCharacters_notification_deletedSuccess": {
     "message": "Character deleted"
   },
+  "manageCharacters_notification_deletedWithUndo": {
+    "message": "Character {{name}} moved to Trash"
+  },
   "manageCharacters_notification_defaultSet": {
     "message": "Default character set"
   },
@@ -1878,7 +1890,7 @@
     "message": "Enter System Prompt"
   },
   "rag_prompt_webSearchPrompt": {
-    "message": "Web Search Prompt"
+    "message": "Web search prompt"
   },
   "rag_prompt_webSearchPromptHelp": {
     "message": "Do not remove `{search_results}` from the prompt."
@@ -1887,19 +1899,19 @@
     "message": "Please enter a web search prompt"
   },
   "rag_prompt_webSearchPromptPlaceholder": {
-    "message": "Enter Web Search Prompt"
+    "message": "Enter web search prompt"
   },
   "rag_prompt_webSearchFollowUpPrompt": {
-    "message": "Web Search Follow Up Prompt"
+    "message": "Web search follow-up prompt"
   },
   "rag_prompt_webSearchFollowUpPromptHelp": {
     "message": "Do not remove `{chat_history}` and `{question}` from the prompt."
   },
   "rag_prompt_webSearchFollowUpPromptError": {
-    "message": "Please input your Web Search Follow Up Prompt!"
+    "message": "Please enter your web search follow-up prompt."
   },
   "rag_prompt_webSearchFollowUpPromptPlaceholder": {
-    "message": "Your Web Search Follow Up Prompt"
+    "message": "Your web search follow-up prompt"
   },
   "chunkingPlayground_nav": {
     "message": "Chunking Playground"
@@ -2391,7 +2403,7 @@
     "message": "Host permission granted for {{origin}}"
   },
   "onboarding_title": {
-    "message": "Welcome to tldw Browser Assistant— Let’s get you connected"
+    "message": "Welcome to tldw — Let’s get you connected"
   },
   "onboarding_description": {
     "message": "Connect this extension to your tldw server (a separate app running on your machine or server). We’ll walk through adding the URL, API key, and checking that everything is reachable."
@@ -2882,6 +2894,12 @@
   "tldw_loginRequired_description": {
     "message": "Please login with your tldw_server credentials"
   },
+  "tldw_cookieNotKept_title": {
+    "message": "The sign-in cookie was not kept or not accepted"
+  },
+  "tldw_cookieNotKept_description": {
+    "message": "Automatic sign-in stopped. Enter your API key below to connect. Only if you reach tldw solely over http://localhost or http://127.0.0.1, you can instead restart the server with SESSION_COOKIE_SECURE=0 (it applies to the whole server) and reload this page."
+  },
   "tldw_loggedIn_title": {
     "message": "Logged In"
   },
@@ -2932,6 +2950,9 @@
   },
   "tldw_logout_failed": {
     "message": "Logout failed"
+  },
+  "tldw_logout_unconfirmed": {
+    "message": "The server did not confirm sign-out. This session may still be active."
   },
   "evaluations_title": {
     "message": "Evaluations playground"
@@ -3418,6 +3439,93 @@
   },
   "quickIngestSettings_presetHint": {
     "message": "Changes apply the next time you open Quick Ingest."
+  },
+  "quickIngestSettings_presetChoice": {
+    "message": "Preset to edit"
+  },
+  "quickIngestSettings_defaultsHint": {
+    "message": "Edits are saved for future ingests that use this preset."
+  },
+  "quickIngestSettings_editorTitle": {
+    "message": "{{preset}} preset"
+  },
+  "quickIngestSettings_destination": {
+    "message": "Destination"
+  },
+  "quickIngestSettings_saveToMedia": {
+    "message": "Save to Media"
+  },
+  "quickIngestSettings_createDrafts": {
+    "message": "Create review drafts"
+  },
+  "quickIngestSettings_extractOnly": {
+    "message": "Extract without saving"
+  },
+  "quickIngestSettings_draftHelp": {
+    "message": "Review extracted content in this browser before saving it to Media."
+  },
+  "quickIngestSettings_extractHelp": {
+    "message": "Extract the source content without creating a Media record."
+  },
+  "quickIngestSettings_mediaHelp": {
+    "message": "Completed sources are saved directly to Media."
+  },
+  "quickIngestSettings_providerNeeded": {
+    "message": "Choose an analysis provider or turn off Analysis before using this preset."
+  },
+  "quickIngestSettings_providerHelp": {
+    "message": "Choose a configured provider or enter its name."
+  },
+  "quickIngestSettings_sourceFormats": {
+    "message": "Source formats"
+  },
+  "quickIngestSettings_speakers": {
+    "message": "Identify speakers in audio"
+  },
+  "quickIngestSettings_scans": {
+    "message": "Read text from scanned documents"
+  },
+  "quickIngestSettings_captions": {
+    "message": "Use video captions"
+  },
+  "quickIngestSettings_saveFailed": {
+    "message": "Could not save the preset change. Try again."
+  },
+  "quickIngestSettings_resetFailed": {
+    "message": "Could not reset the presets. Try again."
+  },
+  "quickIngestSettings_undoFailed": {
+    "message": "Could not restore the presets. Try Undo again."
+  },
+  "quickIngestSettings_resetOne": {
+    "message": "Reset {{preset}} preset"
+  },
+  "quickIngestSettings_resetOneNotice": {
+    "message": "{{preset}} reset to defaults."
+  },
+  "quickIngestSettings_resetManyNotice": {
+    "message": "{{presets}} reset to defaults."
+  },
+  "quickIngestSettings_undo": {
+    "message": "Undo"
+  },
+  "quickIngestSettings_restored": {
+    "message": "Previous preset settings restored."
+  },
+  "quickIngestSettings_sharedOcr": {
+    "message": "These text recognition settings apply across presets."
+  },
+  "quickIngestSettings_advancedSearch": {
+    "message": "Search advanced fields"
+  },
+  "quickIngestSettings_advancedNoMatches": {
+    "message": "No matching advanced fields."
+  },
+  "quickIngestSettings_unset": {
+    "message": "Unset"
+  },
+  "quickIngestSettings_unsetField": {
+    "message": "Unset {{field}}"
   },
   "quickIngestSettings_resetAll": {
     "message": "Reset all presets"
@@ -6652,5 +6760,74 @@
   },
   "chatMacrosSettings_user": {
     "message": "User"
+  },
+  "manageCharacters_quickChat_copied": {
+    "message": "Draft copied. Your popup is still open."
+  },
+  "manageCharacters_quickChat_retainFailed": {
+    "message": "Your draft could not be kept. Copy it before closing this popup."
+  },
+  "manageCharacters_quickChat_cardLoadFailed": {
+    "message": "Could not load this character for your account. Your draft is kept. Retry when the server is available."
+  },
+  "manageCharacters_quickChat_copyExplanation": {
+    "message": "Copies your next message for pasting. Your draft in full chat stays unchanged."
+  },
+  "manageCharacters_quickChat_retryCharacter": {
+    "message": "Retry character"
+  },
+  "manageCharacters_quickChat_savingPolicy": {
+    "message": "Confirmed replies are saved in Conversations. If a save is unconfirmed, review it before sending again. Closing keeps the saved chat and retains your unsent draft on this browser."
+  },
+  "manageCharacters_quickChat_newTab": {
+    "message": "(opens in a new tab)"
+  },
+  "manageCharacters_quickChat_copyAndContinue": {
+    "message": "Copy draft and continue"
+  },
+  "manageCharacters_quickChat_characterNotLoaded": {
+    "message": "Character not loaded"
+  },
+  "manageCharacters_quickChat_copyFailed": {
+    "message": "Could not copy your draft. Select the text and copy it manually; your popup stays open."
+  },
+  "manageCharacters_quickChat_loadingCharacter": {
+    "message": "Loading character…"
+  },
+  "manageCharacters_quickChat_copyDraft": {
+    "message": "Copy draft"
+  },
+  "manageCharacters_quickChat_startFullChat": {
+    "message": "Start in full chat"
+  },
+  "manageCharacters_quickChat_continueFullChat": {
+    "message": "Continue in full chat"
+  },
+  "manageCharacters_quickChat_copyAndReview": {
+    "message": "Copy draft and review"
+  },
+  "manageCharacters_quickChat_continueFailed": {
+    "message": "Could not continue. Your popup and draft are still here. Check draft storage, clipboard access and the saved conversation, then try again."
+  },
+  "manageCharacters_quickChat_messageLabel": {
+    "message": "Quick chat message"
+  },
+  "manageCharacters_quickChat_previousAttempt": {
+    "message": "An earlier attempt may have saved this character chat. Review retained drafts in full chat before starting another conversation."
+  },
+  "manageCharacters_quickChat_reviewFullChat": {
+    "message": "Review in full chat"
+  },
+  "manageCharacters_quickChat_previewOnly": {
+    "message": "Opening preview · not sent or saved"
+  },
+  "manageCharacters_quickChat_verifyingAccount": {
+    "message": "Verify your account before chatting."
+  },
+  "manageCharacters_quickChat_retryAccount": {
+    "message": "Retry verification"
+  },
+  "manageCharacters_quickChat_savedModelGuidance": {
+    "message": "This chat uses its saved model and provider. Review its settings in full chat."
   }
 }

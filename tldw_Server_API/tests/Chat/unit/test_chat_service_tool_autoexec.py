@@ -10,14 +10,16 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 
-from tldw_Server_API.app.core.Chat import bounded_daemon as bounded_daemon_module
 from tldw_Server_API.app.core.Chat import chat_service
 from tldw_Server_API.app.core.Chat.chat_service import execute_non_stream_call
+from tldw_Server_API.app.core.Chat.prompt_cost_guardrails import PromptCostGuardrailConfig
 from tldw_Server_API.app.core.Chat.tool_auto_exec import (
     ToolExecutionBatchResult,
     ToolExecutionRecord,
 )
 from tldw_Server_API.app.core.Chat.tool_execution_service import request_declares_local_tool_use
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+from tldw_Server_API.app.core.LLM_Calls import bounded_daemon as bounded_daemon_module
 from tldw_Server_API.app.core.LLM_Calls.structured_generation import (
     StructuredGenerationParseError,
 )
@@ -3074,8 +3076,10 @@ async def test_non_stream_provider_fallback_refreshes_run_first_metric_context(
 
 @pytest.mark.asyncio
 @pytest.mark.unit
+@pytest.mark.parametrize("budget_blocked", [False, True], ids=["tool-guard", "cost-guard-first"])
 async def test_tool_autoexec_rejects_multi_choice_fallback_args_before_provider_call(
     monkeypatch: pytest.MonkeyPatch,
+    budget_blocked: bool,
 ) -> None:
     async def fake_log_llm_usage(**_kwargs):
         return None
@@ -3097,6 +3101,11 @@ async def test_tool_autoexec_rejects_multi_choice_fallback_args_before_provider_
     monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(chat_service, "should_auto_execute_tools", lambda: True)
     monkeypatch.setattr(chat_service, "perform_chat_api_call_async", fake_fallback_call)
+    monkeypatch.setattr(
+        chat_service,
+        "load_prompt_cost_guardrail_config",
+        lambda: PromptCostGuardrailConfig(enabled=budget_blocked, block_total_estimated_tokens=64),
+    )
 
     provider_manager = _ProviderManagerStub("anthropic")
     primary_error = chat_service.ChatAPIError("primary failed")
@@ -3114,7 +3123,7 @@ async def test_tool_autoexec_rejects_multi_choice_fallback_args_before_provider_
                 {
                     "api_endpoint": fallback_provider,
                     "api_key": "fallback-key",
-                    "messages_payload": [{"role": "user", "content": "hi"}],
+                    "messages_payload": [{"role": "user", "content": "long fallback prompt " * 100}],
                     "model": "claude-3-7-sonnet",
                     "streaming": False,
                     "n": 2,
@@ -3125,17 +3134,24 @@ async def test_tool_autoexec_rejects_multi_choice_fallback_args_before_provider_
         )
 
     assert fallback_provider_called is False
-    assert exc_info.value.status_code == 400
-    assert exc_info.value.detail == {
-        "code": "unsupported_multi_choice_tool_autoexec",
-        "message": "Local tool auto-execution supports one assistant choice per request.",
-    }
+    if budget_blocked:
+        assert exc_info.value.status_code == 413
+        assert exc_info.value.detail["code"] == "prompt_cost_guardrail_block"
+    else:
+        assert exc_info.value.status_code == 400
+        assert exc_info.value.detail == {
+            "code": "unsupported_multi_choice_tool_autoexec",
+            "message": "Local tool auto-execution supports one assistant choice per request.",
+        }
     assert provider_manager.failures == [("openai", "SanitizedProviderStreamError")]
 
 
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_non_stream_auto_continue_failure_is_non_fatal(monkeypatch: pytest.MonkeyPatch) -> None:
+def _auto_continue_followup_raises(monkeypatch: pytest.MonkeyPatch, error: Exception):
+    """Auto-execute one tool, then fail the one auto-continuation call with ``error``.
+
+    Returns the message save function and the payloads it saved.
+    """
+
     async def fake_log_llm_usage(**_kwargs):
         return None
 
@@ -3169,7 +3185,7 @@ async def test_non_stream_auto_continue_failure_is_non_fatal(monkeypatch: pytest
     monkeypatch.setattr(chat_service, "execute_assistant_tool_calls", fake_autoexec)
 
     async def fake_followup_call(**_kwargs):
-        raise RuntimeError("continuation failed")
+        raise error
 
     monkeypatch.setattr(chat_service, "perform_chat_api_call_async", fake_followup_call)
 
@@ -3179,11 +3195,44 @@ async def test_non_stream_auto_continue_failure_is_non_fatal(monkeypatch: pytest
         saved_payloads.append(payload)
         return f"m-{len(saved_payloads)}"
 
+    return save_message_fn, saved_payloads
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_non_stream_auto_continue_failure_is_non_fatal(monkeypatch: pytest.MonkeyPatch) -> None:
+    save_message_fn, saved_payloads = _auto_continue_followup_raises(monkeypatch, RuntimeError("continuation failed"))
+    provider_manager = _ProviderManagerStub("anthropic")
+
     response = await _run_execute_non_stream_call(
         llm_call_func=_build_llm_response_with_tool_calls,
         save_message_fn=save_message_fn,
+        provider_manager=provider_manager,
     )
 
     assert [p["role"] for p in saved_payloads] == ["assistant", "tool"]
     assert response["choices"][0]["message"]["content"] == "Calling tool"
     assert response["tldw_tool_auto_continue"] == {"attempted": True, "succeeded": False}
+    assert provider_manager.failures == [("openai", "SanitizedProviderStreamError")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_non_stream_auto_continue_policy_refusal_reaches_the_caller_not_the_provider_health(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A gateway policy refusal of the continuation is the caller's 400, as a quota refusal is (TASK-13950.13)."""
+    refusal = LLMPolicyRefusal("Tool output violates moderation policy")
+    save_message_fn, saved_payloads = _auto_continue_followup_raises(monkeypatch, refusal)
+    provider_manager = _ProviderManagerStub("anthropic")
+
+    with pytest.raises(LLMPolicyRefusal) as raised:
+        await _run_execute_non_stream_call(
+            llm_call_func=_build_llm_response_with_tool_calls,
+            save_message_fn=save_message_fn,
+            provider_manager=provider_manager,
+        )
+
+    assert (raised.value.status_code, raised.value.detail) == (400, "Tool output violates moderation policy")
+    assert [p["role"] for p in saved_payloads] == ["assistant", "tool"]
+    assert provider_manager.failures == []

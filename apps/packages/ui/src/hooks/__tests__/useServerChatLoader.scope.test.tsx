@@ -1,5 +1,10 @@
 import React from "react"
+import { MemoryRouter } from "react-router-dom"
+import { useSelectServerChat } from "@/hooks/chat/useSelectServerChat"
+import { resolveHistorySelection } from "@/utils/history-selection"
+import { hasCurrentServerChatSelection } from "@/store/playground-session"
 import type { ServerChatMessage } from "@/services/tldw/TldwApiClient"
+import type { HistorySelectionSnapshotV1 } from "@/types/history-selection"
 // @vitest-environment jsdom
 import { act, fireEvent, render, renderHook, screen } from "@testing-library/react"
 import { t as translate, type TFunction } from "i18next"
@@ -8,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 const mocks = vi.hoisted(() => {
   const store = {
     messages: [],
-    historyId: "history-a",
+    historyId: "history-a" as string | null,
     serverChatId: "chat-a" as string | null,
     serverChatTitle: "Chat A" as string | null,
     serverChatCharacterId: null as string | number | null,
@@ -74,15 +79,20 @@ vi.mock("@/hooks/chat/useChatBaseState", () => ({
     isProcessing: false,
     setHistory: mocks.setHistory,
     setMessages: mocks.setMessages,
-    setIsLoading: mocks.setIsLoading
+    setIsLoading: mocks.setIsLoading,
+    setHistoryId: (id: string | null) => { mocks.store.historyId = id },
+    setIsProcessing: vi.fn(), setStreaming: vi.fn(), setIsEmbedding: vi.fn()
   })
 }))
 
-vi.mock("@/store/option", () => ({
+vi.mock("@/store/option", async importOriginal => {
+  const actual = await importOriginal<typeof import("@/store/option")>()
+  return {
   useStoreMessageOption: Object.assign((
-    selector: (state: typeof mocks.store) => unknown
-  ) => selector(mocks.store), { getState: () => mocks.store })
-}))
+    selector: (state: ReturnType<typeof actual.useStoreMessageOption.getState>) => unknown
+  ) => selector({ ...actual.useStoreMessageOption.getState(), ...mocks.store }), { getState: () => ({ ...actual.useStoreMessageOption.getState(), ...mocks.store }) })
+  }
+})
 
 let selectionRevision = 0
 vi.mock("@/hooks/useSelectedAssistant", () => ({ getSelectedAssistantOperationRevision: () => selectionRevision, waitForSelectedAssistantCommit: async () => undefined,
@@ -110,6 +120,8 @@ vi.mock("@/db/dexie/server-chat-mirror", async importOriginal => ({
   linkServerChatMirror: mocks.linkServerChatMirror
 }))
 vi.mock("@/services/service-prompts", () => ({
+  resolveServicePromptScope: async () => ({ config: { serverUrl: "http://server", authMode: "multi-user" }, userId: "A" }),
+  subscribeToServicePromptConfigChanges: () => () => {},
   loadServicePromptSnapshot: async (_ids: unknown, { signal }: { signal: AbortSignal }) => ({
     scopeKey: "scope-A", scopeSignal: signal, scopeInvalidatedSignal: signal,
     requestScope: { config: { serverUrl: "http://server", authMode: "multi-user" }, userId: "A" }, release: vi.fn()
@@ -240,6 +252,23 @@ describe("useServerChatLoader scoped local history", () => {
     expect(merged.find(row => row.id === local.id)).toEqual(local)
     expect(merged.find(row => row.id === local.id)?.serverMessageId).toBeUndefined()
     expect(merged.find(row => row.serverMessageId === "canonical-image")?.id).not.toBe(local.id)
+  })
+
+  it("shows a legacy branched chat's newest path, without its older alternative replies (CM-N2)", async () => {
+    mocks.store.serverChatAssistantKind = null
+    const at = (second: number) => `2026-11-01T00:00:0${second}Z`
+    mocks.listChatMessages.mockResolvedValue([
+      { id: "u1", role: "user", content: "Question", version: 1, created_at: at(0), parent_message_id: null },
+      { id: "a1", role: "assistant", content: "First answer", version: 1, created_at: at(1), parent_message_id: "u1" },
+      { id: "a1b", role: "assistant", content: "Regenerated answer", version: 1, created_at: at(2), parent_message_id: "u1" },
+      { id: "u2", role: "user", content: "Follow-up", version: 1, created_at: at(3), parent_message_id: null }
+    ])
+    renderHook(() => useServerChatLoader({ ensureServerChatHistoryId: vi.fn().mockResolvedValue("history-a"), notification: { error: vi.fn() }, t: ((_key: string) => "Assistant") as unknown as TFunction }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+    expect(mocks.setMessages.mock.calls[0][0].map((row: { serverMessageId?: string }) => row.serverMessageId))
+      .toEqual(["u1", "a1b", "u2"])
+    expect(mocks.setHistory.mock.calls[0][0].map((row: { content: string }) => row.content))
+      .toEqual(["Question", "Regenerated answer", "Follow-up"])
   })
 
   it("reconciles a nonempty local mirror using acknowledged server identity", async () => {
@@ -533,9 +562,13 @@ it("holds native fork owner qualification before any ambient settings import and
   vi.useRealTimers()
 })
 
-it("real qualified ordinary legacy controller lets the loader hydrate settings before ancestry review", async () => {
+it.each(["legacy_review_required", "unsupported_history_capability"])("a qualified read-only %s capture still loads the chat", async (status) => {
   vi.useFakeTimers()
   vi.clearAllMocks()
+  const capture = mocks.captureHistorySnapshot.getMockImplementation()!
+  mocks.captureHistorySnapshot.mockImplementationOnce(async (...args) => ({
+    ...await capture(...args), status, code: status
+  }))
   mocks.store.serverChatId = "legacy"
   mocks.store.serverChatAssistantKind = null
   mocks.store.serverChatCharacterId = null
@@ -548,13 +581,37 @@ it("real qualified ordinary legacy controller lets the loader hydrate settings b
   const mounted = renderHook(() => {
     const controller = useHistorySelection()
     mocks.selection = controller
-    useServerChatLoader({ensureServerChatHistoryId: vi.fn(), notification: {error: vi.fn()}, t: ((key: string) => key) as any})
+    useServerChatLoader({
+      ensureServerChatHistoryId: vi.fn(),
+      notification: { error: vi.fn() },
+      t: ((key: string) => key) as any
+    })
     return controller
   })
-  await act(async () => {await mounted.result.current.open({kind: "native", owner_key: "owner", conversation_id: "legacy", validate_lease: () => true} as any)})
-  await act(async () => {await vi.advanceTimersByTimeAsync(300)})
-  expect(mounted.result.current.status).toBe("legacy_review_required")
-  expect(mocks.syncChatSettingsForServerChat).toHaveBeenCalledWith({historyId: null, serverChatId: "legacy", scope: undefined, allowScratchFallback: false})
+  await act(async () => {
+    await mounted.result.current.open({
+      kind: "native",
+      owner_key: "owner",
+      conversation_id: "legacy",
+      validate_lease: () => true
+    } as any)
+  })
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(300)
+  })
+  expect(mounted.result.current.status).toBe(status)
+  expect(mocks.syncChatSettingsForServerChat).toHaveBeenCalledWith({
+    historyId: null,
+    serverChatId: "legacy",
+    scope: undefined,
+    allowScratchFallback: false,
+    requestScope: {
+      config: { serverUrl: "http://server", authMode: "multi-user" },
+      userId: "A"
+    },
+    signal: expect.any(AbortSignal),
+    validate_lease: expect.any(Function)
+  })
   expect(mocks.listChatMessages).toHaveBeenCalledOnce()
   mounted.unmount()
   vi.useRealTimers()
@@ -645,7 +702,7 @@ it.each(["child", "another-chat"])("reopens deliberately selected %s once after 
     usePlaygroundSessionStore.getState().requestServerChatSelection(chatId)
   })
   await act(async () => { await vi.advanceTimersByTimeAsync(300) })
-  expect(loadConversation).toHaveBeenCalledExactlyOnceWith({ serverChatId: chatId, scope: undefined, temporary: mocks.store.temporaryChat, isCurrent: expect.any(Function) })
+  expect(loadConversation).toHaveBeenCalledExactlyOnceWith({ serverChatId: chatId, scope: undefined, temporary: mocks.store.temporaryChat, isCurrent: expect.any(Function) }, null, expect.any(Function))
   expect(mocks.listChatMessages).toHaveBeenCalled()
   valid = false
   mounted.rerender()
@@ -714,6 +771,38 @@ it.each([
   vi.useRealTimers()
 })
 
+it("reads saved history through the actual Temporary selector without granting ownership", async () => {
+  vi.useFakeTimers()
+  vi.clearAllMocks()
+  const actual = await vi.importActual<typeof import("@/store/option")>("@/store/option")
+  actual.useStoreMessageOption.getState().startNewChatDraft(true)
+  const draft = actual.useStoreMessageOption.getState().chatDraftAddress
+  mocks.store.serverChatId = null
+  mocks.store.temporaryChat = true
+  mocks.store.serverChatMetaLoaded = true
+  mocks.store.setServerChatId.mockImplementation(id => { mocks.store.serverChatId = id })
+  mocks.listChatMessages.mockResolvedValue([{ id: "answer", role: "assistant", content: "Saved answer", version: 1 }])
+  const mounted = renderHook(() => {
+    const control = useHistorySelection()
+    mocks.selection = control
+    useServerChatLoader({ ensureServerChatHistoryId: vi.fn(), notification: { error: vi.fn() }, t: ((key: string) => key) as TFunction })
+    return { control, select: useSelectServerChat() }
+  }, { wrapper: ({ children }) => <MemoryRouter>{children}</MemoryRouter> })
+  act(() => mounted.result.current.select({ id: "saved", title: "Saved", created_at: "2026-01-01T00:00:00Z" }))
+  await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+  expect(mocks.setMessages).toHaveBeenCalledWith([expect.objectContaining({ message: "Saved answer" })])
+  expect(mocks.store.setServerChatLoadState).toHaveBeenLastCalledWith("loaded")
+  expect(mounted.result.current.control.getCurrent().owner).toEqual({ kind: "unavailable", code: "temporary_history_unavailable" })
+  expect(actual.useStoreMessageOption.getState().chatDraftAddress).toBe(draft)
+  expect(mocks.saveHistoryBookmark).not.toHaveBeenCalled()
+  expect(mocks.reconcileServerChatMirror).not.toHaveBeenCalled()
+  expect(mocks.linkServerChatMirror).not.toHaveBeenCalled()
+  mounted.unmount()
+  mocks.store.setServerChatId.mockReset()
+  usePlaygroundSessionStore.getState().clearSession()
+  vi.useRealTimers()
+})
+
 it("TASK-13389 temporary read of a missing saved chat reports failure instead of hanging", async () => {
   vi.useFakeTimers()
   vi.clearAllMocks()
@@ -736,4 +825,100 @@ it("TASK-13389 temporary read of a missing saved chat reports failure instead of
   expect(mocks.ensureLocalProfileId).not.toHaveBeenCalled()
   mounted.unmount()
   vi.useRealTimers()
+})
+
+it("reloads canonical metadata after a successful deliberate selection unmounts and remounts", async () => {
+  vi.useFakeTimers()
+  vi.clearAllMocks()
+  usePlaygroundSessionStore.getState().clearSession()
+  const actual = await vi.importActual<typeof import("@/store/option")>("@/store/option")
+  actual.useStoreMessageOption.getState().startNewChatDraft(false)
+  mocks.store.serverChatId = null
+  mocks.store.temporaryChat = false
+  mocks.store.serverChatMetaLoaded = false
+  mocks.store.serverChatAssistantKind = null
+  mocks.store.serverChatCharacterId = null
+  mocks.store.setServerChatId.mockImplementation(id => { mocks.store.serverChatId = id })
+  mocks.initialize.mockResolvedValue(undefined)
+  mocks.listChatMessages.mockResolvedValue([])
+  mocks.syncChatSettingsForServerChat.mockResolvedValue(null)
+  mocks.getChat.mockResolvedValue({ id: "B", title: "Before departure", scope_type: "global", version: 1 })
+  mocks.captureHistorySnapshot.mockImplementation(async (owner, incoming) => {
+    const view = { ...incoming, owner_key: "native-B" }
+    const snapshot: HistorySelectionSnapshotV1 = {
+      version: 1, owner_key: "native-B", conversation_id: owner.conversation_id,
+      nodes: [], source_digest: "source", storage_context_digest: "storage",
+      fences: { conversation: "1", history: "1", settings: "1" },
+      interpretation_status: { kind: "parent_graph_v1" }
+    }
+    const result = resolveHistorySelection(snapshot, view, "send", "")
+    if (result.status !== "ready") return { ...result, view, snapshot }
+    return { status: "captured", view, snapshot, rows: result.rows, selected_content: [], storage_context_digest: "storage", purpose: "send" }
+  })
+  const options = { ensureServerChatHistoryId: vi.fn(), notification: { error: vi.fn() }, t: ((key: string) => key) as TFunction }
+  const mount = () => renderHook(() => {
+    const control = useHistorySelection()
+    mocks.selection = control
+    useServerChatLoader(options)
+    return { control, select: useSelectServerChat() }
+  }, { wrapper: MemoryRouter })
+  let mounted = mount()
+  act(() => mounted.result.current.select({ id: "B", title: "B", created_at: "2026-01-01T00:00:00Z" }))
+  await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+  expect(mocks.store.setServerChatTitle).toHaveBeenCalledWith("Before departure")
+  const address = actual.useStoreMessageOption.getState().chatDraftAddress
+  expect(address).toMatchObject({ kind: "native", id: "B" })
+  mounted.unmount()
+  mocks.store.setServerChatTitle.mockClear()
+  mocks.getChat.mockResolvedValue({ id: "B", title: "Changed while away", scope_type: "global", version: 2 })
+  mounted = mount()
+  await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+  expect(mocks.store.setServerChatTitle).toHaveBeenCalledWith("Changed while away")
+  expect(hasCurrentServerChatSelection("B")).toBe(false)
+  expect(actual.useStoreMessageOption.getState().chatDraftAddress).toEqual(address)
+  mounted.unmount()
+  mocks.store.setServerChatId.mockReset()
+  usePlaygroundSessionStore.getState().clearSession()
+  vi.useRealTimers()
+})
+
+it("does not automatically retry a missing saved chat after its first history capture", async () => {
+  vi.useFakeTimers()
+  const previousCapture = mocks.captureHistorySnapshot.getMockImplementation()
+  const previousStore = { ...mocks.store }
+  vi.clearAllMocks()
+  usePlaygroundSessionStore.getState().clearSession()
+  Object.assign(mocks.store, {
+    serverChatId: "trashed-chat",
+    serverChatMetaLoaded: false,
+    temporaryChat: false
+  })
+  mocks.captureHistorySnapshot.mockRejectedValue(Object.assign(new Error("Chat not found"), { status: 404 }))
+  const select = () => usePlaygroundSessionStore.getState().requestServerChatSelection("trashed-chat", () => false)
+  select()
+  const mounted = renderHook(() => {
+    const control = useHistorySelection()
+    mocks.selection = control
+    useServerChatLoader({ ensureServerChatHistoryId: vi.fn(), notification: { error: vi.fn() }, t: ((key: string) => key) as TFunction })
+  })
+  try {
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+    expect(mocks.captureHistorySnapshot).toHaveBeenCalledTimes(1)
+
+    mounted.rerender()
+    await act(async () => { await vi.advanceTimersByTimeAsync(900) })
+    expect(mocks.captureHistorySnapshot).toHaveBeenCalledTimes(1)
+
+    act(select)
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+    expect(mocks.captureHistorySnapshot).toHaveBeenCalledTimes(2)
+  } finally {
+    mounted.unmount()
+    mocks.selection = null
+    Object.assign(mocks.store, previousStore)
+    mocks.captureHistorySnapshot.mockReset()
+    if (previousCapture) mocks.captureHistorySnapshot.mockImplementation(previousCapture)
+    usePlaygroundSessionStore.getState().clearSession()
+    vi.useRealTimers()
+  }
 })

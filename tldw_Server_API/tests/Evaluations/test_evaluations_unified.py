@@ -52,7 +52,6 @@ async def test_eval_required_credentials_are_not_bypassed_in_pytest_runtime(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Pytest timing helpers must not disable the credential trust boundary."""
-    monkeypatch.setattr(eval_endpoint, "_is_eval_test_mode", lambda: True)
     missing_credentials = SimpleNamespace(
         api_key=None,
         app_config={"openai_api": {"model": "model-a"}},
@@ -104,7 +103,7 @@ async def test_eval_credential_resolution_uses_structured_static_snapshot(
     async def forbidden_low_level_resolver(*_args, **_kwargs):
         raise AssertionError("evaluation bypassed ProviderCredentialRuntime")
 
-    monkeypatch.setattr(eval_endpoint, "ProviderCredentialRuntime", FakeRuntime)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime", FakeRuntime)
     monkeypatch.setattr(
         eval_endpoint,
         "resolve_byok_credentials",
@@ -112,8 +111,7 @@ async def test_eval_credential_resolution_uses_structured_static_snapshot(
         raising=False,
     )
     monkeypatch.setattr(
-        eval_endpoint,
-        "derive_trusted_credential_scope",
+        "tldw_Server_API.app.core.Provider_Credentials.byok_helpers.derive_trusted_credential_scope",
         lambda _request, _user: (1, [7], [9], True),
     )
 
@@ -160,8 +158,8 @@ async def test_eval_credential_scope_revocation_is_bounded_and_never_constructs_
         def __init__(self, **_kwargs):
             raise AssertionError("runtime constructed after scope revocation")
 
-    monkeypatch.setattr(eval_endpoint, "derive_trusted_credential_scope", revoked_scope)
-    monkeypatch.setattr(eval_endpoint, "ProviderCredentialRuntime", ForbiddenRuntime)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.byok_helpers.derive_trusted_credential_scope", revoked_scope)
+    monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime", ForbiddenRuntime)
 
     with pytest.raises(eval_endpoint.HTTPException) as exc_info:
         await eval_endpoint._resolve_and_validate_eval_provider(
@@ -243,7 +241,6 @@ async def test_eval_bedrock_auth_contract_distinguishes_default_chain_from_absen
             assert (provider, model) == ("bedrock", "model-a")
             return handle
 
-    monkeypatch.setattr(eval_endpoint, "_is_eval_test_mode", lambda: False)
     if expected_status is None:
         provider, model, resolved, runtime = await eval_endpoint._resolve_and_validate_eval_provider(
             eval_request,
@@ -291,8 +288,7 @@ async def test_eval_real_runtime_enforces_allowed_model_before_dispatch(
 
     monkeypatch.setattr(runtime_module, "resolve_byok_credentials", resolve_credentials)
     monkeypatch.setattr(
-        eval_endpoint,
-        "derive_trusted_credential_scope",
+        "tldw_Server_API.app.core.Provider_Credentials.byok_helpers.derive_trusted_credential_scope",
         lambda _request, _user: (1, [], [], False),
     )
     set_llm_provider_overrides_cache_for_tests(
@@ -535,6 +531,26 @@ def sample_rag_request():
     }
 
 
+@pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+def wizard_edit_db(request, use_temp_evaluations_db, temp_db_path, monkeypatch):
+    """Run the authenticated wizard update through the configured database backend."""
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
+    from tldw_Server_API.app.core.Evaluations.unified_evaluation_service import get_unified_evaluation_service_for_user
+
+    service = get_unified_evaluation_service_for_user(DatabasePaths.get_single_user_id())
+    if request.param == "sqlite":
+        yield service.db
+        return
+    backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+    try:
+        monkeypatch.setattr(service, "db", EvaluationsDatabase(str(temp_db_path), backend=backend))
+        yield service.db
+    finally:
+        backend.get_pool().close_all()
+
+
 class TestUnifiedEvaluationCRUD:
     """Test CRUD operations for unified evaluations API"""
 
@@ -596,6 +612,40 @@ class TestUnifiedEvaluationCRUD:
         data = response.json()
         assert data["description"] == "Updated description"
         assert data["metadata"]["custom"]["updated"] is True
+
+    def test_patch_dataset_reference_checks_owner_and_preserves_omitted_fields(
+        self, client, auth_headers, sample_evaluation_request, sample_dataset_request, wizard_edit_db
+    ):
+        """A resource link edited in the wizard must round-trip through PATCH and GET."""
+        path = "/api/v1/evaluations"
+        dataset = client.post(f"{path}/datasets", headers=auth_headers, json=sample_dataset_request)
+        assert dataset.status_code == 201
+        dataset_id = dataset.json()["id"]
+        created = client.post(path, headers=auth_headers, json=sample_evaluation_request)
+        assert created.status_code == 201
+        target = f"{path}/{created.json()['id']}"
+        assert created.json()["dataset_id"] != dataset_id
+
+        def patch(changes):
+            return client.patch(target, headers=auth_headers, json=changes)
+
+        linked = patch({"dataset_id": dataset_id, "description": "Saved from wizard"})
+        assert linked.status_code == 200
+        assert linked.json()["dataset_id"] == dataset_id
+        assert client.get(target, headers=auth_headers).json()["dataset_id"] == dataset_id
+        assert patch({"description": "Revised"}).json()["dataset_id"] == dataset_id
+
+        foreign = wizard_edit_db.create_dataset(name="Foreign dataset", samples=[], created_by="different-owner")
+        for unavailable in (foreign, "missing-dataset"):
+            assert patch({"dataset_id": unavailable, "description": "Unapplied"}).status_code == 404
+            current = client.get(target, headers=auth_headers).json()
+            assert current["dataset_id"] == dataset_id
+            assert current["description"] == "Revised"
+
+        cleared = patch({"dataset_id": None})
+        assert cleared.status_code == 200
+        assert cleared.json()["dataset_id"] is None
+        assert client.get(target, headers=auth_headers).json()["dataset_id"] is None
 
     def test_delete_evaluation(self, client, auth_headers, sample_evaluation_request):
 
@@ -667,8 +717,7 @@ class TestTldwSpecificEndpoints:
             async def close(self):
                 return None
 
-        monkeypatch.setattr(eval_ep, "_is_eval_test_mode", lambda: False)
-        monkeypatch.setattr(eval_ep, "ProviderCredentialRuntime", _MissingRuntime)
+        monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime.ProviderCredentialRuntime", _MissingRuntime)
 
         response = client.post(
             "/api/v1/evaluations/geval",
@@ -1158,7 +1207,7 @@ class TestRateLimiting:
             return_value=(False, {"retry_after": 60, "error": "Rate limit exceeded"})
         )
         with patch(
-            'tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_unified.get_user_rate_limiter_for_user',
+            "tldw_Server_API.app.core.Evaluations.user_rate_limiter.get_user_rate_limiter_for_user",
             return_value=mock_limiter,
         ):
 

@@ -29,7 +29,7 @@ from tldw_Server_API.app.core.config import settings as global_settings
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
-from tldw_Server_API.app.core.testing import is_test_mode, is_truthy
+from tldw_Server_API.app.core.testing import is_truthy
 
 _CSRF_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -61,8 +61,6 @@ def resolve_effective_csrf_enabled() -> bool:
         configured = bool(is_truthy(raw.strip().lower()))
     if configured is not None:
         return bool(configured)
-    if is_test_mode():
-        return False
     return get_settings().AUTH_MODE in {"single_user", "multi_user"}
 
 #######################################################################################################################
@@ -87,6 +85,12 @@ class CSRFTokenManager:
         self.excluded_paths = {
             "/api/v1/auth/login",  # Login needs to work without existing token
             "/api/v1/auth/refresh",  # Token refresh
+            # Mailed-link routes: called before any session exists, with no ambient
+            # credential; each acts only on the token or address in its own body.
+            "/api/v1/auth/magic-link/request",
+            "/api/v1/auth/magic-link/verify",
+            "/api/v1/auth/forgot-password",
+            "/api/v1/auth/reset-password",
             "/api/v1/health",  # Health checks
             "/docs",  # API documentation
             "/openapi.json",  # OpenAPI schema

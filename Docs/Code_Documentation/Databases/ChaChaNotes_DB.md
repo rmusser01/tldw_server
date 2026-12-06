@@ -45,7 +45,7 @@ The library is intended for applications that require local, structured storage 
 ## 2. Key Features
 
 *   **SQLite Backend:** Uses SQLite for a lightweight, file-based database (backend abstraction present for future drivers).
-*   **Schema Management:** Built-in schema and migrations (current version: 7). V5 adds Flashcards/Decks/Reviews; V6 adds `model_type` and `extra` to flashcards; V7 adds `reverse` flag to flashcards.
+*   **Schema Management:** Built-in schema and migrations (current versions: SQLite 85, PostgreSQL 91). The schema SQL lives in `core/DB_Management/chacha/schema_sql.py`, the schema helpers in `chacha/sqlite_schema.py` and `chacha/postgres_schema.py`, and the migration steps in `chacha/migrations/sqlite_steps.py` and `postgres_steps.py`, each driven by an explicit version registry (see Schema Versioning and Initialization).
 *   **Thread Safety:** Designed for use in multi-threaded applications using thread-local connections.
 *   **Optimistic Locking:** Implements a `version` field and `expected_version` checks for update and delete operations to prevent lost updates in concurrent environments.
 *   **Soft Deletes:** Records are marked as `deleted` rather than being physically removed, allowing for potential recovery or audit.
@@ -134,9 +134,25 @@ Associated FTS5 virtual tables (e.g., `character_cards_fts`) are used for full-t
 
 ### Schema Versioning and Initialization
 The database uses a schema version to manage evolution.
-*   Current schema version: **7**
-*   Initialization applies the base schema (V4) and then migrations to V5 (flashcards/decks/reviews), V6 (flashcard `model_type`/`extra`), and V7 (flashcard `reverse`).
+*   Current schema versions: **85** (SQLite, `CharactersRAGDB._CURRENT_SCHEMA_VERSION`) and **91** (PostgreSQL, `CharactersRAGDB._POSTGRES_SCHEMA_VERSION`). Both stay literal class attributes, read at call time.
+*   Initialization applies the base schema and then runs the migration steps up to the current version.
 *   A legacy repair path adds missing `entity_id` to `sync_log` if detected before reapplying schema.
+
+**Where the code lives.** `CharactersRAGDB` keeps thin entry points (`_initialize_schema`, `_initialize_schema_sqlite` with its per-path SQLite init lock, and the `_initialize_schema_postgres` forwarder) and the version attributes. The schema code moved into the `chacha/` package as module functions that take a `ChaChaContext` (`ctx`, built lazily as `db.ctx`) as their first argument:
+*   `chacha/schema_sql.py`: the schema and migration SQL constants (the class re-imports them, so `CharactersRAGDB._X` still works).
+*   `chacha/sqlite_schema.py` and `chacha/postgres_schema.py`: the schema helpers of each backend.
+*   `chacha/migrations/sqlite_steps.py` and `chacha/migrations/postgres_steps.py`: the migration steps, each `_migrate_from_v<N>_to_v<N+1>[_sqlite|_postgres](ctx, conn)`.
+*   `chacha/schema_bootstrap.py`: the bootstrap itself. `_initialize_schema_sqlite_legacy(ctx, *, target_version)` (the historical SQLite ladder, in one transaction), `_postgres_schema_is_current(ctx, conn)` and `_initialize_schema_postgres(ctx)`, plus `postgres_schema_migration`, which holds the PostgreSQL session advisory lock (30 s acquisition timeout) across the resumable migration commits. The bootstrap records its progress in the public `db.runtime_schema_version` (`None` until it has run).
+*   `chacha/context.py`: `ChaChaContext`, the curated, public view of the database (backend, owner, schema name and version, query helpers) that the modules above and the stores use instead of reaching into `CharactersRAGDB` privates.
+*   Stores: each domain's methods live on a store attribute and are called as `db.<store>.<method>`, for example `db.flashcard_store.add_flashcard(...)` or `db.workspace_store.get_workspace(...)`. `FlashcardStore` and `WorkspaceStore` hold their methods outright, so there is no `db.add_flashcard`. The other stores' methods are still re-attached to `CharactersRAGDB` as delegated names; new code calls the store, `tests/lint/test_charactersragdb_delegated_callers_ratchet.py` keeps the app's delegated-name call count from growing, and the names retire store by store (TASK-13950.146 to .152).
+
+**Version registries.** `sqlite_steps.SQLITE_STEPS` maps each SQLite source version (4..84) to a step name, and `postgres_steps.POSTGRES_STEPS` maps each PostgreSQL source version 72..90 to one. Values are names, resolved on their module at call time, so a single module patch (`monkeypatch.setattr(sqlite_steps, "_migrate_from_v49_to_v50", fake)`) reaches both the registry and the direct calls of the legacy ladders. `CharactersRAGDB._sqlite_linear_migration_steps()` binds each step to `db.ctx` with `chacha.migrations.bind`, and the PostgreSQL initializer loops over `POSTGRES_STEPS` for the v72 to v91 steps. The legacy PostgreSQL ladder stays inline in `_initialize_schema_postgres`: the SQL scripts for v4 to v53, the v54 to v70 steps (functions in `postgres_steps`), the v71 stamp (only while the schema is below v71), and the v72 stamp (while it is still below v72, outside the v71 gate). It runs for a new database and one below v71; a v71 or later schema takes the registry loop instead.
+
+**Adding a migration.**
+1. Write `_migrate_from_v<N>_to_v<N+1>(ctx, conn)` in `sqlite_steps.py` (or `_migrate_from_v<N>_to_v<N+1>_postgres(ctx, conn)` in `postgres_steps.py`).
+2. Add the key `N` to `SQLITE_STEPS` (or `POSTGRES_STEPS`), after the last one.
+3. Raise `_CURRENT_SCHEMA_VERSION` (or `_POSTGRES_SCHEMA_VERSION`) to `N + 1` on `CharactersRAGDB`.
+4. Extend `FROZEN_SQLITE` (or `FROZEN_POSTGRES`) in `tests/DB_Management/test_chacha_structure_pins.py`. The pin test fails on any other change to a key, a name or the order, because a wrong entry silently corrupts upgrades.
 
 PostgreSQL cold initialization and upgrades wait up to 30 seconds to acquire the
 schema-bootstrap advisory lock. This coordination budget does not increase the
@@ -195,6 +211,7 @@ The library is designed to be used in multi-threaded environments:
 *   It uses `threading.local()` to store SQLite connections, ensuring each thread has its own independent connection.
 *   When connecting, `check_same_thread=False` is used, which is necessary when connections are managed per-thread but might be created by a central manager.
 *   The `PRAGMA journal_mode=WAL;` (Write-Ahead Logging) is set for non-memory databases, which improves concurrency and performance.
+*   **PostgreSQL:** a pooled connection is owned by a `chacha_operation` (`DB_Management/chacha/operation_scope.py`). `ChaChaOperationMiddleware` opens one per HTTP request; outside HTTP each unit of work opens its own: a WebSocket step or persona call, a job owner or cancel action (`@owns_chacha_checkouts`), or a background pass. All the threads of one operation share one connection, so never run ChaCha transactions concurrently inside it: code that fans out gives each call its own `chacha_operation(independent=True)`. A `db.transaction()` entered while another thread or task holds the operation's transaction raises `ConcurrentChaChaTransactionError`. Outside an operation a handle falls back to one checkout per thread. It goes back to the pool at the next ChaCha call after the thread exits, but a dropped handle's not before the cyclic GC collects it and its thread has exited, so new background entry points must own their work ([ADR-080](../../ADR/080-chacha-postgres-checkouts-owned-by-entry-points.md)). `close_all_connections()` never closes the shared content pool.
 
 ### JSON Fields
 Certain columns store structured data as JSON strings:
@@ -713,7 +730,7 @@ The library uses Loguru (`from loguru import logger`) for structured logging. Co
 
 ## 10. Flashcards & SRS (since V5)
 
-Key methods:
+Key methods, on `db.flashcard_store` (`chacha/flashcard_store.py`; they are not `CharactersRAGDB` methods):
 - `add_deck(name, description?) -> int`, `list_decks(...) -> List[dict]`
 - `add_flashcard(card_data) -> str`, `add_flashcards_bulk(cards) -> List[str]`
 - `list_flashcards(deck_id?, tag?, q?, due_status?, include_deleted?, limit, offset) -> List[dict]`

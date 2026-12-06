@@ -63,7 +63,13 @@ from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
 from tldw_Server_API.app.core.exceptions import PromptsConflictError as ConflictError
 from tldw_Server_API.app.core.exceptions import PromptsDatabaseError as DatabaseError
 from tldw_Server_API.app.core.exceptions import ServicePromptRevisionConflict
+from tldw_Server_API.app.core.Prompt_Management.prompt_export_files import markdown_member_names, private_export_file
 from tldw_Server_API.app.core.testing import is_test_mode
+from tldw_Server_API.app.core.Utils.keyword_identity import (
+    dedupe_keywords,
+    normalize_keyword_identity,
+    rank_identity_matches,
+)
 
 #
 # Local Imports
@@ -397,6 +403,12 @@ class PromptsDatabase:
                     use_wal=False,
                     busy_timeout_ms=1000,
                 )
+                conn.create_function(
+                    "unicode_contains",
+                    2,
+                    self._unicode_contains,
+                    deterministic=True,
+                )
                 self._local.conn = conn
                 logging.debug(
                     f"Opened/Reopened SQLite connection to {self.db_path_str} [Client: {self.client_id}, Thread: {threading.current_thread().name}]")
@@ -546,7 +558,7 @@ class PromptsDatabase:
             if not in_outer:
                 conn.commit()
                 logging.debug("Committed transaction.")
-        except Exception as e:
+        except BaseException as e:
             if not in_outer:
                 logging.error(f"Transaction failed, rolling back: {type(e).__name__}", exc_info=False)
                 try:
@@ -1274,9 +1286,7 @@ class PromptsDatabase:
         try:
             with self.transaction() as conn:
                 cursor = conn.cursor()
-                cursor.execute('SELECT id, uuid, deleted, version FROM PromptKeywordsTable WHERE keyword = ?',
-                               (normalized_keyword,))
-                existing = cursor.fetchone()
+                existing = self._find_keyword(normalized_keyword, include_deleted=True)
 
                 if existing:
                     kw_id, kw_uuid, is_deleted, current_version = existing['id'], existing['uuid'], existing['deleted'], \
@@ -1292,7 +1302,7 @@ class PromptsDatabase:
                         cursor.execute("SELECT * FROM PromptKeywordsTable WHERE id=?", (kw_id,))
                         payload = dict(cursor.fetchone())
                         self._log_sync_event(conn, 'PromptKeywordsTable', kw_uuid, 'update', new_version, payload)
-                        self._update_fts_prompt_keyword(conn, kw_id, normalized_keyword)
+                        self._update_fts_prompt_keyword(conn, kw_id, existing['keyword'])
                         return kw_id, kw_uuid
                     else:  # Already active, just return its ID and UUID
                         logger.debug(
@@ -1318,9 +1328,54 @@ class PromptsDatabase:
             else:
                 raise DatabaseError(f"Failed to add/update prompt keyword: {e}") from e  # noqa: TRY003
 
+    def _match_keyword_identities(
+        self, keywords: list[str], *, include_deleted: bool, all_matches: bool = False
+    ) -> dict[str, list[dict]]:
+        """
+        Maps each requested keyword's ``normalize_keyword_identity`` to its stored rows.
+
+        Rows come active first, then oldest. One NOCASE lookup over the requested texts
+        and their identities finds every ASCII row (an ASCII row's casefold is its
+        lowercase). Only rows with a non-ASCII character can still match by identity
+        (ß/SS, accented capitals, NFC forms), so the fallback reads just those, and only
+        when an identity has no active hit or ``all_matches`` wants every legacy
+        duplicate (TASK-13950.5).
+        """
+        terms = dedupe_keywords(self._normalize_keyword(k) for k in keywords if k and k.strip())
+        wanted = {normalize_keyword_identity(term) for term in terms}
+        if not wanted:
+            return {}
+        values = [*terms, *(wanted - set(terms))]
+        active = "" if include_deleted else " AND deleted = 0"
+        select = "SELECT * FROM PromptKeywordsTable WHERE "
+        rows = [
+            dict(row)
+            for row in self.execute_query(
+                f"{select}keyword IN ({', '.join('?' * len(values))}){active}",  # nosec B608
+                tuple(values),
+            ).fetchall()
+        ]
+        groups = rank_identity_matches(wanted, rows)
+        if all_matches or any(identity not in groups or groups[identity][0]["deleted"] for identity in wanted):
+            # ponytail: scans the table for non-ASCII rows; add a stored identity column if that gets slow.
+            rows += [
+                dict(row)
+                for row in self.execute_query(f"{select}keyword GLOB '*[^ -~]*'{active}").fetchall()  # nosec B608
+            ]
+            groups = rank_identity_matches(wanted, rows)
+        return groups
+
+    def _find_keyword(self, keyword_text: str, *, include_deleted: bool) -> Optional[dict]:
+        """Returns the stored row for ``keyword_text``'s identity: active first, then oldest."""
+        text = self._normalize_keyword(keyword_text)
+        rows = self._match_keyword_identities([text], include_deleted=include_deleted).get(
+            normalize_keyword_identity(text)
+        )
+        return rows[0] if rows else None
+
     def get_active_keyword_by_text(self, keyword_text: str) -> Optional[dict]:
         """
-        Fetches an active (not deleted) keyword by its exact normalized text.
+        Fetches an active (not deleted) keyword matching ``keyword_text`` in any case.
 
         Args:
             keyword_text: The keyword text to search for.
@@ -1331,12 +1386,8 @@ class PromptsDatabase:
         if not keyword_text or not keyword_text.strip():
             return None  # Or raise InputError if strictness is preferred here
         normalized_keyword = self._normalize_keyword(keyword_text)
-        # Case-insensitive exact match using NOCASE collation
-        query = "SELECT id, uuid, keyword, last_modified, version, client_id FROM PromptKeywordsTable WHERE keyword = ? COLLATE NOCASE AND deleted = 0"
         try:
-            cursor = self.execute_query(query, (normalized_keyword,))
-            result = cursor.fetchone()
-            return dict(result) if result else None
+            return self._find_keyword(normalized_keyword, include_deleted=False)
         except (DatabaseError, sqlite3.Error) as e:
             logger.error(f"Error fetching active keyword by text '{normalized_keyword}': {e}")
             # Depending on desired strictness, could raise or return None
@@ -1525,9 +1576,9 @@ class PromptsDatabase:
             else: raise DatabaseError(f"Failed to process prompt '{name}': {e}") from e  # noqa: E701, TRY003
 
     def update_keywords_for_prompt(self, prompt_id: int, keywords_list: list[str]):
-        normalized_new_keywords = sorted({
+        normalized_new_keywords = dedupe_keywords(
             self._normalize_keyword(k) for k in keywords_list if k and k.strip()
-        })
+        )
         # Do NOT auto-add a default keyword when clearing; allow empty keyword sets
 
         try:
@@ -1968,8 +2019,7 @@ class PromptsDatabase:
         try:
             with self.transaction() as conn:
                 cursor = conn.cursor()
-                cursor.execute("SELECT id, uuid, version FROM PromptKeywordsTable WHERE keyword = ? AND deleted = 0", (normalized_keyword,))
-                kw_info = cursor.fetchone()
+                kw_info = self._find_keyword(normalized_keyword, include_deleted=False)
                 if not kw_info:
                     logger.warning(f"Prompt keyword '{normalized_keyword}' not found or already deleted.")
                     return False
@@ -2377,10 +2427,12 @@ class PromptsDatabase:
                 # (kept outside of the above block to ensure empty lists are handled consistently)
                 if results_data:
                     try:
+                        keyword_ids = [int(item['id']) for item in results_data if item.get('id') is not None]
+                        keywords_map = self.fetch_keywords_for_prompts(keyword_ids, include_deleted=False)
                         for item in results_data:
                             pid = item.get('id')
                             if pid is not None:
-                                item['keywords'] = self.fetch_keywords_for_prompt(int(pid), include_deleted=False)
+                                item['keywords'] = keywords_map.get(int(pid), [])
                     except _PROMPTS_NONCRITICAL_EXCEPTIONS as e:
                         logging.debug(f"Could not enrich prompts with keywords: {e}")
                 # Do not mutate keywords in list results; preserve exact values for export/roundtrip
@@ -2415,12 +2467,21 @@ class PromptsDatabase:
         prompt_data_dict['keywords'] = keywords
         return prompt_data_dict
 
-    def fetch_all_keywords(self, include_deleted: bool = False) -> list[str]:
+    def fetch_all_keywords(
+        self, include_deleted: bool = False, limit: Optional[int] = None, offset: int = 0
+    ) -> list[str]:
+        """Return active keyword strings, optionally SQL-paginated (TASK-13516)."""
+        if limit is not None and limit <= 0:
+            return []
         query = "SELECT keyword FROM PromptKeywordsTable"
         if not include_deleted: query += " WHERE deleted = 0"  # noqa: E701
         query += " ORDER BY keyword COLLATE NOCASE"
+        params: list[Any] = []
+        if limit is not None:
+            query += " LIMIT ? OFFSET ?"
+            params.extend([limit, max(0, offset)])
         try:
-            cursor = self.execute_query(query)
+            cursor = self.execute_query(query, tuple(params) if params else None)
             return [row['keyword'] for row in cursor.fetchall()]
         except (DatabaseError, sqlite3.Error) as e:
             logger.error(f"Error fetching all prompt keywords: {e}")
@@ -2465,6 +2526,90 @@ class PromptsDatabase:
         except (DatabaseError, sqlite3.Error) as e:
             logger.error(f"Error fetching keywords for prompt ID {prompt_id}: {e}")
             raise DatabaseError(f"Failed to fetch keywords for prompt {prompt_id}") from e  # noqa: TRY003
+
+    @staticmethod
+    def _unicode_contains(haystack: Any, needle: Any) -> int:
+        """Case-insensitive Unicode substring check registered as SQLite UDF."""
+        if haystack is None or needle is None:
+            return 0
+        return 1 if str(needle).casefold() in str(haystack).casefold() else 0
+
+    @staticmethod
+    def _build_fts5_prefix_expression(search_query: str) -> Optional[str]:
+        """Tokenize ``search_query`` on whitespace into an FTS5 token-prefix query.
+
+        Each whitespace-delimited token containing at least one alphanumeric
+        character is quoted (escaping internal ``"`` as ``""``) and suffixed
+        with ``*`` so both multi-word non-adjacent queries and prefix queries
+        match via FTS5 without syntax errors or full-table scans. Returns
+        ``None`` when no FTS-searchable tokens remain.
+        """
+        tokens: list[str] = []
+        for raw_token in str(search_query or "").split():
+            if not any(ch.isalnum() for ch in raw_token):
+                continue
+            escaped = raw_token.replace('"', '""')
+            tokens.append(f'"{escaped}"*')
+        if not tokens:
+            return None
+        return " ".join(tokens)
+
+    def fetch_keywords_for_prompts(self, prompt_ids: list[int], include_deleted: bool = False) -> dict[int, list[str]]:
+        """Fetch keywords for many prompts in batched queries (one per 900-id chunk).
+
+        Per-prompt lists match ``fetch_keywords_for_prompt`` exactly (same
+        filter, same ``ORDER BY k.keyword COLLATE NOCASE`` order). Prompts
+        with no keywords are absent from the result. Empty input returns
+        ``{}`` without querying.
+        """
+        keywords_by_prompt_id: dict[int, list[str]] = {}
+        unique_ids = list(dict.fromkeys(prompt_ids))
+        if not unique_ids:
+            return keywords_by_prompt_id
+        for chunk_start in range(0, len(unique_ids), 900):
+            chunk = unique_ids[chunk_start:chunk_start + 900]
+            placeholders = ",".join("?" * len(chunk))
+            query = (
+                "SELECT pkl.prompt_id, k.keyword FROM PromptKeywordsTable k "
+                f"JOIN PromptKeywordLinks pkl ON k.id = pkl.keyword_id "  # nosec B608 - placeholders only; values bound
+                f"WHERE pkl.prompt_id IN ({placeholders})"  # nosec B608 - placeholders only; values bound
+            )
+            params = list(chunk)
+            if not include_deleted:
+                query += " AND k.deleted = 0"
+            query += " ORDER BY pkl.prompt_id, k.keyword COLLATE NOCASE"
+            try:
+                cursor = self.execute_query(query, tuple(params))
+                for row in cursor.fetchall():
+                    keywords_by_prompt_id.setdefault(int(row['prompt_id']), []).append(row['keyword'])
+            except (DatabaseError, sqlite3.Error) as e:
+                logger.error(f"Error batch-fetching keywords for {len(chunk)} prompts: {e}")
+                raise DatabaseError("Failed to batch-fetch prompt keywords") from e  # noqa: TRY003
+        return keywords_by_prompt_id
+
+    def fetch_existing_prompt_ids(self, prompt_ids: list[int], include_deleted: bool = False) -> set[int]:
+        """Return the ids among ``prompt_ids`` that identify a stored prompt (one query per 900-id chunk).
+
+        Same visibility as ``get_prompt_by_id``: a soft-deleted prompt counts as
+        absent unless ``include_deleted`` is set. Empty input returns ``set()``
+        without querying.
+        """
+        existing: set[int] = set()
+        if not prompt_ids:
+            return existing
+        for chunk_start in range(0, len(prompt_ids), 900):
+            chunk = prompt_ids[chunk_start:chunk_start + 900]
+            placeholders = ",".join("?" * len(chunk))
+            query = f"SELECT id FROM Prompts WHERE id IN ({placeholders})"  # nosec B608 - placeholders only; values bound
+            if not include_deleted:
+                query += " AND deleted = 0"
+            try:
+                cursor = self.execute_query(query, tuple(chunk))
+                existing.update(int(row['id']) for row in cursor.fetchall())
+            except (DatabaseError, sqlite3.Error) as e:
+                logger.error(f"Error checking {len(chunk)} prompt ids: {e}")
+                raise DatabaseError("Failed to check prompt ids") from e  # noqa: TRY003
+        return existing
 
     def search_prompts(self,
                        search_query: Optional[str],
@@ -2525,8 +2670,14 @@ class PromptsDatabase:
                     paginated_params = tuple(params + [results_per_page, offset])
                     results_cursor = self.execute_query(results_sql, paginated_params)
                     results_list = [dict(row) for row in results_cursor.fetchall()]
-                    for res in results_list:
-                        res['keywords'] = self.fetch_keywords_for_prompt(res['id'], include_deleted=False)
+                    if results_list:
+                        keywords_map = self.fetch_keywords_for_prompts(
+                            [int(res['id']) for res in results_list if res.get('id') is not None],
+                            include_deleted=False,
+                        )
+                        for res in results_list:
+                            if res.get('id') is not None:
+                                res['keywords'] = keywords_map.get(int(res['id']), [])
                 return results_list, total_matches  # noqa: TRY300
             except (DatabaseError, sqlite3.Error) as e:
                 logging.error(f"DB error during author filter search: {e}", exc_info=True)
@@ -2534,24 +2685,9 @@ class PromptsDatabase:
 
         if _pfx_norm == "keyword":
             kw_value_raw = (_rest or "")
-            kw_value = self._normalize_keyword(kw_value_raw)
             try:
-                # Match active keywords (case-insensitive exact match via NOCASE collation)
-                kw_cursor = self.execute_query(
-                    "SELECT id FROM PromptKeywordsTable WHERE keyword = ? COLLATE NOCASE AND deleted = 0",
-                    (kw_value,),
-                )
-                kw_ids = [row['id'] for row in kw_cursor.fetchall()]
-                if not kw_ids:
-                    # Python-side normalization fallback for edge cases (control chars, locale quirks)
-                    try:
-                        all_kw_cur = self.execute_query("SELECT id, keyword FROM PromptKeywordsTable WHERE deleted = 0")
-                        target_norm = self._normalize_keyword(kw_value_raw).casefold()
-                        for r in all_kw_cur.fetchall():
-                            if self._normalize_keyword(r['keyword']).casefold() == target_norm:
-                                kw_ids.append(r['id'])
-                    except _PROMPTS_NONCRITICAL_EXCEPTIONS:
-                        pass
+                matches = self._match_keyword_identities([kw_value_raw], include_deleted=False, all_matches=True)
+                kw_ids = [row['id'] for rows in matches.values() for row in rows]
                 if not kw_ids:
                     return [], 0
                 placeholders = ','.join('?' * len(kw_ids))
@@ -2576,8 +2712,14 @@ class PromptsDatabase:
                     paginated_params = tuple(prompt_ids + [results_per_page, offset])
                     results_cursor = self.execute_query(results_sql, paginated_params)
                     results_list = [dict(row) for row in results_cursor.fetchall()]
-                    for res in results_list:
-                        res['keywords'] = self.fetch_keywords_for_prompt(res['id'], include_deleted=False)
+                    if results_list:
+                        keywords_map = self.fetch_keywords_for_prompts(
+                            [int(res['id']) for res in results_list if res.get('id') is not None],
+                            include_deleted=False,
+                        )
+                        for res in results_list:
+                            if res.get('id') is not None:
+                                res['keywords'] = keywords_map.get(int(res['id']), [])
                 return results_list, total_matches  # noqa: TRY300
             except (DatabaseError, sqlite3.Error) as e:
                 logging.error(f"DB error during keyword filter search: {e}", exc_info=True)
@@ -2586,21 +2728,27 @@ class PromptsDatabase:
         # --- FTS search using subqueries, with robust fallback ---
         used_fts = False
         fts_error = False
-        # Prefer Python-side normalization only in TEST_MODE and when caller didn't specify fields
+        # Prefer the bounded SQL LIKE path only in TEST_MODE and when caller didn't specify fields
         prefer_naive = (
             is_test_mode()
             and ((original_fields is None) or (isinstance(original_fields, list) and len(original_fields) == 0))
         )
 
         if search_query and search_fields and not prefer_naive:
+            fts_terms = self._build_fts5_prefix_expression(search_query)
+            if fts_terms is None:
+                return [], 0
+
             matching_prompt_ids = set()
             text_search_fields = {"name", "author", "details", "system_prompt", "user_prompt"}
 
-            # Search in prompt text fields using column-qualified FTS query restricted to requested fields
+            # Search in prompt text fields using column-qualified FTS5 token-prefix query
+            # restricted to requested fields (matches non-adjacent tokens and prefixes).
             selected_text_fields = [f for f in search_fields if f in text_search_fields]
             if selected_text_fields:
                 try:
-                    fts_query = " OR ".join([f"{fld}:{search_query}" for fld in selected_text_fields])
+                    field_filter = "{" + " ".join(selected_text_fields) + "}"
+                    fts_query = f"{field_filter}:({fts_terms})"
                     cursor = self.execute_query("SELECT rowid FROM prompts_fts WHERE prompts_fts MATCH ?", (fts_query,))
                     used_fts = True
                     matching_prompt_ids.update(row['rowid'] for row in cursor.fetchall())
@@ -2612,8 +2760,8 @@ class PromptsDatabase:
             # Search in keywords
             if "keywords" in search_fields:
                 try:
-                    # 1. Find keyword IDs matching the query
-                    kw_cursor = self.execute_query("SELECT rowid FROM prompt_keywords_fts WHERE prompt_keywords_fts MATCH ?", (search_query,))
+                    # 1. Find keyword IDs matching the tokenized prefix query
+                    kw_cursor = self.execute_query("SELECT rowid FROM prompt_keywords_fts WHERE prompt_keywords_fts MATCH ?", (fts_terms,))
                     used_fts = True
                     matching_keyword_ids = {row['rowid'] for row in kw_cursor.fetchall()}
 
@@ -2632,26 +2780,83 @@ class PromptsDatabase:
             if not matching_prompt_ids and not used_fts and not fts_error:
                 return [], 0  # No FTS used and no matches requested
 
-            # Add the final ID list to the main query conditions
-            if matching_prompt_ids:
+            # Add the final ID list to the main query conditions.
+            # On FTS errors the bounded SQL LIKE fallback below replaces any
+            # partial FTS matches (LIKE is a substring superset of FTS for
+            # the same fields), so the id-IN clause is skipped there.
+            if matching_prompt_ids and not fts_error:
                 id_placeholders = ','.join('?' * len(matching_prompt_ids))
                 conditions.append(f"p.id IN ({id_placeholders})")
                 params.extend(list(matching_prompt_ids))
 
-        # If FTS was used but resulted in no matches, prevent unfiltered result set before fallback.
-        if (
+        # FTS errors (syntax/runtime) degrade to a bounded SQL LIKE query
+        # over the requested fields — never to a full-table Python scan.
+        # Zero-match FTS searches are NOT a fallback trigger: they must
+        # return the empty page.
+        if search_query and fts_error:
+            like_cond, like_params = self._build_prompt_like_conditions(search_query, search_fields)
+            if like_cond is None:
+                conditions.append("1 = 0")
+            else:
+                conditions.append(like_cond)
+                params.extend(like_params)
+        elif (
             search_query
             and search_fields
-            and (used_fts or fts_error)
+            and used_fts
+            and not fts_error
             and not matching_prompt_ids
         ):
+            # FTS was used but resulted in no matches: return the empty page.
             conditions.append("1 = 0")
 
         # --- Build and Execute Final Query ---
         where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         order_by_clause = "ORDER BY p.last_modified DESC, p.id DESC"
 
+        # The naive (bounded SQL LIKE) path is allowed ONLY for the explicit
+        # listing modes: TEST_MODE preference, or a caller that passed a
+        # query with no search fields. FTS errors were handled above; FTS
+        # misses return the empty page.
+        do_naive = bool(
+            search_query
+            and not used_fts
+            and not fts_error
+            and (prefer_naive or not search_fields)
+        )
+
         try:
+            if do_naive:
+                try:
+                    naive_cond, naive_params = self._build_prompt_like_conditions(search_query, search_fields)
+                    if naive_cond is None:
+                        return [], 0
+                    naive_conditions = [naive_cond]
+                    if not include_deleted:
+                        naive_conditions.insert(0, "p.deleted = 0")
+                    naive_where = f"WHERE {' AND '.join(naive_conditions)}"
+                    count_sql = f"{count_select} {from_clause} {naive_where}"
+                    total_matches = self.execute_query(count_sql, tuple(naive_params)).fetchone()[0]
+                    results_list = []
+                    if total_matches > 0:
+                        results_sql = f"{base_select} {from_clause} {naive_where} {order_by_clause} LIMIT ? OFFSET ?"
+                        results_cursor = self.execute_query(
+                            results_sql, tuple(list(naive_params) + [results_per_page, offset])
+                        )
+                        results_list = [dict(row) for row in results_cursor.fetchall()]
+                        if results_list:
+                            keywords_map = self.fetch_keywords_for_prompts(
+                                [int(res['id']) for res in results_list if res.get('id') is not None],
+                                include_deleted=False,
+                            )
+                            for res in results_list:
+                                if res.get('id') is not None:
+                                    res['keywords'] = keywords_map.get(int(res['id']), [])
+                    return results_list, total_matches  # noqa: TRY300
+                except _PROMPTS_NONCRITICAL_EXCEPTIONS as fe:
+                    logging.warning(f"Bounded naive listing search failed: {fe}")
+                return [], 0  # noqa: TRY300
+
             # Get total count
             count_sql = f"{count_select} {from_clause} {where_clause}"
             total_matches = self.execute_query(count_sql, tuple(params)).fetchone()[0]
@@ -2663,65 +2868,99 @@ class PromptsDatabase:
                 paginated_params = tuple(params + [results_per_page, offset])
                 results_cursor = self.execute_query(results_sql, paginated_params)
                 results_list = [dict(row) for row in results_cursor.fetchall()]
-                # Attach keywords to each result
-                for res_dict in results_list:
-                    res_dict['keywords'] = self.fetch_keywords_for_prompt(res_dict['id'], include_deleted=False)
-            # Naive fallback conditions:
-            # - FTS errored
-            # - Prefer naive in test mode or when no fields were specified (original_fields None)
-            # - FTS was used but returned zero matches (defensive fallback to avoid false negatives)
-            do_naive = False
-            if search_query:  # noqa: SIM102
-                if fts_error or prefer_naive or (not used_fts and (not search_fields or len(search_fields) == 0)) or used_fts and total_matches == 0:
-                    do_naive = True
-            if do_naive:
-                try:
-                    fallback_items = []
-                    base_where = "WHERE p.deleted = 0" if not include_deleted else ""
-                    all_rows_cursor = self.execute_query(
-                        f"SELECT p.* {from_clause} {base_where}"
+                # Attach keywords to each result (one batched query)
+                if results_list:
+                    keywords_map = self.fetch_keywords_for_prompts(
+                        [int(res_dict['id']) for res_dict in results_list if res_dict.get('id') is not None],
+                        include_deleted=False,
                     )
-                    q = self._normalize_text_for_search(search_query)
-                    # Determine which fields to scan
-                    text_fields = {"name", "author", "details", "system_prompt", "user_prompt"}
-                    fields_to_scan = set(search_fields) if search_fields else (text_fields | {"keywords"})
-                    for row in all_rows_cursor.fetchall():
-                        rowd = dict(row)
-                        kws = self.fetch_keywords_for_prompt(rowd['id'], include_deleted=False)
-                        haystack_parts = []
-                        if fields_to_scan & text_fields:
-                            haystack_parts.append(
-                                self._normalize_text_for_search(
-                                    self.build_structured_prompt_searchable_text(
-                                        rowd.get("prompt_definition_json")
-                                    )
-                                )
-                            )
-                        for f in fields_to_scan:
-                            if f == "keywords":
-                                haystack_parts.extend([self._normalize_text_for_search(k) for k in kws])
-                            elif f in text_fields:
-                                haystack_parts.append(self._normalize_text_for_search(rowd.get(f, "")))
-                        if q in ' '.join(haystack_parts):
-                            rowd['keywords'] = kws
-                            fallback_items.append(rowd)
-                    # Merge unique by id. If running in prefer_naive mode,
-                    # ignore any prior unfiltered SQL results to avoid overcounting.
-                    by_id = {} if prefer_naive else {item['id']: item for item in results_list}
-                    for item in fallback_items:
-                        by_id[item['id']] = item
-                    combined = list(by_id.values())
-                    combined.sort(key=lambda x: (x.get('last_modified', ''), x.get('id', 0)), reverse=True)
-                    total_matches = len(combined)
-                    results_list = combined[offset:offset + results_per_page]
-                    return results_list, total_matches  # noqa: TRY300
-                except _PROMPTS_NONCRITICAL_EXCEPTIONS as fe:
-                    logging.warning(f"Naive fallback search failed: {fe}")
+                    for res_dict in results_list:
+                        if res_dict.get('id') is not None:
+                            res_dict['keywords'] = keywords_map.get(int(res_dict['id']), [])
             return results_list, total_matches  # noqa: TRY300
         except (DatabaseError, sqlite3.Error) as e:
             logging.error(f"DB error during prompt search: {e}", exc_info=True)
             # Last-resort fallback to empty set
             return [], 0
+
+    # Keys of a v1 prompt definition that are searchable, mirroring
+    # ``build_structured_prompt_searchable_text``: a variable's name, label and
+    # description, and an enabled block's name, role and content. A variable's
+    # default value and a disabled block are not searchable, and a recipe
+    # (``schema_version`` 2) contributes nothing: it is searched through its
+    # authored snapshot in the text columns.
+    _DEFINITION_VARIABLE_KEYS = ("name", "label", "description")
+    _DEFINITION_BLOCK_KEYS = ("name", "role", "content")
+
+    @classmethod
+    def _structured_definition_search_sql(cls) -> str:
+        """SQL predicate: the row's definition has searchable text matching a LIKE pattern.
+
+        The SQL twin of ``build_structured_prompt_searchable_text``. It binds
+        one pattern per searchable key, variable keys first, then block keys.
+        The column may be NULL, an opaque non-JSON string or any JSON type, so
+        ``json_valid`` gates every JSON function (``CASE`` evaluates only the
+        branch it takes).
+        """
+        column = "p.prompt_definition_json"
+
+        def likes(alias: str, keys: tuple[str, ...]) -> str:
+            return " OR ".join(
+                f"json_type({alias}.value, '$.{key}') = 'text' "
+                f"AND unicode_contains(trim(json_extract({alias}.value, '$.{key}')), ?) = 1"
+                for key in keys
+            )
+
+        return (
+            f"CASE WHEN json_valid({column}) THEN "  # nosec B608 - fixed internal column and key names; search text is a bound parameter
+            f"json_type({column}) = 'object' "
+            f"AND COALESCE(json_extract({column}, '$.schema_version'), 1) <> 2 AND ("
+            f"EXISTS (SELECT 1 FROM json_each({column}, '$.variables') v "
+            f"WHERE json_type({column}, '$.variables') = 'array' AND v.type = 'object' "
+            f"AND ({likes('v', cls._DEFINITION_VARIABLE_KEYS)})) "
+            f"OR EXISTS (SELECT 1 FROM json_each({column}, '$.blocks') b "
+            f"WHERE json_type({column}, '$.blocks') = 'array' AND b.type = 'object' "
+            f"AND COALESCE(json_type(b.value, '$.enabled'), '') <> 'false' "
+            f"AND ({likes('b', cls._DEFINITION_BLOCK_KEYS)}))"
+            ") ELSE 0 END"
+        )
+
+    def _build_prompt_like_conditions(
+        self,
+        search_query: str,
+        search_fields: Optional[list[str]],
+    ) -> tuple[Optional[str], list[Any]]:
+        """Build one bounded SQL condition mirroring the naive scan's field semantics.
+
+        Uses ``unicode_contains`` for full Unicode case-insensitive substring
+        matching across the requested text columns, the definition's searchable
+        text (``_structured_definition_search_sql``), and active keywords.
+        Returns ``(None, [])`` when no requested field is searchable.
+        """
+        text_fields = ("name", "author", "details", "system_prompt", "user_prompt")
+        requested = set(search_fields) if search_fields else (set(text_fields) | {"keywords"})
+        needle = str(search_query)
+        like_parts: list[str] = []
+        like_params: list[Any] = []
+        selected_text = [f for f in text_fields if f in requested]
+        for fld in selected_text:
+            like_parts.append(f"unicode_contains(p.{fld}, ?) = 1")
+            like_params.append(needle)
+        if selected_text:
+            like_parts.append(self._structured_definition_search_sql())
+            like_params.extend(
+                [needle] * (len(self._DEFINITION_VARIABLE_KEYS) + len(self._DEFINITION_BLOCK_KEYS))
+            )
+        if "keywords" in requested:
+            like_parts.append(
+                "p.id IN (SELECT pkl.prompt_id FROM PromptKeywordLinks pkl "
+                "JOIN PromptKeywordsTable k ON k.id = pkl.keyword_id "
+                "WHERE k.deleted = 0 AND unicode_contains(k.keyword, ?) = 1)"
+            )
+            like_params.append(needle)
+        if not like_parts:
+            return None, []
+        return "(" + " OR ".join(like_parts) + ")", like_params
 
     # --- Sync Log Access Methods ---
     def get_sync_log_entries(self, since_change_id: int = 0, limit: Optional[int] = None) -> list[dict]:
@@ -2810,20 +3049,14 @@ def load_prompt_details_for_ui(db_instance: PromptsDatabase, prompt_name: str) -
 
 
 def export_prompt_keywords_to_csv(db_instance: PromptsDatabase) -> tuple[str, str]:
+    """Return the status and caller-owned CSV path, or the existing failure sentinel."""
     import csv
-    import os
-    import tempfile
-    from datetime import datetime
 
     if not isinstance(db_instance, PromptsDatabase):
         raise TypeError("db_instance must be a PromptsDatabase object.")  # noqa: TRY003
 
     logging.debug(f"export_prompt_keywords_to_csv from DB: {db_instance.db_path_str}")
     try:
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        temp_dir = tempfile.gettempdir()
-        file_path = os.path.join(temp_dir, f'prompt_keywords_export_{timestamp}.csv')
-
         # Query to get keywords with associated prompt info (names, authors, counts)
         # This requires joining Prompts, PromptKeywordsTable, PromptKeywordLinks
         query = """
@@ -2842,7 +3075,10 @@ def export_prompt_keywords_to_csv(db_instance: PromptsDatabase) -> tuple[str, st
         cursor = db_instance.execute_query(query)
         results = cursor.fetchall()
 
-        with open(file_path, 'w', newline='', encoding='utf-8') as csvfile:
+        status_msg = f"Successfully exported {len(results)} active prompt keywords to CSV."
+        with private_export_file(
+            "prompt_keywords_export_", ".csv", status_msg, mode="w", newline="", encoding="utf-8"
+        ) as csvfile:
             writer = csv.writer(csvfile)
             writer.writerow(['Keyword', 'Associated Prompts', 'Number of Prompts', 'Authors'])
             for row in results:
@@ -2853,9 +3089,7 @@ def export_prompt_keywords_to_csv(db_instance: PromptsDatabase) -> tuple[str, st
                     row['authors'] or ''
                 ])
 
-        status_msg = f"Successfully exported {len(results)} active prompt keywords to CSV."
-        logging.info(status_msg)
-        return status_msg, file_path  # noqa: TRY300
+            return status_msg, csvfile.name
 
     except (DatabaseError, sqlite3.Error) as e:
         error_msg = f"Database error exporting keywords: {e}"
@@ -2904,11 +3138,9 @@ def export_prompts_formatted(db_instance: PromptsDatabase,
                              include_associated_keywords: bool = True, # Renamed for clarity
                              markdown_template_name: Optional[str] = "Basic Template" # Name of template
                              ) -> tuple[str, str]:
+    """Return the status and caller-owned CSV or ZIP path for selected prompts."""
     import csv
-    import os
-    import tempfile
-    import zipfile  # For markdown if multiple files
-    from datetime import datetime
+    import zipfile
 
     if not isinstance(db_instance, PromptsDatabase):
         raise TypeError("db_instance must be a PromptsDatabase object.")  # noqa: TRY003
@@ -2934,15 +3166,17 @@ def export_prompts_formatted(db_instance: PromptsDatabase,
 
     # Keyword filtering
     if filter_keywords and len(filter_keywords) > 0:
-        normalized_filter_keywords = [db_instance._normalize_keyword(k) for k in filter_keywords if k and k.strip()]
-        if normalized_filter_keywords:
-            placeholders = ','.join(['?'] * len(normalized_filter_keywords))
+        if any(k and k.strip() for k in filter_keywords):
+            # Every active keyword row matching a filter's identity (TASK-13950.5).
+            matches = db_instance._match_keyword_identities(filter_keywords, include_deleted=False, all_matches=True)
+            # IN (NULL) selects nothing when no keyword matches.
+            keyword_ids = [row['id'] for rows in matches.values() for row in rows] or [None]
+            placeholders = ','.join(['?'] * len(keyword_ids))
             query_sql += f"""
                 JOIN PromptKeywordLinks pkl ON p.id = pkl.prompt_id
-                JOIN PromptKeywordsTable pkw ON pkl.keyword_id = pkw.id
-                WHERE p.deleted = 0 AND pkw.deleted = 0 AND pkw.keyword IN ({placeholders})
+                WHERE p.deleted = 0 AND pkl.keyword_id IN ({placeholders})
             """
-            query_params.extend(normalized_filter_keywords)
+            query_params.extend(keyword_ids)
         else: # No valid filter keywords, so just filter active prompts
             query_sql += " WHERE p.deleted = 0"
     else: # No keyword filter, just active prompts
@@ -2970,11 +3204,7 @@ def export_prompts_formatted(db_instance: PromptsDatabase,
                 prompt_dict['keywords_list'] = db_instance.fetch_keywords_for_prompt(prompt_dict['id'], include_deleted=False)
 
         # --- Perform Export ---
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        output_file_path = "None"
-
         if export_format == 'csv':
-            temp_csv_file = os.path.join(tempfile.gettempdir(), f'prompts_export_{timestamp}.csv')
             header_row = ['Name', 'UUID'] # Start with common fields
             if include_author: header_row.append('Author')  # noqa: E701
             if include_details: header_row.append('Details')  # noqa: E701
@@ -2982,7 +3212,10 @@ def export_prompts_formatted(db_instance: PromptsDatabase,
             if include_user: header_row.append('User Prompt')  # noqa: E701
             if include_associated_keywords: header_row.append('Keywords')  # noqa: E701
 
-            with open(temp_csv_file, 'w', newline='', encoding='utf-8') as csvfile:
+            status_msg = f"Successfully exported {len(prompts_data)} prompts to CSV."
+            with private_export_file(
+                "prompts_export_", ".csv", status_msg, mode="w", newline="", encoding="utf-8"
+            ) as csvfile:
                 writer = csv.writer(csvfile)
                 writer.writerow(header_row)
                 for p_data in prompts_data:
@@ -2994,13 +3227,9 @@ def export_prompts_formatted(db_instance: PromptsDatabase,
                     if include_associated_keywords:
                         row_to_write.append(', '.join(p_data.get('keywords_list', [])))
                     writer.writerow(row_to_write)
-            output_file_path = temp_csv_file
-            status_msg = f"Successfully exported {len(prompts_data)} prompts to CSV."
+                return status_msg, csvfile.name
 
         elif export_format == 'markdown':
-            temp_zip_dir = tempfile.mkdtemp()
-            zip_file_path = os.path.join(tempfile.gettempdir(), f'prompts_export_markdown_{timestamp}.zip')
-
             templates = {
                 "Basic Template": """# {name} ({uuid})
 {author_section}
@@ -3034,8 +3263,13 @@ def export_prompts_formatted(db_instance: PromptsDatabase,
             }
             chosen_template_str = templates.get(markdown_template_name, templates["Basic Template"])
 
-            with zipfile.ZipFile(zip_file_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
-                for p_data in prompts_data:
+            names = markdown_member_names(prompt["name"] for prompt in prompts_data)
+            status_msg = f"Successfully exported {len(prompts_data)} prompts to Markdown in a ZIP file."
+            with (
+                private_export_file("prompts_export_markdown_", ".zip", status_msg) as output,
+                zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as zipf,
+            ):
+                for p_data, name in zip(prompts_data, names, strict=True):
                     author_sec = f"**Author**: {p_data['author']}" if include_author and p_data.get('author') else ""
                     details_sec = f"**Details**: {p_data['details']}" if include_details and p_data.get('details') else ""
                     system_sec = f"**System Prompt**:\n```\n{p_data['system_prompt']}\n```" if include_system and p_data.get('system_prompt') else ""
@@ -3054,19 +3288,11 @@ def export_prompts_formatted(db_instance: PromptsDatabase,
                         keywords_section=keywords_sec
                     ).strip() # Clean up extra newlines if sections are empty
 
-                    safe_filename = re.sub(r'[^\w\-_ \.]', '_', p_data['name']) + ".md"
-                    md_file_path_in_zip_dir = os.path.join(temp_zip_dir, safe_filename)
-                    with open(md_file_path_in_zip_dir, 'w', encoding='utf-8') as md_file:
-                        md_file.write(md_content)
-                    zipf.write(md_file_path_in_zip_dir, arcname=safe_filename)
+                    zipf.writestr(name, md_content)
 
-            output_file_path = zip_file_path
-            status_msg = f"Successfully exported {len(prompts_data)} prompts to Markdown in a ZIP file."
+                return status_msg, output.name
         else:
             raise ValueError(f"Unsupported export_format: {export_format}. Must be 'csv' or 'markdown'.")  # noqa: TRY003, TRY301
-
-        logging.info(status_msg)
-        return status_msg, output_file_path  # noqa: TRY300
 
     except (DatabaseError, sqlite3.Error, ValueError) as e:
         error_msg = f"Error exporting prompts: {e}"

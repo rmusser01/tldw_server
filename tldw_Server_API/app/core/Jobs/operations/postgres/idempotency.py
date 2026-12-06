@@ -24,6 +24,7 @@ from tldw_Server_API.app.core.Jobs.operations.contracts import (
     IdempotentOperationUnavailableError,
 )
 
+from ...resource_policy import reject_resource_required
 from .admission import (
     _bump_counters_best_effort,
     _future_available_at,
@@ -149,17 +150,25 @@ def get_job_or_archived_by_idempotency_key(
     *,
     idempotency_key: str,
     domain: str,
-    queue: str,
+    queue: str | None,
     job_type: str,
-    owner_user_id: str,
+    owner_user_id: str | None,
 ) -> dict[str, Any] | None:
     """Resolve one exact stable idempotency authority in a single snapshot."""
 
-    values = (idempotency_key, domain, queue, job_type, owner_user_id)
+    values: tuple[str, ...] = (idempotency_key, domain, job_type)
+    where_sql = "idempotency_key=%s AND domain=%s AND job_type=%s"
+    if owner_user_id is None:
+        where_sql += " AND owner_user_id IS NULL"
+    else:
+        where_sql += " AND owner_user_id=%s"
+        values += (owner_user_id,)
+    if queue is not None:
+        values += (queue,)
+        where_sql += " AND queue=%s"
     if any(not isinstance(value, str) or not value.strip() for value in values):
         raise ValueError("scoped idempotency lookup values must be non-empty strings")
     projection = ", ".join(("id", *SLIDES_ARCHIVE_EXACT_FIELDS))
-    where_sql = "idempotency_key=%s AND domain=%s AND queue=%s AND job_type=%s AND owner_user_id=%s"
     cur.execute(
         f"""
         SELECT {projection}, NULL AS payload_compressed,
@@ -244,6 +253,8 @@ def replay_idempotent_operation(
     command: IdempotentOperationCommand,
 ) -> IdempotentOperationAdmission | None:
     """Return a validated exact-key replay without applying admission policy."""
+
+    reject_resource_required(command.job.domain, command.job.job_type)
 
     with cursor_factory(conn) as cur:
         return _replay_with_cursor(cur, command)
@@ -358,6 +369,8 @@ def admit_idempotent_operation(
     counters_enabled: bool,
 ) -> IdempotentOperationAdmission:
     """Atomically create, replay, or converge one receipt-backed Job."""
+
+    reject_resource_required(command.job.domain, command.job.job_type)
 
     payload_json = json.dumps(command.job.payload)
     available_at = _future_available_at(command.job.available_at, now=now)

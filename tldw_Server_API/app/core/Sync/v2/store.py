@@ -12,6 +12,7 @@ from typing import Any, Literal
 from tldw_Server_API.app.core.DB_Management.Sync_DB import (
     PersonalContextHistoryShredReceipt,
     SyncDatabase,
+    SyncRetentionAcknowledgments,
 )
 
 from .errors import SyncStoreError
@@ -245,7 +246,7 @@ class SyncV2Store:
         """Hold the dataset ordering fence and one transaction for blob GC."""
 
         with self.db.materialization_transaction(
-            [(dataset_id, "attachment.ref", blob_id)]
+            [(dataset_id, "attachment.ref", blob_id)], retention=True
         ) as connection:
             guarded = copy(self)
             guarded._connection = connection
@@ -261,7 +262,7 @@ class SyncV2Store:
         """Hold one dataset fence while revalidating a domain checkpoint."""
 
         keys = [(dataset_id, domain, object_id) for object_id in object_ids]
-        with self.db.materialization_transaction(keys) as connection:
+        with self.db.materialization_transaction(keys, retention=True) as connection:
             guarded = copy(self)
             guarded._connection = connection
             yield guarded
@@ -474,6 +475,7 @@ class SyncV2Store:
         return self.db.list_datasets_for_user(
             user_id,
             include_archived=include_archived,
+            connection=self._connection,
         )
 
     def list_devices_for_user(
@@ -566,6 +568,30 @@ class SyncV2Store:
     ) -> SyncDeviceBlobIdAck:
         return self.db.upsert_device_blob_id_ack(
             acknowledgment,
+            connection=self._connection,
+        )
+
+    def retention_acknowledgments(
+        self,
+        dataset: SyncDataset,
+        *,
+        domain_versions: set[tuple[SyncDomain, int]] | None = None,
+        bindings: Sequence[SyncAttachmentRevisionBinding] = (),
+        blobs: Sequence[SyncBlobObject] = (),
+    ) -> SyncRetentionAcknowledgments:
+        """Snapshot the current page's evidence on this store's guarded connection."""
+
+        versions = set(domain_versions or ())
+        available = [blob for blob in blobs if blob.status == "available"]
+        if bindings or available:
+            versions.add(("attachment.ref", 2))
+        return self.db.retention_acknowledgments(
+            dataset.dataset_id,
+            dataset.owner_user_id,
+            domain_versions=versions,
+            attachment_ids={blob.attachment_id for blob in available},
+            blob_ids={blob.blob_id for blob in available}
+            | {binding.resolved_blob_id for binding in bindings if binding.resolved_blob_id is not None},
             connection=self._connection,
         )
 

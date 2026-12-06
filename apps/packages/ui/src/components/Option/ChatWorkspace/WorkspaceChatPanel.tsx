@@ -145,6 +145,8 @@ export const WorkspaceChatPanel = ({
   onRuntimeStateChange
 }: WorkspaceChatPanelProps) => {
   const [draft, setDraft] = React.useState("")
+  const draftRevision = React.useRef(0)
+  const pendingSend = React.useRef<{ draftRevision: number } | null>(null)
   const [sendError, setSendError] = React.useState<string | null>(null)
   const [detailRunId, setDetailRunId] = React.useState<string | null>(null)
   const [macroStatusOverrides, setMacroStatusOverrides] = React.useState<
@@ -231,10 +233,13 @@ export const WorkspaceChatPanel = ({
           ? "Persona"
           : null)
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     setDraft("")
     setSendError(null)
     setMacroStatusOverrides({})
+    return () => {
+      pendingSend.current = null
+    }
   }, [normalizedWorkspaceId])
 
   React.useEffect(() => {
@@ -287,6 +292,7 @@ export const WorkspaceChatPanel = ({
     const insertText = formatStagedSourceInsertText(stagedSources)
     if (!insertText) return
 
+    draftRevision.current++
     setDraft((current) => {
       if (!current) return insertText
       const separator = current.endsWith("\n") ? "" : "\n\n"
@@ -296,9 +302,10 @@ export const WorkspaceChatPanel = ({
   }, [onClearStagedSources, stagedSources])
 
   const submitMessage = React.useCallback(async () => {
-    if (sendDisabled) return
-    if (!chatBackendAvailable) return
+    if (sendDisabled || pendingSend.current) return
 
+    const attempt = { draftRevision: draftRevision.current }
+    pendingSend.current = attempt
     setSendError(null)
     const fallbackContext = formatStagedSourceInsertText(stagedSources).trim()
     const sendMessage =
@@ -326,9 +333,14 @@ export const WorkspaceChatPanel = ({
         })) as ChatSubmitResult | undefined
       )
 
+      if (pendingSend.current !== attempt) return
       if (isChatSubmitSuccess(result)) {
-        setDraft("")
-        onClearStagedSources()
+        if (draftRevision.current === attempt.draftRevision) setDraft("")
+        if (onRemoveStagedSource) {
+          stagedSources.forEach((source) => onRemoveStagedSource(source.sourceId))
+        } else if (hasStagedContext) {
+          onClearStagedSources()
+        }
         return
       }
 
@@ -338,16 +350,18 @@ export const WorkspaceChatPanel = ({
 
       setSendError(result.errorMessage || "Send failed")
     } catch {
-      setSendError("Send failed")
+      if (pendingSend.current === attempt) setSendError("Send failed")
+    } finally {
+      if (pendingSend.current === attempt) pendingSend.current = null
     }
   }, [
-    chatBackendAvailable,
     hasReadyMedia,
     hasStagedContext,
     hasUncarriedStagedContext,
     inheritedAssistant,
     inheritedPersonaMemoryMode,
     onClearStagedSources,
+    onRemoveStagedSource,
     onSubmit,
     readyMediaIds,
     sendDisabled,
@@ -366,7 +380,7 @@ export const WorkspaceChatPanel = ({
 
   const handleComposerKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+      if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
         event.preventDefault()
         void submitMessage()
       }
@@ -524,7 +538,10 @@ export const WorkspaceChatPanel = ({
             aria-label="Chat workspace message"
             className="min-h-[88px] resize-y rounded-md border border-border bg-background px-3 py-2 text-sm text-text outline-none transition-colors placeholder:text-text-muted focus:border-primary focus:ring-2 focus:ring-focus"
             value={draft}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => {
+              draftRevision.current++
+              setDraft(event.target.value)
+            }}
             onKeyDown={handleComposerKeyDown}
             placeholder="Ask about this workspace"
           />

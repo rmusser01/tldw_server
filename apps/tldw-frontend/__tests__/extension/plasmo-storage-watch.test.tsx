@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { Storage } from "@web/extension/shims/plasmo-storage"
 import { useStorage } from "@web/extension/shims/plasmo-storage-hook"
+import { browser } from "@web/extension/shims/wxt-browser"
 
 describe("plasmo storage cross-instance change propagation (H10)", () => {
   beforeEach(() => {
@@ -41,6 +42,44 @@ describe("plasmo storage cross-instance change propagation (H10)", () => {
 
     expect(localChanges).toEqual([])
     unwatch()
+  })
+
+  it("clears mounted readers only in the selected area, including the Settings reset writer", async () => {
+    const local = new Storage({ area: "local" })
+    const sync = new Storage({ area: "sync" })
+    const session = new Storage({ area: "session" })
+    const key = "chatRichBoldColor"
+    await local.set(key, "local accent")
+    await sync.set(key, "sync accent")
+    await session.set(key, "session accent")
+    const { result } = renderHook(() => [
+      useStorage({ key, instance: local, defaultValue: "default" })[0],
+      useStorage({ key, instance: sync, defaultValue: "default" })[0],
+      useStorage({ key, instance: session, defaultValue: "default" })[0],
+    ])
+    await waitFor(() => expect(result.current).toEqual(["local accent", "sync accent", "session accent"]))
+    await act(async () => { await local.clear() })
+    expect(result.current).toEqual(["default", "sync accent", "session accent"])
+    await act(async () => { await local.set(key, "again"); await browser.storage.local.clear() })
+    expect(result.current).toEqual(["default", "sync accent", "session accent"])
+    await act(async () => { await browser.storage.sync.clear() })
+    expect(result.current).toEqual(["default", "default", "session accent"])
+    await act(async () => { await session.clear() })
+    expect(result.current).toEqual(["default", "default", "default"])
+  })
+
+  it("reconciles a foreign localStorage clear with any newer writes to the watched key", async () => {
+    const local = new Storage()
+    await local.set("color", "accent")
+    const { result } = renderHook(() => useStorage({ key: "color", instance: local, defaultValue: "default" }))
+    await waitFor(() => expect(result.current[0]).toBe("accent"))
+    const clearEvent = () => window.dispatchEvent(new StorageEvent("storage", { key: null }))
+    localStorage.clear()
+    act(() => { clearEvent() })
+    expect(result.current[0]).toBe("default")
+    localStorage.setItem("color", JSON.stringify("newer"))
+    act(() => { clearEvent() })
+    expect(result.current[0]).toBe("newer")
   })
 
   it("useStorage reflects a value written by another instance without a reload", async () => {
@@ -95,6 +134,20 @@ describe("plasmo storage cross-instance change propagation (H10)", () => {
 
     expect(result.current[0]).toBe("fresh")
     vi.restoreAllMocks()
+  })
+
+  it("B08 functional render-only updates use the latest value without persisting", async () => {
+    const { result } = renderHook(() => useStorage<number>("render-only-counter", 0))
+    await waitFor(() => expect(result.current[2].isLoading).toBe(false))
+    act(() => {
+      result.current[2].setRenderValue(previous => (previous ?? 0) + 1)
+      result.current[2].setRenderValue(previous => (previous ?? 0) + 1)
+    })
+    expect(result.current[0]).toBe(2)
+    expect(await new Storage().get("render-only-counter")).toBeUndefined()
+    await act(async () => { await result.current[1](previous => (previous ?? 0) + 1) })
+    expect(result.current[0]).toBe(3)
+    expect(await new Storage().get("render-only-counter")).toBe(3)
   })
 
   it("functional setValue uses the freshest value, not a stale closure", async () => {

@@ -4,12 +4,13 @@ import { useQuery } from "@tanstack/react-query"
 import { useStorage } from "@plasmohq/storage/hook"
 import { Drawer, Tabs } from "antd"
 import { Bot, MessageSquare, Wrench, Terminal } from "lucide-react"
+import { useVerifiedChatOwner } from "@/hooks/useChatDraftOwner"
 import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
-import { useMobile } from "@/hooks/useMediaQuery"
+import { useMobile, useDesktop } from "@/hooks/useMediaQuery"
 import { useACPSession } from "@/hooks/useACPSession"
 import { ACPRestClient, fetchACPRequest } from "@/services/acp/client"
-import { buildACPClientConfig } from "@/services/acp/connection"
-import { useACPSessionsStore } from "@/store/acp-sessions"
+import { acpOwnerMatchesConnection, buildACPClientConfig } from "@/services/acp/connection"
+import { ACPSessionsStoreContext, createACPSessionsStore, useACPSessionsStore } from "@/store/acp-sessions"
 import type { ACPPermissionTier } from "@/services/acp/types"
 import { ACPPlaygroundHeader } from "./ACPPlaygroundHeader"
 import { ACPChatPanel } from "./ACPChatPanel"
@@ -67,9 +68,10 @@ const normalizeQueryValue = (value: string | null): string | null => {
  * - Center: Agent chat/conversation view
  * - Right pane: Tools and capabilities display
  */
-export const ACPPlayground: React.FC = () => {
+export const ACPPlaygroundContent: React.FC = () => {
   const { t } = useTranslation(["playground", "option", "common"])
   const isMobile = useMobile()
+  const isDesktop = useDesktop()
 
   // Pane state with persistence
   const [leftPaneOpen, setLeftPaneOpen] = useStorage(ACP_LEFT_PANE_KEY, true)
@@ -79,6 +81,13 @@ export const ACPPlayground: React.FC = () => {
   // Mobile drawer state
   const [leftDrawerOpen, setLeftDrawerOpen] = React.useState(false)
   const [rightDrawerOpen, setRightDrawerOpen] = React.useState(false)
+
+  React.useEffect(() => {
+    if (isMobile || isDesktop) {
+      setLeftDrawerOpen(false)
+      setRightDrawerOpen(false)
+    }
+  }, [isMobile, isDesktop])
 
   // Mobile tab state
   const [activeTab, setActiveTab] = React.useState<"sessions" | "chat" | "tools" | "workspace">("chat")
@@ -113,6 +122,7 @@ export const ACPPlayground: React.FC = () => {
   const cleanupExpiredSessions = useACPSessionsStore((s) => s.cleanupExpiredSessions)
   const workspaceTabLabel = t("playground:acp.workspace.title", "Workspace")
   const [isHydratingSessions, setIsHydratingSessions] = React.useState(false)
+  const [completedTurnRevision, setCompletedTurnRevision] = React.useState(0)
 
   const restClient = React.useMemo(
     () =>
@@ -194,8 +204,8 @@ export const ACPPlayground: React.FC = () => {
     approvePermission,
     denyPermission,
   } = useACPSession({
-    sessionId: activeSessionId ?? undefined,
-    autoConnect: Boolean(activeSessionId && connectionConfig),
+    sessionId: activeSession?.runtimeAvailable === false ? undefined : activeSessionId ?? undefined,
+    autoConnect: Boolean(activeSession && activeSession.runtimeAvailable !== false && connectionConfig),
     onConnected: (message) => {
       updateSessionState(message.session_id, "connected")
       setGlobalError(null)
@@ -226,16 +236,26 @@ export const ACPPlayground: React.FC = () => {
       })
     },
     onPromptComplete: (message) => {
+      addUpdate(message.session_id, { type: "prompt_complete", data: {
+        raw_result: message.raw_result
+      } })
       clearPendingPermissions(message.session_id)
       updateSessionState(message.session_id, "connected")
+      if (message.session_id === activeSessionId) setCompletedTurnRevision((revision) => revision + 1)
     },
     onError: (message) => {
       if (message.session_id) {
+        if (message.code === "prompt_failed") clearPendingPermissions(message.session_id)
         updateSessionState(message.session_id, "error")
       }
       setGlobalError(message.message)
     },
   })
+
+  const submitPrompt: typeof sendPrompt = (messages) => {
+    sendPrompt(messages)
+    if (activeSessionId) addUpdate(activeSessionId, { type: "prompt_start", data: {} })
+  }
 
   // Cleanup expired sessions on mount
   useEffect(() => {
@@ -344,10 +364,10 @@ export const ACPPlayground: React.FC = () => {
     return () => {
       cancelled = true
     }
-  }, [activeSessionId, restClient, applySessionDetail, applySessionUsage])
+  }, [activeSessionId, restClient, applySessionDetail, applySessionUsage, completedTurnRevision])
 
   const handleToggleLeftPane = () => {
-    if (isMobile) {
+    if (!isDesktop) {
       setLeftDrawerOpen(!leftDrawerOpen)
     } else {
       setLeftPaneOpen(!leftPaneOpen)
@@ -355,7 +375,7 @@ export const ACPPlayground: React.FC = () => {
   }
 
   const handleToggleRightPane = () => {
-    if (isMobile) {
+    if (!isDesktop) {
       setRightDrawerOpen(!rightDrawerOpen)
     } else {
       setRightPaneOpen(!rightPaneOpen)
@@ -432,10 +452,11 @@ export const ACPPlayground: React.FC = () => {
           pendingPermissions={pendingPermissions}
           approvePermission={handleApprovePermission}
           denyPermission={handleDenyPermission}
+          stopOperation={cancel}
         />
       </Suspense>
     ),
-    [handleApprovePermission, handleDenyPermission, pendingPermissions]
+    [cancel, handleApprovePermission, handleDenyPermission, pendingPermissions]
   )
 
   // Mobile tab items
@@ -474,7 +495,7 @@ export const ACPPlayground: React.FC = () => {
           updates={activeSession?.updates ?? []}
           connect={connect}
           error={globalError ?? websocketError}
-          sendPrompt={sendPrompt}
+          sendPrompt={submitPrompt}
           cancel={cancel}
           reconnectInfo={reconnectInfo}
         />
@@ -561,8 +582,8 @@ export const ACPPlayground: React.FC = () => {
   return (
     <div className="relative flex h-full flex-col bg-bg text-text">
       <ACPPlaygroundHeader
-        leftPaneOpen={!!leftPaneOpen}
-        rightPaneOpen={!!rightPaneOpen}
+        leftPaneOpen={isDesktop ? !!leftPaneOpen : leftDrawerOpen}
+        rightPaneOpen={isDesktop ? !!rightPaneOpen : rightDrawerOpen}
         onToggleLeftPane={handleToggleLeftPane}
         onToggleRightPane={handleToggleRightPane}
         acpHealthy={acpHealthy}
@@ -612,7 +633,7 @@ export const ACPPlayground: React.FC = () => {
             updates={activeSession?.updates ?? []}
             connect={connect}
             error={globalError ?? websocketError}
-            sendPrompt={sendPrompt}
+            sendPrompt={submitPrompt}
             cancel={cancel}
             reconnectInfo={reconnectInfo}
           />
@@ -668,7 +689,6 @@ export const ACPPlayground: React.FC = () => {
                 label: t("playground:acp.tools", "Tools"),
                 children: renderAcpToolsPanel({
                   onHide: () => {
-                    setRightPaneOpen(false)
                     setRightDrawerOpen(false)
                   },
                 }),
@@ -689,6 +709,43 @@ export const ACPPlayground: React.FC = () => {
       {hasPendingPermissions && renderAcpPermissionModal()}
     </div>
   )
+}
+
+export const ACPPlayground: React.FC = () => {
+  const { t } = useTranslation(["playground", "common"])
+  const { config, authorityLoading } = useCanonicalConnectionConfig()
+  const { requestScope, ownerKey, isCurrent, verificationState, retryVerification } = useVerifiedChatOwner({ verifyBrowserPrincipal: true })
+  const ready = !authorityLoading && acpOwnerMatchesConnection(config, requestScope)
+  const sequence = React.useRef(0)
+  const view = React.useMemo(() => {
+    if (!ready || !ownerKey) return null
+    // An earlier visit's requests or socket may settle after the same owner returns.
+    const lifetime = { active: true }
+    const store = createACPSessionsStore(ownerKey, () => lifetime.active && isCurrent())
+    return { store, lifetime, id: ++sequence.current }
+  }, [ready, ownerKey, isCurrent])
+
+  React.useLayoutEffect(() => {
+    if (!view) return
+    view.lifetime.active = true
+    return () => { view.lifetime.active = false }
+  }, [view])
+
+  if (!view) {
+    const checking = verificationState !== "error" && (authorityLoading || verificationState === "pending")
+    return <div className="flex flex-col items-start gap-3 p-4">
+      <p role="status">{checking
+        ? t("playground:acp.verifyingOwner", "Verifying your server account…")
+        : t("playground:acp.ownerUnavailable", "Connect to your server account to open its agent sessions.")}</p>
+      {!checking && <button type="button" className="rounded border border-border px-3 py-1.5" onClick={retryVerification}>
+        {t("common:retry", "Retry")}
+      </button>}
+    </div>
+  }
+
+  return <ACPSessionsStoreContext.Provider key={view.id} value={view.store}>
+    <ACPPlaygroundContent />
+  </ACPSessionsStoreContext.Provider>
 }
 
 export default ACPPlayground

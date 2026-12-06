@@ -342,6 +342,11 @@ Source checkout behavior:
 - If `../OmniVoice` exists relative to the repo root, the installer prefers that checkout.
 - Otherwise it uses `external/OmniVoice` and can clone the upstream repo there.
 
+The supervisor shares one authenticated startup across concurrent synthesis
+requests. After the last request finishes, it stops the child automatically
+when `idle_shutdown_seconds` expires (900 seconds by default). Set the value to
+`0` to keep the child resident until service shutdown.
+
 Runtime notes:
 
 - The sidecar supervisor reads the configured OmniVoice interpreter path from provider config, so the dedicated `.venv` created by the installer is the runtime that gets launched.
@@ -349,6 +354,7 @@ Runtime notes:
 - Public requests that target OmniVoice and omit `voice` normalize to `auto`.
 - Explicit voices still win over the provider default.
 - Supported request modes are automatic voice selection, voice design via `extra_params.instruct`, and cloning via direct `voice_reference` or stored `custom:<voice_id>` plus `extra_params.reference_text`.
+- For cloning, the adapter validates the request before staging a private copy of the recording. If the caller cancels after synthesis starts, the adapter waits for the sidecar request to finish or time out before removing its copy.
 - The sidecar returns native 24 kHz WAV/PCM; public `response_format` conversion and any resampling happen in the main tldw adapter.
 
 Example request:
@@ -395,12 +401,31 @@ providers:
     extra_params:
       managed: false
       allow_remote_base_url: false
+      allow_private_network: false
       external_voice_reference_mode: "disabled"
 ```
 
 The adapter checks `/health` and `/v1/models` during initialization. By default,
 `base_url` must be loopback. Set `allow_remote_base_url: true` only when an
-admin intentionally exposes a trusted remote audio.cpp server.
+admin intentionally exposes a trusted remote audio.cpp server. A remote server is
+reached under the default egress policy: private and link-local addresses are
+refused, and only ports 80, 443 and 8080 are allowed unless the `WORKFLOWS_EGRESS_*`
+settings say otherwise.
+
+To reach audio.cpp on another LAN host without relaxing the global egress settings,
+set `allow_private_network: true` next to `allow_remote_base_url: true`. The adapter
+then admits exactly the configured origin (scheme, host and port), on any port and
+without an `EGRESS_ALLOWLIST` entry under the strict profile, as it does for a loopback
+`base_url`. Private, LAN, CGNAT and unique-local addresses are reached there. Cloud
+metadata and link-local addresses stay refused, as does a DNS answer that includes one,
+and no request follows a redirect to another origin. The key is read only from this
+provider config, never from a request. `EGRESS_DENYLIST` and the public-only egress
+mode still apply.
+
+Credentials in `base_url` (`http://user:pass@host`) are not supported for a loopback
+`base_url` or with `allow_private_network: true`; initialization fails with a
+`TTSValidationError`. A remote `base_url` without the opt-in still sends them as Basic
+auth, for example to a reverse proxy in front of audio.cpp.
 
 Reference-audio cloning in external mode is disabled by default because this
 adapter sends `voice_ref` as a path readable by the audio.cpp server process. To use

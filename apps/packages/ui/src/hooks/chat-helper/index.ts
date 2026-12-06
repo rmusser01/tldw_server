@@ -1,5 +1,6 @@
 import type { HistorySendTurn } from "@/types/chat-modes"
-import { settleAcceptedAssistant } from "@/services/chat-history-selection"
+import { DOCUMENT_CHAT_SOURCES, readDocumentChatCitations } from "@/utils/document-chat-citations"
+import { settleAcceptedAssistant, settleSelectedExistingInput } from "@/services/chat-history-selection"
 import {
   getLastChatHistory,
   saveHistory,
@@ -19,7 +20,9 @@ import { buildAssistantErrorContent } from "@/utils/chat-error-message"
 import { runChatPersistenceTransaction } from "@/db/dexie/chat-persistence-transaction"
 import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
 import type { UploadedFile } from "@/db/dexie/types"
-import { isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
+import { db } from "@/db/dexie/schema"
+import { serverChatMirrorOwnerKey } from "@/db/dexie/server-chat-mirror"
+import { createServicePromptScopeChangedError, isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
 
 let didLogSetHistoryMissing = false
 
@@ -73,6 +76,23 @@ const resolveHistorySetter = (
   return null
 }
 
+const indexDocumentHistory = async (
+  historyId: string | null,
+  historyDocumentId: string | undefined,
+  requestScope: ServicePromptRequestScope | undefined
+) => {
+  if (!historyDocumentId) return
+  if (!requestScope) throw createServicePromptScopeChangedError()
+  if (!historyId) return
+
+  const header = await db.chatHistories.get(historyId)
+  if (!header || header.server_scope_key !== serverChatMirrorOwnerKey({ requestScope }) ||
+      (header.doc_id && header.doc_id !== historyDocumentId)) {
+    throw createServicePromptScopeChangedError()
+  }
+  if (!header.doc_id) await db.chatHistories.update(historyId, { doc_id: historyDocumentId })
+}
+
 export const saveMessageOnError = async ({
   historyTurn,
   e,
@@ -82,6 +102,8 @@ export const saveMessageOnError = async ({
   userMessage,
   botMessage,
   historyId,
+  historyDocumentId,
+  historyServerChatId,
   selectedModel,
   setHistoryId,
   isRegenerating,
@@ -121,6 +143,8 @@ export const saveMessageOnError = async ({
   image: string
   botMessage: string
   historyId: string | null
+  historyDocumentId?: string
+  historyServerChatId?: string
   selectedModel: string
   setHistoryId: (
     historyId: string,
@@ -203,7 +227,7 @@ export const saveMessageOnError = async ({
     }
   }
 
-  if (scopeSignal || scopeInvalidatedSignal) {
+  if (scopeSignal || scopeInvalidatedSignal || historyDocumentId) {
     if (
       scopeInvalidatedSignal?.aborted &&
       (shouldAbortForScopeChange?.() ?? true)
@@ -224,8 +248,9 @@ export const saveMessageOnError = async ({
     const persistedHistoryId = await runChatPersistenceTransaction(
       scopeInvalidatedSignal,
       async () => {
+        await indexDocumentHistory(historyId, historyDocumentId, requestScope)
         const targetHistoryId = historyId ?? (
-          await saveHistory(title!, false, message_source, undefined, undefined, requestScope)
+          await saveHistory(title!, false, message_source, historyDocumentId, historyServerChatId, requestScope)
         ).id
         const shouldSaveUser = !isRegenerating && (
           !historyId || !isAbort || !isContinue
@@ -498,6 +523,8 @@ export const saveMessageOnError = async ({
 export const saveMessageOnSuccess = async ({
   historyTurn,
   historyId,
+  historyDocumentId,
+  historyServerChatId,
   setHistoryId,
   isRegenerate,
   selectedModel,
@@ -506,6 +533,7 @@ export const saveMessageOnSuccess = async ({
   fullText,
   source,
   assistantImages,
+  resolveAssistantMedia,
   message_source = "web-ui",
   message_type,
   userMessageType,
@@ -536,6 +564,8 @@ export const saveMessageOnSuccess = async ({
 }: {
   historyTurn?: HistorySendTurn
   historyId: string | null
+  historyDocumentId?: string
+  historyServerChatId?: string
   setHistoryId: (
     historyId: string,
     options?: { preserveServerChatId?: boolean }
@@ -547,6 +577,7 @@ export const saveMessageOnSuccess = async ({
   fullText: string
   source: any[]
   assistantImages?: string[]
+  resolveAssistantMedia?: () => { assistantImages?: string[]; generationInfo?: unknown }
   message_source?: "copilot" | "web-ui" | "server" | "branch"
   message_type?: string
   userMessageType?: string
@@ -576,15 +607,25 @@ export const saveMessageOnSuccess = async ({
   sessionFilesToAdd?: UploadedFile[]
 }) => {
   if (historyTurn) {
-    if (!historyTurn.admission) throw new Error("missing_history_admission")
+    if (!historyTurn.admission && !historyTurn.existingSelection)
+      throw new Error("missing_history_admission")
+    if (historyTurn.existingSelection && !historyTurn.selection)
+      throw new Error("missing_history_selection")
+    if (historyTurn.persistence === 'server' && !historyTurn.existingSelection) {
+      if (!historyTurn.resultId) throw new Error('missing_native_completion_receipt');
+      await historyTurn.complete?.(fullText);
+      return historyId ?? historyTurn.admission.conversation_id;
+    }
     const native = historyTurn.owner.kind === "native"
+    const target = historyTurn.owner.kind === "native" ? historyTurn.owner.documentTarget : undefined
+    const citations = target && readDocumentChatCitations(assistantMetadataExtra?.[DOCUMENT_CHAT_SOURCES], target)
     // ponytail: native history retains full reasoning text, not client elapsed-time telemetry.
     // Add a negotiated metadata field if cross-client timing becomes required.
     if (
       native &&
-      (source?.length ||
-        assistantMetadataExtra ||
-        generationInfo)
+      ((source?.length && !citations) ||
+        Object.keys(assistantMetadataExtra ?? {}).some(key => key !== DOCUMENT_CHAT_SOURCES || !citations) ||
+        generationInfo || sessionFilesToAdd.length)
     ) {
       throw new Error("unsupported_history_native_result_metadata")
     }
@@ -599,7 +640,10 @@ export const saveMessageOnSuccess = async ({
       content: fullText,
       createdAt: historyTurn.createdAt!,
       images: assistantImages ?? [],
-      parent_message_id: historyTurn.admission.input_message_id,
+      parent_message_id: historyTurn.existingSelection
+        ? historyTurn.selection!.messages.at(-1)!.id
+        : historyTurn.admission!.input_message_id,
+      ...(citations ? { metadataExtra: { [DOCUMENT_CHAT_SOURCES]: citations } } : {}),
       ...(!native
         ? {
             sources: source,
@@ -616,13 +660,23 @@ export const saveMessageOnSuccess = async ({
           }
         : {})
     }
-    await settleAcceptedAssistant(
-      historyTurn.owner,
-      historyTurn.admission,
-      assistant
-    )
-    await historyTurn.complete?.()
+    if (historyTurn.existingSelection) {
+      if (!historyTurn.stageSettlementPayload)
+        throw new Error("missing_history_recovery")
+      await historyTurn.stageSettlementPayload(assistant)
+      await settleSelectedExistingInput(historyTurn.owner, historyTurn.selection!, assistant)
+    } else {
+      if (citations) await historyTurn.stageSettlementPayload?.(assistant)
+      await settleAcceptedAssistant(
+        historyTurn.owner,
+        historyTurn.admission!,
+        assistant,
+        undefined,
+        sessionFilesToAdd
+      )
+    }
     historyTurn.resultId = assistant.id
+    await historyTurn.complete?.(assistant.content)
     return historyId ?? assistant.history_id
   }
   if (scopeInvalidatedSignal?.aborted) {
@@ -647,8 +701,9 @@ export const saveMessageOnSuccess = async ({
   const persistedHistoryId = await runChatPersistenceTransaction(
     scopeInvalidatedSignal,
     async () => {
+      await indexDocumentHistory(historyId, historyDocumentId, requestScope)
       const targetHistoryId = historyId ?? (
-        await saveHistory(title!, false, message_source, undefined, undefined, requestScope)
+        await saveHistory(title!, false, message_source, historyDocumentId, historyServerChatId, requestScope)
       ).id
 
       if (isRegenerate && retryFailedTurn && userMessageId && userServerMessageId) {
@@ -680,6 +735,7 @@ export const saveMessageOnSuccess = async ({
         const lastMessage = await getLastChatHistory(targetHistoryId)
         await updateMessage(targetHistoryId, lastMessage.id, fullText)
       } else {
+        const media = resolveAssistantMedia?.()
         await saveMessage({
           id: assistantMessageId,
           serverMessageId: assistantServerMessageId,
@@ -687,14 +743,14 @@ export const saveMessageOnSuccess = async ({
           name: selectedModel,
           role: "assistant",
           content: fullText,
-          images: assistantImages ?? [],
+          images: media?.assistantImages ?? assistantImages ?? [],
           source,
           time: 2,
           message_type: assistantMessageType ?? message_type,
           clusterId,
           modelId,
           parent_message_id: assistantParentMessageId ?? null,
-          generationInfo,
+          generationInfo: media?.generationInfo ?? generationInfo,
           metadataExtra: assistantMetadataExtra,
           reasoning_time_taken
         })

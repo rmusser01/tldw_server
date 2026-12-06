@@ -2,12 +2,14 @@
 
 import React from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { render, screen, waitFor } from "@testing-library/react"
-import { MemoryRouter, Route, Routes } from "react-router-dom"
+import { act, render, screen, waitFor } from "@testing-library/react"
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom"
 import OptionWatchlists from "../option-watchlists"
 
 const routeStateMocks = vi.hoisted(() => ({
   setActiveTab: vi.fn(),
+  setSelectedWatchlistId: vi.fn(),
+  listeners: new Set<() => void>(),
   setItemsSelectedSourceId: vi.fn(),
   setItemsSmartFilter: vi.fn(),
   setItemsStatusFilter: vi.fn(),
@@ -20,6 +22,13 @@ const routeStateMocks = vi.hoisted(() => ({
   openOutputPreview: vi.fn(),
   stateRef: { current: {} as Record<string, unknown> }
 }))
+
+const serviceMocks = vi.hoisted(() => ({
+  getWatchlistRun: vi.fn().mockRejectedValue(new Error("not found")),
+  getWatchlistJob: vi.fn().mockRejectedValue(new Error("not found")),
+  getWatchlistOutput: vi.fn().mockRejectedValue(new Error("not found"))
+}))
+vi.mock("@/services/watchlists", () => serviceMocks)
 
 vi.mock("@/components/Layouts/Layout", () => ({
   __esModule: true,
@@ -48,13 +57,24 @@ vi.mock("@/components/Option/Watchlists/WatchlistsPlaygroundPage", () => ({
   WatchlistsPlaygroundPage: () => <div data-testid="watchlists-playground" />
 }))
 
-vi.mock("@/store/watchlists", () => ({
-  useWatchlistsStore: (selector: (state: Record<string, unknown>) => unknown) =>
-    selector(routeStateMocks.stateRef.current)
-}))
+vi.mock("@/store/watchlists", async () => {
+  const { useSyncExternalStore } = await import("react")
+  const subscribe = (listener: () => void) => {
+    routeStateMocks.listeners.add(listener)
+    return () => { routeStateMocks.listeners.delete(listener) }
+  }
+  const useWatchlistsStore = (selector: (state: Record<string, unknown>) => unknown) =>
+    useSyncExternalStore(subscribe, () => selector(routeStateMocks.stateRef.current))
+  return {
+    useWatchlistsStore: Object.assign(useWatchlistsStore, { getState: () => routeStateMocks.stateRef.current })
+  }
+})
 
 const createStoreState = (): Record<string, unknown> => ({
+  activeTab: "overview",
+  selectedWatchlistId: null,
   setActiveTab: routeStateMocks.setActiveTab,
+  setSelectedWatchlistId: routeStateMocks.setSelectedWatchlistId,
   setItemsSelectedSourceId: routeStateMocks.setItemsSelectedSourceId,
   setItemsSmartFilter: routeStateMocks.setItemsSmartFilter,
   setItemsStatusFilter: routeStateMocks.setItemsStatusFilter,
@@ -147,5 +167,123 @@ describe("option-watchlists route query handoff", () => {
     expect(routeStateMocks.setOutputsJobFilter).toHaveBeenCalledWith(44)
     expect(routeStateMocks.setOutputsRunFilter).toHaveBeenCalledWith(55)
     expect(routeStateMocks.openRunDetail).toHaveBeenCalledWith(55)
+  })
+  it("applies the Watchlist from the URL and accepts the tab names users see", async () => {
+    renderAt("/watchlists?watchlist=7&tab=updates")
+
+    await waitFor(() => {
+      expect(routeStateMocks.setSelectedWatchlistId).toHaveBeenCalledWith(7)
+      expect(routeStateMocks.setActiveTab).toHaveBeenCalledWith("items")
+    })
+  })
+})
+
+describe("option-watchlists keeps the URL in step with the page", () => {
+  const renderLive = (entries: string[]) => {
+    const location = { current: "" }
+    const navigate: { current: ((delta: number) => void) | null } = { current: null }
+    const Probe = () => {
+      const current = useLocation()
+      const go = useNavigate()
+      location.current = `${current.pathname}${current.search}`
+      navigate.current = (delta) => go(delta)
+      return null
+    }
+    render(
+      <MemoryRouter initialEntries={entries}>
+        <Probe />
+        <Routes>
+          <Route path="/watchlists" element={<OptionWatchlists />} />
+        </Routes>
+      </MemoryRouter>
+    )
+    return { location, navigate }
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    const listeners = new Set<() => void>()
+    const state = {
+      ...createStoreState(),
+      activeTab: "overview",
+      selectedWatchlistId: null as number | null
+    }
+    const set = (patch: Record<string, unknown>) => {
+      Object.assign(state, patch)
+      listeners.forEach((listener) => listener())
+    }
+    routeStateMocks.setActiveTab.mockImplementation((activeTab: string) => set({ activeTab }))
+    routeStateMocks.setSelectedWatchlistId.mockImplementation((id: number) => set({ selectedWatchlistId: id }))
+    routeStateMocks.listeners = listeners
+    routeStateMocks.stateRef.current = state
+  })
+
+  it("keeps All watchlists in the URL", async () => {
+    renderAt("/watchlists?watchlist=4&tab=all")
+    await waitFor(() => expect(routeStateMocks.setActiveTab).toHaveBeenCalledWith("all"))
+    expect(routeStateMocks.setSelectedWatchlistId).toHaveBeenCalledWith(4)
+  })
+
+  it("writes the selected Watchlist and view, so reload and sharing keep the place", async () => {
+    const { location } = renderLive(["/watchlists"])
+
+    act(() => routeStateMocks.setSelectedWatchlistId(7))
+    await waitFor(() => expect(location.current).toBe("/watchlists?watchlist=7"))
+    act(() => routeStateMocks.setActiveTab("jobs"))
+    await waitFor(() => expect(location.current).toBe("/watchlists?watchlist=7&tab=monitors"))
+  })
+
+  it("goes back to the previous view", async () => {
+    const { location, navigate } = renderLive(["/watchlists?watchlist=7"])
+    await waitFor(() => expect(routeStateMocks.stateRef.current.selectedWatchlistId).toBe(7))
+
+    act(() => routeStateMocks.setActiveTab("sources"))
+    await waitFor(() => expect(location.current).toBe("/watchlists?watchlist=7&tab=feeds"))
+    act(() => navigate.current?.(-1))
+    await waitFor(() => expect(routeStateMocks.stateRef.current.activeTab).toBe("overview"))
+    expect(location.current).toBe("/watchlists?watchlist=7")
+  })
+
+  it("drops one-time link details once the user moves on", async () => {
+    const { location } = renderLive(["/watchlists?watchlist=7&tab=activity&run_id=55"])
+    await waitFor(() => expect(routeStateMocks.openRunDetail).toHaveBeenCalledWith(55))
+
+    act(() => routeStateMocks.setActiveTab("outputs"))
+    await waitFor(() => expect(location.current).toBe("/watchlists?watchlist=7&tab=reports"))
+    expect(routeStateMocks.openRunDetail).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps link details when the page fills in the Watchlist", async () => {
+    const { location } = renderLive(["/watchlists?tab=activity&run_id=55"])
+
+    act(() => routeStateMocks.setSelectedWatchlistId(7))
+    await waitFor(() => expect(location.current).toBe("/watchlists?tab=activity&run_id=55&watchlist=7"))
+  })
+
+  it.each([
+    ["job_id=44", 44],
+    ["run_id=55", 44],
+    ["output_id=66", 44]
+  ])("opens the Watchlist that owns a link with only %s", async (query, jobId) => {
+    serviceMocks.getWatchlistRun.mockResolvedValue({ id: 55, job_id: 44 })
+    serviceMocks.getWatchlistOutput.mockResolvedValue({ id: 66, job_id: 44 })
+    serviceMocks.getWatchlistJob.mockResolvedValue({ id: 44, watchlist_id: 9 })
+    renderLive([`/watchlists?tab=activity&${query}`])
+
+    await waitFor(() => expect(routeStateMocks.setSelectedWatchlistId).toHaveBeenCalledWith(9))
+    expect(serviceMocks.getWatchlistJob).toHaveBeenCalledWith(jobId)
+  })
+
+  it("does not look up the owner when the link names its Watchlist", async () => {
+    renderLive(["/watchlists?watchlist=7&tab=activity&run_id=55"])
+    await waitFor(() => expect(routeStateMocks.openRunDetail).toHaveBeenCalledWith(55))
+    expect(serviceMocks.getWatchlistRun).not.toHaveBeenCalled()
+  })
+
+  it("does not rewrite a deep link while it is being applied", async () => {
+    const { location } = renderLive(["/watchlists?watchlist=7&tab=activity&run_id=55"])
+
+    await waitFor(() => expect(routeStateMocks.stateRef.current.activeTab).toBe("runs"))
+    expect(location.current).toBe("/watchlists?watchlist=7&tab=activity&run_id=55")
   })
 })

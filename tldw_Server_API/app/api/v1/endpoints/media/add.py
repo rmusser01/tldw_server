@@ -16,11 +16,16 @@ from tldw_Server_API.app.api.v1.API_Deps.billing_deps import propagate_billing_h
 from tldw_Server_API.app.api.v1.API_Deps.content_org_deps import select_content_org
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.media_add_deps import get_add_media_form
+from tldw_Server_API.app.api.v1.API_Deps.media_processing_deps import (
+    admit_media_analysis,
+    media_analysis_requested,
+)
 from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import (
     UsageEventLogger,
     get_usage_event_logger,
 )
 from tldw_Server_API.app.api.v1.API_Deps.storage_quota_guard import guard_storage_quota
+from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import media_analysis_quota_before_save
 from tldw_Server_API.app.api.v1.schemas.media_request_models import AddMediaForm
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_CREATE
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
@@ -32,9 +37,10 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.persistence import (
     add_media_persist,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.research_discovery_handoff import (
-    add_research_discovery_pdfs,
     is_research_discovery_handoff,
 )
+import tldw_Server_API.app.core.Ingestion_Media_Processing.persistence as _persistence
+import tldw_Server_API.app.core.Ingestion_Media_Processing.research_discovery_handoff as _research_discovery_handoff
 
 router = APIRouter()
 
@@ -78,9 +84,21 @@ async def add_media(
     helper.
     """
 
-    if is_research_discovery_handoff(form_data):
+    research_handoff = is_research_discovery_handoff(form_data)
+    admit_after_duplicate_check = None
+    if media_analysis_requested(form_data):
+        async def admit() -> None:
+            with media_analysis_quota_before_save():
+                await admit_media_analysis(current_user.id, form_data)
+
+        if not research_handoff and form_data.media_type != "email" and not form_data.overwrite_existing:
+            admit_after_duplicate_check = admit
+        else:
+            await admit()
+
+    if research_handoff:
         try:
-            result = await add_research_discovery_pdfs(
+            result = await _research_discovery_handoff.add_research_discovery_pdfs(
                 background_tasks=background_tasks,
                 form_data=form_data,
                 files=files,
@@ -95,7 +113,7 @@ async def add_media(
             raise HTTPException(status_code=422, detail=exc.public_detail) from exc
 
     else:
-        result = await add_media_persist(
+        result = await _persistence.add_media_persist(
             background_tasks=background_tasks,
             form_data=form_data,
             files=files,
@@ -104,6 +122,7 @@ async def add_media(
             usage_log=usage_log,
             response=None,
             request=request,
+            admit_after_duplicate_check=admit_after_duplicate_check,
         )
 
     if isinstance(result, Response):

@@ -11,8 +11,6 @@ from typing import Any, Literal
 
 from loguru import logger
 
-from tldw_Server_API.app.core.AuthNZ.byok_helpers import is_trusted_base_url_request
-from tldw_Server_API.app.core.AuthNZ.byok_runtime import resolve_byok_credentials
 from tldw_Server_API.app.core.Chat.chat_service import (
     perform_chat_api_call_async,
     resolve_model_context_window,
@@ -21,9 +19,11 @@ from tldw_Server_API.app.core.Chat.chat_target_resolution import ResolvedChatTar
 from tldw_Server_API.app.core.DB_Management.media_db import api as media_db_api
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.exceptions import (
+    LLMPolicyRefusal,
     SharedWorkspaceChatContextTooLarge,
     SharedWorkspaceChatServiceError,
     SharedWorkspaceGenerationFailed,
+    SharedWorkspaceGenerationRefused,
     SharedWorkspaceNoProviderConfigured,
     SharedWorkspaceNoRelevantEvidence,
     SharedWorkspaceRetrievalUnavailable,
@@ -39,9 +39,15 @@ from tldw_Server_API.app.core.LLM_Calls.provider_metadata import (
 from tldw_Server_API.app.core.LLM_Calls.tokenizer_resolver import (
     resolve_tiktoken_encoding,
 )
+from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import (
+    is_trusted_base_url_request,
+    load_server_config_snapshot,
+)
+from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import resolve_byok_credentials
 from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import (
     unified_rag_pipeline,
 )
+from tldw_Server_API.app.core.Usage.llm_call_context import billed_credential_source, llm_call_context
 from tldw_Server_API.app.core.Workspaces.status_projection import (
     build_source_status_projection,
 )
@@ -683,7 +689,7 @@ class SharedWorkspaceChatService:
             or not isinstance(share_scope_id, int)
             or isinstance(share_scope_id, bool)
             or share_scope_id <= 0
-            or share_scope_type not in {"team", "org"}
+            or share_scope_type not in {"team", "org", "token"}
         ):
             raise SharedWorkspaceNoProviderConfigured()
 
@@ -710,17 +716,27 @@ class SharedWorkspaceChatService:
             raise SharedWorkspaceNoProviderConfigured() from None
 
         try:
-            response = await perform_chat_api_call_async(
-                api_endpoint=target.provider,
-                model=target.model,
-                messages_payload=messages,
-                api_key=credentials.api_key,
-                app_config=credentials.app_config,
-                streaming=False,
-                temperature=0,
-                max_tokens=prompt_budget.max_output_tokens,
-                user_identifier=str(recipient_user_id),
+            # Whose key and whose endpoint decide whether the call counts toward the user's LLM quota. The adapter
+            # takes a raw key here, so its base URL is the app_config's or else the environment's (in the snapshot).
+            credential_source = billed_credential_source(
+                target.provider,
+                getattr(credentials, "source", None),
+                getattr(credentials, "app_config", None),
+                load_server_config_snapshot(),
             )
+            with llm_call_context(credential_source=credential_source):
+                response = await perform_chat_api_call_async(
+                    api_endpoint=target.provider,
+                    model=target.model,
+                    messages_payload=messages,
+                    api_key=credentials.api_key,
+                    app_config=credentials.app_config,
+                    streaming=False,
+                    temperature=0,
+                    max_tokens=prompt_budget.max_output_tokens,
+                    llm_surface="sharing.workspace_chat",
+                    user_identifier=str(recipient_user_id),
+                )
             answer, labels = _parse_grounded_response(response, budgeted)
             citations = _materialize_citations(labels, budgeted)
             return SharedWorkspaceGeneratedAnswer(
@@ -731,6 +747,8 @@ class SharedWorkspaceChatService:
             )
         except SharedWorkspaceGenerationFailed:
             raise
+        except LLMPolicyRefusal:
+            raise SharedWorkspaceGenerationRefused() from None
         except Exception:  # noqa: BLE001 - adapter details are private at this boundary.
             raise SharedWorkspaceGenerationFailed() from None
         finally:
@@ -760,7 +778,7 @@ class SharedWorkspaceChatService:
 
     def _load_source_rows(self) -> list[dict[str, Any]]:
         try:
-            rows = self.owner_chacha_db.list_workspace_sources(self.workspace_id)
+            rows = self.owner_chacha_db.workspace_store.list_workspace_sources(self.workspace_id)
         except Exception:  # noqa: BLE001 - owner storage failures must not disclose details.
             raise _SharedWorkspaceDataUnavailable() from None
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):

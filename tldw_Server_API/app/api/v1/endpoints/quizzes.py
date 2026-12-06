@@ -9,8 +9,11 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
-from tldw_Server_API.app.api.v1.API_Deps.study_assistant_deps import get_study_assistant_guidance
-from tldw_Server_API.app.api.v1.endpoints._pagination_utils import build_offset_pagination_meta
+from tldw_Server_API.app.api.v1.API_Deps.study_assistant_deps import (
+    get_study_assistant_guidance,
+    study_assistant_own_key,
+)
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.flashcards import (
     StudyAssistantContextResponse,
     StudyAssistantRespondRequest,
@@ -60,10 +63,6 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
 )
 from tldw_Server_API.app.core.exceptions import OsceGenerationError, OsceProviderError
-from tldw_Server_API.app.core.Flashcards.study_assistant import (
-    build_quiz_attempt_question_context,
-    generate_study_assistant_reply,
-)
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.StudySuggestions.jobs import (
     STUDY_SUGGESTIONS_DOMAIN,
@@ -75,7 +74,6 @@ from tldw_Server_API.app.services.quiz_generator import (
     QuizClaimVerificationError,
     QuizGenerationRequestError,
     QuizProvenanceValidationError,
-    generate_quiz_from_sources,
     get_quiz_generation_profiles,
 )
 
@@ -93,7 +91,7 @@ _V2_OSCE_IMPORT_ERROR = "Failed to import OSCE quiz"
 def _ensure_workspace_exists(db: CharactersRAGDB, workspace_id: Optional[str]) -> None:
     if workspace_id is None:
         return
-    if db.get_workspace(workspace_id) is None:
+    if db.workspace_store.get_workspace(workspace_id) is None:
         raise HTTPException(status_code=404, detail=f"Workspace '{workspace_id}' not found")
 
 
@@ -189,7 +187,7 @@ def _mark_orphaned_remediation_items(
     }
     existing_uuids = {
         str(card.get("uuid"))
-        for card in db.get_flashcards_by_uuids(sorted(all_uuids))
+        for card in db.flashcard_store.get_flashcards_by_uuids(sorted(all_uuids))
         if str(card.get("uuid") or "").strip()
     }
     marked_items: list[dict[str, Any]] = []
@@ -761,7 +759,7 @@ def get_quiz_attempt_question_assistant(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ):
     try:
-        context = build_quiz_attempt_question_context(db, attempt_id, question_id)
+        context = _study_assistant.build_quiz_attempt_question_context(db, attempt_id, question_id)
         return {
             "thread": context["thread"],
             "messages": context["history"],
@@ -785,58 +783,37 @@ async def respond_quiz_attempt_question_assistant(
     attempt_id: int,
     question_id: int,
     payload: StudyAssistantRespondRequest,
+    own_key: Any = Depends(study_assistant_own_key),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     guidance: str | None = Depends(get_study_assistant_guidance),
 ):
     try:
-        context = build_quiz_attempt_question_context(db, attempt_id, question_id)
+        context = _study_assistant.build_quiz_attempt_question_context(db, attempt_id, question_id)
         thread = context["thread"]
         if payload.expected_thread_version is not None and int(thread["version"]) != int(payload.expected_thread_version):
             raise HTTPException(status_code=409, detail="Study assistant thread version mismatch")
 
         user_content = str(payload.message or "").strip() or _default_study_assistant_message(payload.action, context)
-        reply = await generate_study_assistant_reply(
+        reply = await _study_assistant.generate_study_assistant_reply(
             action=payload.action,
             context=context,
             message=user_content,
             provider=payload.provider,
             model=payload.model,
             guidance=guidance,
+            provider_credentials=own_key,
         )
-        context_snapshot = _build_assistant_context_snapshot(context)
-        user_message = db.append_study_assistant_message(
+        return db.append_study_assistant_turn(
             thread_id=int(thread["id"]),
-            role="user",
-            action_type=payload.action,
+            action=payload.action,
             input_modality=payload.input_modality,
-            content=user_content,
-            structured_payload={"action": payload.action},
-            context_snapshot=context_snapshot,
+            user_content=user_content,
+            context_snapshot=_build_assistant_context_snapshot(context),
             provider=payload.provider,
             model=payload.model,
             expected_thread_version=payload.expected_thread_version,
+            reply=reply,
         )
-        assistant_message = db.append_study_assistant_message(
-            thread_id=int(thread["id"]),
-            role="assistant",
-            action_type=payload.action,
-            input_modality="text",
-            content=str(reply.get("assistant_text") or "").strip(),
-            structured_payload=reply.get("structured_payload") or {},
-            context_snapshot=context_snapshot,
-            provider=str(reply.get("provider") or payload.provider or "default"),
-            model=reply.get("model") or payload.model,
-        )
-        updated_thread = db.get_study_assistant_thread(int(thread["id"]))
-        if not updated_thread:
-            raise HTTPException(status_code=404, detail="Study assistant thread not found after update")
-        return {
-            "thread": updated_thread,
-            "user_message": user_message,
-            "assistant_message": assistant_message,
-            "structured_payload": reply.get("structured_payload") or {},
-            "context_snapshot": context_snapshot,
-        }
     except HTTPException:
         raise
     except ChatConfigurationError:
@@ -892,7 +869,7 @@ async def generate_quiz(
         else:
             raise ValueError("Either media_id or sources must be provided")
 
-        result = await generate_quiz_from_sources(
+        result = await _quiz_generator.generate_quiz_from_sources(
             db=db,
             media_db=media_db,
             sources=sources,
@@ -933,6 +910,26 @@ async def generate_quiz(
         ) from e
     except ChatConfigurationError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    except ChatAuthenticationError:
+        raise HTTPException(
+            status_code=400,
+            detail="The chat provider rejected its credentials. Check provider settings or ask your server administrator.",
+        ) from None
+    except ChatBadRequestError:
+        raise HTTPException(
+            status_code=400,
+            detail="The chat provider rejected the request. Check the selected provider and model.",
+        ) from None
+    except ChatRateLimitError:
+        raise HTTPException(
+            status_code=429,
+            detail="The chat provider is rate limited. Try again shortly.",
+        ) from None
+    except ChatAPIError:
+        raise HTTPException(
+            status_code=502,
+            detail="The chat provider could not generate the quiz. Try again shortly.",
+        ) from None
     except (InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to generate quiz") from exc
     except ValueError as e:
@@ -942,5 +939,7 @@ async def generate_quiz(
 # Keep the OSCE API slice beneath the established quizzes router so router
 # registry ownership and the public /api/v1/quizzes prefix remain unchanged.
 from tldw_Server_API.app.api.v1.endpoints import quizzes_osce  # noqa: E402
+import tldw_Server_API.app.core.Flashcards.study_assistant as _study_assistant
+import tldw_Server_API.app.services.quiz_generator as _quiz_generator
 
 router.include_router(quizzes_osce.router)

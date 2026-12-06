@@ -2,16 +2,18 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Any
 
+import asyncpg
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.crypto_utils import derive_hmac_key
-from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import row_dict
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import affected_rows, is_missing_table, row_dict
 
 
 def _normalize_scope_type(scope_type: str) -> str:
@@ -630,6 +632,42 @@ class TelegramRuntimeRepo:
             (link_id_value, scope_type_value, scope_id_value),
         )
         return getattr(cursor, "rowcount", 0) > 0
+
+    async def delete_actor_links_for_user_since(self, *, auth_user_id: int, since: datetime) -> int:
+        """Delete the user's actor links bound after ``since`` and every unconsumed pairing code of the user.
+
+        An upsert that re-binds a Telegram user changes ``auth_user_id`` and ``updated_at``, not ``created_at``,
+        so the window reads ``updated_at``; a link whose ``updated_at`` cannot be read counts as inside it. A
+        missing table counts as no rows (the account-lock take-back never creates the tables), each delete on its
+        own. Returns the number of links deleted.
+        """
+        user_id = int(auth_user_id)
+        is_postgres = getattr(self.db_pool, "pool", None) is not None
+        links_sql = (
+            "DELETE FROM telegram_actor_links WHERE auth_user_id = $1 AND updated_at > $2"
+            if is_postgres
+            else "DELETE FROM telegram_actor_links WHERE auth_user_id = ? "
+            "AND (datetime(updated_at) IS NULL OR datetime(updated_at) > datetime(?))"
+        )
+        codes_sql = (
+            "DELETE FROM telegram_pairing_codes WHERE auth_user_id = $1 AND consumed_at IS NULL"
+            if is_postgres
+            else "DELETE FROM telegram_pairing_codes WHERE auth_user_id = ? AND consumed_at IS NULL"
+        )
+        bound = self._normalize_datetime_for_postgres(since) if is_postgres else since.isoformat()
+
+        async def _delete(sql: str, *args: Any) -> int:
+            try:
+                result = await (self.db_pool.execute(sql, *args) if is_postgres else self.db_pool.execute(sql, args))
+            except (asyncpg.UndefinedTableError, sqlite3.OperationalError) as exc:
+                if not is_missing_table(exc):
+                    raise
+                return 0
+            return max(affected_rows(result), 0)
+
+        links = await _delete(links_sql, user_id, bound)
+        await _delete(codes_sql, user_id)
+        return links
 
     async def clear_all_for_tests(self) -> None:
         await self.db_pool.execute("DELETE FROM telegram_webhook_receipts")

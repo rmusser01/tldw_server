@@ -13,14 +13,6 @@ from typing import Any
 import aiofiles
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.schemas.file_artifacts_schemas import (
-    FileArtifact,
-    FileCreateOptions,
-    FileCreateRequest,
-    FileExportInfo,
-    FileExportRequest,
-    FileValidationResult,
-)
 from tldw_Server_API.app.core.AuthNZ.exceptions import QuotaExceededError, StorageError
 from tldw_Server_API.app.core.config import get_config_value
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
@@ -31,6 +23,14 @@ from tldw_Server_API.app.core.File_Artifacts.adapters.base import ExportResult, 
 from tldw_Server_API.app.core.File_Artifacts.adapters.image_adapter import (
     reset_image_adapter_request_context,
     set_image_adapter_request_context,
+)
+from tldw_Server_API.app.core.File_Artifacts.file_artifacts_schemas import (
+    FileArtifact,
+    FileCreateOptions,
+    FileCreateRequest,
+    FileExportInfo,
+    FileExportRequest,
+    FileValidationResult,
 )
 from tldw_Server_API.app.core.File_Artifacts.metrics import register_file_artifacts_metrics
 from tldw_Server_API.app.core.Jobs.manager import JobManager
@@ -139,18 +139,19 @@ class FileArtifactsService:
 
         try:
             self._enforce_limits(request.file_type, structured, options)
+            if request.export is not None:
+                self._validate_export_request(adapter=adapter, export_req=request.export)
+                validate_export = getattr(adapter, "validate_export", None)
+                if callable(validate_export):
+                    export_errors = validate_export(structured, format=request.export.format)
+                    if export_errors:
+                        raise FileArtifactsValidationError(
+                            "validation_errors", detail={"errors": [self._issue_to_payload(item) for item in export_errors]},
+                        )
         except FileArtifactsValidationError as exc:
             self._log_validation_failure(request_id, request.file_type, exc.code)
             self._emit_metric("create", "failure", file_type=request.file_type, reason="validation")
             raise
-
-        if request.export is not None:
-            try:
-                self._validate_export_request(adapter=adapter, export_req=request.export)
-            except FileArtifactsValidationError as exc:
-                self._log_validation_failure(request_id, request.file_type, exc.code)
-                self._emit_metric("create", "failure", file_type=request.file_type, reason="validation")
-                raise
 
         validation = FileValidationResult(
             ok=True,

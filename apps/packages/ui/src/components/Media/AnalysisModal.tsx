@@ -8,10 +8,10 @@ import { ANALYSIS_PRESETS } from "@/components/Media/analysisPresets"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { createSafeStorage } from "@/utils/safe-storage"
 import { parseProviderQualifiedModelSelection, resolveApiProviderForModel } from "@/utils/resolve-api-provider"
+import { quickIngestAuthority, useQuickIngestAuthority } from "@/services/tldw/quick-ingest-authority"
 import { DEFAULT_ANALYSIS_SUMMARY_PROMPT } from "@/utils/default-prompts"
 import {
-  extractMediaDetailAnalysis,
-  extractMediaDetailContent
+  extractMediaDetailAnalysis
 } from "@/utils/media-detail-content"
 
 interface AnalysisTimeoutConfig {
@@ -30,7 +30,6 @@ interface AnalysisModalProps {
   open: boolean
   onClose: () => void
   mediaId: string | number
-  mediaContent: string
   onAnalysisGenerated?: (analysisText: string, prompt?: string) => void
 }
 
@@ -55,12 +54,14 @@ const normalizePersistedModelSelection = (value: unknown): string => {
   }
 }
 
-const extractStreamDelta = (chunk: string): string | null => {
-  if (!chunk) return null
+const readAnalysisFrame = (chunk: string): {
+  delta: string | null
+  sourceHash?: string
+  terminalError: boolean
+} | null => {
   let payload = chunk.trim()
-  if (!payload) return null
-  if (payload.startsWith("data:")) payload = payload.slice(5).trim()
-  if (!payload || payload === "[DONE]") return null
+  if (payload.startsWith('data:')) payload = payload.slice(5).trim()
+  if (!payload || payload === '[DONE]') return null
   try {
     const parsed = JSON.parse(payload)
     const delta =
@@ -68,19 +69,41 @@ const extractStreamDelta = (chunk: string): string | null => {
       parsed?.choices?.[0]?.message?.content ??
       parsed?.choices?.[0]?.text ??
       parsed?.content
-    return typeof delta === "string" ? delta : null
+    return {
+      delta: typeof delta === 'string' ? delta : null,
+      sourceHash: parsed?.tldw_media_source_sha256,
+      terminalError: parsed?.event === 'stream_transport_interrupted' || Boolean(parsed?.error),
+    }
   } catch {
     return null
   }
 }
 
-export function AnalysisModal({
+const getAnalysisErrorCode = (error: unknown): string | undefined => {
+  const failure = error as { code?: string; details?: { detail?: { code?: string } } } | null
+  return failure?.details?.detail?.code || failure?.code
+}
+
+const isAnalysisSizeError = (error: unknown): boolean => {
+  const code = getAnalysisErrorCode(error)
+  return (error as { status?: number } | null)?.status === 413 || code === 'media_analysis_too_large' ||
+    code === 'media_analysis_context_too_large' || code === 'context_length_exceeded' ||
+    code === 'model_context_window_exceeded'
+}
+
+export function AnalysisModal(props: AnalysisModalProps) {
+  const owner = useQuickIngestAuthority()
+  const captured = owner ? quickIngestAuthority.capture({ sessionBound: false }) : null
+  return captured ? <OwnedAnalysisModal key={JSON.stringify([owner, captured.authorityRevision, props.mediaId])} {...props} /> : null
+}
+
+function OwnedAnalysisModal({
   open,
   onClose,
   mediaId,
-  mediaContent,
   onAnalysisGenerated
 }: AnalysisModalProps) {
+  const operation = useMemo(() => quickIngestAuthority.capture({ sessionBound: false }), [])
   const { t } = useTranslation(['review', 'common'])
   const messageApi = useAntdMessage()
   const { selectedModel, setSelectedModel } = useSelectedModel()
@@ -100,7 +123,6 @@ export function AnalysisModal({
   >(null)
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
   const [analysisPreview, setAnalysisPreview] = useState("")
-  const [recoveredMediaContent, setRecoveredMediaContent] = useState("")
   const [cancelledGeneration, setCancelledGeneration] = useState(false)
   const activeAbortControllerRef = useRef<AbortController | null>(null)
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -175,38 +197,6 @@ export function AnalysisModal({
       ? first.id
       : undefined
   }, [models, selectedModelKey])
-  const effectiveMediaContent = mediaContent.trim()
-    ? mediaContent
-    : recoveredMediaContent
-
-  useEffect(() => {
-    if (!open) return
-    if (mediaContent.trim()) {
-      setRecoveredMediaContent(mediaContent)
-      return
-    }
-
-    let cancelled = false
-    setRecoveredMediaContent("")
-    ;(async () => {
-      try {
-        const detail = await bgRequest<any>({
-          path: `/api/v1/media/${mediaId}?include_content=true&include_versions=false&cache_bust=${Date.now()}` as any,
-          method: 'GET' as any
-        })
-        if (!cancelled) {
-          setRecoveredMediaContent(extractMediaDetailContent(detail))
-        }
-      } catch {
-        // Keep generation disabled when the selected media body is unavailable.
-      }
-    })()
-
-    return () => {
-      cancelled = true
-    }
-  }, [mediaContent, mediaId, open])
-
   useEffect(() => {
     if (!open) {
       setAnalysisPreview("")
@@ -349,11 +339,6 @@ export function AnalysisModal({
   }
 
   const handleGenerate = async () => {
-    if (!effectiveMediaContent || !effectiveMediaContent.trim()) {
-      messageApi.warning(t('mediaPage.noContentForAnalysis', 'No content available for analysis'))
-      return
-    }
-
     const effectiveModel = effectiveModelKey
     if (!effectiveModel) {
       messageApi.warning(
@@ -364,17 +349,15 @@ export function AnalysisModal({
       )
       return
     }
-    if (generating) return
+    if (generating || (activeAbortControllerRef.current && !activeAbortControllerRef.current.signal.aborted)) return
+    operation.assertCurrent()
     const catalogModel = models.find((model) => model.id === effectiveModel)
     const normalizedModel = catalogModel?.requestModel || effectiveModel.replace(/^tldw:/, "").trim()
-    const resolvedApiProvider = await resolveApiProviderForModel({
-      modelId: effectiveModel
-    })
-
     cancelledByUserRef.current = false
     setCancelledGeneration(false)
     const abortController = new AbortController()
     activeAbortControllerRef.current = abortController
+    const signal = AbortSignal.any([operation.signal, abortController.signal])
     setGenerating(true)
     setElapsedSeconds(0)
     setAnalysisPreview("")
@@ -383,32 +366,35 @@ export function AnalysisModal({
     timerRef.current = setInterval(() => {
       setElapsedSeconds(Math.floor((Date.now() - startTime) / 1000))
     }, 1000)
-    const saveAsVersion = async (analysisText: string) => {
-      if (!mediaId) return false
-      if (!effectiveMediaContent || !effectiveMediaContent.trim()) return false
+    const saveAsVersion = async (analysisText: string, sourceHash?: string) => {
+      if (!mediaId || !sourceHash || !/^[0-9a-f]{64}$/.test(sourceHash)) return false
       try {
         let savedDetail = await bgRequest<any>({
+          servicePromptConfig: operation.requestScope.config,
+          abortSignal: signal,
           path: `/api/v1/media/${mediaId}/versions`,
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: {
-            content: String(effectiveMediaContent || ''),
             analysis_content: analysisText,
+            source_sha256: sourceHash,
             prompt: systemPrompt
           }
         })
-        if (cancelledByUserRef.current || abortController.signal.aborted)
+        if (cancelledByUserRef.current || signal.aborted)
           return false
         let persistedAnalysis = extractMediaDetailAnalysis(savedDetail)
         if (persistedAnalysis.trim() !== analysisText.trim()) {
           const refreshedDetail = await bgRequest<any>({
+            servicePromptConfig: operation.requestScope.config,
+            abortSignal: signal,
             path: `/api/v1/media/${mediaId}`,
             method: 'GET'
           })
           persistedAnalysis = extractMediaDetailAnalysis(refreshedDetail)
           savedDetail = refreshedDetail
         }
-        if (cancelledByUserRef.current || abortController.signal.aborted)
+        if (cancelledByUserRef.current || signal.aborted)
           return false
         const matches = persistedAnalysis.trim() === analysisText.trim()
         if (matches) {
@@ -432,13 +418,18 @@ export function AnalysisModal({
         }
         return matches
       } catch (err) {
+        if (getAnalysisErrorCode(err) === 'media_analysis_source_changed') throw err
         console.error('Failed to save analysis as version:', err)
         return false
       }
     }
 
     try {
+      const resolvedApiProvider = await resolveApiProviderForModel({ modelId: effectiveModel })
+      if (signal.aborted) return
+      operation.assertCurrent()
       const { requestTimeoutMs, streamIdleTimeoutMs } = await getAnalysisTimeouts()
+      const analysisPath = `/api/v1/chat/completions/media/${mediaId}` as const
       const requestBody = {
         model: normalizedModel || effectiveModel,
         ...(resolvedApiProvider ? { api_provider: resolvedApiProvider } : {}),
@@ -446,29 +437,40 @@ export function AnalysisModal({
           { role: 'system', content: systemPrompt },
           {
             role: 'user',
-            content: `${userPrefix ? userPrefix + '\n\n' : ''}${effectiveMediaContent}`
+            content: userPrefix
           }
         ]
       }
 
       let analysisText = ''
+      let sourceHash: string | undefined
       let streamError: unknown = null
 
       try {
         let lastPreviewAt = 0
         let streamedText = ""
+        let firstFrame = true
         for await (const chunk of bgStream({
-          path: '/api/v1/chat/completions',
+          servicePromptConfig: operation.requestScope.config,
+          path: analysisPath,
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: { ...requestBody, stream: true },
+          expectDoneSentinel: true,
           streamIdleTimeoutMs,
-          abortSignal: abortController.signal
+          abortSignal: signal
         })) {
-          if (cancelledByUserRef.current || abortController.signal.aborted) {
+          if (cancelledByUserRef.current || signal.aborted) {
             return
           }
-          const delta = extractStreamDelta(chunk)
+          const frame = readAnalysisFrame(chunk)
+          if (!frame) continue
+          if (frame.terminalError) throw new Error('Analysis stream ended before completion')
+          if (firstFrame) {
+            sourceHash = frame.sourceHash
+            firstFrame = false
+          }
+          const { delta } = frame
           if (delta) {
             streamedText += delta
             analysisText = streamedText
@@ -483,16 +485,20 @@ export function AnalysisModal({
           setAnalysisPreview(analysisText)
         }
       } catch (err) {
-        if (cancelledByUserRef.current || abortController.signal.aborted || isAbortError(err)) {
+        if (cancelledByUserRef.current || signal.aborted || isAbortError(err)) {
           return
         }
+        if (isAnalysisSizeError(err) || getAnalysisErrorCode(err) === 'media_analysis_no_content') throw err
         streamError = err
       }
 
-      if (cancelledByUserRef.current || abortController.signal.aborted) return
+      if (cancelledByUserRef.current || signal.aborted) return
+      if (streamError) { analysisText = ''; setAnalysisPreview('') }
       if (!analysisText) {
         const resp = await bgRequest<any>({
-          path: '/api/v1/chat/completions',
+          abortSignal: signal,
+          servicePromptConfig: operation.requestScope.config,
+          path: analysisPath,
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: { ...requestBody, stream: false },
@@ -500,19 +506,18 @@ export function AnalysisModal({
         })
         analysisText =
           resp?.choices?.[0]?.message?.content || resp?.content || ''
+        sourceHash = resp?.tldw_media_source_sha256
         if (analysisText) setAnalysisPreview(analysisText)
-      } else if (streamError) {
-        console.warn('Analysis stream completed with warnings:', streamError)
       }
-      if (cancelledByUserRef.current || abortController.signal.aborted) return
+      if (cancelledByUserRef.current || signal.aborted) return
 
       if (!analysisText) {
         messageApi.error(t('mediaPage.noAnalysisReturned', 'No analysis returned from API'))
         return
       }
 
-      const persisted = await saveAsVersion(analysisText)
-      if (cancelledByUserRef.current || abortController.signal.aborted) return
+      const persisted = await saveAsVersion(analysisText, sourceHash)
+      if (cancelledByUserRef.current || signal.aborted) return
       if (persisted) {
         onAnalysisGenerated?.(analysisText, systemPrompt)
         messageApi.success(t('mediaPage.analysisGeneratedAndSaved', 'Analysis generated and saved'))
@@ -520,10 +525,21 @@ export function AnalysisModal({
         messageApi.error(t('mediaPage.analysisSaveFailed', 'Failed to save analysis to media item'))
       }
     } catch (err) {
-      if (cancelledByUserRef.current || abortController.signal.aborted || isAbortError(err)) {
+      if (cancelledByUserRef.current || signal.aborted || isAbortError(err)) {
         return
       }
-      if (isTimeoutError(err)) {
+      if (getAnalysisErrorCode(err) === 'media_analysis_source_changed') {
+        messageApi.error(t('mediaPage.analysisSourceChanged', 'This item changed during analysis. Run the analysis again.'))
+      } else if (getAnalysisErrorCode(err) === 'media_analysis_no_content') {
+        messageApi.warning(t('mediaPage.noContentForAnalysis', 'No content available for analysis'))
+      } else if (getAnalysisErrorCode(err) === 'media_analysis_too_large') {
+        messageApi.error(t('mediaPage.analysisItemSizeLimit', 'This item exceeds the analysis size limit. Split it into smaller parts.'))
+      } else if (isAnalysisSizeError(err)) {
+        messageApi.error(t(
+          'mediaPage.analysisTooLarge',
+          'This item is too large to analyze in one request. Choose a model with a larger context window or split the item into smaller parts.'
+        ))
+      } else if (isTimeoutError(err)) {
         messageApi.error(buildTimeoutMessage())
       } else {
         const errorText = String((err as Error)?.message || err || '').toLowerCase()
@@ -536,14 +552,14 @@ export function AnalysisModal({
             : t('mediaPage.analysisGenerateFailed', 'Failed to generate analysis')
         )
       }
-      console.warn('Analysis generation failed:', isTimeoutError(err) ? 'timeout' : 'provider_failure')
+      console.warn('Analysis generation failed:', isAnalysisSizeError(err) ? 'too_large' : isTimeoutError(err) ? 'timeout' : 'provider_failure')
     } finally {
-      clearGenerationTimer()
       if (activeAbortControllerRef.current === abortController) {
+        clearGenerationTimer()
         activeAbortControllerRef.current = null
+        setGenerating(false)
+        setElapsedSeconds(0)
       }
-      setGenerating(false)
-      setElapsedSeconds(0)
     }
   }
 
@@ -573,8 +589,6 @@ export function AnalysisModal({
           loading={generating}
           onClick={handleGenerate}
           disabled={
-            !effectiveMediaContent ||
-            !effectiveMediaContent.trim() ||
             !effectiveModelKey
           }
         >

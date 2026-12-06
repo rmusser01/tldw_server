@@ -504,6 +504,15 @@ CREATE INDEX IF NOT EXISTS idx_jobs_archive_migration
     COALESCE(uuid, '')
   );
 
+CREATE TABLE IF NOT EXISTS media_ingest_upload_cancellations (
+  owner_user_id TEXT NOT NULL,
+  batch_group TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  PRIMARY KEY (owner_user_id, batch_group)
+);
+CREATE INDEX IF NOT EXISTS idx_media_ingest_upload_cancellations_expiry
+  ON media_ingest_upload_cancellations(owner_user_id, expires_at);
+
 -- Immutable correlation for user-facing idempotent operations. Job state,
 -- progress, result, and errors remain exclusively in jobs/jobs_archive.
 CREATE TABLE IF NOT EXISTS job_idempotency_receipts (
@@ -579,6 +588,22 @@ CREATE TABLE IF NOT EXISTS slides_standalone_reconciliation (
     CHECK (unexpired_reference_count >= 0)
 );
 INSERT OR IGNORE INTO slides_standalone_reconciliation(singleton_id) VALUES (1);
+
+-- Durable, content-free cursor and partial totals for the bounded Notes
+-- semantic health sweep. Metrics are emitted only after a complete sweep.
+CREATE TABLE IF NOT EXISTS notes_semantic_health_sweep (
+  singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+  revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
+  after_owner_id CHECK (
+    after_owner_id IS NULL OR
+    (TYPEOF(after_owner_id) = 'integer' AND after_owner_id > 0)
+  ),
+  after_dataset_id TEXT,
+  totals_json TEXT NOT NULL DEFAULT '[]' CHECK (LENGTH(totals_json) <= 65536),
+  updated_at TEXT NOT NULL DEFAULT (DATETIME('now')),
+  last_completed_at TEXT
+);
+INSERT OR IGNORE INTO notes_semantic_health_sweep(singleton_id) VALUES (1);
 
 -- Append-only outbox for job events (CDC/event bus)
 CREATE TABLE IF NOT EXISTS job_events (
@@ -1464,6 +1489,9 @@ def ensure_jobs_tables(db_path: Path | None = None) -> Path:
             ):
                 with contextlib.suppress(_JOBS_DB_EXCEPTIONS):
                     conn.execute(f"ALTER TABLE jobs_archive ADD COLUMN {column_sql}")  # nosec B608
+            from .operations.sqlite.resource import ensure_resource_schema
+
+            ensure_resource_schema(conn)
             _upgrade_legacy_admin_webhook_archives_sqlite(conn)
             _ensure_sqlite_dependency_snapshot_columns(conn)
             try:

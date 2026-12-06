@@ -52,14 +52,16 @@ def test_keywords_repository_replace_keywords_uses_single_transaction_connection
             content="body",
             keywords=["old"],
         )
-        original_add = KeywordsRepository.add
+        original_resolve = KeywordsRepository._resolve_keywords_batched
         original_transaction = db.transaction
         seen_conns: list[object] = []
         tx_state: dict[str, object] = {"count": 0, "conn": None}
 
-        def _tracking_add(self, keyword: str, conn=None):
+        def _tracking_resolve(self, keywords, conn):
+            # Keyword resolution is batched now (TASK-13515); what must hold is
+            # that it runs exactly once, on the single transaction connection.
             seen_conns.append(conn)
-            return original_add(self, keyword, conn=conn)
+            return original_resolve(self, keywords, conn)
 
         @contextmanager
         def _tracking_transaction():
@@ -68,13 +70,13 @@ def test_keywords_repository_replace_keywords_uses_single_transaction_connection
                 tx_state["conn"] = conn
                 yield conn
 
-        monkeypatch.setattr(KeywordsRepository, "add", _tracking_add)
+        monkeypatch.setattr(KeywordsRepository, "_resolve_keywords_batched", _tracking_resolve)
         monkeypatch.setattr(db, "transaction", _tracking_transaction)
 
         repo.replace_keywords(media_id, ["x", "y"])
 
         assert tx_state["count"] == 1
         assert tx_state["conn"] is not None
-        assert seen_conns == [tx_state["conn"], tx_state["conn"]]
+        assert seen_conns == [tx_state["conn"]]
     finally:
         db.close_connection()

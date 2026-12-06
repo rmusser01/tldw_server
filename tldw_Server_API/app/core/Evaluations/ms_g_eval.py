@@ -6,7 +6,6 @@
 #
 # Scripts taken from https://github.com/microsoft/promptflow/tree/main/examples/flows/evaluation/eval-summarization and modified.
 #
-import copy
 import inspect
 import json
 import logging
@@ -24,11 +23,6 @@ from tenacity import (
     wait_random_exponential,
 )
 
-from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
-    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
-    ProviderCallCredentials,
-    is_runtime_issued_provider_call_credentials,
-)
 from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatAPIError,
     ChatAuthenticationError,
@@ -38,19 +32,23 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
 from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
 from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.custom_openai_providers import custom_openai_provider_number
-from tldw_Server_API.app.core.exceptions import raise_detached_error
+from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError, raise_detached_error
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
     ensure_app_config,
-    get_adapter_or_raise,
     normalize_provider,
     provider_auth_is_resolved,
-    resolve_provider_api_key_from_config,
     resolve_provider_model,
     split_system_message,
 )
+from tldw_Server_API.app.core.LLM_Calls.gateway import perform_chat_api_call
 from tldw_Server_API.app.core.LLM_Calls.provider_metadata import (
     list_registered_providers,
     provider_requires_api_key,
+)
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
+    ProviderCallCredentials,
+    is_runtime_issued_provider_call_credentials,
 )
 
 #######################################################################################################################
@@ -103,34 +101,35 @@ def _call_adapter_text(
         provider,
         provider_credentials,
     )
-    if provider_credentials is not None:
-        cfg = copy.deepcopy(provider_credentials.app_config or {})
-        api_key = provider_credentials.api_key
-        credentials_resolved = True
-    else:
-        cfg = ensure_app_config(app_config)
-    resolved_model = model or resolve_provider_model(provider, cfg)
-    if not resolved_model:
-        raise ChatConfigurationError(provider=provider, message="Model is required for provider.")
+    if (
+        credentials_resolved
+        and provider_credentials is None
+        and provider_requires_api_key(provider)
+        and not provider_auth_is_resolved(provider, api_key=api_key, app_config=app_config, credentials_resolved=True)
+    ):
+        # "Resolved" with no handle and no key must not fall back to the server's key (the gateway would resolve one).
+        raise ChatConfigurationError(provider=provider, message="API key is required for provider.")
+    extra_kwargs.pop("llm_surface", None)  # R10
     system_message, cleaned_messages = split_system_message(messages_payload or [])
-    request: dict[str, Any] = {
-        "messages": cleaned_messages,
-        "system_message": system_message,
-        "model": resolved_model,
-        "api_key": (
-            api_key
-            if credentials_resolved
-            else api_key or resolve_provider_api_key_from_config(provider, cfg)
-        ),
-        "temperature": temperature,
-        "user": user,
-        "app_config": cfg,
-        "credentials_resolved": credentials_resolved,
-    }
-    request.update(extra_kwargs)
     if provider_credentials is not None:
-        request[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = provider_credentials
-    response = get_adapter_or_raise(provider).chat(request, timeout=timeout)
+        extra_kwargs[PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY] = provider_credentials
+        # The gateway reads an own key's model only from its config section; keep DEFAULT_MODEL_<PROVIDER> (R6).
+        model = model or resolve_provider_model(provider, provider_credentials.app_config or {})
+    # The judge scores the evaluated output: exempt as ``internal.eval_judge`` (owner 2026-11-26), since moderating
+    # the judge's input or output would change the scores.
+    response = perform_chat_api_call(
+        api_provider=provider,
+        messages=cleaned_messages,
+        system_message=system_message,
+        model=model,
+        api_key=api_key,
+        temperature=temperature,
+        user=user,
+        app_config=app_config,
+        timeout=timeout,
+        **extra_kwargs,
+        llm_surface="internal.eval_judge",
+    )
     return extract_response_content(response) or str(response)
 
 
@@ -180,7 +179,10 @@ def run_geval(
     app_config: Optional[dict[str, Any]] = None,
     credentials_resolved: bool = False,
     provider_credentials: ProviderCallCredentials | None = None,
+    *,
+    strict: bool = False,
 ):
+    """Score a summary. Strict callers run the real judge and receive its failures."""
     provider = normalize_provider(api_name)
     provider_credentials = _validate_provider_credentials(
         provider,
@@ -191,7 +193,7 @@ def run_geval(
         app_config = provider_credentials.app_config
         credentials_resolved = True
     # Check for test mode - if api_key starts with "test_", return mock data
-    if api_key and api_key.startswith("test_"):
+    if not strict and api_key and api_key.startswith("test_"):
         return {
             "metrics": {
                 "coherence": 4.5,
@@ -218,6 +220,8 @@ def run_geval(
             credentials_resolved=credentials_resolved,
         )
     except ValueError as e:
+        if strict:
+            raise
         # Return structured error for API compatibility
         return {
             "metrics": {"coherence": 0, "consistency": 0, "fluency": 0, "relevance": 0},
@@ -358,9 +362,10 @@ def run_geval(
     for metric, prompt in prompts.items():
         full_prompt = prompt.replace("{{Document}}", transcript).replace("{{Summary}}", summary)
         try:
+            max_score = 3 if metric == "fluency" else 5
             score = geval_summarization(
                 full_prompt,
-                5 if metric != "fluency" else 3,
+                max_score,
                 api_name,
                 api_key,
                 user_identifier=user_identifier,
@@ -369,11 +374,15 @@ def run_geval(
                 credentials_resolved=credentials_resolved,
                 provider_credentials=provider_credentials,
             )
+            if strict and not 1 <= score <= max_score:
+                raise ValueError("G-Eval provider returned an invalid score")
             scores[metric] = score
             explanations[metric] = "Score based on the evaluation criteria."
         except ChatAPIError:
             raise
         except Exception as e:
+            if strict:
+                raise
             logger.warning(
                 "G-Eval provider call failed provider={} error_type={}",
                 normalize_provider(api_name),
@@ -481,7 +490,7 @@ def geval_summarization(
             wait=wait_random_exponential(multiplier=1, min=1, max=120),
             stop=stop_after_attempt(10),
             retry=retry_if_not_exception_type(
-                (ChatAuthenticationError, ChatConfigurationError, ChatBadRequestError)
+                (ChatAuthenticationError, ChatConfigurationError, ChatBadRequestError, LLMQuotaExceededError)
             ),
         ):
             with attempt:
@@ -534,16 +543,18 @@ def geval_summarization(
                             provider=normalize_provider(api_endpoint),
                         )
                     )
+                except LLMQuotaExceededError:
+                    raise  # the user's limit: not retried, and not rewritten as an endpoint error
                 except Exception:
                     raise ValueError(f"Unsupported API endpoint: {api_endpoint}") from None
     except RetryError:
-        logger.exception(f"geval {api_endpoint} call failed\nInput prompt was: {prompt_with_src_and_gen}")
+        logger.warning("G-Eval provider retries exhausted")
         raise
 
     try:
         score = parse_output(response, max_score)
-    except ValueError as e:
-        logger.warning(f"Error parsing output: {e}")
+    except ValueError:
+        logger.warning("G-Eval provider returned an invalid score")
         score = 0
 
     return score

@@ -16,7 +16,7 @@ from tldw_Server_API.app.core.Chat.persistence_service import prepare_native_his
 def selected_history():
     db = MagicMock(client_id="alice")
     db.transaction.side_effect = lambda: nullcontext(object())
-    db.get_roleplay_resume_state.return_value = {
+    db.conversation_resume_store.get_roleplay_resume_state.return_value = {
         "conversation": {"id": "conv", "client_id": "alice"},
         "settings": None, "behavior_snapshot": {"status": "missing"},
     }
@@ -77,10 +77,11 @@ async def test_selected_image_placeholder_metadata_does_not_erase_literal_text(s
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reason", ["tool_calls", "function_call"])
-async def test_selected_tool_placeholders_remain_null_content(selected_history, reason):
+@pytest.mark.parametrize("empty_stored_text", [False, True], ids=["marker", "empty"])
+async def test_selected_tool_placeholders_remain_null_content(selected_history, reason, empty_stored_text):
     build, _ = selected_history
     metadata = {"content_placeholder_reason": reason}
-    item = image_item(message=f"[{reason}]", images=[], extra_metadata=metadata)
+    item = image_item(message="" if empty_stored_text else f"[{reason}]", images=[], extra_metadata=metadata)
     if reason == "tool_calls":
         item[reason] = [{"id": "call", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]
     else:
@@ -88,6 +89,21 @@ async def test_selected_tool_placeholders_remain_null_content(selected_history, 
     entry = await build(item, role="assistant")
     assert entry["content"] is None
     assert entry[reason] == (item.get(reason) or metadata[reason])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["tool_calls", "function_call"])
+async def test_selected_edited_call_keeps_the_assistants_text(selected_history, reason):
+    build, _ = selected_history
+    function = {"name": "lookup", "arguments": "{}"}
+    metadata = {"content_placeholder_reason": reason}
+    item = image_item(message="I will check.", images=[], _message_version=2, extra_metadata=metadata)
+    if reason == "tool_calls":
+        item[reason] = [{"id": "call", "type": "function", "function": function}]
+    else:
+        metadata[reason] = function
+    entry = await build(item, role="assistant")
+    assert entry["content"] == "I will check."
 
 
 @pytest.mark.asyncio
@@ -154,3 +170,40 @@ async def test_native_preparation_rejects_unsupported_options_before_processing(
         ]}, "conv", processor)
     assert failure.value.status_code == 422
     processor.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_selected_invalid_placeholder_refuses_before_admission(selected_history):
+    build, db = selected_history
+    with pytest.raises(HTTPException) as failure:
+        await build(
+            image_item(
+                message="failure display",
+                images=[],
+                extra_metadata={"content_placeholder_reason": "invalid_content"},
+            )
+        )
+    assert failure.value.status_code == 409
+    db.append_selected_history_inputs.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_selected_unbacked_function_placeholder_refuses_before_admission(
+    selected_history,
+):
+    build, db = selected_history
+    with pytest.raises(HTTPException) as failure:
+        await build(
+            image_item(
+                message="[function_call]",
+                images=[],
+                extra_metadata={
+                    "sender_role": "tool",
+                    "tool_call_id": "call",
+                    "content_placeholder_reason": "function_call",
+                },
+            ),
+            role="tool",
+        )
+    assert failure.value.status_code == 409
+    db.append_selected_history_inputs.assert_not_called()

@@ -4,9 +4,8 @@ import contextlib
 from collections.abc import Iterable
 from typing import Any
 
-from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
 from tldw_Server_API.app.core.config import load_and_log_configs
-from tldw_Server_API.app.core.exceptions import raise_detached_error
+from tldw_Server_API.app.core.exceptions import ChatConfigurationError, raise_detached_error
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import _safe_cast
 from tldw_Server_API.app.core.LLM_Calls.capability_registry import validate_payload
 from tldw_Server_API.app.core.LLM_Calls.error_utils import (
@@ -22,7 +21,7 @@ from tldw_Server_API.app.core.LLM_Calls.payload_utils import (
     merge_extra_headers,
 )
 from tldw_Server_API.app.core.LLM_Calls.sse import finalize_stream
-from tldw_Server_API.app.core.LLM_Calls.streaming import iter_sse_lines_requests
+from tldw_Server_API.app.core.LLM_Calls.streaming import close_before_first_read, iter_sse_lines_requests
 from tldw_Server_API.app.core.Utils.Utils import logging
 
 from .base import ChatProvider, raise_if_in_band_provider_error
@@ -64,7 +63,7 @@ def _zai_request(
 
     logging.debug("Z.AI: Using configured API key")
 
-    current_model = model or zai_config.get("model", "glm-4.5-flash")
+    current_model = model or zai_config.get("model", "glm-5.3-flash")
     current_temp = temp if temp is not None else _safe_cast(zai_config.get("temperature"), float, 0.7)
     current_top_p = maxp if maxp is not None else _safe_cast(zai_config.get("top_p"), float, 0.95)
     current_streaming_cfg = zai_config.get("streaming", False)
@@ -139,7 +138,7 @@ def _zai_request(
                         with contextlib.suppress(Exception):
                             session.close()
 
-                return stream_generator()
+                return close_before_first_read(stream_generator(), response, session)
             except Exception:
                 if response is not None:
                     with contextlib.suppress(Exception):

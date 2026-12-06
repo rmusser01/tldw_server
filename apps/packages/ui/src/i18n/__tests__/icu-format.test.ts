@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest"
 import commonEn from "../../assets/locale/en/common.json"
 import optionEn from "../../assets/locale/en/option.json"
 import reviewEn from "../../assets/locale/en/review.json"
+import settingsEn from "../../assets/locale/en/settings.json"
 
 import ICUWithInterpolation from "../icu-format"
 
@@ -32,6 +33,45 @@ const createI18n = async () => {
 }
 
 describe("ICUWithInterpolation", () => {
+  it("selects i18next plural keys by count and falls back to the base key", async () => {
+    const i18n = createInstance()
+    await i18n.use(ICUWithInterpolation).init({
+      lng: "en",
+      fallbackLng: false,
+      resources: {
+        en: {
+          translation: {
+            sources: "{{count}} sources",
+            sources_one: "{{count}} source",
+            sources_other: "{{count}} sources",
+            runs: "{{count}} runs"
+          }
+        }
+      },
+      interpolation: { escapeValue: false }
+    })
+
+    expect(i18n.t("sources", { count: 1 })).toBe("1 source")
+    expect(i18n.t("sources", { count: 2 })).toBe("2 sources")
+    expect(i18n.t("runs", { count: 1 })).toBe("1 runs")
+  })
+
+  it("formats each deleted character's name through the English ICU resource", async () => {
+    const i18n = createInstance()
+    await i18n.use(ICUWithInterpolation).init({
+      lng: "en",
+      fallbackLng: false,
+      resources: { en: { settings: settingsEn } },
+      interpolation: { escapeValue: false }
+    })
+
+    for (const name of ["Ada's Bot", "Second Bot"]) {
+      const message = i18n.t("settings:manageCharacters.notification.deletedWithUndo", { name })
+      expect(message).toContain(name)
+      expect(message).not.toContain("{name}")
+    }
+  })
+
   it.each([1, 2])("formats actual saved-item and retry-count English resources for %s items", async count => {
     const i18n = createInstance()
     await i18n.use(ICUWithInterpolation).init({ lng: "en", fallbackLng: false, resources: { en: { option: optionEn, review: reviewEn } } })

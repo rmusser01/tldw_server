@@ -6,7 +6,7 @@ import math
 import re
 from dataclasses import dataclass
 
-from tldw_Server_API.app.api.v1.schemas.audiobook_schemas import ChapterPreview
+from tldw_Server_API.app.core.Audiobooks.audiobook_schemas import ChapterPreview
 
 _TAG_LINE_RE = re.compile(r"^\[\[(.+)\]\]$")
 _CHAPTER_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -47,6 +47,8 @@ class TagParseResult:
     speed_markers: list[SpeedMarker]
     ts_markers: list[TimestampMarker]
     warnings: list[str]
+    # A clipped preview still uses the complete source's ID reservations.
+    source_chapter_markers: list[ChapterMarker] | None = None
 
     def as_metadata(self) -> dict:
         return {
@@ -61,7 +63,8 @@ class TagParseResult:
         }
 
 
-def parse_tagged_text(text: str) -> TagParseResult:
+def parse_tagged_text(text: str, *, max_chars: int | None = None) -> TagParseResult:
+    """Parse tags in source-character coordinates, optionally returning a prefix."""
     clean_parts: list[str] = []
     chapter_markers: list[ChapterMarker] = []
     voice_markers: list[ScalarMarker] = []
@@ -74,7 +77,10 @@ def parse_tagged_text(text: str) -> TagParseResult:
     pending_chapter_title: str | None = None
 
     offset = 0
+    warning_cutoff: int | None = None
     for line in text.splitlines(keepends=True):
+        if max_chars is not None and offset >= max_chars and warning_cutoff is None:
+            warning_cutoff = len(warnings)
         stripped = line.strip()
         tag_match = _TAG_LINE_RE.match(stripped)
         if tag_match:
@@ -140,11 +146,24 @@ def parse_tagged_text(text: str) -> TagParseResult:
             pending_chapter_id = None
             pending_chapter_title = None
 
-        clean_parts.append(line)
+        if max_chars is None:
+            clean_parts.append(line)
+        elif offset < max_chars:
+            clean_parts.append(line[:max_chars - offset])
         offset += len(line)
 
     if pending_chapter_offset is not None:
         warnings.append("chapter_tag_without_text")
+
+    source_chapter_markers = None
+    if max_chars is not None and offset > max_chars:
+        source_chapter_markers = chapter_markers
+        chapter_markers = [m for m in chapter_markers if m.offset < max_chars]
+        voice_markers = [m for m in voice_markers if m.offset < max_chars]
+        speed_markers = [m for m in speed_markers if m.offset < max_chars]
+        ts_markers = [m for m in ts_markers if m.offset < max_chars]
+        if warning_cutoff is not None:
+            del warnings[warning_cutoff:]
 
     return TagParseResult(
         clean_text="".join(clean_parts),
@@ -153,6 +172,7 @@ def parse_tagged_text(text: str) -> TagParseResult:
         speed_markers=speed_markers,
         ts_markers=ts_markers,
         warnings=warnings,
+        source_chapter_markers=source_chapter_markers,
     )
 
 

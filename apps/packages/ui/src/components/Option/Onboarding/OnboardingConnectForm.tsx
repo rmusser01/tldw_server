@@ -1,3 +1,4 @@
+import { EMPTY_CHAT_MODELS, useChatModelCatalog } from "@/hooks/useChatModelCatalog"
 import { useState, useEffect, useMemo, useCallback, useRef, useReducer, type ReactNode } from "react"
 import { Input, Button, Checkbox, Tooltip, message, Select } from "antd"
 import type { InputRef } from "antd"
@@ -23,7 +24,6 @@ import {
   Shield,
   BookOpen,
 } from "lucide-react"
-import { useQuery } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
 import { useStorage } from "@plasmohq/storage/hook"
 import { useNavigate } from "react-router-dom"
@@ -31,12 +31,9 @@ import { DOCUMENTATION_URL } from "@/config/constants"
 import { tldwClient, type TldwConfig } from "@/services/tldw/TldwApiClient"
 import { tldwAuth } from "@/services/tldw/TldwAuth"
 import { mapMultiUserLoginErrorMessage } from "@/services/auth-errors"
+import { useMfaLoginPrompt } from "@/components/Common/useMfaLoginPrompt"
 import { emitSplashAfterSingleUserAuthSuccess } from "@/services/splash-auth"
-import {
-  getTldwServerURL,
-  DEFAULT_TLDW_API_KEY,
-  fetchChatModels,
-} from "@/services/tldw-server"
+import { getTldwServerURL, DEFAULT_TLDW_API_KEY } from "@/services/tldw-server";
 import {
   useConnectionState,
   useConnectionActions,
@@ -285,6 +282,7 @@ export function OnboardingConnectForm({
   const navigate = useNavigate()
   const { setDemoEnabled } = useDemoMode()
   const { capabilities } = useServerCapabilities()
+  const { confirmMfa, mfaPrompt } = useMfaLoginPrompt()
   const familyGuardrailsAvailable = Boolean(capabilities?.hasGuardian)
   const connectionState = useConnectionState()
   const actions = useConnectionActions()
@@ -334,14 +332,11 @@ export function OnboardingConnectForm({
     entryIntent === CHARACTER_CHAT_ONBOARDING_INTENT
 
   const {
-    data: availableModels = [],
+    data: availableModels = EMPTY_CHAT_MODELS,
     isLoading: modelsLoading,
-  } = useQuery({
-    queryKey: ["onboarding-chat-models", serverUrl],
-    queryFn: async () => fetchChatModels({ returnEmpty: true }),
-    enabled: showSuccess,
-    staleTime: 5 * 60 * 1000,
-  })
+    isError: modelsDiscoveryFailed,
+    refetch: retryModels,
+  } = useChatModelCatalog(showSuccess)
 
   useEffect(() => {
     if (isConnecting) {
@@ -648,7 +643,7 @@ export function OnboardingConnectForm({
       // Validate auth credentials
       let authResult: ValidationResult | null = null
       if (authMode === "multi-user" && loginMethod === "password" && username && password) {
-        authResult = await validateMultiUserAuth(username, password, t)
+        authResult = await validateMultiUserAuth(username, password, t, confirmMfa)
       } else if (authMode === "multi-user" && loginMethod === "magic-link" && magicToken) {
         authResult = await validateMagicLinkAuth(magicToken, t)
       } else if (
@@ -795,6 +790,7 @@ export function OnboardingConnectForm({
     t,
     actions,
     dispatchUi,
+    confirmMfa,
   ])
 
   const setupDiagnostic = useMemo(
@@ -1304,6 +1300,13 @@ export function OnboardingConnectForm({
                 "Loading models..."
               )}
             </div>
+          ) : modelsDiscoveryFailed ? (
+            <div role="alert" className="text-xs text-text">
+              <p>{t("playground:composer.modelsDiscoveryFailed", "Could not check chat models")}</p>
+              <Button onClick={() => { void retryModels() }}>
+                {t("playground:characterChatReadiness.model.retryAction", "Try again")}
+              </Button>
+            </div>
           ) : availableModels.length === 0 ? (
             <p className="text-xs text-text-subtle">
               {t(
@@ -1580,13 +1583,14 @@ export function OnboardingConnectForm({
 
   return (
     <div className="mx-auto w-full max-w-2xl rounded-3xl border border-border/70 bg-surface/95 p-8 shadow-lg shadow-black/5 backdrop-blur">
+      {mfaPrompt}
       {/* Header */}
       <div className="mb-8">
         <span className="mb-3 inline-flex rounded-full border border-state-setupRequired/30 bg-state-setupRequired/10 px-2 py-0.5 text-xs font-semibold text-state-setupRequired">
           {setupState.label}
         </span>
         <h2 className="text-2xl font-semibold text-text tracking-tight">
-          {t("settings:onboarding.title", "Welcome to tldw Assistant")}
+          {t("settings:onboarding.title", "Welcome to tldw")}
         </h2>
         <p className="mt-2 text-sm text-text-muted">
           {t(

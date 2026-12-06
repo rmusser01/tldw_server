@@ -22,9 +22,9 @@ const PAGE_ASSIST_SCHEMA: Record<string, string> = {
     "[profile_id+client_session_id+owner_key+conversation_id], owner_key, conversation_id",
   historyProjections: "[owner_key+conversation_id+projection_id], owner_key, conversation_id",
   chatHistories:
-    "id, title, is_rag, message_source, is_pinned, createdAt, doc_id, last_used_prompt, model_id, root_id, parent_conversation_id, server_chat_id",
+    "id, title, is_rag, message_source, is_pinned, createdAt, doc_id, last_used_prompt, model_id, root_id, parent_conversation_id, server_chat_id, [createdAt+id]",
   messages:
-    "id, history_id, name, role, content, createdAt, messageType, modelName, clusterId, modelId, parent_message_id",
+    "id, history_id, name, role, content, createdAt, messageType, modelName, clusterId, modelId, parent_message_id, [history_id+createdAt]",
   prompts:
     "id, title, content, is_system, createdBy, createdAt, deletedAt, serverId, studioProjectId, syncStatus, sourceSystem, usageCount, lastUsedAt",
   webshares: "id, title, url, api_url, share_id, createdAt",
@@ -46,7 +46,8 @@ const PAGE_ASSIST_SCHEMA: Record<string, string> = {
   ttsClips: "id, createdAt, historyId, serverChatId, messageId, serverMessageId, provider",
   sttRecordings: "id, createdAt",
   mediaReadAlongAudioCache:
-    "id, createdAt, lastUsedAt, [lastUsedAt+sizeBytes+id], mediaId, mediaKind, segmentId, settingsSignature, textHash"
+    "id, createdAt, lastUsedAt, [lastUsedAt+sizeBytes+id], mediaId, mediaKind, segmentId, settingsSignature, textHash",
+  searchTokens: "&[token+history_id], token"
 }
 
 const clone = <T,>(value: T): T => (value === undefined ? value : structuredClone(value))
@@ -215,6 +216,9 @@ export class MemoryCollection {
     const index = this.state.index
     return this.window().map((row) => clone(index ? readPath(row, index) : this.table.keyOf(row)))
   }
+  async lastKey() {
+    return (await this.reverse().limit(1).keys())[0]
+  }
   async uniqueKeys() {
     const keys = await this.keys()
     const seen = new Map<string, unknown>()
@@ -277,6 +281,18 @@ export class MemoryWhereClause {
   equalsIgnoreCase(value: string) {
     return this.collection(
       (candidate) => typeof candidate === "string" && candidate.toLowerCase() === value.toLowerCase()
+    )
+  }
+  startsWithIgnoreCase(prefix: string) {
+    const needle = prefix.toLowerCase()
+    return this.collection(
+      (candidate) => typeof candidate === "string" && candidate.toLowerCase().startsWith(needle)
+    )
+  }
+  anyOfIgnoreCase(values: string[]) {
+    const needles = values.map((value) => value.toLowerCase())
+    return this.collection(
+      (candidate) => typeof candidate === "string" && needles.includes(candidate.toLowerCase())
     )
   }
   anyOf(...values: Array<Key | Key[]>) {
@@ -490,20 +506,47 @@ export type MemoryDexie = Record<string, MemoryTable> & {
  * Builds a fresh in-memory database. Transactions run one at a time (like
  * overlapping IndexedDB read-write transactions), nested calls join the
  * outer transaction, and a throwing transaction restores every table.
+ *
+ * Nested calls follow Dexie 4's parent-scope rule (`Dexie.prototype._transaction`):
+ * a read-write child of a read-only parent, or a child naming a table its
+ * immediate parent lacks, rejects with `SubTransactionError`. The `!` and `?`
+ * mode flags are not modelled; no caller uses them.
  */
 export const createMemoryDexie = (): MemoryDexie => {
   const tables = Object.fromEntries(
     Object.entries(PAGE_ASSIST_SCHEMA).map(([name, spec]) => [name, new MemoryTable(name, spec)])
   )
-  const active = new AsyncLocalStorage<{ aborted: boolean }>()
+  const active = new AsyncLocalStorage<{ aborted: boolean; tables: Set<string>; readOnly: boolean }>()
   let tail: Promise<unknown> = Promise.resolve()
   const transaction = (...args: unknown[]) => {
     const operation = args.at(-1) as (tx: unknown) => Promise<unknown>
+    const readOnly = args[0] === "r" || args[0] === "readonly"
+    const names = args
+      .slice(1, -1)
+      .flat()
+      .map((table) => (typeof table === "string" ? table : (table as MemoryTable).name))
+    const scope = { tables: new Set(names), readOnly }
     const outer = active.getStore()
-    if (outer) return Promise.resolve().then(() => operation({ abort: () => { throw new Error("AbortError") } }))
+    if (outer) {
+      const missing = names.find((name) => !outer.tables.has(name))
+      const message =
+        outer.readOnly && !readOnly
+          ? "Cannot enter a sub-transaction with READWRITE mode when parent transaction is READONLY"
+          : missing && `Table ${missing} not included in parent transaction.`
+      if (message) {
+        const error = new Error(message)
+        error.name = "SubTransactionError"
+        return Promise.reject(error)
+      }
+      return Promise.resolve().then(() =>
+        active.run({ ...outer, ...scope }, () =>
+          operation({ abort: () => { throw new Error("AbortError") } })
+        )
+      )
+    }
     const run = async () => {
       const snapshots = Object.values(tables).map((table) => new Map(table.rows))
-      const context = { aborted: false }
+      const context = { aborted: false, ...scope }
       try {
         return await active.run(context, () =>
           operation({

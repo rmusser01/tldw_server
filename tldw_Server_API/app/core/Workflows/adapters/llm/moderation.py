@@ -10,7 +10,7 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Chat.prompt_template_manager import apply_template_to_string
+from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Workflows.adapters._common import resolve_context_user_id
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
@@ -107,7 +107,7 @@ async def run_moderation_adapter(config: dict[str, Any], context: dict[str, Any]
 
         # Get effective policy (no user_id required for moderation - stateless)
         user_id = resolve_context_user_id(context)
-        policy = service.get_effective_policy(user_id)
+        policy = service.get_effective_policy(user_id, surface=None)
 
         if action == "check":
             # Use check_text for basic flagging

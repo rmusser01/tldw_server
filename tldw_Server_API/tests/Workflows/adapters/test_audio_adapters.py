@@ -24,6 +24,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from tldw_Server_API.app.core.TTS.tts_exceptions import TTSProviderUnavailableError
+
 pytestmark = pytest.mark.unit
 
 
@@ -1815,6 +1817,7 @@ class TestMultiVoiceTTSAdapter:
         monkeypatch,
         tmp_path,
     ):
+        from tldw_Server_API.app.core.Workflows import subprocess_utils
         from tldw_Server_API.app.core.Workflows.adapters.audio import multi_voice_tts
 
         output_path = tmp_path / "section.mp3"
@@ -1843,7 +1846,7 @@ class TestMultiVoiceTTSAdapter:
             lambda name: "/usr/bin/espeak-ng" if name == "espeak-ng" else None,
         )
         monkeypatch.setattr(
-            multi_voice_tts.asyncio,
+            subprocess_utils.asyncio,
             "create_subprocess_exec",
             create_process,
         )
@@ -1903,7 +1906,7 @@ class TestMultiVoiceTTSAdapter:
             calls.append({"text": text, "voice": voice, "model": model})
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"fake_audio_" + voice.encode())
-            return len(b"fake_audio_" + voice.encode())
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         async def mock_silence(dur, path, fmt="mp3"):
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1991,7 +1994,7 @@ class TestMultiVoiceTTSAdapter:
         async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(f"audio-{voice}".encode("utf-8"))
-            return output_path.stat().st_size
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         config = {
             "sections": [
@@ -2080,7 +2083,7 @@ class TestMultiVoiceTTSAdapter:
             providers.append(provider)
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"audio")
-            return output_path.stat().st_size
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         config = {
             "sections": [{"voice": "HOST", "text": "Welcome to the briefing."}],
@@ -2112,7 +2115,7 @@ class TestMultiVoiceTTSAdapter:
         async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"audio")
-            return 5
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         async def mock_concat(files, output, fmt="mp3"):
             output.parent.mkdir(parents=True, exist_ok=True)
@@ -2167,11 +2170,11 @@ class TestMultiVoiceTTSAdapter:
             nonlocal call_count
             call_count += 1
             if call_count == 1:
-                raise RuntimeError("Primary TTS failed")
+                raise TTSProviderUnavailableError("Primary TTS failed")
             # Fallback succeeds
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"fallback_audio")
-            return len(b"fallback_audio")
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         config = {
             "sections": [{"voice": "HOST", "text": "Hello world"}],
@@ -2524,8 +2527,8 @@ class TestMultiVoiceTTSAdapter:
 
         async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
             if model == "kokoro":
-                raise RuntimeError("primary TTS token at /private/mvtts-primary-cache")
-            raise RuntimeError("fallback TTS token at /private/mvtts-fallback-cache")
+                raise TTSProviderUnavailableError("primary TTS token at /private/mvtts-primary-cache")
+            raise TTSProviderUnavailableError("fallback TTS token at /private/mvtts-fallback-cache")
 
         config = {
             "sections": [{"voice": "HOST", "text": "Hello world"}],
@@ -2584,7 +2587,7 @@ class TestMultiVoiceTTSAdapter:
         async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"audio_data")
-            return 10
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         async def mock_concat(files, output, fmt="mp3"):
             output.parent.mkdir(parents=True, exist_ok=True)
@@ -2661,7 +2664,7 @@ class TestMultiVoiceTTSAdapter:
         async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(f"audio-{voice}".encode("utf-8"))
-            return output_path.stat().st_size
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         async def mock_concat(files, output, fmt="mp3"):
             output.parent.mkdir(parents=True, exist_ok=True)
@@ -2703,8 +2706,8 @@ class TestMultiVoiceTTSAdapter:
         ]
         assert speaker_artifacts[0]["metadata"]["sections_count"] == 2
         assert speaker_artifacts[0]["metadata"]["sections"] == [
-            {"section_index": 0, "voice": "af_bella", "model": "kokoro", "fallback": False},
-            {"section_index": 2, "voice": "af_bella", "model": "kokoro", "fallback": False},
+            {"section_index": 0, "voice": "af_bella", "model": "kokoro", "provider": "kokoro", "fallback": False},
+            {"section_index": 2, "voice": "af_bella", "model": "kokoro", "provider": "kokoro", "fallback": False},
         ]
         assert speaker_artifacts[1]["metadata"]["sections_count"] == 1
         assert all(Path(artifact["uri"].removeprefix("file://")).exists() for artifact in speaker_artifacts)
@@ -2731,7 +2734,7 @@ class TestMultiVoiceTTSAdapter:
             calls.append(voice)
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"audio")
-            return 5
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         config = {
             "sections": [{"voice": "UNKNOWN_VOICE", "text": "Some text"}],
@@ -2763,7 +2766,7 @@ class TestMultiVoiceTTSAdapter:
             observed_texts.append(text)
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"audio")
-            return 5
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         config = {
             "sections": [
@@ -2800,7 +2803,7 @@ class TestMultiVoiceTTSAdapter:
         async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"speech_audio")
-            return len(b"speech_audio")
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         async def mock_mix_background_track(**kwargs):
             output_path = kwargs["output_path"]
@@ -2847,7 +2850,7 @@ class TestMultiVoiceTTSAdapter:
         async def mock_synthesize(text, model, voice, fmt, speed, output_path, provider=None):
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_bytes(b"speech_audio")
-            return len(b"speech_audio")
+            return {"model": model, "voice": voice, "provider": provider or "kokoro"}
 
         config = {
             "sections": [{"voice": "HOST", "text": "Top stories for today."}],

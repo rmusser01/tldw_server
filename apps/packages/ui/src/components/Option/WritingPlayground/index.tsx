@@ -46,6 +46,7 @@ import {
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
 import { useServerOnline } from "@/hooks/useServerOnline"
 import { READY_STATE_LABEL } from "@/design-system"
+import { RouteLeaveGuard } from "@/entries/shared/route-leave-guard"
 import { formatRelativeTime } from "@/utils/dateFormatters"
 import { MarkdownPreview } from "@/components/Common/MarkdownPreview"
 import { Alert as DesignSystemAlert } from "@/components/ui/primitives"
@@ -471,7 +472,7 @@ export const WritingPlayground = () => {
     chatMode,
     createSessionMutation, renameSessionMutation, deleteSessionMutation,
     cloneSessionMutation, saveSessionMutation,
-    savingSessionIdRef,
+    savingSessionIdRef, sessionSaveError, retrySessionSave, hasPendingSessionSaves, flushNextSave,
     handleSelectSession, openRenameModal,
     applyPromptValue, updateSetting,
     handleTemplateChange, handleThemeChange, handleChatModeChange,
@@ -970,6 +971,14 @@ export const WritingPlayground = () => {
   // =====================================================================
   // Generation logic (unique - not in hooks)
   // =====================================================================
+  const resolveGenerationTarget = React.useCallback(async () => ({
+    model: selectedModel?.trim().replace(/^tldw:/i, "") || selectedModel || "",
+    apiProvider: (await resolveApiProviderForModel({
+      modelId: selectedModel,
+      explicitProvider: apiProviderOverride
+    })) ?? undefined
+  }), [apiProviderOverride, selectedModel])
+
   const handleGenerate = React.useCallback(
     async (overrideText?: string) => {
     if (generationOperationRef.current || isGenerating || isRevisionGenerating) return
@@ -1158,7 +1167,9 @@ export const WritingPlayground = () => {
       } else {
         generationRequestOptions.signal = controller.signal
       }
+      const target = await resolveGenerationTarget()
       if (!canAccept()) return
+      Object.assign(generationRequestOptions, target)
       dispatched = true
       if (plan.placeholder) emitText(plan.prefix + plan.suffix)
       if (settings.token_streaming) {
@@ -1201,6 +1212,12 @@ export const WritingPlayground = () => {
         )
         emitText(plan.prefix + generated + plan.suffix)
       }
+      if (canAccept() && !generated.trim()) {
+        finish(false)
+        message.error(t("option:writingPlayground.emptyGeneration", {
+          defaultValue: "No writing text was returned. Increase Max tokens or disable reasoning, then try again."
+        }))
+      }
     } catch (error) {
       if (isRequestConfigScopeChangedError(error)) {
         operation.cancel(false)
@@ -1230,6 +1247,7 @@ export const WritingPlayground = () => {
       isSceneBound,
       isOnline,
       pushGenerationHistory,
+      resolveGenerationTarget,
       selectedModel,
       settings,
       requestedLogprobsExplicitlyUnsupported,
@@ -1725,10 +1743,15 @@ export const WritingPlayground = () => {
           content: userPrompt
         }
       ]
+      const binding = generationBindingRef.current
+      const ownsBinding = () => generationMountedRef.current && generationBindingRef.current === binding
+      const target = await resolveGenerationTarget()
+      if (!ownsBinding()) return null
       const responseText = await generationServiceRef.current.sendMessage(
         messages,
-        buildRevisionRequestOptions()
+        { ...buildRevisionRequestOptions(), ...target }
       )
+      if (!ownsBinding()) return null
       return parseRevisionModelResponse({
         responseText,
         sessionId: activeSessionDetail.id,
@@ -1748,6 +1771,7 @@ export const WritingPlayground = () => {
       hasChat,
       isSceneEditorPending,
       isOnline,
+      resolveGenerationTarget,
       selectedModel,
       t
     ]
@@ -2480,6 +2504,32 @@ export const WritingPlayground = () => {
       t
     ]
   )
+
+  const hasUnsavedWritingChanges =
+    isDirty || isSceneDirty || hasPendingSessionSaves || saveSessionMutation.isPending
+  const finishWritingBeforeLeave = async () => {
+    if (isSceneDirty || (isWritingRequestBusy && isDirty)) {
+      const discard = window.confirm(t(
+        "option:writingPlayground.leaveUnsavedWriting", "Leave and discard unsaved writing changes?"
+      ))
+      if (!discard) return false
+    }
+    if (await flushNextSave()) return true
+    if (!sessionSaveError) return false
+    return window.confirm(t(
+      "option:writingPlayground.leaveWithFailedSessionDraft",
+      "Your session edits are still unsaved. Leave this page and keep them in this tab until you return?"
+    ))
+  }
+  React.useEffect(() => {
+    if (!hasUnsavedWritingChanges) return
+    const protectDraft = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ""
+    }
+    window.addEventListener("beforeunload", protectDraft)
+    return () => window.removeEventListener("beforeunload", protectDraft)
+  }, [hasUnsavedWritingChanges])
 
   const shouldRenderWritingModalHost =
     extraBodyJsonModalOpen ||
@@ -3286,6 +3336,7 @@ export const WritingPlayground = () => {
 
   return (
     <div className={cn("writing-playground flex flex-col h-full", activeThemeClassName)}>
+      <RouteLeaveGuard when={hasUnsavedWritingChanges} onLeave={finishWritingBeforeLeave} />
       {activeThemeCss ? <style>{activeThemeCss}</style> : null}
       {showOffline && (
         <div className="p-4">
@@ -3658,7 +3709,18 @@ export const WritingPlayground = () => {
                   {sceneSaveStatusLabel}
                 </span>
               ) : null}
-              {saveStatusLabel && (<span>{saveStatusLabel}</span>)}
+              {sessionSaveError ? (
+                <>
+                  <span role="status">
+                    {sessionSaveError.conflict
+                      ? t("option:writingPlayground.sessionSaveConflict", "{{name}} changed on the server. Retry to apply your edits to the latest version.", { name: sessionSaveError.sessionName })
+                      : t("option:writingPlayground.sessionSaveError", "Could not save {{name}}. Your edits are still available.", { name: sessionSaveError.sessionName })}
+                  </span>
+                  <Button size="small" onClick={() => void retrySessionSave()}>
+                    {t("common:retry", "Retry")}
+                  </Button>
+                </>
+              ) : saveStatusLabel && (<span>{saveStatusLabel}</span>)}
               <span className="text-text-muted/60">{t("option:writingPlayground.shortcutsHint", "Ctrl+Enter to generate")}</span>
             </div>
           </div>

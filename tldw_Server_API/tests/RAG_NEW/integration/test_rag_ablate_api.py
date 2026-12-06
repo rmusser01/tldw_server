@@ -14,8 +14,10 @@ from tldw_Server_API.app.core.AuthNZ.byok_runtime import (
 )
 from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import ProviderCredentialRuntime
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
 from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import UnifiedSearchResult
 from tldw_Server_API.app.main import app as fastapi_app
+from tldw_Server_API.tests.helpers.llm_quota import refuse_llm_work
 
 pytestmark = pytest.mark.integration
 
@@ -72,8 +74,8 @@ def _request() -> Request:
 def _install_direct_ablate_fakes(monkeypatch, runtime):
     monkeypatch.setattr(rag_endpoint, "_build_credential_runtime", lambda *_args: runtime)
     monkeypatch.setattr(rag_endpoint, "_resolve_kanban_db_path", lambda _user: "kanban.db")
-    monkeypatch.setattr(rag_endpoint, "rag_result_from_unified_search_result", lambda result: result)
-    monkeypatch.setattr(rag_endpoint, "rag_result_to_response", lambda result: result)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.response_mapping.rag_result_from_unified_search_result", lambda result: result)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.response_mapping.rag_result_to_response", lambda result: result)
 
 
 @pytest.mark.asyncio
@@ -82,15 +84,21 @@ async def test_authenticated_ablate_passes_same_real_runtime_to_all_four_calls(m
     seen = []
     _install_direct_ablate_fakes(monkeypatch, runtime)
 
-    async def provider_boundary(**kwargs):
+    async def _boundary(kwargs):
         received = kwargs["credential_runtime"]
         seen.append(received)
         handle = await received.resolve("openai")
         assert handle.api_key == _SENTINEL  # nosec B101
         return UnifiedSearchResult(documents=[], query="ablate")
 
-    monkeypatch.setattr(rag_endpoint, "unified_rag_pipeline", provider_boundary)
-    monkeypatch.setattr(rag_endpoint, "agentic_rag_pipeline", provider_boundary)
+    async def provider_boundary(rcfg):
+        return await _boundary(rcfg.as_kwargs())
+
+    async def provider_boundary_agentic(**kwargs):
+        return await _boundary(kwargs)
+
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.run_rag_pipeline", provider_boundary)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.agentic_chunker.agentic_rag_pipeline", provider_boundary_agentic)
 
     response = await rag_endpoint.rag_ablate(
         request_raw=_request(),
@@ -106,14 +114,73 @@ async def test_authenticated_ablate_passes_same_real_runtime_to_all_four_calls(m
 
 
 @pytest.mark.asyncio
+async def test_ablate_with_answer_refuses_an_over_quota_user(monkeypatch):
+    runtime = _CountingRuntime()
+    ran = []
+    _install_direct_ablate_fakes(monkeypatch, runtime)
+
+    async def recorder(rcfg):
+        ran.append(True)
+        return UnifiedSearchResult(documents=[], query="ablate")
+
+    async def recorder_agentic(**_kwargs):
+        ran.append(True)
+        return UnifiedSearchResult(documents=[], query="ablate")
+
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.run_rag_pipeline", recorder)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.agentic_chunker.agentic_rag_pipeline", recorder_agentic)
+    refuse_llm_work(monkeypatch)
+
+    with pytest.raises(LLMQuotaExceededError):
+        await rag_endpoint.rag_ablate(
+            request_raw=_request(),
+            request=rag_endpoint.AblationRequest(query="ablate", with_answer=True),
+            current_user=User(id=1, username="tester", email=None, is_active=True),
+            media_db=None,
+            chacha_db=None,
+        )
+
+    assert ran == []  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_ablate_without_answer_is_not_refused_by_the_llm_quota(monkeypatch):
+    runtime = _CountingRuntime()
+    ran = []
+    _install_direct_ablate_fakes(monkeypatch, runtime)
+
+    async def recorder(rcfg):
+        ran.append(True)
+        return UnifiedSearchResult(documents=[], query="ablate")
+
+    async def recorder_agentic(**_kwargs):
+        ran.append(True)
+        return UnifiedSearchResult(documents=[], query="ablate")
+
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.run_rag_pipeline", recorder)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.agentic_chunker.agentic_rag_pipeline", recorder_agentic)
+    refuse_llm_work(monkeypatch)
+
+    await rag_endpoint.rag_ablate(
+        request_raw=_request(),
+        request=rag_endpoint.AblationRequest(query="ablate", with_answer=False),
+        current_user=User(id=1, username="tester", email=None, is_active=True),
+        media_db=None,
+        chacha_db=None,
+    )
+
+    assert len(ran) == 4  # nosec B101
+
+
+@pytest.mark.asyncio
 async def test_authenticated_ablate_maps_typed_failure_and_closes(monkeypatch):
     runtime = _CountingRuntime()
     _install_direct_ablate_fakes(monkeypatch, runtime)
 
-    async def fail_closed(**_kwargs):
+    async def fail_closed(rcfg):
         raise ByokResolutionError("credential_store_unavailable", "openai")
 
-    monkeypatch.setattr(rag_endpoint, "unified_rag_pipeline", fail_closed)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.run_rag_pipeline", fail_closed)
 
     with pytest.raises(HTTPException) as exc_info:
         await rag_endpoint.rag_ablate(
@@ -134,10 +201,10 @@ async def test_authenticated_ablate_propagates_cancellation_and_closes(monkeypat
     runtime = _CountingRuntime()
     _install_direct_ablate_fakes(monkeypatch, runtime)
 
-    async def cancel(**_kwargs):
+    async def cancel(rcfg):
         raise asyncio.CancelledError
 
-    monkeypatch.setattr(rag_endpoint, "unified_rag_pipeline", cancel)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.run_rag_pipeline", cancel)
 
     with pytest.raises(asyncio.CancelledError):
         await rag_endpoint.rag_ablate(
@@ -262,3 +329,37 @@ def test_rag_ablate_capabilities_smoke(auth_headers):
         agentic = data.get("features", {}).get("agentic_chunking", {})
         params = set(agentic.get("parameters", []))
         assert {"agentic_adaptive_budgets", "agentic_coverage_target", "agentic_min_corroborating_docs"}.issubset(params)
+
+
+@pytest.mark.asyncio
+async def test_ablate_passes_an_llm_quota_refusal_through(monkeypatch):
+    """A refusal raised inside an ablation run keeps its 402; it is not turned into a 500 (spec §4b)."""
+    from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
+
+    runtime = _CountingRuntime()
+    _install_direct_ablate_fakes(monkeypatch, runtime)
+
+    def _quota_refusal():
+        return LLMQuotaExceededError(
+            category="llm_tokens_month", current=0, limit=0, message="Monthly LLM token limit reached", retry_after=60
+        )
+
+    async def refused(rcfg):
+        raise _quota_refusal()
+
+    async def refused_agentic(**_kwargs):
+        raise _quota_refusal()
+
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.unified_pipeline.run_rag_pipeline", refused)
+    monkeypatch.setattr("tldw_Server_API.app.core.RAG.rag_service.agentic_chunker.agentic_rag_pipeline", refused_agentic)
+
+    with pytest.raises(LLMQuotaExceededError):
+        await rag_endpoint.rag_ablate(
+            request_raw=_request(),
+            request=rag_endpoint.AblationRequest(query="ablate", with_answer=False),
+            current_user=User(id=1, username="tester", email=None, is_active=True),
+            media_db=None,
+            chacha_db=None,
+        )
+
+    assert runtime.close_calls == 1  # nosec B101

@@ -1,7 +1,7 @@
+import { useStoreMessageOption } from "@/store/option";
+import { captureChatDraftSource } from "./chat-draft-transition";
+import type { NativeHistoryEditResend, NativeHistoryRegenerate } from "@/types/chat-modes";
 import { isAbortLikeError } from "@/hooks/chat/abort-turn-cleanup";
-import {
-  isImageGenerationMessageType,
-} from "@/utils/image-generation-chat";
 import type { ImageGenerationEventSyncPolicy } from "@/utils/image-generation-chat";
 import type { Knowledge, Message, MessageMetadataExtra, ToolChoice } from "@/store/option";
 import type { UploadedFile } from "@/db/dexie/types";
@@ -10,8 +10,6 @@ import type { SaveMessageData } from "@/types/chat-modes";
 import type { ChatModelSettings } from "@/store/model";
 import type { ChatResearchContext } from "@/services/tldw/TldwApiClient";
 import type { DynamicUIRequest } from "@/types/dynamic-ui";
-import { isGreetingMessageType } from "@/utils/character-greetings";
-import { parseProviderQualifiedModelSelection } from "@/utils/resolve-api-provider";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -71,8 +69,44 @@ export type TldwChatMeta =
 
 export type ChatSubmitResult =
   | { status: "submitted" }
-  | { status: "failed"; errorMessage: string }
-  | { status: "skipped"; reason: string };
+  // Only a refusal before any input admission may restore the composer.
+  | { status: "failed"; errorMessage: string; restoreDraft?: true; restoreDraftIsCurrent?: () => boolean }
+  // questionKept: the question stays in the transcript (a Stop before the
+  // first token), so the composer must not get it back as well (CM-02).
+  | { status: "skipped"; reason: string; questionKept?: true };
+
+// A detached reply owns request locks, but does not make any saved row active.
+export const withDetachedHistoryResponse =
+  <T extends { historyEditResend?: NativeHistoryEditResend; historyRegenerate?: NativeHistoryRegenerate }, R>(
+    submit: (params: T, beginResponse: () => boolean) => Promise<R>
+  ) =>
+  async (params: T): Promise<R> => {
+    const source = captureChatDraftSource()
+    const intent = params.historyRegenerate ?? params.historyEditResend
+    const isCurrent = () => source.isCurrent() && (!intent || intent.isOriginCurrent())
+    let token: {
+      originalReply?: Pick<Message, "id" | "message" | "isBot">
+    } | null = null
+    const beginResponse = () => {
+      if (!isCurrent()) return false
+      token = intent
+        ? { originalReply: useStoreMessageOption.getState().messages.at(-1) }
+        : null
+      useStoreMessageOption.setState({ detachedHistoryResponse: token })
+      return isCurrent()
+    }
+    try {
+      return await submit(params, beginResponse)
+    } finally {
+      if (token) {
+        useStoreMessageOption.setState((state) =>
+          state.detachedHistoryResponse === token
+            ? { detachedHistoryResponse: null }
+            : state
+        )
+      }
+    }
+  }
 
 export const chatSubmitSubmitted = (): ChatSubmitResult => ({
   status: "submitted",
@@ -83,10 +117,19 @@ export const chatSubmitFailed = (errorMessage: string): ChatSubmitResult => ({
   errorMessage,
 });
 
-export const chatSubmitSkipped = (reason: string): ChatSubmitResult => ({
+export const chatSubmitSkipped = (
+  reason: string,
+  options: { questionKept?: boolean } = {},
+): ChatSubmitResult => ({
   status: "skipped",
   reason,
+  ...(options.questionKept ? { questionKept: true as const } : {}),
 });
+
+/** Whether a send that did not complete should put its text back in the composer. */
+export const shouldRestoreDraftAfterSubmit = (result: ChatSubmitResult) =>
+  (result.status === "skipped" && !result.questionKept) ||
+  (result.status === "failed" && result.restoreDraft === true);
 
 export const isChatSubmitSuccess = (result: ChatSubmitResult) =>
   result.status === "submitted";
@@ -288,89 +331,6 @@ export const getLastThreadMessageId = (
   );
   const lastThreadMessage = threadMessages[threadMessages.length - 1];
   return lastThreadMessage?.id || getCompareUserMessageId(items, clusterId);
-};
-
-export const getCompareBranchMessageIds = (
-  items: Message[],
-  clusterId: string,
-  modelId: string,
-) => {
-  const userIndex = items.findIndex(
-    (message) =>
-      message.messageType === "compare:user" &&
-      message.clusterId === clusterId,
-  );
-  if (userIndex === -1) {
-    return [];
-  }
-
-  const messageIds: string[] = [];
-  items.forEach((message, index) => {
-    if (!message.id) {
-      return;
-    }
-    if (index < userIndex) {
-      if (shouldIncludeMessageForModel(message, modelId)) {
-        messageIds.push(message.id);
-      }
-      return;
-    }
-    if (message.clusterId !== clusterId) {
-      return;
-    }
-    if (message.messageType === "compare:user") {
-      messageIds.push(message.id);
-      return;
-    }
-    if (shouldIncludeMessageForModel(message, modelId)) {
-      messageIds.push(message.id);
-    }
-  });
-
-  return messageIds;
-};
-
-export const buildHistoryFromMessagesFactory = (greetingEnabled: boolean) => {
-  return (items: Message[]) =>
-    items
-      .filter(
-        (message) =>
-          !isImageGenerationMessageType(message.messageType) &&
-          (greetingEnabled
-            ? true
-            : !isGreetingMessageType(message.messageType)),
-      )
-      .map((message) => ({
-        role: (message.isBot ? "assistant" : "user") as "assistant" | "user",
-        content: message.message,
-        image: message.images?.[0],
-        messageType: message.messageType,
-      }));
-};
-
-export const buildHistoryForModel = (
-  items: Message[],
-  modelId: string,
-  buildHistoryFromMessages: (items: Message[]) => any[],
-) =>
-  buildHistoryFromMessages(
-    items.filter((message) => shouldIncludeMessageForModel(message, modelId)),
-  );
-
-export const resolveCompareModelSelection = (modelKey: string) => {
-  const rawModelKey = String(modelKey || "").trim();
-  const modelSelection = parseProviderQualifiedModelSelection(rawModelKey);
-  const selectedModel = modelSelection.modelId || rawModelKey;
-  const historyModelKey =
-    modelSelection.provider && selectedModel
-      ? `${modelSelection.provider}:${selectedModel}`
-      : selectedModel;
-
-  return {
-    selectedModel,
-    historyModelKey,
-    provider: modelSelection.provider,
-  };
 };
 
 /** Capture a clicked stable boundary before asynchronous preparation; UI rows never certify ownership. */

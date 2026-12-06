@@ -1,4 +1,4 @@
-import React, { useState, useRef, useCallback, useEffect } from "react"
+import React, { useState, useCallback, useEffect } from "react"
 import { useTranslation } from "react-i18next"
 import {
   Card,
@@ -21,10 +21,37 @@ import {
   deriveAdminGuardFromError,
   sanitizeAdminErrorMessage
 } from "./admin-error-utils"
+import { formatAdminDateTime } from "./admin-format"
 import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
-import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { deriveConnectionAuthorityId } from "@/services/chat-surface-scope"
+import { serverSupportsPath } from "@/services/tldw/capability-probe"
+import { userBillingActionPath } from "@/services/tldw/domains/admin"
+import { tldwClient, type TldwConfig } from "@/services/tldw/TldwApiClient"
 
 const BILLING_OVERVIEW_PATH = "/api/v1/admin/billing/overview"
+
+// Deterministic row keys for subscription/event rows the server sends
+// without an id: a `user|created_at` composite (never Math.random, which
+// churned every row's identity on each render) plus a fetch-order suffix
+// for duplicates such as batch events sharing a timestamp (C-S5).
+const billingRowKey = (r: any): string =>
+  `${r.user_id ?? r.id ?? "u"}|${r.created_at ?? ""}`
+
+const tagDuplicateBillingRowKeys = (records: any[]): any[] => {
+  const seen = new Map<string, number>()
+  let tagged = false
+  const result = records.map((record) => {
+    const base = billingRowKey(record)
+    const nth = (seen.get(base) ?? 0) + 1
+    seen.set(base, nth)
+    if (nth > 1) {
+      tagged = true
+      return { ...record, _rowKey: `${base}#${nth}` }
+    }
+    return record
+  })
+  return tagged ? result : records
+}
 
 // ── Overview Tab ──
 
@@ -155,11 +182,53 @@ const OverviewTab: React.FC<{ onGuardError: (err: any) => void }> = ({ onGuardEr
 
 // ── Subscriptions Tab ──
 
-const SubscriptionsTab: React.FC<{ onGuardError: (err: any) => void }> = ({ onGuardError }) => {
+type Subscriber = { kind: "organization" | "user"; id: number | null; name?: string | null }
+type SubscriptionRow = { subscriber: Subscriber; plan_id?: string | number; _rowKey?: string }
+
+function subscriptionSubscriber(row: {
+  org_id?: number | null
+  org_name?: string | null
+  user_id?: number | string | null
+  username?: string | null
+}): Subscriber {
+  if (row.org_id != null || row.org_name) {
+    return { kind: "organization", id: row.org_id ?? null, name: row.org_name }
+  }
+  const userId = typeof row.user_id === "string" && /^\d+$/.test(row.user_id)
+    ? Number(row.user_id) : row.user_id
+  const id = typeof userId === "number" && Number.isSafeInteger(userId) && userId > 0 ? userId : null
+  return { kind: "user", id, name: row.username }
+}
+
+const SubscriptionsTab: React.FC<{
+  onGuardError: (err: any) => void
+  connection: TldwConfig | null
+}> = ({ onGuardError, connection }) => {
   const { t } = useTranslation(["settings", "common"])
-  const [subscriptions, setSubscriptions] = useState<any[]>([])
+  const [subscriptions, setSubscriptions] = useState<SubscriptionRow[]>([])
   const [loading, setLoading] = useState(false)
   const [statusFilter, setStatusFilter] = useState<string>("all")
+  const [userActions, setUserActions] = useState<{
+    connection: TldwConfig; override: boolean; credits: boolean
+  } | null>(null)
+  const hasUserTargets = subscriptions.some(
+    ({ subscriber }) => subscriber.kind === "user" && subscriber.id !== null
+  )
+  const supported = userActions?.connection === connection ? userActions : null
+
+  useEffect(() => {
+    if (!hasUserTargets || !connection) return
+    const controller = new AbortController()
+    void tldwClient.getOpenAPISpec({ configSnapshot: connection, signal: controller.signal }).then((spec) => {
+      if (controller.signal.aborted) return
+      setUserActions({
+        connection,
+        override: Boolean(spec?.paths?.[userBillingActionPath("{user_id}", "override")]?.post),
+        credits: Boolean(spec?.paths?.[userBillingActionPath("{user_id}", "credits")]?.post)
+      })
+    })
+    return () => controller.abort()
+  }, [connection, hasUserTargets])
 
   // Override modal
   const [overrideModal, setOverrideModal] = useState<{ visible: boolean; userId: number | null }>({ visible: false, userId: null })
@@ -177,7 +246,13 @@ const SubscriptionsTab: React.FC<{ onGuardError: (err: any) => void }> = ({ onGu
       const params: any = { limit: 100 }
       if (statusFilter !== "all") params.status = statusFilter
       const result = await tldwClient.listAllSubscriptions(params)
-      setSubscriptions(Array.isArray(result) ? result : result?.data ?? result?.subscriptions ?? [])
+      // The server returns the {items, total} envelope; legacy shapes
+      // (data/subscriptions arrays) stay as fallbacks for older builds.
+      const rows = Array.isArray(result) ? result : result?.items ?? result?.data ?? result?.subscriptions ?? []
+      setSubscriptions(tagDuplicateBillingRowKeys(rows).map((row) => ({
+        ...row,
+        subscriber: subscriptionSubscriber(row)
+      })))
     } catch (err) {
       onGuardError(err)
     } finally {
@@ -246,15 +321,21 @@ const SubscriptionsTab: React.FC<{ onGuardError: (err: any) => void }> = ({ onGu
 
   const columns = [
     {
-      title: t("settings:adminBilling.colUserId", "User ID"),
-      dataIndex: "user_id",
-      key: "user_id",
-      width: 100
+      title: t("settings:adminBilling.colSubscriberId", "Subscriber ID"),
+      dataIndex: "subscriber",
+      key: "subscriberId",
+      render: ({ kind, id }: Subscriber) => {
+        if (id === null) return "—"
+        return kind === "organization"
+          ? t("settings:adminBilling.organizationId", { defaultValue: "Organization {{id}}", id })
+          : t("settings:adminBilling.userId", { defaultValue: "User {{id}}", id })
+      }
     },
     {
-      title: t("settings:adminBilling.colUsername", "Username"),
-      dataIndex: "username",
-      key: "username"
+      title: t("settings:adminBilling.colSubscriber", "Subscriber"),
+      dataIndex: "subscriber",
+      key: "subscriberName",
+      render: ({ name }: Subscriber) => name || "—"
     },
     {
       title: t("settings:adminBilling.colPlan", "Plan"),
@@ -271,30 +352,34 @@ const SubscriptionsTab: React.FC<{ onGuardError: (err: any) => void }> = ({ onGu
       title: t("settings:adminBilling.colCreated", "Created"),
       dataIndex: "created_at",
       key: "created_at",
-      render: (val: string) => val ? new Date(val).toLocaleDateString() : "N/A"
+      render: (val: string) => val ? formatAdminDateTime(val) : "N/A"
     },
     {
       title: t("settings:adminBilling.colActions", "Actions"),
       key: "actions",
-      render: (_: any, record: any) => (
-        <Space>
-          <Button
-            size="small"
-            onClick={() => {
-              setOverrideModal({ visible: true, userId: record.user_id })
-              overrideForm.setFieldsValue({ plan_id: record.plan_id })
-            }}
-          >
-            {t("settings:adminBilling.overridePlan", "Override Plan")}
-          </Button>
-          <Button
-            size="small"
-            onClick={() => setCreditsModal({ visible: true, userId: record.user_id })}
-          >
-            {t("settings:adminBilling.grantCredits", "Grant Credits")}
-          </Button>
-        </Space>
-      )
+      render: (_: unknown, record: SubscriptionRow) => {
+        const { kind, id } = record.subscriber
+        if (kind !== "user" || id === null || !(supported?.override || supported?.credits)) {
+          return t("settings:adminBilling.readOnly", "Read only")
+        }
+        return (
+          <Space>
+            {supported.override && (
+              <Button size="small" onClick={() => {
+                setOverrideModal({ visible: true, userId: id })
+                overrideForm.setFieldsValue({ plan_id: record.plan_id })
+              }}>
+                {t("settings:adminBilling.overridePlan", "Override Plan")}
+              </Button>
+            )}
+            {supported.credits && (
+              <Button size="small" onClick={() => setCreditsModal({ visible: true, userId: id })}>
+                {t("settings:adminBilling.grantCredits", "Grant Credits")}
+              </Button>
+            )}
+          </Space>
+        )
+      }
     }
   ]
 
@@ -315,12 +400,19 @@ const SubscriptionsTab: React.FC<{ onGuardError: (err: any) => void }> = ({ onGu
         <Button icon={<ReloadOutlined />} onClick={loadSubscriptions} loading={loading}>
           {t("common:refresh", "Refresh")}
         </Button>
+        {/* Bounded snapshot (limit:100) — full server pagination waits on a
+            truthful total; disclose the truncation instead of hiding it. */}
+        <span
+          style={{ color: "var(--color-text-secondary, #888)", fontSize: "0.85rem" }}
+        >
+          {t("settings:adminBilling.showingFirst100Subscriptions", "Showing first 100 subscriptions")}
+        </span>
       </div>
 
       <Table
         dataSource={subscriptions}
         columns={columns}
-        rowKey={(r) => r.user_id ?? r.id ?? Math.random()}
+        rowKey={(r) => r._rowKey ?? billingRowKey(r)}
         loading={loading}
         pagination={{ pageSize: 20 }}
         size="small"
@@ -374,7 +466,12 @@ const BillingEventsTab: React.FC<{ onGuardError: (err: any) => void }> = ({ onGu
     setLoading(true)
     try {
       const result = await tldwClient.listBillingEvents({ limit: 100 })
-      setEvents(Array.isArray(result) ? result : result?.data ?? result?.events ?? [])
+      // Same {items, total} envelope as subscriptions; legacy fallbacks kept.
+      setEvents(
+        tagDuplicateBillingRowKeys(
+          Array.isArray(result) ? result : result?.items ?? result?.data ?? result?.events ?? []
+        )
+      )
     } catch (err) {
       onGuardError(err)
     } finally {
@@ -415,7 +512,7 @@ const BillingEventsTab: React.FC<{ onGuardError: (err: any) => void }> = ({ onGu
       title: t("settings:adminBilling.colCreated", "Created"),
       dataIndex: "created_at",
       key: "created_at",
-      render: (val: string) => val ? new Date(val).toLocaleString() : "N/A"
+      render: (val: string) => val ? formatAdminDateTime(val) : "N/A"
     }
   ]
 
@@ -424,13 +521,20 @@ const BillingEventsTab: React.FC<{ onGuardError: (err: any) => void }> = ({ onGu
       <div style={{ marginBottom: 16 }}>
         <Button icon={<ReloadOutlined />} onClick={loadEvents} loading={loading}>
           {t("common:refresh", "Refresh")}
-        </Button>
+        </Button>{" "}
+        {/* Bounded snapshot (limit:100) — same truncation disclosure as
+            subscriptions; full pagination waits on a truthful total. */}
+        <span
+          style={{ color: "var(--color-text-secondary, #888)", fontSize: "0.85rem" }}
+        >
+          {t("settings:adminBilling.showingFirst100Events", "Showing first 100 events")}
+        </span>
       </div>
 
       <Table
         dataSource={events}
         columns={columns}
-        rowKey={(r) => r.id ?? r.event_id ?? Math.random()}
+        rowKey={(r) => r._rowKey ?? billingRowKey(r)}
         loading={loading}
         pagination={{ pageSize: 25 }}
         size="small"
@@ -442,68 +546,53 @@ const BillingEventsTab: React.FC<{ onGuardError: (err: any) => void }> = ({ onGu
 // ── Main Page ──
 
 const BillingDashboardPage: React.FC = () => {
+  const { config, authorityLoading } = useCanonicalConnectionConfig()
+  const connection = authorityLoading ? null : config
+  return (
+    <BillingDashboard
+      key={deriveConnectionAuthorityId(connection)}
+      connection={connection}
+    />
+  )
+}
+
+const BillingDashboard = ({ connection }: { connection: TldwConfig | null }) => {
+  const serverUrl = connection?.serverUrl?.trim()
   const { t } = useTranslation(["settings", "common"])
-  const { config: connectionConfig, loading: connectionConfigLoading } = useCanonicalConnectionConfig()
   const [adminGuard, setAdminGuard] = useState<"forbidden" | "notFound" | null>(null)
-  const initialLoadRef = useRef(false)
-  const [capabilityCheckResolved, setCapabilityCheckResolved] = useState(false)
+  // null = probe pending/unknown; false = the server lacks the billing routes.
+  // The tabs render immediately either way - the probe only downgrades the
+  // billing content in place, it never gates the first render.
+  const [billingSupported, setBillingSupported] = useState<boolean | null>(null)
 
   const markAdminGuardFromError = useCallback((err: any) => {
     const guardState = deriveAdminGuardFromError(err)
     if (guardState) setAdminGuard(guardState)
   }, [])
 
+  // Capability probe through the shared session cache (one openapi.json fetch
+  // per server URL). Tri-state: false = the fetched spec definitively lacks
+  // the billing routes (downgrade in place); null = probe unknown/failed or
+  // the 4s failsafe fired - no downgrade, the runtime endpoints report their
+  // own errors instead of the probe gating the render.
   useEffect(() => {
-    if (initialLoadRef.current || connectionConfigLoading) return
-    initialLoadRef.current = true
+    if (!serverUrl) return
     let cancelled = false
-
-    const checkBillingSupport = async () => {
-      const serverUrl = connectionConfig?.serverUrl?.trim()
-      if (!serverUrl) {
-        if (!cancelled) {
-          setCapabilityCheckResolved(true)
-        }
-        return
-      }
-
-      try {
-        const response = await fetch(`${serverUrl}/openapi.json`)
-        if (response.ok) {
-          const spec = await response.json()
-          const paths =
-            spec && typeof spec === "object" && spec.paths && typeof spec.paths === "object"
-              ? (spec.paths as Record<string, unknown>)
-              : null
-          if (!cancelled && (!paths || !(BILLING_OVERVIEW_PATH in paths))) {
-            setAdminGuard("notFound")
-          }
-        }
-      } catch {
-        // Ignore capability probe failures and let the page try runtime endpoints.
-      } finally {
-        if (!cancelled) {
-          setCapabilityCheckResolved(true)
-        }
-      }
-    }
-
-    void checkBillingSupport()
-
+    let timeoutId: ReturnType<typeof setTimeout> | undefined
+    const probeTimedOut = new Promise<null>((resolve) => {
+      timeoutId = setTimeout(() => resolve(null), 4000)
+    })
+    void Promise.race([
+      serverSupportsPath(serverUrl, BILLING_OVERVIEW_PATH).catch(() => null),
+      probeTimedOut
+    ]).then((supported) => {
+      if (!cancelled && supported !== null) setBillingSupported(supported)
+    })
     return () => {
       cancelled = true
+      if (timeoutId) clearTimeout(timeoutId)
     }
-  }, [connectionConfig?.serverUrl, connectionConfigLoading])
-
-  // Failsafe: the capability probe must never hold the whole page in a
-  // skeleton (e.g. when the connection config never finishes loading or the
-  // openapi fetch hangs). After a short grace period, render and let the
-  // runtime endpoints report their own errors.
-  useEffect(() => {
-    if (capabilityCheckResolved) return
-    const timer = setTimeout(() => setCapabilityCheckResolved(true), 4000)
-    return () => clearTimeout(timer)
-  }, [capabilityCheckResolved])
+  }, [serverUrl])
 
   // The page heading (and its Usage cross-link) renders in every state -
   // guard panels included - so the page never loses its h1 (#2898 L2).
@@ -516,16 +605,15 @@ const BillingDashboardPage: React.FC = () => {
     </span>
   )
 
-  if (!capabilityCheckResolved) {
-    return (
-      <div style={{ padding: 24 }}>
-        {pageHeading}
-        <Card loading />
-      </div>
-    )
-  }
+  // Once the probe has DEFINITIVELY ruled the billing routes absent, a 404
+  // from the speculative overview call is route absence, not an anomaly:
+  // suppress the page-level notFound guard so the inline downgrade notice is
+  // the durable end state, whichever of the two resolves first. Forbidden
+  // (403) always passes through.
+  const effectiveAdminGuard =
+    adminGuard === "notFound" && billingSupported === false ? null : adminGuard
 
-  if (adminGuard === "forbidden") {
+  if (effectiveAdminGuard === "forbidden") {
     return (
       <div style={{ padding: 24 }}>
         {pageHeading}
@@ -536,7 +624,7 @@ const BillingDashboardPage: React.FC = () => {
     )
   }
 
-  if (adminGuard === "notFound") {
+  if (effectiveAdminGuard === "notFound") {
     return (
       <div style={{ padding: 24 }}>
         {pageHeading}
@@ -550,21 +638,36 @@ const BillingDashboardPage: React.FC = () => {
     )
   }
 
+  // Keep the tabs visible while resolving the connection and on servers
+  // without billing. A pending OpenAPI probe still allows runtime reads.
+  const tabNotice = !serverUrl ? (
+    <p role="status">{t("settings:admin.resolvingConnection", "Resolving admin connection…")}</p>
+  ) : billingSupported === false ? (
+    <Alert variant="warning" title={t("settings:adminBilling.notFoundTitle", "Not available on this server")}>
+      {t(
+        "settings:adminBilling.notFoundBody",
+        "Billing endpoints are not enabled here. Billing applies to multi-user deployments with subscription management configured; single-user servers do not use it."
+      )}
+    </Alert>
+  ) : null
+
   const tabItems = [
     {
       key: "overview",
       label: t("settings:adminBilling.tabOverview", "Overview"),
-      children: <OverviewTab onGuardError={markAdminGuardFromError} />
+      children: tabNotice ?? <OverviewTab onGuardError={markAdminGuardFromError} />
     },
     {
       key: "subscriptions",
       label: t("settings:adminBilling.tabSubscriptions", "Subscriptions"),
-      children: <SubscriptionsTab onGuardError={markAdminGuardFromError} />
+      children: tabNotice ?? (
+        <SubscriptionsTab onGuardError={markAdminGuardFromError} connection={connection} />
+      )
     },
     {
       key: "events",
       label: t("settings:adminBilling.tabEvents", "Billing Events"),
-      children: <BillingEventsTab onGuardError={markAdminGuardFromError} />
+      children: tabNotice ?? <BillingEventsTab onGuardError={markAdminGuardFromError} />
     }
   ]
 

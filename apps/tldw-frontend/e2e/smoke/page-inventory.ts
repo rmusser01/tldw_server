@@ -23,6 +23,8 @@ export type PageCategory =
 export interface PageEntry {
   /** Route path */
   path: string
+  /** Metadata pattern for a concrete parameterized sample. */
+  metadataPath?: string
   /** Human-readable name */
   name: string
   /** Category for grouping */
@@ -80,24 +82,21 @@ const METADATA_CHILD_SMOKE_ROUTE_PATHS = new Set([
   "/admin/server"
 ])
 
-// Pages that graduated from EXTRA_PAGES into route metadata stay in the smoke
-// inventory (keyed off the extra-page list below) so registering metadata for
-// a page never silently removes its smoke coverage.
-const GRADUATED_SURFACE_EXCLUSIONS = new Set([
-  "legacy_alias",
-  "redirect",
-  "deprecated"
-])
+const DETAIL_SAMPLES: Record<string, string> = {
+  "/knowledge/shared/:shareToken": "/knowledge/shared/smoke-share",
+  "/knowledge/thread/:threadId": "/knowledge/thread/smoke-thread",
+  "/media-collections/:collectionId": "/media-collections/1",
+  "/presentation-studio/:projectId": "/presentation-studio/1",
+  "/share/:token": "/share/smoke-share",
+  "/sources/:sourceId": "/sources/1",
+  "/vn-play/sessions/:sessionId/generations": "/vn-play/sessions/1/generations"
+}
 
 const buildMetadataSmokePages = (
   extraPageEntryByPath: Map<string, PageEntry>
 ): PageEntry[] =>
   ROUTE_METADATA.filter(
     (metadata) =>
-      (isAuditedRootRoute(metadata.path) ||
-        METADATA_CHILD_SMOKE_ROUTE_PATHS.has(metadata.path) ||
-        (extraPageEntryByPath.has(metadata.path) &&
-          !GRADUATED_SURFACE_EXCLUSIONS.has(metadata.surface))) &&
       metadata.availability.includes("web") &&
       metadata.smoke !== "exclude"
   ).map((metadata) => {
@@ -110,7 +109,8 @@ const buildMetadataSmokePages = (
       ? extraPageEntryByPath.get(metadata.path)
       : undefined
     return {
-      path: metadata.path,
+      path: DETAIL_SAMPLES[metadata.path] ?? metadata.path,
+      ...(DETAIL_SAMPLES[metadata.path] ? { metadataPath: metadata.path } : {}),
       name: metadata.label,
       category: routeGroupToPageCategory(metadata.group),
       ...(extraEntry?.expectedTestId
@@ -133,7 +133,7 @@ const EXTRA_PAGES: PageEntry[] = [
   // Chat
   // ═══════════════════════════════════════════════════════════════════════════
   { path: "/chat", name: "Chat", category: "chat", expectedTestId: "chat-input" },
-  { path: "/chat/agent", name: "Agent Chat", category: "chat" },
+  { path: "/chat/agent", name: "Agent Chat (WebUI entry)", category: "chat" },
   { path: "/persona", name: "Persona Chat", category: "chat" },
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -210,8 +210,7 @@ const EXTRA_PAGES: PageEntry[] = [
   {
     path: "/claims-review",
     name: "Claims Review",
-    category: "workspace",
-    skip: "Legacy redirect alias covered by the route metadata contract."
+    category: "workspace"
   },
   { path: "/integrations", name: "Integrations", category: "workspace" },
   { path: "/scheduled-tasks", name: "Scheduled Tasks", category: "workspace" },

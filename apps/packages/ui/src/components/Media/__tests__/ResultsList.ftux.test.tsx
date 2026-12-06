@@ -37,6 +37,11 @@ describe("ResultsList FTUX", () => {
     expect(screen.getByText(/Get started/i)).toBeInTheDocument()
   })
 
+  it("places first-ingest guidance directly under the page heading", () => {
+    render(<ResultsList {...emptyProps} />)
+    expect(screen.getByRole("heading", { level: 2, name: /Get started/i })).toBeInTheDocument()
+  })
+
   it("has inline URL input and Ingest button", () => {
     render(<ResultsList {...emptyProps} />)
     expect(screen.getByPlaceholderText(/youtube/i)).toBeInTheDocument()
@@ -74,6 +79,11 @@ describe("ResultsList FTUX", () => {
 
   it("does not show tutorial when search query is present", () => {
     render(<ResultsList {...emptyProps} searchQuery="something" />)
+    expect(screen.queryByTestId("first-ingest-tutorial")).not.toBeInTheDocument()
+  })
+
+  it("keeps first-ingest instructions out of an existing library with no current rows", () => {
+    render(<ResultsList {...emptyProps} showFirstIngestTutorial={false} />)
     expect(screen.queryByTestId("first-ingest-tutorial")).not.toBeInTheDocument()
   })
 

@@ -43,6 +43,7 @@ import {
 import { useConnectionUxState } from "@/hooks/useConnectionState"
 import { useServerOnline } from "@/hooks/useServerOnline"
 import { useServerCapabilities } from "@/hooks/useServerCapabilities"
+import { useHomeMilestoneScope } from "@/hooks/useHomeMilestoneScope"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { usePersonaVisualRuntimeStore } from "@/store/persona-visual-runtime"
 import {
@@ -74,6 +75,7 @@ import {
   type SetupHandoffState,
   type SetupHandoffFocusRequest,
   type SetupLiveDetourState,
+  type SetupLiveAttempt,
   type SidepanelPersonaProps,
   DEFAULT_PERSONA_ID,
   buildTurnDetectionValuesFromSavedDefaults,
@@ -171,6 +173,7 @@ const SidepanelPersona = ({
   const isOnline = useServerOnline()
   const { uxState, hasCompletedFirstRun } = useConnectionUxState()
   const { capabilities, loading: capsLoading } = useServerCapabilities()
+  const accountScope = useHomeMilestoneScope()
   const isCompanionMode = mode === "companion"
   const routeTitle = isCompanionMode
     ? t("option:header.companion", "Companion")
@@ -190,6 +193,7 @@ const SidepanelPersona = ({
   const liveVoiceControllerRef = React.useRef<any>(null)
   const setupWizardAwaitingLiveResponseRef = React.useRef(false)
   const setupWizardLastLiveTextRef = React.useRef("")
+  const setupLiveAttemptRef = React.useRef<SetupLiveAttempt | null>(null)
 
   const [catalog, setCatalog] = React.useState<PersonaInfo[]>([])
   const [selectedPersonaId, setSelectedPersonaId] =
@@ -494,6 +498,7 @@ const SidepanelPersona = ({
     activeTabRef,
     setupWizardAwaitingLiveResponseRef,
     setupWizardLastLiveTextRef,
+    setupLiveAttemptRef,
   })
 
   // ── Analytics hook ──
@@ -540,6 +545,11 @@ const SidepanelPersona = ({
 
   // ── Live session hook ──
   const liveSession = usePersonaLiveSession({
+    historyScope:
+      isOnline && !capsLoading && capabilities?.hasPersona &&
+      (!isCompanionMode || (capabilities.hasPersonalization && capabilities.hasCompanion))
+        ? accountScope
+        : null,
     isCompanionMode,
     selectedPersonaId,
     setSelectedPersonaId,
@@ -587,6 +597,7 @@ const SidepanelPersona = ({
     setupLiveDetour: setupOrch.setupLiveDetour,
     setupWizardAwaitingLiveResponseRef,
     setupWizardLastLiveTextRef,
+    setupLiveAttemptRef,
     clearSetupStepError: setupOrch.clearSetupStepError,
     setPendingPlan,
     pendingPlan,
@@ -719,6 +730,8 @@ const SidepanelPersona = ({
     emitSetupAnalyticsEvent,
     liveVoiceController,
     personaId: String(livePersonaId || "").trim(),
+    setupPersonaId: selectedPersonaId,
+    activeSessionPersonaId,
     personaSetupWizardCurrentStep: setupOrch.personaSetupWizard.currentStep,
     personaSetupWizardIsSetupRequired: setupOrch.personaSetupWizard.isSetupRequired,
     resolvedApprovalSnapshot,
@@ -735,6 +748,8 @@ const SidepanelPersona = ({
     activeTabRef,
     setupWizardAwaitingLiveResponseRef,
     setupWizardLastLiveTextRef,
+    setupLiveAttemptRef,
+    wsRef,
   })
   handleIncomingPayloadRef.current = handleIncomingPayload
 
@@ -1018,7 +1033,7 @@ const SidepanelPersona = ({
     !capsLoading &&
     capabilities &&
     (!capabilities.hasPersona ||
-      (isCompanionMode && !capabilities.hasPersonalization))
+      (isCompanionMode && (!capabilities.hasPersonalization || !capabilities.hasCompanion)))
 
   const selectedPersonaName =
     selectedCatalogPersona?.name || t("sidepanel:persona.unnamedPersona", "Unnamed persona")
@@ -1029,7 +1044,7 @@ const SidepanelPersona = ({
   const routeHeader =
     shell === "sidepanel" ? (
       <div className="sticky min-h-14 bg-surface top-0 z-10">
-        <SidepanelHeaderSimple activeTitle={routeTitle} />
+        <SidepanelHeaderSimple activeTitle={routeTitle} heading={routeTitle} />
       </div>
     ) : (
       <div className="rounded-lg border border-border bg-surface px-4 py-3">
@@ -1694,6 +1709,9 @@ const SidepanelPersona = ({
     </div>
   ) : null
 
+  const stateWritePending = Boolean(
+    stateDocs.personaStateSaving || stateDocs.restoringStateEntryId || stateDocs.archivingStateEntryId
+  )
   const stateDocsCard = (
     <div className="rounded-lg border border-border bg-surface p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1753,7 +1771,7 @@ const SidepanelPersona = ({
               data-testid="persona-state-load-button"
               size="small"
               loading={stateDocs.personaStateLoading}
-              disabled={!connected || stateDocs.personaStateSaving}
+              disabled={!connected || stateWritePending}
               onClick={() => {
                 void stateDocs.loadPersonaStateDocs()
               }}
@@ -1765,7 +1783,7 @@ const SidepanelPersona = ({
               size="small"
               type="primary"
               loading={stateDocs.personaStateSaving}
-              disabled={!connected || !stateDocs.hasUnsavedPersonaStateChanges}
+              disabled={!connected || stateWritePending || !stateDocs.hasUnsavedPersonaStateChanges}
               onClick={() => {
                 void stateDocs.savePersonaStateDocs()
               }}
@@ -1775,7 +1793,7 @@ const SidepanelPersona = ({
             <Button
               data-testid="persona-state-revert-button"
               size="small"
-              disabled={!stateDocs.hasUnsavedPersonaStateChanges || stateDocs.personaStateSaving}
+              disabled={!stateDocs.hasUnsavedPersonaStateChanges || stateWritePending}
               onClick={stateDocs.revertPersonaStateDraft}
             >
               {t("sidepanel:persona.stateRevert", "Revert")}
@@ -1840,7 +1858,7 @@ const SidepanelPersona = ({
                     <Button
                       data-testid={`persona-state-restore-${entry.entry_id}`}
                       size="small"
-                      disabled={entry.is_active === true}
+                      disabled={stateWritePending || entry.is_active === true}
                       loading={stateDocs.restoringStateEntryId === entry.entry_id}
                       onClick={() => {
                         void stateDocs.restorePersonaStateHistoryEntry(entry.entry_id)
@@ -1854,6 +1872,7 @@ const SidepanelPersona = ({
                         size="small"
                         danger
                         loading={stateDocs.archivingStateEntryId === entry.entry_id}
+                        disabled={stateWritePending}
                         onClick={() => {
                           void stateDocs.archivePersonaStateHistoryEntry(entry.entry_id)
                         }}
@@ -2025,7 +2044,7 @@ const SidepanelPersona = ({
             sendUserMessage()
           }}
         />
-        {capabilities?.hasPersonalization ? (
+        {capabilities?.hasPersonalization && capabilities?.hasCompanion ? (
           <Button
             data-testid="persona-save-checkin-button"
             disabled={!canSaveCompanionCheckIn}
@@ -2391,7 +2410,7 @@ const SidepanelPersona = ({
             }
             description={
               isCompanionMode
-                ? "This server does not currently advertise persona support for companion conversation."
+                ? "Companion conversation is unavailable on this server. Review the server's enabled features, then reconnect."
                 : t(
                     "sidepanel:persona.unavailableDescription",
                     "This server does not currently advertise persona support."
@@ -2441,7 +2460,7 @@ const SidepanelPersona = ({
                 <div>
                   {t(
                     "sidepanel:persona.buddyReviewSetupNotice",
-                    "Reviewing this Buddy session. Setup is still incomplete."
+                    "Reviewing this avatar session. Setup is still incomplete."
                   )}
                 </div>
                 <button

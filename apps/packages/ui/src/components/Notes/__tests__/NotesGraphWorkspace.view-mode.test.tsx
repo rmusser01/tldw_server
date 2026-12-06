@@ -115,7 +115,8 @@ const graph: NotesGraphResponse = {
   active_note_count: 8,
   all_notes_note_cap: 7,
   all_notes_eligible: false,
-  suggestions_authorized: true
+  suggestions_authorized: true,
+  manual_link_authorized: false
 }
 
 const baseWorkspaceState = () => ({
@@ -136,6 +137,18 @@ const baseWorkspaceState = () => ({
     "source_membership"
   ] as const),
   toggleEdgeType: vi.fn(),
+  semantic: {
+    enabled: false,
+    setEnabled: vi.fn(),
+    threshold: 0.75,
+    setThreshold: vi.fn(),
+    topK: 10,
+    maxTopK: 50,
+    setTopK: vi.fn(),
+    focusRequired: false,
+    reset: vi.fn()
+  },
+  semanticIndex: undefined,
   allNotes: { activeNoteCount: 8, effectiveNoteCap: 7, eligible: false },
   canExpand: true,
   expand: vi.fn(async () => graph),
@@ -377,10 +390,22 @@ describe("NotesGraphWorkspace first-class view mode", () => {
       onCreateNote
     })
 
-    expect(screen.getByTestId("notes-editor-empty-state")).toBeInTheDocument()
+    const empty = screen.getByTestId("notes-editor-empty-state")
+    expect(empty).toHaveAttribute("data-ds-component", "EmptyState")
+    expect(
+      within(empty).getByRole("heading", { name: "Select or create a note" })
+    ).toBeInTheDocument()
+    expect(
+      within(empty).getByText(
+        "Choose a note from the list to start editing, or create a new one."
+      )
+    ).toBeInTheDocument()
+    expect(
+      within(empty).getByText("Tip: Type [[ in a note to link to another note.")
+    ).toBeInTheDocument()
     expect(screen.queryByTestId("notes-graph-canvas")).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "Create note" }))
-    expect(onCreateNote).toHaveBeenCalled()
+    fireEvent.click(within(empty).getByRole("button", { name: "Create note" }))
+    expect(onCreateNote).toHaveBeenCalledTimes(1)
   })
 
   it("uses the server-reported non-default All notes cap and concise disabled reason", () => {

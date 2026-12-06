@@ -1,10 +1,14 @@
-import { retainKnowledgeNoteProvenance } from "@/utils/knowledge-note-provenance"
+import {
+  type KnowledgeNoteHead,
+  retainKnowledgeNoteProvenance,
+} from "@/utils/knowledge-note-provenance";
 import React from 'react'
 import type { MessageInstance } from 'antd/es/message/interface'
 import type { NoteListItem } from '@/components/Notes/notes-manager-types'
 import type {
   ExportFormat,
   ExportProgressState,
+  NotesPageFetchOptions,
 } from '../notes-manager-types'
 import {
   extractKeywords,
@@ -35,7 +39,16 @@ const EXPORT_PAGE_SIZE = 100
 const MAX_EXPORT_REQUESTS = 1000
 const EXPORT_PREFLIGHT_NOTE_THRESHOLD = MAX_EXPORT_REQUESTS * EXPORT_PAGE_SIZE
 
-type ExportPage = { items: any[]; total: number | null }
+type ExportNote = Omit<NoteListItem, "keywords"> &
+  KnowledgeNoteHead & {
+    keywords?: Array<string | { keyword?: string }>;
+  };
+type ExportResponse = {
+  items?: ExportNote[];
+  total?: unknown;
+  pagination?: { total?: unknown; total_items?: unknown };
+};
+type ExportPage = { items: ExportNote[]; total: number | null };
 
 type GatherResult = {
   arr: NoteListItem[]
@@ -47,20 +60,24 @@ type GatherResult = {
 }
 
 /** list_notes reports the library size as pagination.total (and a top-level total alias). */
-const readReportedTotal = (res: any): number | null => {
-  const raw = res?.pagination?.total ?? res?.total ?? res?.pagination?.total_items
-  if (raw == null) return null
-  const value = Number(raw)
-  return Number.isFinite(value) && value >= 0 ? value : null
-}
+const readReportedTotal = (
+  res: ExportResponse | ExportNote[],
+): number | null => {
+  if (Array.isArray(res)) return null;
+  const raw =
+    res?.pagination?.total ?? res?.total ?? res?.pagination?.total_items;
+  if (raw == null) return null;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? value : null;
+};
 
-const toExportNote = (n: any): NoteListItem => ({
+const toExportNote = (n: ExportNote): NoteListItem => ({
   id: n?.id,
   title: n?.title,
   content: retainKnowledgeNoteProvenance(String(n?.content || ""), n),
   updated_at: n?.updated_at,
-  keywords: extractKeywords(n)
-})
+  keywords: extractKeywords(n),
+});
 
 export interface UseNotesExportDeps {
   message: MessageInstance
@@ -79,7 +96,8 @@ export interface UseNotesExportDeps {
     toks: string[],
     page: number,
     pageSize: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: NotesPageFetchOptions
   ) => Promise<{ items: any[]; total: number }>
   /** From editor hook */
   originalMetadata?: Record<string, unknown> | null
@@ -162,7 +180,8 @@ export function useNotesExport(deps: UseNotesExportDeps) {
     const fetchPage = async (offset: number): Promise<ExportPage> => {
       if (isFiltered) {
         const page = offset / EXPORT_PAGE_SIZE + 1
-        const result = await fetchFilteredNotesRaw(q, toks, page, EXPORT_PAGE_SIZE, signal)
+        // An export reads notes, not match excerpts.
+        const result = await fetchFilteredNotesRaw(q, toks, page, EXPORT_PAGE_SIZE, signal, { includeSnippets: false })
         return { items: result.items, total: readReportedTotal(result) }
       }
       const { bgRequest } = await import('@/services/background-proxy')
@@ -172,14 +191,19 @@ export function useNotesExport(deps: UseNotesExportDeps) {
         offset: String(offset),
         include_keywords: 'true',
         sort_by: 'created_at',
-        sort_order: 'asc'
+        sort_order: 'asc',
+        legacy_aliases: 'false'
       })
-      const res = await bgRequest<any>({
+      const res = await bgRequest<ExportResponse | ExportNote[]>({
         path: `/api/v1/notes/?${params.toString()}` as `/${string}`,
-        method: 'GET' as any,
-        abortSignal: signal
-      })
-      const items = Array.isArray(res?.items) ? res.items : (Array.isArray(res) ? res : [])
+        method: "GET",
+        abortSignal: signal,
+      });
+      const items = Array.isArray(res)
+        ? res
+        : Array.isArray(res?.items)
+          ? res.items
+          : [];
       return { items, total: readReportedTotal(res) }
     }
 
@@ -421,7 +445,7 @@ export function useNotesExport(deps: UseNotesExportDeps) {
       )
       return
     }
-    const printWindow = window.open('', '_blank', 'noopener,noreferrer,width=1024,height=768')
+    const printWindow = window.open('', '_blank', 'width=1024,height=768')
     if (!printWindow) {
       message.error(
         t('option:notesSearch.notesPrintPopupError', {
@@ -430,6 +454,8 @@ export function useNotesExport(deps: UseNotesExportDeps) {
       )
       return
     }
+
+    printWindow.opener = null
 
     let printableHtml = ''
     if (selectedStudioState?.studio_document && !selectedStudioState.is_stale) {

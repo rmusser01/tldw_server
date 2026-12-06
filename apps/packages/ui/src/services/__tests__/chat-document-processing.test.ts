@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { UploadedFile } from "@/db/dexie/types"
 
@@ -54,6 +54,10 @@ const makeDeps = () => ({
 describe("chat document processing service", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
   })
 
   it("keeps add-to-chat chat scoped and does not create media ids", async () => {

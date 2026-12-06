@@ -7,6 +7,7 @@ import {
   Network,
   Plus,
   RefreshCw,
+  RotateCcw,
   SlidersHorizontal,
   ZoomIn,
   ZoomOut
@@ -14,6 +15,7 @@ import {
 import React from "react"
 import { useTranslation } from "react-i18next"
 
+import NotesGraphSettingsPopover from "./NotesGraphSettingsPopover"
 import type { NotesGraphLayout } from "./hooks/useNotesGraphWorkspace"
 
 type GraphSearchResult = { id: string; label: string }
@@ -27,7 +29,8 @@ type NotesGraphToolbarProps = {
   maxNodes: number
   maxNodeCap: number
   layout: NotesGraphLayout
-  scope: "focused" | "all"
+  /** "tag": a tag-filtered library graph, which is neither Focused nor All notes. */
+  scope: "focused" | "all" | "tag"
   allNotes: {
     activeNoteCount: number
     effectiveNoteCap: number
@@ -35,8 +38,16 @@ type NotesGraphToolbarProps = {
   }
   visibleEdgeTypes: ReadonlySet<NotesGraphEdgeType>
   showProvisional: boolean
+  semanticAvailable: boolean
+  semanticEnabled: boolean
+  semanticFocusRequired: boolean
+  semanticTopK: number
+  semanticMaxTopK: number
+  semanticThreshold: number
   canExpand: boolean
   isRefreshing: boolean
+  /** Graph filters (NL-11), shown after the scope buttons. */
+  filterControls?: React.ReactNode
   onSearchChange: (value: string) => void
   onViewModeChange: (mode: "canvas" | "relationships") => void
   onSelectSearchResult: (nodeId: string) => void
@@ -47,6 +58,10 @@ type NotesGraphToolbarProps = {
   onShowAllNotes: () => void
   onToggleEdgeType: (edgeType: NotesGraphEdgeType) => void
   onToggleProvisional: () => void
+  onSemanticEnabledChange: (enabled: boolean) => void
+  onSemanticTopKChange: (value: number) => void
+  onSemanticThresholdChange: (value: number) => void
+  onSemanticReset: () => void
   onFocusCurrent: () => void
   onExpand: () => void
   onRefresh: () => void
@@ -104,8 +119,15 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
   allNotes,
   visibleEdgeTypes,
   showProvisional,
+  semanticAvailable,
+  semanticEnabled,
+  semanticFocusRequired,
+  semanticTopK,
+  semanticMaxTopK,
+  semanticThreshold,
   canExpand,
   isRefreshing,
+  filterControls,
   onSearchChange,
   onViewModeChange,
   onSelectSearchResult,
@@ -116,6 +138,10 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
   onShowAllNotes,
   onToggleEdgeType,
   onToggleProvisional,
+  onSemanticEnabledChange,
+  onSemanticTopKChange,
+  onSemanticThresholdChange,
+  onSemanticReset,
   onFocusCurrent,
   onExpand,
   onRefresh,
@@ -192,72 +218,16 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
           ) : null}
         </div>
 
-        <label className="flex flex-col gap-1 text-xs text-text-muted">
-          {t("option:notesSearch.graphRadiusLabel", { defaultValue: "Radius" })}
-          <select
-            className="h-9 min-w-[76px] border border-border bg-bg px-2 text-sm text-text focus:ring-2 focus:ring-focus"
-            aria-label={t("option:notesSearch.graphRadiusAria", {
-              defaultValue: "Graph radius"
-            })}
-            value={radius}
-            onChange={(event) =>
-              onRadiusChange(Number(event.target.value) as 1 | 2)
-            }>
-            <option value={1}>1</option>
-            <option value={2}>2</option>
-          </select>
-        </label>
-
-        <label className="flex flex-col gap-1 text-xs text-text-muted">
-          {t("option:notesSearch.graphMaxNodesLabel", {
-            defaultValue: "Max nodes"
-          })}
-          <input
-            type="number"
-            className="h-9 w-[92px] border border-border bg-bg px-2 text-sm text-text focus:ring-2 focus:ring-focus"
-            aria-label={t("option:notesSearch.graphMaxNodesAria", {
-              defaultValue: "Maximum graph nodes"
-            })}
-            min={20}
-            max={maxNodeCap}
-            value={maxNodes}
-            onChange={(event) => onMaxNodesChange(Number(event.target.value))}
-          />
-        </label>
-
-        <label className="flex flex-col gap-1 text-xs text-text-muted">
-          {t("option:notesSearch.graphLayoutLabel", { defaultValue: "Layout" })}
-          <select
-            className="h-9 min-w-[112px] border border-border bg-bg px-2 text-sm text-text focus:ring-2 focus:ring-focus"
-            aria-label={t("option:notesSearch.graphLayoutAria", {
-              defaultValue: "Graph layout"
-            })}
-            value={layout}
-            onChange={(event) =>
-              onLayoutChange(event.target.value as NotesGraphLayout)
-            }>
-            <option value="dagre">
-              {t("option:notesSearch.graphLayoutOption.dagre", {
-                defaultValue: "Dagre"
-              })}
-            </option>
-            <option value="circle">
-              {t("option:notesSearch.graphLayoutOption.circle", {
-                defaultValue: "Circle"
-              })}
-            </option>
-            <option value="grid">
-              {t("option:notesSearch.graphLayoutOption.grid", {
-                defaultValue: "Grid"
-              })}
-            </option>
-            <option value="concentric">
-              {t("option:notesSearch.graphLayoutOption.concentric", {
-                defaultValue: "Concentric"
-              })}
-            </option>
-          </select>
-        </label>
+        <NotesGraphSettingsPopover
+          radius={radius}
+          maxNodes={maxNodes}
+          maxNodeCap={maxNodeCap}
+          layout={layout}
+          libraryScope={scope !== "focused"}
+          onRadiusChange={onRadiusChange}
+          onMaxNodesChange={onMaxNodesChange}
+          onLayoutChange={onLayoutChange}
+        />
 
         <div
           className="inline-flex h-9 border border-border"
@@ -285,6 +255,92 @@ const NotesGraphToolbar: React.FC<NotesGraphToolbarProps> = ({
             })}
           </button>
         </div>
+
+        {filterControls}
+
+        {semanticAvailable || semanticEnabled ? (
+          <fieldset className="flex min-h-11 min-w-0 flex-wrap items-end gap-2 border border-border bg-surface px-2 py-1">
+            <legend className="sr-only">
+              {t("option:notesSearch.graphSimilarContent", {
+                defaultValue: "Similar content"
+              })}
+            </legend>
+            <label className="flex h-9 items-center gap-2 whitespace-nowrap text-sm text-text">
+              <input
+                type="checkbox"
+                checked={semanticEnabled}
+                onChange={() => onSemanticEnabledChange(!semanticEnabled)}
+              />
+              {t("option:notesSearch.graphSimilarContent", {
+                defaultValue: "Similar content"
+              })}
+            </label>
+            {semanticEnabled ? (
+              <>
+                <label className="flex flex-col gap-0.5 text-xs text-text-muted">
+                  {t("option:notesSearch.graphSemanticNeighbors", {
+                    defaultValue: "Neighbors"
+                  })}
+                  <input
+                    type="number"
+                    className="h-8 w-[72px] border border-border bg-bg px-2 text-sm text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                    aria-label={t("option:notesSearch.graphSemanticNeighbors", {
+                      defaultValue: "Neighbors"
+                    })}
+                    min={1}
+                    max={semanticMaxTopK}
+                    value={semanticTopK}
+                    onChange={(event) =>
+                      onSemanticTopKChange(Number(event.target.value))
+                    }
+                  />
+                </label>
+                <label className="flex min-w-[168px] flex-1 flex-col gap-0.5 text-xs text-text-muted">
+                  <span className="flex items-center justify-between gap-2">
+                    {t("option:notesSearch.graphSemanticThreshold", {
+                      defaultValue: "Minimum passage similarity"
+                    })}
+                    <output className="font-mono text-text">
+                      {semanticThreshold.toFixed(2)}
+                    </output>
+                  </span>
+                  <input
+                    type="range"
+                    className="h-8 w-full min-w-[144px] accent-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                    aria-label={t("option:notesSearch.graphSemanticThreshold", {
+                      defaultValue: "Minimum passage similarity"
+                    })}
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={semanticThreshold}
+                    onChange={(event) =>
+                      onSemanticThresholdChange(Number(event.target.value))
+                    }
+                  />
+                </label>
+                <IconButton
+                  ariaLabel={t("option:notesSearch.graphSemanticReset", {
+                    defaultValue: "Reset Similar content controls"
+                  })}
+                  className={iconButtonClassName}
+                  onClick={onSemanticReset}>
+                  <RotateCcw size={iconSize} aria-hidden="true" />
+                </IconButton>
+              </>
+            ) : null}
+          </fieldset>
+        ) : null}
+
+        {semanticFocusRequired ? (
+          <p
+            className="min-h-9 min-w-0 flex-1 break-words px-2 py-2 text-xs text-warn"
+            role="status">
+            {t("option:notesSearch.graphSemanticFocusRequired", {
+              defaultValue: "Focus a Note to load similar content."
+            })}
+          </p>
+        ) : null}
 
         <IconButton
           ariaLabel={t("option:notesSearch.graphFocusCurrent", {

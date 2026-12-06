@@ -6,6 +6,7 @@
   "main": "index.ts",
   "types": "index.ts",
   "scripts": {
+    "typecheck": "NODE_OPTIONS=--max-old-space-size=8192 tsc --noEmit --project tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
@@ -21,15 +22,8 @@
     "test:watchlists:scale": "vitest run src/components/Option/Watchlists/shared/__tests__/scale-benchmark.test.ts src/components/Option/Watchlists/RunsTab/__tests__/runs-filter-fetch.test.ts src/components/Option/Watchlists/RunsTab/__tests__/run-notifications.test.ts src/components/Option/Watchlists/RunsTab/__tests__/RunsTab.advanced-filters.test.tsx src/components/Option/Watchlists/ItemsTab/__tests__/items-utils.performance.test.ts src/components/Option/Watchlists/ItemsTab/__tests__/ItemsTab.batch-controls.test.tsx src/components/Option/Watchlists/__tests__/WatchlistsPlaygroundPage.run-notifications.test.tsx --maxWorkers=1 --no-file-parallelism",
     "test:watchlists:typecheck": "vitest run src/components/Option/Watchlists/__tests__/watchlists-static-guard.typecheck.test.ts --maxWorkers=1 --no-file-parallelism",
     "verify:openapi": "node ../../extension/scripts/verify-openapi-client-paths.mjs",
-    "verify:design-system-state": "node scripts/verify-design-system-product-state.mjs"
-  },
-  "exports": {
-    ".": "./index.ts",
-    "./components/ui/state": "./src/components/ui/state/index.ts",
-    "./assets/tailwind.css": {
-      "style": "./src/assets/tailwind.css",
-      "default": "./src/assets/tailwind.css"
-    }
+    "verify:design-system-state": "node scripts/verify-design-system-product-state.mjs",
+    "report:design-system-drift": "node scripts/verify-design-system-drift.mjs"
   },
   "devDependencies": {
     "@testing-library/jest-dom": "^6.9.1",
@@ -40,10 +34,12 @@
     "@types/js-yaml": "^4.0.9",
     "@vitest/coverage-v8": "4.0.18",
     "axe-core": "^4.11.1",
-    "jsdom": "^28.1.0",
+    "jsdom": "28.1.0",
     "typescript": "^5.9.3",
     "vitest": "^4.0.16",
-    "@tldw/api-types": "workspace:*"
+    "@tldw/api-types": "workspace:*",
+    "postcss": "^8.5.6",
+    "tailwindcss": "^3.4.19"
   },
   "dependencies": {
     "@noble/hashes": "2.0.1",
@@ -76,7 +72,7 @@
     "html2canvas": "^1.0.0",
     "i18next": "^25.0.0",
     "i18next-icu": "^2.4.1",
-    "katex": "^0.16.0",
+    "katex": "^0.19.1",
     "lucide-react": ">=0.561.0 <0.563.0",
     "marked": "^17.0.1",
     "mermaid": "^11.12.2",

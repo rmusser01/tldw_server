@@ -139,7 +139,7 @@ export const WorldBooksManager: React.FC = () => {
     }, 0)
   }, [])
 
-  const { data, status } = useQuery({
+  const { data, status, error: worldBooksError, refetch: refetchWorldBooks, isFetching: isFetchingWorldBooks } = useQuery({
     queryKey: ['tldw:listWorldBooks'],
     queryFn: async () => {
       await tldwClient.initialize()
@@ -164,9 +164,9 @@ export const WorldBooksManager: React.FC = () => {
     isError: charactersError
   } = useQuery({
     queryKey: ['tldw:listCharactersForWB'],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       await tldwClient.initialize()
-      return await tldwClient.listCharacters()
+      return tldwClient.listAllCharacters({ signal })
     },
     enabled: isOnline && attachmentsHydrationRequested
   })
@@ -177,13 +177,14 @@ export const WorldBooksManager: React.FC = () => {
     isError: attachmentRelationshipsError
   } = useQuery({
     queryKey: ['tldw:worldBookAttachments', (characters || []).map((c: any) => c.id).join(',')],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       if (!characters || characters.length === 0) return {}
       await tldwClient.initialize()
       const results: Array<{ character: any; books: any[] }> = []
-      for (const character of characters || []) {
+      for (const character of characters) {
+        signal.throwIfAborted()
         try {
-          const books = await tldwClient.listCharacterWorldBooks(character.id, true)
+          const books = await tldwClient.listCharacterWorldBooks(character.id, true, { signal })
           results.push({ character, books: books || [] })
         } catch (error) {
           if (isInaccessibleCharacterRelationship(error)) {
@@ -1286,6 +1287,22 @@ export const WorldBooksManager: React.FC = () => {
       )}
 
       {status === "pending" && <Skeleton active paragraph={{ rows: 6 }} />}
+
+      {status === "error" && (
+        <div role="alert">
+          <FeatureEmptyState
+            title={t("worldBooks.loadError.title", { defaultValue: "Unable to load world books" })}
+            description={worldBooksError instanceof Error
+              ? worldBooksError.message
+              : t("worldBooks.loadError.description", {
+                  defaultValue: "Could not load world books right now. Check your server connection and try again."
+                })}
+            primaryActionLabel={t("common:retry", "Retry")}
+            primaryDisabled={isFetchingWorldBooks}
+            onPrimaryAction={() => void refetchWorldBooks()}
+          />
+        </div>
+      )}
 
       {status === "success" && (
         Array.isArray(data) && data.length === 0 && !hasActiveListFilters ? (

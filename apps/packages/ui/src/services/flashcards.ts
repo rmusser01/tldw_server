@@ -150,6 +150,18 @@ export type StudyPackSourceSelection = {
   locator?: Record<string, unknown> | null
 }
 
+export type StudyPackMediaSectionsResponse = {
+  revision: string
+  max_generation_passes?: number
+  pass_chars?: number
+  sections: Array<{
+    index: number
+    title: string
+    character_count: number
+    generation_passes?: number
+  }>
+}
+
 export type StudyPackCreateJobRequest = {
   title: string
   workspace_id?: string | null
@@ -494,6 +506,17 @@ export type FlashcardListResponse = {
   total?: number | null
 }
 
+export type StudyPackDeckCardsResponse = FlashcardListResponse & {
+  chapters: Array<{
+    id: string
+    title: string
+    source_id: string
+    source_title?: string | null
+    card_count: number
+  }>
+  all_cards_count: number
+}
+
 export type FlashcardReviewRequest = {
   card_uuid: string
   rating: number // 0-5
@@ -611,6 +634,8 @@ export type FlashcardsImportApkgRequest = {
 export type DeckListParams = {
   workspace_id?: string | null
   include_workspace_items?: boolean | null
+  offset?: number
+  limit?: number
   signal?: AbortSignal
 }
 
@@ -683,18 +708,21 @@ export type FlashcardAnalyticsSummary = {
 
 // Decks
 export async function listDecks(options?: DeckListParams, requestOptions?: FlashcardsRequestOptions): Promise<Deck[]> {
+  const params = {
+    workspace_id: options?.workspace_id,
+    include_workspace_items: options?.include_workspace_items ?? false,
+    limit: options?.limit,
+    offset: options?.offset
+  }
   if (requestOptions?.requestScope) {
     return bgRequest<Deck[], AllowedPath, "GET">({
-      path: `/api/v1/flashcards/decks${buildQuery({ workspace_id: options?.workspace_id, include_workspace_items: options?.include_workspace_items ?? false })}` as AllowedPath,
+      path: `/api/v1/flashcards/decks${buildQuery(params)}` as AllowedPath,
       method: "GET",
       ...requestScopeFields(requestOptions.requestScope),
       abortSignal: requestOptions.signal ?? options?.signal
     })
   }
-  return await decksClient.list<Deck[]>({
-    workspace_id: options?.workspace_id,
-    include_workspace_items: options?.include_workspace_items ?? false
-  }, {
+  return await decksClient.list<Deck[]>(params, {
     abortSignal: options?.signal
   })
 }
@@ -720,20 +748,40 @@ export async function createDeck(
 export async function updateDeck(
   deck_id: number,
   input: DeckUpdate,
-  options?: { signal?: AbortSignal }
+  options?: FlashcardsRequestOptions
 ): Promise<Deck> {
+  if (options?.requestScope) {
+    return bgRequest<Deck, AllowedPath, "PATCH">({
+      path: `/api/v1/flashcards/decks/${deck_id}` as AllowedPath,
+      method: "PATCH",
+      ...requestScopeFields(options.requestScope),
+      body: input,
+      abortSignal: options.signal
+    })
+  }
   return await decksClient.update<Deck>(String(deck_id), input, {
     abortSignal: options?.signal
   })
 }
 
 // Flashcard templates
-export async function listFlashcardTemplates(options?: {
-  signal?: AbortSignal
-}): Promise<FlashcardTemplateListResponse> {
-  return await flashcardTemplatesClient.list<FlashcardTemplateListResponse>({}, {
-    abortSignal: options?.signal
-  })
+export async function listFlashcardTemplates(
+  options?: FlashcardsRequestOptions
+): Promise<FlashcardTemplateListResponse> {
+  if (options?.requestScope) {
+    return bgRequest<FlashcardTemplateListResponse, AllowedPath, "GET">({
+      path: "/api/v1/flashcards/templates",
+      method: "GET",
+      ...requestScopeFields(options.requestScope),
+      abortSignal: options.signal
+    })
+  }
+  return await flashcardTemplatesClient.list<FlashcardTemplateListResponse>(
+    {},
+    {
+      abortSignal: options?.signal
+    }
+  )
 }
 
 export async function getFlashcardTemplate(
@@ -947,7 +995,8 @@ export async function getNextReviewCard(
   params?: {
     workspace_id?: string | null
     include_workspace_items?: boolean | null
-  }
+  },
+  options?: FlashcardsRequestOptions
 ): Promise<FlashcardNextReviewResponse> {
   const query = buildQuery({
     deck_id,
@@ -956,7 +1005,9 @@ export async function getNextReviewCard(
   })
   return await bgRequest<FlashcardNextReviewResponse, AllowedPath, "GET">({
     path: `/api/v1/flashcards/review/next${query}` as AllowedPath,
-    method: "GET"
+    method: "GET",
+    ...requestScopeFields(options?.requestScope),
+    abortSignal: options?.signal
   })
 }
 
@@ -1154,6 +1205,28 @@ export async function createStudyPackJob(
     headers: { "Content-Type": "application/json" },
     body: sanitizeStudyPackRequest(request),
     abortSignal: options?.signal
+  })
+}
+
+export async function getStudyPackMediaSections(
+  mediaId: string,
+  options?: { signal?: AbortSignal }
+): Promise<StudyPackMediaSectionsResponse> {
+  return await bgRequest<StudyPackMediaSectionsResponse, AllowedPath, "GET">({
+    path: `/api/v1/flashcards/study-packs/media/${encodeURIComponent(mediaId)}/sections`,
+    method: "GET",
+    abortSignal: options?.signal
+  })
+}
+
+export async function getStudyPackDeckCards(
+  deckId: number,
+  { chapter_id, limit, offset, signal }: { chapter_id?: string; limit: number; offset: number; signal?: AbortSignal }
+): Promise<StudyPackDeckCardsResponse> {
+  return await bgRequest<StudyPackDeckCardsResponse, AllowedPath, "GET">({
+    path: `/api/v1/flashcards/study-packs/decks/${deckId}/cards${buildQuery({ chapter_id, limit, offset })}`,
+    method: "GET",
+    abortSignal: signal
   })
 }
 

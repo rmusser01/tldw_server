@@ -165,7 +165,7 @@ def _install_explicit_chat_capture(
 ) -> dict[str, Any]:
     """Capture a real chat-service boundary while forbidding server fallback."""
     from tldw_Server_API.app.core.Chat import chat_service
-    from tldw_Server_API.app.core.LLM_Calls import adapter_utils
+    from tldw_Server_API.app.core.LLM_Calls import adapter_utils, gateway
 
     def fail_server_fallback(*_args: Any, **_kwargs: Any) -> None:
         raise AssertionError("server credential fallback must not run")
@@ -179,7 +179,7 @@ def _install_explicit_chat_capture(
     )
 
     async def fake_chat_call(**kwargs: Any) -> Any:
-        provider, request, _internal = chat_service._build_adapter_request_from_chat_args(
+        provider, request, _internal = gateway._build_adapter_request_from_chat_args(
             kwargs
         )
         captured["provider"] = provider
@@ -197,7 +197,7 @@ def _install_blocking_sync_chat_adapter(
 ) -> tuple[threading.Event, threading.Event]:
     """Install a real sync-only adapter whose completion is event-gated."""
 
-    from tldw_Server_API.app.core.Chat import chat_service
+    from tldw_Server_API.app.core.LLM_Calls import gateway
 
     entered = threading.Event()
     release = threading.Event()
@@ -212,7 +212,7 @@ def _install_blocking_sync_chat_adapter(
             return response
 
     monkeypatch.setattr(
-        chat_service,
+        gateway,
         "_get_llm_registry",
         lambda: SimpleNamespace(get_adapter=lambda _provider: BlockingSyncAdapter()),
     )
@@ -1093,6 +1093,12 @@ async def test_unified_legacy_sgl_error_result_preserves_fallback(
         "faithfulness": "faithfulness",
     }[stage]
     metadata = result.metadata.get(metadata_key, {})
+    if stage == "faithfulness":
+        # The legacy provider returns its error as text, which supplies no claim judgment.
+        assert metadata["failure_code"] == "invalid_model_output"
+        assert metadata["verification_available"] is False
+        assert metadata["faithfulness_score"] is None
+        return
     assert "failure_code" not in metadata  # nosec B101
     assert "verification_available" not in metadata  # nosec B101
 
@@ -4012,6 +4018,48 @@ async def test_runtime_bound_reranker_late_failure_does_not_mark_used(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("outputs", "score"),
+    [
+        (["malformed extraction"], None),
+        (['[]]'], None),
+        (['[] ["factual assertion"]'], None),
+        (['{"claims":[]}}'], None),
+        (['["Claim"]', '{"supported":true} {"supported":false}'], None),
+        (['["Claim"]', '{"supported":true}]'], None),
+        (['["Claim"]', "{}"], None),
+        (['["Claim"]', '{"supported":"false"}'], 0.0),
+        (['{"claims":[]}'], 1.0),
+        (['Here is my answer:\n```json\n[]\n```\nThat is all.'], 1.0),
+    ],
+)
+async def test_unified_faithfulness_publishes_only_valid_scores(
+    monkeypatch: pytest.MonkeyPatch, outputs: list[str], score: float | None,
+) -> None:
+    import tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib as sgl
+    from tldw_Server_API.app.core.Metrics import metrics_manager
+
+    responses = iter(outputs)
+    observations = []
+
+    def record_gauge(name: str, value: float, labels: dict[str, str]) -> None:
+        if name == "rag_eval_faithfulness_score":
+            observations.append((value, labels))
+
+    monkeypatch.setattr(sgl, "analyze", lambda **kwargs: next(responses))
+    monkeypatch.setattr(metrics_manager, "set_gauge", record_gauge)
+    result = await _run_unified_bound_sgl_stage(monkeypatch, "faithfulness", _RecordingCredentialRuntime())
+    recorded = result.metadata["faithfulness"]
+    assert recorded["faithfulness_score"] == score
+    if score is None:
+        assert recorded["verification_available"] is False
+        assert recorded["failure_code"] == "invalid_model_output"
+        assert observations == []
+    else:
+        assert observations == [(score, {"dataset": "online"})]
+
+
+@pytest.mark.asyncio
 async def test_faithfulness_propagate_errors_flag_preserves_legacy_default() -> None:
     class FailingLLM:
         async def generate(self, prompt: str) -> str:
@@ -4320,3 +4368,55 @@ async def test_unified_optional_sync_stage_owns_worker_until_actual_exit(
         "mark-used",
         "runtime-close",
     ]
+
+
+@pytest.mark.asyncio
+async def test_answer_generator_never_replaces_a_quota_refusal_with_a_fallback_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a credential runtime, a provider failure falls back to an extractive answer; a refusal does not (§4b)."""
+    from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
+
+    async def refused_chat_call(**kwargs: Any) -> None:  # noqa: ARG001
+        raise LLMQuotaExceededError(
+            category="llm_tokens_month", current=10, limit=10, message="Monthly LLM token limit reached", retry_after=60
+        )
+
+    import tldw_Server_API.app.core.Chat.chat_service as chat_service
+
+    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", refused_chat_call)
+
+    with pytest.raises(LLMQuotaExceededError):
+        await AnswerGenerator(provider="anthropic", model="claude-test").generate(query="question", context="evidence")
+
+
+@pytest.mark.parametrize(("stage", "metadata_key"), [("gap", "gap_analysis"), ("reranker", "reranking")])
+@pytest.mark.asyncio
+async def test_unified_optional_stage_degrades_when_llm_quota_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+    stage: str,
+    metadata_key: str,
+) -> None:
+    """A search with generation off, for a user over the LLM quota, returns its results with the stage degraded (§4a)."""
+    import tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib as sgl
+    from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
+
+    attempts: list[str] = []
+
+    def refused(*_args: Any, **_kwargs: Any) -> str:
+        """The provider call is refused; analyze() does not catch an HTTPException."""
+        attempts.append("refused")
+        raise LLMQuotaExceededError(
+            category="llm_tokens_month", current=0, limit=0, message="Monthly LLM token limit reached", retry_after=60
+        )
+
+    monkeypatch.setattr(sgl, "_dispatch_to_api", refused)
+    runtime = _RecordingCredentialRuntime()
+
+    result = await _run_unified_bound_sgl_stage(monkeypatch, stage, runtime)
+
+    assert attempts  # nosec B101 - the stage really called the provider
+    assert [doc["id"] for doc in result.documents] == [f"doc-{stage}"]  # nosec B101
+    assert result.metadata[metadata_key]["failure_code"] == "provider_unavailable"  # nosec B101
+    assert result.metadata[metadata_key]["verification_available"] is False  # nosec B101
+    assert runtime.marked == []  # nosec B101 - a refused call is not credential use

@@ -1,4 +1,12 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import type { NotesGraphResponse } from "@/services/note-graph-suggestions"
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within
+} from "@testing-library/react"
 import React from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -17,6 +25,7 @@ type CytoscapeTestEvent = {
 
 type CytoscapeTestElement = {
   data: Record<string, unknown>
+  classes?: string
   selectable?: boolean
 }
 
@@ -92,12 +101,45 @@ const { cyHandlers, mockCytoscapeFactory, mockCyInstance, resetCyState } =
     }
   })
 
+const translationState = vi.hoisted(() => ({ language: "en" }))
+
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (
       key: string,
       options?: string | { defaultValue?: string; [key: string]: unknown }
-    ) => (typeof options === "string" ? options : options?.defaultValue ?? key)
+    ) => {
+      const labels: Record<string, Record<string, string>> = {
+        en: {
+          "notesSearch.graphEdgeType.manual": "Manual link",
+          "notesSearch.graphEdgeType.wikilink": "Note link",
+          "notesSearch.graphEdgeType.backlink": "Backlink",
+          "notesSearch.graphEdgeType.semantic": "Similar content",
+          "notesSearch.graphPassageSimilarityShort": "passage similarity",
+          "notesSearch.graphSuggestions": "Suggestions"
+        },
+        fr: {
+          "notesSearch.graphEdgeType.manual": "Lien manuel",
+          "notesSearch.graphEdgeType.wikilink": "Lien de note",
+          "notesSearch.graphEdgeType.backlink": "Lien retour",
+          "notesSearch.graphEdgeType.semantic": "Contenu similaire",
+          "notesSearch.graphPassageSimilarityShort": "similarite de passage",
+          "notesSearch.graphSuggestions": "Suggestions FR"
+        }
+      }
+      return (
+        labels[translationState.language]?.[key] ??
+        (typeof options === "string" ? options : options?.defaultValue ?? key)
+      )
+    },
+    i18n: {
+      get resolvedLanguage() {
+        return translationState.language
+      },
+      get language() {
+        return translationState.language
+      }
+    }
   })
 }))
 
@@ -192,8 +234,9 @@ const graph = {
   radius_cap_applied: false,
   active_note_count: 2,
   all_notes_note_cap: 100,
-  all_notes_eligible: true
-}
+  all_notes_eligible: true,
+  manual_link_authorized: false
+} satisfies NotesGraphResponse
 
 const overlays = [
   {
@@ -218,6 +261,7 @@ describe("NotesGraphCanvas graph view", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     resetCyState()
+    translationState.language = "en"
   })
 
   it("preserves the Cytoscape lifecycle, readable labels, zoom, fit, and note selection", async () => {
@@ -242,9 +286,11 @@ describe("NotesGraphCanvas graph view", () => {
     const edgeElements = config.elements.filter(
       (element) => element.data.source && element.data.target
     )
-    expect(edgeElements.map((edge) => edge.data.displayLabel)).toEqual([
-      "Manual link",
-      "Note link"
+    expect(edgeElements).toHaveLength(1)
+    expect(edgeElements[0].data.displayLabel).toBe("Manual link · Note link")
+    expect(edgeElements[0].data.edgeIds).toEqual([
+      "edge:manual",
+      "edge:wikilink"
     ])
     expect(config.layout).toMatchObject({ name: "dagre", animate: false })
 
@@ -289,6 +335,143 @@ describe("NotesGraphCanvas graph view", () => {
     expect(mockCyInstance.destroy).toHaveBeenCalled()
   })
 
+  it("labels tag nodes and explains the node shapes (NL-14)", async () => {
+    render(
+      <NotesGraphCanvas
+        graph={graph}
+        layout="dagre"
+        focusNoteId="a"
+        selectedNodeId={null}
+        visibleEdgeTypes={new Set(["manual", "wikilink"])}
+        provisionalOverlays={[]}
+        showProvisional={false}
+        onSelectNode={vi.fn()}
+      />
+    )
+
+    await waitFor(() => expect(mockCytoscapeFactory).toHaveBeenCalled())
+    const config = mockCytoscapeFactory.mock.calls[0]?.[0]
+    const tagStyle = config.style.find(
+      (entry) => entry.selector === 'node[type="tag"]'
+    )
+    // Tag nodes were unlabelled squares; only the focused note had a name.
+    expect(tagStyle?.style.label).toBe("data(label)")
+
+    const legend = screen.getByTestId("notes-graph-node-legend")
+    expect(legend).toHaveAccessibleName("Node shapes")
+    expect(within(legend).getByText("Note")).toBeInTheDocument()
+    expect(within(legend).getByText("Tag")).toBeInTheDocument()
+    // This graph has no source nodes, so the legend does not list them.
+    expect(within(legend).queryByText("Source")).not.toBeInTheDocument()
+  })
+
+  it("labels links on hover or selection only, and hides them while panning, in a large graph (NL-11)", async () => {
+    const notes = Array.from({ length: 160 }, (_, index) => ({
+      ...graph.nodes[0],
+      id: `note:n${index}`,
+      label: `Note ${index}`
+    }))
+    const links = notes.slice(1).map((note, index) => ({
+      ...graph.edges[0],
+      id: `edge:${index}`,
+      source: "note:n0",
+      target: note.id
+    }))
+    render(
+      <NotesGraphCanvas
+        graph={{ ...graph, nodes: notes, edges: links }}
+        layout="concentric"
+        focusNoteId="n0"
+        selectedNodeId={null}
+        visibleEdgeTypes={new Set(["manual"])}
+        provisionalOverlays={[]}
+        showProvisional={false}
+        onSelectNode={vi.fn()}
+      />
+    )
+
+    await waitFor(() => expect(mockCytoscapeFactory).toHaveBeenCalled())
+    const config = mockCytoscapeFactory.mock.calls[0]?.[0] as CytoscapeTestConfig & {
+      hideEdgesOnViewport?: boolean
+    }
+    const edgeStyle = config.style.find((entry) => entry.selector === "edge")
+    const shownLabel = config.style.find(
+      (entry) => entry.selector === "edge.graph-label-hovered, edge:selected"
+    )
+    expect(edgeStyle?.style.label).toBe("")
+    expect(shownLabel?.style.label).toBe("data(displayLabel)")
+    expect(config.hideEdgesOnViewport).toBe(true)
+  })
+
+  it("never hands Cytoscape an edge whose ends it does not draw (NL-11 review)", async () => {
+    const orphanOverlay = {
+      edge: {
+        ...overlays[0].edge,
+        id: "suggestion-edge:orphan",
+        suggestionId: "orphan",
+        source: "note:hidden",
+        target: "note:b"
+      },
+      node: null
+    }
+    render(
+      <NotesGraphCanvas
+        graph={{
+          ...graph,
+          edges: [
+            ...graph.edges,
+            { ...graph.edges[0], id: "edge:dangling", target: "note:gone" }
+          ]
+        }}
+        layout="dagre"
+        focusNoteId="a"
+        selectedNodeId={null}
+        visibleEdgeTypes={new Set(["manual", "wikilink"])}
+        provisionalOverlays={[...overlays, orphanOverlay]}
+        showProvisional
+        onSelectNode={vi.fn()}
+      />
+    )
+
+    await waitFor(() => expect(mockCytoscapeFactory).toHaveBeenCalled())
+    const config = mockCytoscapeFactory.mock.calls[0]?.[0] as CytoscapeTestConfig
+    const nodeIds = new Set(
+      config.elements
+        .filter((element) => element.data.source === undefined)
+        .map((element) => String(element.data.id))
+    )
+    const edges = config.elements.filter((element) => element.data.source !== undefined)
+    expect(edges.length).toBeGreaterThan(0)
+    for (const edge of edges) {
+      expect(nodeIds.has(String(edge.data.source))).toBe(true)
+      expect(nodeIds.has(String(edge.data.target))).toBe(true)
+    }
+    expect(edges.map((edge) => edge.data.id)).toContain("suggestion-edge:s1")
+  })
+
+  it("keeps every link labelled in a small graph", async () => {
+    render(
+      <NotesGraphCanvas
+        graph={graph}
+        layout="dagre"
+        focusNoteId="a"
+        selectedNodeId={null}
+        visibleEdgeTypes={new Set(["manual", "wikilink"])}
+        provisionalOverlays={[]}
+        showProvisional={false}
+        onSelectNode={vi.fn()}
+      />
+    )
+
+    await waitFor(() => expect(mockCytoscapeFactory).toHaveBeenCalled())
+    const config = mockCytoscapeFactory.mock.calls[0]?.[0] as CytoscapeTestConfig & {
+      hideEdgesOnViewport?: boolean
+    }
+    const edgeStyle = config.style.find((entry) => entry.selector === "edge")
+    expect(edgeStyle?.style.label).toBe("data(displayLabel)")
+    expect(config.hideEdgesOnViewport).toBe(false)
+  })
+
   it("filters authoritative edges and renders provisional nodes and edges with non-color styling", async () => {
     render(
       <NotesGraphCanvas
@@ -306,7 +489,10 @@ describe("NotesGraphCanvas graph view", () => {
     await waitFor(() => expect(mockCytoscapeFactory).toHaveBeenCalled())
     const config = mockCytoscapeFactory.mock.calls[0]?.[0]
     const elementIds = config.elements.map((element) => element.data.id)
-    expect(elementIds).toContain("edge:manual")
+    const authoritativeEdge = config.elements.find(
+      (element) => element.data.edgeIds
+    )
+    expect(authoritativeEdge?.data.edgeIds).toEqual(["edge:manual"])
     expect(elementIds).not.toContain("edge:wikilink")
     expect(elementIds).toContain("suggestion-edge:s1")
     expect(elementIds).toContain("suggestion-node:s1")
@@ -514,6 +700,227 @@ describe("NotesGraphCanvas graph view", () => {
       "min-h-"
     )
   })
+
+  it("uses dotted semantic edges, preserves grouped identities, and shows a visible legend", async () => {
+    const semanticEdge = {
+      id: "edge:semantic",
+      source: "note:a",
+      target: "note:b",
+      type: "semantic" as const,
+      directed: false,
+      weight: 0.87,
+      label: null,
+      evidence: {
+        similarity: 0.87,
+        qualitative_band: "high" as const,
+        source_note_id: "note:a",
+        target_note_id: "note:b",
+        source_content_version: 4,
+        target_content_version: 6,
+        generation_id: "generation-a",
+        semantic_index_revision: 8,
+        configuration_revision: 5,
+        normalization_version: "normalize-v1",
+        chunker_version: "chunk-v1",
+        provider_label: "Local provider",
+        model_label: "Embedding model",
+        model_revision: null,
+        excerpt_pairs: []
+      }
+    }
+    render(
+      <NotesGraphCanvas
+        graph={{ ...graph, edges: [...graph.edges, semanticEdge] }}
+        layout="dagre"
+        focusNoteId="a"
+        selectedNodeId={null}
+        visibleEdgeTypes={new Set(["manual", "wikilink", "semantic"])}
+        provisionalOverlays={overlays}
+        showProvisional
+        onSelectNode={vi.fn()}
+        onSelectEdge={vi.fn()}
+      />
+    )
+
+    await waitFor(() => expect(mockCytoscapeFactory).toHaveBeenCalled())
+    const config = mockCytoscapeFactory.mock.calls[0]?.[0]
+    const grouped = config.elements.find(
+      (element) =>
+        element.data.source === "note:a" && element.data.target === "note:b"
+    )
+    expect(grouped?.data.edgeIds).toEqual([
+      "edge:manual",
+      "edge:wikilink",
+      "edge:semantic"
+    ])
+    expect(grouped?.data.edgeTypes).toEqual(["manual", "wikilink", "semantic"])
+    expect(grouped?.data.displayLabel).toContain("Manual link")
+    expect(grouped?.data.displayLabel).not.toContain("passage similarity")
+    expect(
+      config.style.find((entry) => entry.selector === "edge.semantic")?.style[
+        "line-style"
+      ]
+    ).toBe("dotted")
+    expect(
+      config.style.find((entry) => entry.selector === "edge.provisional")
+        ?.style["line-style"]
+    ).toBe("dashed")
+    expect(screen.getByTestId("notes-graph-edge-legend")).toHaveTextContent(
+      /Saved links.*Similar content.*Suggestions/
+    )
+    expect(screen.getByTestId("notes-graph-edge-legend")).not.toHaveTextContent(
+      "Authoritative"
+    )
+  })
+
+  it("labels a standalone semantic edge with passage similarity", async () => {
+    const semantic = {
+      ...graph.edges[0],
+      id: "edge:semantic-only",
+      type: "semantic" as const,
+      weight: 0.875,
+      evidence: {
+        similarity: 0.875,
+        qualitative_band: "high" as const,
+        source_note_id: "note:a",
+        target_note_id: "note:b",
+        source_content_version: 1,
+        target_content_version: 1,
+        generation_id: "generation-a",
+        semantic_index_revision: 1,
+        configuration_revision: 1,
+        normalization_version: "normalize-v1",
+        chunker_version: "chunk-v1",
+        provider_label: "Provider",
+        model_label: "Model",
+        model_revision: null,
+        excerpt_pairs: []
+      }
+    }
+    render(
+      <NotesGraphCanvas
+        graph={{ ...graph, edges: [semantic] }}
+        layout="dagre"
+        focusNoteId="a"
+        selectedNodeId={null}
+        visibleEdgeTypes={new Set(["semantic"])}
+        provisionalOverlays={[]}
+        showProvisional={false}
+        onSelectNode={vi.fn()}
+        onSelectEdge={vi.fn()}
+      />
+    )
+    await waitFor(() => expect(mockCytoscapeFactory).toHaveBeenCalled())
+    expect(
+      mockCytoscapeFactory.mock.calls[0][0].elements[3].data.displayLabel
+    ).toBe("0.875 passage similarity")
+  })
+
+  it("groups backlinks with structural and semantic Note edges using structural precedence", async () => {
+    const semantic = {
+      ...graph.edges[0],
+      id: "edge:semantic",
+      type: "semantic" as const,
+      weight: 0.875,
+      evidence: {
+        similarity: 0.875,
+        qualitative_band: "high" as const,
+        source_note_id: "note:a",
+        target_note_id: "note:b",
+        source_content_version: 1,
+        target_content_version: 1,
+        generation_id: "generation-a",
+        semantic_index_revision: 1,
+        configuration_revision: 1,
+        normalization_version: "normalize-v1",
+        chunker_version: "chunk-v1",
+        provider_label: "Provider",
+        model_label: "Model",
+        model_revision: null,
+        excerpt_pairs: []
+      }
+    }
+    const backlink = {
+      ...graph.edges[0],
+      id: "edge:backlink",
+      source: "note:b",
+      target: "note:a",
+      type: "backlink" as const
+    }
+    render(
+      <NotesGraphCanvas
+        graph={{
+          ...graph,
+          edges: [graph.edges[1], backlink, semantic]
+        }}
+        layout="dagre"
+        focusNoteId="a"
+        selectedNodeId={null}
+        visibleEdgeTypes={new Set(["wikilink", "backlink", "semantic"])}
+        provisionalOverlays={[]}
+        showProvisional={false}
+        onSelectNode={vi.fn()}
+      />
+    )
+    await waitFor(() => expect(mockCytoscapeFactory).toHaveBeenCalled())
+
+    const edges = mockCytoscapeFactory.mock.calls[0][0].elements.filter(
+      (element) => element.data.edgeIds
+    )
+    expect(edges).toHaveLength(1)
+    expect(edges[0].data.edgeIds).toEqual([
+      "edge:wikilink",
+      "edge:backlink",
+      "edge:semantic"
+    ])
+    expect(edges[0].data.edgeTypes).toEqual([
+      "wikilink",
+      "backlink",
+      "semantic"
+    ])
+    expect(edges[0].classes).not.toBe("semantic")
+  })
+
+  it("rebuilds grouped labels from i18n when the language changes", async () => {
+    const { rerender } = render(
+      <NotesGraphCanvas
+        graph={graph}
+        layout="dagre"
+        focusNoteId="a"
+        selectedNodeId={null}
+        visibleEdgeTypes={new Set(["manual", "wikilink"])}
+        provisionalOverlays={[]}
+        showProvisional={false}
+        onSelectNode={vi.fn()}
+      />
+    )
+    await waitFor(() => expect(mockCytoscapeFactory).toHaveBeenCalledTimes(1))
+    expect(
+      mockCytoscapeFactory.mock.calls[0][0].elements.find(
+        (element) => element.data.edgeIds
+      )?.data.displayLabel
+    ).toBe("Manual link · Note link")
+
+    translationState.language = "fr"
+    rerender(
+      <NotesGraphCanvas
+        graph={graph}
+        layout="dagre"
+        focusNoteId="a"
+        selectedNodeId={null}
+        visibleEdgeTypes={new Set(["manual", "wikilink"])}
+        provisionalOverlays={[]}
+        showProvisional={false}
+        onSelectNode={vi.fn()}
+      />
+    )
+    await waitFor(() => expect(mockCytoscapeFactory).toHaveBeenCalledTimes(2))
+    expect(
+      mockCytoscapeFactory.mock.calls[1][0].elements.find(
+        (element) => element.data.edgeIds
+      )?.data.displayLabel
+    ).toBe("Lien manuel · Lien de note")
+  })
 })
 
 describe("NotesGraphToolbar controls", () => {
@@ -539,6 +946,12 @@ describe("NotesGraphToolbar controls", () => {
       "source_membership"
     ] as const),
     showProvisional: true,
+    semanticAvailable: true,
+    semanticEnabled: false,
+    semanticFocusRequired: false,
+    semanticTopK: 10,
+    semanticMaxTopK: 20,
+    semanticThreshold: 0.75,
     canExpand: true,
     isRefreshing: false,
     onSearchChange: vi.fn(),
@@ -551,6 +964,10 @@ describe("NotesGraphToolbar controls", () => {
     onShowAllNotes: vi.fn(),
     onToggleEdgeType: vi.fn(),
     onToggleProvisional: vi.fn(),
+    onSemanticEnabledChange: vi.fn(),
+    onSemanticTopKChange: vi.fn(),
+    onSemanticThresholdChange: vi.fn(),
+    onSemanticReset: vi.fn(),
     onFocusCurrent: vi.fn(),
     onExpand: vi.fn(),
     onRefresh: vi.fn(),
@@ -601,11 +1018,15 @@ describe("NotesGraphToolbar controls", () => {
   it("uses bounded radius, node-limit, layout, and edge-filter controls", () => {
     render(<NotesGraphToolbar {...toolbarProps} />)
 
-    fireEvent.change(screen.getByRole("combobox", { name: "Graph radius" }), {
-      target: { value: "2" }
-    })
+    fireEvent.click(screen.getByRole("button", { name: "Graph settings" }))
     fireEvent.change(
-      screen.getByRole("spinbutton", { name: "Maximum graph nodes" }),
+      screen.getByRole("combobox", { name: "Distance from focus note" }),
+      {
+        target: { value: "2" }
+      }
+    )
+    fireEvent.change(
+      screen.getByRole("spinbutton", { name: "Most items shown in the graph" }),
       {
         target: { value: "280" }
       }
@@ -639,6 +1060,69 @@ describe("NotesGraphToolbar controls", () => {
     expect(toolbarProps.onLayoutChange).toHaveBeenCalledWith("grid")
     expect(toolbarProps.onToggleEdgeType).toHaveBeenCalledWith("manual")
     expect(toolbarProps.onToggleProvisional).toHaveBeenCalled()
+  })
+
+  it("keeps distance, item limit and layout in a Graph settings popover with plain labels (NL-14)", () => {
+    render(<NotesGraphToolbar {...toolbarProps} />)
+
+    // Radius, Max nodes and Layout no longer sit inline in the toolbar.
+    expect(
+      screen.queryByRole("combobox", { name: "Graph layout" })
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText("Radius")).not.toBeInTheDocument()
+    expect(screen.queryByText("Max nodes")).not.toBeInTheDocument()
+
+    const settings = screen.getByRole("button", { name: "Graph settings" })
+    expect(settings).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(settings)
+    expect(settings).toHaveAttribute("aria-expanded", "true")
+
+    const panel = screen.getByRole("group", { name: "Graph settings" })
+    expect(settings).toHaveAttribute("aria-controls", panel.id)
+    expect(within(panel).getByText("Distance from focus")).toBeInTheDocument()
+    expect(within(panel).getByText("Most items shown")).toBeInTheDocument()
+    const distanceOptions = within(
+      within(panel).getByRole("combobox", { name: "Distance from focus note" })
+    ).getAllByRole("option")
+    expect(distanceOptions.map((option) => option.textContent)).toEqual([
+      "1 link away",
+      "2 links away"
+    ])
+    const layoutOptions = within(
+      within(panel).getByRole("combobox", { name: "Graph layout" })
+    ).getAllByRole("option")
+    expect(layoutOptions.map((option) => option.textContent)).toEqual([
+      "Tree",
+      "Circle",
+      "Grid",
+      "Rings"
+    ])
+
+    fireEvent.keyDown(panel, { key: "Escape" })
+    expect(settings).toHaveAttribute("aria-expanded", "false")
+    expect(
+      screen.queryByRole("group", { name: "Graph settings" })
+    ).not.toBeInTheDocument()
+    expect(settings).toHaveFocus()
+  })
+
+  it("closes Graph settings when focus moves out of it, not within it", () => {
+    render(<NotesGraphToolbar {...toolbarProps} />)
+    const settings = screen.getByRole("button", { name: "Graph settings" })
+    fireEvent.click(settings)
+    const panel = screen.getByRole("group", { name: "Graph settings" })
+    const layout = within(panel).getByRole("combobox", { name: "Graph layout" })
+    const distance = within(panel).getByRole("combobox", { name: "Distance from focus note" })
+
+    // Within the popover, and a blur with nowhere to go (a click on the panel), keep it open.
+    fireEvent.blur(layout, { relatedTarget: distance })
+    fireEvent.blur(layout, { relatedTarget: null })
+    expect(settings).toHaveAttribute("aria-expanded", "true")
+
+    // Tabbing on to the next toolbar control closes it.
+    fireEvent.blur(layout, { relatedTarget: screen.getByRole("button", { name: "Focused" }) })
+    expect(settings).toHaveAttribute("aria-expanded", "false")
+    expect(screen.queryByRole("group", { name: "Graph settings" })).not.toBeInTheDocument()
   })
 
   it("uses the semantic foreground token for the selected scope", () => {

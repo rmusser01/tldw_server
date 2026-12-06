@@ -23,7 +23,6 @@ Key Adaptations from Single-User:
 """
 
 import asyncio
-import base64
 import json
 import time
 from datetime import datetime
@@ -32,16 +31,17 @@ from typing import Any, Optional, Union
 
 from loguru import logger
 
-from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
-    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
-    ProviderCallCredentials,
-)
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
 from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
 from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call as chat_api_call
+from tldw_Server_API.app.core.Chat.response_processor import extract_text_from_content
 
 # Local imports
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+    PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
+    ProviderCallCredentials,
+)
 
 _DOCGEN_NONCRITICAL_EXCEPTIONS = (
     OSError,
@@ -137,7 +137,8 @@ class DocumentGeneratorService:
         self.db = db
         # Load external overrides from Prompts/chat if available
         try:
-            from tldw_Server_API.app.core.Utils.prompt_loader import load_prompt  # local import to avoid cycles
+            # local import to avoid cycles
+            from tldw_Server_API.app.core.Context_Integrity.prompt_loader import load_prompt
             overrides = {
                 DocumentType.TIMELINE: (load_prompt("chat", "timeline_system"), load_prompt("chat", "timeline_user")),
                 DocumentType.STUDY_GUIDE: (load_prompt("chat", "study_guide_system"), load_prompt("chat", "study_guide_user")),
@@ -361,12 +362,7 @@ class DocumentGeneratorService:
             List of message dictionaries suitable for prompt construction.
         """
         try:
-            raw_history = self.db.get_messages_for_conversation(
-                conversation_id,
-                limit,
-                0,
-                "DESC",
-            )
+            raw_history = self.db.message_store.get_recent_conversation_text(conversation_id, limit)
             raw_history = list(reversed(raw_history))
         except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
             logger.error(f"Failed to get conversation context: {exc}")
@@ -384,52 +380,10 @@ class DocumentGeneratorService:
             else:
                 role = "assistant"
 
-            msg_parts: list[dict[str, Any]] = []
-
-            text_content = db_msg.get("content") or ""
-            if text_content:
-                msg_parts.append({"type": "text", "text": text_content})
-
-            raw_images = db_msg.get("images") or []
-            if (not raw_images) and db_msg.get("image_data") and db_msg.get("image_mime_type"):
-                raw_images = [{
-                    "position": 0,
-                    "image_data": db_msg.get("image_data"),
-                    "image_mime_type": db_msg.get("image_mime_type"),
-                }]
-
-            for image_entry in raw_images:
-                try:
-                    img_bytes = image_entry.get("image_data")
-                    if isinstance(img_bytes, memoryview):
-                        img_bytes = img_bytes.tobytes()
-                    if not img_bytes:
-                        continue
-                    img_mime = (
-                        image_entry.get("image_mime_type")
-                        or db_msg.get("image_mime_type")
-                        or "image/png"
-                    )
-                    b64_img = base64.b64encode(img_bytes).decode("utf-8")
-                    msg_parts.append({
-                        "type": "image_url",
-                        "image_url": {"url": f"data:{img_mime};base64,{b64_img}"},
-                    })
-                except _DOCGEN_NONCRITICAL_EXCEPTIONS as img_err:
-                    logger.warning(
-                        'Error encoding image from history (msg_id {}): {}',
-                        db_msg.get("id"),
-                        img_err,
-                    )
-
-            if not msg_parts:
+            content = db_msg.get("content") or ("[Image attachment]" if db_msg["has_image"] else "")
+            if not content:
                 continue
-
-            message_entry: dict[str, Any] = {"role": role}
-            if len(msg_parts) == 1 and msg_parts[0].get("type") == "text":
-                message_entry["content"] = msg_parts[0].get("text", "")
-            else:
-                message_entry["content"] = msg_parts
+            message_entry = {"role": role, "content": content, "timestamp": db_msg["timestamp"]}
 
             if role == "assistant":
                 sender_name = (db_msg.get("sender") or "Assistant")
@@ -465,37 +419,50 @@ class DocumentGeneratorService:
         Returns:
             Formatted context string
         """
-        context_parts = []
+        if max_context_length <= 0:
+            return ""
 
-        # Add conversation history
+        rows = []
         for msg in messages:
-            role = msg.get('role', 'unknown')
-            content = msg.get('content', '')
-            timestamp = msg.get('timestamp', '')
+            role = msg.get("role", "unknown").upper()
+            timestamp = msg.get("timestamp")
+            if isinstance(timestamp, datetime):
+                timestamp = timestamp.isoformat()
+            prefix = f"[{timestamp}] {role}: " if timestamp else f"{role}: "
+            rows.append((prefix, extract_text_from_content(msg.get("content"))))
 
-            # Format timestamp if present
-            if timestamp:
-                try:
-                    dt = datetime.fromisoformat(timestamp)
-                    timestamp = dt.strftime("%Y-%m-%d %H:%M:%S")
-                except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-                    logger.debug(f"Timestamp parse failed in chat context: value={timestamp}, error={e}")
-
-            context_parts.append(f"[{timestamp}] {role.upper()}: {content}")
-
-        # Add specific message if provided
+        focus = ""
         if specific_message:
-            context_parts.append("\n--- SPECIFIC MESSAGE TO FOCUS ON ---")
-            context_parts.append(specific_message)
-            context_parts.append("--- END SPECIFIC MESSAGE ---\n")
+            # Preserve the latest event as well when a long focus could consume the budget.
+            focus_budget = max_context_length
+            if rows:
+                prefix, content = rows[-1]
+                focus_budget -= min(len(prefix) + len(content) + 1, max_context_length // 2)
+            label = "Focus: " if focus_budget > len("Focus: ") else ""
+            focus = label + specific_message[:focus_budget - len(label)]
 
-        # Join and truncate if necessary
-        context = "\n".join(context_parts)
-        if len(context) > max_context_length:
-            # Truncate from the beginning, keeping recent messages
-            context = "...[truncated]\n" + context[-max_context_length:]
+        remaining = max_context_length
+        if focus:
+            remaining -= len(focus) + 1  # Include the separator from history.
+        lines = []
+        for prefix, content in reversed(rows):
+            if remaining <= 0:
+                break
+            if len(prefix) + len(content) > remaining:
+                tail = remaining - len(prefix) - 1
+                if tail > 0:
+                    lines.append(prefix + "…" + content[-tail:])
+                elif not lines:
+                    lines.append(content[-remaining:])
+                break
+            line = prefix + content
+            lines.append(line)
+            remaining -= len(line) + 1
 
-        return context
+        lines.reverse()
+        if focus:
+            lines.append(focus)
+        return "\n".join(lines)
 
     def has_custom_prompt(self, document_type: DocumentType) -> bool:
         """Whether the user saved an active custom prompt for this document type."""
@@ -766,6 +733,7 @@ class DocumentGeneratorService:
             temperature=temperature,
             max_tokens=max_tokens,
             stream=stream,
+            llm_surface="chat.document_generation",
             app_config=app_config,
             credentials_resolved=credentials_resolved,
             **(

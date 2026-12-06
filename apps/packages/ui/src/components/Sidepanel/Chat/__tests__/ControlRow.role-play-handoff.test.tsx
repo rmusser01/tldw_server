@@ -1,5 +1,5 @@
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { ControlRow } from "../ControlRow"
@@ -40,6 +40,7 @@ type MockInputProps = React.InputHTMLAttributes<HTMLInputElement> & {
 }
 
 const mocks = vi.hoisted(() => ({
+  runtimeId: "review-extension" as string | undefined,
   selectedAssistant: {
     kind: "character",
     id: "char-review",
@@ -64,7 +65,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("wxt/browser", () => ({
   browser: {
     runtime: {
-      id: "review-extension",
+      get id() { return mocks.runtimeId },
       getURL: mocks.runtimeGetURL
     },
     tabs: {}
@@ -140,9 +141,15 @@ vi.mock("antd", () => {
   }
 })
 
-vi.mock("@tanstack/react-query", () => ({
-  useQuery: () => ({ data: [] })
-}))
+vi.mock("@tanstack/react-query", async (original) => {
+  const actual = await original<typeof import("@tanstack/react-query")>()
+  const queryClient = new actual.QueryClient()
+  return {
+    ...actual,
+    useQuery: () => ({ data: [] }),
+    useQueryClient: () => queryClient
+  }
+})
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -303,54 +310,13 @@ describe("ControlRow role-play handoff behavior", () => {
     expect(mocks.setSelectedAssistant).toHaveBeenCalledWith(null)
   })
 
-  it("uses the resolved extension URL when tabs.create is unavailable", () => {
-    render(<ControlRow {...defaultProps()} />)
-
-    const openFullApp = screen.getByTestId("chat-open-full-app")
-
-    expect(openFullApp).toHaveAccessibleDescription(
-      "Opens /chat in a new tab with the active role-play route. Use Continue in WebUI to carry a draft or page context."
-    )
-
-    fireEvent.click(openFullApp)
-
-    expect(mocks.runtimeGetURL).toHaveBeenCalledWith(
-      "/options.html#/chat?mode=character&characterId=char-review"
-    )
-    expect(window.open).toHaveBeenCalledWith(
-      "chrome-extension://review/options.html#/chat?mode=character&characterId=char-review",
-      "_blank"
-    )
-    expect(mocks.tabsCreate).not.toHaveBeenCalled()
+  it("offers the one Open in full page action for a character chat too", () => {
+    const open = vi.fn(async () => true)
+    render(<ControlRow {...defaultProps()} fullPage={{ label: "Open in full page", description: "Opens this chat in a new tab.", pending: false, disabled: false, disabledReason: null, webUi: null, target: "extension", open }} />)
+    fireEvent.click(screen.getByRole("button", { name: "Open in full page" }))
+    expect(open).toHaveBeenCalledOnce()
+    expect(screen.queryByTestId("chat-continue-in-webui")).toBeNull()
   })
-
-  it("uses tabs.create when the extension tab API is available", () => {
-    ;(browser as unknown as MutableBrowser).tabs.create = mocks.tabsCreate
-    render(<ControlRow {...defaultProps()} />)
-
-    fireEvent.click(screen.getByTestId("chat-open-full-app"))
-
-    expect(mocks.tabsCreate).toHaveBeenCalledWith({
-      url: "chrome-extension://review/options.html#/chat?mode=character&characterId=char-review"
-    })
-    expect(window.open).not.toHaveBeenCalled()
-  })
-})
-
-import { HistorySelectionContext, historySelectionExpansionPath, parseHistorySelectionHandoff } from "@/hooks/chat/useHistorySelection"
-it("keeps H1 full-page expansion distinct from the explicit WebUI draft handoff", async () => {
-  const reference = { profile_id: "p", client_session_id: "a", owner_key: "owner", conversation_id: "chat" }
-  const webui = vi.fn()
-  ;(browser as unknown as MutableBrowser).tabs.create = mocks.tabsCreate
-  render(<HistorySelectionContext.Provider value={{ reference, owner: { kind: "local" }, prepareExpansionPath: async () => historySelectionExpansionPath({ reference, owner: { kind: "local" } as any }) } as any}>
-    <ControlRow {...defaultProps()} onOpenChatInWebUi={webui} />
-  </HistorySelectionContext.Provider>)
-  fireEvent.click(screen.getByTestId("chat-open-full-app"))
-  await waitFor(() => expect(mocks.tabsCreate.mock.calls.at(-1)?.[0].url).toContain("historySelection="))
-  const url = mocks.tabsCreate.mock.calls.at(-1)![0].url
-  expect(url.startsWith("chrome-extension://review/options.html#/chat?")).toBe(true)
-  expect(parseHistorySelectionHandoff(url)).toEqual({ ...reference, owner_kind: "local" })
-  expect(webui).not.toHaveBeenCalled()
 })
 
 // Native UAT372 recorded floating hint paragraphs intercepting the model picker.
@@ -366,9 +332,15 @@ describe("ControlRow first-use guidance", () => {
     expect(
       screen.getAllByRole("button", { name: "Dismiss" })
     ).toHaveLength(1)
-    expect(screen.getByRole("status")).toHaveTextContent("Search your knowledge")
-    expect(screen.queryByText("More tools available")).not.toBeInTheDocument()
+    expect(screen.getByRole("status")).toHaveTextContent("Open Search & Context to find snippets")
+    expect(screen.queryByText(/are under More tools\./)).not.toBeInTheDocument()
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument()
+  })
+
+  // XS-15: the hint card is optional, so it renders in the dock's scrolling region.
+  it("puts the hint card in the dock's optional region when there is one", () => {
+    render(<form><div data-sidepanel-dock-optional data-testid="optional-region" /><ControlRow {...defaultProps()} /></form>)
+    expect(within(screen.getByTestId("optional-region")).getByRole("status")).toHaveTextContent("Open Search & Context to find snippets")
   })
 
   it("dismisses by keyboard without sending the form and returns focus to the feature", async () => {
@@ -381,14 +353,14 @@ describe("ControlRow first-use guidance", () => {
     await user.keyboard("{Enter}")
     expect(submit).not.toHaveBeenCalled()
     await waitFor(() => expect(
-      screen.getByRole("button", { name: "Open knowledge search" })
+      screen.getByRole("button", { name: "Search & Context" })
     ).toHaveFocus())
-    expect(screen.queryByText("Search your knowledge")).not.toBeInTheDocument()
-    expect(screen.getByText("More tools available")).toBeVisible()
+    expect(screen.queryByText(/Open Search & Context to find snippets/)).not.toBeInTheDocument()
+    expect(screen.getByText(/are under More tools\./)).toBeVisible()
     screen.getByRole("button", { name: "Dismiss" }).focus()
     await user.keyboard(" ")
     await waitFor(() => expect(
-      screen.getByRole("button", { name: "More tools" })
+      screen.getByRole("button", { name: "Tools" })
     ).toHaveFocus())
     expect(screen.queryByRole("button", { name: "Dismiss" })).not.toBeInTheDocument()
     expect(submit).not.toHaveBeenCalled()
@@ -401,8 +373,8 @@ describe("ControlRow first-use guidance", () => {
     await user.click(screen.getAllByRole("button", { name: "Dismiss" })[0])
     first.unmount()
     const second = render(<ControlRow {...defaultProps()} />)
-    expect(screen.queryByText("Search your knowledge")).not.toBeInTheDocument()
-    expect(screen.getByText("More tools available")).toBeVisible()
+    expect(screen.queryByText(/Open Search & Context to find snippets/)).not.toBeInTheDocument()
+    expect(screen.getByText(/are under More tools\./)).toBeVisible()
     await user.click(screen.getByRole("button", { name: "Dismiss" }))
     second.unmount()
     render(<ControlRow {...defaultProps()} />)
@@ -414,22 +386,33 @@ describe("ControlRow first-use guidance", () => {
     const user = userEvent.setup()
     const props = defaultProps()
     const view = render(<ControlRow {...props} isConnected={false} />)
-    expect(screen.queryByText("Search your knowledge")).not.toBeInTheDocument()
+    expect(screen.queryByText(/Open Search & Context to find snippets/)).not.toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: "Dismiss" }))
     expect(screen.queryByRole("button", { name: "Dismiss" })).not.toBeInTheDocument()
     view.rerender(<ControlRow {...props} isConnected />)
-    expect(screen.getByText("Search your knowledge")).toBeVisible()
-    expect(screen.queryByText("More tools available")).not.toBeInTheDocument()
+    expect(screen.getByText(/Open Search & Context to find snippets/)).toBeVisible()
+    expect(screen.queryByText(/are under More tools\./)).not.toBeInTheDocument()
   })
 
   it("preserves More tools Escape and trigger focus while a hint is visible", async () => {
     render(<ControlRow {...defaultProps()} />)
-    const more = screen.getByRole("button", { name: "More tools" })
+    const more = screen.getByRole("button", { name: "Tools" })
     fireEvent.click(more)
     expect(more).toHaveAttribute("aria-expanded", "true")
-    fireEvent.keyDown(screen.getByTestId("chat-open-full-app"), { key: "Escape" })
+    fireEvent.keyDown(screen.getByTestId("chat-quick-ingest"), { key: "Escape" })
     expect(more).toHaveAttribute("aria-expanded", "false")
     await waitFor(() => expect(more).toHaveFocus())
-    expect(screen.getByText("Search your knowledge")).toBeVisible()
+    expect(screen.getByText(/Open Search & Context to find snippets/)).toBeVisible()
   })
+})
+
+it("closes More and returns focus to it when Open in full page is chosen", async () => {
+  const open = vi.fn(async () => true)
+  render(<ControlRow {...defaultProps()} fullPage={{ label: "Open in full page", description: "Opens this chat in a new tab.", pending: false, disabled: false, disabledReason: null, webUi: null, target: "extension", open }} />)
+  const more = screen.getByRole("button", { name: "Tools" })
+  fireEvent.click(more)
+  fireEvent.click(screen.getByTestId("chat-open-full-app"))
+  expect(open).toHaveBeenCalledOnce()
+  expect(more).toHaveAttribute("aria-expanded", "false")
+  await waitFor(() => expect(more).toHaveFocus())
 })

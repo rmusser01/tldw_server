@@ -14,20 +14,23 @@ from unittest.mock import AsyncMock
 import anyio
 import httpx
 import pytest
-from cachetools import LRUCache
 from fastapi import Depends, FastAPI
 
 from tldw_Server_API.app.api.v1.API_Deps import ChaCha_Notes_DB_Deps as deps
 from tldw_Server_API.app.api.v1.API_Deps import auth_deps
 from tldw_Server_API.app.api.v1.endpoints import buddies, flashcards, notes
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+from tldw_Server_API.app.core.Character_Chat import chacha_db_provider
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha import runtime as runtime_module
+from tldw_Server_API.app.core.DB_Management.chacha import schema_sql
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (
     ChaChaOperationMiddleware,
     current_connection_state,
 )
-from tldw_Server_API.app.core.DB_Management.chacha.runtime import ChaChaRuntimeManager
+from tldw_Server_API.app.core.DB_Management.chacha.runtime import ChaChaRuntimeManager, get_chacha_runtime
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+from tldw_Server_API.app.core.Utils.app_services import app_services
 from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 
 pytestmark = pytest.mark.integration
@@ -44,7 +47,7 @@ def pg_http(request, pg_database_config, tmp_path, monkeypatch):
     import psycopg
     from psycopg.rows import dict_row
 
-    monkeypatch.setattr(CharactersRAGDB, "_NOTES_MOODBOARD_STUDIO_V61_POSTGRES_LOCK_TIMEOUT", "100ms")
+    monkeypatch.setattr(schema_sql, "_NOTES_MOODBOARD_STUDIO_V61_POSTGRES_LOCK_TIMEOUT", "100ms")
     backend = DatabaseBackendFactory.create_backend(pg_database_config)
     # A real cache rebuild must resolve the same official PostgreSQL database.
     from tldw_Server_API.app.core.DB_Management import ChaChaNotes_DB as chacha_module
@@ -56,7 +59,7 @@ def pg_http(request, pg_database_config, tmp_path, monkeypatch):
     db.add_character_card({"name": deps.DEFAULT_CHARACTER_NAME, "description": "Existing fixture"})
     populated = getattr(request, "param", False)
     if populated:
-        db.create_source_review_plan(
+        db.workspace_store.create_source_review_plan(
             title="HTTP due plan",
             starts_on="2020-01-01",
             timezone_name="UTC",
@@ -71,14 +74,12 @@ def pg_http(request, pg_database_config, tmp_path, monkeypatch):
     # checking, runtime admission, default maintenance and the HTTP dependency.
     owner_dir = tmp_path / "owner"
     monkeypatch.setattr(deps.DatabasePaths, "get_user_base_directory", staticmethod(lambda _user_id: owner_dir))
-    cache = LRUCache(maxsize=4)
+    runtime = ChaChaRuntimeManager(max_cached=4)
+    cache = runtime._instances
     cache[str(owner_dir)] = db
-    monkeypatch.setattr(deps, "_chacha_db_instances", cache)
-    monkeypatch.setattr(deps, "_CHACHA_RUNTIME", ChaChaRuntimeManager())
-    monkeypatch.setattr(deps, "_CHACHA_SHUTTING_DOWN", False)
-    monkeypatch.setattr(deps, "_chacha_default_char_tasks", set())
+    monkeypatch.setattr(app_services(), "chacha_runtime", runtime)
     executor = ThreadPoolExecutor(max_workers=1)
-    monkeypatch.setattr(deps, "_get_chacha_executor", lambda: executor)
+    monkeypatch.setattr(runtime, "executor", lambda: executor)
 
     observations = []
     checkouts = []
@@ -127,30 +128,18 @@ def pg_http(request, pg_database_config, tmp_path, monkeypatch):
 
     # Delegate all transaction cleanup. Observe only after reset/rollback, while
     # the checkout is still unavailable to a different operation. The observer
-    # must not borrow from this pool (the fallback publication holds its lock).
+    # must not borrow from this pool.
     pool = backend.get_pool()
-    if pool._use_psycopg_pool:
-        original_publish = pool._pool._add_to_pool
+    original_publish = pool._pool._add_to_pool
 
-        def publish(raw):
-            """Observe native psycopg reset, then delegate checkout publication."""
-            capture_handback(raw)
-            return original_publish(raw)
+    def publish(raw):
+        """Observe native psycopg reset, then delegate checkout publication."""
+        capture_handback(raw)
+        return original_publish(raw)
 
-        monkeypatch.setattr(pool._pool, "_add_to_pool", publish)
-    else:
-
-        class ObservedFreeList(list):
-            """Observe fallback handback after native rollback, before reuse."""
-
-            def append(self, raw):
-                """Snapshot the still-private checkout before publishing it."""
-                capture_handback(raw)
-                super().append(raw)
-
-        monkeypatch.setattr(pool, "_free", ObservedFreeList(pool._free))
+    monkeypatch.setattr(pool._pool, "_add_to_pool", publish)
     observe_database(db)
-    real_create_and_prepare = deps._create_and_prepare_db
+    real_create_and_prepare = chacha_db_provider.create_and_prepare_chacha_db
 
     def create_and_observe(user_id, client_id):
         """Retain real initialization and observe every rebuilt HTTP handle."""
@@ -158,7 +147,7 @@ def pg_http(request, pg_database_config, tmp_path, monkeypatch):
         observe_database(database)
         return database
 
-    monkeypatch.setattr(deps, "_create_and_prepare_db", create_and_observe)
+    monkeypatch.setattr(chacha_db_provider, "create_and_prepare_chacha_db", create_and_observe)
     app = FastAPI()
     app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(flashcards.router, prefix="/api/v1")
@@ -260,8 +249,8 @@ async def _run(f, operation):
             transport=httpx.ASGITransport(app=f.app, raise_app_exceptions=False), base_url="http://test"
         ) as client:
             await operation(client)
-        if deps._chacha_default_char_tasks:
-            await asyncio.gather(*tuple(deps._chacha_default_char_tasks))
+        if get_chacha_runtime()._tasks:
+            await asyncio.gather(*tuple(get_chacha_runtime()._tasks))
     finally:
         limiter.total_tokens = previous
 
@@ -348,7 +337,7 @@ def _replacement(f):
 def test_real_dependency_cache_rebuild_retains_official_postgres(pg_http, monkeypatch):
     """Health eviction must reopen the fixture database, preserving real HTTP cleanup."""
     f = pg_http
-    real_probe = deps.probe_chacha_connection
+    real_probe = runtime_module.probe_chacha_connection
     probed = []
     rebuilt = None
 
@@ -358,7 +347,7 @@ def test_real_dependency_cache_rebuild_retains_official_postgres(pg_http, monkey
             raise RuntimeError("Force the real dependency's cache-rebuild path")
         return real_probe(database)
 
-    monkeypatch.setattr(deps, "probe_chacha_connection", reject_first_probe)
+    monkeypatch.setattr(runtime_module, "probe_chacha_connection", reject_first_probe)
 
     async def operation(client):
         nonlocal rebuilt
@@ -431,7 +420,7 @@ def test_http_failure_handoff_and_child_work_release_their_owned_reads(pg_http, 
     @f.app.get("/probe/read")
     async def read(db: CharactersRAGDB = Depends(deps.get_chacha_db_for_user)):
         def perform_read():
-            rows, total = db.list_due_source_review_occurrences(now_utc="2026-09-17T00:00:00Z")
+            rows, total = db.workspace_store.list_due_source_review_occurrences(now_utc="2026-09-17T00:00:00Z")
             assert rows == [] and total == 0
 
         if mode == "sync-handoff":
@@ -478,7 +467,7 @@ def test_http_cleanup_survives_default_worker_reusing_endpoint_pid(pg_http, monk
     release = threading.Event()
     worker = {}
     endpoint = []
-    owned = deps._ensure_default_character_owned
+    owned = chacha_db_provider._ensure_default_character_owned
     original_execute = BackendCursorWrapper.execute
 
     def hold_worker(db):
@@ -496,7 +485,7 @@ def test_http_cleanup_survives_default_worker_reusing_endpoint_pid(pg_http, monk
             assert release.wait(5), "The cleanup assertion did not release maintenance"
         return result
 
-    monkeypatch.setattr(deps, "_ensure_default_character_owned", hold_worker)
+    monkeypatch.setattr(chacha_db_provider, "_ensure_default_character_owned", hold_worker)
     monkeypatch.setattr(BackendCursorWrapper, "execute", hold_read)
 
     @f.app.get("/probe/reuse")
@@ -586,7 +575,7 @@ def test_nested_accessor_keeps_request_instance_when_reprobe_would_evict(
     the caller's pending write (TASK-13412).
     """
     f = pg_http
-    real_probe = deps.probe_chacha_connection
+    real_probe = runtime_module.probe_chacha_connection
     probed: list[CharactersRAGDB] = []
 
     def fail_after_first_probe(database: CharactersRAGDB) -> None:
@@ -596,7 +585,7 @@ def test_nested_accessor_keeps_request_instance_when_reprobe_would_evict(
             raise RuntimeError("Emulate an expired mid-request health probe")
         return real_probe(database)
 
-    monkeypatch.setattr(deps, "probe_chacha_connection", fail_after_first_probe)
+    monkeypatch.setattr(runtime_module, "probe_chacha_connection", fail_after_first_probe)
 
     @f.app.post("/probe/nested-reprobe")
     async def nested_reprobe(
@@ -689,13 +678,13 @@ def test_detached_task_must_not_reuse_finished_http_owner(pg_http, independent_c
 
     @f.app.get("/probe/detached")
     async def detach(db: CharactersRAGDB = Depends(deps.get_chacha_db_for_user)):
-        db.list_due_source_review_occurrences(now_utc="2026-09-17T00:00:00Z")
+        db.workspace_store.list_due_source_review_occurrences(now_utc="2026-09-17T00:00:00Z")
 
         async def child():
             await release.wait()
             if independent_child:
                 with chacha_operation(independent=True):
-                    db.list_due_source_review_occurrences(now_utc="2026-09-17T00:00:00Z")
+                    db.workspace_store.list_due_source_review_occurrences(now_utc="2026-09-17T00:00:00Z")
             else:
                 with pytest.raises(ClosedChaChaOperationError):
                     db.get_note_by_id(f.note)
@@ -768,7 +757,7 @@ def test_http_owner_lives_through_stream_and_background_work(pg_http, failure):
         def read(phase):
             raw = db._get_thread_connection()
             raw_connections.append(raw)
-            db.list_due_source_review_occurrences(now_utc="2026-09-17T00:00:00Z")
+            db.workspace_store.list_due_source_review_occurrences(now_utc="2026-09-17T00:00:00Z")
             assert raw.info.transaction_status.name == "INTRANS"
             phases.append(phase)
 
@@ -808,7 +797,7 @@ def test_two_account_databases_have_separate_checkouts_and_visible_notes(pg_http
     monkeypatch.setattr(
         deps.DatabasePaths, "get_user_base_directory", staticmethod(lambda user_id: owner_dirs[int(user_id)])
     )
-    deps._chacha_db_instances[str(owner_dirs[2])] = other
+    get_chacha_runtime()._instances[str(owner_dirs[2])] = other
     raw_by_user = {}
 
     async def identity(request: Request):
@@ -861,7 +850,7 @@ def test_request_can_finalize_repeatedly_without_reusing_closed_owner(pg_http):
     @f.app.get("/probe/finish")
     async def finish(db: CharactersRAGDB = Depends(deps.get_chacha_db_for_user)):
         with chacha_operation() as owner:
-            db.list_due_source_review_occurrences(now_utc="2026-09-17T00:00:00Z")
+            db.workspace_store.list_due_source_review_occurrences(now_utc="2026-09-17T00:00:00Z")
             owner.close()
             owner.close()
             _assert_finished(f, "/probe/finish")
@@ -892,15 +881,15 @@ def test_real_initializer_and_default_worker_finish_independent_scopes(pg_http, 
         created.append(db)
         return db
 
-    monkeypatch.setattr(deps, "CharactersRAGDB", construct)
-    monkeypatch.setattr(deps, "_get_chacha_db_path_for_user", lambda _: f.tmp_path / "published.db")
-    published = deps._create_and_prepare_db(3, "3")
+    monkeypatch.setattr(chacha_db_provider, "CharactersRAGDB", construct)
+    monkeypatch.setattr(chacha_db_provider, "_get_chacha_db_path_for_user", lambda _: f.tmp_path / "published.db")
+    published = chacha_db_provider.create_and_prepare_chacha_db(3, "3")
     assert published is created[0]
     assert initialization_states[0] is not None
     assert initialization_states[0].conn is None
     # PostgreSQL intentionally skips the SQLite-only bundled visual seed.
     # Exercise the real default-character worker, which does use a checkout.
-    asyncio.run(deps._ensure_default_character_async(published, 3))
+    asyncio.run(chacha_db_provider._ensure_default_character_async(published, 3))
     _assert_finished(f, "default-worker")
     assert published._get_pinned_backend() is None
 
@@ -1158,8 +1147,8 @@ def test_retained_connection_cannot_rebind_a_new_cursor_after_return(pg_http, mo
         assert (await client.get("/probe/cursor-source")).status_code == 200
         if later_request:
             await asyncio.sleep(0)
-            if deps._chacha_default_char_tasks:
-                await asyncio.gather(*tuple(deps._chacha_default_char_tasks))
+            if get_chacha_runtime()._tasks:
+                await asyncio.gather(*tuple(get_chacha_runtime()._tasks))
             _prefer_returned_checkout(f, retained[0]._connection, monkeypatch)
             assert (await client.get("/probe/new-cursor")).json() == {"rejected": True}
         else:

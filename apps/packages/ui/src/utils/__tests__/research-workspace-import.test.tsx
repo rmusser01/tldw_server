@@ -1,3 +1,13 @@
+import { tldwClient, type TldwConfig } from "@/services/tldw/TldwApiClient";
+import { buildChatSurfaceScopeKeyFromConfig } from "@/services/chat-surface-scope"
+import { COOKIE_SESSION_CONFIG_KEY } from "@/services/tldw/browser-networking"
+import {
+  cancelRuntimeAuthBootstrapRecovery,
+  recoverRuntimeAuthBootstrap,
+  setRuntimeAuthBootstrapRecovery,
+} from "@/services/tldw/runtime-bootstrap-recovery"
+import type { WorkspaceNote } from "@/types/workspace"
+import type { ResearchWorkspacePrefill } from "../research-workspace-prefill"
 import type { BgRequestInit } from "@/services/background-proxy"
 import type { KnowledgeNoteProvenance } from "../knowledge-note-provenance"
 import {
@@ -8,17 +18,19 @@ import {
 import {
   act,
   fireEvent,
-  render,
+  render as renderUI,
   renderHook,
   screen,
   waitFor,
-} from "@testing-library/react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
-import { AnswerPanel } from "@/components/Option/KnowledgeQA/AnswerPanel"
-import { MediaKnowledgeActions } from "@/components/Review/MediaKnowledgeActions"
-import { DEFAULT_RAG_SETTINGS } from "@/services/rag/unified-rag"
-import { ResearchWorkspace } from "@/components/Option/ResearchWorkspace"
-import { useWorkspaceStore } from "@/store/workspace"
+  type RenderOptions,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router-dom";
+import { AnswerPanel } from "@/components/Option/KnowledgeQA/AnswerPanel";
+import { MediaKnowledgeActions } from "@/components/Review/MediaKnowledgeActions";
+import { DEFAULT_RAG_SETTINGS } from "@/services/rag/unified-rag";
+import { ResearchWorkspace } from "@/components/Option/ResearchWorkspace";
+import { flushWorkspacePersistence, useWorkspaceStore } from "@/store/workspace";
 import {
   buildKnowledgeQaWorkspacePrefill,
   consumeResearchWorkspacePrefill,
@@ -26,12 +38,32 @@ import {
 } from "../research-workspace-prefill"
 import { useResearchWorkspacePrefill } from "../use-research-workspace-prefill"
 
+type CanonicalNote = Omit<WorkspaceNote, "isDirty"> & {
+  id: string | number;
+  conversation_id?: string | null;
+};
+type StorageWatcher = (change: { newValue?: unknown }) => void
+
+// Match the router context supplied by the WebUI and extension shells.
+const render = (ui: React.ReactNode, options?: RenderOptions) =>
+  renderUI(ui, {
+    wrapper: ({ children }) => <MemoryRouter>{children}</MemoryRouter>,
+    ...options,
+  })
+
 const mocks = vi.hoisted(() => ({
+  migrationMessages: [] as string[],
   owner: "alice",
-  answerState: {} as any,
+  answerState: {} as Record<string, unknown>,
   navigate: vi.fn(),
   multiUser: false,
+  cookieSession: false,
+  configAvailable: true,
+  initialize: vi.fn(),
+  resolveScope: vi.fn(),
+  useMilestoneScope: vi.fn(),
   values: new Map<string, unknown>(),
+  storageWatchers: new Map<string, Set<StorageWatcher>>(),
   upload: vi.fn(),
   details: vi.fn(),
   request: vi.fn(),
@@ -39,28 +71,42 @@ const mocks = vi.hoisted(() => ({
   sourceNoteIds: new Set<string>(),
   persistent: true,
   writeError: false,
+  failCompletedCheckpoint: false,
   readGate: null as Promise<void> | null,
-}))
-vi.mock("@/services/chat-surface-scope", () => ({
-  buildChatSurfaceScopeKeyFromConfig: (
-    config: any,
-    options?: { userId?: string | number | null },
-  ) =>
-    config.serverUrl +
-    (config.authMode === "multi-user"
-      ? `:${options?.userId ?? (config.accessToken ? "user-a" : "anonymous")}`
-      : ""),
-}))
-vi.mock("@/utils/media-navigation-scope", () => ({
-  deriveScopedUserId: () => "user:single",
-}))
+}));
+vi.mock("@/services/chat-surface-scope", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/services/chat-surface-scope")>()
+  return {
+    ...actual,
+    buildChatSurfaceScopeKeyFromConfig: (
+      config: TldwConfig,
+      options?: { userId?: string | number | null },
+    ) => config.authSource === "cookie-session"
+      ? actual.buildChatSurfaceScopeKeyFromConfig(config, options)
+      : config.serverUrl + (config.authMode === "multi-user" ? `:${options?.userId ?? (config.accessToken ? "user-a" : "anonymous")}` : ""),
+  }
+})
+vi.mock("@/utils/media-navigation-scope", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/utils/media-navigation-scope")>()
+  return {
+    ...actual,
+    deriveScopedUserId: (config: Parameters<typeof actual.deriveScopedUserId>[0]) =>
+      mocks.cookieSession ? actual.deriveScopedUserId(config) : "user:single",
+  }
+})
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
-    getConfig: async () => ({
-      serverUrl: mocks.owner,
-      authMode: mocks.multiUser ? "multi-user" : "single-user",
-      accessToken: mocks.multiUser ? "synthetic-user-a" : undefined,
-    }),
+    getConfig: async () => {
+      if (!mocks.configAvailable) await mocks.initialize()
+      if (!mocks.configAvailable) return null
+      return {
+        serverUrl: mocks.owner,
+        authMode: mocks.multiUser ? "multi-user" : "single-user",
+        authSource: mocks.cookieSession ? "cookie-session" : "manual",
+        accessToken: mocks.multiUser ? "synthetic-user-a" : undefined,
+      }
+    },
+    initialize: mocks.initialize,
     uploadMedia: (...args: unknown[]) => mocks.upload(...args),
     getMediaDetails: (...args: unknown[]) => mocks.details(...args),
   },
@@ -76,41 +122,63 @@ vi.mock("@/services/service-prompts", () => ({
     scopeInvalidatedSignal: new AbortController().signal,
     release: () => {},
   }),
-  resolveServicePromptScope: async () => ({
-    config: {
-      serverUrl: mocks.owner,
-      authMode: mocks.multiUser ? "multi-user" : "single-user",
-    },
-    userId: mocks.multiUser ? "user-a" : null,
-  }),
+  resolveServicePromptScope: mocks.resolveScope,
 }))
+vi.mock("@/services/tldw/TldwAuth", () => ({
+  tldwAuth: {
+    getCurrentUser: async () => ({
+      id: mocks.multiUser ? "user-a" : "single-owner",
+      is_active: true,
+    }),
+  },
+}));
 vi.mock("@/utils/safe-storage", () => ({
   safeStorageSerde: { deserializer: (value: unknown) => value },
   createSafeStorage: () => ({
     get hasPersistentBackend() {
-      return mocks.persistent
+      return mocks.persistent;
     },
     get: async (key: string) => {
-      await mocks.readGate
-      return structuredClone(mocks.values.get(key))
+      await mocks.readGate;
+      return structuredClone(mocks.values.get(key));
+    },
+    getAll: async () => Object.fromEntries(mocks.values),
+    watch: (watchers: Record<string, StorageWatcher>) => {
+      for (const [key, listener] of Object.entries(watchers)) {
+        const listeners = mocks.storageWatchers.get(key) ?? new Set()
+        listeners.add(listener)
+        mocks.storageWatchers.set(key, listeners)
+      }
+    },
+    unwatch: (watchers: Record<string, StorageWatcher>) => {
+      for (const [key, listener] of Object.entries(watchers)) {
+        mocks.storageWatchers.get(key)?.delete(listener)
+      }
+    },
+    remove: async (key: string) => {
+      mocks.values.delete(key);
     },
     set: async (key: string, value: unknown) => {
-      if (mocks.writeError) throw new Error("storage full")
-      mocks.values.set(key, structuredClone(value))
+      if (mocks.writeError) throw new Error("storage full");
+      if (mocks.failCompletedCheckpoint &&
+        value && typeof value === "object" && "completed" in value && value.completed) {
+        throw new Error("Final checkpoint could not be written")
+      }
+      mocks.values.set(key, structuredClone(value));
     },
   }),
-}))
+}));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, options?: any) =>
+    t: (key: string, options?: string | { defaultValue?: string }) =>
       typeof options === "string" ? options : options?.defaultValue || key,
   }),
-}))
+}));
 vi.mock("@/components/Option/KnowledgeQA/KnowledgeQAProvider", () => ({
   useKnowledgeQA: () => mocks.answerState,
 }))
 vi.mock("@/hooks/useHomeMilestoneScope", () => ({
-  useHomeMilestoneScope: () => mocks.owner,
+  useHomeMilestoneScope: mocks.useMilestoneScope,
 }))
 vi.mock("@/hooks/useAntdMessage", () => ({
   useAntdMessage: () => ({ open: vi.fn(), error: vi.fn() }),
@@ -133,12 +201,12 @@ vi.mock("@/hooks/useFeatureFlags", () => ({
   useFeatureFlag: () => [true],
 }))
 vi.mock("@/services/background-proxy", () => ({
-  bgRequest: (request: any) =>
+  bgRequest: (request: BgRequestInit) =>
     request.method === "GET" &&
     mocks.sourceNoteIds.has(decodeURIComponent(request.path.split("/").at(-1)))
       ? mocks.sourceNoteRequest(request)
       : mocks.request(request),
-}))
+}));
 vi.mock("@/components/Option/ResearchWorkspace/WorkspaceHeader", () => ({
   WorkspaceHeader: () => null,
 }))
@@ -152,8 +220,11 @@ vi.mock("@/components/Option/ResearchWorkspace/StudioPane", () => ({
   StudioPane: () => null,
 }))
 vi.mock("@/components/Option/ResearchWorkspace/WorkspaceStatusBar", () => ({
-  WorkspaceStatusBar: () => null,
-}))
+  WorkspaceStatusBar: ({ statusMessages }: { statusMessages: string[] }) => {
+    mocks.migrationMessages = statusMessages;
+    return null;
+  },
+}));
 const payload = () =>
   buildKnowledgeQaWorkspacePrefill({
     threadId: "thread-1",
@@ -188,29 +259,79 @@ const payload = () =>
       },
       { id: "7", content: "Native excerpt", metadata: { source_type: "pdf" } },
     ],
-  })
+  });
+const setQuickstartCookie = () => {
+  mocks.cookieSession = true
+  mocks.owner = window.location.origin
+  const config: TldwConfig = {
+    serverUrl: mocks.owner,
+    authMode: "single-user",
+    authSource: "cookie-session",
+  }
+  return buildChatSurfaceScopeKeyFromConfig(config)
+}
+
+afterEach(() => {
+  cancelRuntimeAuthBootstrapRecovery()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
 beforeEach(() => {
-  mocks.navigate.mockReset()
-  mocks.persistent = true
-  mocks.multiUser = false
-  mocks.owner = "alice"
-  mocks.values.clear()
-  mocks.upload.mockReset()
-  mocks.details.mockReset()
-  mocks.request.mockReset().mockResolvedValue({})
-  mocks.sourceNoteIds.clear()
-  mocks.sourceNoteIds.add("note-uuid")
+  const tails = new Map<string, Promise<unknown>>();
+  vi.stubGlobal(
+    "navigator",
+    Object.create(window.navigator, {
+      locks: {
+        value: {
+          request: (key: string, operation: () => unknown) => {
+            const next = (tails.get(key) ?? Promise.resolve()).then(operation);
+            tails.set(
+              key,
+              next.catch(() => undefined),
+            );
+            return next;
+          },
+        },
+      },
+    }),
+  );
+  mocks.migrationMessages = [];
+  mocks.navigate.mockReset();
+  mocks.persistent = true;
+  mocks.multiUser = false;
+  mocks.cookieSession = false;
+  mocks.configAvailable = true
+  mocks.initialize.mockReset().mockResolvedValue(undefined)
+  mocks.storageWatchers.clear()
+  mocks.useMilestoneScope.mockReset().mockImplementation(() => mocks.owner)
+  mocks.resolveScope.mockReset().mockImplementation(async () => ({
+    scopeKey: mocks.multiUser ? `${mocks.owner}:user-a` : mocks.owner,
+    config: {
+      serverUrl: mocks.owner,
+      authMode: mocks.multiUser ? "multi-user" : "single-user",
+      authSource: mocks.cookieSession ? "cookie-session" : "manual",
+    },
+    userId: mocks.multiUser ? "user-a" : null,
+  }))
+  mocks.owner = "alice";
+  mocks.values.clear();
+  mocks.upload.mockReset();
+  mocks.details.mockReset();
+  mocks.request.mockReset().mockResolvedValue({});
+  mocks.sourceNoteIds.clear();
+  mocks.sourceNoteIds.add("note-uuid");
   mocks.sourceNoteRequest
     .mockReset()
-    .mockImplementation(async (request: any) => ({
+    .mockImplementation(async (request: BgRequestInit) => ({
       id: decodeURIComponent(request.path.split("/").at(-1)),
       title: "Field note",
       version: 4,
       deleted: false,
       content:
         "First excerpt\nSecond excerpt\nComplete note ending outside retrieved chunks.",
-    }))
+    }));
   mocks.writeError = false
+  mocks.failCompletedCheckpoint = false
   mocks.readGate = null
   localStorage.clear()
   useWorkspaceStore.setState({
@@ -235,6 +356,69 @@ const selectUnrelatedFolder = (sourceId: string) => {
   return folder.id
 }
 describe("mounted Knowledge research import", () => {
+  it.each([true, false])("opens an empty cookie-session workspace without an import error (verified=%s)", async (verified) => {
+    setQuickstartCookie()
+    mocks.configAvailable = verified
+    const view = renderHook(() => useResearchWorkspacePrefill("workspace-a", true, true))
+
+    await act(async () => {})
+    expect(view.result.current).toMatchObject({ attached: 0, pending: 0, failed: 0, error: null })
+    expect(mocks.request).not.toHaveBeenCalled()
+  })
+
+  it.each(["answer", "review"])("stores the %s handoff for the verified cookie session owner", async (sender) => {
+    const owner = setQuickstartCookie()
+    const { useHomeMilestoneScope } = await vi.importActual<typeof import("@/hooks/useHomeMilestoneScope")>(
+      "@/hooks/useHomeMilestoneScope",
+    )
+    mocks.useMilestoneScope.mockImplementation(useHomeMilestoneScope)
+    mocks.answerState = {
+      isAuthorityCurrent: () => true,
+      settings: { ...DEFAULT_RAG_SETTINGS },
+      answer: "An answer with local evidence.",
+      citations: [],
+      query: "What is supported?",
+      currentThreadId: "verified-thread",
+      messages: [],
+      results: [{ id: "7", content: "Evidence", metadata: { source_type: "pdf" } }],
+      scrollToSource: vi.fn(),
+    }
+    const caller = render(sender === "answer" ? <AnswerPanel /> : (
+      <MediaKnowledgeActions
+        items={[{ id: 7, title: "Stored source", type: "pdf" }]}
+        navigate={mocks.navigate}
+      />
+    ))
+    const button = screen.getByRole("button", {
+      name: sender === "answer" ? "Continue in Research Workspace" : "Research with this source",
+    })
+    await waitFor(() => expect(button).toBeEnabled())
+    fireEvent.click(button)
+
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith("/research-workspace"))
+    expect(await consumeResearchWorkspacePrefill(owner)).toMatchObject({ ownerScope: owner })
+    expect(await consumeResearchWorkspacePrefill("alice:stale-local-user")).toBeNull()
+    caller.unmount()
+  })
+
+  it("keeps a failed final checkpoint retryable if session verification then fails", async () => {
+    const owner = setQuickstartCookie()
+    const handoff = payload()
+    await queueResearchWorkspacePrefill(handoff, owner)
+    mocks.failCompletedCheckpoint = true
+    mocks.upload.mockResolvedValueOnce({ media_id: 101 }).mockResolvedValueOnce({ media_id: 102 })
+    const view = renderHook(() => useResearchWorkspacePrefill("workspace-a", true))
+    await waitFor(() => expect(view.result.current.error).toContain("could not be saved"))
+    expect((await consumeResearchWorkspacePrefill(owner))?.completed).not.toBe(true)
+
+    mocks.configAvailable = false
+    await act(async () => { await view.result.current.retry() })
+
+    expect(view.result.current.error).toContain("could not be saved")
+    expect((await consumeResearchWorkspacePrefill(owner))?.id).toBe(handoff.id)
+    expect(mocks.request).not.toHaveBeenCalled()
+  })
+
   it.each([false, true, "folder"])(
     "selects a note-only snapshot through actual workspace readiness polling unless selection changes (%s)",
     async (manuallySelected) => {
@@ -256,7 +440,7 @@ describe("mounted Knowledge research import", () => {
             finish = resolve
           }),
       )
-      const view = render(<ResearchWorkspace />)
+      const view = render(<ResearchWorkspace />, { wrapper: MemoryRouter })
       await waitFor(() =>
         expect(mocks.details).toHaveBeenCalledWith(
           101,
@@ -305,7 +489,7 @@ describe("mounted Knowledge research import", () => {
       await queueResearchWorkspacePrefill(handoff, "alice")
       mocks.upload.mockResolvedValue({ media_id: 101 })
       mocks.details.mockImplementation(() => new Promise(() => {}))
-      const first = render(<ResearchWorkspace />)
+      const first = render(<ResearchWorkspace />, { wrapper: MemoryRouter })
       await waitFor(async () =>
         expect(await consumeResearchWorkspacePrefill("alice")).toBeNull(),
       )
@@ -323,7 +507,7 @@ describe("mounted Knowledge research import", () => {
             finish = resolve
           }),
       )
-      const second = render(<ResearchWorkspace />)
+      const second = render(<ResearchWorkspace />, { wrapper: MemoryRouter })
       await waitFor(() => expect(finish).toBeTypeOf("function"))
       await act(async () => {
         finish({
@@ -522,6 +706,8 @@ describe("mounted Knowledge research import", () => {
       content: firstNote,
     })
     view.unmount()
+    // Persist writes are debounced; readers of persisted state flush first.
+    await flushWorkspacePersistence()
     const persisted = new Map(
       Array.from(
         { length: localStorage.length },
@@ -688,9 +874,64 @@ describe("mounted Knowledge research import", () => {
     expect(await consumeResearchWorkspacePrefill("alice")).toBeNull()
     reopened.unmount()
   })
-  it("includes the verified principal when matching credential-free request scopes", async () => {
-    mocks.multiUser = true
-    await queueResearchWorkspacePrefill(payload(), "alice:user-a")
+  it("imports a saved quickstart handoff when runtime auth can retry after backoff", async () => {
+    const owner = setQuickstartCookie()
+    await queueResearchWorkspacePrefill(payload(), owner)
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] })
+    mocks.configAvailable = false
+    const recover = vi.fn().mockResolvedValueOnce(undefined).mockImplementation(async () => {
+      mocks.configAvailable = true
+      cancelRuntimeAuthBootstrapRecovery()
+    })
+    setRuntimeAuthBootstrapRecovery(recover)
+    mocks.initialize.mockImplementation(recoverRuntimeAuthBootstrap)
+    mocks.upload
+      .mockResolvedValueOnce({ media_id: 101 })
+      .mockResolvedValueOnce({ media_id: 102 })
+
+    const view = renderHook(() =>
+      useResearchWorkspacePrefill("workspace-a", true),
+    )
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(recover).toHaveBeenCalledTimes(1)
+    expect(view.result.current.error).toBeNull()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100)
+      for (const listener of mocks.storageWatchers.get(COOKIE_SESSION_CONFIG_KEY) ?? []) listener({})
+      await vi.advanceTimersByTimeAsync(4_899)
+    })
+    expect(recover).toHaveBeenCalledTimes(1)
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(view.result.current.attached).toBe(3)
+    expect(view.result.current.error).toBeNull()
+    expect(mocks.upload).toHaveBeenCalledTimes(2)
+  })
+  it("imports a saved handoff when verified cookie config is published in the current tab", async () => {
+    const owner = setQuickstartCookie()
+    await queueResearchWorkspacePrefill(payload(), owner)
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    mocks.configAvailable = false
+    mocks.upload.mockResolvedValueOnce({ media_id: 101 }).mockResolvedValueOnce({ media_id: 102 })
+    const view = renderHook(() => useResearchWorkspacePrefill("workspace-a", true))
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+    expect(view.result.current.attached).toBe(0)
+    expect(view.result.current.error).toBeNull()
+
+    mocks.configAvailable = true
+    await act(async () => {
+      for (const listener of mocks.storageWatchers.get(COOKIE_SESSION_CONFIG_KEY) ?? []) {
+        listener({ newValue: { authMode: "single-user", authSource: "cookie-session" } })
+      }
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    expect(view.result.current.attached).toBe(3)
+  })
+  it.each([false, true])("imports a verified principal's handoff with a credential-free request scope (cookie=%s)", async (cookieSession) => {
+    mocks.multiUser = !cookieSession
+    const owner = cookieSession ? setQuickstartCookie() : "alice:user-a"
+    await queueResearchWorkspacePrefill(payload(), owner)
     mocks.upload
       .mockResolvedValueOnce({ media_id: 101 })
       .mockResolvedValueOnce({ media_id: 102 })
@@ -707,7 +948,7 @@ it.each([false, true])(
   "retains canonical Quick Notes and reused source evidence through reconcile and tombstoned reload (lost response=%s)",
   async (loseResponse) => {
     const { restoreMigratedResearchWorkspace } =
-      await import("@/components/Option/ResearchWorkspace/workspace-server-restore")
+      await import("@/services/workspace-server-restore")
     const { reconcileResearchWorkspaceServerState } =
       await import("@/components/Option/ResearchWorkspace/workspace-server-reconcile")
     localStorage.setItem(
@@ -740,10 +981,10 @@ it.each([false, true])(
       added_at: "2026-10-01T00:00:00Z",
       version: 1,
     }))
-    let canonical: any = null
+    let canonical: CanonicalNote = null;
     let droppedResponse = false
-    mocks.request.mockImplementation(async (request: any) => {
-      const { path, method, body, headers } = request
+    mocks.request.mockImplementation(async (request: BgRequestInit) => {
+      const { path, method, body, headers } = request;
       if (path === "/api/v1/notes/" && method === "POST") {
         canonical = {
           id: body.id,
@@ -752,30 +993,30 @@ it.each([false, true])(
           keywords: body.keywords.map((keyword: string) => ({ keyword })),
           conversation_id: body.conversation_id,
           version: 1,
-        }
+        };
         if (loseResponse && !droppedResponse) {
-          droppedResponse = true
-          throw new Error("response lost")
+          droppedResponse = true;
+          throw new Error("response lost");
         }
-        return canonical
+        return canonical;
       }
       if (path.startsWith("/api/v1/notes/search/"))
-        return { notes: canonical ? [canonical] : [] }
+        return { notes: canonical ? [canonical] : [] };
       if (path.startsWith("/api/v1/notes/")) {
         if (!canonical)
-          throw Object.assign(new Error("missing"), { status: 404 })
+          throw Object.assign(new Error("missing"), { status: 404 });
         if (method === "PUT") {
           if (headers?.["expected-version"] !== String(canonical.version))
             throw Object.assign(new Error("expected-version header required"), {
               status: 422,
-            })
+            });
           canonical = {
             ...canonical,
             ...body,
             version: canonical.version + 1,
-          }
+          };
         }
-        return canonical
+        return canonical;
       }
       if (path.endsWith("/context"))
         return {
@@ -783,9 +1024,9 @@ it.each([false, true])(
           workspace,
           sources: { items: serverSources },
           partial_errors: [],
-        }
-      return []
-    })
+        };
+      return [];
+    });
     const restore = () =>
       restoreMigratedResearchWorkspace({
         signal: new AbortController().signal,
@@ -922,24 +1163,27 @@ it.each(["edit", "clear", "owner", "workspace"])(
       }),
     )
     let finish!: () => void
-    let canonical: any = null
-    mocks.request.mockImplementation(async ({ method, body }: any) => {
-      if (method === "POST") {
-        canonical = {
-          id: body.id,
-          title: body.title,
-          content: body.content,
-          keywords: body.keywords.map((keyword: string) => ({ keyword })),
-          version: 1,
+    let canonical: CanonicalNote = null;
+    mocks.request.mockImplementation(
+      async ({ method, body }: BgRequestInit) => {
+        if (method === "POST") {
+          canonical = {
+            id: body.id,
+            title: body.title,
+            content: body.content,
+            keywords: body.keywords.map((keyword: string) => ({ keyword })),
+            version: 1,
+          };
+          await new Promise<void>((resolve) => {
+            finish = resolve;
+          });
+          return canonical;
         }
-        await new Promise<void>((resolve) => {
-          finish = resolve
-        })
-        return canonical
-      }
-      if (!canonical) throw Object.assign(new Error("missing"), { status: 404 })
-      return canonical
-    })
+        if (!canonical)
+          throw Object.assign(new Error("missing"), { status: 404 });
+        return canonical;
+      },
+    );
     const transfer = payload()
     transfer.sources = transfer.sources.slice(3)
     await queueResearchWorkspacePrefill(transfer)
@@ -999,7 +1243,7 @@ it("retains an existing canonical note's unsaved title and body when appending t
   useWorkspaceStore.getState().loadNote({ ...canonical, keywords: ["new"] })
   useWorkspaceStore.getState().updateNoteTitle("Unsaved title")
   useWorkspaceStore.getState().updateNoteContent("Unsaved body")
-  mocks.request.mockImplementation(async ({ method, body }: any) => {
+  mocks.request.mockImplementation(async ({ method, body }: BgRequestInit) => {
     if (method === "PUT")
       canonical = {
         ...canonical,
@@ -1007,9 +1251,9 @@ it("retains an existing canonical note's unsaved title and body when appending t
         content: body.content,
         keywords: body.keywords.map((keyword: string) => ({ keyword })),
         version: 2,
-      }
-    return canonical
-  })
+      };
+    return canonical;
+  });
   const transfer = payload()
   transfer.sources = transfer.sources.slice(3)
   await queueResearchWorkspacePrefill(transfer)
@@ -1044,35 +1288,38 @@ it.each([
         contentRetained: false,
       }),
     )
-    let canonical: any = null
+    let canonical: CanonicalNote = null;
     let finishRetry!: () => void
-    mocks.request.mockImplementation(async ({ method, body }: any) => {
-      if (method === "POST") {
-        canonical = {
-          id: body.id,
-          title: body.title,
-          content: body.content,
-          keywords: body.keywords.map((keyword: string) => ({ keyword })),
-          version: 1,
+    mocks.request.mockImplementation(
+      async ({ method, body }: BgRequestInit) => {
+        if (method === "POST") {
+          canonical = {
+            id: body.id,
+            title: body.title,
+            content: body.content,
+            keywords: body.keywords.map((keyword: string) => ({ keyword })),
+            version: 1,
+          };
+          if (failure === "lost response")
+            throw new Error("response lost after commit");
         }
-        if (failure === "lost response")
-          throw new Error("response lost after commit")
-      }
-      if (method === "PUT") {
-        canonical = {
-          ...canonical,
-          title: body.title,
-          content: body.content,
-          keywords: body.keywords.map((keyword: string) => ({ keyword })),
-          version: 2,
+        if (method === "PUT") {
+          canonical = {
+            ...canonical,
+            title: body.title,
+            content: body.content,
+            keywords: body.keywords.map((keyword: string) => ({ keyword })),
+            version: 2,
+          };
+          await new Promise<void>((resolve) => {
+            finishRetry = resolve;
+          });
         }
-        await new Promise<void>((resolve) => {
-          finishRetry = resolve
-        })
-      }
-      if (!canonical) throw Object.assign(new Error("missing"), { status: 404 })
-      return canonical
-    })
+        if (!canonical)
+          throw Object.assign(new Error("missing"), { status: 404 });
+        return canonical;
+      },
+    );
     mocks.upload
       .mockResolvedValueOnce({ id: 101 })
       .mockRejectedValueOnce(new Error("offline"))
@@ -1148,7 +1395,7 @@ it.each(["unchanged", "edited", "replaced", "cleared", "unversioned"] as const)(
   "acknowledges a restored legacy numeric note only while owned (%s) and saves its canonical UUID",
   async (change) => {
     const { restoreMigratedResearchWorkspace } =
-      await import("@/components/Option/ResearchWorkspace/workspace-server-restore")
+      await import("@/services/workspace-server-restore")
     const { QuickNotesSection } =
       await import("@/components/Option/ResearchWorkspace/StudioPane/QuickNotesSection")
     localStorage.setItem(
@@ -1162,10 +1409,10 @@ it.each(["unchanged", "edited", "replaced", "cleared", "unversioned"] as const)(
         deletedAt: "2026-10-03T00:00:00Z",
       }),
     )
-    let canonical: any = null
+    let canonical: CanonicalNote = null;
     let finishCreate!: () => void
-    mocks.request.mockImplementation(async (request: any) => {
-      const { path, method, body, headers } = request
+    mocks.request.mockImplementation(async (request: BgRequestInit) => {
+      const { path, method, body, headers } = request;
       if (path === "/api/v1/workspaces/workspace-a/context")
         return {
           workspace_id: "workspace-a",
@@ -1177,7 +1424,7 @@ it.each(["unchanged", "edited", "replaced", "cleared", "unversioned"] as const)(
           },
           sources: { items: [] },
           partial_errors: [],
-        }
+        };
       if (path === "/api/v1/workspaces/workspace-a/notes")
         return [
           {
@@ -1190,7 +1437,7 @@ it.each(["unchanged", "edited", "replaced", "cleared", "unversioned"] as const)(
             created_at: "2026-10-01T00:00:00Z",
             last_modified: "2026-10-01T00:00:00Z",
           },
-        ]
+        ];
       if (path === "/api/v1/notes/" && method === "POST") {
         canonical = {
           id: body.id,
@@ -1198,37 +1445,37 @@ it.each(["unchanged", "edited", "replaced", "cleared", "unversioned"] as const)(
           content: body.content,
           keywords: body.keywords.map((keyword: string) => ({ keyword })),
           version: 1,
-        }
+        };
         await new Promise<void>((resolve) => {
-          finishCreate = resolve
-        })
-        return canonical
+          finishCreate = resolve;
+        });
+        return canonical;
       }
-      if (path.startsWith("/api/v1/notes/search/")) return { notes: [] }
-      if (path.startsWith("/api/v1/notes/keywords/")) return []
+      if (path.startsWith("/api/v1/notes/search/")) return { notes: [] };
+      if (path.startsWith("/api/v1/notes/keywords/")) return [];
       if (path.startsWith("/api/v1/notes/")) {
         if (
           !canonical ||
           path.split("?")[0] !== `/api/v1/notes/${canonical.id}`
         )
-          throw Object.assign(new Error("missing"), { status: 404 })
+          throw Object.assign(new Error("missing"), { status: 404 });
         if (method === "PUT") {
           if (headers?.["expected-version"] !== String(canonical.version))
             throw Object.assign(new Error("expected-version header required"), {
               status: 422,
-            })
+            });
           canonical = {
             ...canonical,
             title: body.title,
             content: body.content,
             keywords: body.keywords.map((keyword: string) => ({ keyword })),
             version: canonical.version + 1,
-          }
+          };
         }
-        return canonical
+        return canonical;
       }
-      return []
-    })
+      return [];
+    });
     await restoreMigratedResearchWorkspace({
       signal: new AbortController().signal,
       apply: useWorkspaceStore.getState().restoreServerWorkspace,
@@ -1355,22 +1602,25 @@ it.each([
       title: "Original legacy note",
       content: "Original legacy body",
     })
-    let canonical: any = null
-    mocks.request.mockImplementation(async ({ method, body, headers }: any) => {
-      if (method === "POST") {
-        canonical = { ...body, version: 1 }
-        throw new Error("response lost after commit")
-      }
-      if (method === "PUT") {
-        if (headers?.["expected-version"] !== String(canonical.version))
-          throw Object.assign(new Error("expected-version header required"), {
-            status: 422,
-          })
-        canonical = { ...canonical, ...body, version: 2 }
-      }
-      if (!canonical) throw Object.assign(new Error("missing"), { status: 404 })
-      return canonical
-    })
+    let canonical: CanonicalNote = null;
+    mocks.request.mockImplementation(
+      async ({ method, body, headers }: BgRequestInit) => {
+        if (method === "POST") {
+          canonical = { ...body, version: 1 };
+          throw new Error("response lost after commit");
+        }
+        if (method === "PUT") {
+          if (headers?.["expected-version"] !== String(canonical.version))
+            throw Object.assign(new Error("expected-version header required"), {
+              status: 422,
+            });
+          canonical = { ...canonical, ...body, version: 2 };
+        }
+        if (!canonical)
+          throw Object.assign(new Error("missing"), { status: 404 });
+        return canonical;
+      },
+    );
     const transfer = payload()
     transfer.sources = transfer.sources.slice(3)
     await queueResearchWorkspacePrefill(transfer)
@@ -1440,13 +1690,15 @@ const markMigrated = () =>
     }),
   )
 const checkpoint = (id: string) =>
-  [...mocks.values.values()].find((value: any) => value.id === id) as any
+  ([...mocks.values.values()] as ResearchWorkspacePrefill[]).find(
+    (value) => value.id === id,
+  );
 
 it.each([false, true])(
   "persists the actual AnswerPanel default scope and current import over old marker=%s through canonical restore",
   async (withOldMarker) => {
     markMigrated()
-    let canonical: any = withOldMarker
+    let canonical: CanonicalNote = withOldMarker
       ? {
           id: canonicalNoteId,
           title: "Review draft",
@@ -1457,7 +1709,7 @@ it.each([false, true])(
           keywords: ["workspace:workspace-a"],
           version: 1,
         }
-      : null
+      : null;
     if (canonical) useWorkspaceStore.getState().loadNote(canonical)
     const sources = [7, 101].map((mediaId, position) => ({
       id: `server-source-${mediaId}`,
@@ -1472,8 +1724,8 @@ it.each([false, true])(
       added_at: "2026-10-01T00:00:00Z",
       version: 1,
     }))
-    mocks.request.mockImplementation(async (request: any) => {
-      const { path, method, body, headers } = request
+    mocks.request.mockImplementation(async (request: BgRequestInit) => {
+      const { path, method, body, headers } = request;
       if (path.endsWith("/context"))
         return {
           workspace_id: "workspace-a",
@@ -1485,19 +1737,20 @@ it.each([false, true])(
           },
           sources: { items: sources },
           partial_errors: [],
-        }
+        };
       if (path.startsWith("/api/v1/notes/search/"))
-        return { notes: canonical ? [canonical] : [] }
-      if (!path.startsWith("/api/v1/notes/")) return []
-      if (method === "POST") canonical = { ...body, version: 1 }
+        return { notes: canonical ? [canonical] : [] };
+      if (!path.startsWith("/api/v1/notes/")) return [];
+      if (method === "POST") canonical = { ...body, version: 1 };
       if (method === "PUT") {
         if (headers?.["expected-version"] !== String(canonical.version))
-          throw Object.assign(new Error("version required"), { status: 422 })
-        canonical = { ...canonical, ...body, version: canonical.version + 1 }
+          throw Object.assign(new Error("version required"), { status: 422 });
+        canonical = { ...canonical, ...body, version: canonical.version + 1 };
       }
-      if (!canonical) throw Object.assign(new Error("missing"), { status: 404 })
-      return canonical
-    })
+      if (!canonical)
+        throw Object.assign(new Error("missing"), { status: 404 });
+      return canonical;
+    });
     mocks.upload.mockResolvedValue({ media_id: 101 })
     mocks.answerState = {
       isAuthorityCurrent: () => true,
@@ -1601,7 +1854,7 @@ it.each([false, true])(
       selectedSourceIds: [],
     })
     const { restoreMigratedResearchWorkspace } =
-      await import("@/components/Option/ResearchWorkspace/workspace-server-restore")
+      await import("@/services/workspace-server-restore")
     await restoreMigratedResearchWorkspace({
       signal: new AbortController().signal,
       apply: useWorkspaceStore.getState().restoreServerWorkspace,
@@ -1736,25 +1989,25 @@ it.each([false, true])(
     transfer.sources = [transfer.sources[3]]
     let mutations = 0
     let capturedDraft: unknown
-    const seen: any[] = []
-    mocks.request.mockImplementation(async (request: any) => {
-      seen.push(request)
-      const expectedUser = request.headers?.["X-TLDW-Expected-User-ID"]
+    const seen: BgRequestInit[] = [];
+    mocks.request.mockImplementation(async (request: BgRequestInit) => {
+      seen.push(request);
+      const expectedUser = request.headers?.["X-TLDW-Expected-User-ID"];
       if (expectedUser && expectedUser !== principal)
         throw Object.assign(new Error("request_config_scope_changed"), {
           status: 412,
-        })
+        });
       if (request.method === "PUT") {
         if (request.headers?.["expected-version"] !== "2")
-          throw Object.assign(new Error("version required"), { status: 422 })
-        mutations += 1
-        canonical = { ...canonical, ...request.body, version: 3 }
+          throw Object.assign(new Error("version required"), { status: 422 });
+        mutations += 1;
+        canonical = { ...canonical, ...request.body, version: 3 };
       } else if (changePrincipal) {
-        capturedDraft = useWorkspaceStore.getState().currentNote
-        principal = "user-b"
+        capturedDraft = useWorkspaceStore.getState().currentNote;
+        principal = "user-b";
       }
-      return canonical
-    })
+      return canonical;
+    });
     await queueResearchWorkspacePrefill(transfer, "alice:user-a")
     const receiver = renderHook(() =>
       useResearchWorkspacePrefill("workspace-a", true),
@@ -1850,12 +2103,12 @@ it("imports complete canonical note content once and retains the original eviden
       deletedAt: "2026-10-03T00:00:00Z",
     }),
   )
-  let canonical: any = null
-  mocks.request.mockImplementation(async ({ method, body }: any) => {
-    if (method === "POST") canonical = { ...body, version: 1 }
-    if (!canonical) throw Object.assign(new Error("missing"), { status: 404 })
-    return canonical
-  })
+  let canonical: CanonicalNote = null;
+  mocks.request.mockImplementation(async ({ method, body }: BgRequestInit) => {
+    if (method === "POST") canonical = { ...body, version: 1 };
+    if (!canonical) throw Object.assign(new Error("missing"), { status: 404 });
+    return canonical;
+  });
   const handoff = payload()
   handoff.sources = handoff.sources.filter(
     (source) => source.sourceType === "notes",
@@ -2037,16 +2290,20 @@ it.each(["streamed", "restored"])(
 )
 
 it("retains canonical import provenance in a fresh server workspace", async () => {
-  let canonical: any = null
-  mocks.request.mockImplementation(async ({ method, body }: any) => {
-    if (method === "POST") canonical = { ...body, version: 1,
-      content: stripKnowledgeNoteProvenance(body.content),
-      knowledge_provenance_state: "active", knowledge_provenance_version: 1,
-      knowledge_provenance_hash: `sha256:${"a".repeat(64)}`,
-    }
-    if (!canonical) throw Object.assign(new Error("missing"), { status: 404 })
-    return canonical
-  })
+  let canonical: CanonicalNote = null;
+  mocks.request.mockImplementation(async ({ method, body }: BgRequestInit) => {
+    if (method === "POST")
+      canonical = {
+        ...body,
+        version: 1,
+        content: stripKnowledgeNoteProvenance(body.content),
+        knowledge_provenance_state: "active",
+        knowledge_provenance_version: 1,
+        knowledge_provenance_hash: `sha256:${"a".repeat(64)}`,
+      };
+    if (!canonical) throw Object.assign(new Error("missing"), { status: 404 });
+    return canonical;
+  });
   const handoff = payload()
   handoff.sources = handoff.sources.filter(
     (source) => source.sourceType === "notes",
@@ -2079,8 +2336,11 @@ it("does not revive a discarded completed local import when the server workspace
     { initialProps: { serverBacked: false } },
   )
   await waitFor(() =>
-    expect((mocks.values.values().next().value as any)?.completed).toBe(true),
-  )
+    expect(
+      (mocks.values.values().next().value as ResearchWorkspacePrefill)
+        ?.completed,
+    ).toBe(true),
+  );
   act(() => {
     useWorkspaceStore.getState().clearCurrentNote()
   })
@@ -2095,7 +2355,10 @@ it("does not revive a discarded completed local import when the server workspace
 
 it("waits for server workspace confirmation before starting a fresh canonical import", async () => {
   const { tldwClient } = await import("@/services/tldw/TldwApiClient")
-  const client = tldwClient as any
+  const client = tldwClient as unknown as Pick<
+    typeof tldwClient,
+    "getWorkspaceSources" | "addWorkspaceSource"
+  > & { upsertWorkspace: ReturnType<typeof vi.fn> };
   let confirm!: (value: unknown) => void
   client.upsertWorkspace = vi.fn(
     () =>
@@ -2105,19 +2368,19 @@ it("waits for server workspace confirmation before starting a fresh canonical im
   )
   client.getWorkspaceSources = vi.fn().mockResolvedValue([])
   client.addWorkspaceSource = vi.fn().mockResolvedValue({})
-  let canonical: any = null
-  mocks.request.mockImplementation(async ({ method, body }: any) => {
-    if (method === "POST") canonical = { ...body, version: 1 }
-    if (!canonical) throw Object.assign(new Error("missing"), { status: 404 })
-    return canonical
-  })
+  let canonical: CanonicalNote = null;
+  mocks.request.mockImplementation(async ({ method, body }: BgRequestInit) => {
+    if (method === "POST") canonical = { ...body, version: 1 };
+    if (!canonical) throw Object.assign(new Error("missing"), { status: 404 });
+    return canonical;
+  });
   const handoff = payload()
   handoff.sources = handoff.sources.filter(
     (source) => source.sourceType === "notes",
   )
   await queueResearchWorkspacePrefill(handoff, "alice")
   mocks.upload.mockResolvedValue({ media_id: 101 })
-  const view = render(<ResearchWorkspace />)
+  const view = render(<ResearchWorkspace />, { wrapper: MemoryRouter })
   try {
     await waitFor(() => expect(client.upsertWorkspace).toHaveBeenCalled())
     await act(async () => {
@@ -2206,12 +2469,15 @@ it.each(["note-first", "media-first"])(
         : [mediaSource, ...noteSources]
     await queueResearchWorkspacePrefill(handoff, "alice")
     mocks.upload.mockResolvedValue({ media_id: 7 })
-    let canonical: any = null
-    mocks.request.mockImplementation(async ({ method, body }: any) => {
-      if (method === "POST") canonical = { ...body, version: 1 }
-      if (!canonical) throw Object.assign(new Error("missing"), { status: 404 })
-      return canonical
-    })
+    let canonical: CanonicalNote = null;
+    mocks.request.mockImplementation(
+      async ({ method, body }: BgRequestInit) => {
+        if (method === "POST") canonical = { ...body, version: 1 };
+        if (!canonical)
+          throw Object.assign(new Error("missing"), { status: 404 });
+        return canonical;
+      },
+    );
     const view = renderHook(() =>
       useResearchWorkspacePrefill("workspace-a", true, true),
     )
@@ -2350,7 +2616,13 @@ it.each([
   await waitFor(() => expect(view.result.current.error).not.toBeNull())
   await act(async () => { await view.result.current.retry() })
   await waitFor(() => expect(view.result.current.importing).toBe(false))
-  expect(view.result.current.error).not.toBeNull()
+  const previousError = view.result.current.error
+  expect(previousError).not.toBeNull()
+  mocks.configAvailable = false
+  await act(async () => { await view.result.current.retry() })
+  expect(view.result.current.error).toBe(previousError)
+  expect(writes).toHaveLength(2)
+  mocks.configAvailable = true
   await act(async () => { await view.result.current.retry() })
   await waitFor(() => expect(view.result.current.error).toBeNull())
   expect(writes).toHaveLength(3)
@@ -2358,3 +2630,66 @@ it.each([
   expect(writes[2].headers).toEqual(writes[0].headers)
   view.unmount()
 })
+
+
+it("retires mounted migration loading and prevents cleanup when the account changes", async () => {
+  const key = "tldw-workspace:workspace:workspace-a:snapshot";
+  const raw = JSON.stringify({
+    workspaceId: "workspace-a",
+    currentNote: { content: "Keep Alice" },
+  });
+  localStorage.setItem(key, raw);
+  let release!: () => void;
+  const methods = {
+    upsertWorkspace: vi.fn(async (id: string) => ({ id, name: "Workspace A", version: 1 })),
+    getWorkspaceSources: vi.fn(async () => []),
+    addWorkspaceSource: vi.fn(async () => ({})),
+    createWorkspaceMigration: vi.fn(async (body: { id: string }) => ({
+      id: body.id,
+      status: "created",
+      client_delete_eligible: false,
+    })),
+    putWorkspaceMigrationChunk: vi.fn(async () => ({})),
+    finalizeWorkspaceMigration: vi.fn(async (id: string) => ({
+      id,
+      status: "finalized",
+      client_delete_eligible: true,
+    })),
+    getWorkspaceMigration: vi.fn(
+      (id: string) =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({ id, status: "finalized", client_delete_eligible: true });
+        }),
+    ),
+    ackWorkspaceMigrationClientDelete: vi.fn(async () => ({})),
+  };
+  const previous = Object.getOwnPropertyDescriptors(tldwClient);
+  Object.assign(tldwClient, methods);
+  const view = render(<ResearchWorkspace />);
+  try {
+    await waitFor(() =>
+      expect(methods.getWorkspaceMigration).toHaveBeenCalledOnce(),
+    );
+    expect(mocks.migrationMessages).toContain("Checking local workspace data");
+    act(() => window.dispatchEvent(new Event("tldw:auth-principal-changed")));
+    await waitFor(() =>
+      expect(mocks.migrationMessages).not.toContain(
+        "Checking local workspace data",
+      ),
+    );
+  } finally {
+    await act(async () => {
+      release?.();
+      await Promise.resolve();
+    });
+    view.unmount();
+    for (const name of Object.keys(methods)) {
+      const descriptor = previous[name];
+      if (descriptor) Object.defineProperty(tldwClient, name, descriptor);
+      else Reflect.deleteProperty(tldwClient, name);
+    }
+  }
+  expect(localStorage.getItem(key)).toBe(raw);
+  expect(methods.ackWorkspaceMigrationClientDelete).not.toHaveBeenCalled();
+});
