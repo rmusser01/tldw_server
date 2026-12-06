@@ -577,6 +577,8 @@ Creates structured documents from conversations. Supports multiple document type
 #### 1. Generate Document
 POST `/api/v1/chat/documents/generate`
 
+Both document generation endpoints accept a nonempty conversation ID string (including a UUID) or a positive JSON integer. Strings keep their spelling after surrounding whitespace is trimmed. Send numeric IDs as integers or quoted strings. Boolean and floating-point values, including `1.0`, return HTTP 422. Bulk generation validates every ID before creating any jobs.
+
 Request body (GenerateDocumentRequest):
 ```json
 {

@@ -7,6 +7,7 @@ Splits text into chunks based on chapter markers.
 import multiprocessing as mp
 import re
 import threading
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
 from queue import Queue
 from typing import Any, Optional
@@ -38,6 +39,27 @@ _EBOOK_CHUNKING_NONCRITICAL_EXCEPTIONS = (
     ZeroDivisionError,
     re.error,
 )
+
+
+_MARKDOWN_HEADING_PREFIX_RE = re.compile(r"[ \t]*#{1,6}[ \t]+")
+
+
+def _chapter_sections(
+    text: str, markers: Sequence[re.Match[str] | tuple[int, int, str]],
+) -> Iterator[tuple[int, int, int, str]]:
+    """Yield source bounds, number and title, with section zero reserved for front matter."""
+    start, title = 0, "Front matter"
+    for number, marker in enumerate(markers):
+        if isinstance(marker, tuple):
+            next_start, _, next_title = marker
+        else:
+            next_start, next_title = marker.start(), marker.group()
+        line_start = text.rfind("\n", 0, next_start) + 1
+        if line_start >= start and _MARKDOWN_HEADING_PREFIX_RE.fullmatch(text[line_start:next_start]):
+            next_start = line_start
+        yield start, next_start, number, title
+        start, title = next_start, next_title.strip()
+    yield start, len(text), len(markers), title
 
 
 class EbookChapterChunkingStrategy(BaseChunkingStrategy):
@@ -454,16 +476,10 @@ class EbookChapterChunkingStrategy(BaseChunkingStrategy):
             chunks = []
 
             # Process each chapter
-            for i, marker in enumerate(chapter_markers):
-                # Determine chapter boundaries
-                chapter_start = marker[0] if isinstance(marker, tuple) else marker.start()  # support both formats
-                if i < len(chapter_markers) - 1:
-                    next_start = chapter_markers[i + 1][0] if isinstance(chapter_markers[i + 1], tuple) else chapter_markers[i + 1].start()
-                    chapter_end = next_start
-                else:
-                    chapter_end = len(text)
-
+            for chapter_start, chapter_end, chapter_number, _ in _chapter_sections(text, chapter_markers):
                 chapter_text = text[chapter_start:chapter_end].strip()
+                if chapter_number == 0 and not chapter_text:
+                    continue
 
                 # Count words in chapter
                 word_count = len(chapter_text.split())
@@ -636,14 +652,7 @@ class EbookChapterChunkingStrategy(BaseChunkingStrategy):
                 return chunks
 
             # Process each chapter
-            for i, marker in enumerate(chapter_markers):
-                chapter_start = marker[0] if isinstance(marker, tuple) else marker.start()
-                if i < len(chapter_markers) - 1:
-                    next_start = chapter_markers[i + 1][0] if isinstance(chapter_markers[i + 1], tuple) else chapter_markers[i + 1].start()
-                    chapter_end = next_start
-                else:
-                    chapter_end = len(text)
-
+            for chapter_start, chapter_end, chapter_number, chapter_title in _chapter_sections(text, chapter_markers):
                 bounds = _trim_bounds(chapter_start, chapter_end)
                 if not bounds:
                     continue
@@ -652,7 +661,6 @@ class EbookChapterChunkingStrategy(BaseChunkingStrategy):
                 spans = _word_spans(segment)
                 if not spans:
                     continue
-                chapter_title = (marker[2] if isinstance(marker, tuple) else marker.group()).strip()
                 word_count = len(spans)
 
                 # Check if chapter needs to be split
@@ -669,7 +677,7 @@ class EbookChapterChunkingStrategy(BaseChunkingStrategy):
                             end_idx,
                             {
                                 'chapter_title': f"{chapter_title} (Part {part})",
-                                'chapter_number': i + 1,
+                                'chapter_number': chapter_number,
                                 'is_split': True
                             }
                         )
@@ -683,7 +691,7 @@ class EbookChapterChunkingStrategy(BaseChunkingStrategy):
                         len(spans),
                         {
                             'chapter_title': chapter_title,
-                            'chapter_number': i + 1,
+                            'chapter_number': chapter_number,
                             'total_chapters': len(chapter_markers)
                         }
                     )

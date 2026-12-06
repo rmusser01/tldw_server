@@ -65,6 +65,20 @@ Agent_Client_Protocol is the server-side integration layer for ACP-compatible co
 - Permission decisions flow through `permission_decision_service.py` into the `permission_decisions` table, so tool gates can reuse user-scoped allow/deny decisions across requests.
 - Event payloads may carry file paths, terminal fragments, tool arguments, and generated content. New consumers must preserve redaction and audit expectations before fanning events to clients.
 
+### Python transport lifetimes
+
+`ACP_RPC_TIMEOUT_SECONDS` bounds an ordinary RPC from write through reply. A
+per-call timeout of zero lets an owned prompt continue until its actual reply
+or connection loss. Reader shutdown and broken writes settle outstanding calls.
+Late replies to cancelled calls are ignored.
+
+Each transport admits up to 64 suspended or queued provider callbacks. Crossing
+that limit closes the connection. Each WebSocket subscriber has a FIFO for
+session updates, permission requests and direct command replies. If its queue
+reaches 64 waiting messages and another arrives, the server disconnects that
+subscriber with code 1013. Other subscribers continue receiving events. When the
+last reviewer disconnects, outstanding permission requests resolve as cancelled.
+
 ### Security And Operations
 
 - Tool execution crosses both ACP governance and MCP policy boundaries. Changes to tool approval should move through `governance_filter.py`, `tool_gate.py`, and `permission_decision_service.py` together.

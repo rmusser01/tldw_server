@@ -63,6 +63,19 @@ Alternatively, restore the verified backup into a separate empty target, apply
 the upgrade there and compare records before switching deployments. Do not run an
 older binary on the migrated copy or merge a backup over a live data directory.
 
+## SQLite Media search indexes
+
+The first normal Media DB open after upgrading rebuilds the legacy media and
+keyword FTS5 indexes from eligible source rows. The media index retains the
+title and the exact body used for search, including the aliases configured
+at indexing time. The keyword index retains the indexed spelling. SQLite
+uses these stored values to remove obsolete terms during subsequent edits.
+
+Allow space for the additional indexed text and time for a write transaction
+on the first open of each database. Both indexes switch together. If repair
+fails, a subsequent normal open retries it. Later opens keep the stored
+indexes, including their existing synonym expansions.
+
 ## Legacy SQLite Media DB recovery
 
 Automatic upgrades of existing file-backed Media DBs start at schema version

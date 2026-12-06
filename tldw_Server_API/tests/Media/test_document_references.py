@@ -305,6 +305,40 @@ async def test_references_endpoint_applies_pagination_window(mock_user, mock_db)
 
 
 @pytest.mark.asyncio
+async def test_large_parsed_reference_page_matches_legacy_cache(mock_user, mock_db, monkeypatch):
+    papers = [f"[{i}] Author, A. 2024. Published study number {i}." for i in range(5000)]
+    content = "Abstract\nReferences\n" + "\n".join(papers)
+    mock_db.get_media_by_id.return_value = {"id": 1, "content": content}
+    repo = _ReferenceCacheRepositoryStub()
+    _patch_reference_repository(monkeypatch, repo)
+    app.dependency_overrides[get_request_user] = lambda: mock_user
+    app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
+    path = "/api/v1/media/1/references?enrich=false&offset=4997&limit=2"
+    with patch("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", return_value=None):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            cold = await client.get(path)
+            assert cold.status_code == 200
+            page = cold.json()
+            assert page["total_detected"] == page["total_available"] == 5000
+            assert page["next_offset"] == 4999
+            assert [row["raw_text"] for row in page["references"]] == papers[4997:4999]
+            write, = [kwargs for name, _, kwargs in repo.calls if name == "upsert_parsed_references_cache"]
+            repo.cached_result = write["references"], write["total_detected"]
+            mock_db.get_media_by_id.return_value = {
+                "id": 1,
+                "content": "Abstract\nReferences\n[1] Sentinel, S. 2024. Unparsed sentinel.",
+            }
+            cached = await client.get(path)
+            assert cached.status_code == 200
+            assert cached.json() == page
+            assert [name for name, _, _ in repo.calls if name != "from_media_db"] == [
+                "get_parsed_references_cache",
+                "upsert_parsed_references_cache",
+                "get_parsed_references_cache",
+            ]
+
+
+@pytest.mark.asyncio
 async def test_references_endpoint_applies_search_before_pagination(mock_user, mock_db):
     content = (
         "Intro text\\n"

@@ -33,7 +33,8 @@ _PROVIDER_ALIASES = {
 class WordBenchRunner:
     """Runner for WordBench next token prediction analysis."""
 
-    def __init__(self, api_name: str = "openai", api_key: Optional[str] = None, model: Optional[str] = None):
+    def __init__(self, api_name: str = "openai", api_key: Optional[str] = None, model: Optional[str] = None,
+                 *, top_k: int = 10, max_tokens: int = 1, temperature: float = 1.0):
         """Initialize WordBench runner.
 
         Args:
@@ -44,7 +45,9 @@ class WordBenchRunner:
         self.api_name = api_name
         self.api_key = api_key
         self.model = model
-        self.capture = NextTokenCapture(top_k=10)
+        self.capture = NextTokenCapture(top_k=top_k)
+        self.max_tokens = max_tokens
+        self.temperature = temperature
 
     async def analyze_prompt(self, prompt: str) -> dict[str, Any]:
         """Analyze a single prompt for next token predictions.
@@ -57,7 +60,7 @@ class WordBenchRunner:
         """
         try:
             # Format request for logprob capture
-            request = self.capture.format_request(prompt)
+            request = self.capture.format_request(prompt, max_tokens=self.max_tokens, temperature=self.temperature)
 
             # Call the appropriate API
             provider = self._resolve_provider_name()

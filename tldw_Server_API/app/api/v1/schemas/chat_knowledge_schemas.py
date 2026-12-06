@@ -23,7 +23,7 @@ class KnowledgeSaveRequest(BaseModel):
     flashcard_front: Optional[str] = Field(None, description="Reviewed question; legacy requests may use the linked parent question")
     flashcard_back: Optional[str] = Field(None, description="Reviewed answer; legacy requests may use a linked public answer excerpt")
     export_to: Literal["none", "notion", "wiki"] = Field(
-        "none", description="Optional export target; disabled unless chat connectors v2 is enabled"
+        "none", description="Optional export target for the saved note. See export_status for availability."
     )
 
     @field_validator("snippet", "flashcard_front", "flashcard_back")
@@ -61,5 +61,7 @@ class KnowledgeSaveResponse(BaseModel):
     flashcard_id: Optional[str] = None
     conversation_id: str
     message_id: Optional[str] = None
-    export_status: Literal["not_requested", "skipped_disabled", "queued", "completed"] = "not_requested"
+    export_status: Literal["not_requested", "skipped_disabled", "unavailable", "queued", "completed"] = Field(
+        "not_requested", description="An enabled target without an outbound exporter returns unavailable."
+    )
     export_job_id: Optional[str] = None
