@@ -42,6 +42,12 @@ from tldw_Server_API.app.core.DB_Management.content_backend import (
     get_content_backend,
     load_content_db_settings,
 )
+from tldw_Server_API.app.core.DB_Management.file_export_handoffs import (
+    FILE_EXPORT_DISCOVERY_PREDICATE,
+    FILE_EXPORT_HANDOFF_PG_ACCESS,
+    FILE_EXPORT_HANDOFF_SCHEMA,
+    FILE_EXPORT_OWNER_QUERY,
+)
 from tldw_Server_API.app.core.DB_Management.presentation_render_removals import (
     ensure_render_removals,
     render_removals_ready,
@@ -69,7 +75,7 @@ from .backends.factory import (
     release_managed_backend,
 )
 from .backends.pg_rls_policies import (
-    QUICK_INGEST_PLAN_OWNER,
+    COLLECTIONS_LEDGER_OWNER,
     QUICK_INGEST_PLAN_TABLES,
     build_quick_ingest_plan_rls_sql,
 )
@@ -715,6 +721,7 @@ _COLLECTIONS_MIGRATED_INDEXES = {
 
 # Required readable columns and uniqueness after canonical owner backfills.
 _POSTGRES_COLLECTIONS_SCHEMA = {
+    "file_export_handoffs": ("generation user_id request_key request_digest file_id settings_json published retired", "generation"),
     "output_templates": (
         "id user_id name type format body description is_default created_at updated_at metadata_json",
         "id",
@@ -851,7 +858,13 @@ _POSTGRES_COLLECTIONS_SCHEMA = {
     "saved_searches": ("id user_id name query_json sort created_at updated_at", "id"),
     "content_item_note_links": ("user_id item_id note_id created_at", "user_id item_id note_id"),
 }
-_POSTGRES_COLLECTIONS_UNIQUE_KEYS = {"quick_ingest_plan_attempts": ["user_id item_id retry_count"], "quick_ingest_plan_sources": ["user_id item_id"], "collection_tags": ["user_id name"], "content_item_tags": ["item_id tag_id"]}
+_POSTGRES_COLLECTIONS_UNIQUE_KEYS = {
+    "file_export_handoffs": ["user_id request_key", "file_id"],
+    "quick_ingest_plan_attempts": ["user_id item_id retry_count"],
+    "quick_ingest_plan_sources": ["user_id item_id"],
+    "collection_tags": ["user_id name"],
+    "content_item_tags": ["item_id tag_id"],
+}
 _POSTGRES_COLLECTIONS_UNIQUE_INDEXES = {
     "ux_output_templates_user_name": ("output_templates", "user_id name", None),
     "ux_reminder_task_runs_slot": ("reminder_task_runs", "task_id run_slot_key", None),
@@ -915,11 +928,48 @@ def _validate_postgres_plan_policies(backend: DatabaseBackend, connection: Any =
         row["relname"] for row in rows
         if row["enforced"] and row["polname"] == "quick_ingest_owner" and row["polcmd"] == "*"
         and row["polpermissive"] and row["public_role"]
-        and _postgres_predicate_matches(row["read_predicate"], QUICK_INGEST_PLAN_OWNER)
-        and _postgres_predicate_matches(row["write_predicate"], QUICK_INGEST_PLAN_OWNER)
+        and _postgres_predicate_matches(row["read_predicate"], COLLECTIONS_LEDGER_OWNER)
+        and _postgres_predicate_matches(row["write_predicate"], COLLECTIONS_LEDGER_OWNER)
     }
     if len(rows) != len(QUICK_INGEST_PLAN_TABLES) or protected != set(QUICK_INGEST_PLAN_TABLES):
         raise DatabaseError("Collections PostgreSQL plan owner policies require owner migration")
+
+
+def _validate_file_export_access(backend: DatabaseBackend, connection: Any = None) -> None:
+    """Admit owner DML and only the migration role's read-only worker projection."""
+    policies = backend.execute(
+        """
+        SELECT p.polname, p.polcmd, p.polpermissive, p.polroles = ARRAY[0::oid] AS public_role,
+               p.polroles = ARRAY[f.proowner] AS definer_only,
+               pg_get_expr(p.polqual, t.oid) AS read_predicate,
+               pg_get_expr(p.polwithcheck, t.oid) AS write_predicate
+        FROM pg_catalog.pg_class t JOIN pg_catalog.pg_policy p ON p.polrelid = t.oid
+        JOIN pg_catalog.pg_proc f ON f.oid = to_regprocedure('public.file_export_pending_owners()')
+        WHERE t.oid = to_regclass('public.file_export_handoffs')
+          AND t.relrowsecurity AND t.relforcerowsecurity
+          AND f.prosecdef AND f.proretset AND f.prorettype = 'text'::regtype AND f.provolatile = 's'
+          AND f.prolang = (SELECT oid FROM pg_catalog.pg_language WHERE lanname='sql') AND f.prosrc = ?
+          AND f.proconfig = ARRAY['search_path=pg_catalog, pg_temp', 'application_name=tldw_file_export_discovery']
+          AND pg_has_role(f.proowner, t.relowner, 'USAGE')
+          AND NOT EXISTS (SELECT 1 FROM aclexplode(COALESCE(f.proacl, acldefault('f',f.proowner)))
+                          WHERE grantee = 0 AND privilege_type = 'EXECUTE')
+          AND NOT EXISTS (SELECT 1 FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE']) privilege
+                          WHERE NOT has_table_privilege(current_user, t.oid, privilege))
+        """,
+        (FILE_EXPORT_OWNER_QUERY,),
+        connection=connection,
+    ).rows
+    by_name = {row["polname"]: row for row in policies}
+    owner, discovery = by_name.get("file_export_owner"), by_name.get("file_export_discovery")
+    if not (
+        len(policies) == 2 and owner and discovery
+        and owner["polcmd"] == "*" and owner["public_role"] and owner["polpermissive"]
+        and _postgres_predicate_matches(owner["read_predicate"], COLLECTIONS_LEDGER_OWNER)
+        and _postgres_predicate_matches(owner["write_predicate"], COLLECTIONS_LEDGER_OWNER)
+        and discovery["polcmd"] == "r" and discovery["definer_only"] and discovery["polpermissive"]
+        and _postgres_predicate_matches(discovery["read_predicate"], FILE_EXPORT_DISCOVERY_PREDICATE)
+    ):
+        raise DatabaseError("Collections PostgreSQL file export access requires owner migration")
 
 
 QUICK_INGEST_PLAN_DDL = """
@@ -1395,6 +1445,7 @@ class CollectionsDatabase:
         _validate_postgres_plan_policies(backend)
         if not render_removals_ready(backend):
             raise DatabaseError("Collections presentation render removal tracking requires owner migration")
+        _validate_file_export_access(backend)
         columns = backend.execute(
             "SELECT table_name,column_name, "
             "has_column_privilege(current_user,format('%I.%I',table_schema,table_name),column_name,'SELECT') "
@@ -1472,6 +1523,8 @@ class CollectionsDatabase:
         the routine creates. Failures propagate to :func:`ensure_once`, which
         logs them and rebuilds.
         """
+        if not self._backend.table_exists("file_export_handoffs"):
+            return False
         rows = self._backend.execute(
             "SELECT name FROM sqlite_master WHERE (type='table' AND name IN (?, ?, ?, ?, ?, ?, ?, ?)) "
             "OR (type='index' AND name IN (?, ?, ?, ?, ?, ?))",
@@ -2659,7 +2712,13 @@ class CollectionsDatabase:
             );
             """
         try:
-            self.backend.create_tables(ddl)
+            backend = self.backend
+            if backend.backend_type == BackendType.POSTGRESQL:
+                with backend.transaction() as conn:
+                    backend.create_tables(ddl + FILE_EXPORT_HANDOFF_SCHEMA + FILE_EXPORT_HANDOFF_PG_ACCESS, connection=conn)
+                    _validate_file_export_access(backend, connection=conn)
+            else:
+                backend.create_tables(ddl + FILE_EXPORT_HANDOFF_SCHEMA)
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as e:
             logger.bind(error_type=type(e).__name__[:80]).error("Collections schema init failed")
             raise
@@ -8991,6 +9050,7 @@ class CollectionsDatabase:
         export_consumed_at: str | None = None,
         metadata_json: str | None = None,
         retention_until: str | None = None,
+        connection: Any | None = None,
     ) -> CollectionsDatabase.FileArtifactRow:
         """Create a file artifact record and return the stored row."""
         now = _utcnow_iso()
@@ -9022,13 +9082,15 @@ class CollectionsDatabase:
             now,
             retention_until,
         )
-        res = self._execute_insert(q, params)
+        res = self._execute_insert(q, params, connection=connection)
         new_id = self._extract_lastrowid(res)
         if not new_id:
             raise DatabaseError("Failed to create file artifact")
-        return self.get_file_artifact(new_id)
+        return self.get_file_artifact(new_id, connection=connection)
 
-    def get_file_artifact(self, file_id: int, include_deleted: bool = False) -> CollectionsDatabase.FileArtifactRow:
+    def get_file_artifact(
+        self, file_id: int, include_deleted: bool = False, *, connection: Any | None = None,
+    ) -> CollectionsDatabase.FileArtifactRow:
         """Fetch a file artifact by id."""
         cond = "id = ? AND user_id = ?" + ("" if include_deleted else " AND deleted = 0")
         q = (
@@ -9036,7 +9098,7 @@ class CollectionsDatabase:
             "export_storage_path, export_bytes, export_content_type, export_job_id, export_expires_at, export_consumed_at, metadata_json, created_at, updated_at, retention_until "
             f"FROM file_artifacts WHERE {cond}"
         )
-        row = self.backend.execute(q, (file_id, self.user_id)).first
+        row = self.backend.execute(q, (file_id, self.user_id), connection=connection).first
         if not row:
             raise KeyError("file_artifact_not_found")
         return CollectionsDatabase.FileArtifactRow(**row)
