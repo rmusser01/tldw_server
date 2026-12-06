@@ -926,7 +926,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                         {previewText}
                       </div>
                     )}
-                    <div className="mt-1 flex items-center justify-between gap-2">
+                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-1 text-xs text-text-muted">
                         {t('option:notesSearch.trashedAtLabel', {
                           defaultValue: 'Deleted'
@@ -935,7 +935,7 @@ const NotesListPanel: React.FC<NotesListPanelProps> = ({
                           ? renderRowDate(item.updated_at, rowDate, rowDateTestId)
                           : null}
                       </div>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         {onPurgeNote && (
                           <Button
                             size="small"

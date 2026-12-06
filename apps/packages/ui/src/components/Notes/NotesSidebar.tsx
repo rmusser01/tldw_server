@@ -534,14 +534,21 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
               </div>
               <div className="flex items-center gap-1">
                 <Tooltip
+                  placement="bottom"
+                  mouseEnterDelay={0.4}
+                  styles={{ root: { pointerEvents: 'none' } }}
                   title={t('option:notesSearch.newTooltip', {
                     defaultValue: 'Create a new note'
                   })}
                 >
                   <Button
                     type="text"
+                    htmlType="button"
                     shape="circle"
-                    onClick={() => void handleNewNote()}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      void handleNewNote()
+                    }}
                     className={`flex items-center justify-center ${isMobileViewport ? 'min-h-[44px] min-w-[44px]' : ''}`}
                     icon={(<PlusIcon className="w-4 h-4" />)}
                     aria-label={t('option:notesSearch.new', {
@@ -680,6 +687,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   <Button
                     size="small"
+                    className={isMobileViewport ? 'min-h-[40px]' : undefined}
                     type={listMode === 'active' ? 'primary' : 'default'}
                     aria-pressed={listMode === 'active'}
                     onClick={() => {
@@ -693,6 +701,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   </Button>
                   <Button
                     size="small"
+                    className={isMobileViewport ? 'min-h-[40px]' : undefined}
                     type={listMode === 'trash' ? 'primary' : 'default'}
                     aria-pressed={listMode === 'trash'}
                     onClick={() => {
@@ -708,6 +717,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   <Button
                     size="small"
+                    className={isMobileViewport ? 'min-h-[40px]' : undefined}
                     type={listViewMode === 'list' ? 'primary' : 'default'}
                     aria-pressed={listViewMode === 'list'}
                     onClick={() => switchViewMode('list')}
@@ -720,6 +730,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   </Button>
                   <Button
                     size="small"
+                    className={isMobileViewport ? 'min-h-[40px]' : undefined}
                     type={listViewMode === 'timeline' ? 'primary' : 'default'}
                     aria-pressed={listViewMode === 'timeline'}
                     onClick={() => switchViewMode('timeline')}
@@ -737,6 +748,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   <Tooltip title={inboxDescription} trigger={['hover', 'focus']}>
                     <DescribedButton
                       size="small"
+                      className={isMobileViewport ? 'min-h-[40px]' : undefined}
                       type={listViewMode === 'inbox' ? 'primary' : 'default'}
                       aria-pressed={listViewMode === 'inbox'}
                       descriptionId="notes-view-mode-inbox-description"
@@ -751,6 +763,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   </Tooltip>
                   <Button
                     size="small"
+                    className={isMobileViewport ? 'min-h-[40px]' : undefined}
                     type={listViewMode === 'moodboard' ? 'primary' : 'default'}
                     aria-pressed={listViewMode === 'moodboard'}
                     onClick={() => {
@@ -765,6 +778,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   </Button>
                   <Button
                     size="small"
+                    className={isMobileViewport ? 'min-h-[40px]' : undefined}
                     type={listViewMode === 'graph' ? 'primary' : 'default'}
                     aria-pressed={listViewMode === 'graph'}
                     onClick={() => switchViewMode('graph')}
@@ -778,6 +792,7 @@ const NotesSidebar: React.FC<NotesSidebarProps> = ({
                   </Button>
                   <Button
                     size="small"
+                    className={isMobileViewport ? 'min-h-[40px]' : undefined}
                     type={listViewMode === 'tasks' ? 'primary' : 'default'}
                     aria-pressed={listViewMode === 'tasks'}
                     onClick={() => switchViewMode('tasks')}

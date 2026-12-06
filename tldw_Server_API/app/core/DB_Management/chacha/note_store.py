@@ -2871,6 +2871,55 @@ class NoteStore:
         except sqlite3.Error as e:
             raise CharactersRAGDBError(f"Failed to delete note: {e}") from e  # noqa: TRY003
 
+    def _table_exists(self, conn: Any, table_name: str) -> bool:
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            row = conn.execute(
+                "SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = ?",
+                (table_name,),
+            ).fetchone()
+            return row is not None
+        row = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table_name,),
+        ).fetchone()
+        return row is not None
+
+    def _column_exists(self, conn: Any, table_name: str, column_name: str) -> bool:
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            row = conn.execute(
+                "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?",
+                (table_name, column_name),
+            ).fetchone()
+            return row is not None
+        if table_name == "task_events":
+            rows = conn.execute("PRAGMA table_info(task_events)").fetchall()
+            return any(str(r["name"] if isinstance(r, dict) or hasattr(r, "keys") else r[1]) == column_name for r in rows)
+        return False
+
+    def _purge_note_restricted_dependents(self, note_id: str, *, conn: Any) -> None:
+        """Delete ON DELETE RESTRICT / NO ACTION child records before hard-deleting a trashed note."""
+        if self._table_exists(conn, "task_events"):
+            if self._column_exists(conn, "task_events", "corrects_activity_id"):
+                conn.execute(
+                    "UPDATE task_events SET corrects_activity_id = NULL WHERE note_id = ?",
+                    (note_id,),
+                )
+            conn.execute("DELETE FROM task_events WHERE note_id = ?", (note_id,))
+        if self._table_exists(conn, "note_attachments"):
+            conn.execute("DELETE FROM note_attachments WHERE note_id = ?", (note_id,))
+        if self._table_exists(conn, "note_graph_suggestions"):
+            conn.execute(
+                "DELETE FROM note_graph_suggestions WHERE source_note_id = ? OR target_note_id = ?",
+                (note_id, note_id),
+            )
+        if self._table_exists(conn, "note_graph_suggestion_runs"):
+            conn.execute(
+                "DELETE FROM note_graph_suggestion_runs WHERE source_note_id = ?",
+                (note_id,),
+            )
+        if self._table_exists(conn, "note_studio_documents"):
+            conn.execute("DELETE FROM note_studio_documents WHERE note_id = ?", (note_id,))
+
     def purge_deleted_note(
         self,
         note_id: str,
@@ -2914,7 +2963,7 @@ class NoteStore:
                     hard_delete=True,
                 )
                 self._delete_note_clipper_sidecars(note_id, conn=conn)
-                conn.execute("DELETE FROM note_studio_documents WHERE note_id = ?", (note_id,))
+                self._purge_note_restricted_dependents(note_id, conn=conn)
                 conn.execute(
                     f"DELETE FROM notes WHERE id = ?{owner_clause}",  # nosec B608 - fixed owner SQL fragments; values stay bound.
                     (note_id,) + owner_params,
@@ -2962,7 +3011,7 @@ class NoteStore:
                         hard_delete=True,
                     )
                     self._delete_note_clipper_sidecars(nid, conn=conn)
-                    conn.execute("DELETE FROM note_studio_documents WHERE note_id = ?", (nid,))
+                    self._purge_note_restricted_dependents(nid, conn=conn)
                     conn.execute(
                         f"DELETE FROM notes WHERE id = ?{owner_clause}",  # nosec B608 - fixed owner SQL fragments; values stay bound.
                         (nid,) + owner_params,

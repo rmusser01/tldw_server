@@ -1047,7 +1047,7 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
       const ok = await ed.confirmDiscardIfDirty()
       if (!ok || preparingDraftRef.current !== transition || !transition.isOwnerCurrent()) return false
       if (list.listMode !== 'active') list.setListMode('active')
-      if (list.listViewMode === 'graph') list.setListViewMode('list')
+      if (list.listViewMode === 'graph' || list.listViewMode === 'tasks') list.setListViewMode('list')
       if (isMobileViewport) setMobileSidebarOpen(false)
       startDraftSession()
       const template = NOTE_TEMPLATES.find((entry) => entry.id === templateId)
@@ -1076,7 +1076,9 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
     ed.titleInputRef,
     isMobileViewport,
     list.listMode,
+    list.listViewMode,
     list.setListMode,
+    list.setListViewMode,
     message,
     startDraftSession
   ])
@@ -3366,7 +3368,11 @@ const NotesManagerPage: React.FC<NotesManagerPageProps> = ({
           isOnline={isOnline}
           notes={visibleNotes}
           selectedNoteId={ed.selectedId}
-          onSelectNote={(noteId) => ed.handleSelectNote(noteId)}
+          onSelectNote={(noteId) => {
+            list.setListViewMode('list')
+            return ed.handleSelectNote(noteId)
+          }}
+          onRefreshNotes={() => list.refetch()}
           onBackToNotes={() => {
             list.setListViewMode('list')
             listKeyboard.focusEditorSoon()

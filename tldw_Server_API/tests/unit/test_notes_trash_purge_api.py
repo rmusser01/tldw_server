@@ -126,3 +126,52 @@ def test_api_purge_and_empty_trash_sync_aware_messages(tmp_path, monkeypatch):
     assert body_empty["purged_count"] == 1
     assert body_empty["sync_retention_active"] is True
     assert "cloud backup retained per sync policy" in body_empty["message"].lower()
+
+
+def test_db_purge_note_with_tasks_and_task_events_succeeds(tmp_path):
+    """Purging trashed notes with ON DELETE RESTRICT task_events must not raise FK errors."""
+    from tldw_Server_API.app.core.Notes_Tasks import NotesTaskService, TaskActor
+
+    db = _make_notes_db(tmp_path)
+    task_service = NotesTaskService()
+    actor = TaskActor(actor_type="user", actor_id="test_user")
+    note_a = db.add_note(title="Note With Task A", content="# Work\n- [ ] Item A")
+    note_b = db.add_note(title="Note With Task B", content="# Work\n- [ ] Item B")
+
+    # Create canonical tasks + task_events rows referencing both notes
+    task_service.create_task_for_note(
+        db=db,
+        owner_user_id="test_user",
+        note_id=note_a,
+        text="Structured task A",
+        status="open",
+        metadata={},
+        expected_note_version=1,
+        actor=actor,
+    )
+    task_service.create_task_for_note(
+        db=db,
+        owner_user_id="test_user",
+        note_id=note_b,
+        text="Structured task B",
+        status="open",
+        metadata={},
+        expected_note_version=1,
+        actor=actor,
+    )
+
+    row_a = db.get_note_by_id(note_a)
+    row_b = db.get_note_by_id(note_b)
+    assert row_a is not None and row_b is not None
+
+    db.soft_delete_note(note_id=note_a, expected_version=int(row_a["version"]))
+    db.soft_delete_note(note_id=note_b, expected_version=int(row_b["version"]))
+
+    trashed_a = db.get_note_by_id(note_a, include_deleted=True)
+    assert trashed_a is not None
+    assert db.purge_deleted_note(note_id=note_a, expected_version=int(trashed_a["version"])) is True
+    assert db.get_note_by_id(note_a, include_deleted=True) is None
+
+    # Empty trash also succeeds cleanly when trashed note has task_events
+    assert db.empty_notes_trash() == 1
+    assert db.get_note_by_id(note_b, include_deleted=True) is None
