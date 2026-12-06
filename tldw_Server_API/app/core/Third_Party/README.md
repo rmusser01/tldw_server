@@ -20,6 +20,9 @@ Provider adapters for external scholarly/metadata services used by the Paper Sea
 - Inputs/Outputs:
   - Inputs: query strings, pagination/filters, optional provider API keys.
   - Outputs: lists of normalized paper dicts or single‑record lookups; on error: `(None, ..., error_message)`.
+  - Figshare accepts article arrays and wrappers with `items` or `results`. The search endpoint checks at most one following page when an array fills the requested page. Use `pagination.has_more` to navigate. `total_results` and `total_pages` are null until a count or a page boundary establishes the exact total.
+  - Zenodo search accepts integer hit counts and objects with a numeric `value`, including zero. For legacy envelopes without a count, the adapter retains its page-length fallback.
+  - Normalized Crossref, OpenAlex, Scopus, Figshare and Zenodo lookups distinguish missing records from upstream HTTP failures. ACM and Wiley venue searches log upstream failures and return an empty result page.
 - Related Endpoints (primary):
   - Paper Search router: tldw_Server_API/app/api/v1/endpoints/paper_search.py:64
   - arXiv search: tldw_Server_API/app/api/v1/endpoints/paper_search.py:67

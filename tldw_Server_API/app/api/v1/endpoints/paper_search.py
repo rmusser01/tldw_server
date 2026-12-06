@@ -2351,6 +2351,7 @@ async def biorxiv_raw_usage(
 from tldw_Server_API.app.api.v1.schemas.paper_search_schemas import (  # noqa: E402
     ChemRxivSearchRequestForm,
     DOIRequestForm,
+    FigsharePageSearchResponse,
     GenericPaper,
     GenericPageSearchResponse,
     GenericSearchResponse,
@@ -4418,7 +4419,7 @@ async def zenodo_ingest(
 
 @router.get(
     "/figshare",
-    response_model=GenericPageSearchResponse,
+    response_model=FigsharePageSearchResponse,
     summary="Search Figshare records",
     tags=["paper-search"],
 )
@@ -4430,15 +4431,27 @@ async def figshare_search(
     order: Optional[str] = Query(None, description="Sort key, e.g., published_date"),
     order_direction: Optional[str] = Query("desc", description="asc|desc"),
 ):
-    loop = asyncio.get_running_loop()
-    try:
-        items, total, err = await loop.run_in_executor(None, Figshare.search_articles, q, page, results_per_page, order, order_direction, search_for)
+    async def load_page(number: int) -> tuple[list[dict[str, Any]], int | None]:
+        items, total, err = await asyncio.to_thread(
+            Figshare.search_articles, q, number, results_per_page, order, order_direction, search_for
+        )
         if err:
             _handle_provider_error(err)
         if items is None:
-            raise HTTPException(status_code=500, detail="Figshare search failed to return data.")  # noqa: TRY301
-        total_pages = math.ceil(total / results_per_page) if results_per_page > 0 else 0
-        return GenericPageSearchResponse(
+            raise HTTPException(status_code=502, detail=_PROVIDER_ERROR_DETAIL)
+        return items, total
+
+    try:
+        items, total = await load_page(page)
+        has_more = None
+        if total is None and len(items) == results_per_page:
+            # Figshare arrays lack a count. Probe one page with the same filters and page size.
+            following, total = await load_page(page + 1)
+            has_more = bool(following) if total is None else None
+            if not following and total is None:
+                total = page * results_per_page
+        total_pages = (total + results_per_page - 1) // results_per_page if total is not None else None
+        return FigsharePageSearchResponse(
             query_echo={"q": q, "search_for": search_for, "order": order, "order_direction": order_direction},
             items=[GenericPaper(**it) for it in items],
             total_results=total,
@@ -4450,6 +4463,7 @@ async def figshare_search(
                 per_page=results_per_page,
                 total=total,
                 total_pages=total_pages,
+                has_more=has_more,
             ),
         )
     except HTTPException:
