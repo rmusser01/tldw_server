@@ -19,6 +19,32 @@ async def _ensure_sqlite_column(db, table_name: str, column_name: str, column_sq
     await db.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_sql}")
 
 
+_FILE_SYNC_PAGE_ITEMS_DDL = """
+CREATE TABLE IF NOT EXISTS external_file_sync_page_items (
+    source_id INTEGER NOT NULL REFERENCES external_sources(id) ON DELETE CASCADE,
+    page_key TEXT NOT NULL,
+    event_key TEXT NOT NULL,
+    PRIMARY KEY (source_id, page_key, event_key)
+)
+"""
+
+
+async def _ensure_sqlite_item_columns(db) -> None:
+    await _ensure_sqlite_column(db, "external_accounts", "provider_metadata", "provider_metadata TEXT")
+    await _ensure_sqlite_column(db, "external_oauth_state", "metadata", "metadata TEXT")
+    await _ensure_sqlite_column(db, "external_items", "media_id", "media_id INTEGER")
+    await _ensure_sqlite_column(db, "external_items", "sync_status", "sync_status TEXT")
+    await _ensure_sqlite_column(db, "external_items", "current_version_number", "current_version_number INTEGER")
+    await _ensure_sqlite_column(db, "external_items", "remote_parent_id", "remote_parent_id TEXT")
+    await _ensure_sqlite_column(db, "external_items", "remote_path", "remote_path TEXT")
+    await _ensure_sqlite_column(db, "external_items", "last_seen_at", "last_seen_at TEXT")
+    await _ensure_sqlite_column(db, "external_items", "last_content_sync_at", "last_content_sync_at TEXT")
+    await _ensure_sqlite_column(db, "external_items", "last_metadata_sync_at", "last_metadata_sync_at TEXT")
+    await _ensure_sqlite_column(db, "external_items", "remote_deleted_at", "remote_deleted_at TEXT")
+    await _ensure_sqlite_column(db, "external_items", "access_revoked_at", "access_revoked_at TEXT")
+    await _ensure_sqlite_column(db, "external_items", "provider_metadata", "provider_metadata TEXT")
+
+
 async def _mark_sources_needing_rescan(db, *, is_postgres: bool) -> None:
     if is_postgres:
         await db.execute(
@@ -337,19 +363,7 @@ async def ensure_connectors_tables(db, *, is_postgres: bool) -> None:
             )
             """,
         )
-        await _ensure_sqlite_column(db, "external_accounts", "provider_metadata", "provider_metadata TEXT")
-        await _ensure_sqlite_column(db, "external_oauth_state", "metadata", "metadata TEXT")
-        await _ensure_sqlite_column(db, "external_items", "media_id", "media_id INTEGER")
-        await _ensure_sqlite_column(db, "external_items", "sync_status", "sync_status TEXT")
-        await _ensure_sqlite_column(db, "external_items", "current_version_number", "current_version_number INTEGER")
-        await _ensure_sqlite_column(db, "external_items", "remote_parent_id", "remote_parent_id TEXT")
-        await _ensure_sqlite_column(db, "external_items", "remote_path", "remote_path TEXT")
-        await _ensure_sqlite_column(db, "external_items", "last_seen_at", "last_seen_at TEXT")
-        await _ensure_sqlite_column(db, "external_items", "last_content_sync_at", "last_content_sync_at TEXT")
-        await _ensure_sqlite_column(db, "external_items", "last_metadata_sync_at", "last_metadata_sync_at TEXT")
-        await _ensure_sqlite_column(db, "external_items", "remote_deleted_at", "remote_deleted_at TEXT")
-        await _ensure_sqlite_column(db, "external_items", "access_revoked_at", "access_revoked_at TEXT")
-        await _ensure_sqlite_column(db, "external_items", "provider_metadata", "provider_metadata TEXT")
+        await _ensure_sqlite_item_columns(db)
         await db.execute(
             """
             CREATE TABLE IF NOT EXISTS external_source_sync_state (
@@ -405,4 +419,77 @@ async def ensure_connectors_tables(db, *, is_postgres: bool) -> None:
             """,
         )
 
+    await db.execute(_FILE_SYNC_PAGE_ITEMS_DDL)
     await _mark_sources_needing_rescan(db, is_postgres=is_postgres)
+
+
+class _FileItemSQLiteConnection:
+    """Keep legacy connector writes inside the enclosing file-item transaction."""
+
+    _is_sqlite = True
+
+    def __init__(self, connection):
+        self._connection = connection
+
+    async def execute(self, statement, parameters=()):
+        return await self._connection.execute(statement, parameters)
+
+    async def commit(self) -> None:
+        """The caller commits the binding, event and receipt together."""
+
+
+def file_item_connection(db, *, postgres: bool):
+    return db if postgres else _FileItemSQLiteConnection(db)
+
+
+async def read_file_page_items(db, source_id: int, page_key: str, *, postgres: bool) -> set[str]:
+    """Prepare the file-worker ledger and read this page's completed effects."""
+    if postgres:
+        ready = await db.fetchval("SELECT to_regclass('external_file_sync_page_items') IS NOT NULL")
+    else:
+        probe = await db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='external_file_sync_page_items'")
+        ready = await probe.fetchone()
+    if not ready:
+        await db.execute(_FILE_SYNC_PAGE_ITEMS_DDL)
+    if postgres:
+        rows = await db.fetch(
+            "SELECT event_key FROM external_file_sync_page_items WHERE source_id=$1 AND page_key=$2",
+            source_id, page_key,
+        )
+    else:
+        cursor = await db.execute(
+            "SELECT event_key FROM external_file_sync_page_items WHERE source_id=? AND page_key=?",
+            (source_id, page_key),
+        )
+        rows = await cursor.fetchall()
+    return {row[0] for row in rows}
+
+
+async def acknowledge_file_page_item(db, source_id: int, page_key: str, event_key: str, *, postgres: bool) -> None:
+    """Record a terminal page effect in the caller's connector transaction."""
+    if postgres:
+        await db.execute(
+            "INSERT INTO external_file_sync_page_items (source_id,page_key,event_key) "
+            "VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
+            source_id, page_key, event_key,
+        )
+    else:
+        await db.execute(
+            "INSERT INTO external_file_sync_page_items (source_id,page_key,event_key) "
+            "VALUES (?,?,?) ON CONFLICT DO NOTHING",
+            (source_id, page_key, event_key),
+        )
+
+
+async def clear_file_page_items(db, source_id: int, page_key: str, *, postgres: bool) -> None:
+    """Remove the page's receipts in the transaction that replaces its checkpoint."""
+    if postgres:
+        await db.execute(
+            "DELETE FROM external_file_sync_page_items WHERE source_id=$1 AND page_key=$2",
+            source_id, page_key,
+        )
+    else:
+        await db.execute(
+            "DELETE FROM external_file_sync_page_items WHERE source_id=? AND page_key=?",
+            (source_id, page_key),
+        )

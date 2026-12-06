@@ -31,6 +31,7 @@ class DocumentVersionsRepository:
         prompt: str | None = None,
         analysis_content: str | None = None,
         safe_metadata: str | None = None,
+        version_uuid: str | None = None,
     ) -> dict[str, Any]:
         if content is None:
             raise InputError("Content is required for a document version.")  # noqa: TRY003
@@ -38,7 +39,7 @@ class DocumentVersionsRepository:
         db = self.session
         current_time = db._get_current_utc_timestamp_str()
         client_id = db.client_id
-        new_uuid = db._generate_uuid()
+        new_uuid = version_uuid or db._generate_uuid()
         new_version = 1
 
         try:

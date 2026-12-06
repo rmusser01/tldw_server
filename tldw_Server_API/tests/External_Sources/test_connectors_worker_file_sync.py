@@ -1,11 +1,22 @@
 from __future__ import annotations
 
 import inspect
+from unittest.mock import AsyncMock
 
 import pytest
 
 from tldw_Server_API.app.core.External_Sources.sync_adapter import FileSyncChange
 from tldw_Server_API.app.core.External_Sources.sync_coordinator import SyncReconcileResult
+
+
+@pytest.fixture(autouse=True)
+def page_receipts(monkeypatch):
+    """This module supplies an in-memory connector double; native ledger tests use real stores."""
+    from tldw_Server_API.app.core.DB_Management import Connectors_DB
+
+    monkeypatch.setattr(Connectors_DB, "read_file_page_items", AsyncMock(return_value=set()))
+    monkeypatch.setattr(Connectors_DB, "acknowledge_file_page_item", AsyncMock())
+    monkeypatch.setattr(Connectors_DB, "clear_file_page_items", AsyncMock())
 
 
 @pytest.mark.unit
@@ -37,6 +48,7 @@ async def test_worker_drive_incremental_sync_uses_delta_feed_and_advances_cursor
             worker_id=None,
             lease_id=None,
             completion_token=None,
+            enforce=None,
         ):
             self.completed = {"jid": jid, "result": result}
 
@@ -265,6 +277,7 @@ async def test_worker_drive_created_delta_without_binding_still_reconciles(monke
             worker_id=None,
             lease_id=None,
             completion_token=None,
+            enforce=None,
         ):
             self.completed = {"jid": jid, "result": result}
 
@@ -438,6 +451,7 @@ async def test_worker_drive_content_update_for_archived_binding_reconciles_as_re
             worker_id=None,
             lease_id=None,
             completion_token=None,
+            enforce=None,
         ):
             self.completed = {"jid": jid, "result": result}
 
@@ -623,6 +637,7 @@ async def test_worker_drive_incremental_policy_block_marks_existing_binding_degr
             worker_id=None,
             lease_id=None,
             completion_token=None,
+            enforce=None,
         ):
             self.completed = {"jid": jid, "result": result}
 
@@ -799,7 +814,7 @@ async def test_worker_drive_incremental_policy_block_marks_existing_binding_degr
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_worker_drive_bootstrap_reconcile_failure_is_nonfatal(monkeypatch):
+async def test_worker_drive_bootstrap_reconcile_failure_retains_snapshot(monkeypatch):
     import tldw_Server_API.app.services.connectors_worker as worker
 
     class FakeJM:
@@ -816,6 +831,7 @@ async def test_worker_drive_bootstrap_reconcile_failure_is_nonfatal(monkeypatch)
             worker_id=None,
             lease_id=None,
             completion_token=None,
+            enforce=None,
         ):
             self.completed = {"jid": jid, "result": result}
 
@@ -948,22 +964,190 @@ async def test_worker_drive_bootstrap_reconcile_failure_is_nonfatal(monkeypatch)
 
     jm = FakeJM()
 
-    await worker._process_import_job(
-        jm,
-        jid=91011,
-        lease_id="lease-1",
-        worker_id="worker-1",
-        source_id=99,
-        user_id=42,
-    )
-
-    assert jm.completed is not None
-    assert jm.completed["result"]["processed"] == 0
-    assert jm.completed["result"]["failed"] == 1
-    assert jm.completed["result"]["degraded"] == 0
+    with pytest.raises(worker._FileSyncIncomplete) as pending:
+        await worker._process_import_job(
+            jm, jid=91011, lease_id="lease-1", worker_id="worker-1", source_id=99, user_id=42,
+        )
+    assert jm.completed is None
+    assert pending.value.counts["processed"] == 0
+    assert pending.value.counts["failed"] == 1
+    assert pending.value.counts["degraded"] == 0
     assert len(reconcile_calls) == 1
     assert reconcile_calls[0]["change"].event_type == "created"
     assert reconcile_calls[0]["job_id"] == "91011"
     assert sync_state_updates[0]["last_sync_started_at"] is not None
-    assert sync_state_updates[-1]["cursor"] == "cursor-bootstrap"
-    assert sync_state_updates[-1]["last_sync_succeeded_at"] is not None
+    assert all(not row.get("last_bootstrap_at") and not row.get("last_sync_succeeded_at") for row in sync_state_updates)
+
+
+@pytest.fixture
+def bootstrap_http_error_harness(monkeypatch):
+    import httpx
+    import tldw_Server_API.app.core.AuthNZ.database as dbmod
+    import tldw_Server_API.app.core.AuthNZ.orgs_teams as orgs
+    import tldw_Server_API.app.core.External_Sources as ext_pkg
+    import tldw_Server_API.app.core.External_Sources.connectors_service as svc
+    import tldw_Server_API.app.core.External_Sources.sync_coordinator as sync_coordinator
+    import tldw_Server_API.app.services.connectors_worker as worker
+
+    class FakeJM:
+        def __init__(self):
+            self.completed = None
+
+        def renew_job_lease(self, *args, **kwargs):
+            return True
+
+        def complete_job(self, jid, result=None, worker_id=None, lease_id=None, completion_token=None, enforce=None):
+            self.completed = {"jid": jid, "result": result}
+
+    class FakeDriveConn:
+        async def list_files(self, account, parent_remote_id, *, page_size=50, cursor=None):
+            return (
+                [
+                    {"id": "file-a", "name": "a.txt", "mimeType": "text/plain", "size": 8},
+                    {
+                        "id": "file-bad",
+                        "name": "bad.txt",
+                        "mimeType": "text/plain",
+                        "size": 16,
+                        "modifiedTime": "2026-02-02T00:00:00Z",
+                    },
+                    {"id": "file-c", "name": "c.txt", "mimeType": "text/plain", "size": 8},
+                ],
+                None,
+            )
+
+        async def download_file(self, account, file_id, *, mime_type=None, export_mime=None):
+            if file_id == "file-bad":
+                req = httpx.Request("GET", "https://www.googleapis.com/drive/v3/files/file-bad")
+                resp = httpx.Response(503, request=req)
+                raise httpx.HTTPStatusError("upstream unavailable", request=req, response=resp)
+            return f"body-{file_id}".encode()
+
+    class _DummyDb:
+        async def execute(self, *args, **kwargs):
+            return None
+
+    class _DummyTx:
+        async def __aenter__(self):
+            return _DummyDb()
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    class _DummyPool:
+        def transaction(self):
+            return _DummyTx()
+
+    existing_bad_binding = {
+        "id": 701,
+        "source_id": 99,
+        "provider": "drive",
+        "external_id": "file-bad",
+        "name": "bad.txt",
+        "mime": "text/plain",
+        "size": 12,
+        "version": "rev-1",
+        "modified_at": "2026-02-01T00:00:00Z",
+        "hash": "hash-1",
+        "media_id": 501,
+        "sync_status": "active",
+        "current_version_number": 1,
+        "provider_metadata": {},
+    }
+    state = {
+        "jm": FakeJM(),
+        "reconciled_ids": [],
+        "degraded_upserts": [],
+        "item_events": [],
+        "sync_state_updates": [],
+    }
+
+    async def _get_pool():
+        return _DummyPool()
+
+    async def _get_source(db, user_id, source_id):
+        return {
+            "id": source_id,
+            "provider": "drive",
+            "account_id": 123,
+            "remote_id": "root",
+            "type": "folder",
+            "path": "/",
+            "options": {"recursive": False},
+            "email": "sync@example.com",
+        }
+
+    async def _get_tokens(db, user_id, account_id):
+        return {"access_token": "tok"}
+
+    async def _should_ingest(db, **kwargs):
+        return True
+
+    async def _get_sync_state(db, *, source_id):
+        return {}
+
+    async def _upsert_sync_state(db, *, source_id, **updates):
+        row = {"source_id": source_id, **updates}
+        state["sync_state_updates"].append(row)
+        return row
+
+    async def _get_binding(db, *, source_id, provider, external_id):
+        return existing_bad_binding if external_id == "file-bad" else None
+
+    async def _upsert_binding(db, **kwargs):
+        row = {"id": existing_bad_binding["id"], **kwargs}
+        state["degraded_upserts"].append(row)
+        return row
+
+    async def _record_event(db, **kwargs):
+        state["item_events"].append(kwargs)
+        return kwargs
+
+    async def _reconcile(connectors_db, media_db, *, source_id, provider, change, content=None, job_id=None):
+        state["reconciled_ids"].append(change.remote_id)
+        return SyncReconcileResult(action="created", media_id=1, binding_id=1, current_version_number=1)
+
+    monkeypatch.setattr(ext_pkg, "get_connector_by_name", lambda _name: FakeDriveConn())
+    monkeypatch.setattr(dbmod, "get_db_pool", _get_pool)
+    monkeypatch.setattr(svc, "get_source_by_id", _get_source)
+    monkeypatch.setattr(svc, "get_account_tokens", _get_tokens)
+    monkeypatch.setattr(svc, "should_ingest_item", _should_ingest)
+    monkeypatch.setattr(svc, "get_source_sync_state", _get_sync_state)
+    monkeypatch.setattr(svc, "upsert_source_sync_state", _upsert_sync_state)
+    monkeypatch.setattr(svc, "get_external_item_binding", _get_binding)
+    monkeypatch.setattr(svc, "upsert_external_item_binding", _upsert_binding)
+    monkeypatch.setattr(svc, "record_item_event", _record_event)
+    monkeypatch.setattr(sync_coordinator, "reconcile_file_change", _reconcile)
+    monkeypatch.setattr(worker, "create_media_database", lambda client_id, db_path=None: object(), raising=False)
+    monkeypatch.setattr(orgs, "list_memberships_for_user", lambda _user_id: [])
+    return state
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_worker_drive_bootstrap_http_error_isolates_failing_item_and_finishes_siblings(
+    bootstrap_http_error_harness,
+):
+    import tldw_Server_API.app.services.connectors_worker as worker
+
+    jm = bootstrap_http_error_harness["jm"]
+    with pytest.raises(worker._FileSyncIncomplete) as pending:
+        await worker._process_import_job(
+            jm, jid=91012, lease_id="lease-http", worker_id="worker-1", source_id=99, user_id=42,
+        )
+
+    assert jm.completed is None
+    assert pending.value.counts == {"processed": 2, "total": 3, "failed": 1, "degraded": 1, "deferred": 0}
+    assert bootstrap_http_error_harness["reconciled_ids"] == ["file-a", "file-c"]
+    assert len(bootstrap_http_error_harness["degraded_upserts"]) == 1
+    degraded = bootstrap_http_error_harness["degraded_upserts"][0]
+    assert degraded["external_id"] == "file-bad"
+    assert degraded["sync_status"] == "degraded"
+    assert degraded["modified_at"] == "2026-02-01T00:00:00Z"
+    assert degraded["version"] == "rev-1"
+    assert degraded["content_hash"] == "hash-1"
+    assert [e["event_type"] for e in bootstrap_http_error_harness["item_events"]] == ["ingest_failed"]
+    assert all(
+        not row.get("last_bootstrap_at") and not row.get("last_sync_succeeded_at")
+        for row in bootstrap_http_error_harness["sync_state_updates"]
+    )

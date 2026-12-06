@@ -446,8 +446,8 @@
   },
   "tldw_Server_API.app.core.DB_Management.media_db.repositories.media_repository:MediaRepository.add_media_with_keywords": {
     "lines": 968,
-    "params": 19,
-    "reason": null
+    "params": 20,
+    "reason": "TASK-15721.1259: accept initial_version_uuid for idempotent connector replay"
   },
   "tldw_Server_API.app.core.DB_Management.media_db.repositories.media_search_repository:MediaSearchRepository.search": {
     "lines": 517,
