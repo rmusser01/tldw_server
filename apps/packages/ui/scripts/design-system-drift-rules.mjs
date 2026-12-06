@@ -6,7 +6,7 @@ import { JSDOM } from "jsdom"
 /** @typedef {"shared-ui" | "webui" | "extension" | "admin-ui"} Surface */
 /** @typedef {{path:string, code:string, message:string, severity:"error"|"coverage", line?:number, column?:number}} Diagnostic */
 /** @typedef {{path:string, start:number, end:number, owner:string, kind:string}} Definition */
-/** @typedef {{path:string, surface:Surface, line:number, column:number, rule:"literal-color"|"palette-color"|"custom-radius"|"layout-value", value:string, owner:string|null, classification:"token-review"|"radius-review"|"layout-review", reason:string, suggestion?:string}} Finding */
+/** @typedef {{path:string, surface:Surface, line:number, column:number, rule:"literal-color"|"palette-color"|"custom-radius"|"layout-value"|"arbitrary-font-size", value:string, owner:string|null, classification:"token-review"|"radius-review"|"layout-review", reason:string, suggestion?:string}} Finding */
 /** @typedef {{findings:Finding[], definitions:Definition[], diagnostics:Diagnostic[]}} Analysis */
 /** @typedef {{surfaces:Record<Surface, {semanticColors:Set<string>, semanticTextColors?:Set<string>, cssVariables:Set<string>, radiusClasses:Set<string>, radiusValues:Set<string>, definitionPaths:string[]}>, definitionScopes:Definition[], diagnostics:Diagnostic[]}} Authority */
 
@@ -33,6 +33,14 @@ const radiusProperty = /^border-(?:(?:top-left|top-right|bottom-left|bottom-righ
 const colorProperty = /^(?:color|background(?:-color|-image)?|(?:border(?:-(?:top|right|bottom|left|inline|block)(?:-(?:start|end))?)?|outline|text-decoration|column-rule)(?:-color)?|(?:box|text)-shadow|fill|stroke|(?:caret|accent|stop|flood|lighting)-color|text-emphasis(?:-color)?)$/
 const colorUtility = /^(text|bg|border(?:-[trblxyse])?|ring(?:-offset)?|outline|divide(?:-[xy])?|placeholder|decoration|fill|stroke|shadow|from|via|to)-(.+)$/
 const layoutUtility = /^(?:-)?(?:[mp][trblxyse]?|space-[xy]|gap(?:-[xy])?|(?:min-|max-)?[wh]|size|inset(?:-[xy])?|top|right|bottom|left|start|end|z|grid-cols|grid-rows|auto-cols|auto-rows)-\[/
+const pixelFontSize = /^\[(?:length:)?(?:\d*\.)?\d+px\]$/i
+const findingReasons = {
+  "literal-color": "Literal color needs semantic token review.",
+  "palette-color": "Direct palette color bypasses semantic color tokens.",
+  "custom-radius": "Radius is outside the surface's documented scale.",
+  "layout-value": "Explicit layout geometry needs contextual review, not automatic replacement.",
+  "arbitrary-font-size": "Use a named font size from the shared type scale."
+}
 
 /** Split only outside brackets, parentheses and quotes, preserving source offsets. */
 function split(value, separators = /\s/) {
@@ -130,8 +138,7 @@ export function analyzeDriftSource({ path, source, authority }) {
     if (seen.has(key)) return
     seen.add(key)
     const classification = rule === "layout-value" ? "layout-review" : rule === "custom-radius" ? "radius-review" : "token-review"
-    const reason = rule === "layout-value" ? "Explicit layout geometry needs contextual review, not automatic replacement." : rule === "custom-radius" ? "Radius is outside the surface's documented scale." : rule === "palette-color" ? "Direct palette color bypasses semantic color tokens." : "Literal color needs semantic token review."
-    result.findings.push({ path, surface, ...location(offset), rule, value, owner, classification, reason })
+    result.findings.push({ path, surface, ...location(offset), rule, value, owner, classification, reason: findingReasons[rule] })
   }
   const radii = new Set([...tokens.radiusValues].map(normalizeRadius))
   const positionAt = offset => typeof offset === "function" ? offset : index => offset + index
@@ -266,6 +273,10 @@ export function analyzeDriftSource({ path, source, authority }) {
       const match = base.match(colorUtility)
       if (!match) continue
       const color = split(match[2], /\//)[0]?.value ?? ""
+      if (match[1] === "text" && pixelFontSize.test(color)) {
+        finding("arbitrary-font-size", raw, offset, owner)
+        continue
+      }
       const semanticColors = match[1] === "text" ? tokens.semanticTextColors ?? tokens.semanticColors : tokens.semanticColors
       if (semanticColors.has(color) || allowed.has(color.toLowerCase())) continue
       if (/^\[.*\]$/.test(color)) {
