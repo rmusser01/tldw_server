@@ -37,7 +37,11 @@ def parse_iso_utc(value: Any) -> datetime | None:
         return None
     if parsed.tzinfo is None:
         return parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+    try:
+        return parsed.astimezone(timezone.utc)
+    except OverflowError:
+        # A valid local timestamp at year 1 or 9999 can fall outside the UTC datetime range.
+        return None
 
 
 # A response field that always leaves as aware UTC, so JSON carries the zone ("...Z"). A stored time without a

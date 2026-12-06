@@ -7,6 +7,7 @@ import math
 import os
 import re
 import tempfile
+from functools import partial
 from pathlib import Path
 from typing import Any, Optional
 
@@ -28,6 +29,7 @@ import contextlib
 
 from tldw_Server_API.app.api.v1.API_Deps.backpressure import guard_backpressure_and_quota
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.api.v1.schemas.pagination import PagePaginationMeta
 from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.paper_search_schemas import (
     BioRxivFunderPaper,
@@ -345,6 +347,17 @@ async def paper_search_arxiv(
     )
 
 
+def _biorxiv_pagination(page: int, size: int, total: int | None, returned: int) -> PagePaginationMeta:
+    """Use a verified next match when only a prefix of the interval was scanned."""
+    return build_page_pagination_meta(
+        page=page,
+        per_page=size,
+        total=total,
+        total_pages=(total + size - 1) // size if total is not None else None,
+        has_more=returned > size if total is None else None,
+    )
+
+
 @router.get(
     "/biorxiv",
     response_model=BioRxivSearchResponse,
@@ -363,7 +376,7 @@ async def paper_search_biorxiv(
     try:
         items, total_results, error_message = await loop.run_in_executor(
             None,
-            BioRxiv.search_biorxiv,
+            partial(BioRxiv.search_biorxiv, lookahead=True),
             search_params.q,
             search_params.server,
             search_params.from_date,
@@ -384,9 +397,8 @@ async def paper_search_biorxiv(
         logger.error(f"Unexpected BioRxiv search error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=_PROVIDER_UNEXPECTED_DETAIL) from e
 
-    total_pages = math.ceil(total_results / search_params.results_per_page) if search_params.results_per_page > 0 else 0
-    if total_results == 0:
-        total_pages = 0
+    pagination = _biorxiv_pagination(search_params.page, search_params.results_per_page, total_results, len(items))
+    items = items[: search_params.results_per_page]
     return BioRxivSearchResponse(
         query_echo={
             "q": search_params.q,
@@ -399,13 +411,8 @@ async def paper_search_biorxiv(
         total_results=total_results,
         page=search_params.page,
         results_per_page=search_params.results_per_page,
-        total_pages=total_pages,
-        pagination=build_page_pagination_meta(
-            page=search_params.page,
-            per_page=search_params.results_per_page,
-            total=total_results,
-            total_pages=total_pages,
-        ),
+        total_pages=pagination.total_pages,
+        pagination=pagination,
     )
 
 
@@ -1757,7 +1764,7 @@ async def paper_search_biorxiv_pubs(
     try:
         items, total_results, error_message = await loop.run_in_executor(
             None,
-            BioRxiv.search_biorxiv_pubs,
+            partial(BioRxiv.search_biorxiv_pubs, lookahead=True),
             search_params.server,
             search_params.from_date,
             search_params.to_date,
@@ -1780,9 +1787,8 @@ async def paper_search_biorxiv_pubs(
         logger.error(f"Unexpected BioRxiv pubs search error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=_PROVIDER_UNEXPECTED_DETAIL) from e
 
-    total_pages = math.ceil(total_results / search_params.results_per_page) if search_params.results_per_page > 0 else 0
-    if total_results == 0:
-        total_pages = 0
+    pagination = _biorxiv_pagination(search_params.page, search_params.results_per_page, total_results, len(items))
+    items = items[: search_params.results_per_page]
     # Optionally strip abstracts for compact responses
     if not search_params.include_abstracts:
         for it in items:
@@ -1803,13 +1809,8 @@ async def paper_search_biorxiv_pubs(
         total_results=total_results,
         page=search_params.page,
         results_per_page=search_params.results_per_page,
-        total_pages=total_pages,
-        pagination=build_page_pagination_meta(
-            page=search_params.page,
-            per_page=search_params.results_per_page,
-            total=total_results,
-            total_pages=total_pages,
-        ),
+        total_pages=pagination.total_pages,
+        pagination=pagination,
     )
 
 
@@ -1935,7 +1936,7 @@ async def paper_search_biorxiv_publisher(
     try:
         items, total, err = await loop.run_in_executor(
             None,
-            BioRxiv.search_biorxiv_publisher,
+            partial(BioRxiv.search_biorxiv_publisher, lookahead=True),
             search_params.publisher_prefix,
             search_params.from_date,
             search_params.to_date,
@@ -1951,9 +1952,8 @@ async def paper_search_biorxiv_publisher(
             raise HTTPException(status_code=502, detail=_PROVIDER_ERROR_DETAIL)  # noqa: TRY301
         if items is None:
             raise HTTPException(status_code=500, detail="BioRxiv publisher search failed to return data.")  # noqa: TRY301
-        total_pages = math.ceil(total / search_params.results_per_page) if search_params.results_per_page > 0 else 0
-        if total == 0:
-            total_pages = 0
+        pagination = _biorxiv_pagination(search_params.page, search_params.results_per_page, total, len(items))
+        items = items[: search_params.results_per_page]
         return BioRxivPubsSearchResponse(
             query_echo={
                 "publisher_prefix": search_params.publisher_prefix,
@@ -1966,13 +1966,8 @@ async def paper_search_biorxiv_publisher(
             total_results=total,
             page=search_params.page,
             results_per_page=search_params.results_per_page,
-            total_pages=total_pages,
-            pagination=build_page_pagination_meta(
-                page=search_params.page,
-                per_page=search_params.results_per_page,
-                total=total,
-                total_pages=total_pages,
-            ),
+            total_pages=pagination.total_pages,
+            pagination=pagination,
         )
     except HTTPException:
         raise
@@ -1995,7 +1990,7 @@ async def paper_search_biorxiv_pub(
     try:
         items, total, err = await loop.run_in_executor(
             None,
-            BioRxiv.search_biorxiv_pub,
+            partial(BioRxiv.search_biorxiv_pub, lookahead=True),
             search_params.from_date,
             search_params.to_date,
             offset,
@@ -2010,9 +2005,8 @@ async def paper_search_biorxiv_pub(
             raise HTTPException(status_code=502, detail=_PROVIDER_ERROR_DETAIL)  # noqa: TRY301
         if items is None:
             raise HTTPException(status_code=500, detail="BioRxiv pub search failed to return data.")  # noqa: TRY301
-        total_pages = math.ceil(total / search_params.results_per_page) if search_params.results_per_page > 0 else 0
-        if total == 0:
-            total_pages = 0
+        pagination = _biorxiv_pagination(search_params.page, search_params.results_per_page, total, len(items))
+        items = items[: search_params.results_per_page]
         return BioRxivPubsSearchResponse(
             query_echo={
                 "from_date": search_params.from_date,
@@ -2024,13 +2018,8 @@ async def paper_search_biorxiv_pub(
             total_results=total,
             page=search_params.page,
             results_per_page=search_params.results_per_page,
-            total_pages=total_pages,
-            pagination=build_page_pagination_meta(
-                page=search_params.page,
-                per_page=search_params.results_per_page,
-                total=total,
-                total_pages=total_pages,
-            ),
+            total_pages=pagination.total_pages,
+            pagination=pagination,
         )
     except HTTPException:
         raise
@@ -2053,7 +2042,7 @@ async def paper_search_biorxiv_funder(
     try:
         items, total, err = await loop.run_in_executor(
             None,
-            BioRxiv.search_biorxiv_funder,
+            partial(BioRxiv.search_biorxiv_funder, lookahead=True),
             search_params.server,
             search_params.ror_id,
             search_params.from_date,
@@ -2071,9 +2060,8 @@ async def paper_search_biorxiv_funder(
             raise HTTPException(status_code=502, detail=_PROVIDER_ERROR_DETAIL)  # noqa: TRY301
         if items is None:
             raise HTTPException(status_code=500, detail="BioRxiv funder search failed to return data.")  # noqa: TRY301
-        total_pages = math.ceil(total / search_params.results_per_page) if search_params.results_per_page > 0 else 0
-        if total == 0:
-            total_pages = 0
+        pagination = _biorxiv_pagination(search_params.page, search_params.results_per_page, total, len(items))
+        items = items[: search_params.results_per_page]
         return BioRxivFunderSearchResponse(
             query_echo={
                 "server": search_params.server,
@@ -2088,13 +2076,8 @@ async def paper_search_biorxiv_funder(
             total_results=total,
             page=search_params.page,
             results_per_page=search_params.results_per_page,
-            total_pages=total_pages,
-            pagination=build_page_pagination_meta(
-                page=search_params.page,
-                per_page=search_params.results_per_page,
-                total=total,
-                total_pages=total_pages,
-            ),
+            total_pages=pagination.total_pages,
+            pagination=pagination,
         )
     except HTTPException:
         raise
