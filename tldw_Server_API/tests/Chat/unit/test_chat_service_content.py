@@ -77,6 +77,53 @@ def test_build_assistant_message_payload_preserves_persisted_shape():
 
 
 @pytest.mark.asyncio
+async def test_execute_non_stream_call_routes_through_pipeline(monkeypatch):
+    from tldw_Server_API.app.core.Chat import completion_pipeline
+
+    captured = []
+    audit_service, audit_context = object(), object()
+
+    async def run_non_stream(state):
+        captured.append(state)
+        return {"routed": True}
+
+    monkeypatch.setattr(completion_pipeline, "run_non_stream_call", run_non_stream)
+
+    response = await chat_service.execute_non_stream_call(
+        current_loop=asyncio.get_running_loop(),
+        cleaned_args={"api_endpoint": "openai", "streaming": False},
+        selected_provider="openai",
+        provider="openai",
+        model="gpt-test",
+        request_json="{}",
+        request=None,
+        metrics=_DummyMetrics(),
+        provider_manager=None,
+        templated_llm_payload=[],
+        should_persist=False,
+        final_conversation_id="conv-pipeline",
+        character_card_for_context=None,
+        chat_db=None,
+        save_message_fn=lambda *_args, **_kwargs: None,
+        audit_service=audit_service,
+        audit_context=audit_context,
+        selected_durable_text_only=True,
+        client_id="client",
+        queue_execution_enabled=False,
+        enable_provider_fallback=False,
+        llm_call_func=lambda: {"choices": []},
+        refresh_provider_params=lambda *_args, **_kwargs: None,
+    )
+
+    assert response == {"routed": True}
+    [state] = captured
+    assert state.model == "gpt-test"
+    assert state.final_conversation_id == "conv-pipeline"
+    assert state.audit_service is audit_service
+    assert state.audit_context is audit_context
+    assert state.selected_durable_text_only is True
+
+@pytest.mark.asyncio
 async def test_save_tool_messages_preserves_order_and_transaction_flag():
     calls: list[tuple[str, str, dict[str, object], bool]] = []
 

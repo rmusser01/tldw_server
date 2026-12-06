@@ -18,12 +18,15 @@ import zipfile
 from collections.abc import Generator
 from importlib import resources
 from pathlib import Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from loguru import logger
 
 from tldw_Server_API.app.core.Evaluations.benchmark_recipes import QARecipe, SimpleQARecipe
 from tldw_Server_API.app.core.http_client import fetch, fetch_json
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Evaluations.benchmark_registry import BenchmarkRegistry
 
 logger = logger
 
@@ -82,13 +85,13 @@ class DatasetLoader:
         if source.startswith(('http://', 'https://')):
             r = fetch(method="GET", url=source, timeout=15)
             try:
-                lines = r.text.strip().split('\n')
+                data = r.text
             finally:
                 with contextlib.suppress(Exception):
                     r.close()
-            return [dict(row) for row in csv.DictReader(lines, delimiter=delimiter)]
+            return [dict(row) for row in csv.DictReader(io.StringIO(data, newline=""), delimiter=delimiter)]
 
-        with open(source, encoding='utf-8') as f:  # the reader is lazy: read the rows while the file is open
+        with open(source, encoding='utf-8', newline="") as f:
             return [dict(row) for row in csv.DictReader(f, delimiter=delimiter)]
 
     @staticmethod
@@ -279,7 +282,7 @@ class BenchmarkDatasetLoader:
                 with zipfile.ZipFile(p) as archive:
                     member = next(n for n in archive.namelist() if n.endswith(".csv"))
                     with archive.open(member) as raw:
-                        return list(csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8")))
+                        return list(csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8", newline="")))
             if p.is_dir():
                 # Prefer a *_verified.jsonl or first jsonl/json
                 candidates = list(p.glob("*.jsonl")) + list(p.glob("*.json"))
@@ -358,11 +361,13 @@ class BenchmarkDatasetLoader:
         return [row for row in rows if not row.get("is_control", False)]
 
 
-def _load_configured_source(source: str, data_format: str) -> list[dict[str, Any]]:
+def _load_configured_source(source: str, data_format: str, *, delimiter: str = ",") -> list[dict[str, Any]]:
     if source.startswith("huggingface://") or data_format == "huggingface":
         dataset_id = source.removeprefix("huggingface://").removeprefix("https://huggingface.co/datasets/")
         return DatasetLoader.load_huggingface(dataset_id)
-    loaders = {"json": DatasetLoader.load_json, "jsonl": DatasetLoader.load_jsonl, "csv": DatasetLoader.load_csv}
+    if data_format == "csv":
+        return DatasetLoader.load_csv(source, delimiter=delimiter)
+    loaders = {"json": DatasetLoader.load_json, "jsonl": DatasetLoader.load_jsonl}
     if data_format not in loaders:
         raise ValueError(f"unsupported dataset_format: {data_format}")
     return loaders[data_format](source)
@@ -371,6 +376,8 @@ def _load_configured_source(source: str, data_format: str) -> list[dict[str, Any
 def load_benchmark_dataset(benchmark_name: str,
                           source: Optional[str] = None,
                           limit: Optional[int] = None,
+                          *,
+                          registry: Optional["BenchmarkRegistry"] = None,
                           **kwargs) -> list[dict[str, Any]]:
     """Load dataset for a specific benchmark.
 
@@ -380,6 +387,7 @@ def load_benchmark_dataset(benchmark_name: str,
         benchmark_name: Name of the benchmark
         source: Optional custom source (file, URL, or HF dataset)
         limit: Maximum number of samples to load
+        registry: Registry for resolving a benchmark's configured defaults
         **kwargs: Additional benchmark-specific parameters
 
     Returns:
@@ -388,8 +396,10 @@ def load_benchmark_dataset(benchmark_name: str,
     """
     from tldw_Server_API.app.core.Evaluations.benchmark_registry import get_registry
 
-    config = get_registry().get(benchmark_name)
+    config = (registry if registry is not None else get_registry()).get(benchmark_name)
     registered_source = config.dataset_source if config else None
+    if benchmark_name == "simpleqa_verified" and not (source or registered_source):
+        return []
 
     # Map benchmark names to loaders
     loaders = {
@@ -402,27 +412,35 @@ def load_benchmark_dataset(benchmark_name: str,
         "gpqa_diamond": lambda s: BenchmarkDatasetLoader.load_gpqa(s, subset="diamond"),
     }
 
-    if config and (isinstance(config.recipe, (QARecipe, SimpleQARecipe)) or (
+    if config and (source or registered_source) and (isinstance(config.recipe, (QARecipe, SimpleQARecipe)) or (
         benchmark_name not in loaders and source in (None, registered_source)
     )):
         # Use the file's declared format before mapping columns; filenames need not have an extension.
-        data = _load_configured_source(source or config.dataset_source, config.dataset_format)
+        data = _load_configured_source(
+            source or config.dataset_source,
+            config.dataset_format,
+            delimiter=kwargs.get('delimiter', ','),
+        )
     elif benchmark_name in loaders:
         data = loaders[benchmark_name](source)
     else:
-        # Try generic loading based on source format
+        # Configured sources need not have file extensions. An explicit source keeps its own format.
+        format_hint = None
+        if not source and config:
+            source = config.dataset_source
+            format_hint = config.dataset_format
         if not source:
             logger.error(f"No source specified for unknown benchmark: {benchmark_name}")
             return []
 
-        if source.startswith("huggingface://"):
-            dataset_id = source.replace("huggingface://", "")
+        if source.startswith("huggingface://") or format_hint == "huggingface":
+            dataset_id = source.removeprefix("huggingface://")
             data = DatasetLoader.load_huggingface(dataset_id)
-        elif source.endswith('.jsonl'):
+        elif format_hint == "jsonl" or (format_hint is None and source.endswith('.jsonl')):
             data = DatasetLoader.load_jsonl(source)
-        elif source.endswith('.json'):
+        elif format_hint == "json" or (format_hint is None and source.endswith('.json')):
             data = DatasetLoader.load_json(source)
-        elif source.endswith('.csv'):
+        elif format_hint == "csv" or (format_hint is None and source.endswith('.csv')):
             data = DatasetLoader.load_csv(source, delimiter=kwargs.get('delimiter', ','))
         else:
             logger.error(f"Cannot determine format for source: {source}")

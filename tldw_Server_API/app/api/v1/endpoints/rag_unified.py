@@ -912,7 +912,6 @@ async def rag_ablate(
 
         common = {
             "query": request.query,
-            "user_id": owner,
             "sources": ["media_db"],
             "media_db_path": db_paths["media_db_path"],
             "notes_db_path": db_paths["notes_db_path"],
@@ -931,7 +930,9 @@ async def rag_ablate(
 
         runs = []
 
-        r1 = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(**common, enable_reranking=False))
+        r1 = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(
+            **common, user_id=owner, enable_reranking=False,
+        ))
         runs.append({
             "label": "baseline",
             "result": _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r1)),
@@ -939,6 +940,7 @@ async def rag_ablate(
 
         r2 = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(
             **common,
+            user_id=owner,
             enable_reranking=True,
             reranking_strategy=request.reranking_strategy,
         ))
@@ -947,6 +949,22 @@ async def rag_ablate(
             "result": _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r2)),
         })
 
+        agentic_request = ResolvedRAGRequest(
+            query=request.query,
+            strategy="agentic",
+            payload={
+                "query": request.query,
+                "sources": common["sources"],
+                "search_mode": request.search_mode,
+                "top_k": request.top_k,
+                "min_score": 0.0,
+                "index_namespace": None,
+            },
+            index_namespace=None,
+            rag_profile=None,
+            user_id=owner,
+            feedback_user_id=owner,
+        )
         a_cfg = AgenticConfig(
             top_k_docs=request.agentic_top_k_docs,
             window_chars=request.agentic_window_chars,
@@ -959,6 +977,7 @@ async def rag_ablate(
         )
         r3 = await _agentic_chunker.agentic_rag_pipeline(
             **common,
+            resolved_request=agentic_request,
             agentic=a_cfg,
             enable_citations=False,
         )
@@ -980,6 +999,7 @@ async def rag_ablate(
         )
         r4 = await _agentic_chunker.agentic_rag_pipeline(
             **common,
+            resolved_request=agentic_request,
             agentic=a_cfg_strict,
             enable_citations=False,
         )

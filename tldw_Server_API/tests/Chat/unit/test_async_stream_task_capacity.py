@@ -6,12 +6,14 @@ import asyncio
 import gc
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from typing import Any
 
 import pytest
 from starlette.responses import StreamingResponse
 
 from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
+from tldw_Server_API.app.core.Chat.completion_execution import _with_media_source
 from tldw_Server_API.app.core.Chat import request_queue as request_queue_module
 from tldw_Server_API.app.core.Chat import streaming_utils
 from tldw_Server_API.app.core.Chat.bounded_daemon import (
@@ -358,7 +360,7 @@ async def test_cancel_after_initial_metadata_closes_primed_stream_and_runtime(
             Runtime(),
             (first_chunk,),
             sanitize_provider_errors=sanitize_provider_errors,
-            initial_metadata={"tldw_media_source_sha256": digest},
+            decorate_body=partial(_with_media_source, source_sha256=digest),
         )
         iterator = response.body_iterator
         assert await anext(iterator) == f'data: {{"tldw_media_source_sha256": "{digest}"}}\n\n'

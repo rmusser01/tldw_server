@@ -140,6 +140,7 @@ _RAG_NEW_INTEGRATION = [
     "test_rag_doc_researcher_api",
     "test_rag_integration",
     "test_rag_request_contract_parity",
+    "test_rag_retrieval_owner",
     "test_rag_stream_parity",
     "test_rag_strict_extractive_nli_api",
 ]

@@ -147,19 +147,22 @@ export const ItemsWorkspace: React.FC = () => {
   )
   // Bulk and undo actions can refresh after the active filters change.
   const itemsQueryRef = useRef<typeof itemsQuery | null>(null)
-  const itemsRequestIdRef = useRef(0)
+  const itemsRequestRef = useRef<AbortController | null>(null)
   const [settledItemsQuery, setSettledItemsQuery] = useState<typeof itemsQuery | null>(null)
   const itemsLoading = settledItemsQuery !== itemsQuery
 
   const fetchItems = useCallback(async () => {
     const query = itemsQueryRef.current
     if (!query) return
-    const requestId = ++itemsRequestIdRef.current
+    itemsRequestRef.current?.abort()
+    const request = new AbortController()
+    itemsRequestRef.current = request
+    const { signal } = request
     setSettledItemsQuery(null)
     setItemsError(null)
     try {
-      const response = await query.api.getItems(query.params)
-      if (requestId !== itemsRequestIdRef.current) return
+      const response = await query.api.getItems({ ...query.params, signal })
+      if (signal.aborted) return
       const nextItems = Array.isArray(response?.items) ? response.items : []
       setItems(nextItems)
       setItemsTotal(Number(response?.total || nextItems.length))
@@ -169,12 +172,13 @@ export const ItemsWorkspace: React.FC = () => {
       })
       setAvailableTags(Array.from(tagSet).sort())
     } catch (error: any) {
-      if (requestId !== itemsRequestIdRef.current) return
+      if (signal.aborted) return
       const msg = error?.message || ITEMS_LOAD_ERROR
       setItemsError(msg)
       message.error(msg)
     } finally {
-      if (requestId === itemsRequestIdRef.current) {
+      if (!signal.aborted) {
+        itemsRequestRef.current = null
         setSettledItemsQuery(query)
       }
     }
@@ -185,7 +189,8 @@ export const ItemsWorkspace: React.FC = () => {
     void fetchItems()
     return () => {
       itemsQueryRef.current = null
-      itemsRequestIdRef.current += 1
+      itemsRequestRef.current?.abort()
+      itemsRequestRef.current = null
     }
   }, [fetchItems, itemsQuery])
 

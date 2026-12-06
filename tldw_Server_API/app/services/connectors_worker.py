@@ -1400,9 +1400,6 @@ async def _process_import_job(
             )
         return None, existing_kind
 
-    def _supports_connector_sync_storage(db: Any) -> bool:
-        return callable(getattr(db, "execute", None))
-
     async def _mark_file_binding_degraded(*, binding: dict[str, Any] | None, change, error: Exception) -> bool:
         if not binding or binding.get("id") is None:
             return False
@@ -1540,7 +1537,7 @@ async def _process_import_job(
             bootstrap_file_sync_scan = provider in FILE_SYNC_PROVIDERS
             if bootstrap_file_sync_scan:
                 async with pool.transaction() as db:
-                    bootstrap_sync_storage_enabled = _supports_connector_sync_storage(db)
+                    bootstrap_sync_storage_enabled = callable(getattr(db, "execute", None))
                     if bootstrap_sync_storage_enabled:
                         await upsert_source_sync_state(
                             db,

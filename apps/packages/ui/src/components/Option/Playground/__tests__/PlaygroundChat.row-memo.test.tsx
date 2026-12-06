@@ -126,7 +126,7 @@ vi.mock("@/components/Common/Playground/Message", () => {
   }
 })
 
-const RESEARCH_KEY = ["playground:chat-linked-research-runs", "chat-1"]
+const RESEARCH_KEY = ["playground:chat-linked-research-runs", "chat-1", null]
 const completedRun = () => ({
   run_id: "rs_done",
   query: "Done query",

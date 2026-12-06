@@ -57,6 +57,20 @@ const FENCE_START = /^(\s*)(`{3,}|~{3,})([^\n]*)$/
 const FENCE_CLOSE = /^\s*(`{3,}|~{3,})\s*$/
 const INDENTED_CODE_LINE = /^(?: {4}|\t)\s*\S/
 
+// Reasoning renders Markdown through a nested component with no heading prop.
+const MarkdownHeadingOffsetContext = React.createContext(0)
+export const MarkdownHeadingScope = ({
+  value,
+  children
+}: {
+  value: number
+  children: React.ReactNode
+}) => (
+  <MarkdownHeadingOffsetContext.Provider value={value}>
+    {children}
+  </MarkdownHeadingOffsetContext.Provider>
+)
+
 type ClosedMermaidFenceSource = {
   blockIndex: number
   closingLine: number
@@ -174,6 +188,7 @@ function MarkdownContent({
   allowExternalImages,
   richTextModeOverride,
   headingAnchorIds,
+  headingOffset,
   enableCodeArtifactActions = true,
   enableMermaidDiagrams = false,
   enableMermaidArtifactActions = false,
@@ -186,11 +201,17 @@ function MarkdownContent({
   allowExternalImages?: boolean
   richTextModeOverride?: ChatRichTextMode
   headingAnchorIds?: string[]
+  headingOffset?: number
   enableCodeArtifactActions?: boolean
   enableMermaidDiagrams?: boolean
   enableMermaidArtifactActions?: boolean
   artifactContextId?: string
 }) {
+  const inheritedHeadingOffset = React.useContext(MarkdownHeadingOffsetContext)
+  const resolvedHeadingOffset = Math.max(
+    0,
+    Math.min(5, Math.trunc(headingOffset ?? inheritedHeadingOffset) || 0)
+  )
   const [checkWideMode] = useStorage("checkWideMode", false)
   const [codeTheme] = useStorage("codeTheme", "auto")
   const [allowExternalImagesSetting] = useStorage(
@@ -304,11 +325,26 @@ function MarkdownContent({
   const processedMessage = React.useMemo(() => preprocessLaTeX(message), [message])
   const stCompatHtml = React.useMemo(() => {
     if (richTextMode !== "st_compat") return ""
-    return renderStCompatMarkdownToHtml(
+    const html = renderStCompatMarkdownToHtml(
       processedMessage,
       resolvedAllowExternalImages
     )
-  }, [processedMessage, resolvedAllowExternalImages, richTextMode])
+    if (!resolvedHeadingOffset || typeof DOMParser === "undefined") return html
+    const doc = new DOMParser().parseFromString(html, "text/html")
+    for (const heading of Array.from(doc.querySelectorAll("h1,h2,h3,h4,h5,h6"))) {
+      const level = Number(heading.tagName.slice(1))
+      const replacement = doc.createElement(
+        `h${Math.min(6, level + resolvedHeadingOffset)}`
+      )
+      for (const attribute of Array.from(heading.attributes)) {
+        if (attribute.name === "aria-level") continue
+        replacement.setAttribute(attribute.name, attribute.value)
+      }
+      replacement.append(...Array.from(heading.childNodes))
+      heading.replaceWith(replacement)
+    }
+    return doc.body.innerHTML
+  }, [processedMessage, resolvedAllowExternalImages, resolvedHeadingOffset, richTextMode])
   const hasManagedAssetImages = React.useMemo(
     () => processedMessage.includes(MANAGED_ASSET_MARKER),
     [processedMessage]
@@ -340,6 +376,7 @@ function MarkdownContent({
       enableMermaidDiagrams,
       headingAnchorIds,
       headingIndexRef,
+      headingOffset: resolvedHeadingOffset,
       searchQuery
     }),
     [
@@ -353,6 +390,7 @@ function MarkdownContent({
       enableMermaidDiagrams,
       headingAnchorIds,
       resolvedAllowExternalImages,
+      resolvedHeadingOffset,
       searchQuery
     ]
   )
@@ -411,6 +449,7 @@ type MarkdownRenderContextValue = {
   enableMermaidDiagrams: boolean
   headingAnchorIds?: string[]
   headingIndexRef: React.MutableRefObject<number>
+  headingOffset: number
   searchQuery?: string
 }
 
@@ -477,13 +516,16 @@ const renderHighlightedChildren = (
   })
 }
 
-const createHeading = (Tag: "h1" | "h2" | "h3" | "h4" | "h5" | "h6") =>
+const createHeading = (level: number) =>
   function MarkdownHeading({
     children,
+    node: _node,
     ...props
   }: React.ComponentProps<"h1"> & ExtraProps) {
-    const { headingAnchorIds, headingIndexRef, searchQuery } =
+    const { headingAnchorIds, headingIndexRef, headingOffset, searchQuery } =
       useMarkdownRenderContext()
+    const Tag = `h${Math.min(6, level + headingOffset)}` as
+      "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
     const anchorId = headingAnchorIds?.[headingIndexRef.current]
     headingIndexRef.current += 1
     const anchorProps = anchorId
@@ -738,12 +780,12 @@ const MARKDOWN_COMPONENTS: Components = {
     const { searchQuery } = useMarkdownRenderContext()
     return <th {...props}>{renderHighlightedChildren(children, searchQuery)}</th>
   },
-  h1: createHeading("h1"),
-  h2: createHeading("h2"),
-  h3: createHeading("h3"),
-  h4: createHeading("h4"),
-  h5: createHeading("h5"),
-  h6: createHeading("h6"),
+  h1: createHeading(1),
+  h2: createHeading(2),
+  h3: createHeading(3),
+  h4: createHeading(4),
+  h5: createHeading(5),
+  h6: createHeading(6),
 }
 
 // Chat rows re-render on every health and research poll; memo keeps an

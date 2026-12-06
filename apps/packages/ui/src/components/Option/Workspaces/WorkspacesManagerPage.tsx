@@ -4,8 +4,10 @@ import { useNavigate } from "react-router-dom"
 import { Button } from "@/components/Common/Button"
 import { Alert } from "@/components/ui/primitives"
 import { useTldwApiClient } from "@/hooks/useTldwApiClient"
+import { buildResearchWorkspacePath, buildResearchWorkspaceReturnPath } from "@/routes/route-paths"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
-import { buildResearchWorkspaceReturnPath } from "@/routes/route-paths"
+import { resolveServicePromptScope } from "@/services/service-prompts"
+import type { ServicePromptRequestScope } from "@/services/tldw/domains/service-prompts"
 import type {
   WorkspaceApiResponse,
   WorkspaceProfile
@@ -55,8 +57,14 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
   const api = useTldwApiClient()
   const navigate = useNavigate()
   const [workspaces, setWorkspaces] = React.useState<WorkspaceApiResponse[]>([])
+  const accountRequest = React.useRef<AbortController | null>(null)
   const request = React.useRef<AbortController | null>(null)
-  const [directory, setDirectory] = React.useState<AbortSignal | null>(null)
+  const [directoryScope, setDirectoryScope] = React.useState<{
+    account: AbortSignal
+    read: AbortSignal
+    requestScope: ServicePromptRequestScope
+  } | null>(null)
+  const directory = directoryScope?.read ?? null
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [searchQuery, setSearchQuery] = React.useState("")
@@ -73,17 +81,24 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
   const [mutating, setMutating] = React.useState(false)
 
   const loadWorkspaces = React.useCallback(async () => {
+    const account = accountRequest.current?.signal
+    if (!account || account.aborted) return
     request.current?.abort()
     const controller = new AbortController()
     request.current = controller
-    setDirectory(null)
+    setDirectoryScope(null)
     setLoading(true)
     setError(null)
     try {
-      const response = await api.listWorkspaces({ signal: controller.signal })
+      const requestScope = await resolveServicePromptScope({
+        signal: controller.signal,
+        verifyBrowserPrincipal: true
+      })
+      if (controller.signal.aborted) return
+      const response = await api.listWorkspaces({ signal: controller.signal, requestScope })
       if (controller.signal.aborted) return
       setWorkspaces(Array.isArray(response.items) ? response.items : [])
-      setDirectory(controller.signal)
+      setDirectoryScope({ account, read: controller.signal, requestScope })
     } catch (caught) {
       if (controller.signal.aborted) return
       setError(errorText(caught))
@@ -95,14 +110,20 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
   }, [api])
 
   React.useEffect(() => {
+    const account = new AbortController()
+    accountRequest.current = account
+    const retire = () => {
+      account.abort()
+      request.current?.abort()
+    }
     const unsubscribe = watchChatAccountChanges(changed => {
       if (!changed) return
-      request.current?.abort()
+      retire()
       onAccountChange()
     })
     void loadWorkspaces()
     return () => {
-      request.current?.abort()
+      retire()
       unsubscribe()
     }
   }, [loadWorkspaces, onAccountChange])
@@ -122,7 +143,7 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
     const selected = candidates.find(row => row.id === selectedItemId) ?? candidates[0]
     return selected ? [selected] : []
   }, [candidates, selectedItemId, attentionFilter])
-  const { details, retry } = useWorkspaceDirectoryDetails(wanted, directory)
+  const { details, retry } = useWorkspaceDirectoryDetails(wanted, directory, directoryScope?.requestScope)
   const detailFor = (row: { id: string; version: number }) => {
     const entry = details.get(row.id)
     return entry && entry.directory === directory && entry.version === row.version ? entry : undefined
@@ -143,11 +164,20 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
   const selectedDetail = selectedItem && detailFor(selectedItem)
 
   const acceptWorkspace = (workspace: WorkspaceApiResponse) => {
-    if (!directory || directory.aborted) return
+    if (!directoryScope || directoryScope.account.aborted) return
+    setSelectedItemId(workspace.id)
+    if (directoryScope.read.aborted) {
+      // A same-account refresh may have read the list before this write settled.
+      void loadWorkspaces()
+      return
+    }
     setWorkspaces(current => current.some(row => row.id === workspace.id)
       ? current.map(row => row.id === workspace.id ? workspace : row)
       : [workspace, ...current])
-    setSelectedItemId(workspace.id)
+  }
+
+  const refreshFromDirectory = () => {
+    if (directoryScope && !directoryScope.account.aborted) void loadWorkspaces()
   }
 
   const createWorkspace = async (
@@ -387,7 +417,7 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
                   onSelect={(item) => setSelectedItemId(item.id)}
                   onOpen={(item) =>
                     navigate(
-                      buildResearchWorkspaceReturnPath({
+                      item.profile === "research" ? buildResearchWorkspacePath(item.id) : buildResearchWorkspaceReturnPath({
                         sourceWorkspaceId: item.id
                       })
                     )
@@ -401,8 +431,8 @@ const WorkspacesDirectory = ({ onAccountChange }: { onAccountChange: () => void 
                     key={selectedItem.id}
                     item={selectedItem}
                     onWorkspaceUpdated={acceptWorkspace}
-                    onRootsUpdated={() => { if (directory && !directory.aborted) void loadWorkspaces() }}
-                    onRefreshContext={() => { if (directory && !directory.aborted) void loadWorkspaces() }}
+                    onRootsUpdated={refreshFromDirectory}
+                    onRefreshContext={refreshFromDirectory}
                   />
                 ) : selectedDetail ? (
                   <Alert variant="warning" title={`Could not load details for ${selectedItem.name}`}

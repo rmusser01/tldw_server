@@ -771,6 +771,13 @@ class SSEEvent:
     retry: int | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class _SyncReadBudget:
+    max_response_bytes: int | None = None
+    on_response_chunk: Callable[[int], None] | None = None
+    deadline: float | None = None
+
+
 class _AiohttpResponse:
     def __init__(self, response: Any, body: bytes) -> None:
         self._response = response
@@ -988,17 +995,6 @@ class HttpxAdapter:
         deadline: float | None = None,
         request_slot: Callable[[], AbstractContextManager[None]] | None = None,
     ) -> httpx.Response:
-        response_limit_kwargs: dict[str, Any] = (
-            {"max_response_bytes": max_response_bytes}
-            if max_response_bytes is not None
-            else {}
-        )
-        if deadline is not None:
-            response_limit_kwargs["deadline"] = deadline
-        if request_slot is not None:
-            response_limit_kwargs["request_slot"] = request_slot
-        if on_response_chunk is not None:
-            response_limit_kwargs["on_response_chunk"] = on_response_chunk
         return _fetch_httpx_response(
             method=method,
             url=url,
@@ -1016,7 +1012,8 @@ class HttpxAdapter:
             cert_pinning=cert_pinning,
             configured_endpoint=configured_endpoint,
             sensitive_observability=sensitive_observability,
-            **response_limit_kwargs,
+            read_budget=_SyncReadBudget(max_response_bytes, on_response_chunk, deadline),
+            request_slot=request_slot,
         )
 
     @_with_sensitive_http_log_context_async
@@ -4657,6 +4654,17 @@ async def apost(
                 await ac.aclose()
 
 
+def _sleep_for_sync_retry(delay: float, deadline: float | None) -> None:
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise NetworkError("TimeoutError")
+        delay = min(delay, remaining)
+    time.sleep(delay)
+    if deadline is not None and time.monotonic() >= deadline:
+        raise NetworkError("TimeoutError")
+
+
 @_with_sensitive_http_log_context
 def _fetch_httpx_response(
     *,
@@ -4676,9 +4684,7 @@ def _fetch_httpx_response(
     cert_pinning: dict[str, set[str]] | None = None,
     configured_endpoint: ConfiguredEndpointScope | None = None,
     sensitive_observability: bool = False,
-    max_response_bytes: int | None = None,
-    on_response_chunk: Callable[[int], None] | None = None,
-    deadline: float | None = None,
+    read_budget: _SyncReadBudget = _SyncReadBudget(),
     request_slot: Callable[[], AbstractContextManager[None]] | None = None,
 ) -> httpx.Response:
     """Sync httpx request with retries and egress enforcement.
@@ -4696,6 +4702,9 @@ def _fetch_httpx_response(
     """
     if httpx is None:  # pragma: no cover
         raise RuntimeError("httpx is not available")  # noqa: TRY003
+    max_response_bytes = read_budget.max_response_bytes
+    on_response_chunk = read_budget.on_response_chunk
+    deadline = read_budget.deadline
     if deadline is not None:
         if type(deadline) not in (int, float) or not math.isfinite(deadline):
             raise ValueError("deadline must be a finite monotonic timestamp")
@@ -4735,16 +4744,6 @@ def _fetch_httpx_response(
     if deadline is not None:
         request_io = _httpx_request_with_deadline
         response_limit_kwargs.update(deadline=deadline, proxies=proxies)
-
-    def _retry_sleep(delay: float) -> None:
-        if deadline is not None:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise NetworkError("TimeoutError")
-            delay = min(delay, remaining)
-        time.sleep(delay)
-        if deadline is not None and time.monotonic() >= deadline:
-            raise NetworkError("TimeoutError")
 
     def _do_once(sc: httpx.Client, target_url: str) -> tuple[httpx.Response | None, str]:
         req_headers = _inject_trace_headers(headers)
@@ -4927,7 +4926,7 @@ def _fetch_httpx_response(
                             f"fetch network retry attempt={attempt} reason={rsn} delay={delay:.3f}s "
                             f"url={_sanitize_url_for_logs(observability_url)}"
                         )
-                        _retry_sleep(delay)
+                        _sleep_for_sync_retry(delay, deadline)
                         sleep_s = delay
                         break
                     # redirect handling
@@ -4939,7 +4938,7 @@ def _fetch_httpx_response(
                             if attempt == attempts:
                                 raise NetworkError("Redirect without Location header")  # noqa: TRY003
                             delay = _decorrelated_jitter_sleep(sleep_s, retry.backoff_base_ms, retry.backoff_cap_s)
-                            _retry_sleep(delay)
+                            _sleep_for_sync_retry(delay, deadline)
                             sleep_s = delay
                             break
                         try:
@@ -5021,7 +5020,7 @@ def _fetch_httpx_response(
                     )
                     with suppress(*_HTTPCLIENT_NONCRITICAL_EXCEPTIONS):
                         tm.add_event("http.retry", {"attempt": attempt, "reason": rsn})
-                    _retry_sleep(delay)
+                    _sleep_for_sync_retry(delay, deadline)
                     sleep_s = delay
                     break
         _log_outbound_request(

@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from tldw_Server_API.app.core.Chat.call_state import NonStreamCall
 
 SaveMessageFn = Callable[..., Awaitable[str | None]]
-NativeStreamPersistence = Literal["acknowledge", "retain_reasoning"]
+NativeStreamPersistence = Literal["acknowledge", "retain_reasoning", "selected_durable_text"]
 
 
 def call_display_placeholder(kind: Literal["tool_calls", "function_call"], calls: Any) -> str:
@@ -338,7 +338,9 @@ async def save_first_non_stream_reply(cst: "NonStreamCall") -> None:
         content=cst.content_to_save,
         tool_calls=cst.tool_calls_to_save,
         function_call=cst.function_call_to_save,
-        moonshot_reasoning=await _response_processor.approve_non_stream_moonshot_reasoning(cst),
+        moonshot_reasoning=(
+            None if cst.selected_durable_text_only else await _response_processor.approve_non_stream_moonshot_reasoning(cst)
+        ),
         generation_metadata=cs._nonstream_generation_metadata(
             llm_response=cst.llm_response,
             choice=cst.first_choice,

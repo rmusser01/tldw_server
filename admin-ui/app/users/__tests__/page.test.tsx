@@ -273,11 +273,11 @@ describe('UsersPage', () => {
     render(<UsersPage />);
 
     await screen.findByText('Organization Invitations');
+    expect(await screen.findByText('pending@example.com')).toBeInTheDocument();
     expect(screen.getByTestId('invitation-total-sent').textContent).toContain('3');
     expect(screen.getByTestId('invitation-total-accepted').textContent).toContain('1');
     expect(screen.getByTestId('invitation-conversion-rate').textContent).toContain('33.3%');
 
-    expect(screen.getByText('pending@example.com')).toBeInTheDocument();
     expect(screen.getByText('accepted@example.com')).toBeInTheDocument();
     expect(screen.getByText('expired@example.com')).toBeInTheDocument();
     expect(screen.getByText('sent')).toBeInTheDocument();
@@ -303,11 +303,21 @@ describe('UsersPage', () => {
     expect(deleteButton).toBeDisabled();
   });
 
-  it('does not show the dormant badge for users who have never logged in', async () => {
+  it('shows the dormant badge for missing and stale logins, but not recent logins', async () => {
+    apiMock.getUsers.mockResolvedValue([
+      makeUser({ id: 1, username: 'Alice', last_login: new Date().toISOString() }),
+      makeUser({ id: 2, uuid: 'user-2', username: 'Bob', last_login: null }),
+      makeUser({ id: 3, uuid: 'user-3', username: 'Carol', last_login: '2024-01-01T00:00:00Z' }),
+    ]);
     render(<UsersPage />);
 
-    await screen.findByText('Bob');
-    expect(screen.queryAllByText('Dormant')).toHaveLength(0);
+    const never = (await screen.findByRole('checkbox', { name: /select user bob/i })).closest('tr')!;
+    const recent = screen.getByRole('checkbox', { name: /select user alice/i }).closest('tr')!;
+    const stale = screen.getByRole('checkbox', { name: /select user carol/i }).closest('tr')!;
+    expect(within(never).getByText('Never')).toBeInTheDocument();
+    expect(within(never).getByText('Dormant')).toBeInTheDocument();
+    expect(within(stale).getByText('Dormant')).toBeInTheDocument();
+    expect(within(recent).queryByText('Dormant')).not.toBeInTheDocument();
   });
 
   it('sends combined search and filter params to user API', async () => {

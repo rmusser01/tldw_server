@@ -1027,6 +1027,32 @@ def start_detached_settlement(operation: Callable[[], Any]) -> asyncio.Future[An
     return task
 
 
+def _stream_structural_error_code(value: Any) -> str | None:
+    nested_code = provider_payload_structural_error_code(value)
+    if nested_code is not None:
+        return nested_code
+    if not isinstance(value, (str, bytes)):
+        normalized = normalize_provider_stream_error(value)
+        return normalized.code if normalized is not None else None
+    raw_value = (
+        value.decode("utf-8", errors="replace")
+        if isinstance(value, bytes)
+        else value
+    )
+    for raw_line in raw_value.splitlines():
+        candidate = raw_line.lstrip("\ufeff\u200b\u200c\u200d\u2060").strip()
+        if not candidate.startswith("data:"):
+            continue
+        try:
+            data = json.loads(candidate[len("data:") :].strip())
+        except _STREAMING_NONCRITICAL_EXCEPTIONS:
+            continue
+        nested_code = provider_payload_structural_error_code(data)
+        if nested_code is not None:
+            return nested_code
+    return None
+
+
 class StreamingResponseHandler:
     """
     Handles streaming responses with proper error handling, cleanup, and timeouts.
@@ -1085,6 +1111,7 @@ class StreamingResponseHandler:
         self.function_call_accumulator: Optional[dict[str, Any]] = None
         self.saved_message_id: Optional[str] = None
         self.history_persistence_ack = False
+        self.selected_text_event_is_supported: Callable[[Any], bool] | None = None
         self.system_message_id: Optional[str] = None
         self.user_message_id: Optional[str] = None
         self.continuation_metadata: Optional[dict[str, Any]] = None
@@ -1122,6 +1149,8 @@ class StreamingResponseHandler:
             if self.saved_message_id:
                 payload["tldw_message_id"] = self.saved_message_id
                 payload["tldw_conversation_id"] = self.conversation_id
+        elif self.user_message_id:
+            payload["tldw_user_message_id"] = self.user_message_id
         if not CHAT_STREAM_INCLUDE_METADATA:
             return payload
         if self.conversation_id:
@@ -1515,6 +1544,27 @@ class StreamingResponseHandler:
                 break
             yield f": heartbeat {datetime.now(timezone.utc).isoformat()}\n\n"
 
+    def _flush_buffered_prefix_on_provider_error(self) -> tuple[str | None, bool]:
+        """Keep the already moderated prefix, even when a later provider frame is rejected."""
+        flush = getattr(self.text_transform, "flush", None)
+        if not callable(flush):
+            return None, False
+        try:
+            text = flush()
+            text = str(text) if text else ""
+        except _STREAMING_NONCRITICAL_EXCEPTIONS as error:
+            logger.debug("text_transform flush on error ignored error_type={}", type(error).__name__)
+            return None, False
+        if not text:
+            return None, False
+        if not self._append_response_content(text):
+            self.error_occurred = True
+            payload = {"error": {"message": "Response size limit exceeded"}}
+            return sse_data(self._attach_stream_metadata(payload)), True
+        self.update_activity()
+        payload = {"choices": [{"delta": {"content": text}}]}
+        return sse_data(self._attach_stream_metadata(payload)), False
+
     async def safe_stream_generator(
         self,
         stream: Union[Iterator, AsyncIterator],
@@ -1583,30 +1633,12 @@ class StreamingResponseHandler:
                 self.provider_interrupted = True
                 return sse_data(err_payload)
 
-            def structural_error_code(value: Any) -> str | None:
-                nested_code = provider_payload_structural_error_code(value)
-                if nested_code is not None:
-                    return nested_code
-                if not isinstance(value, (str, bytes)):
-                    normalized = normalize_provider_stream_error(value)
-                    return normalized.code if normalized is not None else None
-                raw_value = (
-                    value.decode("utf-8", errors="replace")
-                    if isinstance(value, bytes)
-                    else value
-                )
-                for raw_line in raw_value.splitlines():
-                    candidate = raw_line.lstrip("\ufeff\u200b\u200c\u200d\u2060").strip()
-                    if not candidate.startswith("data:"):
-                        continue
-                    try:
-                        data = json.loads(candidate[len("data:") :].strip())
-                    except _STREAMING_NONCRITICAL_EXCEPTIONS:
-                        continue
-                    nested_code = provider_payload_structural_error_code(data)
-                    if nested_code is not None:
-                        return nested_code
-                return None
+            def rejected_selected_output() -> tuple[list[str], bool]:
+                prefix, overflow = self._flush_buffered_prefix_on_provider_error()
+                frames = [prefix] if prefix is not None else []
+                if not overflow:
+                    frames.append(canonical_provider_error("provider_unavailable"))
+                return frames, True
 
             first_output_pending = False
             first_output_notified = False
@@ -1707,16 +1739,23 @@ class StreamingResponseHandler:
                     try:
                         data = json.loads(payload_str)
                     except _STREAMING_NONCRITICAL_EXCEPTIONS:
+                        if self.selected_text_event_is_supported is not None:
+                            return rejected_selected_output()
                         return process_plain_text(payload_str)
                     if isinstance(data, dict) and data.get("event") == MOONSHOT_REASONING_EVENT:
                         return outputs, False
-                    error_code = structural_error_code(data)
+                    error_code = _stream_structural_error_code(data)
                     if error_code is not None:
                         outputs.append(canonical_provider_error(error_code))
                         return outputs, True
-                    if isinstance(data, dict) and data.get("usage") is not None:
-                        self._record_usage(data.get("usage"))
-                    self.stream_usage.feed_event(data)
+                    if not self.upstream_done_received:
+                        if isinstance(data, dict) and data.get("usage") is not None:
+                            self._record_usage(data.get("usage"))
+                        self.stream_usage.feed_event(data)
+                    if self.selected_text_event_is_supported is not None and not self.selected_text_event_is_supported(data):
+                        return rejected_selected_output()
+                    if self.upstream_done_received:
+                        return outputs, False
                     if isinstance(data, dict):
                         choices = data.get("choices")
                         additional = data.get("additional_kwargs")
@@ -1864,6 +1903,8 @@ class StreamingResponseHandler:
                     outputs.append(sse_data(data))
                     self.update_activity()
                     return outputs, False
+                if self.upstream_done_received:
+                    return outputs, False
                 if not sse_framed:
                     normalized_error = _normalize_unframed_provider_stream_error(raw_line)
                     if normalized_error is not None:
@@ -1903,8 +1944,8 @@ class StreamingResponseHandler:
                         yield chunk
                         break
 
-                    if self.upstream_done_received:
-                        error_code = structural_error_code(chunk)
+                    if self.upstream_done_received and self.selected_text_event_is_supported is None:
+                        error_code = _stream_structural_error_code(chunk)
                         if error_code is not None:
                             yield canonical_provider_error(error_code)
                             break
@@ -1912,12 +1953,19 @@ class StreamingResponseHandler:
 
                     try:
                         if not isinstance(chunk, (str, bytes)):
-                            error_code = structural_error_code(chunk)
+                            error_code = _stream_structural_error_code(chunk)
+                            if self.selected_text_event_is_supported is not None:
+                                frames, _ = rejected_selected_output()
+                                for frame in frames:
+                                    yield frame
+                                break
                             if error_code is not None:
                                 yield canonical_provider_error(error_code)
                                 break
                         if isinstance(chunk, bytes):
-                            raw_str = chunk.decode("utf-8", errors="replace")
+                            raw_str = chunk.decode(
+                                "utf-8", errors="strict" if self.selected_text_event_is_supported is not None else "replace"
+                            )
                         elif isinstance(chunk, str):
                             raw_str = chunk
                         else:
@@ -1926,8 +1974,8 @@ class StreamingResponseHandler:
                         chunk_outputs: list[str] = []
                         sse_framed = is_sse_framed(raw_str)
                         for logical_line in iter_logical_lines(raw_str):
-                            if self.upstream_done_received:
-                                error_code = structural_error_code(logical_line)
+                            if self.upstream_done_received and self.selected_text_event_is_supported is None:
+                                error_code = _stream_structural_error_code(logical_line)
                                 if error_code is not None:
                                     chunk_outputs.append(
                                         canonical_provider_error(error_code)
@@ -1963,7 +2011,12 @@ class StreamingResponseHandler:
                             normalized_error.code if normalized_error else "provider_unavailable",
                             type(e).__name__,
                         )
-                        yield canonical_provider_error(e)
+                        if self.selected_text_event_is_supported is not None and isinstance(e, UnicodeDecodeError):
+                            frames, _ = rejected_selected_output()
+                            for frame in frames:
+                                yield frame
+                        else:
+                            yield canonical_provider_error(e)
                         break
                 else:
                     if (
@@ -2006,36 +2059,11 @@ class StreamingResponseHandler:
                 normalized_error.code if normalized_error else "provider_unavailable",
                 type(e).__name__,
             )
-            # Best-effort: flush any buffered tail before emitting the error frame.
-            # This preserves earlier valid chunks when the upstream fails mid-stream.
-            if self.text_transform:
-                flush_fn = getattr(self.text_transform, "flush", None)
-                if callable(flush_fn):
-                    try:
-                        flush_text = flush_fn()
-                    except _STREAMING_NONCRITICAL_EXCEPTIONS as flush_err:
-                        logger.debug(
-                            "text_transform flush on error ignored error_type={}",
-                            type(flush_err).__name__,
-                        )
-                        flush_text = None
-                    if flush_text:
-                        try:
-                            flush_text = str(flush_text)
-                        except _STREAMING_NONCRITICAL_EXCEPTIONS:
-                            flush_text = ""
-                        if flush_text:
-                            if self._append_response_content(flush_text):
-                                content_payload = {"choices": [{"delta": {"content": flush_text}}]}
-                                self._attach_stream_metadata(content_payload)
-                                yield sse_data(content_payload)
-                                self.update_activity()
-                            else:
-                                size_err = {"error": {"message": "Response size limit exceeded"}}
-                                self._attach_stream_metadata(size_err)
-                                self.error_occurred = True
-                                yield sse_data(size_err)
-                                return
+            prefix, overflow = self._flush_buffered_prefix_on_provider_error()
+            if prefix is not None:
+                yield prefix
+            if overflow:
+                return
             yield canonical_provider_error(e)
 
         finally:
@@ -2196,6 +2224,11 @@ class StreamingResponseHandler:
                             "yes" if aggregated_function_call else "no",
                             len(extra_events),
                         )
+                    except StopStreamWithError as stopper:
+                        self.error_occurred = True
+                        err_payload = {"error": {"code": stopper.code, "type": stopper.error_type, "message": str(stopper)}}
+                        self._attach_stream_metadata(err_payload)
+                        yield _trusted_local_stream_frame(sse_data(err_payload))
                     except Exception as e:
                         logger.error(
                             "Failed to save streaming response for {} error_type={}",
@@ -2241,12 +2274,15 @@ class StreamingResponseHandler:
 
                 # Send completion marker(s) after save so metadata includes IDs.
                 if not self.is_cancelled and not self.error_occurred:
+                    finish_reason = "stop"
+                    if self.selected_text_event_is_supported is not None and self.finish_reason is not None:
+                        finish_reason = self.finish_reason
                     done_payload = {
                         "id": f"chatcmpl-{datetime.now(timezone.utc).timestamp()}",
                         "object": "chat.completion.chunk",
                         "created": int(datetime.now(timezone.utc).timestamp()),
                         "model": self.model_name,
-                        "choices": [{"delta": {}, "finish_reason": "stop", "index": 0}],
+                        "choices": [{"delta": {}, "finish_reason": finish_reason, "index": 0}],
                     }
                     self._attach_stream_metadata(done_payload)
                     yield sse_data(done_payload)
@@ -2279,8 +2315,8 @@ class StreamingResponseHandler:
                 # If upstream already sent [DONE], defer emission until after stream_end.
                 if not self.is_cancelled:
                     if (self.upstream_done_received and not self.done_sent) or not self.done_sent:
-                        yield sse_done()
                         self.done_sent = True
+                        yield sse_done()
                     self.upstream_done_received = False
 
             except _STREAMING_NONCRITICAL_EXCEPTIONS as e:
@@ -2310,6 +2346,7 @@ async def create_streaming_response_with_timeout(
     forward_usage_chunk: bool = True,
     retain_reasoning: bool = False,
     capture_provider_reasoning: bool = False,
+    selected_text_event_is_supported: Callable[[Any], bool] | None = None,
 ) -> AsyncIterator[str]:
     """
     Create a streaming response with timeout and error handling.
@@ -2349,6 +2386,7 @@ async def create_streaming_response_with_timeout(
     handler.user_message_id = user_message_id
     handler.forward_usage_chunk = forward_usage_chunk
     handler.retain_reasoning = retain_reasoning
+    handler.selected_text_event_is_supported = selected_text_event_is_supported
     if capture_provider_reasoning:
         handler.provider_reasoning = []
     if isinstance(continuation_metadata, dict) and continuation_metadata:
@@ -2518,6 +2556,8 @@ async def create_streaming_response_with_timeout(
                 yield sse_done()
                 handler.done_sent = True
         finally:
+            if selected_text_event_is_supported is not None and guarded_finalize is not None and not handler.done_sent:
+                await guarded_finalize(success=False, cancelled=not handler.error_occurred, error=handler.error_occurred)
             # Provider iterators may ignore cancellation. Drain briefly, then
             # detach with result observers so one stream cannot pin this loop.
             remaining_tasks = [t for t in (stream_task, heartbeat_task) if t is not None]
@@ -2550,15 +2590,19 @@ async def create_streaming_response_with_timeout(
                         type(heartbeat_close_err).__name__,
                     )
 
-    async for message in stream_with_heartbeat():
-        yield message
+    async with contextlib.aclosing(stream_with_heartbeat()) as messages:
+        async for message in messages:
+            yield message
 
 
 class StopStreamWithError(Exception):
     """Signal the streaming handler to stop after emitting an SSE error payload."""
-    def __init__(self, message: str = "Stream blocked by policy", error_type: str = "stream_error"):
+    def __init__(
+        self, message: str = "Stream blocked by policy", error_type: str = "stream_error", *, code: str | None = None
+    ):
         super().__init__(message)
         self.error_type = error_type
+        self.code = code or error_type
 
 
 #

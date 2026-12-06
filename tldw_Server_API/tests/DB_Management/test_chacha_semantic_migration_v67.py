@@ -35,10 +35,10 @@ def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
     }
 
 
-def test_sqlite_v84_fresh_schema_has_model_revision_and_operation_receipts(
+def test_sqlite_fresh_schema_has_model_revision_and_operation_receipts(
     tmp_path: Path,
 ) -> None:
-    path = tmp_path / "semantic-v84-fresh.sqlite"
+    path = tmp_path / "semantic-fresh.sqlite"
 
     _initialize(path)
 

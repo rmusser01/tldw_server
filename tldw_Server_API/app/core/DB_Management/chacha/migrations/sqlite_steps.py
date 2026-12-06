@@ -8,7 +8,7 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.DB_Management.chacha import persona_transcript_store, schema_sql, sqlite_schema
+from tldw_Server_API.app.core.DB_Management.chacha import message_order_schema, persona_transcript_store, schema_sql, sqlite_schema
 from tldw_Server_API.app.core.DB_Management.chacha.migrations import support as migration_support
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import _CHACHA_NONCRITICAL_EXCEPTIONS, SchemaError
 from tldw_Server_API.app.core.DB_Management.sql_utils import split_sql_statements
@@ -2291,11 +2291,16 @@ def _migrate_from_v73_to_v74(ctx, conn: sqlite3.Connection) -> None:
 
 
 def _migrate_from_v74_to_v75(ctx, conn: sqlite3.Connection) -> None:
-    """Add client-id create fingerprints without inferring them for existing chats."""
-    for statement in split_sql_statements(schema_sql._MIGRATION_SQL_V74_TO_V75):
-        conn.execute(statement)
+    """Install ordering and fingerprints without inferring historical values."""
+    # The prior native V74 installed ordering instead of startup receipts.
+    if not ctx.backend.table_exists("workspace_chat_startup_receipts", connection=conn):
+        _migrate_from_v73_to_v74(ctx, conn)
+    message_order_schema.ensure_message_order_sqlite(
+        ctx.backend, conn, schema_sql._CONVERSATION_CREATE_FINGERPRINT_SCHEMA_SQLITE,
+    )
+    conn.execute("UPDATE db_schema_version SET version = 75 WHERE schema_name = ? AND version = 74", (ctx.schema_name,))
     if sqlite_schema._get_db_version(ctx, conn) != 75:
-        raise SchemaError("Conversation create fingerprint migration V74->V75 failed version verification.")  # noqa: TRY003
+        raise SchemaError("Message insertion-order migration V74->V75 failed version verification.")  # noqa: TRY003
 
 
 def _migrate_from_v75_to_v76(ctx, conn: sqlite3.Connection) -> None:
@@ -2409,14 +2414,52 @@ def migrate_sqlite_transcripts(ctx, conn: sqlite3.Connection) -> None:
     )
 
 
-def _migrate_from_v85_to_v86_sqlite(ctx, conn: sqlite3.Connection) -> None:
-    """Add owner-bound Document Workspace chat links."""
-    for statement in schema_sql.DOCUMENT_CHAT_LINK_SCHEMA:
-        conn.execute(statement)
+def _migrate_from_v85_to_v86(ctx, conn: sqlite3.Connection) -> None:
+    message_order_schema.migrate_sqlite_chat_catalog(
+        conn,
+        backend=ctx.backend,
+        fingerprint_sql=schema_sql._CONVERSATION_CREATE_FINGERPRINT_SCHEMA_SQLITE,
+        schema_name=ctx.schema_name,
+        get_version=lambda connection: sqlite_schema._get_db_version(ctx, connection),
+    )
+
+
+def _migrate_from_v86_to_v87_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Reconcile the two V86 catalogs without rebuilding existing link rows."""
+    message_order_schema.ensure_sqlite_chat_catalog(
+        ctx.backend, conn, schema_sql._CONVERSATION_CREATE_FINGERPRINT_SCHEMA_SQLITE,
+    )
+    if not ctx.backend.table_exists("document_chat_links", connection=conn):
+        for statement in schema_sql.DOCUMENT_CHAT_LINK_SCHEMA:
+            conn.execute(statement)
+    verify_sqlite_v87_catalog(conn)
     conn.execute(
-        "UPDATE db_schema_version SET version = 86 WHERE schema_name = ? AND version = 85",
+        "UPDATE db_schema_version SET version = 87 WHERE schema_name = ? AND version = 86",
         (ctx.schema_name,),
     )
+    if sqlite_schema._get_db_version(ctx, conn) != 87:
+        raise SchemaError("Chat catalog convergence failed SQLite version verification.")  # noqa: TRY003
+
+
+def verify_sqlite_v87_catalog(conn: sqlite3.Connection) -> None:
+    """Verify the link catalog and active insertion-order triggers without DDL."""
+    rows = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE (type = 'table' AND name = 'document_chat_links') "
+        "OR (type = 'index' AND name = 'idx_document_chat_links_owner_media')"
+    ).fetchall()
+    actual = {" ".join(row[0].split()) for row in rows}
+    expected = {" ".join(statement.split()) for statement in schema_sql.DOCUMENT_CHAT_LINK_SCHEMA}
+    if actual != expected:
+        raise SchemaError("Document chat links SQLite schema is missing or unsafe.")  # noqa: TRY003
+    order_objects = conn.execute(
+        "SELECT count(*) FROM sqlite_master "
+        "WHERE (type = 'table' AND name = 'message_insertion_order') "
+        "OR (type = 'trigger' AND ("
+        "(tbl_name = 'messages' AND name = 'messages_record_insertion_order') OR "
+        "(tbl_name = 'message_insertion_order' AND name = 'message_insertion_order_immutable')))"
+    ).fetchone()
+    if order_objects[0] != 3:
+        raise SchemaError("Message insertion order SQLite catalog is incomplete.")  # noqa: TRY003
 
 
 # Source schema version -> step name, in upgrade order (R3, R12). Names are resolved on this module at call time, so one module
@@ -2505,5 +2548,6 @@ SQLITE_STEPS: dict[int, str] = {
     82: "_migrate_from_v82_to_v83_sqlite",
     83: "_migrate_from_v83_to_v84_sqlite",
     84: "migrate_sqlite_transcripts",
-    85: "_migrate_from_v85_to_v86_sqlite",
+    85: "_migrate_from_v85_to_v86",
+    86: "_migrate_from_v86_to_v87_sqlite",
 }
