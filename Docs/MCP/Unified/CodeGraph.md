@@ -19,6 +19,8 @@ CodeGraph currently targets this initial language set:
 | C | `.c`, `.h` | Tree-sitter |
 | C++ | `.cc`, `.cpp`, `.cxx`, `.hpp`, `.hh`, `.hxx` | Tree-sitter |
 
+Python indexing and context snippets read UTF-8 by default and honor a UTF-8 BOM or a Python source encoding declaration. Invalid encodings appear in the affected file’s errors. Python symbol positions use one-based physical line numbers and UTF-8 byte columns.
+
 Python symbol extraction works without Tree-sitter. Install the `codegraph` extra for full dependency health and the Tree-sitter-backed languages.
 
 C and C++ symbol search includes declarations in header guards and in every preprocessor branch. Source locations distinguish alternatives with the same name. Calls to ambiguous alternatives remain unresolved. A unique target inside a conditional arm can resolve for a caller within that arm.
