@@ -8,7 +8,6 @@ import os
 import socket
 import uuid
 from collections import defaultdict, deque
-from collections.abc import Coroutine
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -399,6 +398,8 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
             sessions = list(self._sessions.values())
         for sess in sessions:
             await self.close_session(sess.session_id)
+        for session_id in tuple(self._ws_registry):
+            await self._close_session_websockets(session_id)
 
     def _validate_lima_strict_runtime_requirements(
         self,
@@ -624,10 +625,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
         q = hub.subscribe_with_buffer(status.id)
 
         async def _send_bytes(data: bytes) -> None:
-            try:
-                hub.push_stdin(status.id, data)
-            except _ACP_SANDBOX_NONCRITICAL_EXCEPTIONS as e:
-                logger.debug(f"ACP sandbox stdin push failed: {e}")
+            hub.push_stdin(status.id, data, required=True)
 
         client = ACPStreamClient(send_bytes=_send_bytes)
         client.set_notification_handler(lambda msg: self._handle_notification(msg, source_client=client))
@@ -774,17 +772,10 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
         if operation.stop_task is not None:
             await asyncio.gather(operation.stop_task, return_exceptions=True)
         if self._active_prompts.get(session_id) is operation:
-            try:
-                # Browser backpressure must not retain a completed RPC's admission.
-                async with asyncio.timeout(1):
-                    await self._broadcast_to_session(session_id, {
-                        "type": "prompt_settled", "session_id": session_id,
-                    })
-            except TimeoutError:
-                logger.warning("ACP prompt settlement notification timed out for session {}", session_id)
-            finally:
-                if self._active_prompts.get(session_id) is operation:
-                    self._active_prompts.pop(session_id, None)
+            self._active_prompts.pop(session_id)
+            await self._broadcast_to_session(session_id, {
+                "type": "prompt_settled", "session_id": session_id,
+            })
 
     @staticmethod
     def _observe_prompt_rpc(task: asyncio.Task[ACPMessage]) -> None:
@@ -863,6 +854,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
             await self._release_ssh_port(ssh_port)
         async with self._sessions_lock:
             self._sessions.pop(session_id, None)
+        await self._close_session_websockets(session_id)
         self._updates.pop(session_id, None)
         self._clear_runtime_policy_session_state(session_id)
         self._delete_control_record(session_id)
@@ -940,47 +932,6 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
     # -------------------------------------------------------------------------
     # WebSocket registry / permissions (adapted from ACPRunnerClient)
     # -------------------------------------------------------------------------
-
-    async def register_websocket(
-        self,
-        session_id: str,
-        send_callback: Callable[[dict[str, Any]], Coroutine[Any, Any, None]],
-    ) -> None:
-        async with self._ws_registry_lock:
-            if session_id not in self._ws_registry:
-                self._ws_registry[session_id] = SessionWebSocketRegistry(session_id=session_id)
-            self._ws_registry[session_id].websockets.add(send_callback)
-            logger.debug("Registered WebSocket for session {}", session_id)
-
-    async def unregister_websocket(
-        self,
-        session_id: str,
-        send_callback: Callable[[dict[str, Any]], Coroutine[Any, Any, None]],
-    ) -> None:
-        async with self._ws_registry_lock:
-            if session_id in self._ws_registry:
-                self._ws_registry[session_id].websockets.discard(send_callback)
-                logger.debug("Unregistered WebSocket for session {}", session_id)
-
-    def has_websocket_connections(self, session_id: str) -> bool:
-        registry = self._ws_registry.get(session_id)
-        return registry is not None and len(registry.websockets) > 0
-
-    async def _broadcast_to_session(self, session_id: str, message: dict[str, Any]) -> None:
-        registry = self._ws_registry.get(session_id)
-        if not registry:
-            return
-
-        failed_callbacks = []
-        for callback in list(registry.websockets):
-            try:
-                await callback(message)
-            except _ACP_SANDBOX_NONCRITICAL_EXCEPTIONS as e:
-                logger.warning("Failed to send to WebSocket for session {}: {}", session_id, e)
-                failed_callbacks.append(callback)
-
-        for callback in failed_callbacks:
-            registry.websockets.discard(callback)
 
     async def respond_to_permission(
         self,
@@ -1168,20 +1119,10 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
         }
         if isinstance(governance, dict) and governance:
             permission_message["governance"] = governance
-        await self._broadcast_to_session(session_id, permission_message)
-
-        if not self.has_websocket_connections(session_id):
-            logger.warning("ACP permission request auto-cancelled (all WebSocket connections failed during broadcast)")
-            async with self._ws_registry_lock:
-                if session_id in self._ws_registry:
-                    self._ws_registry[session_id].pending_permissions.pop(request_id, None)
-            return ACPMessage(
-                jsonrpc="2.0",
-                id=msg.id,
-                result={"outcome": {"outcome": "cancelled"}},
-            )
-
         try:
+            await self._broadcast_to_session(session_id, permission_message)
+            if not self.has_websocket_connections(session_id):
+                return ACPMessage(jsonrpc="2.0", id=msg.id, result={"outcome": {"outcome": "cancelled"}})
             result = await asyncio.wait_for(
                 pending.future,
                 timeout=PERMISSION_TIMEOUT_SECONDS,
@@ -1196,14 +1137,16 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
             )
         except asyncio.TimeoutError:
             logger.warning("Permission request {} timed out for tool {}", request_id, tool_name)
-            async with self._ws_registry_lock:
-                if session_id in self._ws_registry:
-                    self._ws_registry[session_id].pending_permissions.pop(request_id, None)
             return ACPMessage(
                 jsonrpc="2.0",
                 id=msg.id,
                 result={"outcome": {"outcome": "cancelled"}},
             )
+        finally:
+            operation.permission_ids.discard(request_id)
+            registry = self._ws_registry.get(session_id)
+            if registry is not None and registry.pending_permissions.get(request_id) is pending:
+                registry.pending_permissions.pop(request_id)
 
     # -------------------------------------------------------------------------
     # Internal helpers
@@ -1232,7 +1175,6 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                     else:
                         logger.debug("ACP sandbox stderr: {}", redact_agent_output(raw).rstrip())
                 elif ftype == "event" and frame.get("event") == "end":
-                    await client.close()
                     return
         except asyncio.CancelledError:
             return
@@ -1263,10 +1205,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
         q = hub.subscribe_with_buffer(run_id)
 
         async def _send_bytes(data: bytes) -> None:
-            try:
-                hub.push_stdin(run_id, data)
-            except _ACP_SANDBOX_NONCRITICAL_EXCEPTIONS as e:
-                logger.debug(f"ACP sandbox stdin push failed (rehydrate): {e}")
+            hub.push_stdin(run_id, data, required=True)
 
         client = ACPStreamClient(send_bytes=_send_bytes)
         client.set_notification_handler(lambda msg: self._handle_notification(msg, source_client=client))

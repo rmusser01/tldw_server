@@ -1109,6 +1109,8 @@ class CharactersRAGDB:
 
         def get_message_rag_context(self, message_id: str) -> dict[str, Any] | None: ...
 
+        def get_recent_tagging_messages(self, conversation_id: str, limit: int) -> list[dict[str, str]]: ...
+
         def get_messages_for_conversation(
             self,
             conversation_id: str,
@@ -3022,6 +3024,12 @@ class CharactersRAGDB:
                 "last_modified = excluded.last_modified, "
                 "deleted = excluded.deleted"
             )
+        # A delayed save can finish its status write after a newer capture committed.
+        query += (
+            " WHERE note_clipper_documents.source_note_version IS NULL "
+            "OR excluded.source_note_version IS NULL "
+            "OR note_clipper_documents.source_note_version <= excluded.source_note_version"
+        )
         params = (
             *((self.client_id,) if postgres else ()),
             normalized_clip_id,
@@ -3087,15 +3095,19 @@ class CharactersRAGDB:
         return _execute(conn)
 
     def _initialize_schema(self):
+        from tldw_Server_API.app.core.DB_Management.chacha import feedback_schema
+
         if self.backend_type == BackendType.SQLITE:
             if self.is_memory_db:
                 self._initialize_schema_sqlite()
             else:
                 with self._sqlite_schema_init_lock_for_path(self.db_path_str):
                     self._initialize_schema_sqlite()
+            feedback_schema.ensure_sqlite(self)
             return
         elif self.backend_type == BackendType.POSTGRESQL:
             self._initialize_schema_postgres()
+            feedback_schema.ensure_postgres(self.backend)
             return
         else:
             raise NotImplementedError(
@@ -12173,6 +12185,7 @@ for _message_store_method in (
     "get_message_images",
     "get_message_conversation_id",
     "get_message_by_id",
+    "get_recent_tagging_messages",
     "get_messages_for_conversation",
     "get_recent_memory_messages",
     "count_root_messages_for_conversation",

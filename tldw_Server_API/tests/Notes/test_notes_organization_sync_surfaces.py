@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 from uuid import uuid4
@@ -1237,3 +1238,473 @@ def test_chatbook_note_import_uses_active_sync_authority(tmp_path, monkeypatch) 
 
     assert status.successful_items == 1
     assert _domains(sync_store) == ["notes.note"]
+
+
+@pytest.mark.parametrize("route", ["/api/v1/chat/conversations", "/api/v1/chats/conversations"])
+def test_synchronized_conversation_patch_rolls_back_projection_failure(tmp_path, monkeypatch, route):
+    from tldw_Server_API.tests.Chat.unit.test_chat_conversations_api import _build_app
+
+    db, store, service = build_ready_notes_sync_stack(tmp_path)
+    _patch_active_service(monkeypatch, service)
+    cid = _conversation(db, service)
+    with _build_app(db) as client:
+
+        def patch(values, **fields):
+            return client.patch(
+                f"{route}/{cid}",
+                json={"version": db.get_conversation_by_id(cid)["version"], "keywords": values, **fields},
+            )
+
+        assert patch(["old"]).status_code == 200
+        before = db.get_conversation_by_id(cid)
+        emitted = _domains(store)
+        with db.transaction() as conn:
+            conn.execute(
+                "CREATE TRIGGER fail_link BEFORE INSERT ON conversation_keywords BEGIN SELECT RAISE(ABORT, 'fail link'); END"
+            )
+        response = patch(["new"], state="resolved")
+        assert response.status_code >= 400
+        assert db.get_conversation_by_id(cid) == before
+        assert [row["keyword"] for row in db.get_keywords_for_conversation(cid)] == ["old"]
+        assert _domains(store) == emitted
+        with db.transaction() as conn:
+            conn.execute("DROP TRIGGER fail_link")
+        assert patch(["new"], state="resolved").status_code == 200
+        assert patch(["old"]).json()["keywords"] == ["old"]
+
+
+@contextmanager
+def _failed_store_commit(monkeypatch, target, attr):
+    transaction = getattr(target, attr)
+    depth = 0
+
+    @contextmanager
+    def fail_commit(*args, **kwargs):
+        nonlocal depth
+        depth += 1
+        try:
+            with transaction(*args, **kwargs) as conn:
+                yield conn
+                if depth == 1:
+                    raise RuntimeError("injected store commit failure")
+        finally:
+            depth -= 1
+
+    with monkeypatch.context() as patch:
+        patch.setattr(target, attr, fail_commit)
+        yield
+
+
+@pytest.mark.parametrize(
+    ("failed_store", "recovery"),
+    [
+        ("journal", "request"),
+        ("product", "request"),
+        ("product", "resume"),
+        ("product", "repair"),
+        ("product", "intervening"),
+        ("product", "matching_links"),
+    ],
+)
+def test_conversation_keyword_retry_after_store_commit_failure(tmp_path, monkeypatch, failed_store, recovery):
+    """A failed commit leaves either no intent or a durable group for the exact retry."""
+    from tldw_Server_API.app.core.Notes.organization_capture import conversation_keyword_update
+
+    db, store, service = build_ready_notes_sync_stack(tmp_path)
+    _patch_active_service(monkeypatch, service)
+    cid = _conversation(db, service)
+    version = db.get_conversation_by_id(cid)["version"]
+    dataset = store.list_datasets_for_user("user-1")[0]
+
+    def edit(state="resolved"):
+        with conversation_keyword_update(
+            db,
+            cid,
+            {"state": state},
+            version,
+            ["new"],
+            owner_user_id="user-1",
+            source="chat-api",
+        ):
+            pass
+
+    target, attr = (store.db, "materialization_transaction") if failed_store == "journal" else (db, "transaction")
+    with _failed_store_commit(monkeypatch, target, attr):
+        with pytest.raises(RuntimeError, match="injected store commit failure"):
+            edit()
+    assert db.get_conversation_by_id(cid)["version"] == version
+    assert db.get_keywords_for_conversation(cid) == []
+    envelopes = [
+        e for e in store.list_envelopes_after(dataset.dataset_id, 0, limit=100) if e.domain.startswith("notes.")
+    ]
+    if failed_store == "product":
+        assert len(envelopes) == 2
+        assert all(e.apply_status == "pending" for e in envelopes)
+        intent = store.get_conversation_keyword_intent(dataset.dataset_id, envelopes[0].mutation_group_id)
+        assert intent["fields"] == {"state": "resolved"}
+        assert all("state" not in e.routing_metadata and "fields" not in e.routing_metadata for e in envelopes)
+        from tldw_Server_API.app.core.Sync.v2.server_origin_batch import SyncServerOriginBatchIdempotencyConflictError
+
+        with pytest.raises(SyncServerOriginBatchIdempotencyConflictError):
+            edit("backlog")
+        assert db.get_conversation_by_id(cid)["version"] == version
+    else:
+        assert envelopes == []
+    if recovery in {"intervening", "matching_links"}:
+        from tldw_Server_API.app.core.Sync.v2.server_origin_batch import (
+            SyncServerOriginBatchMaterializationError,
+            resume_server_origin_mutation_group,
+        )
+
+        db.update_conversation(cid, {"state": "backlog"}, version)
+        if recovery == "matching_links":
+            from tldw_Server_API.app.core.DB_Management.chacha.organization_sync_store import NotesOrganizationSyncStore
+
+            resource, relationship = envelopes
+            projection = NotesOrganizationSyncStore(db)
+            projection.apply_resource(
+                domain=resource.domain, object_id=resource.object_id, operation="upsert", payload=resource.payload
+            )
+            projection.apply_relationship(
+                domain=relationship.domain,
+                object_id=relationship.object_id,
+                operation="upsert",
+                payload=relationship.payload,
+                routing_metadata=relationship.routing_metadata,
+            )
+        with pytest.raises(SyncServerOriginBatchMaterializationError):
+            resume_server_origin_mutation_group(
+                service=service,
+                dataset_id=dataset.dataset_id,
+                mutation_group_id=envelopes[0].mutation_group_id,
+            )
+        assert db.get_conversation_by_id(cid)["state"] == "backlog"
+        expected = ["new"] if recovery == "matching_links" else []
+        assert [row["keyword"] for row in db.get_keywords_for_conversation(cid)] == expected
+        return
+    if recovery == "resume":
+        from tldw_Server_API.app.core.Sync.v2.server_origin_batch import resume_server_origin_mutation_group
+
+        result = resume_server_origin_mutation_group(
+            service=service,
+            dataset_id=dataset.dataset_id,
+            mutation_group_id=envelopes[0].mutation_group_id,
+        )
+        assert result.fully_applied
+    elif recovery == "repair":
+        service.repair(user_id="user-1", dataset_id=dataset.dataset_id, domains=["notes.keyword_link"])
+    else:
+        edit()
+    assert db.get_conversation_by_id(cid)["state"] == "resolved"
+    assert db.get_conversation_by_id(cid)["version"] == version + 1
+    assert [row["keyword"] for row in db.get_keywords_for_conversation(cid)] == ["new"]
+    assert _domains(store) == ["notes.keyword", "notes.keyword_link"]
+    if envelopes:
+        assert store.get_conversation_keyword_intent(dataset.dataset_id, envelopes[0].mutation_group_id) is None
+
+
+def test_pending_keyword_acknowledgement_recovers_from_journal(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Notes import organization_capture
+    from tldw_Server_API.app.core.Sync.v2.server_origin_batch import resume_server_origin_mutation_group
+
+    db, store, service = build_ready_notes_sync_stack(tmp_path)
+    _patch_active_service(monkeypatch, service)
+    cid = _conversation(db, service)
+    version = db.get_conversation_by_id(cid)["version"]
+
+    def interrupted(**kwargs):
+        raise RuntimeError("interrupted before checkpoint")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(organization_capture, "resume_server_origin_mutation_group", interrupted)
+        with pytest.raises(RuntimeError, match="interrupted before checkpoint"):
+            with organization_capture.conversation_keyword_update(
+                db,
+                cid,
+                {"state": "resolved"},
+                version,
+                ["new"],
+                owner_user_id="user-1",
+                source="chat-api",
+            ):
+                pass
+    dataset = store.list_datasets_for_user("user-1")[0]
+    accepted = [
+        e for e in store.list_envelopes_after(dataset.dataset_id, 0, limit=100) if e.domain.startswith("notes.")
+    ]
+    assert [e.apply_status for e in accepted] == ["pending", "pending"]
+    assert [row["keyword"] for row in db.get_keywords_for_conversation(cid)] == ["new"]
+    # A later versioned scalar edit survives replay of the older keyword group.
+    assert db.update_conversation(cid, {"title": "Later title"}, version + 1)
+    result = resume_server_origin_mutation_group(
+        service=service,
+        dataset_id=dataset.dataset_id,
+        mutation_group_id=accepted[0].mutation_group_id,
+    )
+    assert result.fully_applied
+    assert _domains(store) == ["notes.keyword", "notes.keyword_link"]
+    assert db.get_conversation_by_id(cid)["title"] == "Later title"
+    assert db.get_conversation_by_id(cid)["state"] == "resolved"
+    assert db.get_conversation_by_id(cid)["version"] == version + 2
+
+
+@pytest.mark.parametrize("new_turns", [0, 3])
+def test_auto_tag_recovers_an_interrupted_product_commit(tmp_path, monkeypatch, new_turns):
+    db, store, service = build_ready_notes_sync_stack(tmp_path)
+    _patch_active_service(monkeypatch, service)
+    cid = _conversation(db, service)
+    for _ in range(3):
+        last = db.add_message({"conversation_id": cid, "sender": "user", "content": "billing invoices"})
+    with _failed_store_commit(monkeypatch, db, "transaction"):
+        with pytest.raises(RuntimeError, match="injected store commit failure"):
+            auto_tag_conversation(db, cid, owner_user_id="user-1", trigger_clustering=False)
+    assert db.get_conversation_by_id(cid)["topic_last_tagged_message_id"] is None
+    for _ in range(new_turns):
+        last = db.add_message({"conversation_id": cid, "sender": "user", "content": "budget taxes"})
+    if new_turns:
+        auto_tag_conversation(db, cid, owner_user_id="user-1", trigger_clustering=False)
+    else:
+        dataset = store.list_datasets_for_user("user-1")[0]
+        service.repair(user_id="user-1", dataset_id=dataset.dataset_id, domains=["notes.keyword_link"])
+    assert db.get_conversation_by_id(cid)["topic_last_tagged_message_id"] == last
+    assert not auto_tag_conversation(db, cid, owner_user_id="user-1", trigger_clustering=False).updated
+
+
+def test_older_pending_keyword_group_repairs_after_schema_upgrade(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Sync.v2.server_origin_batch import (
+        SyncServerOriginBatchMaterializationError,
+        resume_server_origin_mutation_group,
+    )
+
+    db, store, service = build_ready_notes_sync_stack(tmp_path)
+    _patch_active_service(monkeypatch, service)
+    cid = _conversation(db, service)
+    with db.transaction() as conn:
+        conn.execute(
+            "CREATE TRIGGER fail_legacy_link BEFORE INSERT ON conversation_keywords BEGIN SELECT RAISE(ABORT,'retry'); END"
+        )
+    with pytest.raises(SyncServerOriginBatchMaterializationError):
+        chat_endpoint._replace_conversation_keywords(db, cid, ["legacy"], owner_user_id="user-1")
+    with db.transaction() as conn:
+        conn.execute("DROP TRIGGER fail_legacy_link")
+    with store.db.backend.transaction() as conn:
+        store.db.execute("DROP TABLE sync_conversation_keyword_intents", connection=conn)
+    store.db.ensure_schema()
+    dataset = store.list_datasets_for_user("user-1")[0]
+    group = next(
+        e.mutation_group_id
+        for e in store.list_envelopes_after(dataset.dataset_id, 0, limit=100)
+        if e.domain == "notes.keyword"
+    )
+    assert store.get_conversation_keyword_intent(dataset.dataset_id, group) is None
+    assert resume_server_origin_mutation_group(
+        service=service, dataset_id=dataset.dataset_id, mutation_group_id=group
+    ).fully_applied
+    assert [row["keyword"] for row in db.get_keywords_for_conversation(cid)] == ["legacy"]
+
+
+@pytest.mark.parametrize("mode", ["nested_conflict", "nested_failed", "direct_db_error"])
+def test_recover_conversation_update_contains_nested_conflict_and_failure(tmp_path, monkeypatch, mode):
+    from tldw_Server_API.app.core.Notes.organization_capture import conversation_keyword_update
+    from tldw_Server_API.app.core.Sync.v2.materializers.notes_organization import NotesOrganizationMaterializer
+    from tldw_Server_API.app.core.Sync.v2.models import SyncObjectState
+    from tldw_Server_API.app.core.Sync.v2.server_origin_batch import (
+        SyncServerOriginBatchMaterializationError,
+        resume_server_origin_mutation_group,
+    )
+
+    db, store, service = build_ready_notes_sync_stack(tmp_path)
+    _patch_active_service(monkeypatch, service)
+    cid = _conversation(db, service)
+    version = db.get_conversation_by_id(cid)["version"]
+    dataset = store.list_datasets_for_user("user-1")[0]
+
+    with _failed_store_commit(monkeypatch, db, "transaction"):
+        with pytest.raises(RuntimeError, match="injected store commit failure"):
+            with conversation_keyword_update(
+                db,
+                cid,
+                {"state": "resolved"},
+                version,
+                ["new"],
+                owner_user_id="user-1",
+                source="chat-api",
+            ):
+                pass
+
+    envelopes = [
+        e for e in store.list_envelopes_after(dataset.dataset_id, 0, limit=100) if e.domain.startswith("notes.")
+    ]
+    assert len(envelopes) == 2
+    keyword_env, link_env = envelopes
+    group_id = keyword_env.mutation_group_id
+
+    if mode == "nested_conflict":
+        store.upsert_object_state(
+            SyncObjectState(
+                dataset_id=dataset.dataset_id,
+                domain=link_env.domain,
+                object_id=link_env.object_id,
+                object_revision=9,
+                object_hash="f" * 64,
+                latest_server_cursor=999,
+                deleted=False,
+            )
+        )
+    elif mode == "nested_failed":
+        with db.transaction() as conn:
+            conn.execute(
+                "CREATE TRIGGER fail_recovery_link BEFORE INSERT ON conversation_keywords "
+                "BEGIN SELECT RAISE(ABORT, 'nested link failure'); END"
+            )
+    else:
+        with db.transaction() as conn:
+            conn.execute(
+                "CREATE TRIGGER fail_recovery_conv BEFORE UPDATE ON conversations "
+                "BEGIN SELECT RAISE(ABORT, 'transient conversation failure'); END"
+            )
+
+    materializer = NotesOrganizationMaterializer(note_db=db, domain=keyword_env.domain)
+    with store.materialization_guard(envelopes) as guarded_store:
+        result = materializer.apply(keyword_env, store=guarded_store)
+
+    expected_status = "conflict" if mode == "nested_conflict" else "failed"
+    expected_code = "whole_object_conflict" if mode == "nested_conflict" else "notes_organization_projection_failed"
+    assert result.status == expected_status
+    assert result.error_code == expected_code
+    if mode == "nested_conflict":
+        assert result.conflict_type == "whole_object_conflict"
+    else:
+        assert result.message
+
+    refreshed = store.list_mutation_group(dataset.dataset_id, group_id)
+    assert refreshed[0].apply_status == expected_status
+    assert refreshed[0].apply_error_code == expected_code
+    assert refreshed[1].apply_status == "pending"
+    assert db.get_conversation_by_id(cid)["version"] == version
+    assert db.get_conversation_by_id(cid)["state"] != "resolved"
+    assert db.get_keywords_for_conversation(cid) == []
+
+    if mode == "nested_conflict":
+        with pytest.raises(SyncServerOriginBatchMaterializationError) as exc_info:
+            resume_server_origin_mutation_group(
+                service=service, dataset_id=dataset.dataset_id, mutation_group_id=group_id
+            )
+        assert exc_info.value.retryable is False
+        repair = service.repair(user_id="user-1", dataset_id=dataset.dataset_id, domains=["notes.keyword"])
+        assert repair.conflict_count >= 1
+    else:
+        repair = service.repair(user_id="user-1", dataset_id=dataset.dataset_id, domains=["notes.keyword"])
+        assert repair.failed_count >= 1
+
+
+def test_insert_envelopes_atomic_rolls_back_partial_writes_with_outer_connection_savepoint(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
+    from tldw_Server_API.app.core.Sync.v2.models import DEFAULT_M1_ENCRYPTION_POLICY, SyncEnvelopeCreate
+    from tldw_Server_API.app.core.Sync.v2.mutation_group_validation import mutation_group_plan_hash
+    from tldw_Server_API.app.core.Sync.v2.server_origin import SERVER_ORIGIN_DEVICE_ID, canonical_payload_hash
+
+    _, store, _ = build_ready_notes_sync_stack(tmp_path)
+    dataset = store.list_datasets_for_user("user-1")[0]
+    group_id = f"grp-{uuid4()}"
+
+    payloads = [
+        {"sync_id": str(uuid4()), "keyword": "alpha", "collection_id": None, "deleted": False},
+        {"sync_id": str(uuid4()), "keyword": "beta", "collection_id": None, "deleted": False},
+    ]
+    hashes = [canonical_payload_hash(payload) for payload in payloads]
+    draft_plan = [
+        SyncEnvelopeCreate(
+            dataset_id=dataset.dataset_id,
+            client_envelope_id=f"{group_id}:{index}",
+            domain="notes.keyword",
+            operation="upsert",
+            object_id=payloads[index]["sync_id"],
+            device_id=SERVER_ORIGIN_DEVICE_ID,
+            object_revision=1,
+            schema_version=1,
+            adapter_version=1,
+            payload=payloads[index],
+            payload_hash=hashes[index][0],
+            payload_size_bytes=hashes[index][1],
+            deleted=False,
+            encryption_metadata={"policy": DEFAULT_M1_ENCRYPTION_POLICY},
+            routing_metadata={"origin": "server"},
+            mutation_group_id=group_id,
+            mutation_step=index,
+            mutation_step_count=2,
+            mutation_plan_hash="0" * 64,
+        )
+        for index in range(2)
+    ]
+    plan_hash = mutation_group_plan_hash(draft_plan)
+    plan = [replace(item, mutation_plan_hash=plan_hash) for item in draft_plan]
+
+    class _FakePgUniqueError(Exception):
+        sqlstate = "23505"
+        diag = SimpleNamespace(constraint_name="uq_sync_envelopes_dataset_mutation_group_step")
+
+    real_insert = store.db._insert_envelope_in_transaction
+    real_list_rows = store.db._list_mutation_group_rows
+    events: list[str] = []
+
+    def fail_on_second_step(envelope, *, connection=None):
+        if envelope.mutation_step == 1:
+            events.append("raise_unique_step_1")
+            raise BackendDatabaseError("duplicate mutation step") from _FakePgUniqueError()
+        return real_insert(envelope, connection=connection)
+
+    def trace_list_rows(dataset_id, mutation_group_id, *, connection=None):
+        rows = real_list_rows(dataset_id, mutation_group_id, connection=connection)
+        if "raise_unique_step_1" in events:
+            events.append(f"recovery_lookup_rows={len(rows)}")
+        return rows
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store.db, "_insert_envelope_in_transaction", fail_on_second_step)
+        patch.setattr(store.db, "_list_mutation_group_rows", trace_list_rows)
+
+        with store.db.backend.transaction() as outer_conn:
+            outer_conn.set_trace_callback(
+                lambda sql: events.append(sql.strip()) if "SAVEPOINT" in sql.upper() else None
+            )
+            try:
+                store.db.put_conversation_keyword_intent(
+                    dataset.dataset_id, "outer-marker", {"ok": True}, connection=outer_conn
+                )
+                with pytest.raises(BackendDatabaseError, match="duplicate mutation step"):
+                    store.db.insert_envelopes_atomic(plan, connection=outer_conn)
+                # Step 0 must be rolled back via SAVEPOINT without rolling back the outer transaction.
+                assert real_list_rows(dataset.dataset_id, group_id, connection=outer_conn) == []
+                assert store.db.get_conversation_keyword_intent(
+                    dataset.dataset_id, "outer-marker", connection=outer_conn
+                ) == {"ok": True}
+            finally:
+                outer_conn.set_trace_callback(None)
+
+    assert events == [
+        "SAVEPOINT sync_insert_envelopes_atomic",
+        "raise_unique_step_1",
+        "ROLLBACK TO SAVEPOINT sync_insert_envelopes_atomic",
+        "RELEASE SAVEPOINT sync_insert_envelopes_atomic",
+        "recovery_lookup_rows=0",
+    ]
+    assert store.list_mutation_group(dataset.dataset_id, group_id) == []
+    assert store.get_conversation_keyword_intent(dataset.dataset_id, "outer-marker") == {"ok": True}
+
+    # Verify a subsequent successful outer-connection insert releases the savepoint and commits cleanly.
+    success_events: list[str] = []
+    with store.db.backend.transaction() as outer_conn:
+        outer_conn.set_trace_callback(
+            lambda sql: success_events.append(sql.strip()) if "SAVEPOINT" in sql.upper() else None
+        )
+        try:
+            inserted = store.db.insert_envelopes_atomic(plan, connection=outer_conn)
+        finally:
+            outer_conn.set_trace_callback(None)
+    assert len(inserted) == 2
+    assert success_events == [
+        "SAVEPOINT sync_insert_envelopes_atomic",
+        "RELEASE SAVEPOINT sync_insert_envelopes_atomic",
+    ]
+    assert len(store.list_mutation_group(dataset.dataset_id, group_id)) == 2

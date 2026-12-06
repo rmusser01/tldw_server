@@ -3929,6 +3929,7 @@ class CollectionsDatabase:
         transport: str,
         status: str,
         media_id: int | None = None,
+        child_media_ids: tuple[int, ...] = (),
         latest_job_id: str | None = None,
         error_summary: str | None = None,
     ) -> MediaCollectionItemRow:
@@ -3937,7 +3938,12 @@ class CollectionsDatabase:
             raise ValueError("Unsupported Quick Ingest receipt")
         if error_summary is not None and (status != "failed" or len(error_summary) > 1000):
             raise ValueError("Only a failed receipt can record a bounded error summary.")
-        if status == "completed" and media_id is None:
+        if child_media_ids and (
+            transport != "jobs" or not latest_job_id or status != "completed" or media_id is not None
+            or any(type(child) is not int or not 0 < child <= 2**63 - 1 for child in child_media_ids)
+        ):
+            raise ValueError("Child media receipts require a completed Jobs archive without a parent.")
+        if status == "completed" and media_id is None and not child_media_ids:
             raise ValueError("A saved receipt requires its original positive media ID.")
         if media_id is not None and (
             status not in {"completed", "skipped_existing"}
@@ -4063,13 +4069,17 @@ class CollectionsDatabase:
         status: str,
         job_id: str | None,
         media_id: int | None = None,
+        *,
+        acknowledged_job: bool = False,
+        child_media_ids: tuple[int, ...] = (),
+        error_summary: str | None = None,
     ) -> MediaCollectionItemRow | None:
         """Ignore old/unknown workers; Jobs owns retryable failure until its terminal transition."""
         binding = self._plan_source_for_item(item_id)
         if binding is None:
             return None
         row = self.get_quick_ingest_source(**binding)
-        if not job_id or row.latest_job_id != job_id or row.dispatch_state != "jobs" or media_id is None:
+        if not job_id or row.latest_job_id != job_id or row.dispatch_state != "jobs" or (media_id is None and not acknowledged_job):
             return row
         try:
             return self.finish_quick_ingest_dispatch(
@@ -4078,7 +4088,7 @@ class CollectionsDatabase:
                 idempotency_key=row.require_plan_attempt_key(),
                 transport="jobs",
                 status=status,
-                media_id=media_id,
+                media_id=media_id, child_media_ids=child_media_ids, error_summary=error_summary,
                 latest_job_id=job_id,
             )
         except QuickIngestPlanConflict:
@@ -4544,9 +4554,14 @@ class CollectionsDatabase:
         warnings: Iterable[str] | None = None,
         latest_job_id: str | None = None,
         latest_run_id: int | None = None,
+        acknowledged_job: bool = False,
+        child_media_ids: tuple[int, ...] = (),
     ) -> MediaCollectionItemRow:
         """Update processing status without losing source metadata."""
-        if projected := self._project_known_plan_job(item_id, status, latest_job_id):
+        if projected := self._project_known_plan_job(
+            item_id, status, latest_job_id, acknowledged_job=acknowledged_job,
+            child_media_ids=child_media_ids, error_summary=error_summary if status == "failed" else None,
+        ):
             return projected
         return self.update_media_collection_item(
             item_id,
@@ -5867,6 +5882,7 @@ class CollectionsDatabase:
         *,
         metadata_json: str | None = None,
         chatbook_path: str | None = None,
+        connection: Any = None,
     ) -> CollectionsDatabase.OutputArtifactRow:
         fields: list[str] = []
         params: list[Any] = []
@@ -5877,21 +5893,25 @@ class CollectionsDatabase:
             fields.append("chatbook_path = ?")
             params.append(chatbook_path)
         if not fields:
-            return self.get_output_artifact(output_id)
+            return self.get_output_artifact(output_id, connection=connection)
         params.extend([output_id, self.user_id])
         q = f"UPDATE outputs SET {', '.join(fields)} WHERE id = ? AND user_id = ? AND deleted = 0"  # nosec B608
-        res = self.backend.execute(q, tuple(params))
+        res = self.backend.execute(q, tuple(params), connection=connection)
         if res.rowcount <= 0:
             raise KeyError("output_not_found")
-        return self.get_output_artifact(output_id)
+        return self.get_output_artifact(output_id, connection=connection)
 
-    def get_output_artifact(self, output_id: int, include_deleted: bool = False) -> CollectionsDatabase.OutputArtifactRow:
+    def get_output_artifact(
+        self, output_id: int, include_deleted: bool = False, *, connection: Any = None, for_update: bool = False
+    ) -> CollectionsDatabase.OutputArtifactRow:
         cond = "id = ? AND user_id = ?" + ("" if include_deleted else " AND deleted = 0")
         q = (
             "SELECT id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key "  # nosec B608
             f"FROM outputs WHERE {cond}"
         )
-        row = self.backend.execute(q, (output_id, self.user_id)).first
+        if for_update and self.backend.backend_type == BackendType.POSTGRESQL:
+            q += " FOR UPDATE"
+        row = self.backend.execute(q, (output_id, self.user_id), connection=connection).first
         if not row:
             raise KeyError("output_not_found")
         return CollectionsDatabase.OutputArtifactRow(**row)
@@ -5959,6 +5979,7 @@ class CollectionsDatabase:
         metadata_presentation_id: str | None = None,
         include_deleted: bool = False,
         only_deleted: bool = False,
+        connection: Any = None,
     ) -> tuple[list[CollectionsDatabase.OutputArtifactRow], int]:
         where = ["user_id = ?"]
         params: list[Any] = [self.user_id]
@@ -6008,12 +6029,12 @@ class CollectionsDatabase:
         where_sql = " AND ".join(where)
 
         cq = f"SELECT COUNT(*) AS cnt FROM outputs WHERE {where_sql}"  # nosec B608
-        total = int(self.backend.execute(cq, tuple(params)).scalar or 0)
+        total = int(self.backend.execute(cq, tuple(params), connection=connection).scalar or 0)
         sq = (
             "SELECT id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key "  # nosec B608
             f"FROM outputs WHERE {where_sql} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
         )
-        rows = self.backend.execute(sq, tuple(params + [limit, offset])).rows
+        rows = self.backend.execute(sq, tuple(params + [limit, offset]), connection=connection).rows
         return [CollectionsDatabase.OutputArtifactRow(**row) for row in rows], total
 
     def list_output_artifacts_by_types(

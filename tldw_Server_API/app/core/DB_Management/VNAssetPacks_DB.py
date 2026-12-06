@@ -16,6 +16,7 @@ from typing import Any
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.exceptions import LegacyDisplayReconciliationError, VNAssetGenerationError
+from tldw_Server_API.app.core.VN_Assets.constants import DEFAULT_VN_ASSET_SLOT_VARIANT_LIMIT, ERROR_ITEM_LIMIT_EXCEEDED
 from tldw_Server_API.app.core.VN_Assets.state import derive_slot_status
 
 LegacyActivityReader = Callable[
@@ -27,6 +28,25 @@ _VARIANT_OUTCOME_QUERY = """
     FROM vn_asset_generation_recipes
     WHERE batch_id = ? AND slot_id = ? AND variant_index = ?
 """
+
+
+def legacy_generation_controls(options_json: str, batch_id: int) -> tuple[set[int], int | None]:
+    """Read the typed controls retained by historical V0 batches."""
+    try:
+        options = json.loads(options_json)
+    except (TypeError, ValueError):
+        raise VNAssetGenerationError("vn_asset_legacy_plan_invalid", batch_id=batch_id) from None
+    if not isinstance(options, dict):
+        raise VNAssetGenerationError("vn_asset_legacy_plan_invalid", batch_id=batch_id)
+    selected = options.get("slot_ids", [])
+    override = options.get("variant_count")
+    if (
+        not isinstance(selected, list)
+        or any(type(slot_id) is not int or slot_id < 1 for slot_id in selected)
+        or (override is not None and (type(override) is not int or not 1 <= override <= DEFAULT_VN_ASSET_SLOT_VARIANT_LIMIT))
+    ):
+        raise VNAssetGenerationError("vn_asset_legacy_plan_invalid", batch_id=batch_id)
+    return set(selected), override
 
 
 VN_ASSET_SCHEMA_SQL = """
@@ -129,6 +149,9 @@ CREATE TABLE IF NOT EXISTS vn_asset_batches (
     completed_at DATETIME,
     options_json TEXT NOT NULL DEFAULT '{}',
     recipe_json TEXT,
+    legacy_plan_json TEXT,
+    legacy_dispatch_queue TEXT,
+    legacy_reserved_count INTEGER,
     execution_recipe_json TEXT,
     source_batch_id INTEGER,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -146,6 +169,17 @@ CREATE TABLE IF NOT EXISTS vn_asset_generation_recipes (
     claim_lease_id TEXT,
     claim_token TEXT,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (batch_id, slot_id, variant_index)
+);
+
+CREATE TABLE IF NOT EXISTS vn_asset_legacy_variant_outcomes (
+    batch_id INTEGER NOT NULL REFERENCES vn_asset_batches(id) ON DELETE CASCADE,
+    slot_id INTEGER NOT NULL REFERENCES vn_asset_slots(id) ON DELETE CASCADE,
+    variant_index INTEGER NOT NULL,
+    outcome_status TEXT NOT NULL CHECK (outcome_status IN ('pending', 'completed', 'failed', 'cancelled')),
+    item_id INTEGER UNIQUE,
+    generated_file_id INTEGER,
+    pending_renders_json TEXT,
     PRIMARY KEY (batch_id, slot_id, variant_index)
 );
 
@@ -1534,6 +1568,7 @@ class VNAssetPacksRepository:
         pack_id: int,
         slot_id: int,
         variant_index: int = 0,
+        capacity_limit: int | None = None,
         file_artifact_id: str | None = None,
         generated_file_id: int | None = None,
         storage_ref: str | None = None,
@@ -1564,6 +1599,18 @@ class VNAssetPacksRepository:
             raise ValueError("preferred_item_must_be_approved")
 
         with self.db.transaction() as conn:
+            if capacity_limit is not None:
+                batch_id = (source_context_snapshot or {}).get("batch_id") if source == "generated" else None
+                if batch_id is not None:
+                    batch = conn.execute(
+                        """SELECT status FROM vn_asset_batches WHERE id = ? AND pack_id = ? AND recipe_version = 0""",
+                        (batch_id, pack_id),
+                    ).fetchone()
+                    if batch is None or batch["status"] in {"cancelled", "completed"}:
+                        raise VNAssetGenerationError("vn_asset_batch_terminal", batch_id=batch_id)
+                used = self.generation_capacity_used(pack_id, materializing_legacy_batch=batch_id)
+                if used + 1 > capacity_limit:
+                    raise VNAssetGenerationError(ERROR_ITEM_LIMIT_EXCEEDED, pack_id=pack_id)
             if preferred:
                 conn.execute(
                     """
@@ -1657,9 +1704,11 @@ class VNAssetPacksRepository:
         row = self.db.execute_query(
             """
             SELECT 1 FROM vn_asset_generation_recipes
+            WHERE item_id = ? AND outcome_status != 'completed'
+            UNION ALL SELECT 1 FROM vn_asset_legacy_variant_outcomes
             WHERE item_id = ? AND outcome_status != 'completed' LIMIT 1
             """,
-            (item_id,),
+            (item_id, item_id),
         ).fetchone()
         return row is not None
 
@@ -1678,9 +1727,11 @@ class VNAssetPacksRepository:
                 JOIN vn_asset_batches AS batch ON batch.id = recipe.batch_id
                 WHERE recipe.item_id = ? AND recipe.outcome_status = 'planned'
                   AND batch.status NOT IN ('completed', 'failed', 'cancelled')
+                UNION ALL SELECT 1 FROM vn_asset_legacy_variant_outcomes
+                WHERE item_id = ? AND outcome_status = 'pending'
                 LIMIT 1
                 """,
-                (item_id,),
+                (item_id, item_id),
             ).fetchone()
             if active is not None:
                 raise VNAssetGenerationError(
@@ -1810,6 +1861,9 @@ class VNAssetPacksRepository:
             WHERE item.pack_id = ? AND NOT EXISTS (
                 SELECT 1 FROM vn_asset_generation_recipes AS recipe
                 WHERE recipe.item_id = item.id AND recipe.outcome_status != 'completed'
+            ) AND NOT EXISTS (
+                SELECT 1 FROM vn_asset_legacy_variant_outcomes
+                WHERE item_id = item.id AND outcome_status != 'completed'
             ) ORDER BY item.id ASC
             """,
             (pack_id,),
@@ -1826,11 +1880,111 @@ class VNAssetPacksRepository:
                 SELECT 1 FROM vn_asset_generation_recipes AS recipe
                 WHERE recipe.item_id = item.id
                   AND recipe.outcome_status IN ('failed', 'cancelled')
+            ) AND NOT EXISTS (
+                SELECT 1 FROM vn_asset_legacy_variant_outcomes
+                WHERE item_id = item.id AND outcome_status IN ('failed', 'cancelled')
             )
             """,
             (pack_id,),
         ).fetchone()
         return int(row["item_count"])
+
+    def generation_capacity_used(
+        self, pack_id: int, *, resuming_legacy_batch: int | None = None, materializing_legacy_batch: int | None = None,
+    ) -> int:
+        """Count occupied items plus accepted output slots which have no item yet.
+
+        V1 recipe rows are already durable reservations. Older V0 batches have
+        only a promised count until their worker creates an item. Their staged
+        items already occupy capacity before storage registration completes.
+        """
+        materialized = self.count_items_for_generation(pack_id)
+        row = self.db.execute_query(
+            """WITH legacy_holds AS (
+                 SELECT b.id, CASE
+                     WHEN b.id = ? THEN b.total_variants
+                     WHEN b.status = 'failed' THEN COALESCE(b.legacy_reserved_count, b.enqueued_count)
+                     ELSE MAX(COALESCE(b.legacy_reserved_count, 0), b.planned_count, b.total_variants) END AS reserved,
+                     b.completed_count, b.failed_count
+                 FROM vn_asset_batches b WHERE b.pack_id = ? AND b.recipe_version = 0
+                   AND b.status NOT IN ('completed', 'cancelled')
+                   AND (b.status != 'failed' OR (b.enqueue_error IS NOT NULL AND b.failed_count = 0))
+               ), linked_variants AS (
+                 SELECT json_extract(i.source_context_snapshot_json, '$.batch_id') AS batch_id,
+                        MAX(i.generated_file_id IS NOT NULL) AS published
+                 FROM vn_asset_items i WHERE i.pack_id = ? AND i.source = 'generated'
+                   AND CASE WHEN json_valid(i.source_context_snapshot_json)
+                       THEN json_extract(i.source_context_snapshot_json, '$.slot_id') = i.slot_id
+                        AND json_extract(i.source_context_snapshot_json, '$.variant_index') = i.variant_index END
+                 GROUP BY batch_id, i.slot_id, i.variant_index
+               ), linked AS (
+                 SELECT batch_id, SUM(published) AS published, SUM(1 - published) AS staged
+                 FROM linked_variants GROUP BY batch_id
+               )
+               SELECT
+                 (SELECT COUNT(*) FROM vn_asset_batches b JOIN vn_asset_generation_recipes r ON r.batch_id = b.id
+                  WHERE b.pack_id = ? AND b.recipe_version = 1 AND r.outcome_status = 'planned'
+                    AND r.item_id IS NULL AND b.status NOT IN ('completed', 'cancelled', 'failed'))
+                 + COALESCE((SELECT SUM(MAX(0, h.reserved - h.failed_count - MAX(h.completed_count, COALESCE(linked.published, 0))
+                                          - COALESCE(linked.staged, 0)
+                                          - CASE WHEN h.id = ? THEN 1 ELSE 0 END))
+                             FROM legacy_holds h LEFT JOIN linked ON linked.batch_id = h.id), 0)""",
+            (resuming_legacy_batch, pack_id, pack_id, pack_id, materializing_legacy_batch),
+        ).fetchone()
+        return materialized + int(row[0])
+
+    def admit_legacy_fanout(
+        self, batch_id: int, *, pack_id: int, owner_id: int, item_limit: int,
+        dispatch_queue: str, authored_slots: list[dict[str, Any]] | None = None,
+        read_existing_jobs: Callable[[Mapping[int, int]], set[tuple[int, int]]],
+    ) -> tuple[list[tuple[int, int]], set[tuple[int, int]], str]:
+        """Pin the bounded V0 plan and its Jobs queue under the pack's SQLite write lock."""
+        with self.generation_transaction() as conn:
+            row = conn.execute(
+                """SELECT b.* FROM vn_asset_batches b JOIN vn_asset_packs p ON p.id = b.pack_id
+                   WHERE b.id = ? AND b.pack_id = ? AND b.recipe_version = 0
+                     AND b.requested_by_user_id = ? AND p.owner_user_id = ?""",
+                (batch_id, pack_id, owner_id, owner_id),
+            ).fetchone()
+            if row is None:
+                raise VNAssetGenerationError("vn_asset_job_owner_mismatch", batch_id=batch_id)
+            if row["status"] in {"cancelled", "completed"} or (row["status"] == "failed" and row["failed_count"]):
+                raise VNAssetGenerationError("vn_asset_batch_terminal", batch_id=batch_id)
+            owned_slots = conn.execute("SELECT id, variant_count FROM vn_asset_slots WHERE pack_id = ? ORDER BY id",
+                                       (pack_id,)).fetchall()
+            if row["legacy_plan_json"] is not None:
+                plan = json.loads(row["legacy_plan_json"])
+            elif authored_slots is not None:
+                plan = [(slot["slot_id"], slot["variant_count"]) for slot in authored_slots]
+            else:
+                selected_ids, override = legacy_generation_controls(row["options_json"], batch_id)
+                plan = [(slot["id"], slot["variant_count"] if override is None else override)
+                        for slot in owned_slots if not selected_ids or slot["id"] in selected_ids]
+                if selected_ids and len(plan) != len(selected_ids):
+                    raise VNAssetGenerationError("vn_asset_legacy_plan_invalid", batch_id=batch_id)
+                if (row["status"] in {"planned", "queued"} and not row["enqueued_count"]
+                        and row["total_slots"] and row["total_slots"] != len(plan)):
+                    raise VNAssetGenerationError("vn_asset_legacy_plan_mismatch", batch_id=batch_id)
+            counts = dict(plan)
+            owned_ids = {slot["id"] for slot in owned_slots}
+            if (len(counts) != len(plan) or not counts.keys() <= owned_ids or
+                    any(type(n) is not int or not 0 <= n <= DEFAULT_VN_ASSET_SLOT_VARIANT_LIMIT for n in counts.values())):
+                raise VNAssetGenerationError("vn_asset_legacy_plan_invalid", batch_id=batch_id)
+            total = sum(n for _, n in plan)
+            if total != row["total_variants"]:
+                raise VNAssetGenerationError("vn_asset_legacy_plan_mismatch", batch_id=batch_id)
+            if total and (
+                total > item_limit or self.generation_capacity_used(pack_id, resuming_legacy_batch=batch_id) > item_limit
+            ):
+                raise VNAssetGenerationError(ERROR_ITEM_LIMIT_EXCEEDED, batch_id=batch_id)
+            dispatched = read_existing_jobs(counts)
+            # Preserve the existing Jobs/slot failure provenance until fanout actually succeeds.
+            conn.execute(
+                """UPDATE vn_asset_batches SET legacy_plan_json = COALESCE(legacy_plan_json, ?),
+                   legacy_dispatch_queue = COALESCE(legacy_dispatch_queue, ?),
+                   legacy_reserved_count = ? WHERE id = ?""", (_json_dump(plan), dispatch_queue, total, batch_id),
+            )
+            return plan, dispatched, row["legacy_dispatch_queue"] or dispatch_queue
 
     def count_items_referencing_generated_file(
         self,
@@ -1860,7 +2014,7 @@ class VNAssetPacksRepository:
         self, *, batch_id: int, slot_id: int, variant_index: int,
         pack_id: int, user_id: int, generated_file_id: int | None = None,
     ) -> dict[str, Any] | None:
-        """Admit cleanup of an exact hidden reservation in a cancelled V1 batch.
+        """Admit cleanup of a hidden terminal reservation by exact variant identity.
 
         Verify owner/pack/recipe identity and, when supplied, reject every item
         reference from another item to the file. Without a file ID, only discover
@@ -1873,13 +2027,18 @@ class VNAssetPacksRepository:
         with self.db.transaction() as conn:
             _lock_variant(conn, batch_id, slot_id, variant_index)
             with closing(conn.execute(
-                """SELECT item.* FROM vn_asset_generation_recipes AS recipe
+                """WITH receipt AS (
+                    SELECT batch_id, slot_id, item_id, 1 AS version FROM vn_asset_generation_recipes
+                    WHERE batch_id = ? AND slot_id = ? AND variant_index = ? AND outcome_status = 'cancelled'
+                    UNION ALL
+                    SELECT batch_id, slot_id, item_id, 0 AS version FROM vn_asset_legacy_variant_outcomes
+                    WHERE batch_id = ? AND slot_id = ? AND variant_index = ? AND outcome_status IN ('cancelled', 'failed')
+                ) SELECT item.* FROM receipt AS recipe
                 JOIN vn_asset_batches AS batch ON batch.id = recipe.batch_id
                 JOIN vn_asset_items AS item ON item.id = recipe.item_id
                 JOIN vn_asset_packs AS pack ON pack.id = item.pack_id
-                WHERE recipe.batch_id = ? AND recipe.slot_id = ? AND recipe.variant_index = ?
-                  AND batch.recipe_version = 1 AND batch.status = 'cancelled'
-                  AND recipe.outcome_status = 'cancelled'
+                WHERE batch.recipe_version = recipe.version
+                  AND (batch.status = 'cancelled' OR (recipe.version = 0 AND batch.status IN ('failed', 'completed')))
                   AND batch.pack_id = ? AND batch.requested_by_user_id = ?
                   AND item.pack_id = batch.pack_id AND item.slot_id = recipe.slot_id
                   AND pack.owner_user_id = ? AND item.review_status = 'hidden'
@@ -1888,7 +2047,7 @@ class VNAssetPacksRepository:
                       SELECT 1 FROM vn_asset_items
                       WHERE generated_file_id = ? AND id != item.id
                   ))""",
-                (batch_id, slot_id, variant_index, pack_id, user_id, user_id,
+                (batch_id, slot_id, variant_index, batch_id, slot_id, variant_index, pack_id, user_id, user_id,
                  generated_file_id, generated_file_id,
                  generated_file_id, generated_file_id),
             )) as cursor:
@@ -2248,12 +2407,13 @@ class VNAssetPacksRepository:
                              AND enqueue_error IS NOT NULL AND failed_count = 0)
                        THEN 'enqueued' ELSE status END,
                        planned_count = ?, enqueued_count = ?,
+                       legacy_reserved_count = CASE WHEN recipe_version = 0 THEN ? ELSE legacy_reserved_count END,
                        enqueue_error = CASE
                            WHEN recipe_version = 1 AND status IN ('failed', 'cancelled')
                            THEN enqueue_error ELSE NULL END,
                        total_slots = ?, total_variants = ?, updated_at = CURRENT_TIMESTAMP
                    WHERE id = ?""",
-                (planned_count, enqueued_count, total_slots, planned_count, batch_id),
+                (planned_count, enqueued_count, planned_count, total_slots, planned_count, batch_id),
             )
             conn.execute(
                 """UPDATE vn_asset_batches
@@ -2276,6 +2436,7 @@ class VNAssetPacksRepository:
         planned_count: int | None = None,
         enqueued_count: int | None = None,
         failed_slot_ids: Iterable[int] = (),
+        reserved_count: int | None = None,
     ) -> dict[str, Any]:
         """Record active fanout errors with version-specific recovery semantics.
 
@@ -2291,6 +2452,7 @@ class VNAssetPacksRepository:
             cursor = conn.execute(
                 """UPDATE vn_asset_batches
                    SET status = CASE WHEN recipe_version = 0 THEN 'failed' ELSE status END,
+                       legacy_reserved_count = CASE WHEN recipe_version = 0 THEN COALESCE(?, ?, legacy_reserved_count, enqueued_count) END,
                        planned_count = COALESCE(?, planned_count),
                        enqueued_count = COALESCE(?, enqueued_count),
                        enqueue_error = ?, updated_at = CURRENT_TIMESTAMP
@@ -2299,7 +2461,7 @@ class VNAssetPacksRepository:
                        OR (recipe_version = 0 AND status = 'failed'
                            AND enqueue_error IS NOT NULL AND failed_count = 0)
                    )""",
-                (planned_count, enqueued_count, error, batch_id),
+                (reserved_count, enqueued_count, planned_count, enqueued_count, error, batch_id),
             )
             if cursor.rowcount:
                 conn.executemany(
@@ -2318,35 +2480,192 @@ class VNAssetPacksRepository:
             raise ValueError("vn_asset_batch_not_found")
         return batch
 
-    def record_batch_variant_success(self, batch_id: int) -> None:
-        """Increment completion and transition status in one transaction."""
-        self._ensure_schema_initialized()
-        with self.db.transaction() as conn:
-            conn.execute(
-                """UPDATE vn_asset_batches
-                   SET completed_count = completed_count + 1,
-                       status = CASE
-                           WHEN status IN ('failed', 'completed', 'cancelled') THEN status
-                           WHEN COALESCE(NULLIF(planned_count, 0), total_variants, 0) > 0
-                             AND completed_count + 1 >= COALESCE(NULLIF(planned_count, 0), total_variants, 0)
-                           THEN 'completed'
-                           ELSE 'processing'
-                       END,
-                       updated_at = CURRENT_TIMESTAMP
-                   WHERE id = ?""",
-                (batch_id,),
-            )
-            conn.execute(
-                """UPDATE vn_asset_batches
-                   SET completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP)
-                   WHERE id = ? AND status = 'completed'""",
-                (batch_id,),
-            )
+    def legacy_variant_result(
+        self, batch_id: int, slot_id: int, variant_index: int, *, job_id: str | None,
+        validate_authority: Callable[[], None] | None = None,
+    ) -> dict[str, Any] | None:
+        """Read the V0 reservation or receipt, adopting an unambiguous pre-upgrade publication.
 
-    def record_batch_variant_failure(self, batch_id: int, *, slot_id: int, error: str) -> None:
-        """Record the final slot and batch failure in one transaction."""
+        Historical aggregate counts cannot identify the transition that wrote an item.
+        Consume an unattributed historical success if available, or credit the
+        newly proven outcome. Require matching stored job, pack, slot, batch and
+        variant identities; another delivery's file is never adopted.
+        """
+        self._ensure_schema_initialized()
+        key = (batch_id, slot_id, variant_index)
+        with self.db.transaction() as conn:
+            _lock_variant(conn, *key)
+            outcome = conn.execute(
+                """SELECT outcome_status, item_id AS id, generated_file_id, b.pack_id, r.slot_id
+                   FROM vn_asset_legacy_variant_outcomes r JOIN vn_asset_batches b ON b.id = r.batch_id
+                   WHERE r.batch_id = ? AND r.slot_id = ? AND r.variant_index = ?""", key,
+            ).fetchone()
+            if outcome is not None:
+                if outcome["outcome_status"] in {"pending", "completed"}:
+                    return dict(outcome)
+                if outcome["outcome_status"] == "failed":
+                    raise VNAssetGenerationError("vn_asset_variant_failed", batch_id=batch_id, slot_id=slot_id)
+                return None
+            candidates = conn.execute(
+                """WITH historical AS (
+                   SELECT i.id, i.generated_file_id, i.pack_id, i.slot_id, i.generation_job_id,
+                          CASE WHEN json_valid(i.source_context_snapshot_json) THEN
+                              json_extract(i.source_context_snapshot_json, '$.batch_id') = b.id AND
+                              json_extract(i.source_context_snapshot_json, '$.pack_id') = i.pack_id AND
+                              json_extract(i.source_context_snapshot_json, '$.slot_id') = i.slot_id AND
+                              json_extract(i.source_context_snapshot_json, '$.variant_index') = i.variant_index
+                          END AS matches_context
+                   FROM vn_asset_items i JOIN vn_asset_batches b ON b.pack_id = i.pack_id
+                   WHERE b.id = ? AND b.recipe_version = 0 AND i.slot_id = ? AND i.variant_index = ?
+                     AND i.source = 'generated' AND i.generated_file_id > 0 AND i.storage_ref IS NOT NULL
+                   ) SELECT * FROM historical WHERE matches_context OR generation_job_id = ? LIMIT 2""",
+                (*key, job_id),
+            ).fetchall()
+            if not candidates:
+                return None
+            if (not job_id or len(candidates) != 1 or not candidates[0]["matches_context"]
+                    or candidates[0]["generation_job_id"] != job_id):
+                raise VNAssetGenerationError("vn_asset_legacy_variant_ambiguous", batch_id=batch_id, slot_id=slot_id)
+            item = dict(candidates[0])
+            if validate_authority is not None:
+                validate_authority()
+            conn.execute(
+                """INSERT INTO vn_asset_legacy_variant_outcomes
+                   (batch_id, slot_id, variant_index, outcome_status, item_id, generated_file_id)
+                   VALUES (?, ?, ?, 'completed', ?, ?)""", (*key, item["id"], item["generated_file_id"]),
+            )
+            missing_credit = conn.execute(
+                """SELECT status != 'cancelled' AND completed_count < (
+                       SELECT COUNT(*) FROM vn_asset_legacy_variant_outcomes
+                       WHERE batch_id = ? AND outcome_status = 'completed'
+                   ) FROM vn_asset_batches WHERE id = ?""", (batch_id, batch_id),
+            ).fetchone()[0]
+            if missing_credit:
+                _increment_legacy_completion(conn, batch_id)
+            return {**item, "outcome_status": "completed"}
+
+    def reserve_legacy_variant_item(
+        self, batch_id: int, slot_id: int, variant_index: int, *, item_fields: Mapping[str, Any],
+        render_tag: str | None = None, validate_authority: Callable[[], None] | None = None,
+    ) -> dict[str, Any]:
+        """Allocate one storage source per historical variant, even across Jobs redelivery."""
+        self._ensure_schema_initialized()
+        key = (batch_id, slot_id, variant_index)
+        with self.db.transaction() as conn:
+            _lock_variant(conn, *key)
+            if validate_authority is not None:
+                validate_authority()
+            row = conn.execute(
+                """SELECT b.status, r.outcome_status, r.item_id FROM vn_asset_batches b
+                   JOIN vn_asset_slots s ON s.pack_id = b.pack_id AND s.id = ?
+                   LEFT JOIN vn_asset_legacy_variant_outcomes r
+                     ON r.batch_id = b.id AND r.slot_id = s.id AND r.variant_index = ?
+                   WHERE b.id = ? AND b.recipe_version = 0 AND b.pack_id = ?""",
+                (slot_id, variant_index, batch_id, item_fields["pack_id"]),
+            ).fetchone()
+            if row is None or (row["status"] in {"completed", "cancelled"} and row["outcome_status"] != "completed"):
+                raise VNAssetGenerationError("vn_asset_batch_terminal", batch_id=batch_id)
+            if row["outcome_status"] == "failed":
+                raise VNAssetGenerationError("vn_asset_variant_failed", batch_id=batch_id, slot_id=slot_id)
+            if row["item_id"] is not None:
+                item = self.get_item(row["item_id"])
+                if item is None:
+                    raise VNAssetGenerationError("vn_asset_recipe_item_missing", batch_id=batch_id)
+            else:
+                item = self.create_item(slot_id=slot_id, variant_index=variant_index, review_status="hidden", **item_fields)
+                conn.execute(
+                    """INSERT INTO vn_asset_legacy_variant_outcomes
+                       (batch_id, slot_id, variant_index, outcome_status, item_id) VALUES (?, ?, ?, 'pending', ?)""",
+                    (*key, item["id"]),
+                )
+            if render_tag is not None and row["outcome_status"] != "completed":
+                conn.execute(
+                    """UPDATE vn_asset_legacy_variant_outcomes
+                       SET pending_renders_json = json_set(COALESCE(pending_renders_json, '{}'), ?, json(?))
+                       WHERE batch_id = ? AND slot_id = ? AND variant_index = ?""",
+                    (f'$."{render_tag}"', _json_dump(dict(item_fields)), *key),
+                )
+            return item
+
+    def record_batch_variant_success(
+        self, batch_id: int, slot_id: int, variant_index: int, item_id: int, *, storage: Mapping[str, Any],
+        registration_tags: Iterable[str] = (), delivery_fingerprint: str | None = None,
+        validate_authority: Callable[[], None] | None = None,
+    ) -> dict[str, Any]:
+        """Attach storage, publish the reserved item and count its first success atomically."""
+        key = (batch_id, slot_id, variant_index)
         self._ensure_schema_initialized()
         with self.db.transaction() as conn:
+            _lock_variant(conn, *key)
+            row = conn.execute(
+                """SELECT b.status, b.pack_id, r.outcome_status, r.item_id, r.generated_file_id, r.pending_renders_json
+                   FROM vn_asset_legacy_variant_outcomes r JOIN vn_asset_batches b ON b.id = r.batch_id
+                   WHERE r.batch_id = ? AND r.slot_id = ? AND r.variant_index = ?""", key,
+            ).fetchone()
+            if row is None or row["item_id"] != item_id:
+                raise VNAssetGenerationError("vn_asset_recipe_item_missing", batch_id=batch_id, item_id=item_id)
+            if row["outcome_status"] == "completed":
+                return {"id": item_id, "pack_id": row["pack_id"], "slot_id": slot_id,
+                        "generated_file_id": row["generated_file_id"]}
+            if row["status"] in {"completed", "cancelled"} or row["outcome_status"] != "pending":
+                raise VNAssetGenerationError("vn_asset_batch_terminal", batch_id=batch_id)
+            if validate_authority is not None:
+                validate_authority()
+            # The registration can belong to a competing render or a previous process.
+            # Only its stored tag identifies the matching prompt, model and dimensions.
+            renders = json.loads(row["pending_renders_json"] or "{}")
+            matches = [renders[tag] for tag in registration_tags if isinstance(tag, str) and tag in renders]
+            render = matches[0] if len(matches) == 1 else {}
+            metadata = {
+                **render.get("backend_metadata", {}),
+                "content_type": storage["mime_type"], "bytes_len": storage["bytes"],
+            }
+            context = dict(render.get("source_context_snapshot") or {
+                "batch_id": batch_id, "pack_id": row["pack_id"], "slot_id": slot_id, "variant_index": variant_index,
+            })
+            if delivery_fingerprint:
+                context["legacy_delivery_fingerprint"] = delivery_fingerprint
+            item = self.update_item_storage(
+                item_id, generated_file_id=storage["generated_file_id"], storage_ref=storage["storage_ref"],
+                mime_type=storage["mime_type"], bytes=storage["bytes"], width=render.get("width"),
+                height=render.get("height"), backend_metadata=metadata,
+            )
+            if item is None or not item["generated_file_id"]:
+                raise VNAssetGenerationError("vn_asset_item_storage_missing", batch_id=batch_id, item_id=item_id)
+            conn.execute(
+                """UPDATE vn_asset_items SET review_status = 'draft', source_prompt_snapshot_json = ?,
+                   source_context_snapshot_json = ? WHERE id = ?""",
+                (_json_or_none(render.get("source_prompt_snapshot")), _json_dump(context), item_id),
+            )
+            item["review_status"] = "draft"
+            conn.execute(
+                """UPDATE vn_asset_legacy_variant_outcomes SET outcome_status = 'completed', generated_file_id = ?, pending_renders_json = NULL
+                   WHERE batch_id = ? AND slot_id = ? AND variant_index = ?""", (item["generated_file_id"], *key),
+            )
+            self.mark_slot_generation_succeeded(slot_id, batch_id)
+            _increment_legacy_completion(conn, batch_id)
+            return item
+
+    def record_batch_variant_failure(
+        self, batch_id: int, *, slot_id: int, variant_index: int, error: str,
+        validate_authority: Callable[[], None] | None = None,
+    ) -> None:
+        """Accept one final failure per V0 variant while preserving committed or cancelled outcomes."""
+        self._ensure_schema_initialized()
+        with self.db.transaction() as conn:
+            _lock_variant(conn, batch_id, slot_id, variant_index)
+            if validate_authority is not None:
+                validate_authority()
+            accepted = conn.execute(
+                """INSERT INTO vn_asset_legacy_variant_outcomes (batch_id, slot_id, variant_index, outcome_status)
+                   SELECT b.id, s.id, ?, 'failed' FROM vn_asset_batches b
+                   JOIN vn_asset_slots s ON s.pack_id = b.pack_id AND s.id = ?
+                   WHERE b.id = ? AND b.recipe_version = 0 AND b.status NOT IN ('completed', 'cancelled')
+                   ON CONFLICT(batch_id, slot_id, variant_index) DO UPDATE SET outcome_status = 'failed', pending_renders_json = NULL
+                   WHERE outcome_status = 'pending'""", (variant_index, slot_id, batch_id),
+            )
+            if not accepted.rowcount:
+                return
             conn.execute(
                 """UPDATE vn_asset_slots
                    SET status = 'failed', last_error = ?, last_failed_batch_id = ?,
@@ -2417,6 +2736,10 @@ class VNAssetPacksRepository:
         with self.db.transaction() as conn:
             try:
                 _lock_variant(conn, batch_id, slot_id, None)
+                if conn.execute(
+                    "SELECT 1 FROM vn_asset_batches WHERE id = ? AND status = 'cancelled'", (batch_id,),
+                ).fetchone():
+                    fallback_status = None
                 mixed = conn.execute(
                     "SELECT 1 FROM vn_asset_generation_recipes WHERE slot_id = ? LIMIT 1", (slot_id,),
                 ).fetchone()
@@ -2506,6 +2829,10 @@ class VNAssetPacksRepository:
             if batch is None:
                 return None
             if int(batch["recipe_version"] or 0) == 0:
+                conn.execute(
+                    """UPDATE vn_asset_legacy_variant_outcomes SET outcome_status = 'cancelled', pending_renders_json = NULL
+                       WHERE batch_id = ? AND outcome_status = 'pending'""", (batch_id,),
+                )
                 conn.execute(
                     "UPDATE vn_asset_batches SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                     (batch_id,),
@@ -3435,6 +3762,9 @@ def _ensure_batch_fanout_columns(conn: Any) -> None:
         "enqueue_error": "ALTER TABLE vn_asset_batches ADD COLUMN enqueue_error TEXT",
         "recipe_version": "ALTER TABLE vn_asset_batches ADD COLUMN recipe_version INTEGER NOT NULL DEFAULT 0",
         "recipe_json": "ALTER TABLE vn_asset_batches ADD COLUMN recipe_json TEXT",
+        "legacy_plan_json": "ALTER TABLE vn_asset_batches ADD COLUMN legacy_plan_json TEXT",
+        "legacy_dispatch_queue": "ALTER TABLE vn_asset_batches ADD COLUMN legacy_dispatch_queue TEXT",
+        "legacy_reserved_count": "ALTER TABLE vn_asset_batches ADD COLUMN legacy_reserved_count INTEGER",
         "execution_recipe_json": "ALTER TABLE vn_asset_batches ADD COLUMN execution_recipe_json TEXT",
         "source_batch_id": "ALTER TABLE vn_asset_batches ADD COLUMN source_batch_id INTEGER",
     }
@@ -3484,6 +3814,30 @@ def _ensure_recipe_outcome_columns(conn: Any) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_vn_asset_generation_recipes_item_outcome "
         "ON vn_asset_generation_recipes(item_id, outcome_status)"
+    )
+
+
+def _increment_legacy_completion(conn: Any, batch_id: int) -> None:
+    """Credit a proven V0 success inside its owning receipt transaction."""
+    conn.execute(
+        """UPDATE vn_asset_batches SET completed_count = completed_count + 1,
+               status = CASE
+                   WHEN status IN ('failed', 'completed', 'cancelled') THEN status
+                   WHEN COALESCE(NULLIF(planned_count, 0), total_variants) > 0
+                     AND completed_count + 1 >= COALESCE(NULLIF(planned_count, 0), total_variants)
+                   THEN 'completed' ELSE 'processing' END,
+               updated_at = CURRENT_TIMESTAMP WHERE id = ?""", (batch_id,),
+    )
+    conn.execute(
+        """UPDATE vn_asset_batches SET completed_at = CURRENT_TIMESTAMP
+           WHERE id = ? AND status = 'completed' AND completed_at IS NULL""", (batch_id,),
+    )
+    conn.execute(
+        """UPDATE vn_asset_legacy_variant_outcomes
+           SET outcome_status = 'cancelled', pending_renders_json = NULL
+           WHERE batch_id = ? AND outcome_status = 'pending'
+             AND EXISTS (SELECT 1 FROM vn_asset_batches WHERE id = ? AND status = 'completed')""",
+        (batch_id, batch_id),
     )
 
 
@@ -3593,6 +3947,9 @@ def _refresh_slot_generation_status(
         WHERE item.slot_id = ? AND NOT EXISTS (
             SELECT 1 FROM vn_asset_generation_recipes AS recipe
             WHERE recipe.item_id = item.id AND recipe.outcome_status != 'completed'
+        ) AND NOT EXISTS (
+            SELECT 1 FROM vn_asset_legacy_variant_outcomes
+            WHERE item_id = item.id AND outcome_status != 'completed'
         )
         """,
         (slot_id,),

@@ -12,12 +12,14 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+from tldw_Server_API.app.core.Evaluations.recipes.embeddings_retrieval import (
+    build_embedding_recipe_arms,
+    build_embedding_recipe_retrieval,
+)
 from tldw_Server_API.app.core.Evaluations.run_state import RunStatus
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import (
-    ABTestArm,
     ABTestChunking,
     ABTestQuery,
-    ABTestRetrieval,
     EmbeddingsABTestConfig,
 )
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
@@ -28,6 +30,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     get_user_media_db_path,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+from tldw_Server_API.app.core.Evaluations.recipe_evidence import recover_recipe_evidence
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_service import run_abtest_full
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
 from tldw_Server_API.app.core.Evaluations.recipes.rag_retrieval_tuning_execution import (
@@ -171,17 +174,6 @@ def _resolve_inline_or_persisted_dataset(
         raise ValueError(f"Dataset '{dataset_id}' was not found for recipe execution.")
     samples = dataset_row.get("samples") or []
     return [dict(sample) for sample in samples]
-
-
-def _resolve_candidate_provider_model(candidate: dict[str, Any]) -> tuple[str, str]:
-    provider = str(candidate.get("provider") or "").strip()
-    model = str(candidate.get("model") or "").strip()
-    if provider and model:
-        return provider, model
-    if ":" in model:
-        inferred_provider, inferred_model = model.split(":", 1)
-        return inferred_provider.strip(), inferred_model.strip()
-    raise ValueError("Embeddings recipe candidates must include provider and model.")
 
 
 def _split_candidate_model_id(candidate_model_id: str) -> tuple[str, str]:
@@ -592,26 +584,9 @@ def _score_summary_with_geval(
 
 def _build_embeddings_abtest_config(record: Any, dataset: list[dict[str, Any]]) -> EmbeddingsABTestConfig:
     run_config = _run_config_for_execution(record)
-    candidates = run_config.get("candidates") or []
-    if not isinstance(candidates, list) or not candidates:
-        raise ValueError("Embeddings recipe run_config.candidates must be populated before execution.")
-
-    comparison_mode = str(run_config.get("comparison_mode") or "embedding_only").strip()
-    search_mode = "hybrid" if comparison_mode == "retrieval_stack" else "vector"
-    top_k = int(run_config.get("top_k") or 10)
-    hybrid_alpha = run_config.get("hybrid_alpha")
+    retrieval = build_embedding_recipe_retrieval(run_config)
+    arms = build_embedding_recipe_arms(run_config.get("candidates"))
     media_ids = _coerce_media_ids(run_config, dataset)
-
-    arms = []
-    for candidate in candidates:
-        provider, model = _resolve_candidate_provider_model(dict(candidate))
-        arms.append(
-            ABTestArm(
-                provider=provider,
-                model=model,
-                dimensions=candidate.get("dimensions"),
-            )
-        )
 
     queries = []
     for sample in dataset:
@@ -632,11 +607,7 @@ def _build_embeddings_abtest_config(record: Any, dataset: list[dict[str, Any]]) 
         arms=arms,
         media_ids=media_ids,
         chunking=ABTestChunking(method="sentences", size=200, overlap=20, language=None),
-        retrieval=ABTestRetrieval(
-            k=top_k,
-            search_mode=search_mode,
-            hybrid_alpha=float(hybrid_alpha) if hybrid_alpha is not None else None,
-        ),
+        retrieval=retrieval,
         queries=queries,
         metric_level="media",
         reuse_existing=True,
@@ -820,13 +791,14 @@ def _execute_summarization_recipe_run(
                 source_text=source_text,
                 run_config=run_config,
             )
+            generation_latency_ms = (time.perf_counter() - started) * 1000.0
             evaluation = _score_summary_with_geval(
                 source_text=source_text,
                 summary=summary,
                 run_config=run_config,
                 reference_summary=reference_summary,
             )
-            latency_ms = (time.perf_counter() - started) * 1000.0
+            total_latency_ms = (time.perf_counter() - started) * 1000.0
             sample_results.append(
                 {
                     "sample_id": sample_id,
@@ -835,7 +807,8 @@ def _execute_summarization_recipe_run(
                     "metrics": dict(evaluation.get("metrics") or {}),
                     "assessment": evaluation.get("assessment"),
                     "average_score": evaluation.get("average_score"),
-                    "latency_ms": latency_ms,
+                    "latency_ms": generation_latency_ms,
+                    "total_latency_ms": total_latency_ms,
                 }
             )
 
@@ -1195,7 +1168,9 @@ def handle_recipe_run_job(
             "reused": True,
         }
 
-    running_metadata = dict(record.metadata)
+    # Legacy interrupted runs can have durable evidence only in their report arguments.
+    running_metadata = dict(recover_recipe_evidence(record.recipe_id, record.metadata))
+    record = record.model_copy(update={"metadata": running_metadata})
     running_metadata["jobs"] = {
         "job_id": job_id,
         "worker_state": "running",

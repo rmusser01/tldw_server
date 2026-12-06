@@ -24,6 +24,7 @@ import contextlib
 import hashlib
 import json
 import re
+import sqlite3
 import time
 from collections.abc import Iterator
 from typing import Any, Literal
@@ -39,6 +40,7 @@ from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import (
     SummaryProviderError,
 )
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
+from tldw_Server_API.app.core.RAG.exceptions import RAGDatabaseError
 
 from . import agentic_execution as _agentic_execution
 from .advanced_cache import AGENTIC_CACHE
@@ -48,7 +50,12 @@ from .request_resolution import ResolvedRAGRequest
 from .retrieval_executor import execute_retrieval_phase
 from .retrieval_plan import RetrievalPlan, build_retrieval_plan
 from .types import DataSource, Document
-from .unified_pipeline import UnifiedSearchResult
+from .unified_pipeline import UnifiedSearchResult, _build_source_status, _sources_to_data_sources
+
+_RETRIEVAL_FAILURES = (
+    ByokResolutionError, ChatAPIError, RAGDatabaseError, sqlite3.Error, AttributeError, OSError,
+    RuntimeError, TypeError, ValueError, TimeoutError,
+)
 
 # Expose AnswerGenerator at module level for tests/patching parity with unified pipeline
 AnswerGenerator: Any
@@ -339,6 +346,8 @@ async def agentic_rag_pipeline(
         fts_level=_normalize_fts_level(fts_level),
     )
 
+    retrieval_failed = False
+    source_failures: set[DataSource] = set()
     try:
         retrieved_evidence = await execute_retrieval_phase(
             resolved_request=resolved_request,
@@ -346,22 +355,26 @@ async def agentic_rag_pipeline(
             retriever=retriever,
             retrieval_config=config,
             allowed_media_ids=allowed_media_ids,
+            allowed_note_ids=(resolved_request.payload or {}).get("include_note_ids"),
+            source_failures=source_failures,
         )
         docs = list(retrieved_evidence.documents)
-    except (ByokResolutionError, ChatAPIError):
-        if credential_runtime is not None:
+    except _RETRIEVAL_FAILURES as exc:
+        if credential_runtime is not None and isinstance(exc, (ByokResolutionError, ChatAPIError)):
             raise
+        if not source_failures:
+            source_failures.update(_sources_to_data_sources(list(effective_retrieval_plan.sources)))
         logger.warning("Agentic coarse retrieval failed")
-        docs = []
-    except (AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError, TimeoutError):
-        logger.warning("Agentic coarse retrieval failed")
+        retrieval_failed = True
         docs = []
 
-    # Fallback: if no documents were retrieved via MultiDatabaseRetriever but we
-    # have a media DB path, run a direct Media DB FTS-only search to seed the
-    # agentic ephemeral chunk. This mirrors the standard pipeline fallback and
-    # ensures quality-gate tests have at least one document when media exists.
-    if (not docs) and media_db_path and effective_search_mode in ("fts", "hybrid"):
+    # A direct FTS retry must stay within the requested sources and owner scope.
+    if (
+        not docs
+        and media_db_path
+        and DataSource.MEDIA_DB.value in effective_retrieval_plan.sources
+        and effective_search_mode in ("fts", "hybrid")
+    ):
         try:
             from .database_retrievers import MediaDBRetriever as _MDBR, RetrievalConfig as _RCfg
             fb_cfg = _RCfg(
@@ -386,12 +399,24 @@ async def agentic_rag_pipeline(
             )
             if fallback_docs:
                 docs = fallback_docs
-        except (ByokResolutionError, ChatAPIError):
-            if credential_runtime is not None:
+                source_failures.discard(DataSource.MEDIA_DB)
+        except _RETRIEVAL_FAILURES as exc:
+            if credential_runtime is not None and isinstance(exc, (ByokResolutionError, ChatAPIError)):
                 raise
             logger.warning("Agentic Media DB fallback retrieval failed")
-        except (AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError, TimeoutError):
-            logger.warning("Agentic Media DB fallback retrieval failed")
+            retrieval_failed = True
+
+    if not docs:
+        if retrieval_failed or source_failures:
+            raise RAGDatabaseError("Document retrieval failed.", operation_type="search")
+        elapsed = time.time() - t0
+        return UnifiedSearchResult(
+            documents=[],
+            query=effective_query,
+            metadata={"strategy": "agentic", "retrieval_plan": _serialize_retrieval_plan(effective_retrieval_plan)},
+            timings={"total": elapsed},
+            total_time=elapsed,
+        )
 
     # Optional: VLM late chunking to add table/figure hints for PDFs
     if cfg.agentic_enable_vlm_late_chunking and docs:
@@ -622,6 +647,16 @@ async def agentic_rag_pipeline(
         result.metadata["agentic_embeddings"] = embedding_metadata
     if isinstance(planner_metadata, dict):
         result.metadata["agentic_planner"] = dict(planner_metadata)
+
+    if source_failures:
+        result.errors.append("document_retrieval_failed")
+        result.metadata["source_status"] = _build_source_status(
+            list(effective_retrieval_plan.sources),
+            retriever=retriever,
+            documents=retrieved_docs,
+            filtered_counts={},
+            source_failures=source_failures,
+        )
 
     # Attach lightweight coverage/precision metrics
     try:
@@ -861,8 +896,8 @@ async def agentic_rag_pipeline(
                     })
                     # Abstain if strict
                     result.generated_answer = "Insufficient evidence: missing citations for some statements."
-        except (ImportError, AttributeError, RuntimeError, TypeError, ValueError) as _ec:
-            result.errors.append(f"Hard citations failed: {str(_ec)}")
+        except (ImportError, AttributeError, RuntimeError, TypeError, ValueError):
+            result.errors.append("hard_citations_failed")
 
     # Numeric fidelity check and optional mitigation
         try:
@@ -930,8 +965,8 @@ async def agentic_rag_pipeline(
                                         result.documents = list(by_id.values())
                             except (AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError, TimeoutError):
                                 pass
-        except (ImportError, AttributeError, RuntimeError, TypeError, ValueError) as _enf:
-            result.errors.append(f"Numeric fidelity check failed: {str(_enf)}")
+        except (ImportError, AttributeError, RuntimeError, TypeError, ValueError):
+            result.errors.append("numeric_fidelity_check_failed")
 
         # NLI low-confidence gate (lightweight, optional)
         try:
@@ -1039,7 +1074,7 @@ async def agentic_rag_pipeline(
                         result.generated_answer = (result.generated_answer or "") + note
                     elif low_confidence_behavior == "decline":
                         result.generated_answer = "Insufficient evidence found to answer confidently."
-        except (ImportError, AttributeError, ConnectionError, RuntimeError, TypeError, ValueError, TimeoutError) as _enlv:
+        except (ImportError, AttributeError, ConnectionError, RuntimeError, TypeError, ValueError, TimeoutError):
             if credential_runtime is not None:
                 result.metadata["post_verification"] = {
                     "failure_code": "provider_unavailable",
@@ -1047,7 +1082,7 @@ async def agentic_rag_pipeline(
                 }
                 logger.warning("Agentic NLI verification provider unavailable")
             else:
-                result.errors.append(f"NLI verification failed: {str(_enlv)}")
+                result.errors.append("nli_verification_failed")
 
     # Include tool trace on debug
     if (debug_mode or cfg.debug_trace) and (not cached_hit) and cfg.enable_tools:
