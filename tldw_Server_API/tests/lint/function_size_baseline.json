@@ -254,11 +254,6 @@
     "params": 7,
     "reason": null
   },
-  "tldw_Server_API.app.core.Character_Chat.modules.character_chat:process_db_messages_to_rich_ui_history": {
-    "lines": 350,
-    "params": 9,
-    "reason": null
-  },
   "tldw_Server_API.app.core.Character_Chat.modules.character_io:extract_json_from_image_file": {
     "lines": 388,
     "params": 1,
