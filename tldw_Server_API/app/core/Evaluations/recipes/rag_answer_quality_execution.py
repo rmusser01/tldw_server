@@ -9,8 +9,11 @@ import math
 import re
 import statistics
 import time
+import unicodedata
 from collections.abc import Mapping
 from typing import Any
+
+import regex
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     get_user_chacha_db_path,
@@ -1149,8 +1152,17 @@ def _abstention_score(answer: str, expected_behavior: str | None) -> float:
     return 0.5 if not abstains else 0.3
 
 
+# Use Unicode word boundaries within letter/number runs. In unspaced Japanese,
+# Han characters are individual units. Combining marks stay with their base.
+_LEXICAL_TOKEN = regex.compile(r"[\p{L}\p{N}](?:(?!\b)[\p{L}\p{M}\p{N}])*", regex.WORD)
+
+
 def _tokenize(value: str) -> set[str]:
-    return {token for token in re.findall(r"[a-z0-9]+", value.lower()) if token}
+    if value.isascii():
+        return set(re.findall(r"[a-z0-9]+", value.lower()))
+    # Folding can change combining classes, so canonicalize on both sides of it.
+    normalized = unicodedata.normalize("NFC", unicodedata.normalize("NFC", value).casefold())
+    return set(_LEXICAL_TOKEN.findall(normalized))
 
 
 def _overlap_ratio(answer_tokens: set[str], other_tokens: set[str]) -> float:
