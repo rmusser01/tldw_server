@@ -105,7 +105,7 @@ def test_derive_content_span_swallows_typed_database_errors(monkeypatch) -> None
 
     result = navigation_mod._derive_content_span(
         node=node,
-        all_nodes=[node],
+        page_numbers=[],
         media={"type": "document"},
         db=_DatabaseErrorDb(),
         media_id=7,
@@ -134,7 +134,7 @@ def test_derive_content_span_does_not_hide_non_database_failures() -> None:
     with pytest.raises(ValueError):
         navigation_mod._derive_content_span(
             node=node,
-            all_nodes=[node],
+            page_numbers=[],
             media={"type": "document"},
             db=_ProgrammerErrorDb(),
             media_id=7,
@@ -183,6 +183,7 @@ async def test_get_media_navigation_content_sanitizes_db_fetch_log(monkeypatch) 
 async def test_get_media_navigation_sanitizes_invalid_cached_payload_log(monkeypatch) -> None:
     fake_logger = MagicMock()
     monkeypatch.setattr(navigation_mod, "logger", fake_logger)
+    monkeypatch.setattr(navigation_mod, "_navigation_cache", lambda *_args: navigation_mod._NavigationCache(7, "cachetest", "scope"))
     monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", lambda _cache_key: ("etag", {}))
     monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.cache.cache_response", lambda *_args, **_kwargs: "etag")
 
@@ -206,6 +207,7 @@ async def test_get_media_navigation_sanitizes_invalid_cached_payload_log(monkeyp
 async def test_get_media_navigation_content_sanitizes_invalid_cached_payload_log(monkeypatch) -> None:
     fake_logger = MagicMock()
     monkeypatch.setattr(navigation_mod, "logger", fake_logger)
+    monkeypatch.setattr(navigation_mod, "_navigation_cache", lambda *_args: navigation_mod._NavigationCache(7, "cachetest", "scope"))
     monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.cache.get_cached_response", lambda _cache_key: ("etag", {}))
     monkeypatch.setattr("tldw_Server_API.app.api.v1.utils.cache.cache_response", lambda *_args, **_kwargs: "etag")
 
@@ -258,7 +260,7 @@ def test_extract_transcript_segment_nodes_sanitizes_query_failure_log(monkeypatc
     def _raise_transcript_error(db, media_id: int):
         raise DatabaseError("transcript navigation source exploded")
 
-    monkeypatch.setattr(navigation_mod, "get_media_transcripts", _raise_transcript_error)
+    monkeypatch.setattr(navigation_mod, "get_latest_transcript_row", _raise_transcript_error)
 
     result = navigation_mod._extract_transcript_segment_nodes(7, object(), {"type": "video"})
 

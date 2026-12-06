@@ -232,6 +232,16 @@ class AuthnzUsersRepo:
         rows = await self.db_pool.fetchall(query, email.strip(), self._bind_time(since))
         return self._normalize_user_record(rows[0]) if len(rows) == 1 else None
 
+    async def profile_email_owner(self, normalized_email: str) -> int | None:
+        """Find the owner using the same column equality as a users.email unique write."""
+        query = (
+            "SELECT id FROM public.users WHERE email = ?"
+            if self._is_postgres_backend()
+            else "SELECT id FROM main.users WHERE email = ?"
+        )
+        row = await self.db_pool.fetchone(query, normalized_email)
+        return int(row["id"]) if row is not None else None
+
     async def email_in_use_by_another_user(self, email: str, *, user_id: int) -> bool:
         """Whether a user other than ``user_id`` has ``email`` as their address (any letter case)."""
         found = await self.db_pool.fetchval(

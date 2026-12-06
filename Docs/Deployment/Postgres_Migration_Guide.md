@@ -98,11 +98,16 @@ python -m tldw_Server_API.app.core.DB_Management.migration_tools \
   --pg-user "$PGUSER" --pg-password "$PGPASSWORD"
 ```
 
-The workflow importer reads one SQLite snapshot and checks the required source tables before
-replacing definitions, runs, step runs, events, and artifacts in one PostgreSQL transaction.
-A failed copy rolls back the replacement. A successful copy reports the definition and run counts.
-Existing destination step attempts and research waits can be removed by cascading deletes during
-a successful replacement. Keep the original databases if you need that history.
+The workflow importer replaces all owners’ workflow data from one SQLite snapshot. It copies
+definitions, runs, step runs, events, artifacts, step attempts, research waits, and the webhook
+dead-letter queue. A source that predates the attempt, wait, or delivery tables supplies empty
+history for those tables. The importer preserves recorded per-run event counters and raises them
+to cover retained events. It also advances PostgreSQL’s workflow, event, and delivery ID sequences
+past imported IDs and preserves higher destination allocations.
+
+The replacement and sequence updates commit together. A failed import rolls back both. After a
+successful copy the CLI reports the definition and run counts. Repeating it restores the SQLite
+snapshot, including the original wait and delivery statuses.
 
 The generic importer for content, notes, and analytics discovers SQLite tables, copies rows in
 dependency order, and synchronizes PostgreSQL sequences. Use its `--skip-table <table_name>`
@@ -189,9 +194,9 @@ while ordinary reads continue to hide deleted sources.
 
 - **Foreign-key errors during copy** - ensure the PostgreSQL schema was created by running the API
   once before migrating. The script expects tables and constraints to exist.
-- **Sequence mismatch** - the generic importer synchronizes sequences during the copy. After a
-  workflow import with explicit IDs, check the PostgreSQL sequences for `workflows.id` and
-  `workflow_events.event_id` against the imported maxima before resuming writes.
+- **Sequence mismatch** - the workflow importer synchronizes the owned sequences for `workflows.id`,
+  `workflow_events.event_id`, and `workflow_webhook_dlq.id` in the import transaction. If a custom
+  sequence limit prevents the next allocation, correct the limit and retry the import.
 - **Large datasets** - increase `--batch-size` (default 500) to improve throughput, or run per
   database to isolate issues.
 - **Workflow runtime lag** - confirm the connection pool overrides above are applied and check

@@ -793,8 +793,7 @@ async def add_source(
                     if provider == "drive":
                         page_token = str((subscription.metadata or {}).get("pageToken") or "").strip()
                         if page_token:
-                            sync_updates["cursor"] = page_token
-                            sync_updates["cursor_kind"] = "drive_start_page_token"
+                            sync_updates["bootstrap_cursor"] = page_token
                 await _connectors_service.upsert_source_sync_state(
                     db,
                     source_id=int(row.get("id")),

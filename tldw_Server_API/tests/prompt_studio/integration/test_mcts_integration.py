@@ -1,12 +1,13 @@
 import os
+
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptStudioDatabase
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio import ws_connections
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.event_broadcaster import EventBroadcaster, EventType
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.mcts_optimizer import MCTSOptimizer
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_engine import MetricType
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import TestRunner
-from tldw_Server_API.app.core.Prompt_Management.prompt_studio.event_broadcaster import EventBroadcaster, EventType
-from tldw_Server_API.app.core.Prompt_Management.prompt_studio import ws_connections
 
 
 @pytest.fixture
@@ -70,7 +71,7 @@ async def test_end_to_end_improves_and_ws_events(monkeypatch, temp_ps_db):
 
     # Deterministic decompose and proposals: include typical suffix that should improve
     monkeypatch.setattr(mcts.decomposer, "decompose_text", lambda _: ["segA", "segB"])  # type: ignore[attr-defined]
-    async def fake_props(sys, seg, k):
+    async def fake_props(sys, seg, k, **_kwargs):
         # Include the typical "Ensure outputs strictly follow ..." suffix used by engine
         return [sys + "\n\nEnsure outputs strictly follow the required format and constraints."]
     monkeypatch.setattr(mcts, "_propose_candidates", fake_props)
@@ -128,7 +129,7 @@ async def test_simulations_monotonic_vs_baseline(monkeypatch, temp_ps_db):
     mcts = MCTSOptimizer(temp_ps_db, TestRunner(temp_ps_db))
     # Deterministic scoring: improvement only when suffix present
     monkeypatch.setattr(mcts.decomposer, "decompose_text", lambda _: ["seg"])  # type: ignore[attr-defined]
-    async def fake_props(sys, seg, k):
+    async def fake_props(sys, seg, k, **_kwargs):
         return [sys, sys + "\n\nEnsure outputs strictly follow the required format and constraints."]
     monkeypatch.setattr(mcts, "_propose_candidates", fake_props)
     async def fake_run_single_test(self, *, prompt_id: int, test_case_id: int, model_config, metrics=None):
@@ -165,7 +166,7 @@ async def test_cancellation_responsive(monkeypatch, temp_ps_db):
     mcts = MCTSOptimizer(temp_ps_db, TestRunner(temp_ps_db))
     # Deterministic proposals and eval
     monkeypatch.setattr(mcts.decomposer, "decompose_text", lambda _: ["seg"])  # type: ignore[attr-defined]
-    monkeypatch.setattr(mcts, "_propose_candidates", lambda sys, seg, k: [sys + "X"])  # type: ignore[misc]
+    monkeypatch.setattr(mcts, "_propose_candidates", lambda sys, seg, k, **_kwargs: [sys + "X"])  # type: ignore[misc]
     async def fake_run_single_test(self, *, prompt_id: int, test_case_id: int, model_config, metrics=None):
         return {"success": True, "scores": {"aggregate_score": 0.1}}
     monkeypatch.setattr(TestRunner, "run_single_test", fake_run_single_test)
