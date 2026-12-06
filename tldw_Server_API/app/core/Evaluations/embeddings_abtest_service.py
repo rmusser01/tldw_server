@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import json
@@ -824,7 +825,7 @@ async def run_vector_search_and_score(
                         rr = config.retrieval.re_ranker
                         strat = _map_strategy(getattr(rr, 'provider', None), getattr(rr, 'model', None)) if rr else RerankingStrategy.FLASHRANK
                         rconf = RerankingConfig(strategy=strat, top_k=k, model_name=(getattr(rr, 'model', None) if rr else None))
-                        reranker = create_reranker(strat, rconf)
+                        reranker = await asyncio.to_thread(create_reranker, strat, rconf)
                         scored = await reranker.rerank(query=texts[q_idx], documents=docs, original_scores=orig_scores)
                         new_ranked: list[str] = []
                         new_scores: list[float] = []

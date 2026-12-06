@@ -133,6 +133,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_monitoring_c
     update_claims_monitoring_config,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_monitoring_event_ops import (
+    count_claims_monitoring_export_candidates,
     get_claims_monitoring_event,
     get_claims_monitoring_event_export_data_bounded,
     get_claims_monitoring_event_high_water,
@@ -2239,6 +2240,7 @@ class MediaDatabase:
     upsert_claims_monitoring_health = upsert_claims_monitoring_health
     insert_claims_monitoring_event = insert_claims_monitoring_event
     get_claims_monitoring_event = get_claims_monitoring_event
+    count_claims_monitoring_export_candidates = count_claims_monitoring_export_candidates
     get_claims_monitoring_event_high_water = get_claims_monitoring_event_high_water
     get_claims_monitoring_event_export_data_bounded = get_claims_monitoring_event_export_data_bounded
     get_claims_monitoring_event_payload_bounded = get_claims_monitoring_event_payload_bounded

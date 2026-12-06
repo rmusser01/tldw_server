@@ -2,8 +2,6 @@ import asyncio
 import contextlib
 import importlib
 import json
-import shutil
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -100,7 +98,7 @@ def test_resolve_import_file_rejects_invalid_token():
 
 
 @pytest.fixture()
-def client_with_user(monkeypatch):
+def client_with_user(monkeypatch, tmp_path):
     async def override_user():
         return User(id=222, username="reader", email=None, is_active=True)
 
@@ -108,9 +106,7 @@ def client_with_user(monkeypatch):
     monkeypatch.setenv("ULTRA_MINIMAL_APP", "0")
     monkeypatch.setenv("ROUTES_ENABLE", "reading")
 
-    base_dir = Path.cwd() / "Databases" / "test_reading_import"
-    shutil.rmtree(base_dir, ignore_errors=True)
-    base_dir.mkdir(parents=True, exist_ok=True)
+    base_dir = tmp_path
     prev_base_dir = settings.get("USER_DB_BASE_DIR")
     settings.USER_DB_BASE_DIR = str(base_dir)
     monkeypatch.setenv("USER_DB_BASE_DIR", str(base_dir))
@@ -390,3 +386,40 @@ def test_reading_archive_creates_output(client_with_user):
     download = client.get(body["download_url"])
     assert download.status_code == 200
     assert "Archive Article" in download.text
+
+
+@pytest.mark.parametrize("source", ["pocket", "instapaper"])
+def test_reading_upload_jobs_keep_case_distinct_articles(client_with_user, source):
+    rows = [
+        ("https://example.com/Story?id=Q", "", "first", False),
+        ("HTTPS://Example.COM:443/Story/?id=Q#section", "Merged", "alias", True),
+        ("https://example.com/story?id=Q", "Lower path", "path", False),
+        ("https://example.com/Story?id=q", "Lower query", "query", False),
+    ]
+    if source == "pocket":
+        entries = [
+            {"given_url": url, "given_title": title, "tags": {tag: {}}, "status": str(int(archive))}
+            for url, title, tag, archive in rows
+        ]
+        upload = ("pocket.json", json.dumps({"list": entries}).encode(), "application/json")
+    else:
+        lines = ["URL,Title,Tags,Folder"] + [
+            f"{url},{title},{tag},{'Archive' if archive else 'Unread'}" for url, title, tag, archive in rows
+        ]
+        upload = ("instapaper.csv", "\n".join(lines).encode(), "text/csv")
+
+    client = client_with_user
+    response = client.post("/api/v1/reading/import", files={"file": upload}, data={"source": "auto"})
+    assert response.status_code == 202, response.text  # nosec B101
+    job_id = response.json()["job_id"]
+    _run_import_job(job_id)
+    status = client.get(f"/api/v1/reading/import/jobs/{job_id}")
+    assert status.status_code == 200, status.text  # nosec B101
+    assert status.json()["result"] == {"source": source, "imported": 3, "updated": 0, "skipped": 0, "errors": []}  # nosec B101
+    listing = client.get("/api/v1/reading/items")
+    assert listing.status_code == 200, listing.text  # nosec B101
+    assert {row["url"]: (row["title"], row["status"], set(row["tags"])) for row in listing.json()["items"]} == {  # nosec B101
+        rows[0][0]: ("Merged", "archived", {"first", "alias"}),
+        rows[2][0]: ("Lower path", "saved", {"path"}),
+        rows[3][0]: ("Lower query", "saved", {"query"}),
+    }

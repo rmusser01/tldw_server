@@ -84,12 +84,17 @@ async def lock_db(isolated_test_environment):
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.password_service import hash_password
     from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import ensure_authnz_core_tables_pg
+    from tldw_Server_API.app.core.Utils.app_services import app_services
     from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_test_user
     from tldw_Server_API.tests.helpers.pg_env import get_pg_env
 
     _client, db_name = isolated_test_environment
     pool = await get_db_pool()
-    assert await ensure_authnz_core_tables_pg(pool)
+    # registered=False: another caller replaced the process pool while this fixture held it (TASK-15684).
+    assert await ensure_authnz_core_tables_pg(pool), (
+        f"core tables not ensured: pool.pool={pool.pool!r} pool._loop={getattr(pool, '_loop', None)!r} "
+        f"running loop={asyncio.get_running_loop()!r} registered={app_services().db_pool is pool}"
+    )
     user_id = await create_authnz_test_user(
         pool, username="owner", email=OLD, password_hash=hash_password(OWNER_PASSWORD)
     )

@@ -7,7 +7,7 @@ import base64
 import contextlib
 import tempfile
 import wave
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Generator
 from pathlib import Path
 from typing import Any, Optional
 
@@ -19,6 +19,7 @@ from loguru import logger
 from ..audio_converter import AudioConverter
 from ..streaming_audio_writer import AudioNormalizer, StreamingAudioWriter
 from ..tts_exceptions import (
+    TTSFormatConversionError,
     TTSGenerationError,
     TTSModelLoadError,
     TTSModelNotFoundError,
@@ -254,29 +255,14 @@ class IndexTTS2Adapter(TTSAdapter):
 
         extras = dict(request.extra_params or {})
 
-        temp_paths: list[str] = []
         try:
-            (
-                speaker_path,
-                emo_path,
-                infer_kwargs,
-                generation_kwargs,
-                temp_paths,
-            ) = await self._prepare_generation_inputs(request, extras)
-
             metadata = {
                 "model_dir": str(self.model_dir),
                 "cfg_path": str(self.cfg_path),
             }
 
             if request.stream:
-                stream = self._stream_audio_index_tts(
-                    request,
-                    speaker_path,
-                    infer_kwargs,
-                    generation_kwargs,
-                    temp_paths,
-                )
+                stream = self._stream_audio_index_tts(request, extras)
                 return TTSResponse(
                     audio_stream=stream,
                     format=request.format,
@@ -288,14 +274,7 @@ class IndexTTS2Adapter(TTSAdapter):
                     metadata=metadata,
                 )
 
-            result = await asyncio.to_thread(
-                self._engine.infer,
-                speaker_path,
-                request.text,
-                None,
-                **infer_kwargs,
-                **generation_kwargs,
-            )
+            result = await asyncio.to_thread(self._infer_once, request, extras)
 
             audio_bytes, duration, sample_rate = await self._normalize_audio(
                 result,
@@ -314,9 +293,7 @@ class IndexTTS2Adapter(TTSAdapter):
                 metadata=metadata,
             )
 
-        except (TTSValidationError, TTSUnsupportedFormatError):
-            raise
-        except TTSVoiceCloningError:
+        except (TTSValidationError, TTSUnsupportedFormatError, TTSVoiceCloningError, TTSFormatConversionError):
             raise
         except Exception as exc:
             logger.error(
@@ -328,28 +305,20 @@ class IndexTTS2Adapter(TTSAdapter):
                 provider=self.provider_name,
                 details={"error": str(exc)},
             ) from exc
-        finally:
-            if not request.stream:
-                self._cleanup_temp_paths(temp_paths)
 
     # ---------------------------------------------------------------------------------
     # Helpers
     # ---------------------------------------------------------------------------------
-    async def _write_temp_audio(self, audio_bytes: bytes, suffix: str = ".wav") -> str:
-        """Persist raw audio bytes to a temporary file."""
+    def _write_reference(self, path: Path, audio_bytes: bytes) -> str:
+        """Write one owned input inside this inference's temporary directory."""
         try:
-            with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-                tmp.write(audio_bytes)
-                return tmp.name
-        except Exception as exc:
-            raise TTSVoiceCloningError(
-                "Failed to prepare voice reference audio",
-                provider=self.provider_name,
-                details={"error": str(exc)},
-            ) from exc
+            path.write_bytes(audio_bytes)
+        except OSError as exc:
+            raise TTSVoiceCloningError("Failed to prepare voice reference audio", provider=self.provider_name) from exc
+        return str(path)
 
-    async def _prepare_emotion_reference(self, extras: dict[str, Any]) -> Optional[str]:
-        """Materialize optional emotion reference audio."""
+    def _prepare_emotion_reference(self, extras: dict[str, Any], directory: Path) -> Optional[str]:
+        """Borrow a trusted caller's path or materialize its supplied audio bytes."""
         emo_audio_reference = extras.get("emo_audio_reference")
         emo_audio_path = extras.get("emo_audio_path")
 
@@ -372,101 +341,79 @@ class IndexTTS2Adapter(TTSAdapter):
                 provider=self.provider_name,
             ) from exc
 
-        return await self._write_temp_audio(emo_bytes, suffix=".wav")
+        return self._write_reference(directory / "emotion.wav", emo_bytes)
 
-    async def _prepare_generation_inputs(
-        self,
-        request: TTSRequest,
-        extras: dict[str, Any],
-    ) -> tuple[str, Optional[str], dict[str, Any], dict[str, Any], list[str]]:
-        """Prepare temp files and inference kwargs for generation."""
-        temp_paths: list[str] = []
-        speaker_path = await self._write_temp_audio(request.voice_reference, suffix=".wav")
-        temp_paths.append(speaker_path)
+    def _infer_with_references(
+        self, request: TTSRequest, extras: dict[str, Any], directory: Path,
+    ) -> Any:
+        speaker = self._write_reference(directory / "speaker.wav", request.voice_reference)
+        emotion = self._prepare_emotion_reference(extras, directory)
+        infer_kwargs, generation_kwargs = self._build_infer_kwargs(extras, emotion, stream=request.stream)
+        return self._engine.infer(speaker, request.text, None, **infer_kwargs, **generation_kwargs)
 
-        emo_path = await self._prepare_emotion_reference(extras)
-        if emo_path:
-            temp_paths.append(emo_path)
+    def _infer_once(self, request: TTSRequest, extras: dict[str, Any]) -> bytes | tuple[Any, Any]:
+        # The engine thread owns the files even if its awaiting request is cancelled.
+        with tempfile.TemporaryDirectory() as directory:
+            result = self._infer_with_references(request, extras, Path(directory))
+            if isinstance(result, str):
+                # The engine may put its returned WAV beside the temporary speaker file.
+                return Path(result).read_bytes()
+            if not (isinstance(result, tuple) and len(result) == 2):
+                raise TTSGenerationError("IndexTTS2 returned an unexpected audio payload", provider=self.provider_name)
+            return result
 
-        infer_kwargs, generation_kwargs = self._build_infer_kwargs(
-            extras,
-            emo_path,
-            stream=request.stream,
-        )
+    def _infer_chunks(self, request: TTSRequest, extras: dict[str, Any]) -> Generator[Any, None, None]:
+        with tempfile.TemporaryDirectory() as directory:
+            yield from self._infer_with_references(request, extras, Path(directory))
 
-        return speaker_path, emo_path, infer_kwargs, generation_kwargs, temp_paths
-
-    def _cleanup_temp_paths(self, paths: list[str]) -> None:
-        """Remove temporary files created during inference."""
-        for path in paths:
-            with contextlib.suppress(Exception):
-                Path(path).unlink(missing_ok=True)
-
-    def _stream_audio_index_tts(
-        self,
-        request: TTSRequest,
-        speaker_path: str,
-        infer_kwargs: dict[str, Any],
-        generation_kwargs: dict[str, Any],
-        temp_paths: list[str],
+    async def _stream_audio_index_tts(
+        self, request: TTSRequest, extras: dict[str, Any],
     ) -> AsyncGenerator[bytes, None]:
-        """Return async generator that streams IndexTTS2 audio."""
+        """Acquire stream resources on first pull and retain the inputs through the final engine read."""
         stream_sample_rate = self.output_sample_rate or self.STREAM_SAMPLE_RATE
         if stream_sample_rate <= 0:
             stream_sample_rate = self.STREAM_SAMPLE_RATE
 
         writer = StreamingAudioWriter(
-            format=request.format.value,
-            sample_rate=stream_sample_rate,
-            channels=1,
+            format=request.format.value, sample_rate=stream_sample_rate, channels=1,
         )
         normalizer = AudioNormalizer()
+        chunks = self._infer_chunks(request, extras)
+        loop = asyncio.get_running_loop()
+        sentinel = object()
+        pending = None
 
-        async def stream() -> AsyncGenerator[bytes, None]:
-            sentinel = object()
-            loop = asyncio.get_running_loop()
-            iterator = await asyncio.to_thread(
-                self._engine.infer,
-                speaker_path,
-                request.text,
-                None,
-                **infer_kwargs,
-                **generation_kwargs,
-            )
-            try:
-                while True:
-                    chunk = await loop.run_in_executor(
-                        None, lambda: next(iterator, sentinel)
-                    )
-                    if chunk is sentinel:
-                        break
-                    data = self._convert_stream_chunk(
-                        chunk,
-                        normalizer,
-                        writer,
-                        stream_sample_rate,
-                    )
-                    if data:
-                        yield data
+        def finish_pull(future: asyncio.Future | None) -> None:
+            # Disconnecting cannot interrupt a synchronous next() still using its inputs.
+            if future is not None and not future.cancelled():
+                future.exception()
+            chunks.close()
 
-                final_bytes = writer.write_chunk(finalize=True)
-                if final_bytes:
-                    yield final_bytes
-            except Exception as exc:
-                logger.error(
-                    "IndexTTS2 streaming failed; exception_type={}",
-                    _safe_exception_label(exc),
-                )
-                raise TTSGenerationError(
-                    "IndexTTS2 streaming failed",
-                    provider=self.provider_name,
-                    details={"error": str(exc)},
-                ) from exc
-            finally:
-                writer.close()
-                self._cleanup_temp_paths(temp_paths)
-
-        return stream()
+        try:
+            while True:
+                pending = loop.run_in_executor(None, next, chunks, sentinel)
+                chunk = await asyncio.shield(pending)
+                if chunk is sentinel:
+                    break
+                data = self._convert_stream_chunk(chunk, normalizer, writer, stream_sample_rate)
+                if data:
+                    yield data
+            final_bytes = writer.write_chunk(finalize=True)
+            if final_bytes:
+                yield final_bytes
+        except (TTSValidationError, TTSVoiceCloningError):
+            raise
+        except Exception as exc:
+            logger.error("IndexTTS2 streaming failed; exception_type={}", _safe_exception_label(exc))
+            raise TTSGenerationError(
+                "IndexTTS2 streaming failed", provider=self.provider_name, details={"error": str(exc)},
+            ) from exc
+        finally:
+            if pending is not None and not pending.done():
+                pending.add_done_callback(finish_pull)
+            else:
+                finish_pull(pending)
+            writer.close()
 
     def _convert_stream_chunk(
         self,
@@ -567,7 +514,7 @@ class IndexTTS2Adapter(TTSAdapter):
 
     async def _normalize_audio(
         self,
-        result: Any,
+        result: bytes | tuple[Any, Any],
         target_format: AudioFormat,
     ) -> tuple[bytes, float, int]:
         """
@@ -576,35 +523,16 @@ class IndexTTS2Adapter(TTSAdapter):
         Returns:
             Tuple of (audio bytes, duration_seconds, sample_rate)
         """
-        sampling_rate: Optional[int] = None
-        audio_array: Optional[np.ndarray] = None
-
-        if isinstance(result, tuple) and len(result) == 2:
-            sampling_rate, audio_data = result
-            audio_array = np.asarray(audio_data, dtype=np.int16)
-        elif isinstance(result, str):
-            # Engine already saved to disk; read and resample/convert if needed
-            path = Path(result)
-            if not path.exists():
-                raise TTSGenerationError(
-                    "IndexTTS2 returned invalid output path",
-                    provider=self.provider_name,
-                )
-            data = path.read_bytes()
-            # Assume WAV file when engine returns a path; hand off to converter below
+        if isinstance(result, bytes):
+            # The inference worker read the engine's WAV before releasing its directory.
             return await self._convert_bytes_via_ffmpeg(
-                data,
+                result,
                 original_sample_rate=None,
                 target_format=target_format,
             )
-        else:
-            raise TTSGenerationError(
-                "IndexTTS2 returned unexpected payload",
-                provider=self.provider_name,
-                details={"type": str(type(result))},
-            )
-
-        if audio_array is None or sampling_rate is None:
+        sampling_rate, audio_data = result
+        audio_array = np.asarray(audio_data, dtype=np.int16)
+        if sampling_rate is None:
             raise TTSGenerationError(
                 "IndexTTS2 produced no audio data",
                 provider=self.provider_name,
@@ -681,9 +609,9 @@ class IndexTTS2Adapter(TTSAdapter):
                 target_path.unlink(missing_ok=True)
             return data
 
-        # Fall back to WAV bytes if conversion fails
-        logger.warning("Falling back to WAV output for IndexTTS2 (format conversion failed)")
-        return wav_path.read_bytes()
+        raise TTSFormatConversionError(
+            f"IndexTTS2 could not encode {target_format.value} audio", provider=self.provider_name,
+        )
 
     async def _probe_duration(self, wav_path: Path, sample_rate_hint: Optional[int]) -> tuple[float, int]:
         """Estimate audio duration for metadata."""

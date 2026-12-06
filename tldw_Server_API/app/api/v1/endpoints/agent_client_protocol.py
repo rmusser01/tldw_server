@@ -68,6 +68,7 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.consumers.checkpoint_consume
 from tldw_Server_API.app.core.Agent_Client_Protocol.consumers.sse_consumer import SSEConsumer
 from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import SessionEventBus
 from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import (
+    SessionWebSocketSender,
     ACPGovernanceDeniedError,
     get_runner_client,
 )
@@ -1254,6 +1255,7 @@ async def acp_session_stream(
     reconnect_broadcaster: Any | None = None
     reconnect_conn_id: str | None = None
     prompt_task: asyncio.Task | None = None
+    delivery_watch: asyncio.Task | None = None
 
     try:
         await websocket.accept(subprotocol=_acp_ws_subprotocol(websocket))
@@ -1263,6 +1265,8 @@ async def acp_session_stream(
         async def _send_callback(message: dict[str, Any]) -> None:
             await stream.send_json(message)
         send_callback = _send_callback
+
+        outgoing = stream
 
         # Register this WebSocket with the session.
         # NOTE: client.register_websocket uses the runner's internal
@@ -1279,7 +1283,7 @@ async def acp_session_stream(
             )
 
             async def _ws_send_str(msg: str) -> None:
-                await stream.send_json(json.loads(msg))
+                await outgoing.send_json(json.loads(msg))
 
             reconnect_conn_id = f"ws-{session_id}-{id(stream)}"
             reconnect_broadcaster = await start_reconnect_replay(
@@ -1288,10 +1292,18 @@ async def acp_session_stream(
                 send_callback=_ws_send_str,
                 from_sequence=last_sequence,
             )
-        await client.register_websocket(session_id, send_callback)
+        sender = await client.register_websocket(session_id, send_callback)
+        outgoing = sender or stream
+        if isinstance(sender, SessionWebSocketSender):
+            async def close_failed_delivery() -> None:
+                await sender.failed.wait()
+                with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
+                    await websocket.close(code=1013)
+
+            delivery_watch = asyncio.create_task(close_failed_delivery())
 
         # Send connected message
-        await stream.send_json({
+        await outgoing.send_json({
             "type": "connected",
             "session_id": session_id,
             "last_sequence": last_sequence,
@@ -1302,10 +1314,10 @@ async def acp_session_stream(
 
         async def _run_socket_prompt(data: dict[str, Any]) -> None:
             try:
-                await _handle_client_message(client, session_id, data, stream, user_id=int(user_id))
+                await _handle_client_message(client, session_id, data, outgoing, user_id=int(user_id))
             except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
                 logger.exception("Error handling WebSocket prompt for session {}", session_id)
-                await stream.send_json({
+                await outgoing.send_json({
                     "type": "error", "code": "internal_error", "message": str(exc),
                     "session_id": session_id,
                 })
@@ -1320,7 +1332,7 @@ async def acp_session_stream(
                 data = await stream.receive_json()
                 if data.get("type") == "prompt":
                     if prompt_task is not None and not prompt_task.done():
-                        await stream.send_json({
+                        await outgoing.send_json({
                             "type": "error", "code": "prompt_busy",
                             "message": "A prompt is already active for this session",
                             "session_id": session_id,
@@ -1333,14 +1345,14 @@ async def acp_session_stream(
                         client,
                         session_id,
                         data,
-                        stream,
+                        outgoing,
                         user_id=int(user_id),
                     )
             except WebSocketDisconnect:
                 logger.info("WebSocket disconnected for ACP session {}", session_id)
                 break
             except json.JSONDecodeError as e:
-                await stream.send_json({
+                await outgoing.send_json({
                     "type": "error",
                     "code": "invalid_json",
                     "message": f"Invalid JSON: {e}",
@@ -1348,7 +1360,7 @@ async def acp_session_stream(
                 })
             except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS as e:
                 logger.exception("Error handling WebSocket message for session {}", session_id)
-                await stream.send_json({
+                await outgoing.send_json({
                     "type": "error",
                     "code": "internal_error",
                     "message": str(e),
@@ -1358,6 +1370,12 @@ async def acp_session_stream(
     except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
         logger.exception("WebSocket error for ACP session {}", session_id)
     finally:
+        if delivery_watch is not None:
+            delivery_watch.cancel()
+            await asyncio.gather(delivery_watch, return_exceptions=True)
+        if send_callback is not None:
+            with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
+                await client.unregister_websocket(session_id, send_callback)
         if prompt_task is not None:
             if not prompt_task.done():
                 try:
@@ -1372,13 +1390,6 @@ async def acp_session_stream(
 
             # logs (never silently suppresses) cleanup failures
             await stop_reconnect_replay(reconnect_broadcaster, reconnect_conn_id)
-        # Unregister WebSocket
-        if send_callback is not None:
-            try:
-                client = await get_runner_client()
-                await client.unregister_websocket(session_id, send_callback)
-            except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                pass
         await stream.stop()
         _acp_ws_release_quota(ws_quota_token)
 
@@ -1575,7 +1586,7 @@ async def _handle_client_message(
     client: Any,
     session_id: str,
     data: dict[str, Any],
-    stream: WebSocketStream,
+    stream: WebSocketStream | SessionWebSocketSender,
     user_id: int | None = None,
 ) -> None:
     """Handle a message from the WebSocket client."""

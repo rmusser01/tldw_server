@@ -1,0 +1,314 @@
+{
+  "controls": {
+    "back": "Indietro",
+    "close": "Chiudi",
+    "finish": "Fine",
+    "next": "Avanti",
+    "skip": "Salta il tour",
+    "open": "Apri la finestra di dialogo"
+  },
+  "status": {
+    "completed": "Completato",
+    "inProgress": "In corso",
+    "notStarted": "Non iniziato"
+  },
+  "actions": {
+    "start": "Inizia",
+    "replay": "Ripeti",
+    "locked": "Bloccato",
+    "resetProgress": "Reimposta avanzamento",
+    "resetProgressConfirm": "Verrà cancellato lo stato di completamento di tutti i tutorial. Vedrai di nuovo i suggerimenti della prima visita."
+  },
+  "steps": "{count, plural, one {# passaggio} other {# passaggi}}",
+  "empty": {
+    "noTutorials": "Nessun tutorial disponibile per questa pagina.",
+    "noTutorialsDescription": "I tutorial appariranno qui quando visiterai pagine con tour guidati."
+  },
+  "prompt": {
+    "title": "Nuovo in questa pagina?",
+    "description": "Fai un breve tour per scoprire le funzionalità principali.",
+    "dismiss": "Non ora",
+    "startTour": "Inizia il tour"
+  },
+  "playground": {
+    "basics": {
+      "label": "Nozioni di base della chat",
+      "description": "Scopri come selezionare i modelli e inviare il tuo primo messaggio",
+      "modelTitle": "Scegli un modello",
+      "modelContent": "Seleziona un modello di IA con cui chattare. Modelli diversi hanno capacità diverse: cerca etichette come “Visione” o “Veloce”. Aggiungi ai preferiti quelli che usi di più per accedervi rapidamente.",
+      "inputTitle": "Inizia una conversazione",
+      "inputContent": "Scrivi qui il tuo messaggio e premi Enter per inviarlo. Puoi fare domande, chiedere aiuto con delle attività o semplicemente conversare.",
+      "slashTitle": "Comandi slash",
+      "slashContent": "Digita / per vedere i comandi disponibili. Prova /search per trovare contenuti nella tua base di conoscenza o /web per cercare su Internet.",
+      "promptTitle": "Prompt di sistema",
+      "promptContent": "Seleziona un prompt di sistema per guidare il modo in cui l’IA risponde. Puoi creare prompt personalizzati nell’area di lavoro Prompt.",
+      "newChatTitle": "Ricomincia da capo",
+      "newChatContent": "Fai clic qui per iniziare una nuova conversazione. Le chat precedenti sono salvate nella barra laterale per un accesso rapido.",
+      "customizeTitle": "Personalizza le risposte",
+      "customizeContent": "Un prompt di sistema guida il modo in cui l’assistente risponde. Usa i controlli di personalizzazione della chat per sceglierne uno o regolare la risposta; crea prompt riutilizzabili nell’area di lavoro Prompt.",
+      "newChatContentV2": "Inizia una nuova conversazione dalla barra laterale o con la scorciatoia Nuova chat indicata nella guida della tastiera. Le conversazioni salvate si possono riaprire con Trova conversazioni. Una conversazione temporanea chiede conferma prima di essere eliminata."
+    },
+    "tools": {
+      "label": "Strumenti e allegati",
+      "description": "Scopri Ricerca e contesto, il caricamento di file e gli strumenti avanzati",
+      "toolsButtonTitle": "Strumenti e allegati",
+      "toolsButtonContent": "Da qui puoi aprire Ricerca e contesto, caricare file, configurare gli strumenti MCP e accedere ad altre funzionalità avanzate.",
+      "knowledgeTitle": "Ricerca e contesto",
+      "knowledgeContent": "Cerca nei tuoi documenti, note e media e aggiungi ciò che trovi alla chat come contesto. Ideale per ricerche e verifica dei fatti.",
+      "webSearchTitle": "Ricerca web",
+      "webSearchContent": "Attiva la ricerca web per consentire all’IA di cercare informazioni aggiornate su Internet. Perfetta per notizie recenti o argomenti non presenti nella tua base di conoscenza.",
+      "uploadTitle": "Allega file",
+      "uploadContent": "Carica immagini o documenti per discuterne con l’IA. I modelli con capacità visive possono analizzare direttamente le immagini.",
+      "ingestTitle": "Ingestione rapida",
+      "ingestContent": "Usa Ingestione rapida per aggiungere pagine web, PDF o altri contenuti alla tua base di conoscenza da consultare in seguito.",
+      "mcpTitle": "Strumenti MCP",
+      "mcpContent": "Gli strumenti MCP (Model Context Protocol) consentono all’IA di interagire con servizi esterni ed eseguire azioni per tuo conto."
+    },
+    "voice": {
+      "label": "Chat vocale",
+      "description": "Impara a usare l’input vocale e a conversare a voce",
+      "voiceChatTitle": "Chat vocale",
+      "voiceChatContent": "Avvia una conversazione vocale a mani libere. Parla in modo naturale e ascolta le risposte dell’IA ad alta voce.",
+      "dictationTitle": "Dettatura",
+      "dictationContent": "Usa la dettatura per pronunciare i tuoi messaggi invece di digitarli. Ideale per testi lunghi o quando hai le mani occupate.",
+      "ttsTitle": "Sintesi vocale",
+      "ttsContent": "Fai clic su una qualsiasi risposta dell’IA per fartela leggere ad alta voce. Personalizza voce e velocità nelle Impostazioni.",
+      "settingsTitle": "Impostazioni vocali",
+      "settingsContent": "Configura le impostazioni della chat vocale, tra cui il modello vocale, i tempi di invio automatico e le frasi di attivazione."
+    }
+  },
+  "researchWorkspace": {
+    "basics": {
+      "label": "Nozioni di base dell’area di lavoro di ricerca",
+      "description": "Scopri il flusso dell’area di lavoro a tre riquadri: fonti, chat e output dello Studio",
+      "headerTitle": "Intestazione dell’area di lavoro",
+      "headerContent": "Usa l’intestazione per rinominare, cambiare, importare e gestire le aree di lavoro tenendo sotto controllo lo stato del sistema.",
+      "sourcesTitle": "Riquadro delle fonti",
+      "sourcesContent": "Aggiungi e seleziona qui le fonti. L’insieme di fonti selezionato determina cosa usano la chat e lo Studio.",
+      "chatTitle": "Area di lavoro della chat",
+      "chatContent": "Fai domande sulle fonti selezionate ed esamina risposte fondate prima di generare gli output.",
+      "studioTitle": "Output dello Studio",
+      "studioContent": "Trasforma il contesto delle fonti in riepiloghi, report, quiz, flashcard e altri artefatti.",
+      "switcherTitle": "Selettore dell’area di lavoro",
+      "switcherContent": "Apri il selettore per passare da un’area di lavoro salvata all’altra e continuare progetti diversi."
+    }
+  },
+  "media": {
+    "basics": {
+      "label": "Nozioni di base dei Media",
+      "description": "Apri un elemento salvato ed esaminane il contenuto.",
+      "searchTitle": "Cerca nei Media",
+      "searchContent": "Inizia qui con una query per trovare elementi per titolo o contenuto.",
+      "filtersTitle": "Filtri e ambito",
+      "filtersContent": "Affina per tipo di media, metadati, parole chiave e filtri di raccolta prima di eseguire la ricerca.",
+      "submitTitle": "Esegui la ricerca",
+      "submitContent": "Invia la query dopo aver regolato i filtri per aggiornare i risultati.",
+      "resultsTitle": "Elenco dei risultati",
+      "resultsContent": "Seleziona un elemento per esaminarlo. Se l’elenco è vuoto, aggiungi un file o un URL con Aggiungi media.",
+      "viewerTitle": "Visualizzatore dei contenuti",
+      "viewerContent": "Esamina il contenuto selezionato, i metadati e i dettagli di navigazione nel riquadro principale del visualizzatore.",
+      "toolsTitle": "Strumenti della libreria",
+      "toolsContent": "Apri gli strumenti della libreria per monitorare i job di ingestione e consultare le statistiche di archiviazione e utilizzo."
+    }
+  },
+  "knowledge": {
+    "basics": {
+      "label": "Nozioni di base della Conoscenza",
+      "description": "Cerca nelle fonti indicizzate ed esamina risposte fondate con citazioni",
+      "searchTitle": "Fai una domanda",
+      "searchContent": "Fai una domanda a cui le tue fonti salvate possono rispondere, ad esempio “Quali decisioni sono state prese nell’ultima riunione?”",
+      "sourcesTitle": "Scegli le fonti",
+      "sourcesContent": "Seleziona i gruppi di fonti da interrogare, così le risposte restano limitate a ciò che ti interessa.",
+      "contextTitle": "Barra del contesto di ricerca",
+      "contextContent": "Regola il preset di recupero e le opzioni di contesto prima di eseguire la ricerca.",
+      "historyTitle": "Cronologia e ripristino",
+      "historyContent": "Riutilizza thread e query precedenti dalla cronologia per proseguire rapidamente le tue indagini.",
+      "resultsTitle": "Area dei risultati",
+      "resultsContent": "Al termine della ricerca, esamina la risposta, le fonti citate e le prove."
+    }
+  },
+  "characters": {
+    "basics": {
+      "label": "Nozioni di base dei Personaggi",
+      "description": "Crea, filtra e gestisci personaggi assistenti riutilizzabili per i flussi di chat",
+      "newTitle": "Crea personaggio",
+      "newContent": "Inizia da qui per creare un nuovo personaggio con persona, prompt, saluto e metadati.",
+      "searchTitle": "Cerca personaggi",
+      "searchContent": "Filtra la libreria dei personaggi per nome, descrizione, tag o contenuto del prompt.",
+      "scopeTitle": "Attivi ed eliminati",
+      "scopeContent": "Passa dai personaggi attivi a quelli eliminati per recuperare o rimuovere definitivamente le voci.",
+      "viewTitle": "Vista tabella e galleria",
+      "viewContent": "Passa dal layout a tabella a quello a galleria a seconda che ti servano controlli compatti o una navigazione visiva.",
+      "libraryTitle": "Libreria dei personaggi",
+      "libraryContent": "Apri le azioni del personaggio per chattare, avviare una chat rapida, modificare, duplicare, esportare o consultare la cronologia delle versioni."
+    }
+  },
+  "prompts": {
+    "basics": {
+      "label": "Nozioni di base dei Prompt",
+      "description": "Salva istruzioni da riutilizzare in Chat.",
+      "segmentedTitle": "Aree di lavoro dei prompt",
+      "segmentedContent": "Passa tra Personalizzati, Copilot, Studio e Cestino per gestire le diverse fonti di prompt.",
+      "createTitle": "Crea prompt",
+      "createContent": "Scegli Nuovo prompt e salva un insieme di istruzioni che usi spesso. Inserisci il prompt salvato in Chat quando ti serve.",
+      "searchTitle": "Cerca prompt",
+      "searchContent": "Cerca per nome, contenuto e parole chiave dei prompt per trovare rapidamente il modello giusto.",
+      "filtersTitle": "Filtri e ambito",
+      "filtersContent": "Usa i filtri per tipo e tag per restringere l’elenco dei prompt prima di modificarli o eseguirli.",
+      "transferTitle": "Importa ed esporta",
+      "transferContent": "Esporta i prompt per backup o condivisione e importa set di prompt per avviare nuovi flussi di lavoro."
+    }
+  },
+  "evaluations": {
+    "basics": {
+      "label": "Nozioni di base delle Valutazioni",
+      "description": "Crea valutazioni, esamina le esecuzioni recenti e naviga tra le schede delle valutazioni",
+      "headerTitle": "Area di lavoro delle Valutazioni",
+      "headerContent": "Usa quest’area di lavoro per definire le specifiche delle valutazioni e monitorare la qualità nel tempo.",
+      "tabsTitle": "Navigazione tra le schede",
+      "tabsContent": "Passa tra Valutazioni, Esecuzioni, Dataset, Webhook e Cronologia a seconda della fase del tuo flusso di lavoro.",
+      "createTitle": "Crea valutazione",
+      "createContent": "Inizia da qui per definire una nuova valutazione e associarle un dataset o campioni inline.",
+      "listTitle": "Valutazioni recenti",
+      "listContent": "Seleziona una valutazione da questo elenco per esaminarne i dettagli, modificarla o eseguirla.",
+      "detailTitle": "Dettagli della valutazione",
+      "detailContent": "Esamina i metadati della valutazione selezionata e copia gli ID necessari per automazione e debug."
+    }
+  },
+  "notes": {
+    "basics": {
+      "label": "Nozioni di base delle Note",
+      "quickStartDescription": "Impara a creare, modificare e salvare una nota.",
+      "createTitle": "Crea una nota",
+      "quickStartCreate": "Scegli + o Crea nota. Se l’elenco delle note è chiuso, aprilo prima. Aggiungi un titolo e del testo, poi scegli Salva.",
+      "quickStartEditTitle": "Aggiungi un titolo e del testo",
+      "quickStartEdit": "Dai alla nota un titolo che potrai riconoscere in seguito, poi aggiungi il testo nell’editor qui sotto.",
+      "quickStartSaveTitle": "Salva la nota",
+      "quickStartSave": "Scegli Salva per conservare la nota. Puoi anche usare Ctrl+S o ⌘S."
+    }
+  },
+  "flashcards": {
+    "basics": {
+      "label": "Nozioni di base delle Flashcard",
+      "description": "Usa i flussi Studia, Gestisci e Trasferisci per mantenere i mazzi a ripetizione dilazionata",
+      "tabsTitle": "Studia, Gestisci, Trasferisci",
+      "tabsContent": "Cambia scheda per studiare le carte, gestire il contenuto dei mazzi e importare o esportare i dati delle carte.",
+      "reviewTitle": "Scheda Studia",
+      "reviewContent": "Esegui qui le sessioni di ripasso e valuta la qualità del ricordo per aggiornare la pianificazione della ripetizione dilazionata.",
+      "manageTitle": "Scheda Gestisci",
+      "manageContent": "Apri la scheda Gestisci per cercare carte, filtrare per mazzo/tag ed eseguire aggiornamenti in blocco.",
+      "transferTitle": "Scheda Trasferisci",
+      "transferContent": "Usa Trasferisci per i flussi di importazione ed esportazione CSV/JSON/APKG.",
+      "quizTitle": "Collegamento al Quiz",
+      "quizContent": "Passa alla modalità Quiz dal mazzo selezionato per verificare la memorizzazione con delle prove."
+    }
+  },
+  "moderation": {
+    "basics": {
+      "label": "Nozioni di base delle Regole dei contenuti",
+      "description": "Scopri come configurare criteri di moderazione, blocklist, eccezioni e test.",
+      "heroTitle": "Regole dei contenuti",
+      "heroContent": "Questo è il centro di configurazione delle regole. Il badge di stato indica se il server è connesso.",
+      "policyTitle": "Criteri e impostazioni",
+      "policyContent": "Inizia da qui. Imposta il criterio di sicurezza dei contenuti di base: quali categorie filtrare e con quale rigore.",
+      "blocklistTitle": "Studio blocklist",
+      "blocklistContent": "Aggiungi parole, frasi o pattern specifici che vuoi bloccare o segnalare sempre.",
+      "testTitle": "Sandbox di test",
+      "testContent": "Prova le tue regole in tempo reale. Scrivi un messaggio e vedi se verrebbe consentito o bloccato."
+    }
+  },
+  "worldBooks": {
+    "basics": {
+      "label": "Nozioni di base dei Libri del mondo",
+      "description": "Crea libri del mondo, filtra per stato e gestisci voci di lore riutilizzabili",
+      "headerTitle": "Area di lavoro dei Libri del mondo",
+      "headerContent": "I Libri del mondo contengono lore riutilizzabile e contesto strutturato che si possono associare a personaggi e sessioni di chat.",
+      "searchTitle": "Cerca nei Libri del mondo",
+      "searchContent": "Cerca per titolo, metadati e contenuto per trovare rapidamente il libro del mondo giusto.",
+      "filtersTitle": "Filtri di stato",
+      "filtersContent": "Filtra per stato e associazione prima di modificare o esportare. Sugli schermi più piccoli, apri Filtri per mostrare questi controlli.",
+      "tableTitle": "Libreria dei Libri del mondo",
+      "tableContent": "Seleziona un libro del mondo salvato per gestirne voci e associazioni. Se la libreria è vuota, crea o importa il tuo primo libro del mondo.",
+      "actionsTitle": "Crea e importa",
+      "actionsContent": "Crea un nuovo libro del mondo o importa un pacchetto JSON esistente per popolare la tua base di conoscenza."
+    }
+  },
+  "mcpHub": {
+    "basics": {
+      "label": "Nozioni di base di MCP Hub",
+      "description": "Scopri come esplorare gli strumenti, connettere server e gestire le autorizzazioni.",
+      "welcomeTitle": "Benvenuto in MCP Hub",
+      "welcomeContent": "MCP Hub gestisce gli strumenti di IA esterni. Inizia da qui per vedere quali strumenti sono disponibili e connettere nuovi server.",
+      "catalogTitle": "Catalogo degli strumenti",
+      "catalogContent": "Esplora qui tutti gli strumenti registrati. Per ogni strumento sono indicati le funzionalità e il livello di rischio.",
+      "credentialsTitle": "Server e credenziali",
+      "credentialsContent": "Connetti qui i server MCP esterni. Ogni server fornisce strumenti aggiuntivi al tuo assistente IA.",
+      "profilesTitle": "Flusso di accesso",
+      "profilesContent": "Usa Accesso per creare profili e stabilire quali strumenti può usare ciascun utente o persona.",
+      "auditTitle": "Audit di governance",
+      "auditContent": "Esamina i rilievi sui criteri e i problemi di configurazione in tutte le impostazioni di MCP Hub."
+    }
+  },
+  "quiz": {
+    "basics": {
+      "label": "Nozioni di base dei Quiz",
+      "description": "Scopri come generare, svolgere e rivedere quiz a partire dai tuoi contenuti multimediali.",
+      "tabsTitle": "Playground dei quiz",
+      "tabsContent": "Il Playground dei quiz ha cinque schede. Genera quiz dai tuoi media, creali manualmente, svolgili, gestisci la tua libreria e rivedi i risultati.",
+      "generateTitle": "Genera dai media",
+      "generateContent": "Inizia da qui. Seleziona un video, un articolo o un documento dalla tua libreria multimediale e l’IA genererà le domande del quiz per te.",
+      "createTitle": "Crea manualmente",
+      "createContent": "Preferisci scriverli tu? Crea quiz con domande a scelta multipla, vero/falso, a completamento e di abbinamento.",
+      "takeTitle": "Svolgi un quiz",
+      "takeContent": "Quando hai dei quiz, vieni qui per svolgerli. Le tue risposte vengono salvate e valutate automaticamente.",
+      "resultsTitle": "Rivedi i risultati",
+      "resultsContent": "Consulta i punteggi, rivedi le risposte errate e segui i tuoi progressi nel tempo."
+    }
+  },
+  "watchlists": {
+    "basics": {
+      "label": "Nozioni di base delle liste di controllo",
+      "description": "Scopri come aggiungere feed, creare monitor ed esaminare gli aggiornamenti raccolti",
+      "setupTitle": "La tua lista di controllo",
+      "setupContent": "Scegli qui una lista di controllo. Crea lista di controllo ti guida tra fonti, pianificazione, formato e consegna.",
+      "feedsTitle": "Aggiungi feed",
+      "feedsContent": "I feed sono fonti, come feed RSS o siti web, che i tuoi monitor controllano alla ricerca di nuovi contenuti.",
+      "monitorsTitle": "Crea monitor",
+      "monitorsContent": "I monitor vengono eseguiti secondo una pianificazione per recuperare ed elaborare i contenuti dei tuoi feed. Li trovi accanto ai feed; scegli una pianificazione predefinita, ad esempio giornaliera od oraria.",
+      "articlesTitle": "Esamina gli aggiornamenti",
+      "articlesContent": "Gli aggiornamenti sono ciò che i tuoi monitor hanno raccolto. Apri Aggiornamenti per leggerli e smistarli."
+    }
+  },
+  "monitoring": {
+    "basics": {
+      "label": "Nozioni di base del monitoraggio",
+      "description": "Scopri come monitorare lo stato del server e configurare regole di avviso",
+      "overviewTitle": "Panoramica del sistema",
+      "overviewContent": "Questa sezione mostra le metriche di stato attuali del server e lo stato della sicurezza. Usa il pulsante di aggiornamento o attiva l’aggiornamento automatico per mantenerla aggiornata.",
+      "createRuleTitle": "Crea regole di avviso",
+      "createRuleContent": "Configura regole per ricevere una notifica quando le metriche superano delle soglie. Scegli il nome di una metrica, imposta soglia e durata, poi scegli un livello di gravità.",
+      "historyTitle": "Cronologia degli avvisi",
+      "historyContent": "Quando gli avvisi si attivano, compaiono qui. Puoi assegnarli a te stesso, posticiparli o elevarli a critici."
+    }
+  },
+  "settings": {
+    "basics": {
+      "label": "Nozioni di base delle Impostazioni",
+      "description": "Trova le impostazioni che ti servono e scopri cosa controlla ogni sezione.",
+      "overviewTitle": "Impostazioni per sezione",
+      "overviewContent": "Controlla l’intestazione dopo aver cambiato sezione, così sai quali impostazioni verranno interessate dalle tue modifiche.",
+      "navigationTitle": "Trova un’impostazione",
+      "navigationContent": "Cerca una sezione da desktop oppure scegline una dal menu Impostazioni su dispositivi mobili."
+    }
+  },
+  "collections": {
+    "basics": {
+      "label": "Nozioni di base delle Collezioni",
+      "description": "Organizza articoli salvati, evidenziazioni e digest di lettura.",
+      "overviewTitle": "Le tue letture salvate",
+      "overviewContent": "Collezioni riunisce lista di lettura, evidenziazioni, modelli e pianificazioni dei digest.",
+      "tabsTitle": "Scegli uno strumento",
+      "tabsContent": "Usa Lista di lettura per gestire gli articoli, Evidenziazioni per rivedere i passaggi o Importa/Esporta per spostare la tua lista di lettura."
+    }
+  }
+}

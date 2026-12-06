@@ -50,9 +50,10 @@ def test_build_tts_history_filters_preserves_condition_and_param_order() -> None
         "text LIKE ?",
         "(created_at < ? OR (created_at = ? AND id < ?))",
     ]
+    assert params[1] is True
     assert params == [
         "1",
-        1,
+        True,
         "openai",
         "tts-1",
         "alloy",
@@ -219,6 +220,9 @@ def test_create_tts_history_entry_returns_postgres_returning_id_and_serializes_p
     )
 
     assert result == 17
+    bound = execute_calls[0][1]
+    assert bound[16] is True and bound[22] is False
+    assert all(type(bound[index]) is int for index in (4, 11, 12, 17, 18))
     assert execute_calls == [
         (
             "INSERT INTO tts_history "
@@ -243,13 +247,13 @@ def test_create_tts_history_entry_returns_postgres_returning_id_and_serializes_p
                 '{"speed":1.0}',
                 "success",
                 '{"segments":[1]}',
-                1,
+                True,
                 9,
                 11,
                 "[21,22]",
                 None,
                 None,
-                0,
+                False,
                 None,
             ),
             True,

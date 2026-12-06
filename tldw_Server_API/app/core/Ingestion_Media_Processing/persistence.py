@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 from uuid import uuid4
 
+import httpx
 from fastapi import BackgroundTasks, HTTPException, Request, UploadFile, status
 from loguru import logger
 from starlette.responses import JSONResponse
@@ -56,8 +57,15 @@ from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_lookup_r
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_persisted_content import (
     read_persisted_email_content,
 )
+from tldw_Server_API.app.core.DB_Management.retry_policy import is_retryable_contention
 from tldw_Server_API.app.core.DB_Management.scope_context import ScopeContext, get_scope, scoped_context
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
+from tldw_Server_API.app.core.exceptions import (
+    LLMPolicyRefusal,
+    LLMQuotaExceededError,
+    NetworkError,
+    RetryExhaustedError,
+)
+from tldw_Server_API.app.core.http_client import RetryPolicy
 from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import (
     async_resolve_chunking_options_and_plan,
     prepare_chunking_options_dict,
@@ -126,6 +134,20 @@ _PERSISTENCE_NONCRITICAL_EXCEPTIONS = (
     DatabaseError,
     InputError,
 )
+
+
+def is_retryable_ingest_failure(exc: Exception) -> bool:
+    """Carry typed failures across the per-item result boundary without parsing messages."""
+    explicit = getattr(exc, "retryable", None)
+    if isinstance(explicit, bool):
+        return explicit
+    status_code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else getattr(exc, "status_code", None)
+    if isinstance(status_code, int):
+        return status_code in RetryPolicy().retry_on_status
+    return isinstance(exc, (TimeoutError, ConnectionError, httpx.TransportError, NetworkError, RetryExhaustedError)) or (
+        is_retryable_contention(exc)
+    )
+
 
 _MEDIA_INGESTION_BYTES_CATEGORY = "ingestion_bytes"
 
@@ -4168,6 +4190,7 @@ async def persist_primary_av_item(
             exc_info=True,
         )
         process_result["status"] = "Warning"
+        process_result["retryable"] = is_retryable_ingest_failure(db_err)
         process_result["error"] = (process_result.get("error") or "") + f" | DB Error: {db_err}"
         _ensure_warnings_list(process_result).append(
             f"Database operation failed: {db_err}",
@@ -4196,6 +4219,7 @@ async def persist_primary_av_item(
         _ensure_warnings_list(process_result).append(
             f"Unexpected persistence error: {exc}",
         )
+        process_result["retryable"] = is_retryable_ingest_failure(exc)
         process_result["db_message"] = f"Persistence Error: {type(exc).__name__}"
         process_result["db_id"] = None
         process_result["media_uuid"] = None
@@ -4711,6 +4735,7 @@ async def process_batch_media(
                     "processing_source": item,
                     "media_type": media_type,
                     "error": f"Failed to call processor: {type(call_e).__name__}",
+                    "retryable": is_retryable_ingest_failure(call_e),
                     "metadata": None,
                     "content": None,
                     "transcript": None,
@@ -4914,6 +4939,8 @@ async def process_batch_media(
             "message": res.get("message"),
             "media_uuid": res.get("media_uuid"),
         }
+        if isinstance(res.get("retryable"), bool):
+            standardized["retryable"] = res["retryable"]
         if isinstance(standardized.get("warnings"), list) and not standardized["warnings"]:
             standardized["warnings"] = None
 
@@ -5257,6 +5284,7 @@ async def process_document_like_item(
         final_result.update(
             {
                 "status": "Error",
+                "retryable": is_retryable_ingest_failure(prep_err),
                 "error": (
                     "File preparation/download failed."
                     if media_type == "email"
@@ -5625,6 +5653,7 @@ async def process_document_like_item(
         final_result.update(
             {
                 "status": "Error",
+                "retryable": is_retryable_ingest_failure(proc_err),
                 "error": ("Processing error: " f"{type(proc_err).__name__}: {proc_err}"),
             },
         )
@@ -6310,6 +6339,7 @@ async def persist_doc_item_and_children(
                     exc_info=True,
                 )
             final_result["status"] = "Warning"
+            final_result["retryable"] = is_retryable_ingest_failure(db_err)
             final_result["error"] = (final_result.get("error") or "") + f" | DB Error: {db_err}"
             if not isinstance(final_result.get("warnings"), list):
                 final_result["warnings"] = []
@@ -6332,6 +6362,7 @@ async def persist_doc_item_and_children(
             if not isinstance(final_result.get("warnings"), list):
                 final_result["warnings"] = []
             final_result["warnings"].append(f"Unexpected persistence error: {exc}")
+            final_result["retryable"] = is_retryable_ingest_failure(exc)
             final_result["db_message"] = f"Persistence Error: {type(exc).__name__}"
             final_result["db_id"] = None
             final_result["media_uuid"] = None

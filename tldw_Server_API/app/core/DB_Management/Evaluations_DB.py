@@ -15,7 +15,8 @@ import os
 import sqlite3
 import threading
 import uuid
-from contextlib import contextmanager, suppress
+from collections.abc import Iterator
+from contextlib import ExitStack, closing, contextmanager, suppress
 from datetime import datetime, timezone
 from typing import Any, Literal, NotRequired, Optional, TypedDict
 
@@ -23,6 +24,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.embeddings_abtest_execution import DELETE_SCORE_RUNS, SCORE_RUNS_DDL, update_score_run
 from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
+    EMBEDDING_APPLY_AUDIT_KEY,
     ConfidenceSummary,
     RecommendationSlot,
     RecipeRunRecord,
@@ -46,6 +48,7 @@ from tldw_Server_API.app.core.DB_Management.content_backend import (
     backend_target_key,
     get_content_backend,
 )
+from tldw_Server_API.app.core.Evaluations.recipe_evidence import compact_recipe_metadata, expand_recipe_metadata
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
 _EVAL_DB_NONCRITICAL_EXCEPTIONS = (
@@ -670,9 +673,7 @@ class EvaluationsDatabase:
                     notes TEXT
                 )
             """)
-
             cursor.execute(SCORE_RUNS_DDL)
-
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS embedding_abtest_arms (
                     arm_id TEXT PRIMARY KEY,
@@ -764,6 +765,12 @@ class EvaluationsDatabase:
         """Provision PostgreSQL tables and indexes to mirror SQLite schema."""
         if self.backend is None:
             raise RuntimeError("Evaluations backend is not configured")
+        with self.backend.transaction() as conn:
+            self.create_postgres_schema(self.backend, conn)
+
+    @staticmethod
+    def create_postgres_schema(backend: DatabaseBackend, connection: Any) -> None:
+        """Create or upgrade evaluation-owned tables in the caller's transaction."""
         ddl = """
         CREATE TABLE IF NOT EXISTS evaluations (
             id TEXT PRIMARY KEY,
@@ -867,9 +874,9 @@ class EvaluationsDatabase:
             evaluation_id TEXT UNIQUE,
             name TEXT NOT NULL,
             evaluation_type TEXT NOT NULL,
-            input_data JSONB NOT NULL,
+            input_data JSONB,
             results JSONB,
-            status TEXT NOT NULL DEFAULT 'completed',
+            status TEXT DEFAULT 'completed',
             user_id TEXT,
             metadata JSONB,
             embedding_provider TEXT,
@@ -877,6 +884,51 @@ class EvaluationsDatabase:
             created_at TIMESTAMPTZ DEFAULT NOW(),
             completed_at TIMESTAMPTZ,
             eval_spec JSONB
+        );
+        -- Upgrade existing unified tables as well as newly created ones. SQLite v5
+        -- allows null inputs/status and stores a separate internal ID for chains.
+        ALTER TABLE evaluations_unified
+            ALTER COLUMN input_data DROP NOT NULL,
+            ALTER COLUMN status DROP NOT NULL,
+            ADD COLUMN IF NOT EXISTS description TEXT,
+            ADD COLUMN IF NOT EXISTS error_message TEXT,
+            ADD COLUMN IF NOT EXISTS progress DOUBLE PRECISION DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS created_by TEXT,
+            ADD COLUMN IF NOT EXISTS api_key_hash TEXT,
+            ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW(),
+            ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS dataset_id TEXT REFERENCES datasets(id),
+            ADD COLUMN IF NOT EXISTS run_id TEXT,
+            ADD COLUMN IF NOT EXISTS parent_evaluation_id TEXT CONSTRAINT unified_parent_fk
+                REFERENCES evaluations_unified(id) DEFERRABLE INITIALLY IMMEDIATE,
+            ADD COLUMN IF NOT EXISTS target_model TEXT,
+            ADD COLUMN IF NOT EXISTS evaluator_model TEXT,
+            ADD COLUMN IF NOT EXISTS token_count INTEGER DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS estimated_cost DOUBLE PRECISION DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS processing_time_seconds DOUBLE PRECISION,
+            ADD COLUMN IF NOT EXISTS webhook_url TEXT,
+            ADD COLUMN IF NOT EXISTS webhook_secret TEXT,
+            ADD COLUMN IF NOT EXISTS webhook_events JSONB,
+            ADD COLUMN IF NOT EXISTS rate_limit_tier TEXT DEFAULT 'free',
+            ADD COLUMN IF NOT EXISTS tags JSONB,
+            ADD COLUMN IF NOT EXISTS version INTEGER DEFAULT 1;
+
+        CREATE TABLE IF NOT EXISTS user_rate_limits (
+            user_id TEXT PRIMARY KEY,
+            tier TEXT NOT NULL DEFAULT 'free',
+            evaluations_per_minute INTEGER DEFAULT 10,
+            batch_evaluations_per_minute INTEGER DEFAULT 2,
+            evaluations_per_day INTEGER DEFAULT 100,
+            total_tokens_per_day INTEGER DEFAULT 100000,
+            burst_size INTEGER DEFAULT 5,
+            max_cost_per_day DOUBLE PRECISION DEFAULT 10,
+            max_cost_per_month DOUBLE PRECISION DEFAULT 100,
+            custom_limits JSONB,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW(),
+            expires_at TIMESTAMPTZ,
+            notes TEXT
         );
         CREATE TABLE IF NOT EXISTS internal_evaluations (
             evaluation_id TEXT PRIMARY KEY,
@@ -924,6 +976,29 @@ class EvaluationsDatabase:
             updated_at TIMESTAMPTZ DEFAULT NOW(),
             webhook_id TEXT
         );
+        ALTER TABLE webhook_registrations ADD COLUMN IF NOT EXISTS webhook_id TEXT;
+        CREATE TABLE IF NOT EXISTS webhook_deliveries (
+            id BIGSERIAL PRIMARY KEY,
+            webhook_id BIGINT NOT NULL REFERENCES webhook_registrations(id),
+            -- The webhook manager can deliver events for runs outside the unified table.
+            evaluation_id TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            signature TEXT NOT NULL,
+            status_code INTEGER,
+            response_body TEXT,
+            response_time_ms INTEGER,
+            delivered BOOLEAN DEFAULT FALSE,
+            retry_count INTEGER DEFAULT 0,
+            error_message TEXT,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            delivered_at TIMESTAMPTZ,
+            next_retry_at TIMESTAMPTZ
+        );
+        CREATE INDEX IF NOT EXISTS idx_unified_eval_parent ON evaluations_unified(parent_evaluation_id);
+        CREATE INDEX IF NOT EXISTS idx_delivery_webhook ON webhook_deliveries(webhook_id);
+        CREATE INDEX IF NOT EXISTS idx_delivery_eval ON webhook_deliveries(evaluation_id);
+        CREATE INDEX IF NOT EXISTS idx_delivery_retry ON webhook_deliveries(next_retry_at);
         CREATE TABLE IF NOT EXISTS embedding_abtests (
             test_id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
@@ -1014,8 +1089,7 @@ class EvaluationsDatabase:
             PRIMARY KEY(user_id, entity_type, idempotency_key)
         );
         """
-        with self.backend.transaction() as conn:
-            self.backend.create_tables(ddl + SCORE_RUNS_DDL + ";", connection=conn)
+        backend.create_tables(ddl + SCORE_RUNS_DDL + ";", connection=connection)
 
     def _apply_migrations(self):
         """Apply database migrations including the unified schema."""
@@ -1700,6 +1774,35 @@ class EvaluationsDatabase:
             )
             return [dict(row) for row in cur.fetchall()]
 
+    def iter_abtest_recipe_result_pages(
+        self, test_id: str, *, created_by: Optional[str] = None,
+    ) -> Iterator[list[dict[str, Any]]]:
+        """Read a finished test's report evidence in stable, bounded pages."""
+        page_size = 1000
+        if self._abtest_store:
+            owner_ids = self._user_id_variants(created_by) if created_by is not None else None
+            yield from self._abtest_store.iter_abtest_recipe_result_pages(test_id, owner_ids, page_size)
+            return
+        query, params = self._append_user_filter(
+            "SELECT r.arm_id, r.query_id, r.ranked_ids, r.metrics_json, r.latency_ms "
+            "FROM embedding_abtest_results r JOIN embedding_abtests t ON t.test_id = r.test_id "
+            "WHERE r.test_id = ?", [test_id], "t.created_by", created_by,
+        )
+        query += " ORDER BY r.created_at, r.result_id"
+        with ExitStack() as resources:
+            if self.backend_type == BackendType.POSTGRESQL:
+                # The generic PG execution adapter buffers a full result. A named
+                # cursor fetches this one statement's snapshot in bounded batches.
+                connection = resources.enter_context(self.backend.transaction())
+                cursor = resources.enter_context(connection.cursor(name="recipe_result_evidence"))
+                query, params = self._prepare_backend_statement(query, params)
+            else:
+                connection = resources.enter_context(self.get_connection())
+                cursor = resources.enter_context(closing(connection.cursor()))
+            cursor.execute(query, params)
+            while rows := cursor.fetchmany(page_size):
+                yield [dict(row) for row in rows]
+
     def list_abtest_results(self, test_id: str, limit: int = 100, offset: int = 0, *, created_by: Optional[str] = None) -> tuple[list[dict[str, Any]], int]:
         if self._abtest_store:
             return self._abtest_store.list_abtest_results(test_id, limit, offset, created_by=created_by)
@@ -2363,6 +2466,51 @@ class EvaluationsDatabase:
 
     # ============= Recipe Run CRUD Operations =============
 
+    def record_embedding_apply_audit(
+        self,
+        run_id: str,
+        audit: dict[str, Any],
+        *,
+        owner_user_id: str,
+        allow_legacy_unowned: bool,
+    ) -> bool:
+        """Replace the audit field only while the stored recipe run belongs to the caller."""
+        owner = (owner_user_id or "").strip()
+        if not owner:
+            return False
+        if self.backend_type == BackendType.POSTGRESQL:
+            update = """COALESCE(NULLIF(metadata_json, 'null'::jsonb), '{}'::jsonb)
+                        || jsonb_build_object(?::text, ?::jsonb)"""
+            valid_owner_type = "jsonb_typeof(metadata_json -> 'owner_user_id') IN ('string', 'number')"
+            stored_owner = "trim(metadata_json ->> 'owner_user_id')"
+            key = EMBEDDING_APPLY_AUDIT_KEY
+        else:
+            update = "json_set(COALESCE(NULLIF(metadata_json, 'null'), '{}'), ?, json(?))"
+            valid_owner_type = "json_type(metadata_json, '$.owner_user_id') IN ('text', 'integer', 'real')"
+            stored_owner = "trim(CAST(json_extract(metadata_json, '$.owner_user_id') AS TEXT))"
+            key = f"$.{EMBEDDING_APPLY_AUDIT_KEY}"
+
+        sql = """
+            UPDATE evaluation_recipe_runs
+            SET metadata_json = {update}, updated_at = CURRENT_TIMESTAMP
+            WHERE run_id = ?
+              AND (({valid_owner_type} AND {stored_owner} = ?)
+                   OR (? AND NULLIF({stored_owner}, '') IS NULL))
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    sql.format(update=update, stored_owner=stored_owner, valid_owner_type=valid_owner_type),
+                    (key, self._json_dump_mapping(audit), run_id, owner, allow_legacy_unowned),
+                )
+                conn.commit()
+                return cursor.rowcount > 0
+            except Exception:
+                with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
+                    conn.rollback()
+                raise
+
     def create_recipe_run(
         self,
         *,
@@ -2416,7 +2564,7 @@ class EvaluationsDatabase:
                         dataset_content_hash,
                         self._json_dump_value(confidence_summary),
                         self._json_dump_mapping(recommendation_slots_payload),
-                        self._json_dump_mapping(metadata or {}),
+                        self._json_dump_mapping(compact_recipe_metadata(metadata or {})),
                     ),
                 )
                 if child_run_ids is not None:
@@ -2428,6 +2576,39 @@ class EvaluationsDatabase:
                 raise
 
         return run_id
+
+    def get_approved_retrieval_review(
+        self, action_id: str, sample_id: str, owner: str
+    ) -> dict[str, Any] | None:
+        """Read one owner's explicit approval with its immutable judgment payload."""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT a.action_id, a.reviewer_id, a.action_payload_json, d.sample_payload_json
+                FROM synthetic_eval_review_actions a
+                JOIN synthetic_eval_draft_samples d ON d.sample_id = a.sample_id
+                WHERE a.action_id = ? AND d.sample_id = ? AND d.created_by = ?
+                  AND a.reviewer_id = ? AND d.recipe_kind = 'rag_retrieval_tuning'
+                  AND d.review_state = 'approved' AND a.resulting_review_state = 'approved'
+                  AND a.action IN ('approve', 'edit_and_approve')
+                  AND a.action_id = (
+                      SELECT latest.action_id FROM synthetic_eval_review_actions latest
+                      WHERE latest.sample_id = d.sample_id
+                      ORDER BY latest.created_at DESC, latest.action_id DESC LIMIT 1
+                  )
+                """,
+                (action_id, sample_id, owner, owner),
+            )
+            row = cursor.fetchone()
+        if row is None:
+            return None
+        return {
+            "action_id": row["action_id"],
+            "reviewer_id": row["reviewer_id"],
+            "action_payload": self._json_maybe(row["action_payload_json"]),
+            "sample_payload": self._json_maybe(row["sample_payload_json"]),
+        }
 
     def get_recipe_run(self, run_id: str) -> RecipeRunRecord | None:
         """Fetch a recipe run by id."""
@@ -2477,29 +2658,31 @@ class EvaluationsDatabase:
             if recommendation_slots is not None
             else None
         )
-        metadata_payload = self._json_dump_mapping(metadata) if metadata is not None else None
+        metadata_payload = self._json_dump_mapping(compact_recipe_metadata(metadata)) if metadata is not None else None
 
+        metadata_update, metadata_params = self._recipe_metadata_replacement(metadata_payload)
+        update_sql = """
+            UPDATE evaluation_recipe_runs
+            SET
+                status = COALESCE(?, status),
+                review_state = COALESCE(?, review_state),
+                confidence_summary_json = COALESCE(?, confidence_summary_json),
+                recommendation_slots_json = COALESCE(?, recommendation_slots_json),
+                metadata_json = COALESCE({metadata_update}, metadata_json),
+                updated_at = CURRENT_TIMESTAMP
+            WHERE run_id = ?
+        """
         with self.get_connection() as conn:
             cursor = conn.cursor()
             try:
                 cursor.execute(
-                    """
-                    UPDATE evaluation_recipe_runs
-                    SET
-                        status = COALESCE(?, status),
-                        review_state = COALESCE(?, review_state),
-                        confidence_summary_json = COALESCE(?, confidence_summary_json),
-                        recommendation_slots_json = COALESCE(?, recommendation_slots_json),
-                        metadata_json = COALESCE(?, metadata_json),
-                        updated_at = CURRENT_TIMESTAMP
-                    WHERE run_id = ?
-                    """,
+                    update_sql.format(metadata_update=metadata_update),
                     (
                         status_value,
                         review_value,
                         confidence_payload,
                         recommendation_payload,
-                        metadata_payload,
+                        *metadata_params,
                         run_id,
                     ),
                 )
@@ -2612,6 +2795,34 @@ class EvaluationsDatabase:
             payload = value
         return json.dumps(payload, sort_keys=True)
 
+    def _recipe_metadata_replacement(
+        self,
+        payload: str | None,
+        fields: tuple[tuple[str, str], ...] = (),
+    ) -> tuple[str, list[str | None]]:
+        """Build one atomic replacement that retains selected typed fields from the stored row."""
+        expression = "?"
+        params = [payload]
+        if payload is None:
+            return expression, params
+        # The dedicated apply writer owns this field even if an unrelated caller
+        # took its metadata copy before the latest audit transition.
+        for key, kind in (*fields, (EMBEDDING_APPLY_AUDIT_KEY, "object")):
+            if self.backend_type == BackendType.POSTGRESQL:
+                expression = f"""({expression})::jsonb || CASE
+                    WHEN jsonb_typeof(metadata_json -> CAST(? AS text)) = ?
+                    THEN jsonb_build_object(CAST(? AS text), metadata_json -> CAST(? AS text))
+                    ELSE '{{}}'::jsonb END"""
+                params.extend((key, kind, key, key))
+            else:
+                # The NULL path leaves the replacement alone when the stored field is absent.
+                stored = "CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{}' END"
+                expression = f"""json_set({expression},
+                    CASE WHEN json_type({stored}, ?) = ? THEN ? END, json_extract({stored}, ?))"""
+                path = f"$.{key}"
+                params.extend((path, kind, path, path))
+        return expression, params
+
     def _json_dump_mapping(self, value: Optional[dict[str, Any]]) -> Optional[str]:
         if value is None:
             return None
@@ -2657,7 +2868,7 @@ class EvaluationsDatabase:
             "child_run_ids": child_run_ids,
             "created_at": self._parse_recipe_datetime(row["created_at"]),
             "updated_at": self._parse_recipe_datetime(row["updated_at"]) if row["updated_at"] else None,
-            "metadata": metadata,
+            "metadata": expand_recipe_metadata(metadata),
         }
         return RecipeRunRecord.model_validate(payload)
 
@@ -3066,11 +3277,11 @@ class EvaluationsDatabase:
     def list_pipeline_presets(self, limit: int = 50, offset: int = 0, *, user_id: Optional[str] = None) -> tuple[list[dict[str, Any]], int]:
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            count_query = "SELECT COUNT(*) FROM pipeline_presets WHERE 1=1"
+            count_query = "SELECT COUNT(*) AS total FROM pipeline_presets WHERE 1=1"
             count_params: list[Any] = []
             count_query, count_params = self._append_user_filter(count_query, count_params, "user_id", user_id)
             cursor.execute(count_query, count_params)
-            total = cursor.fetchone()[0]
+            total = cursor.fetchone()["total"]
             list_query = (
                 "SELECT * FROM pipeline_presets WHERE 1=1"
             )

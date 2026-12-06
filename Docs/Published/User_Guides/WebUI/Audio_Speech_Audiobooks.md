@@ -24,6 +24,10 @@ Speech workflows depend on backend capability. STT may require local models, acc
 - If `/audio` appears in old links, treat it as a compatibility route and use `/speech`, `/stt`, or `/tts` directly.
 - For long audio jobs, expect background processing and status checks rather than immediate completion.
 
+## Listing audiobook job outputs
+
+When the server enables `audiobooks` in `[API-Routes]`, API clients can list a job’s outputs with `GET /api/v1/audiobooks/jobs/{job_id}/artifacts`. The first page contains up to 200 outputs. Use `limit` (1–2000) to choose a page size and pass `pagination.next_offset` as `offset` to fetch each remaining page.
+
 ## Related Docs
 
 - [Getting started with STT and TTS](../WebUI_Extension/Getting-Started-STT_and_TTS.md)

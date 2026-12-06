@@ -47,6 +47,8 @@ Related Services/DB
 
 - Backend choice comes from `config.py` and `backends/`: SQLite and Postgres are durable, while memory backend support is for tests and local utilities.
 - Leases, task status, dependency edges, idempotency keys, payloads, and auth metadata are backend state, not worker-local state.
+- Direct backend workers must pass the lease ID from their own `dequeue_atomic()` result to `ack()` and `nack()`. A missing or superseded lease returns `False`, even when the worker name matches. Lease expiry makes work eligible for reclaim. Reclaim revokes the token. Keep the original token for the lifetime of each attempt, including shutdown. Administrative cancellation uses `Scheduler.cancel_task()`.
+- SQLite compares scheduled work, task expiry and lease deadlines as UTC instants at microsecond precision, including historical space-separated timestamps and explicit offsets.
 - Leader election and the lease reaper coordinate cleanup and single-actor duties across processes.
 
 ### Security And Operations
@@ -54,6 +56,12 @@ Related Services/DB
 - Scheduler is for internal orchestration with dependency handling. Use Jobs for new user-facing background work that needs admin controls, quotas, or queue visibility.
 - Handlers must be idempotent because retries, lease expiry, or process restarts can re-run work after partial progress.
 - Batch submission is the safer path when tasks reference each other because dependency and idempotency validation are evaluated before enqueueing the group.
+
+### Shutdown and cancellation
+
+`Scheduler.stop()` waits for buffered submissions to finish before disconnecting. If a write loses its acknowledgment, the buffer looks up the original task IDs and retries only missing entries. This also applies to emergency backup recovery. A failed final drain keeps the existing three attempts and backup path, then reports the failure. The memory backend retains tasks only for the lifetime of its connection.
+
+`wait_for_task()` returns completed, failed, dead and cancelled tasks. Cancellation becomes visible on the next poll. Missing tasks and elapsed timeouts return `None`.
 
 ### Extension Checklist
 

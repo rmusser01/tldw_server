@@ -7,10 +7,19 @@ tracking, tags, and export.
 """
 
 import asyncio
+import base64
+import json
 import re
+from contextlib import closing
+from itertools import chain
+from tempfile import SpooledTemporaryFile
 from typing import Any
 
 from loguru import logger
+from mcp_unified.gateway.protocol_limits import GatewayLimits
+
+from tldw_Server_API.app.core.Flashcards import apkg_exporter
+from tldw_Server_API.app.core.Flashcards.export_formats import csv_chunks
 
 from ....DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 from ....Utils.keyword_identity import dedupe_keywords
@@ -842,66 +851,46 @@ class FlashcardsModule(BaseModule):
             include_header = bool(args.get("include_header", True))
             extended_header = bool(args.get("extended_header", False))
 
-            if fmt == "apkg":
-                from ....Flashcards.apkg_exporter import export_apkg_from_rows
-                items = db.flashcard_store.list_flashcards(
-                    deck_id=deck_id,
-                    workspace_id=workspace_id,
-                    include_workspace_items=True,
-                    tag=tag,
-                    q=q,
-                    due_status="all",
-                    include_deleted=False,
-                    limit=100000,
-                    offset=0,
-                )
-                if not items:
-                    return {
-                        "format": fmt,
-                        "success": False,
-                        "error": "No flashcards to export",
-                    }
-                try:
-                    apkg_bytes = export_apkg_from_rows(items, include_reverse=include_reverse)
-                except ValueError as exc:
-                    return {
-                        "format": fmt,
-                        "success": False,
-                        "error": str(exc),
-                    }
-                import base64
-                content_b64 = base64.b64encode(apkg_bytes).decode("utf-8")
-                return {
-                    "format": fmt,
-                    "mime_type": "application/apkg",
-                    "content_base64": content_b64,
-                    "size_bytes": len(apkg_bytes),
-                    "success": True,
-                }
+            mime_type = {"apkg": "application/apkg", "tsv": "text/tab-separated-values"}.get(fmt, "text/csv")
+            result = {"format": fmt, "mime_type": mime_type, "content_base64": "", "size_bytes": 0, "success": True}
+            default_limits = GatewayLimits()
+            limit = self.config.settings.get("max_export_result_bytes", default_limits.max_result_bytes)
+            # Use the gateway's validated application-result budget, including base64
+            # padding and the other JSON fields, before allocating an encoded payload.
+            GatewayLimits(max_result_bytes=limit, max_output_line_bytes=max(default_limits.max_output_line_bytes, limit))
+            too_large = {"format": fmt, "success": False, "error":
+                         f"Base64 export exceeds the {limit}-byte MCP result limit. Use the HTTP flashcard export."}
 
-            delimiter = "\t" if fmt == "tsv" else ","
-            csv_bytes = db.flashcard_store.export_flashcards_csv(
-                deck_id=deck_id,
-                workspace_id=workspace_id,
-                include_workspace_items=True,
-                tag=tag,
-                q=q,
-                delimiter=delimiter,
-                include_header=include_header,
-                extended_header=extended_header,
-            )
+            def fits(size: int) -> bool:
+                result["size_bytes"] = size
+                metadata_size = len(json.dumps(result, separators=(",", ":")).encode())
+                return metadata_size + 4 * ((size + 2) // 3) <= limit
 
-            # Return as base64 for safe transport
-            import base64
-            content_b64 = base64.b64encode(csv_bytes).decode("utf-8")
-
-            return {
-                "format": fmt,
-                "mime_type": "text/tab-separated-values" if fmt == "tsv" else "text/csv",
-                "content_base64": content_b64,
-                "size_bytes": len(csv_bytes),
-                "success": True,
-            }
+            with closing(db.flashcard_store.iter_flashcard_export_pages(
+                deck_id=deck_id, workspace_id=workspace_id, include_workspace_items=True, tag=tag, q=q,
+            )) as pages, SpooledTemporaryFile(max_size=1024 * 1024) as output:
+                if fmt == "apkg":
+                    first = next(pages, None)
+                    if first is None:
+                        return {"format": fmt, "success": False, "error": "No flashcards to export"}
+                    try:
+                        rows = chain(first, chain.from_iterable(pages))
+                        apkg_exporter.write_apkg_from_rows(
+                            output, rows, include_reverse=include_reverse,
+                        )
+                    except ValueError as exc:
+                        return {"format": fmt, "success": False, "error": str(exc)}
+                else:
+                    delimiter = "\t" if fmt == "tsv" else ","
+                    for chunk in csv_chunks(pages, delimiter, include_header, extended_header):
+                        if not fits(output.tell() + len(chunk)):
+                            return too_large
+                        output.write(chunk)
+                if not fits(output.tell()):
+                    return too_large
+                output.seek(0)
+                result["content_base64"] = base64.b64encode(output.read(result["size_bytes"])).decode("ascii")
+                return result
         finally:
             try:
                 db.close_all_connections()
