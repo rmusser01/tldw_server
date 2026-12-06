@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import quote as urlquote
@@ -143,6 +144,105 @@ def _normalize_published_item(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _interval(from_date: str | None, to_date: str | None, days: int | None, count: int | None) -> str:
+    if days and days > 0:
+        return f"{days}d"
+    if count and count > 0:
+        return str(count)
+    start, end = _validate_date(from_date), _validate_date(to_date)
+    if not (start and end):
+        start, end = _default_date_range()
+    return f"{start}/{end}"
+
+
+def _server_name(server: str) -> str:
+    return "medrxiv" if (server or "").strip().lower() == "medrxiv" else "biorxiv"
+
+
+def _nonnegative_int(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        return None
+    try:
+        number = int(value)
+    except ValueError:
+        return None
+    return number if number >= 0 else None
+
+
+def _message_total(data: dict[str, Any], cursor: int, batch_count: int, previous: int | None) -> int | None:
+    """Prefer explicit interval totals, including zero, over ambiguous batch counts."""
+    messages = data.get("messages")
+    if not isinstance(messages, list) or not messages or not isinstance(messages[0], dict):
+        return previous
+    total = _nonnegative_int(messages[0].get("total"))
+    if total is not None:
+        return total
+    if previous is not None:
+        return previous
+    # Some legacy responses supplied only an overall count. A count equal to
+    # this batch's length could just be its size, especially on a distant page.
+    count = _nonnegative_int(messages[0].get("count"))
+    if count is not None and count != batch_count and (not batch_count or count >= cursor + batch_count):
+        return count
+    return None
+
+
+def _listing(
+    path: str,
+    normalize: Callable[[dict[str, Any]], dict[str, Any]],
+    offset: int,
+    limit: int,
+    *,
+    batch_size: int = 100,
+    params: dict[str, str] | None = None,
+    matches: Callable[[dict[str, Any]], bool] | None = None,
+    lookahead: bool = False,
+) -> tuple[list[dict[str, Any]], int | None, None]:
+    """Slice matches in source order within five requests (at most 500 raw records).
+
+    With lookahead, include one extra observed row when the total is unknown so
+    the HTTP caller can set has_more without guessing. Other callers get at most limit.
+    """
+    cursor = 0 if matches is not None else offset
+    skip = offset if matches is not None else 0
+    collected: list[dict[str, Any]] = []
+    total = None
+    scanned = 0
+    for _ in range(5):
+        data = _get_json(f"{BIO_RXIV_API_BASE}/{path}/{cursor}", params=params, timeout=15)
+        time.sleep(0.2)
+        raw = data.get("collection")
+        if not isinstance(raw, list):
+            total = _message_total(data, cursor, 0, total)
+            break
+        total = _message_total(data, cursor, len(raw), total)
+        batch = raw[: 500 - scanned]
+        normalized = (normalize(item) for item in batch)
+        collected.extend(item for item in normalized if matches is None or matches(item))
+        cursor += len(batch)
+        scanned += len(batch)
+        # Details currently serves 30 per call; older envelopes served 100.
+        batch_size = max(batch_size, len(raw))
+        if total is not None:
+            exhausted = cursor >= total
+        else:
+            exhausted = len(batch) == len(raw) and len(raw) < batch_size
+        if exhausted:
+            if matches is not None:
+                total = len(collected)
+            elif total is None and (offset == 0 or scanned):
+                # A blank first response at a distant offset proves only an upper bound.
+                total = cursor
+            return collected[skip : skip + limit], total, None
+        needed = skip + limit + int(lookahead and (matches is not None or total is None))
+        if len(collected) >= needed or not batch or scanned >= 500:
+            break
+    if matches is not None:
+        total = None
+    end = skip + limit + int(lookahead and total is None)
+    return collected[skip:end], total, None
+
+
 def search_biorxiv(
     query: str | None,
     server: str = "biorxiv",
@@ -153,112 +253,30 @@ def search_biorxiv(
     limit: int = 10,
     recent_days: int | None = None,
     recent_count: int | None = None,
-) -> tuple[list[dict[str, Any]] | None, int, str | None]:
-    """
-    Search BioRxiv/MedRxiv API and return (items, total_results, error_message).
-
-    - When query is provided, use the search endpoint.
-    - Otherwise, list details for the date range.
-
-    This function attempts to be robust but is implemented conservatively; callers
-    should treat network errors and timeouts as transient and show friendly errors.
-    """
+    *,
+    lookahead: bool = False,
+) -> tuple[list[dict[str, Any]] | None, int | None, str | None]:
+    """Search /details with optional local keyword and category matching."""
     try:
-        server_norm = server.lower().strip() if server else "biorxiv"
-        if server_norm not in {"biorxiv", "medrxiv"}:
-            server_norm = "biorxiv"
+        interval = _interval(from_date, to_date, recent_days, recent_count)
+        cat = (category or "").strip().replace(" ", "_")
+        term = (query or "").strip().lower()
 
-        f = _validate_date(from_date)
-        t = _validate_date(to_date)
-        if not (f and t):
-            f, t = _default_date_range()
+        def matches(item: dict[str, Any]) -> bool:
+            return (not cat or (item.get("category") or "").lower().replace(" ", "_") == cat.lower()) and (
+                not term or any(term in (item.get(key) or "").lower() for key in ("title", "abstract", "authors"))
+            )
 
-        # BioRxiv API paginates in steps of 100 (cursor style). We align to that, then slice.
-        BATCH = 100
-        first_cursor = (offset // BATCH) * BATCH
-        within_batch_offset = offset - first_cursor
-
-
-        def _details_path(cursor: int) -> str:
-            # Support date range or numeric intervals (N or Nd)
-            if recent_days and recent_days > 0:
-                interval = f"{recent_days}d"
-                return f"/details/{server_norm}/{interval}/{cursor}"
-            if recent_count and recent_count > 0:
-                interval = str(recent_count)
-                return f"/details/{server_norm}/{interval}/{cursor}"
-            return f"/details/{server_norm}/{f}/{t}/{cursor}"
-
-        def _fetch(cursor: int) -> tuple[list[dict[str, Any]], int, int]:
-            # Rely on /details; apply keyword/category filters client-side; pass category as query param too when possible
-            path = _details_path(cursor)
-            url = f"{BIO_RXIV_API_BASE}{path}"
-            params = None
-            # Docs indicate the date-range details endpoint accepts category as querystring
-            if category and category.strip():
-                # BioRxiv accepts underscore instead of spaces
-                cat_value = category.strip().replace(" ", "_")
-                params = {"category": cat_value}
-            data = _get_json(url, params=params, timeout=15)
-
-            # API returns messages list with a dict containing count
-            total = 0
-            msgs = data.get("messages") or []
-            if isinstance(msgs, list) and msgs:
-                msg0 = msgs[0]
-                if isinstance(msg0, dict) and "count" in msg0:
-                    try:
-                        total = int(msg0["count"])  # may be string
-                    except (TypeError, ValueError):
-                        total = 0
-                # Prefer overall total if available
-                if isinstance(msg0, dict) and "total" in msg0:
-                    try:
-                        total = int(msg0["total"])  # total across date range
-                    except (TypeError, ValueError):
-                        pass
-
-            collection = data.get("collection") or []
-            raw_count = len(collection)
-            normed = [_normalize_item(item) for item in collection]
-            # Be a good citizen: tiny delay to avoid hammering
-            time.sleep(0.2)
-            return normed, total, raw_count
-
-        # Gather enough batches to satisfy post-filter slicing
-        collected: list[dict[str, Any]] = []
-        cursor = first_cursor
-        max_batches = 5  # safety cap
-        batches = 0
-        total = 0
-        while batches < max_batches and len(collected) < (within_batch_offset + limit):
-            batch_items, total_val, raw_count = _fetch(cursor)
-            if total == 0:
-                total = total_val
-            # Apply client-side filters (ensure results reflect requested filters even if server ignores params)
-            if query and query.strip():
-                ql = query.strip().lower()
-                def _match(item: dict[str, Any], _ql=ql) -> bool:
-                    return (
-                        (item.get("title") or "").lower().find(_ql) >= 0
-                        or (item.get("abstract") or "").lower().find(_ql) >= 0
-                        or (item.get("authors") or "").lower().find(_ql) >= 0
-                    )
-                batch_items = [it for it in batch_items if _match(it)]
-            if category and category.strip():
-                cl = category.strip().lower()
-                batch_items = [it for it in batch_items if (item := (it.get("category") or "").lower()) == cl or item.replace(" ", "_") == cl]
-
-            collected.extend(batch_items)
-            batches += 1
-            if raw_count < BATCH:
-                # End reached (upstream returned fewer than BATCH entries)
-                break
-            cursor += BATCH
-
-        # Now slice according to within-batch offset and limit
-        page_items = collected[within_batch_offset:within_batch_offset + limit]
-        return page_items, (len(collected) if query or category else total), None
+        return _listing(
+            f"details/{_server_name(server)}/{interval}",
+            _normalize_item,
+            offset,
+            limit,
+            batch_size=30,
+            params={"category": cat} if cat else None,
+            matches=matches if cat or term else None,
+            lookahead=lookahead,
+        )
     except _BIORXIV_NONCRITICAL_EXCEPTIONS as e:
         return None, 0, _request_failure_message("BioRxiv", e)
 
@@ -302,68 +320,28 @@ def search_biorxiv_pubs(
     recent_days: int | None = None,
     recent_count: int | None = None,
     q: str | None = None,
-) -> tuple[list[dict[str, Any]] | None, int, str | None]:
-    """Search published article details via /pubs endpoint (bioRxiv/medRxiv)."""
+    *,
+    lookahead: bool = False,
+) -> tuple[list[dict[str, Any]] | None, int | None, str | None]:
+    """Search published article metadata for bioRxiv or medRxiv."""
     try:
-        server_norm = server.lower().strip() if server else "biorxiv"
-        if server_norm not in {"biorxiv", "medrxiv"}:
-            server_norm = "biorxiv"
+        interval = _interval(from_date, to_date, recent_days, recent_count)
+        term = (q or "").strip().lower()
 
-        f = _validate_date(from_date)
-        t = _validate_date(to_date)
-        if not (f and t) and not (recent_days or recent_count):
-            f, t = _default_date_range()
+        def matches(item: dict[str, Any]) -> bool:
+            return any(
+                term in (item.get(key) or "").lower()
+                for key in ("preprint_title", "preprint_abstract", "preprint_authors")
+            )
 
-        BATCH = 100
-        first_cursor = (offset // BATCH) * BATCH
-        within_batch_offset = offset - first_cursor
-
-
-
-        def _interval_path(cursor: int) -> str:
-            if recent_days and recent_days > 0:
-                interval = f"{recent_days}d"
-                return f"/pubs/{server_norm}/{interval}/{cursor}"
-            if recent_count and recent_count > 0:
-                interval = str(recent_count)
-                return f"/pubs/{server_norm}/{interval}/{cursor}"
-            return f"/pubs/{server_norm}/{f}/{t}/{cursor}"
-
-        def _fetch(cursor: int) -> tuple[list[dict[str, Any]], int, int]:
-            url = f"{BIO_RXIV_API_BASE}{_interval_path(cursor)}"
-            data = _get_json(url, timeout=15)
-            cnt = 0
-            msgs = data.get("messages") or []
-            if isinstance(msgs, list) and msgs:
-                try:
-                    cnt = int(msgs[0].get("count") or 0)
-                except (TypeError, ValueError):
-                    cnt = 0
-            raw_collection = data.get("collection") or []
-            coll = [_normalize_published_item(it) for it in raw_collection]
-            time.sleep(0.2)
-            return coll, cnt, len(raw_collection)
-
-        collected: list[dict[str, Any]] = []
-        cursor = first_cursor
-        batches = 0
-        max_batches = 5
-        total_count = 0
-        while batches < max_batches and len(collected) < (within_batch_offset + limit):
-            items, cnt, raw_count = _fetch(cursor)
-            if total_count == 0:
-                total_count = cnt
-            if q and q.strip():
-                ql = q.strip().lower()
-                items = [it for it in items if (it.get("preprint_title") or "").lower().find(ql) >= 0 or (it.get("preprint_abstract") or "").lower().find(ql) >= 0 or (it.get("preprint_authors") or "").lower().find(ql) >= 0]
-            collected.extend(items)
-            batches += 1
-            if raw_count < BATCH:
-                break
-            cursor += BATCH
-
-        page_items = collected[within_batch_offset:within_batch_offset + limit]
-        return page_items, (len(collected) if q else total_count), None
+        return _listing(
+            f"pubs/{_server_name(server)}/{interval}",
+            _normalize_published_item,
+            offset,
+            limit,
+            matches=matches if term else None,
+            lookahead=lookahead,
+        )
     except _BIORXIV_NONCRITICAL_EXCEPTIONS as e:
         return None, 0, _request_failure_message("BioRxiv published metadata", e)
 
@@ -400,62 +378,21 @@ def search_biorxiv_publisher(
     limit: int = 10,
     recent_days: int | None = None,
     recent_count: int | None = None,
-) -> tuple[list[dict[str, Any]] | None, int, str | None]:
-    """Search by publisher prefix via /publisher/{prefix}/{interval}/{cursor} (bioRxiv only)."""
+    *,
+    lookahead: bool = False,
+) -> tuple[list[dict[str, Any]] | None, int | None, str | None]:
+    """List published articles for a bioRxiv publisher prefix."""
     try:
         if not publisher_prefix or not publisher_prefix.strip():
             return None, 0, "publisher_prefix is required"
-        f = _validate_date(from_date)
-        t = _validate_date(to_date)
-        # Default to last 30 days if nothing provided
-        if not (f and t) and not (recent_days or recent_count):
-            f, t = _default_date_range()
-
-        BATCH = 100
-        first_cursor = (offset // BATCH) * BATCH
-        within_batch_offset = offset - first_cursor
-
-
-        def _interval_path(cursor: int) -> str:
-            if recent_days and recent_days > 0:
-                interval = f"{recent_days}d"
-                return f"/publisher/{publisher_prefix}/{interval}/{cursor}"
-            if recent_count and recent_count > 0:
-                interval = str(recent_count)
-                return f"/publisher/{publisher_prefix}/{interval}/{cursor}"
-            return f"/publisher/{publisher_prefix}/{f}/{t}/{cursor}"
-
-        def _fetch(cursor: int) -> tuple[list[dict[str, Any]], int]:
-            url = f"{BIO_RXIV_API_BASE}{_interval_path(cursor)}"
-            data = _get_json(url, timeout=15)
-            cnt = 0
-            msgs = data.get("messages") or []
-            if isinstance(msgs, list) and msgs:
-                try:
-                    cnt = int(msgs[0].get("count") or 0)
-                except (TypeError, ValueError):
-                    cnt = 0
-            coll = [_normalize_published_item(it) for it in (data.get("collection") or [])]
-            time.sleep(0.2)
-            return coll, cnt
-
-        collected: list[dict[str, Any]] = []
-        cursor = first_cursor
-        total_count = 0
-        batches = 0
-        max_batches = 5
-        while batches < max_batches and len(collected) < (within_batch_offset + limit):
-            items, cnt = _fetch(cursor)
-            if total_count == 0:
-                total_count = cnt
-            collected.extend(items)
-            if len(items) < BATCH:
-                break
-            cursor += BATCH
-            batches += 1
-
-        page_items = collected[within_batch_offset:within_batch_offset + limit]
-        return page_items, total_count, None
+        interval = _interval(from_date, to_date, recent_days, recent_count)
+        return _listing(
+            f"publisher/{publisher_prefix}/{interval}",
+            _normalize_published_item,
+            offset,
+            limit,
+            lookahead=lookahead,
+        )
     except _BIORXIV_NONCRITICAL_EXCEPTIONS as e:
         return None, 0, _request_failure_message("BioRxiv publisher", e)
 
@@ -467,58 +404,13 @@ def search_biorxiv_pub(
     limit: int = 10,
     recent_days: int | None = None,
     recent_count: int | None = None,
-) -> tuple[list[dict[str, Any]] | None, int, str | None]:
-    """Published article detail via /pub endpoint (bioRxiv only)."""
+    *,
+    lookahead: bool = False,
+) -> tuple[list[dict[str, Any]] | None, int | None, str | None]:
+    """List published article details for bioRxiv."""
     try:
-        f = _validate_date(from_date)
-        t = _validate_date(to_date)
-        if not (f and t) and not (recent_days or recent_count):
-            f, t = _default_date_range()
-
-        BATCH = 100
-        first_cursor = (offset // BATCH) * BATCH
-        within_batch_offset = offset - first_cursor
-
-
-
-        def _interval_path(cursor: int) -> str:
-            if recent_days and recent_days > 0:
-                return f"/pub/{recent_days}d/{cursor}"
-            if recent_count and recent_count > 0:
-                return f"/pub/{recent_count}/{cursor}"
-            return f"/pub/{f}/{t}/{cursor}"
-
-        def _fetch(cursor: int) -> tuple[list[dict[str, Any]], int]:
-            url = f"{BIO_RXIV_API_BASE}{_interval_path(cursor)}"
-            data = _get_json(url, timeout=15)
-            cnt = 0
-            msgs = data.get("messages") or []
-            if isinstance(msgs, list) and msgs:
-                try:
-                    cnt = int(msgs[0].get("count") or 0)
-                except (TypeError, ValueError):
-                    cnt = 0
-            coll = [_normalize_published_item(it) for it in (data.get("collection") or [])]
-            time.sleep(0.2)
-            return coll, cnt
-
-        collected: list[dict[str, Any]] = []
-        cursor = first_cursor
-        batches = 0
-        max_batches = 5
-        total_count = 0
-        while batches < max_batches and len(collected) < (within_batch_offset + limit):
-            items, cnt = _fetch(cursor)
-            if total_count == 0:
-                total_count = cnt
-            collected.extend(items)
-            if len(items) < BATCH:
-                break
-            cursor += BATCH
-            batches += 1
-
-        page_items = collected[within_batch_offset:within_batch_offset + limit]
-        return page_items, total_count, None
+        interval = _interval(from_date, to_date, recent_days, recent_count)
+        return _listing(f"pub/{interval}", _normalize_published_item, offset, limit, lookahead=lookahead)
     except _BIORXIV_NONCRITICAL_EXCEPTIONS as e:
         return None, 0, _request_failure_message("BioRxiv published article", e)
 
@@ -540,67 +432,23 @@ def search_biorxiv_funder(
     recent_days: int | None = None,
     recent_count: int | None = None,
     category: str | None = None,
-) -> tuple[list[dict[str, Any]] | None, int, str | None]:
-    """Search /funder/{server}/{interval}/{ror_id}/{cursor} with optional category."""
+    *,
+    lookahead: bool = False,
+) -> tuple[list[dict[str, Any]] | None, int | None, str | None]:
+    """List papers for a funder, with an optional upstream category filter."""
     try:
         if not ror_id or not ror_id.strip():
             return None, 0, "ror_id is required"
-        server_norm = (server or "biorxiv").lower()
-        if server_norm not in {"biorxiv", "medrxiv"}:
-            server_norm = "biorxiv"
-
-        f = _validate_date(from_date)
-        t = _validate_date(to_date)
-        if not (f and t) and not (recent_days or recent_count):
-            f, t = _default_date_range()
-
-        BATCH = 100
-        first_cursor = (offset // BATCH) * BATCH
-        within_batch_offset = offset - first_cursor
-
-
-        def _interval_path(cursor: int) -> str:
-            if recent_days and recent_days > 0:
-                return f"/funder/{server_norm}/{recent_days}d/{ror_id}/{cursor}"
-            if recent_count and recent_count > 0:
-                return f"/funder/{server_norm}/{recent_count}/{ror_id}/{cursor}"
-            return f"/funder/{server_norm}/{f}/{t}/{ror_id}/{cursor}"
-
-        def _fetch(cursor: int) -> tuple[list[dict[str, Any]], int]:
-            url = f"{BIO_RXIV_API_BASE}{_interval_path(cursor)}"
-            params = None
-            if category and category.strip():
-                cat_value = category.strip().replace(" ", "_")
-                params = {"category": cat_value}
-            data = _get_json(url, params=params, timeout=15)
-            cnt = 0
-            msgs = data.get("messages") or []
-            if isinstance(msgs, list) and msgs:
-                try:
-                    cnt = int(msgs[0].get("count") or 0)
-                except (TypeError, ValueError):
-                    cnt = 0
-            coll = [_normalize_funder_item(it) for it in (data.get("collection") or [])]
-            time.sleep(0.2)
-            return coll, cnt
-
-        collected: list[dict[str, Any]] = []
-        cursor = first_cursor
-        batches = 0
-        max_batches = 5
-        total_count = 0
-        while batches < max_batches and len(collected) < (within_batch_offset + limit):
-            items, cnt = _fetch(cursor)
-            if total_count == 0:
-                total_count = cnt
-            collected.extend(items)
-            if len(items) < BATCH:
-                break
-            cursor += BATCH
-            batches += 1
-
-        page_items = collected[within_batch_offset:within_batch_offset + limit]
-        return page_items, total_count, None
+        interval = _interval(from_date, to_date, recent_days, recent_count)
+        cat = (category or "").strip().replace(" ", "_")
+        return _listing(
+            f"funder/{_server_name(server)}/{interval}/{ror_id}",
+            _normalize_funder_item,
+            offset,
+            limit,
+            params={"category": cat} if cat else None,
+            lookahead=lookahead,
+        )
     except _BIORXIV_NONCRITICAL_EXCEPTIONS as e:
         return None, 0, _request_failure_message("BioRxiv funder", e)
 
