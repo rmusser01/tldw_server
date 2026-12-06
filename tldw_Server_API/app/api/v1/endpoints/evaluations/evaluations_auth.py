@@ -24,7 +24,7 @@ from tldw_Server_API.app.core.AuthNZ.ip_allowlist import (
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.config_sections.auth import single_user_api_key_env
-from tldw_Server_API.app.core.exceptions import InactiveUserError
+from tldw_Server_API.app.core.exceptions import InactiveUserError, RecipeLaunchConfigError
 from tldw_Server_API.app.core.Evaluations.identity import (
     EvaluationIdentity,
     evaluations_identity_from_user,
@@ -63,6 +63,8 @@ def sanitize_error_message(error: Exception, context: str = "") -> str:
         "NotFoundError": "The requested resource was not found",
         "ValidationError": "Validation failed for the provided data",
     }
+    if isinstance(error, RecipeLaunchConfigError):
+        return str(error)
     name = type(error).__name__
     if name in mapping:
         return mapping[name]
