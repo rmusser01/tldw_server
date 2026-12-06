@@ -44,7 +44,7 @@ describe("PublicShare", () => {
     })
   })
 
-  it("routes prototype workspace tokens into the prototype collaboration flow", () => {
+  it("shows a retired notice for prototype workspace shares instead of navigating to an invalid shared token route", () => {
     hookMocks.usePublicPreview.mockReturnValue({
       data: {
         resource_type: "prototype_workspace",
@@ -60,17 +60,18 @@ describe("PublicShare", () => {
 
     render(<PublicShare token="prototype-token" />)
 
+    expect(
+      screen.getByText(/Prototype workspace shares have been retired/i)
+    ).toBeInTheDocument()
+
     fireEvent.click(
-      screen.getByRole("button", { name: "Open in Research Workspace" })
+      screen.getByRole("button", { name: "Open Research Workspace" })
     )
 
-    expect(routerMocks.navigate).toHaveBeenCalledWith(
-      "/research-workspace?shared=prototype-token",
-      { state: undefined }
-    )
+    expect(routerMocks.navigate).toHaveBeenCalledWith("/research-workspace")
   })
 
-  it("passes the verified share password in navigation state for the receiving route", async () => {
+  it("shows the retired notice after password verification without sending an opaque prototype token to ?shared=", async () => {
     const sharingBase = "http://localhost/api/v1/sharing"
     const verifyPassword = vi.fn().mockResolvedValue({ verified: true, sharingBase })
     hookMocks.usePublicPreview.mockReturnValue({
@@ -104,21 +105,14 @@ describe("PublicShare", () => {
       })
     })
 
+    expect(
+      screen.getByText(/Prototype workspace shares have been retired/i)
+    ).toBeInTheDocument()
+
     fireEvent.click(
-      screen.getByRole("button", { name: "Open in Research Workspace" })
+      screen.getByRole("button", { name: "Open Research Workspace" })
     )
 
-    expect(routerMocks.navigate).toHaveBeenCalledWith(
-      "/research-workspace?shared=prototype-token",
-      {
-        state: {
-          sharePasswordHandoff: {
-            token: "prototype-token",
-            password: "demo-pass",
-            sharingBase
-          }
-        }
-      }
-    )
+    expect(routerMocks.navigate).toHaveBeenCalledWith("/research-workspace")
   })
 })

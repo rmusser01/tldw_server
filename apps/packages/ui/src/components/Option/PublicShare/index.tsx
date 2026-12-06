@@ -84,11 +84,8 @@ const PublicShareEntry: React.FC<PublicShareProps> = ({ token }) => {
   const needsPassword = data.is_password_protected && !verifiedPassword
   const isPrototypeWorkspace = data.resource_type === "prototype_workspace"
 
-  const handlePrototypeContinue = () => {
-    const target = `/research-workspace?shared=${encodeURIComponent(token)}`
-    navigate(target, {
-      state: verifiedPassword ? { sharePasswordHandoff: verifiedPassword } : undefined
-    })
+  const handleOpenResearchWorkspace = () => {
+    navigate("/research-workspace")
   }
 
   return (
@@ -146,16 +143,17 @@ const PublicShareEntry: React.FC<PublicShareProps> = ({ token }) => {
             <div className="space-y-3">
               {isPrototypeWorkspace ? (
                 <>
-                  <Button
-                    type="primary"
-                    block
-                    onClick={handlePrototypeContinue}
-                  >
-                    Open in Research Workspace
-                  </Button>
-                  <p className="text-center text-xs text-text-muted">
-                    Open this shared workspace in Research Workspace.
+                  <p className="rounded-md border border-border bg-surface2 p-3 text-center text-xs text-text-muted">
+                    Prototype workspace shares have been retired. Ask the workspace owner to
+                    create a Research Workspace share link instead.
                   </p>
+                  <Button
+                    type="default"
+                    block
+                    onClick={handleOpenResearchWorkspace}
+                  >
+                    Open Research Workspace
+                  </Button>
                 </>
               ) : (
                 <>

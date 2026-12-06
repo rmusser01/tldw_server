@@ -262,6 +262,7 @@ class VerificationOptions:
     numeric_precision_mode: Literal['standard', 'strict', 'academic'] = 'standard'
     doc_only_verification: bool = False
     generate_verification_report: bool = False
+    answer_override: Optional[str] = None
     enable_faithfulness_eval: bool = False
     claims_budget_usd: Any = None  # read from **kwargs
     claims_budget_tokens: Any = None  # read from **kwargs

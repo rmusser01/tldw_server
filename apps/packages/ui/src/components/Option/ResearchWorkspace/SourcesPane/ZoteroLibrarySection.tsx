@@ -99,9 +99,21 @@ export const ZoteroLibrarySection: React.FC<ZoteroLibrarySectionProps> = ({
         throw new Error(`Zotero authorization failed (${res.status})`)
       }
       const payload = await res.json()
-      if (typeof payload?.authorize_url === "string" && payload.authorize_url) {
-        window.open(payload.authorize_url, "_blank", "noopener,noreferrer")
+      const authUrl =
+        typeof payload?.auth_url === "string" && payload.auth_url.trim()
+          ? payload.auth_url.trim()
+          : typeof payload?.authorize_url === "string" && payload.authorize_url.trim()
+            ? payload.authorize_url.trim()
+            : ""
+      if (!authUrl) {
+        throw new Error(
+          t(
+            "playground:sources.zoteroMissingAuthUrl",
+            "Zotero authorization URL was not returned by the server."
+          )
+        )
       }
+      window.open(authUrl, "_blank", "noopener,noreferrer")
     } catch (err) {
       setError(
         err instanceof Error

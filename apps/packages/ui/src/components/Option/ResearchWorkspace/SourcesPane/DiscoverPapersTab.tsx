@@ -164,22 +164,55 @@ export const DiscoverPapersTab: React.FC<DiscoverPapersTabProps> = ({
         : Array.isArray(payload?.items)
           ? payload.items
           : []
-      const normalized: DiscoveryPaperResult[] = items.map((item: any, idx: number) => ({
-        id: String(item.id ?? item.doi ?? item.arxiv_id ?? `paper-${idx}`),
-        title: String(item.title ?? "Untitled paper"),
-        authors: Array.isArray(item.authors)
-          ? item.authors.map((a: any) => (typeof a === "string" ? a : String(a?.name || ""))).filter(Boolean)
-          : [],
-        year: item.year ?? item.publication_year ?? null,
-        venue: item.venue ?? item.journal ?? null,
-        doi: item.doi ?? null,
-        arxiv_id: item.arxiv_id ?? null,
-        pmid: item.pmid ?? null,
-        url: item.url ?? item.landing_page_url ?? null,
-        pdf_url: item.pdf_url ?? item.open_access_pdf_url ?? null,
-        abstract: item.abstract ?? item.snippet ?? null,
-        source: item.source ?? item.source_id ?? null
-      }))
+      const extractYear = (value: unknown): number | string | null => {
+        if (typeof value === "number" && Number.isFinite(value)) return value
+        if (typeof value === "string") {
+          const match = value.match(/\b(19|20)\d{2}\b/)
+          if (match) return Number(match[0])
+        }
+        return null
+      }
+      const selectSafeOaCandidateUrl = (item: any): string | null => {
+        const candidates = Array.isArray(item?.oa_candidates) ? item.oa_candidates : []
+        const usable = candidates.filter(
+          (candidate: any) =>
+            candidate &&
+            typeof candidate.safe_url === "string" &&
+            candidate.safe_url.trim().length > 0
+        )
+        if (usable.length === 0) return null
+        if (typeof item?.recommended_candidate_id === "string") {
+          const recommended = usable.find(
+            (candidate: any) => candidate.candidate_id === item.recommended_candidate_id
+          )
+          if (recommended) return recommended.safe_url.trim()
+        }
+        const sorted = [...usable].sort((a: any, b: any) => {
+          const rankA = typeof a.rank === "number" ? a.rank : Number.MAX_SAFE_INTEGER
+          const rankB = typeof b.rank === "number" ? b.rank : Number.MAX_SAFE_INTEGER
+          return rankA - rankB
+        })
+        return sorted[0]?.safe_url?.trim() || null
+      }
+      const normalized: DiscoveryPaperResult[] = items.map((item: any, idx: number) => {
+        const oaSafeUrl = selectSafeOaCandidateUrl(item)
+        return {
+          id: String(item.result_id ?? item.id ?? item.doi ?? item.arxiv_id ?? `paper-${idx}`),
+          title: String(item.title ?? "Untitled paper"),
+          authors: Array.isArray(item.authors)
+            ? item.authors.map((a: any) => (typeof a === "string" ? a : String(a?.name || ""))).filter(Boolean)
+            : [],
+          year: item.year ?? item.publication_year ?? extractYear(item.published_at),
+          venue: item.venue ?? item.journal ?? item.safe_metadata?.venue ?? null,
+          doi: item.doi ?? null,
+          arxiv_id: item.arxiv_id ?? null,
+          pmid: item.pmid ?? null,
+          url: item.canonical_url ?? item.url ?? item.landing_page_url ?? null,
+          pdf_url: oaSafeUrl ?? item.pdf_url ?? item.open_access_pdf_url ?? null,
+          abstract: item.abstract ?? item.snippet ?? null,
+          source: item.primary_source_id ?? item.primary_provider ?? item.source ?? item.source_id ?? null
+        }
+      })
       setResults(normalized)
     } catch (err) {
       setError(
@@ -194,15 +227,14 @@ export const DiscoverPapersTab: React.FC<DiscoverPapersTabProps> = ({
 
   const ingestSinglePaper = async (paper: DiscoveryPaperResult): Promise<DiscoveredPaperCandidate | null> => {
     if (paper.arxiv_id) {
-      const res = await tldwClient.fetchWithAuth("/api/v1/paper-search/arxiv/ingest", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          arxiv_id: paper.arxiv_id,
-          perform_chunking: true,
-          generate_embeddings: true
-        })
+      const params = new URLSearchParams({
+        arxiv_id: paper.arxiv_id,
+        perform_chunking: "true"
       })
+      const res = await tldwClient.fetchWithAuth(
+        `/api/v1/paper-search/arxiv/ingest?${params.toString()}`,
+        { method: "POST" }
+      )
       if (res.ok) {
         const data = await res.json()
         const mediaId = extractMediaId(data)
@@ -219,15 +251,14 @@ export const DiscoverPapersTab: React.FC<DiscoverPapersTabProps> = ({
     }
 
     if (paper.doi) {
-      const res = await tldwClient.fetchWithAuth("/api/v1/paper-search/ingest/by-doi", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          doi: paper.doi,
-          perform_chunking: true,
-          generate_embeddings: true
-        })
+      const params = new URLSearchParams({
+        doi: paper.doi,
+        perform_chunking: "true"
       })
+      const res = await tldwClient.fetchWithAuth(
+        `/api/v1/paper-search/ingest/by-doi?${params.toString()}`,
+        { method: "POST" }
+      )
       if (res.ok) {
         const data = await res.json()
         const mediaId = extractMediaId(data)

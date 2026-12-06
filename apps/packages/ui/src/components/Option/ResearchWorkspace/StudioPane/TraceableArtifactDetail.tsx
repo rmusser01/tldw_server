@@ -313,21 +313,67 @@ export const TraceableArtifactDetail: React.FC<
     const nested =
       (dataRecord?.claimVerification as Record<string, unknown> | undefined) ||
       (dataRecord?.claim_verification as Record<string, unknown> | undefined) ||
+      (dataRecord?.verificationReport as Record<string, unknown> | undefined) ||
+      (dataRecord?.verification_report as Record<string, unknown> | undefined) ||
       null
     if (!nested && !producer?.claimsVerificationVerdict) return null
     const claimsList = Array.isArray(nested?.claims)
       ? (nested.claims as Array<Record<string, unknown>>)
       : []
-    const summary =
+    const summaryRecord =
       nested?.summary && typeof nested.summary === "object"
         ? (nested.summary as Record<string, unknown>)
+        : null
+    const readCount = (
+      primary: unknown,
+      fallback: unknown
+    ): number | undefined => {
+      if (typeof primary === "number" && Number.isFinite(primary)) return primary
+      if (typeof fallback === "number" && Number.isFinite(fallback)) return fallback
+      return undefined
+    }
+    const supportedCount = readCount(
+      summaryRecord?.supported ?? summaryRecord?.verified_count,
+      nested?.verified_count ?? nested?.supported
+    )
+    const baseRefuted = readCount(
+      summaryRecord?.refuted ?? summaryRecord?.refuted_count,
+      nested?.refuted_count ?? nested?.refuted
+    )
+    const extraErrorCounts = [
+      nested?.numerical_error_count,
+      nested?.misquoted_count,
+      nested?.hallucination_count
+    ].reduce<number>(
+      (acc, val) => (typeof val === "number" && Number.isFinite(val) ? acc + val : acc),
+      0
+    )
+    const refutedCount =
+      baseRefuted !== undefined
+        ? baseRefuted + extraErrorCounts
+        : extraErrorCounts > 0
+          ? extraErrorCounts
+          : undefined
+    const unverifiedCount = readCount(
+      summaryRecord?.nei ?? summaryRecord?.unverified_count,
+      nested?.unverified_count ?? nested?.nei
+    )
+    const summary =
+      supportedCount !== undefined ||
+      refutedCount !== undefined ||
+      unverifiedCount !== undefined
+        ? {
+            supported: supportedCount,
+            refuted: refutedCount,
+            nei: unverifiedCount
+          }
         : null
     const verdict =
       typeof nested?.verdict === "string"
         ? nested.verdict
         : typeof producer?.claimsVerificationVerdict === "string"
           ? producer.claimsVerificationVerdict
-          : claimsList.length > 0
+          : claimsList.length > 0 || summary !== null
             ? "checked"
             : null
     return { verdict, summary, claims: claimsList }
@@ -368,7 +414,7 @@ export const TraceableArtifactDetail: React.FC<
                   )}
                   {typeof rawClaimVerification.summary.refuted === "number" &&
                     rawClaimVerification.summary.refuted > 0 && (
-                      <span className="rounded-full bg-error/10 px-2 py-0.5 font-medium text-error">
+                      <span className="rounded-full bg-danger/10 px-2 py-0.5 font-medium text-danger">
                         {rawClaimVerification.summary.refuted}{" "}
                         {t("playground:studio.traceableArtifact.refuted", "refuted")}
                       </span>
@@ -402,10 +448,13 @@ export const TraceableArtifactDetail: React.FC<
                   const badgeTone = isSupported
                     ? "bg-success/10 text-success"
                     : isRefuted
-                      ? "bg-error/10 text-error"
+                      ? "bg-danger/10 text-danger"
                       : "bg-warn/10 text-warn"
                   const claimText = String(
-                    claimItem.text || claimItem.claim || `Claim ${index + 1}`
+                    claimItem.claim_text ||
+                      claimItem.text ||
+                      claimItem.claim ||
+                      `Claim ${index + 1}`
                   )
                   const rationale =
                     typeof claimItem.rationale === "string"

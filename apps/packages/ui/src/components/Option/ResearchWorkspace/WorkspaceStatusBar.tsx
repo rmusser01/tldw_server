@@ -118,8 +118,6 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
   const { t } = useTranslation(["playground", "common"])
   const connectionState = useConnectionStore((s) => s.state)
   const activeWorkspaceId = useWorkspaceStore((s) => s.workspaceId)
-  const deleteWorkspace = useWorkspaceStore((s) => s.deleteWorkspace)
-  const savedWorkspaces = useWorkspaceStore((s) => s.savedWorkspaces)
   const connection = deriveConnectionTone(connectionState, workspaceContextStatus)
   const connectionUxState: ConnectionUxState = deriveConnectionUxState(connectionState)
   const [storageModalOpen, setStorageModalOpen] = React.useState(false)
@@ -186,12 +184,6 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
         cancelText: t("common:cancel", "Cancel"),
         onOk: () => {
           try {
-            const existsInStore = savedWorkspaces.some(
-              (ws) => ws.id === item.workspaceId
-            )
-            if (existsInStore && typeof deleteWorkspace === "function") {
-              deleteWorkspace(item.workspaceId)
-            }
             localStorage.removeItem(item.key)
             setStorageRevision((rev) => rev + 1)
           } catch (err) {
@@ -200,7 +192,7 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
         }
       })
     },
-    [deleteWorkspace, savedWorkspaces, t]
+    [t]
   )
 
   const storageBar = React.useMemo(() => {

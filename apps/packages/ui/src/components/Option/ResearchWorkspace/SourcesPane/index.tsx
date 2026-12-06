@@ -1656,9 +1656,13 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
         (source) => source.id === targetSourceId
       )
       if (targetIndex >= 0) {
-        const targetScrollTop = targetIndex * SOURCE_VIRTUAL_ROW_HEIGHT
-        sourceListContainerRef.current.scrollTop = targetScrollTop
-        setSourceListScrollTop(targetScrollTop)
+        try {
+          sourceRowVirtualizer.scrollToIndex(targetIndex, { align: "center" })
+        } catch {
+          const targetScrollTop = targetIndex * 104
+          sourceListContainerRef.current.scrollTop = targetScrollTop
+          setSourceListScrollTop(targetScrollTop)
+        }
       }
     }
 
@@ -1668,7 +1672,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
         element.scrollIntoView({ behavior: smoothScrollBehavior(), block: "nearest" })
       }
       setHighlightedSourceId(targetSourceId)
-    }, 0)
+    }, 30)
 
     const highlightTimer = window.setTimeout(() => {
       setHighlightedSourceId((current) =>

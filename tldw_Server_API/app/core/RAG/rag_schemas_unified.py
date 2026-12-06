@@ -748,6 +748,11 @@ class UnifiedRAGRequest(BaseModel):
         description="Generate a structured JSON verification report in the response",
         example=False,
     )
+    answer_override: Optional[str] = Field(
+        default=None,
+        max_length=50000,
+        description="Existing answer text to verify via the claims stage when generation is disabled",
+    )
 
     # ========== DOC-RESEARCHER FEATURES ==========
     enable_dynamic_granularity: bool = Field(

@@ -2907,28 +2907,61 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
     return fallback
   })
 
+  const ragAdvancedOptionsRef = React.useRef(ragAdvancedOptions)
+  ragAdvancedOptionsRef.current = ragAdvancedOptions
+
+  const syncGroundingRagOptions = React.useCallback(
+    (nextMode: WorkspaceGroundingMode) => {
+      if (typeof setRagAdvancedOptions !== "function") return
+      const isStrict = nextMode === "strict"
+      const currentRaw = ragAdvancedOptionsRef.current
+      const current = isRecord(currentRaw) ? currentRaw : {}
+      const expectedNumeric = isStrict ? "academic" : "standard"
+      if (
+        current.enable_claims === isStrict &&
+        current.strict_extractive === isStrict &&
+        current.doc_only_verification === isStrict &&
+        current.numeric_precision_mode === expectedNumeric
+      ) {
+        return
+      }
+      setRagAdvancedOptions({
+        ...current,
+        enable_claims: isStrict,
+        strict_extractive: isStrict,
+        doc_only_verification: isStrict,
+        numeric_precision_mode: expectedNumeric
+      } as Record<string, unknown>)
+    },
+    [setRagAdvancedOptions]
+  )
+
   React.useEffect(() => {
     const fallback = resolveDefaultGroundingMode(
       workspaceNameForGrounding,
       workspaceTagForGrounding
     )
-    if (typeof window === "undefined") {
-      setGroundingModeState(fallback)
-      return
-    }
-    try {
-      const saved = window.localStorage.getItem(
-        `${GROUNDING_MODE_STORAGE_PREFIX}${workspaceId || "local"}`
-      )
-      if (saved === "strict" || saved === "fast") {
-        setGroundingModeState(saved)
-        return
+    let resolved: WorkspaceGroundingMode = fallback
+    if (typeof window !== "undefined") {
+      try {
+        const saved = window.localStorage.getItem(
+          `${GROUNDING_MODE_STORAGE_PREFIX}${workspaceId || "local"}`
+        )
+        if (saved === "strict" || saved === "fast") {
+          resolved = saved
+        }
+      } catch {
+        // ignore storage errors
       }
-    } catch {
-      // ignore storage errors
     }
-    setGroundingModeState(fallback)
-  }, [workspaceId, workspaceNameForGrounding, workspaceTagForGrounding])
+    setGroundingModeState(resolved)
+    syncGroundingRagOptions(resolved)
+  }, [
+    syncGroundingRagOptions,
+    workspaceId,
+    workspaceNameForGrounding,
+    workspaceTagForGrounding
+  ])
 
   const setGroundingMode = React.useCallback(
     (nextMode: WorkspaceGroundingMode) => {
@@ -2941,13 +2974,9 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
       } catch {
         // ignore storage errors
       }
-      setRagAdvancedOptions({
-        ...ragAdvancedOptions,
-        enable_claims: nextMode === "strict",
-        strict_extractive: nextMode === "strict"
-      } as Record<string, unknown>)
+      syncGroundingRagOptions(nextMode)
     },
-    [ragAdvancedOptions, setRagAdvancedOptions, workspaceId]
+    [syncGroundingRagOptions, workspaceId]
   )
 
   const [evidenceDrawerOpen, setEvidenceDrawerOpen] = React.useState(false)
@@ -2974,39 +3003,79 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
         const mediaIds = queryableSelectedSources.map((s) => s.mediaId)
         const response = await tldwClient.ragSearch(questionText || answerText.slice(0, 240), {
           sources: ["media_db"],
-          media_ids: mediaIds,
+          include_media_ids: mediaIds,
           enable_claims: true,
-          doc_only_mode: true,
+          doc_only_verification: true,
           numeric_precision_mode: "academic",
           enable_generation: false,
           answer_override: answerText
         } as Record<string, unknown>)
-        const claimsPayload = Array.isArray((response as any)?.claims)
-          ? ((response as any).claims as Array<Record<string, unknown>>)
-          : []
+        const metadata = isRecord((response as any)?.metadata)
+          ? ((response as any).metadata as Record<string, unknown>)
+          : {}
+        const verificationReport = isRecord((response as any)?.verification_report)
+          ? ((response as any).verification_report as Record<string, unknown>)
+          : isRecord(metadata.verification_report)
+            ? (metadata.verification_report as Record<string, unknown>)
+            : null
+        const rawClaims = Array.isArray((response as any)?.claims)
+          ? (response as any).claims
+          : Array.isArray(metadata.claims)
+            ? metadata.claims
+            : Array.isArray(verificationReport?.claims)
+              ? verificationReport.claims
+              : []
+        const claimsPayload = rawClaims as Array<Record<string, unknown>>
         const summary = ((response as any)?.claim_summary ||
           (response as any)?.claims_summary ||
+          (response as any)?.factuality ||
+          metadata.factuality ||
+          verificationReport ||
           (response as any)?.summary ||
           {}) as Record<string, unknown>
         const normalizedClaims = claimsPayload.map((item) => ({
-          text: String(item.text || item.claim || ""),
+          text: String(item.claim_text || item.text || item.claim || ""),
           status: String(item.status || item.label || "unverified").toLowerCase(),
           rationale: typeof item.rationale === "string" ? item.rationale : undefined
         }))
         const supported =
           typeof summary.supported === "number"
             ? summary.supported
-            : normalizedClaims.filter((c) => c.status === "verified" || c.status === "supported").length
+            : typeof summary.verified_count === "number"
+              ? summary.verified_count
+              : normalizedClaims.filter((c) => c.status === "verified" || c.status === "supported").length
         const refuted =
           typeof summary.refuted === "number"
             ? summary.refuted
-            : normalizedClaims.filter((c) =>
-                ["refuted", "numerical_error", "misquoted", "hallucination"].includes(c.status)
-              ).length
+            : typeof summary.refuted_count === "number"
+              ? summary.refuted_count
+              : normalizedClaims.filter((c) =>
+                  ["refuted", "numerical_error", "misquoted", "hallucination"].includes(c.status)
+                ).length
         const unverified =
           typeof summary.nei === "number"
             ? summary.nei
-            : Math.max(0, normalizedClaims.length - supported - refuted)
+            : typeof summary.unverified_count === "number"
+              ? summary.unverified_count
+              : Math.max(0, normalizedClaims.length - supported - refuted)
+        const totalChecked = normalizedClaims.length + supported + refuted + unverified
+        if (totalChecked === 0) {
+          setInlineClaimChecks((prev) => ({
+            ...prev,
+            [messageKey]: {
+              status: "error",
+              supported: 0,
+              refuted: 0,
+              unverified: 0,
+              claims: [],
+              error: t(
+                "playground:chat.claimVerifyNoClaims",
+                "No verifiable claims were returned for this answer."
+              )
+            }
+          }))
+          return
+        }
         setInlineClaimChecks((prev) => ({
           ...prev,
           [messageKey]: {
@@ -3633,7 +3702,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                                       data-testid={`chat-claim-verified-badge-${idx}`}
                                       className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
                                         check.refuted > 0
-                                          ? "bg-error/10 text-error"
+                                          ? "bg-danger/10 text-danger"
                                           : check.supported > 0
                                             ? "bg-success/10 text-success"
                                             : "bg-warn/10 text-warn"
@@ -3650,7 +3719,7 @@ export const ChatPane: React.FC<ChatPaneProps> = ({
                                     </span>
                                   )
                                 }
-                                if (diagnostics?.faithfulnessScore !== null && diagnostics?.faithfulnessScore !== undefined) {
+                                if (diagnostics?.claimsVerified === true) {
                                   return (
                                     <span className="inline-flex items-center gap-1 rounded-full bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success">
                                       <ShieldCheck className="h-3 w-3" aria-hidden="true" />
