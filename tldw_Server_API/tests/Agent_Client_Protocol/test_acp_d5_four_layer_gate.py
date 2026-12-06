@@ -238,9 +238,12 @@ async def test_d5_four_layer_real_go_binary_concurrency_0ws_parking_rest_exact_g
         encoding="utf-8",
     )
 
+    from tldw_Server_API.app.core.Agent_Client_Protocol import config as acp_config
+    from tldw_Server_API.app.core.Agent_Client_Protocol import runner_client as acp_runner_mod
+
     store = ACPSessionStore(db=ACPSessionsDB(db_path=str(tmp_path / "sessions.db")))
-    monkeypatch.setattr(admin_acp_sessions_service, "get_acp_session_store", AsyncMock(return_value=store))
-    monkeypatch.setattr(endpoints, "get_acp_session_store", AsyncMock(return_value=store))
+    monkeypatch.setattr(admin_acp_sessions_service, "_store", store)
+    monkeypatch.setattr(acp_config, "load_acp_sandbox_config", lambda: SimpleNamespace(enabled=False))
 
     runner = ACPRunnerClient(
         ACPRunnerConfig(
@@ -251,8 +254,7 @@ async def test_d5_four_layer_real_go_binary_concurrency_0ws_parking_rest_exact_g
             startup_timeout_sec=10.0,
         )
     )
-    monkeypatch.setattr(endpoints, "get_runner_client", AsyncMock(return_value=runner))
-    monkeypatch.setattr(endpoints, "_acp_enforce_control_rate_limit", lambda **_kw: None)
+    monkeypatch.setattr(acp_runner_mod, "_runner_client", runner)
 
     await runner.start()
     try:

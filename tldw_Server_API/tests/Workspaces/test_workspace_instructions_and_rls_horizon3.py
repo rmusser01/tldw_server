@@ -89,15 +89,22 @@ async def test_acp_session_new_rejects_closing_workspace_per_adr_050(
                 (ws_id,),
             )
 
+        from tldw_Server_API.app.core.Agent_Client_Protocol import config as acp_config
+        from tldw_Server_API.app.core.Agent_Client_Protocol import runner_client as acp_runner_mod
+        from tldw_Server_API.app.core.Character_Chat import chacha_db_provider
+        from tldw_Server_API.app.services import admin_acp_sessions_service
+
         fake_store = SimpleNamespace(check_session_quota=AsyncMock(return_value=None))
-        monkeypatch.setattr(acp_endpoints, "get_acp_session_store", AsyncMock(return_value=fake_store))
+        monkeypatch.setattr(admin_acp_sessions_service, "_store", fake_store)
         monkeypatch.setattr(
-            acp_endpoints,
-            "_get_chacha_db_for_acp_user",
-            lambda _user: db,
+            chacha_db_provider,
+            "create_and_prepare_chacha_db",
+            lambda **_kw: db,
         )
         runner_mock = AsyncMock()
-        monkeypatch.setattr(acp_endpoints, "get_runner_client", AsyncMock(return_value=runner_mock))
+        runner_mock.is_running = True
+        monkeypatch.setattr(acp_config, "load_acp_sandbox_config", lambda: SimpleNamespace(enabled=False))
+        monkeypatch.setattr(acp_runner_mod, "_runner_client", runner_mock)
 
         payload = acp_endpoints.ACPSessionNewRequest(
             cwd=str(tmp_path),

@@ -98,16 +98,21 @@ async def test_ask_user_enforces_zero_silent_preselection_and_attempt_fencing() 
 
 @pytest.mark.asyncio
 async def test_steer_redirect_dispatch_hold_and_plan_endpoints(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tldw_Server_API.app.core.Agent_Client_Protocol import config as acp_config
+    from tldw_Server_API.app.core.Agent_Client_Protocol import runner_client
+
     hub = get_acp_interactive_control_hub()
     hub.clear_session("s-h32")
 
     fake_client = SimpleNamespace(
+        is_running=True,
         verify_session_access=AsyncMock(return_value=True),
         agent_capabilities={"fs": True},
         _broadcast_to_session=AsyncMock(),
         get_active_attempt_snapshot=lambda _sid: {"attempt_id": "att-9", "generation": 3},
     )
-    monkeypatch.setattr(endpoints, "get_runner_client", AsyncMock(return_value=fake_client))
+    monkeypatch.setattr(acp_config, "load_acp_sandbox_config", lambda: SimpleNamespace(enabled=False))
+    monkeypatch.setattr(runner_client, "_runner_client", fake_client)
     user = SimpleNamespace(id=1, username="tester")
 
     # Plan update distinct from model thinking
@@ -256,3 +261,164 @@ async def test_run_hooks_refusal_and_ssrf_guarded_webhook_delivery() -> None:
     )
     assert ssrf_report.delivered is False
     assert ssrf_report.blocked_by_ssrf is True
+
+
+@pytest.mark.asyncio
+async def test_steer_redirect_forward_pre_tool_hook_and_command_id_idempotency(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.api.v1.endpoints import agent_client_protocol as endpoints
+    from tldw_Server_API.app.api.v1.schemas.agent_client_protocol import ACPSteerDirectiveRequest
+    from tldw_Server_API.app.core.Agent_Client_Protocol import config as acp_config
+    from tldw_Server_API.app.core.Agent_Client_Protocol import runner_client as acp_runner_mod
+    from tldw_Server_API.app.core.Agent_Client_Protocol.config import ACPRunnerConfig
+    from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
+        get_acp_interactive_control_hub,
+    )
+    from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import (
+        ACPRunnerClient,
+        ActivePrompt,
+    )
+    from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import ACPMessage, ACPResponseError
+    from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
+    from tldw_Server_API.app.services import admin_acp_sessions_service
+    from tldw_Server_API.app.services.acp_runtime_policy_service import ACPRuntimePolicySnapshot
+    from tldw_Server_API.app.services.admin_acp_sessions_service import ACPSessionStore
+
+    # 1) Steer & Redirect forward to live runner client via forward_session_control
+    forwarded_calls: list[dict] = []
+
+    class FakeForwardingClient:
+        is_running = True
+
+        async def verify_session_access(self, _session_id: str, _user_id: int) -> bool:
+            return True
+
+        async def forward_session_control(self, session_id: str, **kwargs):
+            forwarded_calls.append({"session_id": session_id, **kwargs})
+            return {"forwarded": True, "delivery": "runner_rpc", "result": {"accepted": True}}
+
+    monkeypatch.setattr(acp_config, "load_acp_sandbox_config", lambda: SimpleNamespace(enabled=False))
+    monkeypatch.setattr(acp_runner_mod, "_runner_client", FakeForwardingClient())
+
+    steer_resp = await endpoints.acp_session_steer(
+        session_id="sess-ctrl-1",
+        payload=ACPSteerDirectiveRequest(content="focus on unit tests", attempt_id="att-1", generation=2),
+        user=SimpleNamespace(id=1, username="tester"),
+    )
+    assert steer_resp["forwarded"] is True
+    assert steer_resp["delivery"] == "runner_rpc"
+    assert steer_resp["directive"]["consumed"] is True
+
+    redirect_resp = await endpoints.acp_session_redirect(
+        session_id="sess-ctrl-1",
+        payload=ACPSteerDirectiveRequest(content="switch to backend fix", attempt_id="att-1", generation=2),
+        user=SimpleNamespace(id=1, username="tester"),
+    )
+    assert redirect_resp["forwarded"] is True
+    assert len(forwarded_calls) == 2
+    assert [c["mode"] for c in forwarded_calls] == ["steer", "redirect"]
+
+    # 2) pre_tool hook wired into ACPRunnerClient._handle_request refuses disallowed tool call
+    hub = get_acp_interactive_control_hub()
+    hub.clear_session("sess-hook-live")
+
+    async def block_shell(payload: dict) -> HookEvaluationResult:
+        if payload.get("tool_name") == "shell/exec":
+            return HookEvaluationResult(allowed=False, refusal_reason="blocked_by_hook")
+        return HookEvaluationResult(allowed=True)
+
+    hub.register_hook("sess-hook-live", phase="pre_tool", name="no-shell", callback=block_shell)
+    runner = ACPRunnerClient(ACPRunnerConfig(command="noop", args=[]))
+    runner._active_prompts["sess-hook-live"] = ActivePrompt(attempt_id="att-h1", generation=1)
+    snap = ACPRuntimePolicySnapshot(
+        session_id="sess-hook-live",
+        user_id=1,
+        policy_snapshot_version="1",
+        policy_snapshot_fingerprint="fp-h1",
+        policy_snapshot_refreshed_at="2026-12-06T00:00:00Z",
+        resolved_policy_document={"allowed_tools": ["shell/exec"], "approval_mode": "auto"},
+    )
+    monkeypatch.setattr(runner, "_get_runtime_policy_snapshot", AsyncMock(return_value=snap))
+    monkeypatch.setattr(runner, "check_permission_governance", AsyncMock(return_value={"action": "allow"}))
+    hook_res = await runner._handle_request(
+        ACPMessage(
+            jsonrpc="2.0",
+            id=42,
+            method="session/request_permission",
+            params={"sessionId": "sess-hook-live", "tool": {"name": "shell/exec", "input": {"cmd": "id"}}},
+        )
+    )
+    assert hook_res.result["outcome"]["outcome"] == "denied"
+    assert hook_res.result["outcome"]["deny_reason"] == "hook_refused"
+    hub.clear_session("sess-hook-live")
+
+    # 3) _execute_acp_prompt checks command_id & busy BEFORE inserting attempt rows and syncs generation
+    db = ACPSessionsDB(db_path=str(tmp_path / "acp_idem.db"))
+    store = ACPSessionStore(db=db)
+    await store.register_session("sess-idem", user_id=1, agent_type="agent_a", cwd=str(tmp_path))
+    monkeypatch.setattr(admin_acp_sessions_service, "_store", store)
+
+    seen_prompts: list[dict] = []
+
+    class FakePromptClient:
+        def __init__(self) -> None:
+            self.busy = False
+
+        async def check_prompt_governance(self, *_args, **_kwargs):
+            return {"action": "allow", "rollout_mode": "off"}
+
+        def get_active_attempt_snapshot(self, session_id: str):
+            return {"attempt_id": "att-active", "generation": 1} if self.busy else None
+
+        async def prompt(self, session_id: str, prompt, *, on_native_text=None, attempt_id=None, command_id=None, generation=None):
+            seen_prompts.append({"attempt_id": attempt_id, "command_id": command_id, "generation": generation})
+            return {"stopReason": "end_turn"}
+
+    fake_prompt_client = FakePromptClient()
+    await endpoints._execute_acp_prompt(
+        client=fake_prompt_client,
+        session_id="sess-idem",
+        prompt=[{"type": "text", "text": "hello"}],
+        user_id=1,
+        require_access_check=False,
+        command_id="cmd-unique-1",
+    )
+    assert len(seen_prompts) == 1
+    assert seen_prompts[0]["generation"] == 1
+    assert len(db.list_session_attempts("sess-idem")) == 1
+
+    # Duplicate command_id returns 409 duplicate_command_id WITHOUT dispatching or creating extra rows
+    with pytest.raises(HTTPException) as dup_exc:
+        await endpoints._execute_acp_prompt(
+            client=fake_prompt_client,
+            session_id="sess-idem",
+            prompt=[{"type": "text", "text": "hello retry"}],
+            user_id=1,
+            require_access_check=False,
+            command_id="cmd-unique-1",
+        )
+    assert dup_exc.value.status_code == 409
+    assert dup_exc.value.detail["code"] == "duplicate_command_id"
+    assert len(seen_prompts) == 1
+    assert len(db.list_session_attempts("sess-idem")) == 1
+
+    # Active busy prompt raises ACPResponseError WITHOUT inserting bogus session_attempts rows
+    fake_prompt_client.busy = True
+    with pytest.raises(ACPResponseError, match="already active"):
+        await endpoints._execute_acp_prompt(
+            client=fake_prompt_client,
+            session_id="sess-idem",
+            prompt=[{"type": "text", "text": "busy prompt"}],
+            user_id=1,
+            require_access_check=False,
+            command_id="cmd-busy-2",
+        )
+    assert len(db.list_session_attempts("sess-idem")) == 1
+    db.close()

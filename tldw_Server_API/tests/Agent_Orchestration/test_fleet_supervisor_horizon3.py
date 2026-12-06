@@ -152,3 +152,96 @@ async def test_fleet_concurrent_spawn_cancel_isolation_consent_and_single_delive
         )
     assert budget_exc.value.code == "fleet_budget_exceeded"
     orch_db.close()
+
+
+@pytest.mark.asyncio
+async def test_fleet_spawn_429_cleans_up_orphaned_worktree(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.api.v1.endpoints import agent_orchestration as orch_ep
+    from tldw_Server_API.app.core.Agent_Orchestration import db_factory as orch_db_factory
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+    from tldw_Server_API.app.core.Workspaces.subagent_worktree_service import SubagentWorktreeService
+
+    repo_dir = tmp_path / "fleet_repo"
+    repo_dir.mkdir()
+    for args in (
+        ["init"],
+        ["config", "user.email", "fleet@example.com"],
+        ["config", "user.name", "Fleet Test"],
+    ):
+        subprocess.run(["git", *args], cwd=str(repo_dir), check=True, capture_output=True)
+    (repo_dir / "README.md").write_text("fleet\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=str(repo_dir), check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo_dir), check=True, capture_output=True)
+
+    orch_dir = tmp_path / "orch_429"
+    orch_dir.mkdir()
+    orch_db = OrchestrationDB(user_id=7, db_dir=str(orch_dir))
+    chacha_db = CharactersRAGDB(db_path=str(tmp_path / "chacha_429.db"), client_id="test_client")
+    ws = chacha_db.workspace_store.upsert_workspace("ws-fleet-429", "Fleet 429")
+    chacha_db.workspace_store.upsert_workspace_primary_root(
+        ws["id"],
+        {
+            "root_id": "root-fleet",
+            "backend": "host_local",
+            "absolute_root": str(repo_dir),
+            "display_name": "fleet_repo",
+            "root_state": "ready",
+        },
+    )
+
+    monkeypatch.setattr(orch_db_factory, "get_orchestration_db", lambda _uid: orch_db)
+    fake_user = SimpleNamespace(id=7, id_int=7, username="tester")
+
+    # Fill max_concurrent_children=1 first without worktree
+    first = await orch_ep.spawn_fleet_child(
+        parent_session_id="acp-parent-429",
+        payload=orch_ep.FleetSpawnChildRequest(
+            label="First child",
+            max_concurrent_children=1,
+            use_worktree=False,
+        ),
+        user=fake_user,
+        canonical_db=chacha_db,
+    )
+    assert first["child"]["status"] == "running"
+
+    # Second spawn requests a worktree but hits 429 fleet concurrency cap -> worktree MUST be cleaned up!
+    with pytest.raises(HTTPException) as cap_exc:
+        await orch_ep.spawn_fleet_child(
+            parent_session_id="acp-parent-429",
+            payload=orch_ep.FleetSpawnChildRequest(
+                label="Over-cap worktree child",
+                max_concurrent_children=1,
+                use_worktree=True,
+                workspace_id=ws["id"],
+            ),
+            user=fake_user,
+            canonical_db=chacha_db,
+        )
+    assert cap_exc.value.status_code == 429
+    assert cap_exc.value.detail["code"] == "fleet_concurrency_limit"
+
+    wt_svc = SubagentWorktreeService(user_id=7, orchestration_db=orch_db)
+    worktrees = wt_svc.list_worktrees(workspace_id=ws["id"])
+    assert len(worktrees) == 1
+    assert worktrees[0]["status"] == "discarded"
+    assert not Path(worktrees[0]["worktree_path"]).exists()
+    branches = subprocess.run(
+        ["git", "branch", "--list"],
+        cwd=str(repo_dir),
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert "tldw-subagent/" not in branches
+
+    orch_db.close()
+    chacha_db.close_connection()

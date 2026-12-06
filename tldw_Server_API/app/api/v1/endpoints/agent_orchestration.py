@@ -2395,9 +2395,10 @@ async def spawn_fleet_child(
 ) -> dict[str, Any]:
     """Spawn an isolated child subagent run with optional survivor Git worktree."""
     uid = _user_id_int(user)
-    db = get_orchestration_db(uid)
+    db = _db_factory.get_orchestration_db(uid)
     svc = FleetSupervisorService(user_id=uid, orchestration_db=db)
     worktree_info: dict[str, Any] | None = None
+    worktree_root_raw: str | None = None
     resolved_child_session = payload.child_session_id
 
     if payload.use_worktree:
@@ -2406,7 +2407,8 @@ async def spawn_fleet_child(
                 status_code=400,
                 detail={"code": "workspace_id_required", "message": "workspace_id is required when use_worktree is true."},
             )
-        ws = canonical_db.get_workspace(payload.workspace_id)
+        ws_store = getattr(canonical_db, "workspace_store", canonical_db)
+        ws = ws_store.get_workspace(payload.workspace_id)
         if not ws:
             raise HTTPException(status_code=404, detail="Workspace not found")
         if bool(ws.get("native_chat_admission_closed")) or bool(ws.get("deleted")):
@@ -2414,7 +2416,7 @@ async def spawn_fleet_child(
                 status_code=409,
                 detail={"code": "workspace_closing", "message": "Workspace is closing."},
             )
-        root = canonical_db.get_workspace_primary_root(payload.workspace_id)
+        root = ws_store.get_workspace_primary_root(payload.workspace_id)
         root_raw = str((root or {}).get("absolute_root") or (root or {}).get("host_path") or "").strip()
         if not root_raw:
             raise HTTPException(
@@ -2434,11 +2436,30 @@ async def spawn_fleet_child(
                     child_session_id=resolved_child_session,
                 )
             )
+            worktree_root_raw = root_raw
         except WorktreeConflictError as exc:
             raise HTTPException(
                 status_code=409,
                 detail={"code": exc.code, "message": exc.message},
             ) from exc
+
+    async def _cleanup_orphan_worktree() -> None:
+        if not worktree_info or not worktree_root_raw or not payload.workspace_id:
+            return
+        wt_id = str(worktree_info.get("worktree_id") or "").strip()
+        if not wt_id:
+            return
+        cleanup_svc = SubagentWorktreeService(user_id=uid, orchestration_db=db)
+        try:
+            await _run_sync(
+                lambda: cleanup_svc.discard_worktree(
+                    worktree_id=wt_id,
+                    repo_root=worktree_root_raw,
+                    workspace_id=payload.workspace_id,
+                )
+            )
+        except Exception as cleanup_exc:
+            logger.warning("Failed to clean up orphaned fleet worktree {}: {}", wt_id, cleanup_exc)
 
     try:
         child = await _run_sync(
@@ -2454,10 +2475,14 @@ async def spawn_fleet_child(
             )
         )
     except FleetPolicyError as exc:
+        await _cleanup_orphan_worktree()
         raise HTTPException(
             status_code=exc.status_code,
             detail={"code": exc.code, "message": exc.message},
         ) from exc
+    except Exception:
+        await _cleanup_orphan_worktree()
+        raise
     return {"child": child, "worktree": worktree_info}
 
 
@@ -2472,7 +2497,7 @@ async def list_fleet_children(
     user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     uid = _user_id_int(user)
-    svc = FleetSupervisorService(user_id=uid, orchestration_db=get_orchestration_db(uid))
+    svc = FleetSupervisorService(user_id=uid, orchestration_db=_db_factory.get_orchestration_db(uid))
     return await _run_sync(lambda: svc.list_children(parent_session_id=parent_session_id))
 
 
@@ -2489,7 +2514,7 @@ async def cancel_fleet_child(
     user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     uid = _user_id_int(user)
-    svc = FleetSupervisorService(user_id=uid, orchestration_db=get_orchestration_db(uid))
+    svc = FleetSupervisorService(user_id=uid, orchestration_db=_db_factory.get_orchestration_db(uid))
     try:
         child, mailbox_entry, created = await _run_sync(
             lambda: svc.cancel_child(
@@ -2518,7 +2543,7 @@ async def steer_fleet_child(
     user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     uid = _user_id_int(user)
-    svc = FleetSupervisorService(user_id=uid, orchestration_db=get_orchestration_db(uid))
+    svc = FleetSupervisorService(user_id=uid, orchestration_db=_db_factory.get_orchestration_db(uid))
     try:
         return await _run_sync(
             lambda: svc.steer_child(
@@ -2545,7 +2570,7 @@ async def follow_up_fleet_child(
     user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     uid = _user_id_int(user)
-    svc = FleetSupervisorService(user_id=uid, orchestration_db=get_orchestration_db(uid))
+    svc = FleetSupervisorService(user_id=uid, orchestration_db=_db_factory.get_orchestration_db(uid))
     try:
         return await _run_sync(
             lambda: svc.steer_child(
@@ -2572,7 +2597,7 @@ async def complete_fleet_child(
     user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     uid = _user_id_int(user)
-    svc = FleetSupervisorService(user_id=uid, orchestration_db=get_orchestration_db(uid))
+    svc = FleetSupervisorService(user_id=uid, orchestration_db=_db_factory.get_orchestration_db(uid))
     try:
         child, mailbox_entry, created = await _run_sync(
             lambda: svc.complete_child(
@@ -2602,7 +2627,7 @@ async def list_fleet_mailbox(
     user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     uid = _user_id_int(user)
-    svc = FleetSupervisorService(user_id=uid, orchestration_db=get_orchestration_db(uid))
+    svc = FleetSupervisorService(user_id=uid, orchestration_db=_db_factory.get_orchestration_db(uid))
     items = await _run_sync(
         lambda: svc.list_mailbox(parent_session_id=parent_session_id, include_acked=include_acked)
     )
@@ -2621,7 +2646,7 @@ async def ack_fleet_mailbox_message(
     user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     uid = _user_id_int(user)
-    svc = FleetSupervisorService(user_id=uid, orchestration_db=get_orchestration_db(uid))
+    svc = FleetSupervisorService(user_id=uid, orchestration_db=_db_factory.get_orchestration_db(uid))
     try:
         return await _run_sync(
             lambda: svc.ack_mailbox(parent_session_id=parent_session_id, message_id=message_id)

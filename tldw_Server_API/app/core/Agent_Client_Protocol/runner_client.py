@@ -324,6 +324,75 @@ class SessionWebSocketRegistry:
     exact_approved_hashes: set[str] = field(default_factory=set)
 
 
+    # At most one send in progress plus this many queued events per subscriber.
+    delivery_limit = 64
+    senders: dict[Callable, SessionWebSocketSender] = field(default_factory=dict)
+    retiring: set[asyncio.Task[None]] = field(default_factory=set)
+
+    def sender_for(self, callback: Callable) -> SessionWebSocketSender:
+        if callback not in self.senders:
+            self.senders[callback] = SessionWebSocketSender(self, callback)
+        return self.senders[callback]
+
+    def remove(self, callback: Callable) -> asyncio.Task[None] | None:
+        """Detach one subscriber and settle decisions if no reviewer remains."""
+        self.websockets.discard(callback)
+        sender = self.senders.pop(callback, None)
+        task = sender.worker if sender is not None else None
+        if sender is not None:
+            sender.queue.clear()
+        if task is not None and task is not asyncio.current_task():
+            self.retiring.add(task)
+            task.add_done_callback(self.retiring.discard)
+            task.cancel()
+        if not self.websockets:
+            for pending in self.pending_permissions.values():
+                if pending.future is not None and not pending.future.done():
+                    pending.future.set_result({"outcome": "cancelled"})
+            self.pending_permissions.clear()
+        return task
+
+
+@dataclass
+class SessionWebSocketSender:
+    """One FIFO for runner broadcasts and direct replies to this connection."""
+
+    registry: SessionWebSocketRegistry
+    callback: Callable[[dict[str, Any]], Coroutine[Any, Any, None]]
+    queue: deque[dict[str, Any]] = field(default_factory=deque)
+    worker: asyncio.Task[None] | None = None
+    failed: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def enqueue(self, message: dict[str, Any]) -> bool:
+        if self.registry.senders.get(self.callback) is not self:
+            return False
+        if len(self.queue) >= self.registry.delivery_limit:
+            logger.warning("Removing slow ACP subscriber for session {}", self.registry.session_id)
+            self.failed.set()
+            self.registry.remove(self.callback)
+            return False
+        self.queue.append(message)
+        if self.worker is None:
+            self.worker = asyncio.create_task(self._deliver())
+        return True
+
+    async def send_json(self, message: dict[str, Any]) -> None:
+        if not self.enqueue(message):
+            raise ConnectionError("ACP WebSocket subscription closed")
+
+    async def _deliver(self) -> None:
+        try:
+            while self.queue:
+                await self.callback(self.queue.popleft())
+        except Exception as exc:
+            logger.warning("ACP WebSocket send failed for session {}: {}", self.registry.session_id, type(exc).__name__)
+            self.failed.set()
+            if self.registry.senders.get(self.callback) is self:
+                self.registry.remove(self.callback)
+        finally:
+            self.worker = None
+
+
 def _pending_permission_to_metadata(pending: PendingPermission | None) -> dict[str, Any]:
     if pending is None:
         return {}
@@ -401,10 +470,116 @@ class ACPRuntimePolicySupportMixin:
         registry.exact_approved_hashes.clear()
         return {"revoked_tiers": tiers, "revoked_exact_grants": exacts}
 
+    async def register_websocket(
+        self,
+        session_id: str,
+        send_callback: Callable[[dict[str, Any]], Coroutine[Any, Any, None]],
+    ) -> SessionWebSocketSender:
+        """Register a connection and return its ordered channel for direct replies."""
+        async with self._ws_registry_lock:
+            if session_id not in self._ws_registry:
+                self._ws_registry[session_id] = SessionWebSocketRegistry(session_id=session_id)
+            self._ws_registry[session_id].websockets.add(send_callback)
+            return self._ws_registry[session_id].sender_for(send_callback)
+
+    async def unregister_websocket(
+        self,
+        session_id: str,
+        send_callback: Callable[[dict[str, Any]], Coroutine[Any, Any, None]],
+    ) -> None:
+        """Unregister a WebSocket send callback for a session."""
+        async with self._ws_registry_lock:
+            registry = self._ws_registry.get(session_id)
+            task = registry.remove(send_callback) if registry is not None else None
+        if task is not None and task is not asyncio.current_task():
+            await asyncio.gather(task, return_exceptions=True)
+
+    def has_websocket_connections(self, session_id: str) -> bool:
+        """Check if a session has any active WebSocket connections."""
+        registry = self._ws_registry.get(session_id)
+        return registry is not None and len(registry.websockets) > 0
+
+    async def _broadcast_to_session(self, session_id: str, message: dict[str, Any]) -> None:
+        registry = self._ws_registry.get(session_id)
+        if registry is not None:
+            for callback in tuple(registry.websockets):
+                registry.sender_for(callback).enqueue(message)
+
+    async def _close_session_websockets(self, session_id: str) -> None:
+        registry = self._ws_registry.pop(session_id, None)
+        if registry is not None:
+            for callback in tuple(registry.websockets):
+                registry.remove(callback)
+            await asyncio.gather(*registry.retiring, return_exceptions=True)
+
     async def _get_acp_session_store(self) -> Any:
         from tldw_Server_API.app.services.admin_acp_sessions_service import get_acp_session_store
 
         return await get_acp_session_store()
+
+    async def _persist_pending_decision(
+        self,
+        *,
+        request_id: str,
+        session_id: str,
+        attempt_id: str | None,
+        generation: int,
+        decision_kind: str,
+        tool_name: str | None,
+        payload: dict[str, Any],
+        expires_at: str | None = None,
+    ) -> None:
+        try:
+            store = await self._get_acp_session_store()
+            db = getattr(store, "_db", None)
+            if db is not None and hasattr(db, "upsert_pending_decision"):
+                db.upsert_pending_decision(
+                    request_id=request_id,
+                    session_id=session_id,
+                    attempt_id=attempt_id,
+                    generation=int(generation),
+                    decision_kind=decision_kind,
+                    tool_name=tool_name,
+                    payload=payload,
+                    expires_at=expires_at,
+                )
+        except Exception:
+            pass
+
+    async def _resolve_persisted_decision(self, request_id: str, *, status: str) -> None:
+        try:
+            store = await self._get_acp_session_store()
+            db = getattr(store, "_db", None)
+            if db is not None and hasattr(db, "resolve_pending_decision"):
+                db.resolve_pending_decision(request_id, status=status)
+        except Exception:
+            pass
+
+    async def _evaluate_tool_hooks(
+        self,
+        session_id: str,
+        *,
+        phase: str,
+        tool_name: str,
+        tool_arguments: dict[str, Any],
+        outcome: dict[str, Any] | None = None,
+    ) -> Any:
+        from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
+            get_acp_interactive_control_hub,
+        )
+
+        payload: dict[str, Any] = {
+            "session_id": session_id,
+            "tool_name": tool_name,
+            "tool_arguments": tool_arguments,
+        }
+        if outcome is not None:
+            payload["outcome"] = outcome
+        return await get_acp_interactive_control_hub().evaluate_hooks(
+            session_id,
+            phase=phase,
+            payload=payload,
+        )
 
     async def _refresh_runtime_policy_snapshot(
         self,
@@ -1012,15 +1187,17 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
         on_native_text: Callable[[str], None] | None = None,
         attempt_id: str | None = None,
         command_id: str | None = None,
+        generation: int | None = None,
     ) -> dict[str, Any]:
         if session_id in self._active_prompts:
             raise ACPResponseError("A prompt is already active for this session")
         wire_prompt = normalize_prompt_content(prompt)
-        generation = self._session_generations.get(session_id, 0) + 1
-        self._session_generations[session_id] = generation
+        next_local = self._session_generations.get(session_id, 0) + 1
+        resolved_gen = max(next_local, int(generation)) if generation is not None and int(generation) > 0 else next_local
+        self._session_generations[session_id] = resolved_gen
         operation = ActivePrompt(
             attempt_id=attempt_id or f"att_{uuid.uuid4().hex[:16]}",
-            generation=generation,
+            generation=resolved_gen,
             command_id=command_id,
             on_native_text=on_native_text,
         )
@@ -1084,28 +1261,21 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
         if operation.stop_task is not None:
             await asyncio.gather(operation.stop_task, return_exceptions=True)
         if self._active_prompts.get(session_id) is operation:
-            try:
-                await _publish_acp_bus_event(
-                    session_id,
-                    "prompt_settled",
-                    {
-                        "type": "prompt_settled",
-                        "session_id": session_id,
-                        "attempt_id": operation.attempt_id,
-                        "generation": operation.generation,
-                        "cancelled": operation.cancelled,
-                    },
-                )
-                # Browser backpressure must not retain a completed RPC's admission.
-                async with asyncio.timeout(1):
-                    await self._broadcast_to_session(session_id, {
-                        "type": "prompt_settled", "session_id": session_id,
-                    })
-            except TimeoutError:
-                logger.warning("ACP prompt settlement notification timed out for session {}", session_id)
-            finally:
-                if self._active_prompts.get(session_id) is operation:
-                    self._active_prompts.pop(session_id, None)
+            self._active_prompts.pop(session_id, None)
+            await _publish_acp_bus_event(
+                session_id,
+                "prompt_settled",
+                {
+                    "type": "prompt_settled",
+                    "session_id": session_id,
+                    "attempt_id": operation.attempt_id,
+                    "generation": operation.generation,
+                    "cancelled": operation.cancelled,
+                },
+            )
+            await self._broadcast_to_session(session_id, {
+                "type": "prompt_settled", "session_id": session_id,
+            })
 
     @staticmethod
     def _observe_prompt_rpc(task: asyncio.Task[ACPMessage]) -> None:
@@ -1190,6 +1360,7 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
         await self._client._unregister_permission_session(session_id)
         if operation is not None and operation.task is not None:
             await asyncio.gather(operation.task, return_exceptions=True)
+        await self._close_session_websockets(session_id)
         self._updates.pop(session_id, None)
         self._session_owners.pop(str(session_id), None)
         self._clear_runtime_policy_session_state(session_id)
@@ -1220,56 +1391,12 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
         await self._client.close()
         await asyncio.gather(*(operation.task for _, operation in operations if operation.task is not None),
                              return_exceptions=True)
+        for session_id in tuple(self._ws_registry):
+            await self._close_session_websockets(session_id)
 
     # -------------------------------------------------------------------------
     # WebSocket Registry Management
     # -------------------------------------------------------------------------
-
-    async def register_websocket(
-        self,
-        session_id: str,
-        send_callback: Callable[[dict[str, Any]], Coroutine[Any, Any, None]],
-    ) -> None:
-        """Register a WebSocket send callback for a session."""
-        async with self._ws_registry_lock:
-            if session_id not in self._ws_registry:
-                self._ws_registry[session_id] = SessionWebSocketRegistry(session_id=session_id)
-            self._ws_registry[session_id].websockets.add(send_callback)
-            logger.debug("Registered WebSocket for session {}", session_id)
-
-    async def unregister_websocket(
-        self,
-        session_id: str,
-        send_callback: Callable[[dict[str, Any]], Coroutine[Any, Any, None]],
-    ) -> None:
-        """Unregister a WebSocket send callback for a session."""
-        async with self._ws_registry_lock:
-            if session_id in self._ws_registry:
-                self._ws_registry[session_id].websockets.discard(send_callback)
-                logger.debug("Unregistered WebSocket for session {}", session_id)
-
-    def has_websocket_connections(self, session_id: str) -> bool:
-        """Check if a session has any active WebSocket connections."""
-        registry = self._ws_registry.get(session_id)
-        return registry is not None and len(registry.websockets) > 0
-
-    async def _broadcast_to_session(self, session_id: str, message: dict[str, Any]) -> None:
-        """Broadcast a message to all WebSockets connected to a session."""
-        registry = self._ws_registry.get(session_id)
-        if not registry:
-            return
-
-        failed_callbacks = []
-        for callback in list(registry.websockets):
-            try:
-                await callback(message)
-            except Exception as e:
-                logger.warning("Failed to send to WebSocket for session {}: {}", session_id, e)
-                failed_callbacks.append(callback)
-
-        # Remove failed callbacks
-        for callback in failed_callbacks:
-            registry.websockets.discard(callback)
 
     # -------------------------------------------------------------------------
     # Permission Management
@@ -1351,6 +1478,37 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
     # -------------------------------------------------------------------------
     # Notification and Request Handlers
     # -------------------------------------------------------------------------
+
+    async def forward_session_control(
+        self,
+        session_id: str,
+        *,
+        mode: str,
+        content: str,
+        attempt_id: str | None = None,
+        generation: int = 0,
+        command_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Forward a steer or redirect directive to the live ACP runner when supported."""
+        if not self.is_running:
+            return {"forwarded": False, "delivery": "queued_for_next_turn"}
+        method = "session/steer" if mode == "steer" else "session/redirect"
+        params = {
+            "sessionId": session_id,
+            "content": content,
+            "mode": mode,
+            "attemptId": attempt_id,
+            "generation": int(generation),
+            "commandId": command_id,
+        }
+        try:
+            resp = await self._client.call(method, params, timeout_sec=15.0)
+            return {"forwarded": True, "delivery": "runner_rpc", "result": resp.result}
+        except ACPResponseError as exc:
+            if _is_method_not_found_error(exc, method):
+                return {"forwarded": False, "delivery": "queued_for_next_turn"}
+            logger.warning("ACP {} forward failed for session {}: {}", method, session_id, exc)
+            return {"forwarded": False, "delivery": "queued_for_next_turn", "error": str(exc)}
 
     async def _handle_notification(self, msg: ACPMessage) -> None:
         if msg.method != "session/update":
@@ -1455,8 +1613,21 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
             )
             if seq > 0:
                 card["sequence"] = seq
+            await self._persist_pending_decision(
+                request_id=pending_ask.request_id,
+                session_id=session_id,
+                attempt_id=operation.attempt_id,
+                generation=operation.generation,
+                decision_kind="ask_user",
+                tool_name="session/ask_user",
+                payload=card,
+            )
             await self._broadcast_to_session(session_id, card)
             outcome = await hub.wait_for_ask_user(pending_ask)
+            await self._resolve_persisted_decision(
+                pending_ask.request_id,
+                status=str((outcome or {}).get("outcome") or "resolved"),
+            )
             return ACPMessage(jsonrpc="2.0", id=msg.id, result=outcome)
 
         if msg.method != "session/request_permission":
@@ -1496,6 +1667,26 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
         )
         if self._active_prompts.get(session_id) is not operation or operation.cancelled:
             return ACPMessage(jsonrpc="2.0", id=msg.id, result={"outcome": {"outcome": "cancelled"}})
+
+        pre_hook = await self._evaluate_tool_hooks(
+            session_id,
+            phase="pre_tool",
+            tool_name=tool_name,
+            tool_arguments=tool_arguments,
+        )
+        if not pre_hook.allowed:
+            return ACPMessage(
+                jsonrpc="2.0",
+                id=msg.id,
+                result={
+                    "outcome": {
+                        "outcome": "denied",
+                        "deny_reason": "hook_refused",
+                        "hook_name": pre_hook.hook_name,
+                        "refusal_reason": pre_hook.refusal_reason,
+                    }
+                },
+            )
 
         if permission_outcome["action"] == "deny":
             outcome_payload: dict[str, Any] = {
@@ -1577,14 +1768,25 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
         )
         if seq > 0:
             permission_message["sequence"] = seq
-        await self._broadcast_to_session(session_id, permission_message)
+        await self._persist_pending_decision(
+            request_id=request_id,
+            session_id=session_id,
+            attempt_id=operation.attempt_id,
+            generation=operation.generation,
+            decision_kind="permission",
+            tool_name=tool_name,
+            payload=permission_message,
+        )
 
-        # Wait for permission response (WS or REST) until server deadline
+        # Wait for permission response (WS or REST) until server deadline (D5: parks even at 0 WS observers)
+        settled_status = "cancelled"
         try:
+            await self._broadcast_to_session(session_id, permission_message)
             result = await asyncio.wait_for(
                 pending.future,
                 timeout=PERMISSION_TIMEOUT_SECONDS,
             )
+            settled_status = str((result or {}).get("outcome") or "resolved")
             logger.info("Permission {} for tool {} result: {}", request_id, tool_name, result)
             return ACPMessage(
                 jsonrpc="2.0",
@@ -1592,6 +1794,7 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
                 result={"outcome": result},
             )
         except asyncio.TimeoutError:
+            settled_status = "timeout"
             logger.warning("Permission request {} timed out for tool {}", request_id, tool_name)
             return ACPMessage(
                 jsonrpc="2.0",
@@ -1599,6 +1802,7 @@ class ACPRunnerClient(ACPRuntimePolicySupportMixin):
                 result={"outcome": {"outcome": "denied", "deny_reason": "permission_timeout"}},
             )
         finally:
+            await self._resolve_persisted_decision(request_id, status=settled_status)
             operation.permission_ids.discard(request_id)
             async with self._ws_registry_lock:
                 registry = self._ws_registry.get(session_id)
@@ -1640,7 +1844,15 @@ async def get_runner_client() -> ACPRunnerClient:
                 _sandbox_client = ACPSandboxRunnerManager(sb_cfg)
                 await _sandbox_client.start()
             return _sandbox_client  # type: ignore[return-value]
-        if _runner_client is None or not _runner_client.is_running:
-            _runner_client = ACPRunnerClient.from_config()
-            await _runner_client.start()
+        if _runner_client is not None and not _runner_client.is_running:
+            await _runner_client.shutdown()
+            _runner_client = None
+        if _runner_client is None:
+            candidate = ACPRunnerClient.from_config()
+            try:
+                await candidate.start()
+            except BaseException:
+                await candidate.shutdown()
+                raise
+            _runner_client = candidate
         return _runner_client

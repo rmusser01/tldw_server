@@ -5,10 +5,15 @@ import shutil
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from tldw_Server_API.app.core.DB_Management.Orchestration_DB import OrchestrationDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.Workspaces.root_binding_service import (
+    WorkspaceRootAttachRequest,
+    WorkspaceRootValidationError,
+    attach_primary_workspace_root,
+)
 
 
 def _now_iso() -> str:
@@ -124,25 +129,45 @@ class ScratchWorkspaceService:
         chacha_db: Any,
         workspace_name: str,
         workspace_id: str | None = None,
+        allowed_roots: Sequence[Path | str] | None = None,
     ) -> dict[str, Any]:
-        """Attach a private scratch directory as the primary host_local root of a canonical Workspace."""
+        """Attach a private scratch directory as the primary host_local root through root-binding policy."""
         scratch = self.get_scratch(scratch_id)
         if scratch is None or scratch.get("status") != "active":
             raise ValueError(f"Active scratch workspace '{scratch_id}' not found")
+        scratch_root = Path(str(scratch["root_path"])).resolve()
+        if not scratch_root.is_relative_to(self._scratch_base) or not scratch_root.is_dir():
+            raise WorkspaceRootValidationError(
+                "Scratch workspace path is outside the allowed scratch base directory.",
+                code="workspace_scratch_root_invalid",
+            )
         ws_id = workspace_id or f"ws_{uuid.uuid4().hex[:12]}"
+        display_name = str(workspace_name or "Promoted Scratch").strip() or "Promoted Scratch"
         ws_store = getattr(chacha_db, "workspace_store", chacha_db)
-        ws = ws_store.upsert_workspace(ws_id, str(workspace_name or "Promoted Scratch").strip() or "Promoted Scratch")
+        existed_before = ws_store.get_workspace(ws_id) is not None
+        ws = ws_store.upsert_workspace(ws_id, display_name)
         root_id = f"root_{uuid.uuid4().hex[:12]}"
-        ws_store.upsert_workspace_primary_root(
-            ws["id"],
-            {
-                "root_id": root_id,
-                "backend": "host_local",
-                "absolute_root": scratch["root_path"],
-                "display_name": workspace_name or "Promoted Scratch",
-                "root_state": "ready",
-            },
-        )
+        try:
+            attached = attach_primary_workspace_root(
+                db=chacha_db,
+                workspace_id=ws["id"],
+                user_id=str(self._user_id),
+                request=WorkspaceRootAttachRequest(
+                    backend="host_local",
+                    root_id=root_id,
+                    absolute_root=str(scratch_root),
+                    display_name=display_name,
+                    replace_existing=False,
+                ),
+                allowed_roots=allowed_roots,
+            )
+        except Exception:
+            if not existed_before and hasattr(ws_store, "delete_workspace"):
+                try:
+                    ws_store.delete_workspace(ws["id"])
+                except Exception:
+                    pass
+            raise
         now = _now_iso()
         conn = self._db._get_conn()
         conn.execute(
@@ -153,8 +178,8 @@ class ScratchWorkspaceService:
         return {
             "scratch_id": scratch_id,
             "workspace_id": ws["id"],
-            "root_id": root_id,
-            "root_path": scratch["root_path"],
+            "root_id": str((attached or {}).get("root_id") or root_id),
+            "root_path": str((attached or {}).get("absolute_root") or scratch_root),
             "status": "promoted",
         }
 

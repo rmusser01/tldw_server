@@ -655,59 +655,55 @@ class ACPSessionsDB:
                     "runtime_backend TEXT NOT NULL DEFAULT 'acp_downstream'",
                 )
             if current_version < 16:
-                _ensure_column(
-                    conn,
-                    "sessions",
-                    "sandbox_session_id",
-                    "sandbox_session_id TEXT",
-                )
-                _ensure_column(
-                    conn,
-                    "sessions",
-                    "sandbox_run_id",
-                    "sandbox_run_id TEXT",
-                )
-                conn.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id)"
-                )
+                ACPSessionsDB._upgrade_schema_v16(conn)
             if current_version < 17:
-                execute_sqlite_schema(
-                    conn,
-                    """
-                    CREATE TABLE IF NOT EXISTS session_attempts (
-                        attempt_id TEXT PRIMARY KEY,
-                        session_id TEXT NOT NULL,
-                        generation INTEGER NOT NULL,
-                        command_id TEXT,
-                        status TEXT NOT NULL DEFAULT 'running',
-                        stop_reason TEXT,
-                        started_at TEXT NOT NULL,
-                        settled_at TEXT,
-                        metadata_json TEXT NOT NULL DEFAULT '{}'
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_attempts_session_gen
-                        ON session_attempts(session_id, generation DESC);
-                    CREATE UNIQUE INDEX IF NOT EXISTS idx_attempts_session_command
-                        ON session_attempts(session_id, command_id)
-                        WHERE command_id IS NOT NULL;
+                ACPSessionsDB._upgrade_schema_v17(conn)
 
-                    CREATE TABLE IF NOT EXISTS session_pending_decisions (
-                        request_id TEXT PRIMARY KEY,
-                        session_id TEXT NOT NULL,
-                        attempt_id TEXT,
-                        generation INTEGER NOT NULL DEFAULT 0,
-                        decision_kind TEXT NOT NULL DEFAULT 'permission',
-                        tool_name TEXT,
-                        payload_json TEXT NOT NULL DEFAULT '{}',
-                        status TEXT NOT NULL DEFAULT 'pending',
-                        expires_at TEXT,
-                        created_at TEXT NOT NULL,
-                        resolved_at TEXT
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_pending_decisions_session_status
-                        ON session_pending_decisions(session_id, status);
-                    """,
-                )
+    @staticmethod
+    def _upgrade_schema_v16(conn: sqlite3.Connection) -> None:
+        _ensure_column(conn, "sessions", "sandbox_session_id", "sandbox_session_id TEXT")
+        _ensure_column(conn, "sessions", "sandbox_run_id", "sandbox_run_id TEXT")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id)")
+
+    @staticmethod
+    def _upgrade_schema_v17(conn: sqlite3.Connection) -> None:
+        execute_sqlite_schema(
+            conn,
+            """
+            CREATE TABLE IF NOT EXISTS session_attempts (
+                attempt_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                generation INTEGER NOT NULL,
+                command_id TEXT,
+                status TEXT NOT NULL DEFAULT 'running',
+                stop_reason TEXT,
+                started_at TEXT NOT NULL,
+                settled_at TEXT,
+                metadata_json TEXT NOT NULL DEFAULT '{}'
+            );
+            CREATE INDEX IF NOT EXISTS idx_attempts_session_gen
+                ON session_attempts(session_id, generation DESC);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_attempts_session_command
+                ON session_attempts(session_id, command_id)
+                WHERE command_id IS NOT NULL;
+
+            CREATE TABLE IF NOT EXISTS session_pending_decisions (
+                request_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                attempt_id TEXT,
+                generation INTEGER NOT NULL DEFAULT 0,
+                decision_kind TEXT NOT NULL DEFAULT 'permission',
+                tool_name TEXT,
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'pending',
+                expires_at TEXT,
+                created_at TEXT NOT NULL,
+                resolved_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_pending_decisions_session_status
+                ON session_pending_decisions(session_id, status);
+            """,
+        )
 
     # ------------------------------------------------------------------
     # Row conversion

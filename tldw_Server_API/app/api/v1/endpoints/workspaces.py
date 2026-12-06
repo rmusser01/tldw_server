@@ -2875,7 +2875,12 @@ async def delete_note(
 
 # ── Horizon 3: Scratch, Files, Turn Diffs, Persistent PTY & Worktrees ────────
 
-from tldw_Server_API.app.core.Workspaces.pty_terminal_manager import PTYSessionManager
+import os as _os
+
+from tldw_Server_API.app.core.Workspaces.pty_terminal_manager import (
+    PTYQuotaExceededError,
+    PTYSessionManager,
+)
 from tldw_Server_API.app.core.Workspaces.scratch_workspace_service import ScratchWorkspaceService
 from tldw_Server_API.app.core.Workspaces.subagent_worktree_service import (
     SubagentWorktreeService,
@@ -2887,6 +2892,49 @@ from tldw_Server_API.app.core.Workspaces.turn_diff_service import (
 )
 
 _PTY_MANAGER = PTYSessionManager()
+
+
+def _is_workspace_pty_enabled() -> bool:
+    """Host-local workspace PTY terminals require explicit server opt-in."""
+    raw = str(
+        _os.environ.get("WORKSPACE_PTY_ENABLED")
+        or _os.environ.get("TLDW_WORKSPACE_PTY_ENABLED")
+        or ""
+    ).strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
+def _is_user_admin_principal(current_user: Any) -> bool:
+    if bool(getattr(current_user, "is_admin", False)):
+        return True
+    role = str(getattr(current_user, "role", "") or "").strip().lower()
+    if role == "admin":
+        return True
+    roles = getattr(current_user, "roles", None) or []
+    return any(str(r or "").strip().lower() == "admin" for r in roles)
+
+
+def _require_workspace_pty_access(current_user: User) -> None:
+    """Enforce explicit opt-in AND single-user or admin authorization for host PTY shells."""
+    if not _is_workspace_pty_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "workspace_pty_disabled",
+                "message": "Workspace host PTY terminals are disabled on this server.",
+            },
+        )
+    from tldw_Server_API.app.core.AuthNZ.settings import is_single_user_mode
+
+    if is_single_user_mode() or _is_user_admin_principal(current_user):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail={
+            "code": "workspace_pty_admin_required",
+            "message": "Workspace host PTY terminals require single-user mode or administrator privileges.",
+        },
+    )
 
 
 def get_pty_session_manager() -> PTYSessionManager:
@@ -3022,6 +3070,11 @@ async def promote_scratch_workspace(
                 workspace_id=body.workspace_id,
             )
         )
+    except WorkspaceRootServiceError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "message": str(exc)},
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -3246,6 +3299,7 @@ async def list_workspace_terminals(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
+    _require_workspace_pty_access(current_user)
     _require_workspace(db, workspace_id)
     uid = _workspace_user_id_int(current_user)
     return {
@@ -3266,6 +3320,7 @@ async def create_workspace_terminal(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
+    _require_workspace_pty_access(current_user)
     _require_workspace_open(db, workspace_id)
     root_dir = _resolve_workspace_root_path(db, workspace_id)
     uid = _workspace_user_id_int(current_user)
@@ -3280,6 +3335,11 @@ async def create_workspace_terminal(
                 rows=body.rows,
             )
         )
+    except PTYQuotaExceededError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -3295,11 +3355,16 @@ async def close_workspace_terminal(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
+    _require_workspace_pty_access(current_user)
     _require_workspace(db, workspace_id)
     uid = _workspace_user_id_int(current_user)
     try:
         return await run_in_threadpool(
-            lambda: _PTY_MANAGER.close_terminal(terminal_id=terminal_id, user_id=uid)
+            lambda: _PTY_MANAGER.close_terminal(
+                terminal_id=terminal_id,
+                user_id=uid,
+                workspace_id=workspace_id,
+            )
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -3313,22 +3378,40 @@ async def stream_workspace_terminal(
     from_seq: int = Query(default=0, ge=0),
 ) -> None:
     """Bidirectional persistent PTY stream with scrollback replay and detach-safe lifecycle."""
-    from tldw_Server_API.app.api.v1.endpoints.agent_client_protocol import (
-        _acp_ws_subprotocol,
-        _authenticate_ws,
+    from tldw_Server_API.app.core.AuthNZ.settings import is_single_user_mode
+    from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
+        auth_subprotocol,
+        resolve_ws_principal,
     )
 
     try:
-        user_id = await _authenticate_ws(websocket, required_scope="write")
+        principal = await resolve_ws_principal(websocket, required_scope="write")
     except WebSocketException as exc:
         with contextlib.suppress(Exception):
             await websocket.close(code=exc.code)
         return
 
+    if principal.user_id is None:
+        with contextlib.suppress(Exception):
+            await websocket.close(code=4401)
+        return
+    user_id = int(principal.user_id)
+
+    if not _is_workspace_pty_enabled():
+        with contextlib.suppress(Exception):
+            await websocket.close(code=4403)
+        return
+
+    if not (is_single_user_mode() or _is_user_admin_principal(principal)):
+        with contextlib.suppress(Exception):
+            await websocket.close(code=4403)
+        return
+
     try:
         sub_id, queue, meta = _PTY_MANAGER.subscribe(
             terminal_id=terminal_id,
-            user_id=int(user_id),
+            user_id=user_id,
+            workspace_id=workspace_id,
             from_seq=from_seq,
         )
     except KeyError:
@@ -3336,13 +3419,7 @@ async def stream_workspace_terminal(
             await websocket.close(code=4404)
         return
 
-    if meta.get("workspace_id") != workspace_id:
-        _PTY_MANAGER.unsubscribe(terminal_id=terminal_id, user_id=int(user_id), subscriber_id=sub_id)
-        with contextlib.suppress(Exception):
-            await websocket.close(code=4404)
-        return
-
-    await websocket.accept(subprotocol=_acp_ws_subprotocol(websocket))
+    await websocket.accept(subprotocol=auth_subprotocol(websocket))
     await websocket.send_json({"type": "state", "terminal": meta})
 
     # Derive caller authority lane server-side from connection headers/context;
@@ -3371,35 +3448,51 @@ async def stream_workspace_terminal(
             if msg_type == "stdin":
                 data = str(msg.get("data") or "")
                 try:
-                    _PTY_MANAGER.write_input(
-                        terminal_id=terminal_id,
-                        user_id=int(user_id),
-                        data=data,
-                        caller_lane=server_caller_lane,
+                    await run_in_threadpool(
+                        lambda: _PTY_MANAGER.write_input(
+                            terminal_id=terminal_id,
+                            user_id=int(user_id),
+                            workspace_id=workspace_id,
+                            data=data,
+                            caller_lane=server_caller_lane,
+                        )
                     )
-                except PermissionError as exc:
-                    await websocket.send_json({"type": "error", "code": str(exc)})
-                except RuntimeError as exc:
+                except (PermissionError, RuntimeError, KeyError) as exc:
                     await websocket.send_json({"type": "error", "code": str(exc)})
             elif msg_type == "resize":
-                updated = _PTY_MANAGER.resize(
-                    terminal_id=terminal_id,
-                    user_id=int(user_id),
-                    cols=int(msg.get("cols") or 120),
-                    rows=int(msg.get("rows") or 32),
+                cols_val = int(msg.get("cols") or 120)
+                rows_val = int(msg.get("rows") or 32)
+                updated = await run_in_threadpool(
+                    lambda: _PTY_MANAGER.resize(
+                        terminal_id=terminal_id,
+                        user_id=int(user_id),
+                        workspace_id=workspace_id,
+                        cols=cols_val,
+                        rows=rows_val,
+                    )
                 )
                 await websocket.send_json({"type": "state", "terminal": updated})
             elif msg_type == "signal":
+                sig_val = str(msg.get("signal") or "SIGINT")
                 try:
-                    _PTY_MANAGER.send_signal(
-                        terminal_id=terminal_id,
-                        user_id=int(user_id),
-                        sig_name=str(msg.get("signal") or "SIGINT"),
+                    await run_in_threadpool(
+                        lambda: _PTY_MANAGER.send_signal(
+                            terminal_id=terminal_id,
+                            user_id=int(user_id),
+                            workspace_id=workspace_id,
+                            sig_name=sig_val,
+                        )
                     )
-                except ValueError as exc:
+                except (ValueError, KeyError) as exc:
                     await websocket.send_json({"type": "error", "code": str(exc)})
             elif msg_type == "close":
-                res = _PTY_MANAGER.close_terminal(terminal_id=terminal_id, user_id=int(user_id))
+                res = await run_in_threadpool(
+                    lambda: _PTY_MANAGER.close_terminal(
+                        terminal_id=terminal_id,
+                        user_id=int(user_id),
+                        workspace_id=workspace_id,
+                    )
+                )
                 if not res.get("cleanup_complete"):
                     await websocket.send_json({"type": "cleanup_warning", **res})
                 else:
@@ -3412,7 +3505,12 @@ async def stream_workspace_terminal(
         with contextlib.suppress(asyncio.CancelledError):
             await pump_task
         # Detach observer ONLY — PTY process continues running for later reattach (W06).
-        _PTY_MANAGER.unsubscribe(terminal_id=terminal_id, user_id=int(user_id), subscriber_id=sub_id)
+        _PTY_MANAGER.unsubscribe(
+            terminal_id=terminal_id,
+            user_id=int(user_id),
+            workspace_id=workspace_id,
+            subscriber_id=sub_id,
+        )
 
 
 @router.get(

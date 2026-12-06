@@ -75,6 +75,7 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.consumers.checkpoint_consume
 from tldw_Server_API.app.core.Agent_Client_Protocol.consumers.sse_consumer import SSEConsumer
 from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import SessionEventBus
 from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import (
+    SessionWebSocketSender,
     ACPGovernanceDeniedError,
     get_runner_client,
 )
@@ -1130,15 +1131,53 @@ async def _execute_acp_prompt(
         session_id=session_id,
         prompt=prompt,
     )
+    # Drain any queued safe-boundary steering directives that were not live-forwarded (A09).
+    from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
+        get_acp_interactive_control_hub,
+    )
+
+    queued_steers = get_acp_interactive_control_hub().pop_pending_steers(session_id)
+    if queued_steers:
+        steer_lines = "\n".join(f"- {item.get('content', '')}" for item in queued_steers if item.get("content"))
+        if steer_lines:
+            runtime_prompt = [
+                {"type": "text", "text": f"[User Steering Directives]\n{steer_lines}\n"},
+                *runtime_prompt,
+            ]
 
     resolved_attempt_id = attempt_id or f"att_{uuid.uuid4().hex[:16]}"
     attempt_db: Any | None = None
     attempt_inserted = False
+    allocated_generation: int | None = None
     try:
         store = await get_acp_session_store()
         db = getattr(store, "_db", None)
         if db is not None and hasattr(db, "record_session_attempt"):
             attempt_db = db
+            # Check command_id idempotency BEFORE checking busy state or inserting rows.
+            if command_id and hasattr(db, "get_attempt_by_command_id"):
+                existing_cmd = db.get_attempt_by_command_id(session_id, command_id)
+                if isinstance(existing_cmd, dict):
+                    existing_id = str(existing_cmd.get("attempt_id") or "")
+                    existing_status = str(existing_cmd.get("status") or "running")
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail={
+                            "code": "duplicate_command_id",
+                            "attempt_id": existing_id,
+                            "status": existing_status,
+                            "detail": f"Command '{command_id}' was already accepted as attempt '{existing_id}' ({existing_status}).",
+                        },
+                    )
+            # Check active prompt admission BEFORE persisting a new session_attempts row.
+            active_snap = (
+                client.get_active_attempt_snapshot(session_id)
+                if callable(getattr(client, "get_active_attempt_snapshot", None))
+                else None
+            )
+            if active_snap is not None:
+                raise ACPResponseError("A prompt is already active for this session")
+
             existing_latest = db.get_latest_attempt(session_id) if hasattr(db, "get_latest_attempt") else None
             next_gen = int((existing_latest or {}).get("generation", 0)) + 1
             recorded = db.record_session_attempt(
@@ -1149,7 +1188,6 @@ async def _execute_acp_prompt(
                 status="running",
             )
             if isinstance(recorded, dict) and recorded.get("attempt_id") != resolved_attempt_id:
-                # Duplicate command_id: do NOT dispatch again or mutate the original attempt row.
                 existing_id = str(recorded.get("attempt_id") or "")
                 existing_status = str(recorded.get("status") or "running")
                 raise HTTPException(
@@ -1161,8 +1199,9 @@ async def _execute_acp_prompt(
                         "detail": f"Command '{command_id}' was already accepted as attempt '{existing_id}' ({existing_status}).",
                     },
                 )
+            allocated_generation = int((recorded or {}).get("generation") or next_gen)
             attempt_inserted = True
-    except HTTPException:
+    except (HTTPException, ACPResponseError):
         raise
     except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
         attempt_db = None
@@ -1185,6 +1224,8 @@ async def _execute_acp_prompt(
             prompt_kwargs["attempt_id"] = resolved_attempt_id
         if "command_id" in prompt_sig.parameters:
             prompt_kwargs["command_id"] = command_id
+        if "generation" in prompt_sig.parameters and allocated_generation is not None:
+            prompt_kwargs["generation"] = allocated_generation
         result = await client.prompt(session_id, runtime_prompt, **prompt_kwargs)
         attempt_stop_reason = result.get("stopReason") if isinstance(result, dict) else None
         attempt_terminal_status = "cancelled" if attempt_stop_reason == "cancelled" else "completed"
@@ -1374,6 +1415,7 @@ async def acp_session_stream(
     reconnect_broadcaster: Any | None = None
     reconnect_conn_id: str | None = None
     prompt_task: asyncio.Task | None = None
+    delivery_watch: asyncio.Task | None = None
 
     try:
         await websocket.accept(subprotocol=_acp_ws_subprotocol(websocket))
@@ -1383,6 +1425,8 @@ async def acp_session_stream(
         async def _send_callback(message: dict[str, Any]) -> None:
             await stream.send_json(message)
         send_callback = _send_callback
+
+        outgoing = stream
 
         # Register this WebSocket with the session.
         # NOTE: client.register_websocket uses the runner's internal
@@ -1399,7 +1443,7 @@ async def acp_session_stream(
             )
 
             async def _ws_send_str(msg: str) -> None:
-                await stream.send_json(json.loads(msg))
+                await outgoing.send_json(json.loads(msg))
 
             reconnect_conn_id = f"ws-{session_id}-{id(stream)}"
             reconnect_broadcaster = await start_reconnect_replay(
@@ -1408,7 +1452,15 @@ async def acp_session_stream(
                 send_callback=_ws_send_str,
                 from_sequence=last_sequence,
             )
-        await client.register_websocket(session_id, send_callback)
+        sender = await client.register_websocket(session_id, send_callback)
+        outgoing = sender or stream
+        if isinstance(sender, SessionWebSocketSender):
+            async def close_failed_delivery() -> None:
+                await sender.failed.wait()
+                with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
+                    await websocket.close(code=1013)
+
+            delivery_watch = asyncio.create_task(close_failed_delivery())
 
         # Send connected message with active attempt & parked pending permissions replay (D5)
         active_attempt = (
@@ -1445,20 +1497,20 @@ async def acp_session_stream(
             connected_payload["plan"] = current_plan
         if dispatch_hold is not None:
             connected_payload["dispatch_hold"] = dispatch_hold
-        await stream.send_json(connected_payload)
+        await outgoing.send_json(connected_payload)
         for pending_card in pending_permissions:
-            await stream.send_json(pending_card)
+            await outgoing.send_json(pending_card)
         for ask_card in pending_ask_user:
-            await stream.send_json(ask_card)
+            await outgoing.send_json(ask_card)
 
         logger.info("WebSocket connected for ACP session {} (user={})", session_id, user_id)
 
         async def _run_socket_prompt(data: dict[str, Any]) -> None:
             try:
-                await _handle_client_message(client, session_id, data, stream, user_id=int(user_id))
+                await _handle_client_message(client, session_id, data, outgoing, user_id=int(user_id))
             except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
                 logger.exception("Error handling WebSocket prompt for session {}", session_id)
-                await _safe_ws_send_json(stream, {
+                await _safe_ws_send_json(outgoing, {
                     "type": "error", "code": "internal_error", "message": str(exc),
                     "session_id": session_id,
                 })
@@ -1474,7 +1526,7 @@ async def acp_session_stream(
                 data = await stream.receive_json()
                 if data.get("type") == "prompt":
                     if prompt_task is not None and not prompt_task.done():
-                        await stream.send_json({
+                        await outgoing.send_json({
                             "type": "error", "code": "prompt_busy",
                             "message": "A prompt is already active for this session",
                             "session_id": session_id,
@@ -1488,14 +1540,14 @@ async def acp_session_stream(
                         client,
                         session_id,
                         data,
-                        stream,
+                        outgoing,
                         user_id=int(user_id),
                     )
             except WebSocketDisconnect:
                 logger.info("WebSocket disconnected for ACP session {} (observer detached)", session_id)
                 break
             except json.JSONDecodeError as e:
-                await stream.send_json({
+                await outgoing.send_json({
                     "type": "error",
                     "code": "invalid_json",
                     "message": f"Invalid JSON: {e}",
@@ -1503,7 +1555,7 @@ async def acp_session_stream(
                 })
             except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS as e:
                 logger.exception("Error handling WebSocket message for session {}", session_id)
-                await stream.send_json({
+                await outgoing.send_json({
                     "type": "error",
                     "code": "internal_error",
                     "message": str(e),
@@ -1513,6 +1565,12 @@ async def acp_session_stream(
     except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
         logger.exception("WebSocket error for ACP session {}", session_id)
     finally:
+        if delivery_watch is not None:
+            delivery_watch.cancel()
+            await asyncio.gather(delivery_watch, return_exceptions=True)
+        if send_callback is not None:
+            with contextlib.suppress(_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
+                await client.unregister_websocket(session_id, send_callback)
         # D5: Closing a browser socket detaches an observer only. Never cancel an
         # accepted server-owned prompt on disconnect; it settles in _DETACHED_PROMPT_TASKS.
         if reconnect_broadcaster is not None:
@@ -1522,13 +1580,6 @@ async def acp_session_stream(
 
             # logs (never silently suppresses) cleanup failures
             await stop_reconnect_replay(reconnect_broadcaster, reconnect_conn_id)
-        # Unregister WebSocket
-        if send_callback is not None:
-            try:
-                client = await get_runner_client()
-                await client.unregister_websocket(session_id, send_callback)
-            except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                pass
         await stream.stop()
         _acp_ws_release_quota(ws_quota_token)
 
@@ -1725,7 +1776,7 @@ async def _handle_client_message(
     client: Any,
     session_id: str,
     data: dict[str, Any],
-    stream: WebSocketStream,
+    stream: WebSocketStream | SessionWebSocketSender,
     user_id: int | None = None,
 ) -> None:
     """Handle a message from the WebSocket client."""
@@ -1954,11 +2005,12 @@ async def _handle_client_message(
             generation=int(data.get("generation") or 0),
             command_id=data.get("command_id"),
         )
+        forward_info = await _dispatch_session_control_directive(client, session_id, directive)
         await _safe_ws_send_json(stream, {
             "type": "update",
             "session_id": session_id,
             "update_type": f"{msg_type}_accepted",
-            "data": directive.to_dict(),
+            "data": {**directive.to_dict(), **forward_info},
         })
 
     elif msg_type == "dispatch_hold":
@@ -2889,7 +2941,11 @@ def _get_chacha_db_for_acp_user(user: User) -> Any | None:
     try:
         from tldw_Server_API.app.core.Character_Chat import chacha_db_provider
 
-        return chacha_db_provider.get_chacha_db_for_user(user_id=user.id)
+        uid = int(user.id)
+        return chacha_db_provider.create_and_prepare_chacha_db(
+            user_id=uid,
+            client_id=chacha_db_provider.tenant_client_id(uid, None),
+        )
     except Exception:
         return None
 
@@ -3357,6 +3413,32 @@ async def acp_session_ask_user_answer(
     return {"status": "ok", "request_id": request_id, "session_id": session_id, "cancelled": payload.cancelled}
 
 
+async def _dispatch_session_control_directive(
+    client: Any,
+    session_id: str,
+    directive: Any,
+) -> dict[str, Any]:
+    """Forward steer/redirect directives to the live ACP runner when supported and mark consumed."""
+    forwarder = getattr(client, "forward_session_control", None)
+    if not callable(forwarder):
+        return {"forwarded": False, "delivery": "queued_for_next_turn"}
+    try:
+        res = await forwarder(
+            session_id,
+            mode=str(getattr(directive, "mode", "steer")),
+            content=str(getattr(directive, "content", "")),
+            attempt_id=getattr(directive, "attempt_id", None),
+            generation=int(getattr(directive, "generation", 0) or 0),
+            command_id=getattr(directive, "command_id", None),
+        )
+    except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
+        logger.warning("Failed to forward ACP control directive for session {}: {}", session_id, exc)
+        return {"forwarded": False, "delivery": "queued_for_next_turn"}
+    if isinstance(res, dict) and res.get("forwarded"):
+        directive.consumed = True
+    return res if isinstance(res, dict) else {"forwarded": False, "delivery": "queued_for_next_turn"}
+
+
 @router.post(
     "/sessions/{session_id}/steer",
     dependencies=[Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="acp.sessions.manage"))],
@@ -3366,7 +3448,7 @@ async def acp_session_steer(
     payload: ACPSteerDirectiveRequest,
     user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
-    """Queue a safe-boundary steering directive for the active run (A09; never satisfies approval)."""
+    """Queue or live-forward a safe-boundary steering directive for the active run (A09; never satisfies approval)."""
     client = await get_runner_client()
     await _require_session_access(client, session_id=session_id, user_id=int(user.id))
     from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
@@ -3384,7 +3466,8 @@ async def acp_session_steer(
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"code": "invalid_steer", "message": str(exc)}) from exc
-    return {"status": "accepted", "directive": directive.to_dict()}
+    forward_info = await _dispatch_session_control_directive(client, session_id, directive)
+    return {"status": "accepted", "directive": directive.to_dict(), **forward_info}
 
 
 @router.post(
@@ -3396,7 +3479,7 @@ async def acp_session_redirect(
     payload: ACPSteerDirectiveRequest,
     user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
-    """Record an interrupting redirect directive preserving completed tools (A09)."""
+    """Record and live-forward an interrupting redirect directive preserving completed tools (A09)."""
     client = await get_runner_client()
     await _require_session_access(client, session_id=session_id, user_id=int(user.id))
     from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
@@ -3414,7 +3497,8 @@ async def acp_session_redirect(
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail={"code": "invalid_redirect", "message": str(exc)}) from exc
-    return {"status": "accepted", "directive": directive.to_dict()}
+    forward_info = await _dispatch_session_control_directive(client, session_id, directive)
+    return {"status": "accepted", "directive": directive.to_dict(), **forward_info}
 
 
 @router.post(

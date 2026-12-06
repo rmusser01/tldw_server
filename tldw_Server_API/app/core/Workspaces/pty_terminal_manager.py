@@ -5,6 +5,7 @@ import asyncio
 import fcntl
 import os
 import pty
+import select
 import signal
 import struct
 import subprocess  # nosec B404 - interactive local PTY shell explicitly requested by authenticated owner
@@ -19,6 +20,28 @@ from typing import Any
 
 VALID_AUTHORITY_LANES = frozenset({"user_cli", "agent_shell"})
 MAX_SCROLLBACK_CHUNKS = 2000
+DEFAULT_MAX_PTY_PER_USER = 8
+DEFAULT_MAX_PTY_GLOBAL = 32
+
+
+class PTYQuotaExceededError(RuntimeError):
+    """Raised when per-user or global workspace PTY session quotas are exceeded."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def _read_positive_int_env(name: str, default: int) -> int:
+    raw = str(os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        parsed = int(raw)
+        return max(1, parsed)
+    except ValueError:
+        return default
 
 
 @dataclass
@@ -46,6 +69,9 @@ class ManagedPTYSession:
     scrollback: deque[PTYChunk] = field(default_factory=lambda: deque(maxlen=MAX_SCROLLBACK_CHUNKS))
     subscribers: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
+    fd_lock: threading.Lock = field(default_factory=threading.Lock)
+    fd_closed: bool = False
+    closing_event: threading.Event = field(default_factory=threading.Event)
     reader_thread: threading.Thread | None = None
 
     def to_metadata(self) -> dict[str, Any]:
@@ -66,9 +92,44 @@ class ManagedPTYSession:
 class PTYSessionManager:
     """Owns persistent interactive PTY sessions across view/WebSocket disconnects."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        max_sessions_per_user: int | None = None,
+        max_total_sessions: int | None = None,
+    ) -> None:
         self._sessions: dict[str, ManagedPTYSession] = {}
         self._lock = threading.Lock()
+        self._max_sessions_per_user = max_sessions_per_user
+        self._max_total_sessions = max_total_sessions
+
+    def _effective_limits(self) -> tuple[int, int]:
+        per_user = (
+            max(1, int(self._max_sessions_per_user))
+            if self._max_sessions_per_user is not None
+            else _read_positive_int_env("WORKSPACE_PTY_MAX_PER_USER", DEFAULT_MAX_PTY_PER_USER)
+        )
+        global_max = (
+            max(1, int(self._max_total_sessions))
+            if self._max_total_sessions is not None
+            else _read_positive_int_env("WORKSPACE_PTY_MAX_TOTAL", DEFAULT_MAX_PTY_GLOBAL)
+        )
+        return per_user, global_max
+
+    def _enforce_quotas_locked(self, user_id: int) -> None:
+        per_user_limit, global_limit = self._effective_limits()
+        active_sessions = [s for s in self._sessions.values() if not s.exited and not s.fd_closed]
+        if len(active_sessions) >= global_limit:
+            raise PTYQuotaExceededError(
+                "pty_global_quota_exceeded",
+                f"Global active workspace PTY limit ({global_limit}) reached.",
+            )
+        user_active = sum(1 for s in active_sessions if s.user_id == int(user_id))
+        if user_active >= per_user_limit:
+            raise PTYQuotaExceededError(
+                "pty_user_quota_exceeded",
+                f"Per-user active workspace PTY limit ({per_user_limit}) reached.",
+            )
 
     def create_terminal(
         self,
@@ -87,6 +148,9 @@ class PTYSessionManager:
         resolved_cwd = Path(cwd).resolve(strict=True)
         if not resolved_cwd.is_dir():
             raise ValueError("cwd must be an existing directory")
+
+        with self._lock:
+            self._enforce_quotas_locked(int(user_id))
 
         shell_bin = shell or os.environ.get("SHELL") or "/bin/sh"
         if not Path(shell_bin).exists():
@@ -144,8 +208,22 @@ class PTYSessionManager:
         )
         reader = threading.Thread(target=self._read_loop, args=(session,), daemon=True)
         session.reader_thread = reader
-        with self._lock:
-            self._sessions[term_id] = session
+        try:
+            with self._lock:
+                self._enforce_quotas_locked(int(user_id))
+                self._sessions[term_id] = session
+        except Exception:
+            try:
+                if proc.poll() is None:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                    proc.wait(timeout=1.0)
+            except Exception:
+                pass
+            try:
+                os.close(master_fd)
+            except OSError:
+                pass
+            raise
         reader.start()
         return session.to_metadata()
 
@@ -159,11 +237,33 @@ class PTYSessionManager:
 
     def _read_loop(self, session: ManagedPTYSession) -> None:
         try:
-            while True:
+            while not session.closing_event.is_set():
+                with session.fd_lock:
+                    if session.fd_closed:
+                        break
+                    fd = session.master_fd
                 try:
-                    raw = os.read(session.master_fd, 4096)
-                except OSError:
+                    readable, _, _ = select.select([fd], [], [], 0.15)
+                except (OSError, ValueError):
                     break
+                if not readable:
+                    if session.process.poll() is not None:
+                        # Process exited; check one final non-blocking read below if readable.
+                        try:
+                            readable, _, _ = select.select([fd], [], [], 0.0)
+                        except (OSError, ValueError):
+                            break
+                        if not readable:
+                            break
+                    else:
+                        continue
+                with session.fd_lock:
+                    if session.fd_closed:
+                        break
+                    try:
+                        raw = os.read(session.master_fd, 4096)
+                    except OSError:
+                        break
                 if not raw:
                     break
                 text = raw.decode("utf-8", errors="replace")
@@ -207,10 +307,18 @@ class PTYSessionManager:
         except asyncio.QueueFull:
             pass
 
-    def _require_owned(self, terminal_id: str, user_id: int) -> ManagedPTYSession:
+    def _require_owned(
+        self,
+        terminal_id: str,
+        user_id: int,
+        *,
+        workspace_id: str | None = None,
+    ) -> ManagedPTYSession:
         with self._lock:
             sess = self._sessions.get(str(terminal_id))
         if sess is None or sess.user_id != int(user_id):
+            raise KeyError(f"Terminal '{terminal_id}' not found")
+        if workspace_id is not None and sess.workspace_id != str(workspace_id):
             raise KeyError(f"Terminal '{terminal_id}' not found")
         return sess
 
@@ -228,10 +336,11 @@ class PTYSessionManager:
         *,
         terminal_id: str,
         user_id: int,
+        workspace_id: str | None = None,
         from_seq: int = 0,
     ) -> tuple[str, asyncio.Queue[dict[str, Any]], dict[str, Any]]:
         """Attach an observer with scrollback replay from from_seq without affecting PTY lifetime."""
-        sess = self._require_owned(terminal_id, user_id)
+        sess = self._require_owned(terminal_id, user_id, workspace_id=workspace_id)
         loop = asyncio.get_running_loop()
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=1000)
         sub_id = f"sub_{uuid.uuid4().hex[:12]}"
@@ -251,10 +360,17 @@ class PTYSessionManager:
             meta = sess.to_metadata()
         return sub_id, q, meta
 
-    def unsubscribe(self, *, terminal_id: str, user_id: int, subscriber_id: str) -> None:
+    def unsubscribe(
+        self,
+        *,
+        terminal_id: str,
+        user_id: int,
+        subscriber_id: str,
+        workspace_id: str | None = None,
+    ) -> None:
         """Detach observer only — PTY process continues running for later reattach (W06)."""
         try:
-            sess = self._require_owned(terminal_id, user_id)
+            sess = self._require_owned(terminal_id, user_id, workspace_id=workspace_id)
         except KeyError:
             return
         with sess.lock:
@@ -267,24 +383,43 @@ class PTYSessionManager:
         user_id: int,
         data: str,
         caller_lane: str = "user_cli",
+        workspace_id: str | None = None,
     ) -> None:
         """Write bytes to PTY while strictly isolating user_cli from model/agent_shell callers (W05)."""
-        sess = self._require_owned(terminal_id, user_id)
+        sess = self._require_owned(terminal_id, user_id, workspace_id=workspace_id)
         if sess.authority_lane == "user_cli" and caller_lane != "user_cli":
             raise PermissionError("agent_cannot_write_user_cli")
-        if sess.exited:
-            raise RuntimeError("terminal_exited")
-        os.write(sess.master_fd, data.encode("utf-8"))
+        with sess.fd_lock:
+            if sess.fd_closed or sess.exited:
+                raise RuntimeError("terminal_exited")
+            os.write(sess.master_fd, data.encode("utf-8"))
 
-    def resize(self, *, terminal_id: str, user_id: int, cols: int, rows: int) -> dict[str, Any]:
-        sess = self._require_owned(terminal_id, user_id)
+    def resize(
+        self,
+        *,
+        terminal_id: str,
+        user_id: int,
+        cols: int,
+        rows: int,
+        workspace_id: str | None = None,
+    ) -> dict[str, Any]:
+        sess = self._require_owned(terminal_id, user_id, workspace_id=workspace_id)
         sess.cols = max(20, int(cols))
         sess.rows = max(5, int(rows))
-        self._apply_winsize(sess.master_fd, cols=sess.cols, rows=sess.rows)
+        with sess.fd_lock:
+            if not sess.fd_closed:
+                self._apply_winsize(sess.master_fd, cols=sess.cols, rows=sess.rows)
         return sess.to_metadata()
 
-    def send_signal(self, *, terminal_id: str, user_id: int, sig_name: str) -> None:
-        sess = self._require_owned(terminal_id, user_id)
+    def send_signal(
+        self,
+        *,
+        terminal_id: str,
+        user_id: int,
+        sig_name: str,
+        workspace_id: str | None = None,
+    ) -> None:
+        sess = self._require_owned(terminal_id, user_id, workspace_id=workspace_id)
         sig_map = {"SIGINT": signal.SIGINT, "SIGTERM": signal.SIGTERM}
         sig = sig_map.get(str(sig_name or "").upper())
         if sig is None:
@@ -295,9 +430,16 @@ class PTYSessionManager:
             except OSError:
                 sess.process.send_signal(sig)
 
-    def close_terminal(self, *, terminal_id: str, user_id: int) -> dict[str, Any]:
+    def close_terminal(
+        self,
+        *,
+        terminal_id: str,
+        user_id: int,
+        workspace_id: str | None = None,
+    ) -> dict[str, Any]:
         """Explicitly close PTY process and honestly report incomplete cleanup if kill fails (W06)."""
-        sess = self._require_owned(terminal_id, user_id)
+        sess = self._require_owned(terminal_id, user_id, workspace_id=workspace_id)
+        sess.closing_event.set()
         cleanup_complete = True
         warning: str | None = None
         if sess.process.poll() is None:
@@ -311,10 +453,19 @@ class PTYSessionManager:
                 except Exception as exc:
                     cleanup_complete = False
                     warning = f"Process cleanup incomplete: {exc}"
-        try:
-            os.close(sess.master_fd)
-        except OSError:
-            pass
+        reader = sess.reader_thread
+        if reader is not None and reader.is_alive() and reader is not threading.current_thread():
+            reader.join(timeout=2.0)
+            if reader.is_alive():
+                cleanup_complete = False
+                warning = warning or "PTY reader thread did not terminate before FD teardown"
+        with sess.fd_lock:
+            if not sess.fd_closed:
+                sess.fd_closed = True
+                try:
+                    os.close(sess.master_fd)
+                except OSError:
+                    pass
         with self._lock:
             self._sessions.pop(str(terminal_id), None)
         return {

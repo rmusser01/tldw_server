@@ -4,6 +4,7 @@ Audiobooks contains the text parsing, chapter/tag interpretation, subtitle gener
 
 ## Start Here
 
+- `chapter_detection.py` detects ebook headings for both the preview API and the synthesis worker.
 - `tag_parser.py` parses audiobook markup, chapter markers, scalar controls, speed controls, and timestamp tags.
 - `subtitle_generator.py` creates subtitle cues and exports SRT, VTT, and ASS output.
 - `subtitle_parser.py` normalizes existing subtitle or plain-text inputs.

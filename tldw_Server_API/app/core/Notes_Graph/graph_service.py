@@ -7,7 +7,7 @@ import hashlib
 import json
 import os
 import time
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -381,6 +381,25 @@ def _source_node_id(source: str, external_ref: str | None) -> str:
 # NoteGraphService
 # ---------------------------------------------------------------------------
 
+def set_retained_edge_metadata(nodes: list[GraphNode], edges: list[GraphEdge]) -> None:
+    """Set display metadata from the final edge set on response-owned nodes."""
+    degrees: Counter[str] = Counter()
+    tags: Counter[str] = Counter()
+    sources: dict[str, str] = {}
+    for edge in edges:
+        degrees[edge.source] += 1
+        degrees[edge.target] += 1
+        if edge.type == EdgeType.tag_membership:
+            tags[edge.source] += 1
+        elif edge.type == EdgeType.source_membership:
+            sources.setdefault(edge.source, edge.target)
+
+    for node in nodes:
+        node.degree = degrees[node.id]
+        node.tag_count = tags.get(node.id)
+        node.primary_source_id = sources.get(node.id)
+
+
 class NoteGraphService:
     """Stateless-per-request graph service.
 
@@ -581,10 +600,11 @@ class NoteGraphService:
 
         # 4. BFS expand — collects note IDs and manual edges. A tag or source
         # filter with no focus note shows exactly its notes (NL-11 review).
+        note_cap = _NOTE_CAP if req.center_note_id else max(_NOTE_CAP, all_notes_note_cap)
         note_ids, manual_edges, truncated, truncated_by, cursor_info = self._bfs_expand(
             seed_ids,
             req.radius,
-            eff_max_nodes,
+            min(eff_max_nodes, note_cap),
             eff_max_degree,
             req,
             wanted,
@@ -666,44 +686,15 @@ class NoteGraphService:
         if req.include_link_status:
             self._mark_note_link_status(note_node_map)
 
-        # 10. Compute degree & tag counts
-        for edge in edges:
-            if edge.source in note_node_map and note_node_map[edge.source].degree is not None:
-                note_node_map[edge.source].degree += 1
-            if edge.target in note_node_map and note_node_map[edge.target].degree is not None:
-                note_node_map[edge.target].degree += 1
-            if edge.source in tag_nodes:
-                tag_nodes[edge.source].degree = (tag_nodes[edge.source].degree or 0) + 1
-            if edge.target in tag_nodes:
-                tag_nodes[edge.target].degree = (tag_nodes[edge.target].degree or 0) + 1
-            if edge.source in source_nodes:
-                source_nodes[edge.source].degree = (source_nodes[edge.source].degree or 0) + 1
-            if edge.target in source_nodes:
-                source_nodes[edge.target].degree = (source_nodes[edge.target].degree or 0) + 1
-
-        # Tag counts per note
-        if tag_nodes:
-            tag_edge_note_counts: dict[str, int] = {}
-            for edge in edges:
-                if edge.type == EdgeType.tag_membership and edge.source in note_node_map:
-                    tag_edge_note_counts[edge.source] = tag_edge_note_counts.get(edge.source, 0) + 1
-            for nid, cnt in tag_edge_note_counts.items():
-                note_node_map[nid].tag_count = cnt
-
-        # Source info for notes
-        if source_nodes:
-            for edge in edges:
-                if edge.type == EdgeType.source_membership and edge.source in note_node_map:
-                    if note_node_map[edge.source].primary_source_id is None:
-                        note_node_map[edge.source].primary_source_id = edge.target
-
-        # 11. Pruning
+        # Apply limits before computing metadata about the returned graph.
         edges = self._order_edges(edges)
         all_nodes: list[GraphNode] = list(note_node_map.values()) + list(tag_nodes.values()) + list(source_nodes.values())
         all_nodes, edges, truncated, truncated_by = self._apply_pruning(
             all_nodes, edges, eff_max_nodes, eff_max_edges, eff_max_degree,
-            truncated, truncated_by, library_wide=req.center_note_id is None,
+            truncated, truncated_by,
         )
+
+        set_retained_edge_metadata(all_nodes, edges)
 
         # 12. Build cursor
         cursor_str = None
@@ -990,6 +981,7 @@ class NoteGraphService:
                 page_order.append(sid)
                 frontier.append(sid)
 
+        page_can_expand = len(page_order) < max_nodes
         for layer in range(radius):
             if not frontier:
                 break
@@ -1065,13 +1057,16 @@ class NoteGraphService:
                         truncated = True
                         if "max_nodes" not in truncated_by:
                             truncated_by.append("max_nodes")
-                        cursor_info = {
-                            "layer": layer,
-                            "pos": idx,
-                            "last_id": nid,
-                            "neighbor_pos": neighbor_idx,
-                            "has_more": True,
-                        }
+                        # Keep the earliest unreturned neighbor even if the next
+                        # layer also runs into the limit while collecting edges.
+                        if page_can_expand and cursor_info is None:
+                            cursor_info = {
+                                "layer": layer,
+                                "pos": idx,
+                                "last_id": nid,
+                                "neighbor_pos": neighbor_idx,
+                                "has_more": True,
+                            }
                         break
                     seen.add(nb)
                     if not replaying and nb not in page_seen:
@@ -1335,27 +1330,14 @@ class NoteGraphService:
         max_degree: int,
         truncated: bool,
         truncated_by: list[str],
-        *,
-        library_wide: bool = False,
     ) -> tuple[list[GraphNode], list[GraphEdge], bool, list[str]]:
-        """Apply per-type caps and global limits.
-
-        A graph with no focus note (``library_wide``) keeps every note under the
-        All-notes cap; a focused graph keeps at most ``_NOTE_CAP`` notes.
-        """
+        """Apply tag, source and global limits after paging the note nodes."""
         truncated_by = list(truncated_by)  # copy
-        note_cap = max(_NOTE_CAP, _all_notes_note_cap()) if library_wide else _NOTE_CAP
 
         # Per-type node caps
         note_nodes = [n for n in nodes if n.type == "note"]
         tag_nodes = [n for n in nodes if n.type == "tag"]
         source_nodes = [n for n in nodes if n.type == "source"]
-
-        if len(note_nodes) > note_cap:
-            note_nodes = note_nodes[:note_cap]
-            truncated = True
-            if "max_nodes" not in truncated_by:
-                truncated_by.append("max_nodes")
 
         if len(tag_nodes) > _TAG_CAP:
             tag_nodes = tag_nodes[:_TAG_CAP]

@@ -97,7 +97,7 @@ def test_post_message_persists_multiple_ordered_images_and_returns_them_on_reope
 def test_post_message_allows_image_only_with_images_base64_and_rejects_over_limit(
     multi_image_api,
 ) -> None:
-    client, _db, conv_id = multi_image_api
+    client, db, conv_id = multi_image_api
 
     ok = client.post(
         f"/api/v1/chats/{conv_id}/messages",
@@ -107,6 +107,13 @@ def test_post_message_allows_image_only_with_images_base64_and_rejects_over_limi
         },
     )
     assert ok.status_code == 201, ok.text
+    ok_payload = ok.json()
+    stored_msg = db.get_message_by_id(ok_payload["id"])
+    assert stored_msg is not None
+    assert stored_msg["image_data"] == base64.b64decode(_PNG_1_B64)
+    listed = client.get(f"/api/v1/chats/{conv_id}/messages?include_images=true")
+    assert listed.status_code == 200, listed.text
+    assert _PNG_1_B64 in listed.json()["messages"][0]["images"][0]
 
     too_many = client.post(
         f"/api/v1/chats/{conv_id}/messages",
@@ -117,3 +124,6 @@ def test_post_message_allows_image_only_with_images_base64_and_rejects_over_limi
         },
     )
     assert too_many.status_code == 422
+    error_detail = too_many.json().get("detail")
+    assert error_detail
+    assert any("images_base64" in str(item) for item in (error_detail if isinstance(error_detail, list) else [error_detail]))
