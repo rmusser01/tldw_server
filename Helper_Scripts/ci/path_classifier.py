@@ -103,6 +103,7 @@ _RAG_NEW_UNIT = [
     "test_post_verifier",
     "test_pre_retrieval_clarification_metrics",
     "test_pre_retrieval_clarification_pipeline",
+    "test_query_expansion_contracts",
     "test_quick_wins_spell_check_compat",
     "test_rag_endpoint_contract_cleanup",
     "test_rag_pipeline_types",
