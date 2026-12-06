@@ -39,6 +39,7 @@ describe('NotesSidebar Collection view (NL-13)', () => {
     expect(within(view).getByTestId('notes-moodboard-controls')).toBeVisible()
     expect(within(view).getByTestId('notes-moodboard-select')).toBeInTheDocument()
     expect(within(view).getByTestId('notes-moodboard-create')).toBeInTheDocument()
+    expect(within(view).getByText('Collection', { exact: true })).toHaveClass('text-label')
   })
 
   it('gives the no-collections empty state a New collection action', () => {
@@ -93,7 +94,9 @@ describe('NotesSidebar Collection view (NL-13)', () => {
     expect(add).toBeDisabled()
     // The reason is on screen and read with the button, not hover-only.
     expect(add).toHaveAccessibleDescription('Open a note first')
-    expect(screen.getByText('Open a note first')).toBeVisible()
+    const reason = screen.getByText('Open a note first')
+    expect(reason).toBeVisible()
+    expect(reason).toHaveClass('text-caption')
 
     rerender(
       <NotesSidebar

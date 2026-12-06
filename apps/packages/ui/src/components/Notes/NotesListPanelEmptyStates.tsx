@@ -43,7 +43,7 @@ const NotesListPanelEmptyStates: React.FC<NotesListPanelEmptyStatesProps> = ({
         <FeatureEmptyState
           title={
             <span className="inline-flex items-center gap-2">
-              <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primaryStrong">
+              <span className="rounded-full bg-primary/10 px-2 py-0.5 text-caption font-medium text-primaryStrong">
                 Demo
               </span>
               <span>
@@ -86,10 +86,10 @@ const NotesListPanelEmptyStates: React.FC<NotesListPanelEmptyStatesProps> = ({
                 <div className="text-sm font-medium text-text">
                   {note.title}
                 </div>
-                <div className="mt-1 text-[11px] text-text-muted">
+                <div className="mt-1 text-caption text-text-muted">
                   {note.preview}
                 </div>
-                <div className="mt-1 text-[11px] text-text-subtle">
+                <div className="mt-1 text-caption text-text-subtle">
                   {note.updated_at}
                 </div>
               </div>
@@ -132,7 +132,7 @@ const NotesListPanelEmptyStates: React.FC<NotesListPanelEmptyStatesProps> = ({
       <FeatureEmptyState
         title={
           <span className="inline-flex items-center gap-2">
-            <span className="rounded-full bg-warn/10 px-2 py-0.5 text-[11px] font-medium text-warn">
+            <span className="rounded-full bg-warn/10 px-2 py-0.5 text-caption font-medium text-warn">
               Feature unavailable
             </span>
             <span>
@@ -170,7 +170,7 @@ const NotesListPanelEmptyStates: React.FC<NotesListPanelEmptyStatesProps> = ({
         <FeatureEmptyState
           title={
             <span className="inline-flex items-center gap-2">
-              <span className="rounded-full bg-danger/10 px-2 py-0.5 text-[11px] font-medium text-danger">
+              <span className="rounded-full bg-danger/10 px-2 py-0.5 text-caption font-medium text-danger">
                 Load error
               </span>
               <span>
@@ -215,7 +215,7 @@ const NotesListPanelEmptyStates: React.FC<NotesListPanelEmptyStatesProps> = ({
         <FeatureEmptyState
           title={
             <span className="inline-flex items-center gap-2">
-              <span className="rounded-full bg-surface2 px-2 py-0.5 text-[11px] font-medium text-text">
+              <span className="rounded-full bg-surface2 px-2 py-0.5 text-caption font-medium text-text">
                 No results
               </span>
               <span>
@@ -260,7 +260,7 @@ const NotesListPanelEmptyStates: React.FC<NotesListPanelEmptyStatesProps> = ({
     <FeatureEmptyState
       title={
         <span className="inline-flex items-center gap-2">
-          <span className="rounded-full bg-surface2 px-2 py-0.5 text-[11px] font-medium text-text">
+          <span className="rounded-full bg-surface2 px-2 py-0.5 text-caption font-medium text-text">
             Getting started
           </span>
           <span>
