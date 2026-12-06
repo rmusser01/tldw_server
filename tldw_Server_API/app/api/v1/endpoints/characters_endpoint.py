@@ -3,6 +3,7 @@
 #
 # Imports
 import base64
+import io
 import json
 import os
 import pathlib
@@ -13,11 +14,14 @@ from typing import Any, Literal, Optional
 
 #
 # Third-party Libraries
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi import Path as FastAPIPath
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from loguru import logger
+from PIL import Image
 from starlette import status
+from starlette.concurrency import run_in_threadpool
 
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
@@ -193,6 +197,7 @@ from tldw_Server_API.app.core.Character_Chat.modules.persona_exemplar_selector i
 )
 from tldw_Server_API.app.core.Character_Chat.world_book_manager import WorldBookService
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import current_connection_state
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -2942,6 +2947,42 @@ async def bulk_entry_operations(
 # ========================================================================
 
 
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_PNG_TEXT_CHUNK_TYPES = frozenset({b"tEXt", b"zTXt", b"iTXt"})
+_PNG_CARD_TEXT_KEYWORDS = frozenset({"chara", "character", "ccv3"})
+
+
+def _rewrite_png_with_chara_chunk(image_data: bytes, text_chunk: bytes) -> Optional[bytes]:
+    """Strip prior character-card text chunks and insert *text_chunk* before IEND."""
+    if not image_data.startswith(_PNG_SIGNATURE):
+        return None
+    chunks = [_PNG_SIGNATURE]
+    pos = len(_PNG_SIGNATURE)
+    total = len(image_data)
+    while pos + 8 <= total:
+        length = struct.unpack(">I", image_data[pos : pos + 4])[0]
+        chunk_type = image_data[pos + 4 : pos + 8]
+        data_start = pos + 8
+        data_end = data_start + length
+        chunk_end = data_end + 4
+        if chunk_end > total:
+            return None
+        if chunk_type == b"IEND":
+            if length != 0:
+                return None
+            chunks.append(text_chunk)
+            chunks.append(image_data[pos:chunk_end])
+            return b"".join(chunks)
+        if chunk_type in _PNG_TEXT_CHUNK_TYPES:
+            keyword = image_data[data_start:data_end].partition(b"\x00")[0].decode("latin-1").lower()
+            if keyword in _PNG_CARD_TEXT_KEYWORDS:
+                pos = chunk_end
+                continue
+        chunks.append(image_data[pos:chunk_end])
+        pos = chunk_end
+    return None
+
+
 def _encode_png_with_chara_metadata(
     image_data: Optional[bytes],
     card_json: str,
@@ -2961,15 +3002,24 @@ def _encode_png_with_chara_metadata(
     chunk_crc = struct.pack(">I", zlib.crc32(chunk_type + text_data) & 0xFFFFFFFF)
     text_chunk = chunk_length + chunk_type + text_data + chunk_crc
 
-    if image_data and image_data[:8] == b"\x89PNG\r\n\x1a\n":
-        # Insert tEXt chunk before the IEND chunk (last 12 bytes of a valid PNG).
-        iend_pos = image_data.rfind(b"IEND")
-        if iend_pos >= 4:
-            iend_start = iend_pos - 4  # length field is 4 bytes before type
-            return image_data[:iend_start] + text_chunk + image_data[iend_start:]
+    # Public avatar ingestion normally stores WebP. Preserve its pixels when
+    # the requested card carrier is PNG, retaining the fallback for invalid images.
+    if image_data and not image_data.startswith(_PNG_SIGNATURE):
+        try:
+            with Image.open(io.BytesIO(image_data)) as source, io.BytesIO() as converted:
+                with source.convert("RGBA") as rgba:
+                    rgba.save(converted, format="PNG")
+                image_data = converted.getvalue()
+        except (OSError, ValueError, Image.DecompressionBombError):
+            image_data = None
+
+    if image_data:
+        rewritten = _rewrite_png_with_chara_chunk(image_data, text_chunk)
+        if rewritten is not None:
+            return rewritten
 
     # Fallback: generate a minimal 1x1 transparent PNG.
-    png_header = b"\x89PNG\r\n\x1a\n"
+    png_header = _PNG_SIGNATURE
 
     # IHDR chunk
     ihdr_data = struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)  # 1x1 RGBA
@@ -2998,6 +3048,36 @@ def _encode_png_with_chara_metadata(
     return png_header + ihdr + text_chunk + idat + iend
 
 
+def _export_card_fields(character: dict[str, Any]) -> dict[str, Any]:
+    """Build fields shared by V2, V3, and PNG metadata from current or legacy rows."""
+
+    def text(field: str, default: str = "") -> str:
+        value = character.get(field)
+        return default if value is None else str(value)
+
+    def strings(field: str) -> list[str]:
+        value = character.get(field)
+        return [str(item) for item in value if item is not None] if isinstance(value, list) else []
+
+    extensions = character.get("extensions")
+    return {
+        "name": text("name"),
+        "description": text("description"),
+        "personality": text("personality"),
+        "scenario": text("scenario"),
+        "first_mes": text("first_message"),
+        "mes_example": text("message_example"),
+        "creator_notes": text("creator_notes"),
+        "system_prompt": text("system_prompt"),
+        "post_history_instructions": text("post_history_instructions"),
+        "alternate_greetings": strings("alternate_greetings"),
+        "tags": strings("tags"),
+        "creator": text("creator"),
+        "character_version": text("character_version", "1.0"),
+        "extensions": dict(extensions) if isinstance(extensions, dict) else {},
+    }
+
+
 @router.get(
     "/{character_id:int}/export",
     response_model=None,
@@ -3017,7 +3097,8 @@ async def export_character(
     character_id: int = FastAPIPath(..., description="Character ID to export", gt=0),
     format: str = Query("v3", description="Export format (v3, v2, json, png)"),
     include_world_books: bool = Query(False, description="Include associated world books"),
-    db: CharactersRAGDB = Depends(get_chacha_db_for_user)
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    http_request: Request = None,
 ):
     """
     Export a character in various formats.
@@ -3034,19 +3115,20 @@ async def export_character(
     Raises:
         HTTPException: 404 if character not found
     """
+    # Standalone callers can own thread-local reads or an open transaction. A
+    # plain SQLite memory database also exists only on its creating connection.
+    if http_request is not None and not db.is_memory_db:
+        operation = current_connection_state(db)
+        if operation is None or not operation.tx_depth:
+            return await run_in_threadpool(_export_character, db, character_id, format, include_world_books)
+    return _export_character(db, character_id, format, include_world_books)
+
+
+def _export_character(
+    db: CharactersRAGDB, character_id: int, format: str, include_world_books: bool
+) -> dict[str, Any] | Response:
+    """Serialize the character and its selected attachments in the same DB operation."""
     try:
-        def _as_export_str(value: Any, default: str = "") -> str:
-            if value is None:
-                return default
-            if isinstance(value, str):
-                return value
-            return str(value)
-
-        def _as_export_str_list(value: Any) -> list[str]:
-            if not isinstance(value, list):
-                return []
-            return [str(item) for item in value if item is not None]
-
         # Get character
         character = get_character_details(db, character_id)
         if not character:
@@ -3055,132 +3137,34 @@ async def export_character(
                 detail=f"Character with ID {character_id} not found"
             )
 
-        get_character_world_books_fn = getattr(db, "get_character_world_books", None)
-        character_world_books: list[dict[str, Any]] = []
-        if (format == "v2" or include_world_books) and callable(get_character_world_books_fn):
-            result = get_character_world_books_fn(character_id)
-            if isinstance(result, list):
-                character_world_books = result
-
-        # Build export data based on format
-        if format == "v3":
-            # Character Card V3 format
+        v2 = format in {"v2", "png"}
+        if v2 or format == "v3":
+            version = "2" if v2 else "3"
             export_data = {
-                "spec": "chara_card_v3",
-                "spec_version": "3.0",
-                "data": {
-                    "name": _as_export_str(character.get("name")),
-                    "description": _as_export_str(character.get("description")),
-                    "personality": _as_export_str(character.get("personality")),
-                    "scenario": _as_export_str(character.get("scenario")),
-                    "first_mes": _as_export_str(character.get("first_message")),
-                    "mes_example": _as_export_str(character.get("message_example")),
-                    "creator_notes": _as_export_str(character.get("creator_notes")),
-                    "system_prompt": _as_export_str(character.get("system_prompt")),
-                    "post_history_instructions": _as_export_str(character.get("post_history_instructions")),
-                    "alternate_greetings": character.get('alternate_greetings', []),
-                    "tags": character.get('tags', []),
-                    "creator": _as_export_str(character.get("creator")),
-                    "character_version": _as_export_str(character.get("character_version"), default="1.0"),
-                    "extensions": character.get('extensions', {})
-                }
-            }
-        elif format == "v2":
-            # Character Card V2 format
-            extensions = character.get("extensions")
-            if not isinstance(extensions, dict):
-                extensions = {}
-            if character_world_books:
-                extensions = extensions.copy()
-                extensions.setdefault(
-                    "world_book_links",
-                    [
-                        wb["world_book_id"]
-                        for wb in character_world_books
-                        if isinstance(wb.get("world_book_id"), int)
-                    ],
-                )
-
-            export_data = {
-                "spec": "chara_card_v2",
-                "spec_version": "2.0",
-                "data": {
-                    "name": _as_export_str(character.get("name")),
-                    "description": _as_export_str(character.get("description")),
-                    "personality": _as_export_str(character.get("personality")),
-                    "scenario": _as_export_str(character.get("scenario")),
-                    "first_mes": _as_export_str(character.get("first_message")),
-                    "mes_example": _as_export_str(character.get("message_example")),
-                    "creator_notes": _as_export_str(character.get("creator_notes")),
-                    "system_prompt": _as_export_str(character.get("system_prompt")),
-                    "post_history_instructions": _as_export_str(character.get("post_history_instructions")),
-                    "alternate_greetings": _as_export_str_list(character.get("alternate_greetings")),
-                    "tags": _as_export_str_list(character.get("tags")),
-                    "creator": _as_export_str(character.get("creator")),
-                    "character_version": _as_export_str(character.get("character_version"), default="1.0"),
-                    "extensions": extensions,
-                }
+                "spec": f"chara_card_v{version}",
+                "spec_version": f"{version}.0",
+                "data": _export_card_fields(character),
             }
         else:
-            # Raw JSON format
-            export_data = character
+            export_data = dict(character)
 
-        # Add world books if requested
-        if include_world_books:
-            if character_world_books:
-                world_books = character_world_books
-            elif callable(get_character_world_books_fn):
-                fetched = get_character_world_books_fn(character_id)
-                world_books = fetched if isinstance(fetched, list) else []
-            else:
-                world_books = []
-            if world_books:
-                export_data["world_books"] = []
-                for wb in world_books:
-                    wb_data = db.get_world_book(wb['world_book_id'])
-                    if wb_data:
-                        entries = db.get_world_book_entries(wb['world_book_id'])
-                        wb_data['entries'] = entries or []
-                        export_data["world_books"].append(wb_data)
+        if v2 or include_world_books:
+            service = WorldBookService(db)
+            books = service.get_character_world_books(character_id)
+            if books:
+                if v2:
+                    # Attached books supersede link hints saved by another installation.
+                    export_data["data"]["extensions"]["world_book_links"] = [book["id"] for book in books]
+                if include_world_books:
+                    export_data["world_books"] = [
+                        {**book, "entries": service.export_entries(book["id"])} for book in books
+                    ]
 
-        # Add character image if present
-        if character.get('image'):
-            import base64
-            encoded_image = base64.b64encode(character['image']).decode('utf-8')
-            if format == "v2":
-                export_data["data"]["char_image"] = encoded_image
-            export_data["character_image"] = encoded_image
-
-        logger.info(f"Exported character {character_id} in format {format}")
-
-        # PNG export: embed V2 card JSON in PNG tEXt metadata chunk.
+        image_bytes = character.get("image")
         if format == "png":
-            # Build V2 card JSON for embedding (standard interchange format).
-            v2_data: dict[str, Any] = {
-                "spec": "chara_card_v2",
-                "spec_version": "2.0",
-                "data": {
-                    "name": _as_export_str(character.get("name")),
-                    "description": _as_export_str(character.get("description")),
-                    "personality": _as_export_str(character.get("personality")),
-                    "scenario": _as_export_str(character.get("scenario")),
-                    "first_mes": _as_export_str(character.get("first_message")),
-                    "mes_example": _as_export_str(character.get("message_example")),
-                    "creator_notes": _as_export_str(character.get("creator_notes")),
-                    "system_prompt": _as_export_str(character.get("system_prompt")),
-                    "post_history_instructions": _as_export_str(character.get("post_history_instructions")),
-                    "alternate_greetings": _as_export_str_list(character.get("alternate_greetings")),
-                    "tags": _as_export_str_list(character.get("tags")),
-                    "creator": _as_export_str(character.get("creator")),
-                    "character_version": _as_export_str(character.get("character_version"), default="1.0"),
-                    "extensions": character.get("extensions") if isinstance(character.get("extensions"), dict) else {},
-                },
-            }
-            card_json_str = json.dumps(v2_data, ensure_ascii=False)
-
-            image_bytes = character.get("image") if isinstance(character.get("image"), bytes) else None
-            png_bytes = _encode_png_with_chara_metadata(image_bytes, card_json_str)
-
+            # The binary carrier already supplies the avatar to PNG importers.
+            card_json = json.dumps(jsonable_encoder(export_data), ensure_ascii=False)
+            png_bytes = _encode_png_with_chara_metadata(image_bytes, card_json)
             safe_name = (character.get("name") or "character").replace(" ", "_")[:50]
             return Response(
                 content=png_bytes,
@@ -3190,6 +3174,14 @@ async def export_character(
                 },
             )
 
+        if image_bytes:
+            encoded_image = base64.b64encode(image_bytes).decode("ascii")
+            export_data["character_image"] = encoded_image
+            if format in {"v2", "v3"}:
+                export_data["data"]["char_image"] = encoded_image
+            else:
+                export_data.pop("image", None)
+        logger.info(f"Exported character {character_id} in format {format}")
         return export_data
 
     except HTTPException:
