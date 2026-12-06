@@ -89,7 +89,7 @@ export const TokenProgressBar: React.FC<TokenProgressBarProps> = ({
         <button
           type="button"
           onClick={onClick}
-          className="inline-flex items-center gap-1.5 rounded-sm bg-transparent p-0 text-[11px] text-text-muted transition hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          className="inline-flex items-center gap-1.5 rounded-sm bg-transparent p-0 text-caption text-text-muted transition hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           aria-label={t(
             "playground:tokens.configureContextWindow",
             "Configure context window size"
@@ -100,7 +100,7 @@ export const TokenProgressBar: React.FC<TokenProgressBarProps> = ({
       )
     }
     return (
-      <div className="inline-flex items-center gap-1.5 text-[11px] text-text-muted">
+      <div className="inline-flex items-center gap-1.5 text-caption text-text-muted">
         <span>{fallbackConversationLabel}</span>
       </div>
     )
@@ -118,7 +118,7 @@ export const TokenProgressBar: React.FC<TokenProgressBarProps> = ({
             style={{ width: `${percentage}%` }}
           />
         </div>
-        <span className={`text-xs sm:text-[10px] font-medium ${textColor}`}>
+        <span className={`text-caption font-medium ${textColor}`}>
           {fallbackConversationLabel}
         </span>
       </>
@@ -158,11 +158,11 @@ export const TokenProgressBar: React.FC<TokenProgressBarProps> = ({
             style={{ width: `${percentage}%` }}
           />
         </div>
-        <span className={`text-xs font-medium ${textColor}`}>
+        <span className={`text-caption font-medium ${textColor}`}>
           {percentage}% {t("playground:tokens.used", "used")}
         </span>
       </div>
-      <div className="text-[10px] text-text-muted">
+      <div className="text-caption text-text-muted">
         {t("playground:tokens.thisMessage", "This message")}: ~{formatNumber(draftTokens)}
       </div>
     </>
