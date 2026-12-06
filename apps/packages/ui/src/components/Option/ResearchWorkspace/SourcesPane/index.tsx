@@ -34,6 +34,7 @@ import {
 import { READY_STATE_LABEL, getDesignSystemState } from "@/design-system"
 import { isAbsoluteHttpUrl } from "@/utils/absolute-url-guard"
 import { safeExternalUrl } from "@/utils/safe-external-url"
+import { smoothScrollBehavior } from "@/utils/reduced-motion"
 import {
   isWorkspaceSourcePartiallyQueryable,
   isWorkspaceSourceSelectable
@@ -904,7 +905,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
             size="small"
             onClick={() => undoWorkspaceAction(undoHandle.id)}
           >
-            {t("common:undo", "Undo")}
+            {t("common:undo.action", "Undo")}
           </Button>
         </div>
       )
@@ -1386,7 +1387,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
               messageApi.destroy(undoMessageKey)
             }}
           >
-            {t("common:undo", "Undo")}
+            {t("common:undo.action", "Undo")}
           </Button>
         )
       }
@@ -1460,7 +1461,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
               messageApi.destroy(undoMessageKey)
             }}
           >
-            {t("common:undo", "Undo")}
+            {t("common:undo.action", "Undo")}
           </Button>
         )
       }
@@ -1541,7 +1542,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
     const revealTimer = window.setTimeout(() => {
       const element = sourceItemRefs.current[targetSourceId]
       if (element) {
-        element.scrollIntoView({ behavior: "smooth", block: "nearest" })
+        element.scrollIntoView({ behavior: smoothScrollBehavior(), block: "nearest" })
       }
       setHighlightedSourceId(targetSourceId)
     }, 0)

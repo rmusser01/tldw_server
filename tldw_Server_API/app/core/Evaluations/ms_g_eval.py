@@ -179,7 +179,10 @@ def run_geval(
     app_config: Optional[dict[str, Any]] = None,
     credentials_resolved: bool = False,
     provider_credentials: ProviderCallCredentials | None = None,
+    *,
+    strict: bool = False,
 ):
+    """Score a summary. Strict callers run the real judge and receive its failures."""
     provider = normalize_provider(api_name)
     provider_credentials = _validate_provider_credentials(
         provider,
@@ -190,7 +193,7 @@ def run_geval(
         app_config = provider_credentials.app_config
         credentials_resolved = True
     # Check for test mode - if api_key starts with "test_", return mock data
-    if api_key and api_key.startswith("test_"):
+    if not strict and api_key and api_key.startswith("test_"):
         return {
             "metrics": {
                 "coherence": 4.5,
@@ -217,6 +220,8 @@ def run_geval(
             credentials_resolved=credentials_resolved,
         )
     except ValueError as e:
+        if strict:
+            raise
         # Return structured error for API compatibility
         return {
             "metrics": {"coherence": 0, "consistency": 0, "fluency": 0, "relevance": 0},
@@ -357,9 +362,10 @@ def run_geval(
     for metric, prompt in prompts.items():
         full_prompt = prompt.replace("{{Document}}", transcript).replace("{{Summary}}", summary)
         try:
+            max_score = 3 if metric == "fluency" else 5
             score = geval_summarization(
                 full_prompt,
-                5 if metric != "fluency" else 3,
+                max_score,
                 api_name,
                 api_key,
                 user_identifier=user_identifier,
@@ -368,11 +374,15 @@ def run_geval(
                 credentials_resolved=credentials_resolved,
                 provider_credentials=provider_credentials,
             )
+            if strict and not 1 <= score <= max_score:
+                raise ValueError("G-Eval provider returned an invalid score")
             scores[metric] = score
             explanations[metric] = "Score based on the evaluation criteria."
         except ChatAPIError:
             raise
         except Exception as e:
+            if strict:
+                raise
             logger.warning(
                 "G-Eval provider call failed provider={} error_type={}",
                 normalize_provider(api_name),
@@ -538,13 +548,13 @@ def geval_summarization(
                 except Exception:
                     raise ValueError(f"Unsupported API endpoint: {api_endpoint}") from None
     except RetryError:
-        logger.exception(f"geval {api_endpoint} call failed\nInput prompt was: {prompt_with_src_and_gen}")
+        logger.warning("G-Eval provider retries exhausted")
         raise
 
     try:
         score = parse_output(response, max_score)
-    except ValueError as e:
-        logger.warning(f"Error parsing output: {e}")
+    except ValueError:
+        logger.warning("G-Eval provider returned an invalid score")
         score = 0
 
     return score

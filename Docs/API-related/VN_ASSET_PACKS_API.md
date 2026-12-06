@@ -81,6 +81,12 @@ Dry-run cleanup requests are intentionally not persisted as idempotent mutations
 | `POST` | `/packs/{pack_id}/slots/{slot_id}/retry` | Retry generation for one slot. |
 | `POST` | `/packs/{pack_id}/items/{item_id}/regenerate` | Regenerate one item variant. |
 
+## Restoring Pack Relationships
+
+Import preview checks slot dependencies and background-to-depth links before an import writes pack data. A v1 archive can list a dependent before its parent. Duplicate source IDs, missing references and circular slot dependencies prevent import.
+
+A trusted restore translates each depth companion's parent to the destination background. When updating a pack, it can reconnect an already matched depth image whose parent is missing. A conflicting local parent blocks the update. Untrusted imports preserve the review state and links of matched assets and apply the usual review rules to new items.
+
 ## Pack Setup
 
 Create a pack:

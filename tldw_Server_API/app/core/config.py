@@ -6,9 +6,11 @@ from __future__ import annotations
 # Imports
 import configparser
 import contextlib
+import copy
 import json
 import os
 import platform
+import threading
 from collections.abc import Mapping, MutableMapping
 from dataclasses import asdict
 from functools import lru_cache
@@ -35,6 +37,7 @@ from tldw_Server_API.app.core.config_sections.auth import (
 from tldw_Server_API.app.core.config_sections.chat import load_chat_queued_execution
 from tldw_Server_API.app.core.config_sections.database import database_url_env
 from tldw_Server_API.app.core.config_sections.precedence import resolve
+from tldw_Server_API.app.core.config_sections.providers import local_provider_api_key
 from tldw_Server_API.app.core.config_sections.rag import (
     contextual_defaults,
     resolve_default_llm_model,
@@ -208,6 +211,17 @@ _CONFIG_SOURCE_METADATA: dict[str, Any] = {
     "path": None,
     "loaded": False,
 }
+
+# Snapshot cache for load_and_log_configs(): the ~2000-line assembled dict is
+# rebuilt per call otherwise, which lands on every chat call and provider
+# fallback. The snapshot is shared (no deepcopy): a 2026-10 AST audit of every
+# app call site found no caller mutates the returned dict. Cleared by
+# refresh_config_cache(); an error build (None) is never cached so broken
+# configs keep retrying as before.
+_LOAD_AND_LOG_SNAPSHOT: Optional[dict[str, Any]] = None
+_LOAD_AND_LOG_SIGNATURE: Optional[tuple[Any, Any, tuple[tuple[str, str], ...]]] = None
+_LOAD_AND_LOG_GENERATION: int = 0
+_LOAD_AND_LOG_LOCK = threading.Lock()
 
 # Guard logging during module import so Loguru does not enqueue records before
 # the import lock is released. Messages emitted before `_LOGGER_READY` flips to
@@ -3731,6 +3745,7 @@ def route_enabled(route_key: str, *, default_stable: bool = True) -> bool:
     return bool(default_stable)
 
 
+
 def _load_media_upload_limits(config: configparser.ConfigParser) -> dict[str, int]:
     section = "Media-Processing"
     defaults = dict.fromkeys(("audio", "pdf", "video", "epub", "document"), MAX_STANDARD_MEDIA_UPLOAD_MIB)
@@ -3743,11 +3758,11 @@ def _load_media_upload_limits(config: configparser.ConfigParser) -> dict[str, in
     }
 
 
-def load_and_log_configs(
+def _build_and_log_configs(
     *,
     environment: Mapping[str, str] | None = None,
 ) -> dict[str, Any] | None:
-    """Load configuration, optionally using one immutable environment view."""
+    """Assemble the full logged configuration dict (uncached build)."""
     _log_debug("load_and_log_configs(): Loading and logging configurations...")
     try:
         env = os.environ if environment is None else environment
@@ -3970,7 +3985,7 @@ def load_and_log_configs(
         # Local-Models
         kobold_api_ip = config_parser_object.get('Local-API', 'kobold_api_IP', fallback='http://127.0.0.1:5000/api/v1/generate')
         kobold_openai_api_IP = config_parser_object.get('Local-API', 'kobold_openai_api_IP', fallback='http://127.0.0.1:5001/v1/chat/completions')
-        kobold_api_key = config_parser_object.get('Local-API', 'kobold_api_key', fallback='')
+        kobold_api_key = local_provider_api_key(config_parser_object, 'kobold_api_key', env=env, fallback='')
         kobold_streaming = config_parser_object.get('Local-API', 'kobold_streaming', fallback='False')
         kobold_temperature = config_parser_object.get('Local-API', 'kobold_temperature', fallback='0.7')
         kobold_top_p = config_parser_object.get('Local-API', 'kobold_top_p', fallback='0.95')
@@ -3981,7 +3996,7 @@ def load_and_log_configs(
         kobold_api_retry_delay = config_parser_object.get('Local-API', 'kobold_api_retry_delay', fallback='5')
 
         llama_api_IP = config_parser_object.get('Local-API', 'llama_api_IP', fallback='http://127.0.0.1:8080/v1/chat/completions')
-        llama_api_key = config_parser_object.get('Local-API', 'llama_api_key', fallback='')
+        llama_api_key = local_provider_api_key(config_parser_object, 'llama_api_key', env=env, fallback='')
         llama_model = config_parser_object.get('Local-API', 'llama_model', fallback=None)
         llama_streaming = config_parser_object.get('Local-API', 'llama_streaming', fallback='False')
         llama_temperature = config_parser_object.get('Local-API', 'llama_temperature', fallback='0.7')
@@ -3994,7 +4009,7 @@ def load_and_log_configs(
         llama_api_retry_delay = config_parser_object.get('Local-API', 'llama_api_retry_delay', fallback='5')
 
         ooba_api_IP = config_parser_object.get('Local-API', 'ooba_api_IP', fallback='http://127.0.0.1:5000/v1/chat/completions')
-        ooba_api_key = config_parser_object.get('Local-API', 'ooba_api_key', fallback='')
+        ooba_api_key = local_provider_api_key(config_parser_object, 'ooba_api_key', env=env, fallback='')
         ooba_streaming = config_parser_object.get('Local-API', 'ooba_streaming', fallback='False')
         ooba_temperature = config_parser_object.get('Local-API', 'ooba_temperature', fallback='0.7')
         ooba_top_p = config_parser_object.get('Local-API', 'ooba_top_p', fallback='0.95')
@@ -4006,7 +4021,7 @@ def load_and_log_configs(
         ooba_api_retry_delay = config_parser_object.get('Local-API', 'ooba_api_retry_delay', fallback='5')
 
         tabby_api_IP = config_parser_object.get('Local-API', 'tabby_api_IP', fallback='http://127.0.0.1:5000/api/v1/generate')
-        tabby_api_key = config_parser_object.get('Local-API', 'tabby_api_key', fallback=None)
+        tabby_api_key = local_provider_api_key(config_parser_object, 'tabby_api_key', env=env, fallback=None)
         tabby_model = config_parser_object.get(
             'Local-API',
             'tabby_model',
@@ -4023,7 +4038,7 @@ def load_and_log_configs(
         tabby_api_retry_delay = config_parser_object.get('Local-API', 'tabby_api_retry_delay', fallback='5')
 
         vllm_api_url = config_parser_object.get('Local-API', 'vllm_api_IP', fallback='http://127.0.0.1:500/api/v1/chat/completions')
-        vllm_api_key = config_parser_object.get('Local-API', 'vllm_api_key', fallback=None)
+        vllm_api_key = local_provider_api_key(config_parser_object, 'vllm_api_key', env=env, fallback=None)
         vllm_model = config_parser_object.get('Local-API', 'vllm_model', fallback=None)
         vllm_streaming = config_parser_object.get('Local-API', 'vllm_streaming', fallback='False')
         vllm_temperature = config_parser_object.get('Local-API', 'vllm_temperature', fallback='0.7')
@@ -4036,7 +4051,7 @@ def load_and_log_configs(
         vllm_api_retry_delay = config_parser_object.get('Local-API', 'vllm_api_retry_delay', fallback='5')
 
         ollama_api_url = config_parser_object.get('Local-API', 'ollama_api_IP', fallback='http://127.0.0.1:11434/api/generate')
-        ollama_api_key = config_parser_object.get('Local-API', 'ollama_api_key', fallback=None)
+        ollama_api_key = local_provider_api_key(config_parser_object, 'ollama_api_key', env=env, fallback=None)
         ollama_model = config_parser_object.get('Local-API', 'ollama_model', fallback=None)
         ollama_streaming = config_parser_object.get('Local-API', 'ollama_streaming', fallback='False')
         ollama_temperature = config_parser_object.get('Local-API', 'ollama_temperature', fallback='0.7')
@@ -4047,7 +4062,7 @@ def load_and_log_configs(
         ollama_api_retry_delay = config_parser_object.get('Local-API', 'ollama_api_retry_delay', fallback='5')
 
         aphrodite_api_url = config_parser_object.get('Local-API', 'aphrodite_api_IP', fallback='http://127.0.0.1:8080/v1/chat/completions')
-        aphrodite_api_key = config_parser_object.get('Local-API', 'aphrodite_api_key', fallback='')
+        aphrodite_api_key = local_provider_api_key(config_parser_object, 'aphrodite_api_key', env=env, fallback='')
         aphrodite_model = config_parser_object.get('Local-API', 'aphrodite_model', fallback='')
         aphrodite_max_tokens = config_parser_object.get('Local-API', 'aphrodite_max_tokens', fallback='4096')
         aphrodite_streaming = config_parser_object.get('Local-API', 'aphrodite_streaming', fallback='False')
@@ -5726,6 +5741,53 @@ def load_and_log_configs(
         return None
 
 
+def _current_load_and_log_signature() -> tuple[Any, Any, tuple[tuple[str, str], ...]]:
+    """Return a cache validation key covering builder, loader, and process env."""
+    return (
+        _build_and_log_configs,
+        load_comprehensive_config,
+        tuple(sorted(os.environ.items())),
+    )
+
+
+def load_and_log_configs(
+    *,
+    environment: Mapping[str, str] | None = None,
+) -> dict[str, Any] | None:
+    """Return the assembled configuration, cached as a shared snapshot.
+
+    The default (process-environment) view is built once and shared across
+    calls; the 2026-10 mutation audit found no caller writes into the returned
+    dict, so sharing is safe and avoids rebuilding the ~2000-line dict on every
+    chat call and provider fallback. ``refresh_config_cache()`` drops the
+    snapshot and bumps a generation counter so in-flight builds cannot
+    overwrite a newer invalidation. Snapshot validity is also keyed against
+    ``(_build_and_log_configs, load_comprehensive_config, os.environ)`` so
+    runtime or test env/loader changes never return stale data. Passing an
+    explicit ``environment`` view (BYOK snapshots) always builds fresh because
+    the snapshot is only valid for the process env. An error build (``None``)
+    is never cached, preserving retry-on-next-call behavior for broken configs.
+    """
+    global _LOAD_AND_LOG_SNAPSHOT, _LOAD_AND_LOG_SIGNATURE
+    if environment is not None:
+        return _build_and_log_configs(environment=environment)
+    sig = _current_load_and_log_signature()
+    with _LOAD_AND_LOG_LOCK:
+        if _LOAD_AND_LOG_SNAPSHOT is not None and sig == _LOAD_AND_LOG_SIGNATURE:
+            return _LOAD_AND_LOG_SNAPSHOT
+        start_generation = _LOAD_AND_LOG_GENERATION
+    built = _build_and_log_configs()
+    if built is None:
+        return None
+    post_sig = _current_load_and_log_signature()
+    with _LOAD_AND_LOG_LOCK:
+        if start_generation == _LOAD_AND_LOG_GENERATION:
+            _LOAD_AND_LOG_SNAPSHOT = built
+            _LOAD_AND_LOG_SIGNATURE = post_sig
+            return _LOAD_AND_LOG_SNAPSHOT
+    return built
+
+
 # --- Lazy Configuration Proxies ---
 
 class _LazyMapping(MutableMapping[str, Any]):
@@ -5853,6 +5915,8 @@ def _config_loader():
     data = load_and_log_configs()
     if data is None:
         data = {}
+    else:
+        data = copy.deepcopy(data)
     global default_api_endpoint
     default_api_endpoint = data.get('default_api', 'openai')
     return data
@@ -5930,13 +5994,18 @@ _flush_startup_logs()
 
 def refresh_config_cache() -> None:
     """Refresh cached config.txt data (for tests or dynamic reloads)."""
-    global _CONFIG_PARSER_CACHE
-    _CONFIG_PARSER_CACHE = None
-    _CONFIG_SOURCE_METADATA.update({"path": None, "loaded": False})
-    load_comprehensive_config.cache_clear()
-    _route_toggle_policy.cache_clear()
-    should_disable_cors.cache_clear()
-    should_allow_cors_credentials.cache_clear()
+    global _CONFIG_PARSER_CACHE, _LOAD_AND_LOG_SNAPSHOT, _LOAD_AND_LOG_SIGNATURE, _LOAD_AND_LOG_GENERATION
+    with _LOAD_AND_LOG_LOCK:
+        _CONFIG_PARSER_CACHE = None
+        _LOAD_AND_LOG_SNAPSHOT = None
+        _LOAD_AND_LOG_SIGNATURE = None
+        _LOAD_AND_LOG_GENERATION += 1
+        _CONFIG_SOURCE_METADATA.update({"path": None, "loaded": False})
+        if hasattr(load_comprehensive_config, "cache_clear"):
+            load_comprehensive_config.cache_clear()
+        _route_toggle_policy.cache_clear()
+        should_disable_cors.cache_clear()
+        should_allow_cors_credentials.cache_clear()
 
 
 def clear_config_cache() -> None:

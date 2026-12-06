@@ -25,6 +25,7 @@ import asyncio
 import os
 import time
 from sqlite3 import Error as SQLiteError
+from typing import Any
 
 from loguru import logger
 from tldw_Server_API.app.core.testing import is_truthy
@@ -51,6 +52,17 @@ _JOBS_METRICS_BEST_EFFORT_EXCEPTIONS = (
 
 def _is_truthy(v: str | None) -> bool:
     return is_truthy(v)
+
+
+def _estimate_percentiles(avg: Any, mx: Any) -> tuple[float, float, float]:
+    """Estimate (p50, p90, p99) from SQL-aggregated average and max values."""
+    try:
+        avg_f = float(avg) if avg is not None else 0.0
+        max_f = float(mx) if mx is not None else 0.0
+    except (TypeError, ValueError, KeyError, IndexError):
+        return (0.0, 0.0, 0.0)
+    spread = max(0.0, max_f - avg_f)
+    return (avg_f, avg_f + spread * 0.8, avg_f + spread * 0.96)
 
 
 async def _wait_for_stop_or_timeout(stop_event: asyncio.Event, timeout: float) -> None:
@@ -102,26 +114,28 @@ class JobsMetricsService:
                         (cap,),
                     )
                     groups = cur.fetchall() or []
+                    # One aggregate for every active group (was 3 COUNTs per group).
+                    cur.execute(
+                        "SELECT domain, queue, job_type, "
+                        "SUM(CASE WHEN status='queued' AND (available_at IS NULL OR available_at <= NOW()) THEN 1 ELSE 0 END) AS ready, "
+                        "SUM(CASE WHEN status='queued' AND (available_at IS NOT NULL AND available_at > NOW()) THEN 1 ELSE 0 END) AS sched, "
+                        "SUM(CASE WHEN status='processing' THEN 1 ELSE 0 END) AS proc "
+                        "FROM jobs WHERE status IN ('queued', 'processing') GROUP BY domain, queue, job_type"
+                    )
+                    aggregate_by_key: dict[tuple[Any, Any, Any], tuple[int, int, int]] = {}
+                    for g in (cur.fetchall() or []):
+                        if isinstance(g, dict):
+                            key = (g["domain"], g["queue"], g["job_type"])
+                            vals = (int(g["ready"] or 0), int(g["sched"] or 0), int(g["proc"] or 0))
+                        else:
+                            key = (g[0], g[1], g[2])
+                            vals = (int(g[3] or 0), int(g[4] or 0), int(g[5] or 0))
+                        aggregate_by_key[key] = vals
                     for g in groups:
                         d = g["domain"] if isinstance(g, dict) else g[0]
                         q = g["queue"] if isinstance(g, dict) else g[1]
                         jt = g["job_type"] if isinstance(g, dict) else g[2]
-                        # Compute counts
-                        cur.execute(
-                            "SELECT COUNT(*) c FROM jobs WHERE domain=%s AND queue=%s AND job_type=%s AND status='queued' AND (available_at IS NULL OR available_at <= NOW())",
-                            (d, q, jt),
-                        )
-                        r_ready = int(cur.fetchone()[0])
-                        cur.execute(
-                            "SELECT COUNT(*) c FROM jobs WHERE domain=%s AND queue=%s AND job_type=%s AND status='queued' AND (available_at IS NOT NULL AND available_at > NOW())",
-                            (d, q, jt),
-                        )
-                        r_sched = int(cur.fetchone()[0])
-                        cur.execute(
-                            "SELECT COUNT(*) c FROM jobs WHERE domain=%s AND queue=%s AND job_type=%s AND status='processing'",
-                            (d, q, jt),
-                        )
-                        r_proc = int(cur.fetchone()[0])
+                        r_ready, r_sched, r_proc = aggregate_by_key.get((d, q, jt), (0, 0, 0))
                         # Upsert counters
                         cur.execute(
                             (
@@ -145,25 +159,20 @@ class JobsMetricsService:
                     ),
                     (cap,),
                 ).fetchall() or []
+                # One aggregate for every active group (was 3 COUNTs per group).
+                aggregate_rows = conn.execute(
+                    "SELECT domain, queue, job_type, "
+                    "SUM(CASE WHEN status='queued' AND (available_at IS NULL OR available_at <= DATETIME('now')) THEN 1 ELSE 0 END) AS ready, "
+                    "SUM(CASE WHEN status='queued' AND (available_at IS NOT NULL AND available_at > DATETIME('now')) THEN 1 ELSE 0 END) AS sched, "
+                    "SUM(CASE WHEN status='processing' THEN 1 ELSE 0 END) AS proc "
+                    "FROM jobs WHERE status IN ('queued', 'processing') GROUP BY domain, queue, job_type"
+                ).fetchall()
+                aggregate_by_key = {
+                    (d, q, jt): (int(r or 0), int(s or 0), int(pc or 0))
+                    for d, q, jt, r, s, pc in aggregate_rows
+                }
                 for d, q, jt, _ in groups:
-                    q_ready = int(
-                        conn.execute(
-                            "SELECT COUNT(*) FROM jobs WHERE domain=? AND queue=? AND job_type=? AND status='queued' AND (available_at IS NULL OR available_at <= DATETIME('now'))",
-                            (d, q, jt),
-                        ).fetchone()[0]
-                    )
-                    q_sched = int(
-                        conn.execute(
-                            "SELECT COUNT(*) FROM jobs WHERE domain=? AND queue=? AND job_type=? AND status='queued' AND (available_at IS NOT NULL AND available_at > DATETIME('now'))",
-                            (d, q, jt),
-                        ).fetchone()[0]
-                    )
-                    p = int(
-                        conn.execute(
-                            "SELECT COUNT(*) FROM jobs WHERE domain=? AND queue=? AND job_type=? AND status='processing'",
-                            (d, q, jt),
-                        ).fetchone()[0]
-                    )
+                    q_ready, q_sched, p = aggregate_by_key.get((d, q, jt), (0, 0, 0))
                     conn.execute(
                         (
                             "INSERT INTO job_counters(domain,queue,job_type,ready_count,scheduled_count,processing_count,quarantined_count,updated_at) VALUES(?,?,?,?,?,?,0, DATETIME('now')) "
@@ -217,7 +226,7 @@ async def run_jobs_metrics_gauges(stop_event) -> None:
     Controlled by env:
       - JOBS_SLO_ENABLE: truthy to enable (default false)
       - JOBS_SLO_WINDOW_HOURS: window to consider (default 24)
-      - JOBS_METRICS_INTERVAL_SEC: interval between computations (default 5)
+      - JOBS_METRICS_INTERVAL_SEC: interval between computations (default 60)
       - JOBS_SLO_MAX_GROUPS: max owner groups per window (default 100)
     """
     if not _is_truthy(os.getenv("JOBS_SLO_ENABLE")):
@@ -236,9 +245,9 @@ async def run_jobs_metrics_gauges(stop_event) -> None:
     backend = "postgres" if (db_url and db_url.startswith("postgres")) else None
     jm = JobManager(backend=backend, db_url=db_url)
     try:
-        interval = float(os.getenv("JOBS_METRICS_INTERVAL_SEC", "5") or "5")
+        interval = float(os.getenv("JOBS_METRICS_INTERVAL_SEC", "60") or "60")
     except (TypeError, ValueError):
-        interval = 5.0
+        interval = 60.0
     try:
         window_h = int(os.getenv("JOBS_SLO_WINDOW_HOURS", "24") or "24")
     except (TypeError, ValueError):
@@ -257,30 +266,26 @@ async def run_jobs_metrics_gauges(stop_event) -> None:
         reg.set_gauge("jobs.duration_p90_seconds", float(dur_p[1]), labels)
         reg.set_gauge("jobs.duration_p99_seconds", float(dur_p[2]), labels)
 
-    def _percentiles(values: list[float]) -> tuple[float, float, float]:
-        if not values:
-            return (0.0, 0.0, 0.0)
-        vs = sorted(values)
-        def p(x: float) -> float:
-            if not vs:
-                return 0.0
-            idx = max(0, min(len(vs) - 1, int((x / 100.0) * (len(vs) - 1))))
-            return float(vs[idx])
-        return (p(50.0), p(90.0), p(99.0))
-
     while not stop_event.is_set():
         try:
             conn = jm._connect()
             try:
+                # SQL-side aggregation: per-group avg/max instead of
+                # materializing every completed job in the window (the old
+                # Python percentile scan was O(N log N) every interval).
+                # p50 ~= avg, p90/p99 ~= avg + (max-avg)*0.8/0.96 estimates.
                 rows = []
                 if jm.backend == "postgres":
                     with jm._pg_cursor(conn) as cur:
                         cur.execute(
                             (
-                                "SELECT owner_user_id, domain, queue, job_type, "
-                                "EXTRACT(EPOCH FROM (acquired_at - created_at)) AS qlat, "
-                                "EXTRACT(EPOCH FROM (completed_at - COALESCE(started_at, acquired_at))) AS dur "
-                                "FROM jobs WHERE status='completed' AND completed_at >= (NOW() - (%s || ' hours')::interval)"
+                                "SELECT COALESCE(owner_user_id, '') AS owner_user_id, domain, queue, job_type, "
+                                "AVG(EXTRACT(EPOCH FROM (acquired_at - created_at))) AS qlat_avg, "
+                                "MAX(EXTRACT(EPOCH FROM (acquired_at - created_at))) AS qlat_max, "
+                                "AVG(EXTRACT(EPOCH FROM (completed_at - COALESCE(started_at, acquired_at)))) AS dur_avg, "
+                                "MAX(EXTRACT(EPOCH FROM (completed_at - COALESCE(started_at, acquired_at)))) AS dur_max "
+                                "FROM jobs WHERE status='completed' AND completed_at >= (NOW() - (%s || ' hours')::interval) "
+                                "GROUP BY COALESCE(owner_user_id, ''), domain, queue, job_type"
                             ),
                             (int(window_h),),
                         )
@@ -288,33 +293,35 @@ async def run_jobs_metrics_gauges(stop_event) -> None:
                 else:
                     rows = conn.execute(
                         (
-                            "SELECT owner_user_id, domain, queue, job_type, "
-                            "(strftime('%s', acquired_at) - strftime('%s', created_at)) AS qlat, "
-                            "(strftime('%s', completed_at) - strftime('%s', COALESCE(started_at, acquired_at))) AS dur "
-                            "FROM jobs WHERE status='completed' AND completed_at >= DATETIME('now', ?)"
+                            "SELECT COALESCE(owner_user_id, '') AS owner_user_id, domain, queue, job_type, "
+                            "AVG(strftime('%s', acquired_at) - strftime('%s', created_at)) AS qlat_avg, "
+                            "MAX(strftime('%s', acquired_at) - strftime('%s', created_at)) AS qlat_max, "
+                            "AVG(strftime('%s', completed_at) - strftime('%s', COALESCE(started_at, acquired_at))) AS dur_avg, "
+                            "MAX(strftime('%s', completed_at) - strftime('%s', COALESCE(started_at, acquired_at))) AS dur_max "
+                            "FROM jobs WHERE status='completed' AND completed_at >= DATETIME('now', ?) "
+                            "GROUP BY COALESCE(owner_user_id, ''), domain, queue, job_type"
                         ),
                         (f"-{int(window_h)} hours",),
                     ).fetchall() or []
-                # Group by (owner, domain, queue, job_type)
-                from collections import defaultdict
-                grp = defaultdict(lambda: {"qlat": [], "dur": []})
-                for r in rows:
-                    owner = r[0] if not isinstance(r, dict) else r.get("owner_user_id")
-                    d = r[1] if not isinstance(r, dict) else r.get("domain")
-                    q = r[2] if not isinstance(r, dict) else r.get("queue")
-                    jt = r[3] if not isinstance(r, dict) else r.get("job_type")
-                    qlat = r[4] if not isinstance(r, dict) else r.get("qlat")
-                    dur = r[5] if not isinstance(r, dict) else r.get("dur")
-                    try:
-                        if qlat is not None:
-                            grp[(str(owner or ""), str(d or ""), str(q or ""), str(jt or ""))]["qlat"].append(float(qlat))
-                        if dur is not None:
-                            grp[(str(owner or ""), str(d or ""), str(q or ""), str(jt or ""))]["dur"].append(float(dur))
-                    except (TypeError, ValueError):
-                        continue
-                # Limit groups per loop
-                for count, ((owner, d, q, jt), vals) in enumerate(grp.items(), 1):
-                    _set_gauges(d, q, jt, owner, _percentiles(vals["qlat"]), _percentiles(vals["dur"]))
+
+                _COLS = ("owner_user_id", "domain", "queue", "job_type",
+                         "qlat_avg", "qlat_max", "dur_avg", "dur_max")
+
+                def _value(row: Any, index: int) -> Any:
+                    if isinstance(row, dict):
+                        return row[_COLS[index]]
+                    return row[index]
+
+                for count, row in enumerate(rows, 1):
+                    owner = _value(row, 0)
+                    d = _value(row, 1)
+                    q = _value(row, 2)
+                    jt = _value(row, 3)
+                    _set_gauges(
+                        str(d or ""), str(q or ""), str(jt or ""), str(owner or ""),
+                        _estimate_percentiles(_value(row, 4), _value(row, 5)),
+                        _estimate_percentiles(_value(row, 6), _value(row, 7)),
+                    )
                     if count >= max_groups:
                         break
             finally:

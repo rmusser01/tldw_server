@@ -133,7 +133,7 @@ const EXTRA_PAGES: PageEntry[] = [
   // Chat
   // ═══════════════════════════════════════════════════════════════════════════
   { path: "/chat", name: "Chat", category: "chat", expectedTestId: "chat-input" },
-  { path: "/chat/agent", name: "Agent Chat", category: "chat" },
+  { path: "/chat/agent", name: "Agent Chat (WebUI entry)", category: "chat" },
   { path: "/persona", name: "Persona Chat", category: "chat" },
 
   // ═══════════════════════════════════════════════════════════════════════════

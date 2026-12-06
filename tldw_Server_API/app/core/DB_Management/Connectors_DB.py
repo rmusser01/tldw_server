@@ -19,6 +19,32 @@ async def _ensure_sqlite_column(db, table_name: str, column_name: str, column_sq
     await db.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_sql}")
 
 
+_FILE_SYNC_PAGE_ITEMS_DDL = """
+CREATE TABLE IF NOT EXISTS external_file_sync_page_items (
+    source_id INTEGER NOT NULL REFERENCES external_sources(id) ON DELETE CASCADE,
+    page_key TEXT NOT NULL,
+    event_key TEXT NOT NULL,
+    PRIMARY KEY (source_id, page_key, event_key)
+)
+"""
+
+
+async def _ensure_sqlite_item_columns(db) -> None:
+    await _ensure_sqlite_column(db, "external_accounts", "provider_metadata", "provider_metadata TEXT")
+    await _ensure_sqlite_column(db, "external_oauth_state", "metadata", "metadata TEXT")
+    await _ensure_sqlite_column(db, "external_items", "media_id", "media_id INTEGER")
+    await _ensure_sqlite_column(db, "external_items", "sync_status", "sync_status TEXT")
+    await _ensure_sqlite_column(db, "external_items", "current_version_number", "current_version_number INTEGER")
+    await _ensure_sqlite_column(db, "external_items", "remote_parent_id", "remote_parent_id TEXT")
+    await _ensure_sqlite_column(db, "external_items", "remote_path", "remote_path TEXT")
+    await _ensure_sqlite_column(db, "external_items", "last_seen_at", "last_seen_at TEXT")
+    await _ensure_sqlite_column(db, "external_items", "last_content_sync_at", "last_content_sync_at TEXT")
+    await _ensure_sqlite_column(db, "external_items", "last_metadata_sync_at", "last_metadata_sync_at TEXT")
+    await _ensure_sqlite_column(db, "external_items", "remote_deleted_at", "remote_deleted_at TEXT")
+    await _ensure_sqlite_column(db, "external_items", "access_revoked_at", "access_revoked_at TEXT")
+    await _ensure_sqlite_column(db, "external_items", "provider_metadata", "provider_metadata TEXT")
+
+
 async def _mark_sources_needing_rescan(db, *, is_postgres: bool) -> None:
     if is_postgres:
         await db.execute(
@@ -337,19 +363,7 @@ async def ensure_connectors_tables(db, *, is_postgres: bool) -> None:
             )
             """,
         )
-        await _ensure_sqlite_column(db, "external_accounts", "provider_metadata", "provider_metadata TEXT")
-        await _ensure_sqlite_column(db, "external_oauth_state", "metadata", "metadata TEXT")
-        await _ensure_sqlite_column(db, "external_items", "media_id", "media_id INTEGER")
-        await _ensure_sqlite_column(db, "external_items", "sync_status", "sync_status TEXT")
-        await _ensure_sqlite_column(db, "external_items", "current_version_number", "current_version_number INTEGER")
-        await _ensure_sqlite_column(db, "external_items", "remote_parent_id", "remote_parent_id TEXT")
-        await _ensure_sqlite_column(db, "external_items", "remote_path", "remote_path TEXT")
-        await _ensure_sqlite_column(db, "external_items", "last_seen_at", "last_seen_at TEXT")
-        await _ensure_sqlite_column(db, "external_items", "last_content_sync_at", "last_content_sync_at TEXT")
-        await _ensure_sqlite_column(db, "external_items", "last_metadata_sync_at", "last_metadata_sync_at TEXT")
-        await _ensure_sqlite_column(db, "external_items", "remote_deleted_at", "remote_deleted_at TEXT")
-        await _ensure_sqlite_column(db, "external_items", "access_revoked_at", "access_revoked_at TEXT")
-        await _ensure_sqlite_column(db, "external_items", "provider_metadata", "provider_metadata TEXT")
+        await _ensure_sqlite_item_columns(db)
         await db.execute(
             """
             CREATE TABLE IF NOT EXISTS external_source_sync_state (
@@ -405,6 +419,7 @@ async def ensure_connectors_tables(db, *, is_postgres: bool) -> None:
             """,
         )
 
+    await db.execute(_FILE_SYNC_PAGE_ITEMS_DDL)
     await _mark_sources_needing_rescan(db, is_postgres=is_postgres)
 
 
@@ -435,16 +450,7 @@ async def read_file_page_items(db, source_id: int, page_key: str, *, postgres: b
         probe = await db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='external_file_sync_page_items'")
         ready = await probe.fetchone()
     if not ready:
-        await db.execute(
-            """
-            CREATE TABLE IF NOT EXISTS external_file_sync_page_items (
-                source_id INTEGER NOT NULL REFERENCES external_sources(id) ON DELETE CASCADE,
-                page_key TEXT NOT NULL,
-                event_key TEXT NOT NULL,
-                PRIMARY KEY (source_id, page_key, event_key)
-            )
-            """
-        )
+        await db.execute(_FILE_SYNC_PAGE_ITEMS_DDL)
     if postgres:
         rows = await db.fetch(
             "SELECT event_key FROM external_file_sync_page_items WHERE source_id=$1 AND page_key=$2",

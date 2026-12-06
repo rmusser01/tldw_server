@@ -68,6 +68,39 @@ def _existing_media_url_query(
     )
 
 
+def _normalize_structure_path(path_value: Any) -> list[str]:
+    if path_value is None:
+        return []
+    if isinstance(path_value, str):
+        raw = path_value.strip()
+        if not raw:
+            return []
+        if " > " in raw:
+            parts = [p.strip() for p in raw.split(" > ")]
+        elif "/" in raw:
+            parts = [p.strip() for p in raw.split("/")]
+        else:
+            parts = [raw]
+    elif isinstance(path_value, (list, tuple)):
+        parts = [str(p).strip() for p in path_value if str(p).strip()]
+    else:
+        parts = [str(path_value).strip()]
+    return [p for p in parts if p]
+
+
+def _structure_path_key(parts: list[str]) -> str:
+    return " / ".join(parts)
+
+
+def _structure_row_get(row: Any, key: str, default: Any = None) -> Any:
+    if isinstance(row, dict):
+        return row.get(key, default)
+    try:
+        return row[key]
+    except MEDIA_NONCRITICAL_EXCEPTIONS:
+        return default
+
+
 class MediaRepository:
     """Caller-facing seam for media persistence while internals migrate out of the shim."""
 
@@ -838,36 +871,6 @@ class MediaRepository:
                     enable_si = True
                 if enable_si and chunks:
                     try:
-                        def _normalize_path(path_value: Any) -> list[str]:
-                            if path_value is None:
-                                return []
-                            if isinstance(path_value, str):
-                                raw = path_value.strip()
-                                if not raw:
-                                    return []
-                                if " > " in raw:
-                                    parts = [p.strip() for p in raw.split(" > ")]
-                                elif "/" in raw:
-                                    parts = [p.strip() for p in raw.split("/")]
-                                else:
-                                    parts = [raw]
-                            elif isinstance(path_value, (list, tuple)):
-                                parts = [str(p).strip() for p in path_value if str(p).strip()]
-                            else:
-                                parts = [str(path_value).strip()]
-                            return [p for p in parts if p]
-
-                        def _path_key(parts: list[str]) -> str:
-                            return " / ".join(parts)
-
-                        def _row_get(row: Any, key: str, default: Any = None) -> Any:
-                            if isinstance(row, dict):
-                                return row.get(key, default)
-                            try:
-                                return row[key]
-                            except noncritical_exceptions:
-                                return default
-
                         sections_agg: dict[str, dict[str, Any]] = {}
                         order = 0
                         for ch in chunks:
@@ -876,7 +879,7 @@ class MediaRepository:
                             end = ch.get("end_char")
                             if start is None or end is None:
                                 continue
-                            path_parts = _normalize_path(
+                            path_parts = _normalize_structure_path(
                                 md.get("section_path") or md.get("ancestry_titles")
                             )
                             if not path_parts:
@@ -884,7 +887,7 @@ class MediaRepository:
 
                             for depth in range(1, len(path_parts) + 1):
                                 current_parts = path_parts[:depth]
-                                key = _path_key(current_parts)
+                                key = _structure_path_key(current_parts)
                                 rec = sections_agg.get(key)
                                 if rec is None:
                                     parent_parts = current_parts[:-1]
@@ -896,7 +899,7 @@ class MediaRepository:
                                         "end_char": int(end),
                                         "order_index": order,
                                         "path": key,
-                                        "parent_path": _path_key(parent_parts) if parent_parts else None,
+                                        "parent_path": _structure_path_key(parent_parts) if parent_parts else None,
                                     }
                                     order += 1
                                 else:
@@ -926,13 +929,13 @@ class MediaRepository:
                                 fetched = cur.fetchall() or []
                                 section_ids_by_range = [
                                     {
-                                        "id": int(_row_get(row, "id", 0) or 0),
-                                        "start_char": int(_row_get(row, "start_char", 0) or 0),
-                                        "end_char": int(_row_get(row, "end_char", 0) or 0),
-                                        "path": str(_row_get(row, "path", "") or ""),
+                                        "id": int(_structure_row_get(row, "id", 0) or 0),
+                                        "start_char": int(_structure_row_get(row, "start_char", 0) or 0),
+                                        "end_char": int(_structure_row_get(row, "end_char", 0) or 0),
+                                        "path": str(_structure_row_get(row, "path", "") or ""),
                                     }
                                     for row in fetched
-                                    if _row_get(row, "id") is not None
+                                    if _structure_row_get(row, "id") is not None
                                 ]
                             except noncritical_exceptions:
                                 section_ids_by_range = []
@@ -1000,16 +1003,16 @@ class MediaRepository:
                                             (media_id, bool_false, int(s), int(s)),
                                         )
                                         row2 = cur2.fetchone()
-                                        parent_id = int(_row_get(row2, "id", 0) or 0) if row2 else None
+                                        parent_id = int(_structure_row_get(row2, "id", 0) or 0) if row2 else None
                                     except noncritical_exceptions:
                                         parent_id = None
 
                                 md = ch.get("metadata") or {}
-                                paragraph_path_parts = _normalize_path(
+                                paragraph_path_parts = _normalize_structure_path(
                                     md.get("section_path") or md.get("ancestry_titles")
                                 )
                                 paragraph_path = (
-                                    _path_key(paragraph_path_parts) if paragraph_path_parts else None
+                                    _structure_path_key(paragraph_path_parts) if paragraph_path_parts else None
                                 )
                                 db._execute_with_connection(
                                     conn,

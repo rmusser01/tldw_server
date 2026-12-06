@@ -1551,12 +1551,13 @@ export const ROUTE_METADATA = [
   }),
   defineRoute({
     path: "/chat/agent",
+    canonicalPath: "/acp-playground",
     label: "Agent Chat",
     group: "chat",
-    surface: "advanced_self_hosted",
-    requiresH1: false,
-    h1ExceptionReason: "Pre-governance page pending heading audit.",
-    rationale: "Agent-driven chat surface route."
+    surface: "legacy_alias",
+    commandPalette: "alias_only",
+    requiresH1: true,
+    rationale: "WebUI entry to the server-backed ACP Playground. Local workspace chat runs in the extension sidepanel."
   }),
   defineRoute({
     path: "/moderation",

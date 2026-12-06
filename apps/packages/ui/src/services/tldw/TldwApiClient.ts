@@ -1811,9 +1811,10 @@ export class TldwApiClientBase {
   private domainCacheConfig: TldwConfig | null = null
   private domainCacheAccountRevision = -1
   private domainCacheRevision = 0
-  private openApiPathSet: Set<string> | null = null
-  private openApiPathSetPromise: Promise<Set<string> | null> | null = null
-  private resolvedPathCache = new Map<string, string>()
+  private openApiCache: {
+    paths?: Promise<Set<string> | null>
+    resolvedPaths: Map<string, string>
+  } = { resolvedPaths: new Map() }
 
   constructor() {
     this.storage = createSafeStorage({
@@ -1837,9 +1838,8 @@ export class TldwApiClientBase {
           : config?.serverUrl || DEFAULT_SERVER_URL
         ).replace(/\/$/, "")
     if (this.baseUrl && this.baseUrl !== nextBaseUrl) {
-      this.openApiPathSet = null
-      this.openApiPathSetPromise = null
-      this.resolvedPathCache.clear()
+      // Readers already in flight finish against their original cache.
+      this.openApiCache = { resolvedPaths: new Map() }
     }
     this.baseUrl = nextBaseUrl
 
@@ -2851,17 +2851,38 @@ export class TldwApiClientBase {
     })
   }
 
+  /**
+   * The saved preferences of the verified owner. Concurrent reads for one
+   * scope, such as the chat composer's and the default Character's, share a
+   * request (XP-16).
+   */
+  async getProfilePreferences(options: {
+    requestScope: ServicePromptRequestScope
+    /** Start a new read instead of sharing one already pending. */
+    fresh?: boolean
+  }): Promise<ProfilePreferences> {
+    return await readScopedProfilePreferences(options.requestScope, {
+      fresh: options.fresh
+    })
+  }
+
   async updateCurrentUserProfile(payload: {
     updates: UserProfileUpdateEntry[]
     profile_version?: string
     dry_run?: boolean
   }): Promise<UserProfileUpdateResponse> {
-    return await this.request<UserProfileUpdateResponse>({
-      path: "/api/v1/users/me/profile",
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: payload
-    })
+    // A read started before or during the write may miss it, so neither is shared.
+    forgetPendingProfilePreferenceReads()
+    try {
+      return await this.request<UserProfileUpdateResponse>({
+        path: "/api/v1/users/me/profile",
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: payload
+      })
+    } finally {
+      forgetPendingProfilePreferenceReads()
+    }
   }
 
   async getCurrentUserStorageQuota(): Promise<CurrentUserStorageQuotaResponse> {
@@ -2996,14 +3017,18 @@ export class TldwApiClientBase {
   }
 
   async getDefaultCharacterPreference(options?: ScopedRequestOptions): Promise<string | null> {
-    const profile = options?.requestScope ? await bgRequest<{ preferences?: Record<string, unknown> }>({
-      path: "/api/v1/users/me/profile?sections=preferences",
-      method: "GET",
-      ...requestScopeFields(options.requestScope),
-      abortSignal: options.signal
-    }) : await this.getCurrentUserProfile({
-      sections: "preferences"
-    })
+    const readProfile = (): Promise<ProfilePreferences> => {
+      if (!options?.requestScope) return this.getCurrentUserProfile({ sections: "preferences" })
+      // A cancellable read cannot share a request another caller still needs.
+      if (!options.signal) return readScopedProfilePreferences(options.requestScope)
+      return bgRequest<ProfilePreferences>({
+        path: "/api/v1/users/me/profile?sections=preferences",
+        method: "GET",
+        ...requestScopeFields(options.requestScope),
+        abortSignal: options.signal
+      })
+    }
+    const profile = await readProfile()
     const raw = profile?.preferences?.[DEFAULT_CHARACTER_PROFILE_PREFERENCE_KEY]
     if (
       raw &&
@@ -3024,12 +3049,18 @@ export class TldwApiClientBase {
   ): Promise<UserProfileUpdateResponse> {
     const normalizedCharacterId = normalizeDefaultCharacterPreferenceId(characterId)
     if (options?.requestScope) {
-      return bgRequest<UserProfileUpdateResponse>({
-        path: "/api/v1/users/me/profile", method: "PATCH",
-        ...requestScopeFields(options.requestScope),
-        abortSignal: options.signal,
-        body: { updates: [{ key: DEFAULT_CHARACTER_PROFILE_PREFERENCE_KEY, value: normalizedCharacterId }] }
-      })
+      // A read started before or during the write may miss it, so neither is shared.
+      forgetPendingProfilePreferenceReads()
+      try {
+        return await bgRequest<UserProfileUpdateResponse>({
+          path: "/api/v1/users/me/profile", method: "PATCH",
+          ...requestScopeFields(options.requestScope),
+          abortSignal: options.signal,
+          body: { updates: [{ key: DEFAULT_CHARACTER_PROFILE_PREFERENCE_KEY, value: normalizedCharacterId }] }
+        })
+      } finally {
+        forgetPendingProfilePreferenceReads()
+      }
     }
     return await this.updateCurrentUserProfile({
       updates: [
@@ -3093,39 +3124,30 @@ export class TldwApiClientBase {
   }
 
   async getOpenApiPathSet(): Promise<Set<string> | null> {
-    if (this.openApiPathSet) return this.openApiPathSet
-    if (!this.openApiPathSetPromise) {
-      this.openApiPathSetPromise = (async () => {
-        const spec = await this.getOpenAPISpec()
-        if (!spec?.paths || typeof spec.paths !== "object") {
-          this.openApiPathSet = null
-          this.openApiPathSetPromise = null
-          return null
-        }
-        const paths = new Set(Object.keys(spec.paths))
-        this.openApiPathSet = paths
-        this.resolvedPathCache.clear()
-        return paths
-      })()
-    }
-    return this.openApiPathSetPromise
+    const cache = this.openApiCache
+    cache.paths ??= this.getOpenAPISpec().then(spec => {
+      if (!spec?.paths || typeof spec.paths !== "object") {
+        delete cache.paths
+        return null
+      }
+      return new Set(Object.keys(spec.paths))
+    })
+    return cache.paths
   }
 
   async resolveApiPath(
     key: string,
     candidates: string[]
   ): Promise<AllowedPath> {
-    const cached = this.resolvedPathCache.get(key)
+    const { resolvedPaths } = this.openApiCache
+    const cached = resolvedPaths.get(key)
     if (cached) return cached as AllowedPath
     const fallback = candidates[0] as AllowedPath
     if (!fallback) {
       throw new Error(`No path candidates provided for ${key}`)
     }
     const specPaths = await this.getOpenApiPathSet().catch(() => null)
-    if (!specPaths || specPaths.size === 0) {
-      this.resolvedPathCache.set(key, fallback)
-      return fallback
-    }
+    if (!specPaths) return fallback
 
     const specShapes = new Set(
       Array.from(specPaths, (path) => this.normalizePathShape(String(path)))
@@ -3137,7 +3159,7 @@ export class TldwApiClientBase {
         return specShapes.has(this.normalizePathShape(candidate))
       }) || fallback
 
-    this.resolvedPathCache.set(key, resolved)
+    resolvedPaths.set(key, resolved)
     return resolved as AllowedPath
   }
 
@@ -5620,6 +5642,11 @@ import {
   servicePromptMethods,
   type ServicePromptRequestScope
 } from "./domains/service-prompts"
+import {
+  forgetPendingProfilePreferenceReads,
+  readScopedProfilePreferences,
+  type ProfilePreferences
+} from "./profile-preferences-read"
 
 export type {
   TldwSpeechDetailedResult,

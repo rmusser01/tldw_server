@@ -104,6 +104,7 @@ async def file_sync(request, tmp_path, monkeypatch, file_provider):
                     "name": c.remote_name,
                     "mimeType": c.metadata["mime_type"],
                     "md5Checksum": c.remote_revision,
+                    "modifiedTime": c.metadata.get("modified_at"),
                 }
                 for c in local.changes
             ], None
@@ -112,7 +113,8 @@ async def file_sync(request, tmp_path, monkeypatch, file_provider):
             return "next"
 
         async def download_file(self, account, file_id, **kwargs):
-            return await self.download_or_export(account, file_id)
+            matching = next((c for c in local.changes if c.remote_id == file_id), None)
+            return await self.download_or_export(account, file_id, metadata=matching.metadata if matching else None)
 
         async def download_or_export(self, account, file_id, *, metadata=None):
             version = (metadata or {}).get("fixture_revision", "a")
@@ -415,14 +417,14 @@ async def test_failed_document_conversion_retains_checkpoint_and_successful_sibl
     bad.metadata["mime_type"] = "application/pdf"
     f.local.changes = [file_change("one", "a"), bad, file_change("three", "a")]
     module = ModuleType("tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib")
-    module.process_pdf = Mock(return_value={"content": "", "error": "temporary converter failure"})
+    module.process_pdf = Mock(return_value={"status": "Error", "content": "", "error": "temporary converter failure"})
     monkeypatch.setitem(sys.modules, module.__name__, module)
     job = f.new_job()
     first = await f.run_once(job)
     assert json.loads(first["progress_message"])["failed"] == 1
     assert (await f.state())["cursor"] == cursor
     assert f.versions() == [("drive://one", "one a"), ("drive://three", "three a")]
-    module.process_pdf.return_value = {"content": "recovered document", "error": None}
+    module.process_pdf.return_value = {"status": "Success", "content": "recovered document", "error": None}
     f.advance_retry(job)
     assert (await f.run_once(job))["status"] == "completed"
     assert f.versions() == [
@@ -460,56 +462,66 @@ async def test_expired_download_cannot_publish_over_successor(file_sync):
     assert (await f.state())["cursor"] == "new-end"
 
 
-@pytest.mark.parametrize("file_provider", ["drive", "onedrive"])
-async def test_provider_listing_and_delta_share_native_revision(file_sync, file_provider, monkeypatch):
+@pytest.fixture
+def synthetic_file_provider(file_sync, file_provider, monkeypatch):
     from tldw_Server_API.app.core.External_Sources import google_drive, onedrive
 
-    f = file_sync
     token = {"access_token": token_urlsafe(12)}
-    monkeypatch.setattr(sources, "get_account_tokens", AsyncMock(return_value=token))
     adapter = google_drive.GoogleDriveConnector() if file_provider == "drive" else onedrive.OneDriveConnector()
-    monkeypatch.setattr(External_Sources, "get_connector_by_name", lambda _: adapter)
-    revision = "first"
+    state = SimpleNamespace(revision="first", token=token, adapter=adapter, sync=file_sync)
 
-    def wire_item():
+    async def _account_tokens(*_args, **_kwargs):
+        return token
+
+    def _wire_item():
         return {
             "id": "one",
             "name": "one.txt",
             "mimeType": "text/plain",
-            "version": revision,
+            "version": state.revision,
             "md5Checksum": "hash",
-            "eTag": revision,
+            "eTag": state.revision,
             "file": {"mimeType": "text/plain"},
         }
 
-    async def fetch(*, url, **kwargs):
+    async def _fetch(*, url, **kwargs):
         if url.endswith("startPageToken"):
             body = {"startPageToken": "next"}
         elif url.endswith("/files"):
-            item = wire_item()
+            item = _wire_item()
             if "version" not in kwargs["params"]["fields"]:
                 item.pop("version")
             body = {"files": [item]}
         elif url.endswith("/changes"):
-            body = {"changes": [{"fileId": "one", "file": wire_item()}], "newStartPageToken": "more"}
+            body = {"changes": [{"fileId": "one", "file": _wire_item()}], "newStartPageToken": "more"}
         elif url.endswith("/children"):
-            body = {"value": [wire_item()]}
+            body = {"value": [_wire_item()]}
         elif url.endswith("/delta"):
             body = {"value": [], "@odata.nextLink": "https://example.test/next"}
         else:
-            body = {"value": [wire_item()], "@odata.deltaLink": "https://example.test/more"}
+            body = {"value": [_wire_item()], "@odata.deltaLink": "https://example.test/more"}
         return httpx.Response(200, json=body, request=httpx.Request("GET", "https://example.test/synthetic"))
 
-    async def download(*args, **kwargs):
-        return revision.encode()
+    async def _download(*_args, **_kwargs):
+        return state.revision.encode()
 
     module = google_drive if file_provider == "drive" else onedrive
-    monkeypatch.setattr(module, "afetch", fetch)
-    monkeypatch.setattr(adapter, "download_file", download)
-    monkeypatch.setattr(adapter, "download_or_export", download)
+    monkeypatch.setattr(sources, "get_account_tokens", _account_tokens)
+    monkeypatch.setattr(External_Sources, "get_connector_by_name", lambda _name: adapter)
+    monkeypatch.setattr(module, "afetch", _fetch)
+    monkeypatch.setattr(adapter, "download_file", _download)
+    monkeypatch.setattr(adapter, "download_or_export", _download)
+    return state
+
+
+@pytest.mark.parametrize("file_provider", ["drive", "onedrive"])
+async def test_provider_listing_and_delta_share_native_revision(synthetic_file_provider, file_provider):
+    f = synthetic_file_provider.sync
     if file_provider == "onedrive":
         # Native OneDrive folder traversal is covered by TASK-15721.1257.
-        files, _ = await adapter.list_files({"tokens": token}, "root")
+        files, _ = await synthetic_file_provider.adapter.list_files(
+            {"tokens": synthetic_file_provider.token}, "root",
+        )
         assert files[0]["remote_revision"] == "first"
     assert (await f.run_once(f.new_job()))["status"] == "completed"
     if file_provider == "drive":
@@ -517,7 +529,7 @@ async def test_provider_listing_and_delta_share_native_revision(file_sync, file_
 
     assert (await f.run_once(f.new_job()))["status"] == "completed"
     assert f.versions() == [(file_provider + "://one", "first")]
-    revision = "second"
+    synthetic_file_provider.revision = "second"
     assert (await f.run_once(f.new_job()))["status"] == "completed"
     assert f.versions() == [(file_provider + "://one", "first"), (file_provider + "://one", "second")]
 
@@ -686,3 +698,51 @@ async def test_file_completion_requires_the_publishing_lease_under_global_opt_ou
 
     monkeypatch.setattr(JobManager, "complete_job", switch_before_ack)
     assert (await f.run_once(job))["status"] == "processing"
+
+
+async def test_bootstrap_reconcile_failure_preserves_modified_at_and_recovers_on_retry(file_sync, monkeypatch):
+    from tldw_Server_API.app.core.External_Sources import sync_coordinator
+
+    f = file_sync
+    f.local.broken = None
+    first_rev = file_change("one", "v1")
+    first_rev.metadata["modified_at"] = "2026-01-01T00:00:00Z"
+    f.local.changes = [first_rev]
+    await f.seed(None)
+    assert (await f.run_once(f.new_job()))["status"] == "completed"
+    assert f.versions() == [("drive://one", "one v1")]
+
+    second_rev = file_change("one", "v2")
+    second_rev.metadata["modified_at"] = "2026-01-02T00:00:00Z"
+    f.local.changes = [second_rev]
+    await f.seed(None)
+    job = f.new_job()
+
+    async def fail_reconcile(*_args, **_kwargs):
+        raise RuntimeError("transient reconcile failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync_coordinator, "reconcile_file_change", fail_reconcile)
+        partial = await f.run_once(job)
+
+    progress = json.loads(partial["progress_message"])
+    assert partial["status"] in {"queued", "pending", "scheduled"}
+    assert (progress["failed"], progress["degraded"]) == (1, 1)
+    assert f.versions() == [("drive://one", "one v1")]
+    async with f.local.transaction() as db:
+        degraded = await sources.get_external_item_binding(
+            db, source_id=f.local.source, provider="drive", external_id="one"
+        )
+    assert degraded["sync_status"] == "degraded"
+    assert degraded["modified_at"] == "2026-01-01T00:00:00Z"
+
+    f.advance_retry(job)
+    assert (await f.run_once(job))["status"] == "completed"
+    assert f.versions() == [("drive://one", "one v1"), ("drive://one", "one v2")]
+    async with f.local.transaction() as db:
+        recovered = await sources.get_external_item_binding(
+            db, source_id=f.local.source, provider="drive", external_id="one"
+        )
+    assert recovered["sync_status"] == "active"
+    assert recovered["version"] == "v2"
+    assert recovered["modified_at"] == "2026-01-02T00:00:00Z"

@@ -1,5 +1,6 @@
 import type { CompanionHomeItem } from "@/services/companion-home"
 import type { NotificationItem } from "@/services/notifications"
+import type { ServerPathMethods } from "@/services/tldw/capability-probe"
 import type {
   ScheduledTask,
   ScheduledTaskResultResponse,
@@ -719,17 +720,8 @@ const createResultItem = (
   }
 }
 
-const pathHasMethod = (
-  methods: unknown,
-  methodName: "get" | "post" | "patch" | "delete"
-): boolean => {
-  return isRecord(methods) && Object.keys(methods).some(
-    (method) => method.toLowerCase() === methodName
-  )
-}
-
 export const resolveScheduledTaskResultsCapabilityMode = (
-  paths: Record<string, unknown> | null | undefined
+  paths: ServerPathMethods | null | undefined
 ): ScheduledTaskResultsCapabilityMode => {
   if (!paths) {
     return "projected_signals"
@@ -740,7 +732,7 @@ export const resolveScheduledTaskResultsCapabilityMode = (
     const normalizedPath = path.toLowerCase()
     return (
       normalizedPath.endsWith("/scheduled-tasks/results") &&
-      pathHasMethod(methods, "get")
+      methods.includes("get")
     )
   })
 
@@ -753,7 +745,7 @@ export const resolveScheduledTaskResultsCapabilityMode = (
     return (
       (normalizedPath.includes("/scheduled-tasks/results/") &&
         (normalizedPath.endsWith("/review") || normalizedPath.endsWith("/retry"))) &&
-      pathHasMethod(methods, "post")
+      methods.includes("post")
     )
   })
 

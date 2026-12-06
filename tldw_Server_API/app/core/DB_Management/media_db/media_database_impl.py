@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from contextlib import contextmanager, nullcontext, suppress
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -1502,7 +1503,8 @@ class MediaDatabase:
         merge_parent_uuid TEXT,
         FOREIGN KEY (table_id) REFERENCES data_tables(id) ON DELETE CASCADE
     );
-    CREATE UNIQUE INDEX IF NOT EXISTS ux_data_table_columns_table_column ON data_table_columns(table_id, column_id);
+    CREATE INDEX IF NOT EXISTS idx_data_table_columns_table_column ON data_table_columns(table_id, column_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS ux_data_table_columns_table_column_live ON data_table_columns(table_id, column_id) WHERE deleted = 0;
     CREATE INDEX IF NOT EXISTS idx_data_table_columns_table_position ON data_table_columns(table_id, position);
     CREATE UNIQUE INDEX IF NOT EXISTS ux_data_table_columns_table_position_live ON data_table_columns(table_id, position) WHERE deleted = 0;
 
@@ -1522,7 +1524,8 @@ class MediaDatabase:
         merge_parent_uuid TEXT,
         FOREIGN KEY (table_id) REFERENCES data_tables(id) ON DELETE CASCADE
     );
-    CREATE UNIQUE INDEX IF NOT EXISTS ux_data_table_rows_table_row ON data_table_rows(table_id, row_id);
+    CREATE INDEX IF NOT EXISTS idx_data_table_rows_table_row ON data_table_rows(table_id, row_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS ux_data_table_rows_table_row_live ON data_table_rows(table_id, row_id) WHERE deleted = 0;
     CREATE INDEX IF NOT EXISTS idx_data_table_rows_table_index ON data_table_rows(table_id, row_index);
     CREATE UNIQUE INDEX IF NOT EXISTS ux_data_table_rows_table_index_live ON data_table_rows(table_id, row_index) WHERE deleted = 0;
 
@@ -1938,9 +1941,13 @@ class MediaDatabase:
             "version": next_version,
         }
 
+    def read_transaction(self) -> AbstractContextManager[Any]:
+        """Share the current transaction or take a deferred SQLite snapshot for pure reads."""
+        return self.transaction(immediate=False)
+
     @contextmanager
-    def transaction(self):
-        """Provide nested transaction handling across SQLite and PostgreSQL backends."""
+    def transaction(self, *, immediate: bool = True) -> Iterator[Any]:
+        """Share a nested transaction. SQLite reserves the writer slot by default."""
 
         if self.backend_type == BackendType.SQLITE:
             outermost = self._get_txn_conn() is None
@@ -1955,19 +1962,24 @@ class MediaDatabase:
             else:
                 conn = self._get_txn_conn()
 
+            # A deferred reader can borrow an existing transaction opened through get_connection().
+            owns_transaction = outermost and (immediate or not conn.in_transaction)
             self._inc_tx_depth()
             try:
                 if outermost:
-                    begin_immediate_if_needed(conn)
+                    if immediate:
+                        begin_immediate_if_needed(conn)
+                    elif owns_transaction:
+                        conn.execute("BEGIN")
                     self._set_txn_conn(conn)
                     logging.debug("Started SQLite transaction.")
                 yield conn
-                if outermost:
+                if owns_transaction:
                     conn.commit()
                     logging.debug("Committed SQLite transaction.")
             except MEDIA_NONCRITICAL_EXCEPTIONS as exc:
                 logger.error("SQLite transaction rollback (error_type={})", exception_type_for_log(exc))
-                if outermost:
+                if owns_transaction:
                     with suppress(sqlite3.Error):
                         conn.rollback()
                 raise

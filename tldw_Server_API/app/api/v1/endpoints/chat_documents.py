@@ -7,7 +7,7 @@ import inspect
 import json
 import sqlite3
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -15,17 +15,17 @@ from loguru import logger
 from starlette.background import BackgroundTask
 from starlette.responses import StreamingResponse
 
+import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as _bounded_daemon
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.chat_documents_deps import get_document_generator_service
 from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import enforce_llm_quota
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.document_generator_schemas import (
     AsyncGenerationResponse,
     BulkGenerateRequest,
     BulkGenerateResponse,
     DocumentListResponse,
-    DocumentType as DocType,
     GeneratedDocument,
     GenerateDocumentRequest,
     GenerateDocumentResponse,
@@ -34,7 +34,11 @@ from tldw_Server_API.app.api.v1.schemas.document_generator_schemas import (
     PromptConfigResponse,
     SavePromptConfigRequest,
 )
+from tldw_Server_API.app.api.v1.schemas.document_generator_schemas import (
+    DocumentType as DocType,
+)
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Chat.bounded_daemon import (
     DaemonCapacityError,
@@ -45,19 +49,22 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
 from tldw_Server_API.app.core.Chat.document_generator import (
     DocumentGeneratorService,
     DocumentType,
+)
+from tldw_Server_API.app.core.Chat.document_generator import (
     GenerationStatus as GenStatus,
 )
+from tldw_Server_API.app.core.Chat.response_processor import extract_text_from_content
 from tldw_Server_API.app.core.Chat.streaming_utils import (
     invoke_stream_close_bounded,
-    is_empty_choices_usage_chunk,
     normalize_provider_stream_error,
     provider_stream_error_payload,
 )
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError, InputError
+from tldw_Server_API.app.core.http_client import SSEEvent, _parse_sse_event
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
-from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES
-from tldw_Server_API.app.core.LLM_Calls.sse import is_done_line
+from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES, content_filter_refusal
+from tldw_Server_API.app.core.LLM_Calls.sse import SSE_CONTROL_FIELD_PREFIXES, is_done_line, sse_data, sse_text
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import (
     ByokResolutionError,
     record_byok_missing_credentials,
@@ -69,8 +76,6 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     ProviderCredentialRuntime,
 )
 from tldw_Server_API.app.core.testing import env_flag_enabled
-import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as _bounded_daemon
-import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
 
 router = APIRouter()
 MAX_GENERATED_DOCUMENTS_OFFSET = 10_000
@@ -114,45 +119,133 @@ def _document_nonstream_result_is_successful(value: Any) -> bool:
     return False
 
 
-def _normalize_document_stream_chunk(chunk: Any) -> str:
-    """Normalize one document-provider chunk for classification and delivery."""
+def _document_finish_error(
+    payload: dict[str, Any], choice: dict[str, Any], message: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Return a bounded error for an explicitly refused or unfinished document."""
+    event_type = payload.get("type")
+    reason = choice.get("finish_reason") or payload.get("stop_reason")
+    if event_type == "response.incomplete":
+        response = payload.get("response")
+        details = response.get("incomplete_details") if isinstance(response, dict) else None
+        if isinstance(details, dict):
+            reason = details.get("reason") or reason
+    if isinstance(reason, str):
+        reason = reason.lower()
+    if (
+        message.get("refusal")
+        or event_type in ("response.refusal.delta", "response.refusal.done")
+        or reason in ("content_filter", "refusal", "safety")
+    ):
+        refusal = content_filter_refusal(payload)
+        return {"error": {"code": refusal.failure_code, "message": refusal.detail}}
+    if reason in ("length", "max_tokens", "max_output_tokens"):
+        return provider_stream_error_payload("provider_output_limit")
+    if event_type == "response.failed" or reason in ("failed", "error"):
+        return provider_stream_error_payload("provider_unavailable")
+    if event_type in ("response.incomplete", "response.cancelled") or reason in (
+        "incomplete",
+        "cancelled",
+        "tool_calls",
+        "function_call",
+    ):
+        return {"error": {"code": "document_incomplete", "message": "The provider did not complete the document."}}
+    return None
 
-    if chunk is None:
-        return ""
+
+def _document_payload_events(payload: Any, *, framed: bool = False) -> Iterator[tuple[str, str]]:
+    """Decode text or a provider payload, without treating metadata as document content."""
+    error = normalize_provider_stream_error(payload)
+    if error is not None:
+        yield "error", json.dumps(provider_stream_error_payload(error), separators=(",", ":"))
+        return
+    if isinstance(payload, str):
+        stripped = payload.strip()
+        if stripped.lower() == "[done]":
+            yield "done", "[DONE]"
+            return
+        if stripped.startswith("{"):
+            try:
+                parsed = json.loads(stripped)
+            except ValueError:
+                if framed:
+                    return
+            else:
+                if isinstance(parsed, dict) and (framed or {"choices", "usage"} & parsed.keys()):
+                    yield from _document_payload_events(parsed)
+                    return
+        if payload:
+            yield "text", payload
+        return
+
+    if not isinstance(payload, dict):
+        return
+    choices = payload.get("choices")
+    choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+    message = choice.get("delta") or choice.get("message")
+    if not isinstance(message, dict):
+        message = {}
+    finish_error = _document_finish_error(payload, choice, message)
+    if finish_error is not None:
+        yield "incomplete", json.dumps(finish_error, separators=(",", ":"))
+        return
+    if message.get("role") not in (None, "assistant"):
+        return
+    content = message.get("content", choice.get("text"))
+    if isinstance(content, (str, list)):
+        text = extract_text_from_content(content)
+        if text:
+            yield "text", text
+
+
+def _document_stream_events(chunk: Any) -> Iterator[tuple[str, str]]:
+    """Read adapter dictionaries, SSE events and legacy plain-text chunks in source order."""
+    if isinstance(chunk, SSEEvent):
+        if chunk.event == "error" or (chunk.event or "").startswith("response."):
+            try:
+                detail = json.loads(chunk.data)
+            except ValueError:
+                detail = chunk.data
+            if chunk.event == "error":
+                error = normalize_provider_stream_error(detail) or {"error": detail}
+                yield "error", json.dumps(provider_stream_error_payload(error), separators=(",", ":"))
+            else:
+                payload = detail if isinstance(detail, dict) else {}
+                yield from _document_payload_events({**payload, "type": chunk.event})
+        elif chunk.event not in ("usage", "ping", "heartbeat"):
+            yield from _document_payload_events(chunk.data, framed=True)
+        return
     if isinstance(chunk, (bytes, bytearray)):
-        return chunk.decode("utf-8", errors="replace")
-    return str(chunk)
+        chunk = chunk.decode("utf-8", errors="replace")
+    if isinstance(chunk, str):
+        wire = chunk.lstrip("\ufeff\u200b\u200c\u200d\u2060")
+        if is_done_line(wire):
+            yield "done", "[DONE]"
+            return
+        if wire.lstrip().startswith(("data:", ":", *SSE_CONTROL_FIELD_PREFIXES)):
+            for block in wire.replace("\r\n", "\n").replace("\r", "\n").split("\n\n"):
+                if is_done_line(block):
+                    yield "done", "[DONE]"
+                    return
+                event = _parse_sse_event(block.lstrip())
+                if event is not None:
+                    yield from _document_stream_events(event)
+            return
+    elif callable(getattr(chunk, "model_dump", None)):
+        chunk = chunk.model_dump()
+    yield from _document_payload_events(chunk)
 
 
-def _classify_document_stream_chunk(chunk: Any) -> tuple[str, bool, str | None]:
-    """Return safe payload, semantic-success flag, and terminal kind."""
-
-    normalized_error = normalize_provider_stream_error(chunk)
-    if normalized_error is not None:
-        payload = json.dumps(
-            provider_stream_error_payload(normalized_error),
-            separators=(",", ":"),
-        )
-        return payload, False, "error"
-
-    payload = _normalize_document_stream_chunk(chunk)
-    control = payload.strip().lower()
-    if control == "[done]" or is_done_line(payload):
-        return "[DONE]", False, "done"
-    return payload, bool(control), None
-
-
-def _record_document_stream_chunk_result(
-    success_state: dict[str, bool],
-    chunk: Any,
-) -> None:
-    """Apply the shared fail-closed stream-result accounting contract."""
-
-    _payload, successful, terminal_kind = _classify_document_stream_chunk(chunk)
-    if terminal_kind == "error":
-        _record_document_stream_terminal_failure(success_state)
-    elif not success_state.get("terminal_error") and successful:
-        success_state["successful"] = True
+def _record_document_stream_chunk_result(success_state: dict[str, bool], chunk: Any) -> None:
+    """Account for a provider read that finished while the client was disconnecting."""
+    for kind, text in _document_stream_events(chunk):
+        if kind in ("error", "incomplete"):
+            _record_document_stream_terminal_failure(success_state)
+            return
+        if kind == "done":
+            return
+        if text.strip() and not success_state.get("terminal_error"):
+            success_state["successful"] = True
 
 
 def _record_document_stream_terminal_failure(
@@ -479,20 +572,72 @@ async def generate_document(
                 success_state=stream_success_state,
             )
 
-            def _encode_sse(text: str) -> str:
-                lines = text.splitlines() or [""]
-                return "".join(f"data: {line}\n" for line in lines) + "\n"
+            async def _document_output() -> AsyncIterator[tuple[str, str]]:
+                started_at = time.perf_counter()
+                content_parts: list[str] = []
+                terminal = "eof"
+                incomplete_error: str | None = None
+                try:
+                    async for chunk in _iterate_document_stream(
+                        streaming_source,
+                        resource_holder=stream_resource_holder,
+                        success_state=stream_success_state,
+                    ):
+                        for kind, text in _document_stream_events(chunk):
+                            if kind == "error":
+                                _record_document_stream_terminal_failure(stream_success_state)
+                                yield kind, text
+                                return
+                            if kind == "done":
+                                terminal = "done"
+                                break
+                            if kind == "incomplete":
+                                _record_document_stream_terminal_failure(stream_success_state)
+                                incomplete_error = incomplete_error or text
+                            if incomplete_error is not None:
+                                # Adapters can report final usage after a finish reason. Drain through DONE or EOF.
+                                continue
+                            if text.strip():
+                                stream_success_state["successful"] = True
+                            content_parts.append(text)
+                            yield "text", text
+                        if terminal == "done":
+                            break
+                except ChatAPIError as exc:
+                    _record_document_stream_terminal_failure(stream_success_state)
+                    logger.debug("Document stream provider failure error_type={}", type(exc).__name__)
+                    yield "provider_error", "Chat provider error"
+                    return
+                except Exception as exc:  # noqa: BLE001 - lazy failures need a bounded public terminal event
+                    _record_document_stream_terminal_failure(stream_success_state)
+                    logger.debug("Document stream failure error_type={}", type(exc).__name__)
+                    yield "internal_error", "An internal error has occurred."
+                    return
 
-            async def _iter_stream() -> AsyncIterator[Any]:
-                async for chunk in _iterate_document_stream(
-                    streaming_source,
-                    resource_holder=stream_resource_holder,
-                    success_state=stream_success_state,
-                ):
-                    yield chunk
-
-            stream_started_at = time.perf_counter()
-            collected_chunks: list[str] = []
+                if incomplete_error is not None:
+                    yield "error", incomplete_error
+                    return
+                # Only natural exhaustion or explicit upstream completion reaches publication.
+                if stream_success_state.get("successful"):
+                    try:
+                        document_id = await await_owned_worker(
+                            asyncio.to_thread(
+                                service.record_streamed_document,
+                                conversation_id=request.conversation_id,
+                                document_type=doc_type,
+                                content="".join(content_parts),
+                                provider=provider_name,
+                                model=request.model,
+                                generation_time_ms=int((time.perf_counter() - started_at) * 1000),
+                            )
+                        )
+                    except Exception as exc:  # noqa: BLE001 - storage errors must terminate the response
+                        logger.error("Failed to persist streamed document error_type={}", type(exc).__name__)
+                        document_id = None
+                    if document_id is None:
+                        yield "storage_error", "Failed to save the generated document."
+                        return
+                yield terminal, "[DONE]"
 
             if env_flag_enabled("STREAMS_UNIFIED"):
                 from tldw_Server_API.app.core.Streaming.streams import SSEStream
@@ -501,200 +646,52 @@ async def generate_document(
 
                 async def _produce() -> None:
                     try:
-                        async for chunk in _iter_stream():
-                            payload, successful, terminal_kind = (
-                                _classify_document_stream_chunk(chunk)
-                            )
-                            if terminal_kind == "error":
-                                _record_document_stream_terminal_failure(
-                                    stream_success_state
-                                )
-                                await stream.send_raw_sse_line(f"data: {payload}")
-                                await stream.done()
+                        async for kind, text in _document_output():
+                            if kind in ("text", "error"):
+                                await stream.send_text(text)
+                            elif kind not in ("done", "eof"):
+                                await stream.error(kind, text)
                                 return
-                            if terminal_kind == "done":
-                                await stream.done()
-                                return
-                            if is_empty_choices_usage_chunk(payload):
-                                # OpenAI's usage chunk, which this request cannot ask for: not sent (TASK-13951).
-                                continue
-                            if successful and not stream_success_state.get("terminal_error"):
-                                stream_success_state["successful"] = True
-                            if not payload:
-                                continue
-                            collected_chunks.append(payload)
-                            for line in payload.splitlines() or [""]:
-                                await stream.send_raw_sse_line(f"data: {line}")
                         await stream.done()
-                    except asyncio.CancelledError:
-                        raise
-                    except ChatAPIError as exc:
-                        _record_document_stream_terminal_failure(stream_success_state)
-                        logger.debug(
-                            "Document stream provider failure error_type={}",
-                            type(exc).__name__,
-                        )
-                        await stream.error("provider_error", "Chat provider error")
-                    except Exception as exc:  # noqa: BLE001 - lazy failures need a terminal frame
-                        _record_document_stream_terminal_failure(stream_success_state)
-                        logger.debug(
-                            "Document stream failure error_type={}",
-                            type(exc).__name__,
-                        )
+                    except Exception as exc:  # noqa: BLE001 - terminate the consumer if queuing fails
+                        logger.error("Document stream delivery failed error_type={}", type(exc).__name__)
                         await stream.error("internal_error", "An internal error has occurred.")
 
                 async def _gen() -> AsyncIterator[str]:
-                    prod = asyncio.create_task(_produce())
+                    producer = asyncio.create_task(_produce())
                     try:
-                        async for ln in stream.iter_sse():
-                            yield ln
-                    except asyncio.CancelledError:
-                        if not prod.done():
-                            prod.cancel()
-                            with contextlib.suppress(asyncio.CancelledError, Exception):
-                                await prod
-                        raise
-                    else:
-                        if not prod.done():
-                            with contextlib.suppress(asyncio.CancelledError, Exception):
-                                await prod
+                        async for frame in stream.iter_sse():
+                            yield frame
+                    finally:
+                        if not producer.done():
+                            producer.cancel()
                         try:
-                            document_body = "".join(collected_chunks).strip()
-                            if (
-                                document_body
-                                and stream_success_state.get("successful")
-                                and not stream_success_state.get("terminal_error")
-                            ):
-                                generation_time_ms = int((time.perf_counter() - stream_started_at) * 1000)
-                                await await_owned_worker(
-                                    asyncio.to_thread(
-                                        service.record_streamed_document,
-                                        conversation_id=request.conversation_id,
-                                        document_type=doc_type,
-                                        content=document_body,
-                                        provider=provider_name,
-                                        model=request.model,
-                                        generation_time_ms=generation_time_ms,
-                                    )
-                                )
-                            else:
-                                logger.info(
-                                    'Streamed document produced no content for conversation {}; skipping persistence',
-                                    request.conversation_id,
-                                )
-                        except asyncio.CancelledError:
-                            raise
-                        except _CHAT_DOCS_NONCRITICAL_EXCEPTIONS as persist_exc:
-                            logger.error(
-                                'Failed to persist streamed document for conversation {} error_type={}',
-                                request.conversation_id,
-                                type(persist_exc).__name__,
-                            )
-                    finally:
-                        if not prod.done():
-                            prod.cancel()
-                            with contextlib.suppress(asyncio.CancelledError, Exception):
-                                await prod
-                        await stream_cleanup()
+                            with contextlib.suppress(asyncio.CancelledError):
+                                await producer
+                        finally:
+                            await stream_cleanup()
 
-                headers = {
-                    "Cache-Control": "no-cache",
-                    "X-Accel-Buffering": "no",
-                }
-                response = StreamingResponse(
-                    _gen(),
-                    media_type="text/event-stream",
-                    headers=headers,
-                    background=BackgroundTask(stream_cleanup),
-                )
-                credential_runtime_transferred = True
-                return response
+                body = _gen()
+            else:
 
-            async def _sse_stream() -> AsyncIterator[str]:
-                try:
-                    async for chunk in _iter_stream():
-                        payload, successful, terminal_kind = (
-                            _classify_document_stream_chunk(chunk)
-                        )
-                        if terminal_kind == "error":
-                            _record_document_stream_terminal_failure(
-                                stream_success_state
-                            )
-                            yield _encode_sse(payload)
-                            return
-                        if terminal_kind == "done":
-                            yield _encode_sse(payload)
-                            return
-                        if is_empty_choices_usage_chunk(payload):
-                            # OpenAI's usage chunk, which this request cannot ask for: not sent (TASK-13951).
-                            continue
-                        if successful and not stream_success_state.get("terminal_error"):
-                            stream_success_state["successful"] = True
-                        if payload:
-                            collected_chunks.append(payload)
-                            yield _encode_sse(payload)
-                except asyncio.CancelledError:
-                    logger.info(
-                        'Document generation stream cancelled for conversation {}',
-                        request.conversation_id,
-                    )
-                    raise
-                except ChatAPIError as exc:
-                    _record_document_stream_terminal_failure(stream_success_state)
-                    logger.debug(
-                        "Document stream provider failure error_type={}",
-                        type(exc).__name__,
-                    )
-                    yield _encode_sse("Chat provider error")
-                except Exception as exc:  # noqa: BLE001 - lazy failures need a terminal frame
-                    _record_document_stream_terminal_failure(stream_success_state)
-                    logger.debug(
-                        "Document stream failure error_type={}",
-                        type(exc).__name__,
-                    )
-                    yield _encode_sse("An internal error has occurred.")
-                finally:
+                async def _sse_stream() -> AsyncIterator[str]:
                     try:
-                        document_body = "".join(collected_chunks).strip()
-                        if (
-                            document_body
-                            and stream_success_state.get("successful")
-                            and not stream_success_state.get("terminal_error")
-                        ):
-                            generation_time_ms = int((time.perf_counter() - stream_started_at) * 1000)
-                            await await_owned_worker(
-                                asyncio.to_thread(
-                                    service.record_streamed_document,
-                                    conversation_id=request.conversation_id,
-                                    document_type=doc_type,
-                                    content=document_body,
-                                    provider=provider_name,
-                                    model=request.model,
-                                    generation_time_ms=generation_time_ms,
-                                )
-                            )
-                        else:
-                            logger.info(
-                                'Streamed document produced no content for conversation {}; skipping persistence',
-                                request.conversation_id,
-                            )
-                    except asyncio.CancelledError:
-                        raise
-                    except _CHAT_DOCS_NONCRITICAL_EXCEPTIONS as persist_exc:
-                        logger.error(
-                            'Failed to persist streamed document for conversation {} error_type={}',
-                            request.conversation_id,
-                            type(persist_exc).__name__,
-                        )
+                        async for kind, text in _document_output():
+                            if kind == "storage_error":
+                                yield sse_data({"error": {"code": kind, "message": text}})
+                            elif kind != "eof":
+                                yield sse_text(text)
                     finally:
                         await stream_cleanup()
+
+                body = _sse_stream()
 
             headers = {
                 "Cache-Control": "no-cache",
                 "X-Accel-Buffering": "no",
             }
             response = StreamingResponse(
-                _sse_stream(),
+                body,
                 media_type="text/event-stream",
                 headers=headers,
                 background=BackgroundTask(stream_cleanup),

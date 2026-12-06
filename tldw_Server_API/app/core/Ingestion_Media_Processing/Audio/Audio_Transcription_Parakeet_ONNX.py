@@ -15,6 +15,7 @@
 #
 ####################
 
+import dataclasses
 import json
 import os
 import threading
@@ -249,6 +250,27 @@ class ParakeetOnnxAsrRuntime:
         return result if result else "[No speech detected]"
 
 
+_MEL_WINDOW = 400
+_MEL_HOP = 160
+
+
+def _optional_librosa() -> Any:
+    """Return the optional centered mel extractor when installed."""
+    try:
+        import librosa
+    except ImportError:
+        return None
+    return librosa
+
+
+def _mel_frame_count(sample_count: int, *, centered: bool) -> int:
+    """Count frames for librosa's centered FFT or the fallback's full windows."""
+    if sample_count == 0:
+        return 0
+    start = 0 if centered else _MEL_WINDOW
+    return 1 + max(0, (sample_count - start) // _MEL_HOP)
+
+
 def get_mel_features(audio: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
     """
     Extract mel-spectrogram features from audio.
@@ -260,12 +282,7 @@ def get_mel_features(audio: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
     Returns:
         Mel-spectrogram features
     """
-    try:
-        import librosa
-        use_librosa = True
-    except ImportError:
-        logger.debug("librosa not installed; using lightweight fallback feature extractor")
-        use_librosa = False
+    librosa = _optional_librosa()
 
     # Ensure audio is float32
     if audio.dtype != np.float32:
@@ -275,14 +292,15 @@ def get_mel_features(audio: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
     if np.abs(audio).max() > 1.0:
         audio = audio / np.abs(audio).max()
 
-    if use_librosa:
+    if librosa is not None:
         # Extract mel-spectrogram via librosa
         mel_spec = librosa.feature.melspectrogram(
             y=audio,
             sr=sample_rate,
             n_fft=512,
-            hop_length=160,  # 10ms hop
-            win_length=400,  # 25ms window
+            hop_length=_MEL_HOP,
+            win_length=_MEL_WINDOW,
+            center=True,
             n_mels=80,
             fmin=0,
             fmax=8000
@@ -290,8 +308,9 @@ def get_mel_features(audio: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
         log_mel = np.log(mel_spec + 1e-10).T  # (time, features)
     else:
         # Minimal fallback: frame and compute simple energy-based features
-        frame = 400
-        hop = 160
+        logger.debug("librosa not installed; using lightweight fallback feature extractor")
+        frame = _MEL_WINDOW
+        hop = _MEL_HOP
         if audio.ndim != 1:
             audio = audio.reshape(-1)
         # Pad to full frames
@@ -300,7 +319,7 @@ def get_mel_features(audio: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
             pad = frame - total
             audio = np.pad(audio, (0, pad), mode='constant')
             total = len(audio)
-        num_frames = 1 + max(0, (total - frame) // hop)
+        num_frames = _mel_frame_count(total, centered=False)
         feats = np.zeros((num_frames, 80), dtype=np.float32)
         for i in range(num_frames):
             start = i * hop
@@ -410,81 +429,64 @@ def _prepare_waveform_input(audio_data: np.ndarray) -> np.ndarray:
     return np.expand_dims(waveform, axis=0)
 
 
+@dataclasses.dataclass(frozen=True)
+class _OnnxInputLayout:
+    """Graph inputs and the units expected for its signal."""
+
+    signal: str | None
+    waveform: bool
+    lengths: tuple[str, ...]
+    batches: tuple[str, ...]
+
+
+def _onnx_input_layout(session: Any) -> _OnnxInputLayout:
+    """Resolve the signal and auxiliary inputs once per transcription."""
+    metadata = list(session.get_inputs() or [])
+    signal = next((item for item in metadata if _is_raw_waveform_input(item)), None)
+    waveform = signal is not None
+    if signal is None:
+        signal = next((item for item in metadata if _is_feature_input(item)), None)
+        if signal is None:
+            signal = next(
+                (item for item in metadata if not _is_length_input_name(_onnx_input_name(item))),
+                None,
+            )
+            waveform = _onnx_input_rank(signal) == 2
+
+    name = _onnx_input_name(signal) if signal is not None else None
+    auxiliary = [_onnx_input_name(item) for item in metadata if item is not signal]
+    lengths = tuple(key for key in auxiliary if _is_length_input_name(key) or "seq_len" in key.lower())
+    batches = tuple(key for key in auxiliary if key not in lengths and "batch" in key.lower())
+    return _OnnxInputLayout(name, waveform, lengths, batches)
+
+
 def _prepare_onnx_inputs(
-    session: Any,
-    features: np.ndarray,
-    waveform: Optional[np.ndarray] = None,
-    signal_length: int | None = None,
-) -> dict[str, np.ndarray]:
-    """
-    Build a best-effort ONNX input map from runtime input names.
+    layout: _OnnxInputLayout,
+    audio: np.ndarray,
+    sample_rate: int,
+    valid_samples: int,
+) -> dict[str, np.ndarray] | None:
+    """Prepare only the graph's signal, with lengths measured before chunk padding."""
+    if audio.size == 0:
+        raise ValueError("Cannot prepare an empty Parakeet ONNX input")
+    if layout.waveform:
+        tensor = _prepare_waveform_input(audio)
+        length = valid_samples
+    else:
+        features = get_mel_features(audio, sample_rate)
+        if features.size == 0:
+            return None
+        tensor = np.expand_dims(features, axis=0)
+        length = features.shape[0]
+        if layout.lengths and valid_samples < len(audio):
+            length = _mel_frame_count(valid_samples, centered=_optional_librosa() is not None)
 
-    Different exported Parakeet variants use different names for the feature
-    or waveform tensor (e.g. `input_features`, `encoder_outputs`, `waveforms`).
-    This helper keeps mapping resilient across those variants and test doubles.
-    """
-    inputs_meta = list(session.get_inputs() or [])
-    input_names = [_onnx_input_name(inp) for inp in inputs_meta]
-    prepared: dict[str, np.ndarray] = {}
-    explicit_signal_length: int | None = None
-    if signal_length is not None:
-        try:
-            explicit_signal_length = max(0, int(signal_length))
-        except (OverflowError, TypeError, ValueError):
-            explicit_signal_length = None
-
-    signal_name: str | None = None
-    signal_tensor = features
-    signal_length = int(features.shape[1]) if features.ndim >= 2 else int(features.size)
-
-    if waveform is not None:
-        for input_meta in inputs_meta:
-            if _is_raw_waveform_input(input_meta):
-                signal_name = _onnx_input_name(input_meta)
-                signal_tensor = waveform.astype(np.float32, copy=False)
-                signal_length = (
-                    explicit_signal_length
-                    if explicit_signal_length is not None
-                    else int(signal_tensor.shape[-1])
-                )
-                break
-
-    if signal_name is None:
-        for input_meta in inputs_meta:
-            if _is_feature_input(input_meta):
-                signal_name = _onnx_input_name(input_meta)
-                signal_tensor = features
-                signal_length = int(features.shape[1]) if features.ndim >= 2 else int(features.size)
-                break
-
-    if signal_name is None:
-        for input_meta in inputs_meta:
-            name = _onnx_input_name(input_meta)
-            if _is_length_input_name(name):
-                continue
-            signal_name = name
-            if waveform is not None and _onnx_input_rank(input_meta) == 2:
-                signal_tensor = waveform.astype(np.float32, copy=False)
-                signal_length = (
-                    explicit_signal_length
-                    if explicit_signal_length is not None
-                    else int(signal_tensor.shape[-1])
-                )
-            break
-
-    if signal_name is not None:
-        prepared[signal_name] = signal_tensor
-
-    for name in input_names:
-        if name == signal_name:
-            continue
-        lname = str(name).lower()
-        if _is_length_input_name(name) or "seq_len" in lname:
-            prepared[name] = np.array([signal_length], dtype=np.int64)
-        elif "batch" in lname:
-            prepared[name] = np.array([signal_tensor.shape[0]], dtype=np.int64)
-
-    return prepared
+    inputs = {layout.signal: tensor} if layout.signal is not None else {}
+    for key in layout.lengths:
+        inputs[key] = np.array([length], dtype=np.int64)
+    for key in layout.batches:
+        inputs[key] = np.array([tensor.shape[0]], dtype=np.int64)
+    return inputs
 
 
 def _existing_path(path: Path) -> Path | None:
@@ -1188,6 +1190,9 @@ def transcribe_with_parakeet_onnx(
     if isinstance(audio_data, (str, Path)):
         try:
             audio_data, file_sr = sf.read(str(audio_data))
+            # SoundFile returns frames × channels. Resample the mono time series.
+            if audio_data.ndim > 1:
+                audio_data = audio_data.mean(axis=1)
             if file_sr != sample_rate:
                 # Resample if needed
                 import librosa
@@ -1204,13 +1209,10 @@ def transcribe_with_parakeet_onnx(
             logger.exception(f"Failed to load audio file: {e}")
             return _finish("[Error: Failed to load audio]")
 
-    # Ensure numpy array
-    if not isinstance(audio_data, np.ndarray):
+    elif not isinstance(audio_data, np.ndarray):
         return _finish("[Error: Invalid audio data type]")
-
-    # Convert to mono if stereo
-    if len(audio_data.shape) > 1:
-        audio_data = np.mean(audio_data, axis=1)
+    elif audio_data.ndim > 1:
+        audio_data = audio_data.mean(axis=1)
 
     # Check if we need chunking
     audio_duration = len(audio_data) / sample_rate
@@ -1280,21 +1282,11 @@ def transcribe_with_parakeet_onnx(
 
     # Single transcription
     try:
-        # Extract features
-        features = get_mel_features(audio_data, sample_rate)
-
-        if features.size == 0:
+        layout = _onnx_input_layout(session)
+        inputs = _prepare_onnx_inputs(layout, audio_data, sample_rate, len(audio_data))
+        if inputs is None:
             return _finish("[Error: Feature extraction failed]")
-
-        # Prepare input for ONNX
-        # Add batch dimension
-        features = np.expand_dims(features, axis=0)
-        waveform = _prepare_waveform_input(audio_data)
-
         output_names = [out.name for out in session.get_outputs()]
-
-        # Prepare inputs
-        inputs = _prepare_onnx_inputs(session, features, waveform=waveform)
 
         # Run inference
         outputs = session.run(output_names, inputs)
@@ -1369,7 +1361,7 @@ def transcribe_chunked_onnx(
 
     transcripts = []
 
-    # Get input/output names
+    layout: _OnnxInputLayout | None = None
     output_names = [out.name for out in session.get_outputs()]
 
     for i in range(num_chunks):
@@ -1386,23 +1378,11 @@ def transcribe_chunked_onnx(
             chunk = np.pad(chunk, (0, chunk_samples - len(chunk)), mode='constant')
 
         try:
-            # Extract features
-            features = get_mel_features(chunk, sample_rate)
-
-            if features.size == 0:
+            if layout is None:
+                layout = _onnx_input_layout(session)
+            inputs = _prepare_onnx_inputs(layout, chunk, sample_rate, chunk_length)
+            if inputs is None:
                 continue
-
-            # Add batch dimension
-            features = np.expand_dims(features, axis=0)
-            waveform = _prepare_waveform_input(chunk)
-
-            # Prepare inputs
-            inputs = _prepare_onnx_inputs(
-                session,
-                features,
-                waveform=waveform,
-                signal_length=chunk_length,
-            )
 
             # Run inference
             outputs = session.run(output_names, inputs)

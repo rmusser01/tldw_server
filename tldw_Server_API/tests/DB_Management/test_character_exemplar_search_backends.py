@@ -175,3 +175,47 @@ def test_exemplar_lookup_preserves_owned_outer_rollback(
         assert exemplar_db.get_character_card_by_id(character)["description"] != (
             "uncommitted managed write"
         )
+
+
+@pytest.mark.asyncio
+async def test_batch_create_rolls_back_duplicate_and_retries(exemplar_db, monkeypatch):
+    """Run the batch transaction contract against both supported stores."""
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.api.v1.endpoints import characters_endpoint as endpoint
+    from tldw_Server_API.app.api.v1.schemas.character_schemas import CharacterExemplarIn
+
+    character = exemplar_db.add_character_card({"name": "Atomic batch owner"})
+    payload = [CharacterExemplarIn(text=text) for text in ("One", "Two", "Three")]
+    observed = []
+    monkeypatch.setattr(
+        endpoint, "_sync_exemplar_embeddings_best_effort", lambda **kwargs: observed.append(kwargs["exemplars"])
+    )
+    with monkeypatch.context() as patch:
+        duplicate_id = exemplar_db._generate_uuid()
+        patch.setattr(exemplar_db, "_generate_uuid", lambda: duplicate_id)
+        with pytest.raises(HTTPException) as failure:
+            await endpoint.create_character_exemplars_endpoint(character, payload, exemplar_db)
+    assert failure.value.status_code == 409
+    assert exemplar_db.list_character_exemplars(character) == []
+    assert observed == []
+
+    result = await endpoint.create_character_exemplars_endpoint(character, payload, exemplar_db)
+    persisted = exemplar_db.list_character_exemplars(character)
+    assert sorted(row["id"] for row in persisted) == sorted(item.id for item in result)
+    assert [[row["text"] for row in batch] for batch in observed] == [["One", "Two", "Three"]]
+
+
+@pytest.mark.parametrize("query", ["Citrine", None])
+def test_lexical_pages_break_equal_rank_and_time_ties_by_id(exemplar_db, monkeypatch, query):
+    character = exemplar_db.add_character_card({"name": "Equal rank and time"})
+    monkeypatch.setattr(exemplar_db, "_get_current_utc_timestamp_iso", lambda: "2026-01-01T00:00:00Z")
+    ids = [f"00000000-0000-4000-8000-{i:012d}" for i in (3, 1, 2)]
+    for item_id in ids:
+        exemplar_db.add_character_exemplar(character, {"id": item_id, "text": "Citrine"})
+    page_ids = []
+    for offset in range(3):
+        page, total = exemplar_db.search_character_exemplars(character, query=query, limit=1, offset=offset)
+        assert total == 3
+        page_ids.append(page[0]["id"])
+    assert page_ids == sorted(ids)

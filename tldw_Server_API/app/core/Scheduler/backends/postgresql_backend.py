@@ -395,7 +395,7 @@ class PostgreSQLBackend(QueueBackend):
                     lease_id = NULL,
                     lease_expires_at = NULL
                 WHERE id = $2 AND status = 'running'
-                  AND ($3::text IS NULL OR lease_id = $3)
+                  AND lease_id = $3
                   AND ($4::text IS NULL OR worker_id = $4)
             """, json.dumps(result) if result is not None else None, task_id, lease_id, worker_id)
 
@@ -431,7 +431,7 @@ class PostgreSQLBackend(QueueBackend):
                         ELSE NULL
                     END
                 WHERE id = $2 AND status = 'running'
-                  AND ($4::text IS NULL OR lease_id = $4)
+                  AND lease_id = $4
                   AND ($5::text IS NULL OR worker_id = $5)
                 RETURNING status, queue_name
             """, error, task_id, retry, lease_id, worker_id)
@@ -515,6 +515,12 @@ class PostgreSQLBackend(QueueBackend):
                 await self._notify_queue(conn, queue)
 
             return len(rows)
+
+    async def existing_task_ids(self, task_ids: list[str]) -> set[str]:
+        """Fetch only task IDs on ambiguous-commit and backup replay."""
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch("SELECT id FROM tasks WHERE id = ANY($1::text[])", task_ids)
+        return {row["id"] for row in rows}
 
     async def get_task(self, task_id: str) -> Optional[Task]:
         """

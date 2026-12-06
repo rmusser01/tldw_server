@@ -125,11 +125,25 @@ async def ensure_schedule_queue_worker(core: Scheduler, queue_name: str) -> None
 _CRON_LEASE = "workflows:recurring-cron"
 
 
+class InvalidScheduleTiming(ValueError):
+    """The effective cron expression or time zone is invalid."""
+
+
+def schedule_cron_trigger(cron: str, timezone: str | None) -> CronTrigger:
+    """Build the trigger used to validate and run a recurring schedule."""
+    zone = os.getenv("WORKFLOWS_SCHEDULER_TZ", "UTC") if timezone is None else timezone
+    if not zone:
+        raise InvalidScheduleTiming("Invalid cron or timezone. Timezone must be an IANA name.")
+    try:
+        return CronTrigger.from_crontab(cron, timezone=zone)
+    except (LookupError, TypeError, ValueError) as exc:
+        raise InvalidScheduleTiming(f"Invalid cron or timezone. Timezone must be an IANA name. Details: {exc}") from exc
+
+
 def _next_run_iso(schedule: WorkflowSchedule) -> str | None:
     """Next fire time of ``schedule`` as ISO text, or None when it cannot be computed."""
     try:
-        tz = schedule.timezone or os.getenv("WORKFLOWS_SCHEDULER_TZ", "UTC")
-        trigger = CronTrigger.from_crontab(schedule.cron, timezone=tz)
+        trigger = schedule_cron_trigger(schedule.cron, schedule.timezone or None)
         nxt = trigger.get_next_fire_time(None, datetime.now(trigger.timezone))
         return nxt.isoformat() if nxt else None
     except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
@@ -272,18 +286,16 @@ class _WFRecurringScheduler:
             logger.info(f"Workflows scheduler: registered {loaded} schedule(s)")
 
     def _schedule_scan_user_ids(self) -> list[int]:
+        from tldw_Server_API.app.services._scheduler_common import enumerate_user_ids_cached
+
         fallback_user_id = DatabasePaths.get_single_user_id()
         if self._db.backend.config.backend_type == BackendType.POSTGRESQL:
             return [fallback_user_id]
         user_ids = {fallback_user_id}
         try:
+            # The directory listing rarely changes between rescans; read it through the shared TTL cache.
             base = DatabasePaths.get_user_db_base_dir()
-            for p in base.iterdir():
-                if p.is_dir():
-                    try:
-                        user_ids.add(int(p.name))
-                    except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
-                        continue
+            user_ids.update(enumerate_user_ids_cached(base))
         except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(f"Workflows scheduler: failed to enumerate user dirs: {exc}")
         return sorted(user_ids)
@@ -373,10 +385,8 @@ class _WFRecurringScheduler:
         if not self._aps:
             return
         try:
-            tz = schedule.timezone or os.getenv("WORKFLOWS_SCHEDULER_TZ", "UTC")
-            # Validate cron; provide feedback via logs on errors
             try:
-                trigger = CronTrigger.from_crontab(schedule.cron, timezone=tz)
+                trigger = schedule_cron_trigger(schedule.cron, schedule.timezone or None)
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.warning(f"Invalid cron for schedule {schedule.id}: {e}")
                 if self._aps.get_job(schedule.id) is not None:
@@ -442,9 +452,8 @@ class _WFRecurringScheduler:
             return
         try:
 
-            tz = schedule.timezone or os.getenv("WORKFLOWS_SCHEDULER_TZ", "UTC")
             try:
-                trigger = CronTrigger.from_crontab(schedule.cron, timezone=tz)
+                trigger = schedule_cron_trigger(schedule.cron, schedule.timezone or None)
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.warning(f"Invalid cron for ACP schedule {schedule.id}: {e}")
                 if self._aps.get_job(schedule.id) is not None:
@@ -728,6 +737,14 @@ class _WFRecurringScheduler:
         if not s:
             return False
         db = self._get_db(int(s.user_id))
+        cron = update.get("cron", s.cron)
+        stored_zone = s.timezone or None  # Older rows can store an empty default.
+        timezone = update.get("timezone", stored_zone)
+        if "cron" in update or "timezone" in update or update.get("enabled") is True:
+            schedule_cron_trigger(cron, timezone)
+        if (cron, timezone) != (s.cron, stored_zone) or (update and not update.get("enabled", s.enabled)):
+            # The active timer publishes its next occurrence after the new definition is saved.
+            update = {**update, "next_run_at": None}
         ok = db.update_schedule(schedule_id, update)
         s = db.get_schedule(schedule_id)
         if s:

@@ -359,7 +359,7 @@ def test_render_presentation_video_pads_narrated_cut_only_segments_to_manual_dur
     assert "apad" in segment_command
     assert "-shortest" not in segment_command
     duration_index = segment_command.index("-t") + 1
-    assert segment_command[duration_index] == "45.00"
+    assert float(segment_command[duration_index]) == 45.0
     assert "concat" in captured_commands[1]
 
 
@@ -438,7 +438,7 @@ def test_render_presentation_video_uses_filtered_transition_assembly_for_transit
     assert visual_segment_commands
     first_visual = visual_segment_commands[0]
     duration_index = first_visual.index("-t") + 1
-    assert first_visual[duration_index] == f"{5.0 + _TRANSITION_DURATION_SECONDS:.2f}"
+    assert float(first_visual[duration_index]) == 5.0 + _TRANSITION_DURATION_SECONDS
 
 
 def test_render_presentation_video_rejects_unsupported_format(tmp_path):

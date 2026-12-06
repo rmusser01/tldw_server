@@ -82,6 +82,7 @@
   - Pagination and cursor-based delta sync are used for large sources
 - Error Handling:
   - Consistent HTTP 4xx/5xx; policy evaluation yields 403 with reason; token refresh envelope helpers covered by tests
+  - The worker imports PDF text after the parser reports success or a warning with a text result. A completed blank PDF is valid. Extraction errors retain the previous revision and cursor so the failed file can be retried.
   - Failed upstream revisions keep the last good local version active and mark the binding `degraded`
 - Security:
   - RBAC by role; email/workspace validations; path/domain allow/deny lists; token handling in AuthNZ DB
