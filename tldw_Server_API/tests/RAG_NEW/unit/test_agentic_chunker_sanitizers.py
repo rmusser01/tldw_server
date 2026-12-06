@@ -459,8 +459,8 @@ async def test_agentic_pipeline_separates_planner_and_embedding_degradation(
 async def test_agentic_hosted_embedding_failure_uses_hash_fallback_and_bounded_metadata(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tldw_Server_API.app.core import config as core_config
     from tldw_Server_API.app.core.AuthNZ.byok_runtime import ByokResolutionError
+    from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
 
     class _DocRetriever:
         def __init__(self, *args: object, **kwargs: object) -> None:
@@ -475,8 +475,8 @@ async def test_agentic_hosted_embedding_failure_uses_hash_fallback_and_bounded_m
 
     monkeypatch.setattr(ac, "MultiDatabaseRetriever", _DocRetriever)
     monkeypatch.setattr(
-        core_config,
-        "load_comprehensive_config",
+        Embeddings_Create,
+        "get_embedding_config",
         lambda: {
             "EMBEDDING_CONFIG": {
                 "default_model_id": "openai:text-embedding-3-small",
@@ -513,7 +513,6 @@ async def test_agentic_hosted_embedding_failure_uses_hash_fallback_and_bounded_m
 async def test_agentic_outer_cache_cannot_hide_later_runtime_resolution_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tldw_Server_API.app.core import config as core_config
     from tldw_Server_API.app.core.AuthNZ.byok_runtime import ByokResolutionError
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
 
@@ -551,8 +550,8 @@ async def test_agentic_outer_cache_cannot_hide_later_runtime_resolution_failure(
     }
     monkeypatch.setattr(ac, "MultiDatabaseRetriever", _DocRetriever)
     monkeypatch.setattr(
-        core_config,
-        "load_comprehensive_config",
+        Embeddings_Create,
+        "get_embedding_config",
         lambda: {"EMBEDDING_CONFIG": embedding_settings},
     )
     monkeypatch.setattr(
