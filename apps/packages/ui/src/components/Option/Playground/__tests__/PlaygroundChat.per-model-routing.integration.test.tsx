@@ -191,6 +191,34 @@ describe("PlaygroundChat per-model mini composer routing", () => {
     vi.clearAllMocks()
   })
 
+  it("uses shared typography for the result header, filters, and actions", async () => {
+    const user = userEvent.setup()
+    render(<PlaygroundChat />)
+
+    const label = await screen.findByText("Filter models", {}, { timeout: 5_000 })
+    expect(label).toHaveClass("text-label", "uppercase")
+    expect(label.parentElement).toHaveClass("text-caption")
+    expect(
+      screen.getByText("Multi-model answers").closest(".mb-1")
+    ).toHaveClass("text-caption")
+    expect(
+      screen.getByRole("button", {
+        name: "Open each selected answer as its own chat"
+      }).parentElement
+    ).toHaveClass("text-caption")
+
+    const filters = within(label.parentElement!)
+    await user.click(filters.getByRole("button", { name: "Model A" }))
+    expect(filters.getByText("Showing 1 / 2")).toBeInTheDocument()
+    await user.click(filters.getByRole("button", { name: "Show all" }))
+    expect(filters.getByText("Showing 2 / 2")).toBeInTheDocument()
+
+    await user.click(filters.getByRole("button", { name: "Normalized previews" }))
+    await user.click(filters.getByRole("button", { name: "Diff highlights" }))
+    expect(filters.getByRole("button", { name: "Full responses" })).toBeVisible()
+    expect(filters.getByRole("button", { name: "Hide differences" })).toBeVisible()
+  })
+
   it("routes follow-up prompts to the selected compare model", async () => {
     const user = userEvent.setup()
 
