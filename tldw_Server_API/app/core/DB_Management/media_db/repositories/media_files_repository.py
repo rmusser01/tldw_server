@@ -5,6 +5,7 @@ from contextlib import suppress
 from datetime import datetime, timezone
 from typing import Any
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
 
@@ -29,6 +30,7 @@ class MediaFilesRepository:
         file_size: int | None = None,
         mime_type: str | None = None,
         checksum: str | None = None,
+        replace_original: bool = False,
     ) -> str:
         db = self.session
         new_uuid = str(uuid.uuid4())
@@ -55,6 +57,10 @@ class MediaFilesRepository:
         sql = f"INSERT INTO MediaFiles ({columns}) VALUES ({placeholders})"  # nosec B608
         try:
             with db.transaction() as conn:
+                if replace_original:
+                    if file_type != "original":
+                        raise ValueError("Only original files can replace a retained original")
+                    self._lock_media(conn, media_id)
                 db._execute_with_connection(conn, sql, tuple(data.values()))
                 with suppress(Exception):
                     db._log_sync_event(
@@ -69,9 +75,37 @@ class MediaFilesRepository:
                             "storage_path": storage_path,
                         },
                     )
+                if replace_original:
+                    self._retire_older_originals(conn, media_id)
         except Exception as exc:
             raise DatabaseError(f"Failed to insert MediaFile: {exc}") from exc  # noqa: TRY003
         return new_uuid
+
+    def _lock_media(self, conn: Any, media_id: int) -> None:
+        # SQLite's outer transaction already holds its writer lock. On PostgreSQL
+        # lock the parent before allocating the next id, even on the first upload.
+        if self.session.backend_type == BackendType.POSTGRESQL:
+            self.session._fetchall_with_connection(
+                conn, "SELECT id FROM Media WHERE id = ? FOR UPDATE", (media_id,),
+            )
+
+    def _retire_older_originals(self, conn: Any, media_id: int) -> int | None:
+        """Hide older readable versions, retaining their rows until byte cleanup succeeds."""
+        db = self.session
+        rows = db._fetchall_with_connection(
+            conn, """SELECT id, uuid, version FROM MediaFiles WHERE media_id = ? AND file_type = 'original'
+                     AND deleted = 0 ORDER BY id DESC""", (media_id,),
+        )
+        for row in rows[1:]:
+            if not self._mark_deleted(conn, row["id"], row["uuid"], int(row["version"] or 1) + 1):
+                raise DatabaseError("Could not retire the previous original file")
+        return rows[0]["id"] if rows else None
+
+    def retire_legacy_originals(self, media_id: int) -> int | None:
+        """Reconcile latest-first registrations made before atomic replacement."""
+        with self.session.transaction() as conn:
+            self._lock_media(conn, media_id)
+            return self._retire_older_originals(conn, media_id)
 
     def get_for_media(
         self,
@@ -138,6 +172,18 @@ class MediaFilesRepository:
     def has_original_file(self, media_id: int) -> bool:
         return self.get_for_media(media_id, "original", include_deleted=False) is not None
 
+    def _mark_deleted(self, conn: Any, file_id: int, file_uuid: str, version: int) -> bool:
+        db = self.session
+        changed = db._execute_with_connection(
+            conn, "UPDATE MediaFiles SET deleted = 1, version = ?, last_modified = ? WHERE id = ?",
+            (version, datetime.now(timezone.utc).isoformat(), file_id),
+        )
+        if changed.rowcount == 0:
+            return False
+        with suppress(Exception):
+            db._log_sync_event(conn, "MediaFiles", file_uuid, "delete", version, {"file_id": file_id})
+        return True
+
     def soft_delete(self, file_id: int, *, hard_delete: bool = False) -> None:
         """Delete one file registration, preserving other files and plaintext history."""
         db = self.session
@@ -164,22 +210,7 @@ class MediaFilesRepository:
                             {"file_id": file_id, "hard_delete": True},
                         )
                     return
-                now = datetime.now(timezone.utc).isoformat()
-
-                db._execute_with_connection(
-                    conn,
-                    "UPDATE MediaFiles SET deleted = 1, version = ?, last_modified = ? WHERE id = ?",
-                    (new_version, now, file_id),
-                )
-                with suppress(Exception):
-                    db._log_sync_event(
-                        conn,
-                        "MediaFiles",
-                        file_uuid,
-                        "delete",
-                        new_version,
-                        {"file_id": file_id},
-                    )
+                self._mark_deleted(conn, file_id, file_uuid, new_version)
         except Exception as exc:
             raise DatabaseError(f"Failed to soft-delete MediaFile id={file_id}: {exc}") from exc  # noqa: TRY003
 
