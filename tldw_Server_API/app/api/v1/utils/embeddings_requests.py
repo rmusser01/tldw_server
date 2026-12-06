@@ -1235,7 +1235,7 @@ async def _create_embedding_legacy(
                         pass
                     break
                 except HTTPException as he:
-                    if _execution._is_embeddings_credential_http_exception(he):
+                    if _runtime._is_embeddings_credential_http_exception(he):
                         raise
                     provider_auth_status = _runtime._provider_auth_status_code(he)
                     if provider_auth_status is not None:

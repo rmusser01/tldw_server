@@ -18,6 +18,11 @@ from tldw_Server_API.app.core.AuthNZ.profile_user_fields import (
     PROFILE_VISIBLE_USER_FIELDS,
     RAW_SAFE_USER_UPDATE_FIELDS,
 )
+from tldw_Server_API.app.core.DB_Management.evaluation_ledger_schema import (
+    PG_EVAL_GUARD_FUNCTION,
+    PG_EVAL_GUARD_TRIGGER,
+    SQLITE_EVAL_GUARD,
+)
 
 _MAX_SQL_BYTES = 16 * 1024
 _GUARD_IDENTITY_ATTRIBUTE = "_authnz_profile_user_guard_identity"
@@ -620,6 +625,12 @@ def _active_capability_count() -> int:
 
 @lru_cache(maxsize=4096)
 def _classify_sql(query: str, backend: str) -> _SqlClassification:
+    # sqlglot does not parse this fixed trigger DDL. Match the complete schema
+    # statements byte-for-byte; their bodies and table names are part of the contract.
+    if (backend == "sqlite" and query == SQLITE_EVAL_GUARD) or (
+        backend == "postgres" and query in (PG_EVAL_GUARD_FUNCTION, PG_EVAL_GUARD_TRIGGER)
+    ):
+        return _SqlClassification(False, "evaluation_ledger_schema", ())
     normalized_command = " ".join(query.strip().rstrip(";").split()).casefold()
     if backend == "postgres" and query.isascii() and normalized_command in {
         "create extension if not exists pgcrypto",

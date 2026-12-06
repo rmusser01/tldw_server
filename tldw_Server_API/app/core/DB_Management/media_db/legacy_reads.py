@@ -13,6 +13,7 @@ from loguru import logger
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import (
     MediaDbLike,
+    media_read_transaction,
     require_media_database_like,
 )
 from tldw_Server_API.app.core.Metrics.metrics_manager import increment_counter
@@ -166,7 +167,7 @@ def get_media_transcripts(
         error_message="db_instance required.",
     )
     try:
-        with db_instance.transaction() as conn:
+        with media_read_transaction(db_instance) as conn:
             rows = db_instance._fetchall_with_connection(
                 conn,
                 _ordered_transcripts_query(),
@@ -191,7 +192,7 @@ def get_latest_transcription(
         error_message="db_instance required.",
     )
     try:
-        with db_instance.transaction() as conn:
+        with media_read_transaction(db_instance) as conn:
             result = _resolve_latest_transcript_row(db_instance, conn, media_id)
         raw = (result or {}).get("transcription")
         if raw is None:
@@ -238,7 +239,7 @@ def get_specific_transcript(
             "WHERE t.uuid = ? AND t.deleted = 0 AND m.deleted = 0 "
             "AND m.system_operation_id IS NULL"
         )
-        with db_instance.transaction() as conn:
+        with media_read_transaction(db_instance) as conn:
             result = db_instance._fetchone_with_connection(conn, query, (transcript_uuid,))
     except (DatabaseError, sqlite3.Error) as exc:
         logger.exception(
@@ -267,7 +268,7 @@ def get_media_prompts(
             "AND dv.prompt IS NOT NULL AND dv.prompt != '' "
             "ORDER BY dv.version_number DESC"
         )
-        with db_instance.transaction() as conn:
+        with media_read_transaction(db_instance) as conn:
             rows = db_instance._fetchall_with_connection(conn, query, (media_id,))
         return [
             {
@@ -302,7 +303,7 @@ def get_specific_prompt(
             "WHERE dv.uuid = ? AND dv.deleted = 0 AND m.deleted = 0 "
             "AND m.system_operation_id IS NULL"
         )
-        with db_instance.transaction() as conn:
+        with media_read_transaction(db_instance) as conn:
             result = db_instance._fetchone_with_connection(conn, query, (version_uuid,))
         return (result or {}).get("prompt")
     except (DatabaseError, sqlite3.Error) as exc:

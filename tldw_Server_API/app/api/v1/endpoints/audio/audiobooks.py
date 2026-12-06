@@ -13,7 +13,7 @@ import os
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path as PathlibPath
-from typing import Any
+from typing import Annotated, Any
 from uuid import uuid4
 
 from cachetools import LRUCache
@@ -22,10 +22,10 @@ from fastapi.responses import PlainTextResponse
 from loguru import logger
 from starlette import status
 
+import tldw_Server_API.app.core.TTS.tts_config as _tts_config
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, check_rate_limit, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.audiobook_schemas import (
     AlignmentPayload,
     ArtifactInfo,
@@ -47,13 +47,14 @@ from tldw_Server_API.app.api.v1.schemas.audiobook_schemas import (
     VoiceProfileListResponse,
     VoiceProfileResponse,
 )
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
+from tldw_Server_API.app.core.Audiobooks.chapter_detection import detect_chapters as _detect_chapters
 from tldw_Server_API.app.core.Audiobooks.subtitle_generator import generate_subtitles
 from tldw_Server_API.app.core.Audiobooks.subtitle_parser import normalize_subtitle_source
 from tldw_Server_API.app.core.Audiobooks.tag_parser import (
     build_chapters_from_markers,
     parse_tagged_text,
 )
-from tldw_Server_API.app.core.Chunking.strategies.ebook_chapters import EbookChapterChunkingStrategy
 from tldw_Server_API.app.core.config import get_config_value
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
@@ -72,7 +73,6 @@ from tldw_Server_API.app.core.TTS.gateway_preflight import (
     preflight_gateway_speech,
     reject_gateway_persistence_authority,
 )
-import tldw_Server_API.app.core.TTS.tts_config as _tts_config
 
 router = APIRouter(prefix="/audiobooks", tags=["audiobooks"])
 
@@ -422,40 +422,6 @@ def _resolve_upload_path(upload_id: str, user_id: int) -> PathlibPath | None:
     return safe_path
 
 
-def _detect_chapters(
-    text: str,
-    *,
-    language: str | None = None,
-    custom_pattern: str | None = None,
-) -> list[ChapterPreview]:
-    if not text or not text.strip():
-        return []
-    lang = language or "en"
-    strategy = EbookChapterChunkingStrategy(language=lang)
-    word_count = max(1, len(text.split()))
-    results = strategy.chunk_with_metadata(
-        text,
-        max_size=word_count,
-        overlap=0,
-        custom_chapter_pattern=custom_pattern,
-    )
-    chapters: list[ChapterPreview] = []
-    for result in results:
-        options = getattr(result.metadata, "options", {}) or {}
-        title = options.get("chapter_title")
-        chapter_id = f"ch_{result.metadata.index + 1:03d}"
-        chapters.append(
-            ChapterPreview(
-                chapter_id=chapter_id,
-                title=title,
-                start_offset=result.metadata.start_char,
-                end_offset=result.metadata.end_char,
-                word_count=result.metadata.word_count,
-            )
-        )
-    return chapters
-
-
 def _get_job_manager() -> JobManager:
     db_url = (os.getenv("JOBS_DB_URL") or "").strip()
     db_path = (os.getenv("JOBS_DB_PATH") or "").strip()
@@ -680,16 +646,14 @@ async def parse_audiobook_source(
         raise HTTPException(status_code=400, detail="no_source_text")
 
     normalized_text = _normalize_subtitles(text, input_type)
-    tag_result = parse_tagged_text(normalized_text)
+    tag_result = parse_tagged_text(normalized_text, max_chars=request.max_chars)
     normalized_text = tag_result.clean_text
-    if request.max_chars and len(normalized_text) > request.max_chars:
-        normalized_text = normalized_text[: request.max_chars]
 
     chapters: list[ChapterPreview] = []
     if tag_result.chapter_markers:
         chapters = build_chapters_from_markers(
             normalized_text,
-            tag_result.chapter_markers,
+            tag_result.source_chapter_markers or tag_result.chapter_markers,
             warnings=tag_result.warnings,
         )
     elif request.detect_chapters:
@@ -836,6 +800,9 @@ async def get_audiobook_job_artifacts(
     job_id: int = Path(..., ge=1, description="Audiobook job id"),
     _current_user: User = Depends(get_request_user),
     collections_db: CollectionsDatabase = Depends(get_collections_db_for_user),
+    *,
+    limit: Annotated[int, Query(ge=1, le=2000)] = 200,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> AudiobookArtifactsResponse:
     job_manager = _get_job_manager()
     job = job_manager.get_job(job_id)
@@ -849,8 +816,6 @@ async def get_audiobook_job_artifacts(
     if not owner_user_id or str(owner_user_id) != str(current_user_id):
         raise HTTPException(status_code=404, detail="job_not_found")
 
-    limit = 200
-    offset = 0
     rows, total = collections_db.list_output_artifacts(job_id=int(job_id), limit=limit, offset=offset)
     artifacts: list[ArtifactInfo] = []
     type_map = {

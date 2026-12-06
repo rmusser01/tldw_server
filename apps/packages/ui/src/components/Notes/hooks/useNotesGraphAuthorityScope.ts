@@ -107,8 +107,11 @@ export const useNotesGraphAuthorityScope = ({
     verificationFailedRef.current = false
     if (loading || !boundaryKey || !boundaryOrigin) return
 
+    // The first check may reuse the principal the app bootstrap verified
+    // seconds earlier for the same token (decision 25, XP-16). A recheck an
+    // auth event asked for always goes to the server.
     void tldwAuth
-      .getCurrentUser()
+      .getCurrentUser({ reuseRecentVerification: revision === 0 })
       .then((user) => {
         if (epoch !== epochRef.current) return
         const principalId = String(user?.id ?? "").trim()

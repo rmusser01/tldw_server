@@ -42,6 +42,7 @@ import { exportTabToJSON, exportTabToMarkdown } from "@/utils/conversation-expor
 import { exportServerChat } from "@/services/chat-transcript-export"
 import { runChatExport } from "@/components/Common/chat-export-action"
 import type { TranscriptFormat } from "@/utils/chat-transcript"
+import { toChatMatchPreview } from "@/utils/plain-text-preview"
 import { ConversationMenuButton } from "./ConversationMenuButton"
 import { InlineUndoBanner, useInlineUndo, type UndoOutcome } from "@/components/Common/InlineUndo"
 import {
@@ -1514,7 +1515,7 @@ export const SidepanelChatSidebar = ({
                         t("common:untitled", { defaultValue: "Untitled" }),
                       metaLabel: t("common:chatSidebar.serverLabel", "Server"),
                       topic: chat.topic_label ?? null,
-                      snippet: chat.match_snippet ?? null,
+                      snippet: toChatMatchPreview(chat.match_snippet),
                       onOpen: () => onOpenServerChat?.(chat)
                     })
                   )}

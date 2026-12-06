@@ -110,7 +110,7 @@ def test_ocr_pdf_uses_consistent_endpoint_key_for_check_and_record(monkeypatch):
         ):
             _ = (is_batch, tokens_requested, evaluations_requested)
             self.checked_endpoints.append(endpoint)
-            return True, {"retry_after": 0}
+            return True, {"retry_after": 0, "reservation_id": 37}
 
         async def record_actual_usage(
             self,
@@ -118,7 +118,9 @@ def test_ocr_pdf_uses_consistent_endpoint_key_for_check_and_record(monkeypatch):
             endpoint: str,
             _tokens_used: int,
             reserved_tokens: int = 0,
+            reservation_id: int | None = None,
         ):
+            assert reservation_id == 37  # nosec B101
             _ = reserved_tokens
             self.recorded_endpoints.append(endpoint)
 
