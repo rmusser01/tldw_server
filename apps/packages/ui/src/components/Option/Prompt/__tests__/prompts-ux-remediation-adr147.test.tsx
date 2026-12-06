@@ -5,6 +5,7 @@ import { SyncStatusBadge } from "../SyncStatusBadge"
 import { buildSyncBatchPlan } from "../sync-batch-utils"
 import { PromptGalleryCard } from "../PromptGalleryCard"
 import { PromptFewShotEditor } from "../PromptFewShotEditor"
+import { ConflictResolutionModal } from "../ConflictResolutionModal"
 import { getPromptCollectionMembershipId } from "../prompt-collections-utils"
 import { filterTrashPromptsByName } from "../trash-prompts-utils"
 import {
@@ -61,14 +62,15 @@ describe("ADR-147 Prompts UX remediation contracts", () => {
       <PromptGalleryCard
         prompt={{
           id: "gal-1",
-          name: "Gallery Prompt",
           title: "Gallery Prompt",
-          type: "system",
-          systemPreview: "Be concise.",
-          tags: ["writing", "concise"],
-          updatedAt: Date.now(),
+          previewSystem: "Be concise.",
+          keywords: ["writing", "concise"],
+          favorite: false,
           syncStatus: "error",
-          isFavorite: false
+          sourceSystem: "workspace",
+          updatedAt: Date.now(),
+          createdAt: Date.now(),
+          usageCount: 0
         }}
         selected={false}
         onToggleSelect={onToggleSelect}
@@ -168,5 +170,51 @@ describe("ADR-147 Prompts UX remediation contracts", () => {
     expect(typeof result.current?.confirm).toBe("function")
     expect(result.current).toBe(Modal)
     spy.mockRestore()
+  })
+
+  it("detects structuredPromptDefinition differences in ConflictResolutionModal", () => {
+    render(
+      <ConflictResolutionModal
+        open={true}
+        onClose={vi.fn()}
+        onResolve={vi.fn()}
+        conflictInfo={{
+          localPrompt: {
+            id: "local-struct-1",
+            title: "Structured Prompt",
+            name: "Structured Prompt",
+            content: "Be concise.",
+            is_system: true,
+            system_prompt: "Be concise.",
+            user_prompt: "",
+            createdAt: 1,
+            structuredPromptDefinition: {
+              schema_version: 1,
+              blocks: [{ id: "b1", role: "system", content: "Local structured block" }]
+            } as any
+          },
+          serverPrompt: {
+            id: 42,
+            project_id: 7,
+            name: "Structured Prompt",
+            system_prompt: "Be concise.",
+            user_prompt: "",
+            version_number: 2,
+            created_at: "2026-12-05T00:00:00Z",
+            updated_at: "2026-12-05T00:00:00Z",
+            prompt_definition: {
+              schema_version: 1,
+              blocks: [{ id: "b1", role: "system", content: "Server structured block" }]
+            } as any
+          },
+          localUpdatedAt: Date.now(),
+          serverUpdatedAt: "2026-12-05T00:00:00Z"
+        }}
+      />
+    )
+    expect(
+      screen.getByText("Differences detected between local and server versions.")
+    ).toBeInTheDocument()
+    expect(screen.getByText("Structured definition")).toBeInTheDocument()
   })
 })

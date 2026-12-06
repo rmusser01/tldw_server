@@ -587,9 +587,15 @@ const PromptSelectForOwner: React.FC<Props & {
           if (!isCurrent()) return
           setSelectedSystemPrompt(localCopy.id)
           if (application.userContent) {
+            if (!source.isQuickPromptCurrent() || serverPromptSelectionRef.current !== attempt) return
+            const publicationRevision = useStoreMessageOption.getState().quickPromptRevision
             setSelectedQuickPrompt(application.userContent)
+            const published = useStoreMessageOption.getState()
+            if (!source.isCurrent() || published.quickPromptRevision !== publicationRevision + 1 ||
+              published.selectedQuickPrompt !== application.userContent) return
+          } else if (!source.isQuickPromptCurrent()) {
+            return
           }
-          if (!source.isQuickPromptCurrent()) return
         } else {
           setSelectedSystemPrompt(undefined)
           if (!source.isQuickPromptCurrent() || serverPromptSelectionRef.current !== attempt) return
@@ -640,7 +646,8 @@ const PromptSelectForOwner: React.FC<Props & {
       restorePromptSelectFocus,
       setDropdownOpen,
       setSelectedQuickPrompt,
-      setSelectedSystemPrompt
+      setSelectedSystemPrompt,
+      t
     ]
   )
 

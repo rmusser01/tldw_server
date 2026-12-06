@@ -1351,11 +1351,11 @@ async def delete_prompt(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Prompt {prompt_id} not found",
             )
-        if current_prompt.get("project_user_id") != user_context["user_id"] and not user_context["is_admin"]:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access denied to this prompt",
-            )
+        await _prompt_studio_deps.require_project_write_access(
+            current_prompt["project_id"],
+            user_context=user_context,
+            db=db,
+        )
         deleted = db.delete_prompt(prompt_id, hard_delete=permanent)
         if not deleted:
             raise HTTPException(

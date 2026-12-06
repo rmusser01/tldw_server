@@ -4,7 +4,7 @@
 **Date:** 2026-12-05
 **Backfilled from:** not backfilled
 **Decision owner:** Repository owner (product decisions 1–5)
-**Related task:** TASK-16057
+**Related task:** TASK-16064
 **Related spec/plan:** `IMPLEMENTATION_PLAN_prompts_ux_remediation.md`, `Docs/Plans/2026-03-10-prompt-schema-foundation-design.md`, `Docs/superpowers/specs/2026-07-12-user-customizable-service-prompts-design.md`, `Docs/superpowers/specs/2026-07-22-chat-prompt-improvement-recipes-design.md`, `Docs/Design/2026-09-23-prompt-studio-db-consolidation-design.md`
 
 ## Decision
@@ -23,7 +23,7 @@ Establish `/prompts` as the unified prompt management and prompt-engineering hub
 
 ## Context
 
-An independent December 2026 HCI/UX, live-browser, and backend-to-UI audit (`TASK-16057`, superseding `Docs/Product/UX_REVIEW_PROMPTS_PAGE.md`) found that rapid 2026 feature accretion left `/prompts` fractured across three generations of UI and two disconnected server databases:
+An independent December 2026 HCI/UX, live-browser, and backend-to-UI audit (`TASK-16064`, superseding `Docs/Product/UX_REVIEW_PROMPTS_PAGE.md`) found that rapid 2026 feature accretion left `/prompts` fractured across three generations of UI and two disconnected server databases:
 
 - **Dual-backend leakage:** Custom prompts synced to `PromptStudioDatabase` (`prompt.serverId`) while Collections (`PUT /api/v1/prompts/collections/{id}`), CSV/Markdown Export (`GET /api/v1/prompts/export`), and `/chat`'s `PromptSelect` queried `Prompts_DB` (`/api/v1/prompts`). Passing Prompt Studio integer IDs to `Prompts_DB` caused HTTP 400 errors or silent cross-DB attachment, forced server FTS5 search (`POST /api/v1/prompts/search`) to be disabled on `/prompts`, and left `POST /prompts/{id}/use`, `GET/POST /prompts/{id}/versions`, and `DELETE /prompts/collections/{id}` unused or absent.
 - **Authoring & route defects:** Three divergent editors (`PromptFullPageEditor`, `PromptDrawer`, Studio `PromptEditorDrawer`) caused live bugs (`?prompt=` deep-links and Copilot copy opened `PromptDrawer` in create mode wiping fields; global `Esc` bypassed dirty checks; Studio used raw JSON textareas; `PromptAssist` existed only in `/chat` and nowhere on `/prompts`). Backend `POST /prompt-studio/test-cases/generate` decorated `_rl_generate` instead of `generate_test_cases`, UI `updateProject` called `PUT /projects/{id}` instead of `/projects/update/{id}`, nested `PromptStudioStoreProvider` broke synced Quick Test, and 9 of 11 fields on `/settings/prompt-studio` were dead.
@@ -48,5 +48,5 @@ An independent December 2026 HCI/UX, live-browser, and backend-to-UI audit (`TAS
 
 ## Follow-up
 
-- `TASK-16057` tracks Horizons 0–2 implementation, backend `pytest` + Bandit security validation, frontend `vitest` + `tsc --noEmit`, and live viewport verification.
+- `TASK-16064` tracks Horizons 0–2 implementation, backend `pytest` + Bandit security validation, frontend `vitest` + `tsc --noEmit`, and live viewport verification.
 - Related governing decisions: [ADR-003](003-jobs-vs-scheduler-default.md), [ADR-012](012-evaluations-resource-id-prefixes.md), [ADR-013](013-evaluations-deletion-lifecycle.md), [ADR-014](014-evaluations-openai-compatible-schemas.md), [ADR-015](015-evaluations-existing-evaluator-integration.md), [ADR-020](020-db-management-per-user-paths-and-content-backend.md), [ADR-025](025-llm-provider-adapter-routing-and-overrides.md), [ADR-055](055-prompt-studio-db-single-implementation.md), [ADR-092](092-postgresql-skills-registry-owner-boundary.md), [ADR-098](098-advisory-ui-design-drift-reporting.md), [ADR-120](120-backend-aware-evaluations-persistence.md).

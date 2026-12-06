@@ -1,5 +1,5 @@
 ---
-id: TASK-16057
+id: TASK-16064
 title: Remediate WebUI /prompts UX audit findings across Horizons 0-2
 status: Done
 labels:
@@ -34,6 +34,7 @@ Verification (2026-12-05):
 - Frontend TypeScript: npm --prefix apps/tldw-frontend run typecheck -> 0 errors in all touched files (5 pre-existing errors remain only in untouched DocumentWorkspace/utils/safeRouter.tsx and Flashcards/tabs/ReviewTab.tsx).
 - Bandit security scan (-ll): 0 MEDIUM/HIGH findings across all 7 touched backend Python files.
 - Live Browser QA (http://localhost:3055/prompts, Desktop 1440x900 Light & Mobile 390x844): 0 uncaught JS exceptions; primary New prompt button contrast fixed (white on blue); unified composer + AI Improve tab + visual Few-Shot builder verified; inline Use in chat + inline {{topic}} variable fill modal verified; Gallery card parity (checkbox, sync badge, favorite, actions, Bulk Action Bar) verified; Delete confirmation modal works cleanly (no modal.confirm crash) and moves prompt to Trash; Copilot tab works offline with browser-local copy; Mobile 390x844 tabs fit cleanly and Filters drawer opens; /settings/prompt-studio redirects to /prompts?tab=studio&settings=1.
+Renumbered from TASK-16057 to avoid collision with open PR #2538.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

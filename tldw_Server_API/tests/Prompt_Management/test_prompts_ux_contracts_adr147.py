@@ -46,23 +46,27 @@ def _make_prompts_client(db: PromptsDatabase) -> TestClient:
     return TestClient(app)
 
 
-def _make_studio_client(db: PromptStudioDatabase) -> TestClient:
+def _make_studio_client(
+    db: PromptStudioDatabase,
+    *,
+    user_ctx: dict[str, Any] | None = None,
+) -> TestClient:
     app = FastAPI()
     app.include_router(prompt_studio_projects.router)
     app.include_router(prompt_studio_prompts.router)
     app.include_router(prompt_studio_test_cases.router)
 
-    user_ctx = {"user_id": "1", "client_id": "adr147_test", "is_admin": True}
+    resolved_user = user_ctx or {"user_id": "1", "client_id": "adr147_test", "is_admin": True}
     app.dependency_overrides[prompt_studio_projects.get_prompt_studio_db] = lambda: db
-    app.dependency_overrides[prompt_studio_projects.get_prompt_studio_user] = lambda: user_ctx
+    app.dependency_overrides[prompt_studio_projects.get_prompt_studio_user] = lambda: resolved_user
     app.dependency_overrides[prompt_studio_projects.require_project_access] = lambda: True
     app.dependency_overrides[prompt_studio_projects.require_project_write_access] = lambda: True
 
     app.dependency_overrides[prompt_studio_prompts.get_prompt_studio_db] = lambda: db
-    app.dependency_overrides[prompt_studio_prompts.get_prompt_studio_user] = lambda: user_ctx
+    app.dependency_overrides[prompt_studio_prompts.get_prompt_studio_user] = lambda: resolved_user
 
     app.dependency_overrides[prompt_studio_test_cases.get_prompt_studio_db] = lambda: db
-    app.dependency_overrides[prompt_studio_test_cases.get_prompt_studio_user] = lambda: user_ctx
+    app.dependency_overrides[prompt_studio_test_cases.get_prompt_studio_user] = lambda: resolved_user
     return TestClient(app)
 
 
@@ -147,8 +151,35 @@ def test_prompt_studio_delete_prompt_soft_deletes_prompt_with_access_check(
     assert delete_resp.json()["success"] is True
     assert studio_db.get_prompt(prompt_id) is None
 
+    sync_rows = studio_db._execute(
+        "SELECT operation FROM sync_log WHERE entity = ? AND entity_uuid = ?",
+        ("prompt_studio_prompt", prompt["uuid"]),
+    ).fetchall()
+    operations = [row[0] if not isinstance(row, dict) else row["operation"] for row in sync_rows]
+    assert "delete" in operations
+
     delete_missing = client.delete(f"/api/v1/prompt-studio/prompts/delete/{prompt_id}")
     assert delete_missing.status_code == 404
+
+
+def test_prompt_studio_delete_prompt_returns_403_for_other_non_admin_user(
+    studio_db: PromptStudioDatabase,
+) -> None:
+    project = studio_db.create_project(name="Private Prompt Project", user_id="owner-1")
+    prompt = studio_db.create_prompt(
+        project_id=project["id"],
+        name="Owner Prompt",
+        system_prompt="System",
+        user_prompt="User",
+    )
+    other_client = _make_studio_client(
+        studio_db,
+        user_ctx={"user_id": "other-2", "client_id": "other_client", "is_admin": False},
+    )
+
+    resp = other_client.delete(f"/api/v1/prompt-studio/prompts/delete/{prompt['id']}")
+    assert resp.status_code == 403
+    assert studio_db.get_prompt(prompt["id"]) is not None
 
 
 def test_prompt_studio_delete_prompt_permanent_detaches_child_versions_and_optimizations(

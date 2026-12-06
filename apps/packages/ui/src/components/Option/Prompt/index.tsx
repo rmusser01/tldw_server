@@ -48,7 +48,6 @@ import { useServerOnline } from "@/hooks/useServerOnline"
 import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
 import { buildChatSurfaceScopeKeyFromConfig } from "@/services/chat-surface-scope"
 import FeatureEmptyState from "@/components/Common/FeatureEmptyState"
-import ConnectFeatureBanner from "@/components/Common/ConnectFeatureBanner"
 import { Alert } from "@/components/ui/primitives"
 // useMessageOption moved to usePromptInteractions hook
 import { useDebounce } from "@/hooks/useDebounce"
@@ -56,9 +55,7 @@ import {
   pullFromStudio
 } from "@/services/prompt-sync"
 import {
-  fetchPromptCapabilities,
-  searchPromptsServer,
-  type PromptCollection
+  fetchPromptCapabilities
 } from "@/services/prompts-api"
 // prompt-studio imports moved to usePromptInteractions hook
 // execute-playground-provider-utils, tldwClient, usePromptStudioStore moved to usePromptInteractions hook
@@ -152,13 +149,6 @@ type PromptSortOrder = "ascend" | "descend" | null
 type PromptSortState = {
   key: PromptSortKey
   order: PromptSortOrder
-}
-
-type LocalQuickTestPrompt = {
-  id: string
-  name: string
-  systemText?: string
-  userText?: string
 }
 
 const PROMPTS_CUSTOM_SORT_STORAGE_KEY = "tldw-prompts-custom-sort-v1"
@@ -493,7 +483,7 @@ const PromptBodyForOwner = ({ ownerId, draftScopeKey }: { ownerId: string | null
     copilotSearchText, setCopilotSearchText,
     copilotKeyFilter, setCopilotKeyFilter,
     copilotData, copilotStatus,
-    copilotEditPromptValue, copilotPromptIncludesTextPlaceholder,
+    copilotPromptIncludesTextPlaceholder,
     copilotPromptKeyOptions, filteredCopilotData,
     updateCopilotPrompt, isUpdatingCopilotPrompt,
     copyCopilotPromptToClipboard, copyPromptShareLink,

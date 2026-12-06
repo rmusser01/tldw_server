@@ -15,7 +15,6 @@ import {
   InfoIcon,
   MessageSquare,
   MicIcon,
-  Microscope,
   MonitorSmartphone,
   OrbitIcon,
   ServerIcon,

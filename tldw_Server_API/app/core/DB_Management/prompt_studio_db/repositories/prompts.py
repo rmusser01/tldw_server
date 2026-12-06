@@ -200,14 +200,14 @@ class PromptsRepository:
     def delete(self, prompt_id: int, *, hard_delete: bool = False) -> bool:
         db = self.session
         if hard_delete:
-            sql = "DELETE FROM prompt_studio_prompts WHERE id = ? RETURNING id"
+            sql = "DELETE FROM prompt_studio_prompts WHERE id = ? RETURNING uuid"
         else:
             sql = (
                 "UPDATE prompt_studio_prompts SET deleted = TRUE, deleted_at = CURRENT_TIMESTAMP"
-                " WHERE id = ? AND deleted = FALSE RETURNING id"
+                " WHERE id = ? AND deleted = FALSE RETURNING uuid"
             )
 
-        def _delete() -> bool:
+        def _delete() -> Optional[str]:
             with db._write_lock, db.transaction() as conn:
                 if hard_delete:
                     # Detach nullable foreign keys without ON DELETE SET NULL before hard deletion.
@@ -221,12 +221,19 @@ class PromptsRepository:
                         "UPDATE prompt_studio_optimizations SET optimized_prompt_id = NULL WHERE optimized_prompt_id = ?",
                         (prompt_id,),
                     )
-                return db._cursor_exec(conn, sql, (prompt_id,)).fetchone() is not None
+                row = db._cursor_exec(conn, sql, (prompt_id,)).fetchone()
+                if not row:
+                    return None
+                return row["uuid"] if isinstance(row, dict) else row[0]
 
         try:
-            return run_with_contention_retry(_delete)
+            prompt_uuid = run_with_contention_retry(_delete)
         except DB_ERRORS as exc:
             raise DatabaseError(f"Failed to delete prompt {prompt_id}: {exc}") from exc  # noqa: TRY003
+        if prompt_uuid is None:
+            return False
+        db._log_sync_event("prompt_studio_prompt", prompt_uuid, "delete", {"hard": hard_delete})
+        return True
 
     def ensure_stub(
         self,

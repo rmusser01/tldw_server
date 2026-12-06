@@ -478,18 +478,6 @@ export async function updateLibraryPromptServer(
   return response.data
 }
 
-export async function deleteLibraryPromptServer(
-  promptIdentifier: number | string
-): Promise<boolean> {
-  const response = await apiSend<unknown>({
-    path: toAllowedPath(
-      `/api/v1/prompts/${encodeURIComponent(String(promptIdentifier))}`
-    ),
-    method: "DELETE"
-  })
-  return response.ok
-}
-
 export async function previewStructuredPromptServer(
   payload: StructuredPromptPreviewRequest
 ): Promise<StructuredPromptPreviewResponse> {

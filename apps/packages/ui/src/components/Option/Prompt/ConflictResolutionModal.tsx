@@ -97,7 +97,8 @@ export const ConflictResolutionModal: React.FC<ConflictResolutionModalProps> = (
   const serverUser = conflictInfo ? getServerUserPrompt(conflictInfo) : ""
   const localStructured = conflictInfo
     ? serializeStructuredPart(
-        (conflictInfo.localPrompt as any).promptDefinition ??
+        (conflictInfo.localPrompt as any).structuredPromptDefinition ??
+          (conflictInfo.localPrompt as any).promptDefinition ??
           (conflictInfo.localPrompt as any).prompt_definition
       )
     : ""

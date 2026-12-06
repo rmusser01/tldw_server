@@ -6,7 +6,6 @@ import {
   Target,
   TrendingUp,
   GitBranch,
-  Shuffle,
   Sparkles,
   CheckCircle,
   XCircle

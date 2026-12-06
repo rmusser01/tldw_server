@@ -1413,6 +1413,7 @@ export type ApiPath =
   | "/api/v1/prompt-studio/prompts"
   | "/api/v1/prompt-studio/prompts/convert"
   | "/api/v1/prompt-studio/prompts/create"
+  | "/api/v1/prompt-studio/prompts/delete/{prompt_id}"
   | "/api/v1/prompt-studio/prompts/execute"
   | "/api/v1/prompt-studio/prompts/get/{prompt_id}"
   | "/api/v1/prompt-studio/prompts/history/{prompt_id}"

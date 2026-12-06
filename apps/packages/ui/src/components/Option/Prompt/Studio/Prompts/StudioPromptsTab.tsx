@@ -16,11 +16,9 @@ import {
   FileText,
   History,
   Play,
-  Trash2,
   Pen,
   MoreHorizontal,
-  Copy,
-  Undo2
+  Copy
 } from "lucide-react"
 import React, { useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"

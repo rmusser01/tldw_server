@@ -1784,15 +1784,3 @@ export async function syncPromptToLibraryDb(
     }
   }
 }
-
-/**
- * Explicit 1-click handoff promoting a Personal Library prompt into a Prompt Studio
- * project for versioning, golden test cases, evaluations, and optimizations (ADR-147).
- */
-export async function promotePromptToStudioProject(
-  localId: string,
-  projectId: number,
-  expectedOwnerId?: string
-): Promise<SyncResult> {
-  return await pushToStudio(localId, projectId, { expectedOwnerId })
-}

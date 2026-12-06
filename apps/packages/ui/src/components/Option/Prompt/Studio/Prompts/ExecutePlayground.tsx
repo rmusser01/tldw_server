@@ -179,6 +179,7 @@ export const ExecutePlayground: React.FC<ExecutePlaygroundProps> = ({
     setExecutionError(null)
     setSavedDefaults(null)
     if (open) {
+      form.resetFields()
       form.setFieldsValue({
         inputs: "{}",
         provider: undefined,

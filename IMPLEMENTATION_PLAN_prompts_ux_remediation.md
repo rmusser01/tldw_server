@@ -1,6 +1,6 @@
-# `/prompts` & Cross-App Prompt Ecosystem UX Remediation Plan (`TASK-16057` / `ADR-147`)
+# `/prompts` & Cross-App Prompt Ecosystem UX Remediation Plan (`TASK-16064` / `ADR-147`)
 
-**Task:** `TASK-16057`
+**Task:** `TASK-16064`
 **Governing ADR:** `Docs/ADR/147-prompts-workspace-ia-canonical-library-sync-and-ecosystem-boundaries.md`
 **Audit Baseline:** Consultant UX Audit Report (`prompts_ux_audit_2026_12.md`) + Owner Product Decisions 1–5
 
@@ -68,5 +68,5 @@
 - All touched frontend `vitest` suites pass and `npm run typecheck` passes cleanly.
 - Bandit security scan on touched Python files passes with 0 new findings.
 - Live visual/interactive smoke check confirms delete works, `?prompt=` works, contrast passes, mobile fits cleanly, and Unified Composer + `PromptAssist` render cleanly.
-- `TASK-16057` updated with verification evidence and final summary.
+- `TASK-16064` updated with verification evidence and final summary.
 **Status**: Complete

@@ -5,10 +5,10 @@ import {
   Tag,
   notification,
   Dropdown,
-  Progress,
   Tooltip
 } from "antd"
 import type { MenuProps } from "antd"
+import { Link } from "react-router-dom"
 import {
   Plus,
   BarChart3,
@@ -289,11 +289,11 @@ export const EvaluationsTab: React.FC = () => {
           {t("managePrompts.studio.evaluations.boundaryNote", {
             defaultValue: "Prompt-project test runs live here. For dataset-wide GEval/RAG/OCR benchmarks, open "
           })}
-          <a href="/evaluations" className="text-primary-text hover:underline font-medium">
+          <Link to="/evaluations" className="text-primary-text hover:underline font-medium">
             {t("managePrompts.studio.evaluations.openStandalone", {
               defaultValue: "Evaluations →"
             })}
-          </a>
+          </Link>
         </span>
       </div>
 
