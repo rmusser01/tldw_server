@@ -1403,6 +1403,7 @@ jobs:
               tldw_Server_API/tests/Media/unit
               tldw_Server_API/tests/Media/test_atomic_media_reprocess.py
               tldw_Server_API/tests/Media/test_navigation_snapshots.py
+              tldw_Server_API/tests/Media/test_reader_pdf_and_visibility.py
           - name: media-ingestion-new-ocr
             paths: >-
               tldw_Server_API/tests/MediaIngestion_NEW/test_*.py
@@ -3201,6 +3202,7 @@ jobs:
               tldw_Server_API/tests/Media/unit
               tldw_Server_API/tests/Media/test_atomic_media_reprocess.py
               tldw_Server_API/tests/Media/test_navigation_snapshots.py
+              tldw_Server_API/tests/Media/test_reader_pdf_and_visibility.py
           - name: media-ingestion-new-ocr
             paths: >-
               tldw_Server_API/tests/MediaIngestion_NEW/test_*.py
@@ -4805,6 +4807,7 @@ jobs:
               tldw_Server_API/tests/Media/unit
               tldw_Server_API/tests/Media/test_atomic_media_reprocess.py
               tldw_Server_API/tests/Media/test_navigation_snapshots.py
+              tldw_Server_API/tests/Media/test_reader_pdf_and_visibility.py
           - name: media-ingestion-new-ocr
             paths: >-
               tldw_Server_API/tests/MediaIngestion_NEW/test_*.py
@@ -6313,6 +6316,7 @@ jobs:
               tldw_Server_API/tests/Media/unit
               tldw_Server_API/tests/Media/test_atomic_media_reprocess.py
               tldw_Server_API/tests/Media/test_navigation_snapshots.py
+              tldw_Server_API/tests/Media/test_reader_pdf_and_visibility.py
           - name: media-ingestion-new-ocr
             paths: >-
               tldw_Server_API/tests/MediaIngestion_NEW/test_*.py
@@ -7812,6 +7816,7 @@ jobs:
               tldw_Server_API/tests/Media/unit
               tldw_Server_API/tests/Media/test_atomic_media_reprocess.py
               tldw_Server_API/tests/Media/test_navigation_snapshots.py
+              tldw_Server_API/tests/Media/test_reader_pdf_and_visibility.py
           - name: media-ingestion-new-ocr
             paths: >-
               tldw_Server_API/tests/MediaIngestion_NEW/test_*.py

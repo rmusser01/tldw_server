@@ -1260,6 +1260,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "tldw_Server_API/tests/Media/test_media_*.py",
             "tldw_Server_API/tests/Media/test_navigation_policy_contract.py",
             "tldw_Server_API/tests/Media/test_navigation_snapshots.py",
+            "tldw_Server_API/tests/Media/test_reader_pdf_and_visibility.py",
             "tldw_Server_API/tests/Media/test_pdf_summary_service_prompt.py",
             "tldw_Server_API/tests/Media/test_process_code_and_uploads.py",
             "tldw_Server_API/tests/Media/test_upload_sink_security.py",
