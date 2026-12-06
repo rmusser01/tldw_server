@@ -60,6 +60,7 @@ const PUBLIC_PROVIDER_ERROR_MESSAGES = {
   provider_configuration_invalid:
     'The selected provider configuration is invalid.',
   provider_unavailable: 'The selected provider is currently unavailable.',
+  provider_rate_limited: 'The selected provider reached a rate limit or quota.',
 } as const;
 
 const PUBLIC_AUTH_REFUSAL_MESSAGES = {
