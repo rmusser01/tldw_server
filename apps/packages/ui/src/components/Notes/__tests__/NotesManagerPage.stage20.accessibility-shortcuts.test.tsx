@@ -220,12 +220,10 @@ describe("NotesManagerPage stage 20 accessibility shortcut discovery", () => {
     fireEvent.click(screen.getByTestId("notes-shortcuts-help-button"))
 
     expect(await screen.findByRole("dialog", {}, { timeout: 10_000 })).toBeInTheDocument()
-    expect(await screen.findByTestId("notes-shortcuts-modal")).toHaveTextContent(
-      "Ctrl/Cmd + S"
-    )
-    expect(screen.getByTestId("notes-shortcuts-modal")).toHaveTextContent(
-      "Alt + Shift + D"
-    )
+    const shortcuts = await screen.findByTestId("notes-shortcuts-modal")
+    expect(shortcuts).toHaveTextContent("Ctrl/Cmd + S")
+    expect(shortcuts).toHaveTextContent("Alt + Shift + D")
+    expect(within(shortcuts).getByText("General")).toHaveClass("text-label")
   })
 
   // AX-03 took the row checkbox and pin out of the Tab order; their keys must
