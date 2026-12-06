@@ -2251,11 +2251,29 @@ async def _run_db_call(func: Callable[..., _T], /, *args: Any, **kwargs: Any) ->
     return await asyncio.to_thread(func, *args, **kwargs)
 
 
-def _normalize_moodboard_payload(moodboard_row: dict[str, Any]) -> dict[str, Any]:
-    """Ensure moodboard payloads expose stable optional fields for API responses."""
-    payload = dict(moodboard_row)
-    payload.setdefault("smart_rule", None)
-    return payload
+async def _moodboard_payloads(db: CharactersRAGDB, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Expose persisted rule references using the same local IDs accepted by create and update."""
+    sync_ids = {
+        sync_id for row in rows for sync_id in ((row.get("smart_rule") or {}).get("collection_sync_ids") or [])
+    }
+    local_ids = (
+        await _run_db_call(db.moodboard_sync_store.moodboard_local_collection_ids, sync_ids) if sync_ids else {}
+    )
+    responses = []
+    for row in rows:
+        rule = row.get("smart_rule")
+        if rule:
+            collection_ids = [
+                *(rule.get("notebook_collection_ids") or []),
+                *(rule.get("collection_ids") or []),
+                *(local_ids[key] for key in (rule.get("collection_sync_ids") or []) if key in local_ids),
+            ]
+            rule = {**rule, "notebook_collection_ids": collection_ids}
+            if rule.get("updated_after") or rule.get("updated_before"):
+                updated = rule.get("updated") or {}
+                rule["updated"] = {key: updated.get(key) or rule.get(f"updated_{key}") for key in ("after", "before")}
+        responses.append({**row, "smart_rule": rule})
+    return responses
 
 
 def _build_moodboard_update_data(moodboard_in: MoodboardUpdate) -> dict[str, Any]:
@@ -5150,7 +5168,7 @@ async def create_moodboard(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Moodboard created but could not be retrieved.",
             )
-        moodboard_payload = _normalize_moodboard_payload(moodboard_row)
+        (moodboard_payload,) = await _moodboard_payloads(db, [moodboard_row])
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
         handle_db_errors(e, "moodboard")
     return MoodboardResponse.model_validate(moodboard_payload)
@@ -5195,7 +5213,7 @@ async def list_moodboards_endpoint(
             total = await _run_db_call(db.count_moodboards, include_deleted=include_deleted)
         except _NOTES_NONCRITICAL_EXCEPTIONS as count_exc:
             logger.warning("Counting moodboards failed: {}", count_exc)
-        payload = [MoodboardResponse.model_validate(_normalize_moodboard_payload(row)) for row in rows]
+        payload = [MoodboardResponse.model_validate(row) for row in await _moodboard_payloads(db, rows)]
         return MoodboardListResponse(
             items=payload,
             moodboards=payload,
@@ -5242,7 +5260,7 @@ async def get_moodboard_endpoint(
         row = await _run_db_call(db.get_moodboard_by_id, moodboard_id=moodboard_id)
         if not row:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Moodboard not found")
-        moodboard_payload = _normalize_moodboard_payload(row)
+        (moodboard_payload,) = await _moodboard_payloads(db, [row])
     except HTTPException:
         raise
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:
@@ -5293,7 +5311,7 @@ async def update_moodboard_endpoint(
         row = await _run_db_call(db.get_moodboard_by_id, moodboard_id=moodboard_id)
         if not row:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Moodboard not found")
-        moodboard_payload = _normalize_moodboard_payload(row)
+        (moodboard_payload,) = await _moodboard_payloads(db, [row])
     except HTTPException:
         raise
     except _NOTES_NONCRITICAL_EXCEPTIONS as e:

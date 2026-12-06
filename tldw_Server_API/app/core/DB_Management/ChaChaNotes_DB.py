@@ -102,6 +102,7 @@ from tldw_Server_API.app.core.DB_Management.backends.query_utils import (  # noq
     prepare_backend_many_statement,
     transform_sqlite_query_for_postgres,
 )
+from tldw_Server_API.app.core.Utils.iso_datetime import utc_iso_sort_key
 from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend  # noqa: E402
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import (  # noqa: E402
     ChaChaOperation,
@@ -859,6 +860,11 @@ class BackendManagedTransaction:
             cleanup_error = sys.exc_info()
             self._use.__exit__(*(cleanup_error if cleanup_error[0] is not None else (exc_type, exc_val, exc_tb)))
         return False
+
+
+def _moodboard_modified_expr(backend_type: BackendType, column: str) -> str:
+    """Normalize SQLite's stored offsets; PostgreSQL uses native TIMESTAMPTZ."""
+    return f"tldw_utc_timestamp({column})" if backend_type == BackendType.SQLITE else column
 
 
 # --- Database Class ---
@@ -6090,12 +6096,34 @@ class CharactersRAGDB:
             where_clauses.append(f"({keyword_match})")
             params.extend([f"%{token}%" for token in keyword_tokens])
 
-        if updated_after:
-            where_clauses.append(f"{note_alias}.last_modified >= ?")
-            params.append(updated_after)
-        if updated_before:
-            where_clauses.append(f"{note_alias}.last_modified <= ?")
-            params.append(updated_before)
+        # The same note may match a keyword token and a collection via different keywords.
+        collections = [
+            *(smart_rule.get("notebook_collection_ids") or []),
+            *(smart_rule.get("collection_ids") or []),
+        ]
+        sync_ids = smart_rule.get("collection_sync_ids") or []
+        if collections or sync_ids:
+            selectors: list[str] = []
+            for column, values in (("kc.id", collections), ("kc.sync_id", sync_ids)):
+                if values:
+                    selectors.append(f"{column} IN ({','.join('?' for _ in values)})")
+                    params.extend(values)
+            keyword_table = self._map_table_for_backend("keywords")
+            where_clauses.append(
+                "EXISTS (SELECT 1 FROM note_keywords member "
+                f"JOIN {keyword_table} kw ON kw.id = member.keyword_id "  # nosec B608
+                "JOIN collection_keywords ck ON ck.keyword_id = kw.id "
+                "JOIN keyword_collections kc ON kc.id = ck.collection_id "
+                f"WHERE member.note_id = {note_alias}.id AND kc.client_id = {note_alias}.client_id "
+                f"AND kw.deleted = {deleted_false} AND kc.deleted = {deleted_false} "
+                f"AND ({' OR '.join(selectors)}))"
+            )
+
+        modified = _moodboard_modified_expr(self.backend_type, f"{note_alias}.last_modified")
+        for operator, bound in ((">=", updated_after), ("<=", updated_before)):
+            if bound:
+                where_clauses.append(f"{modified} {operator} ?")
+                params.append(utc_iso_sort_key(bound))
 
         return joins, where_clauses, params
 
@@ -6164,7 +6192,7 @@ class CharactersRAGDB:
         query = (
             f"SELECT DISTINCT n.* FROM notes n {' '.join(joins)} "  # nosec B608
             f"WHERE {' AND '.join(where_clauses)} "
-            "ORDER BY n.last_modified DESC, n.id DESC"
+            f"ORDER BY {_moodboard_modified_expr(self.backend_type, 'n.last_modified')} DESC, n.id DESC"
         )
         cursor = self.execute_query(query, tuple(params))
         return [dict(row) for row in cursor.fetchall()]
@@ -6245,7 +6273,7 @@ class CharactersRAGDB:
             "    ELSE 'manual' "
             "  END AS membership_source "
             "FROM collapsed "
-            "ORDER BY last_modified DESC, id DESC "
+            f"ORDER BY {_moodboard_modified_expr(self.backend_type, 'last_modified')} DESC, id DESC "
             "LIMIT ? OFFSET ?"
         )
         page_params = (*union_params, limit, offset)
