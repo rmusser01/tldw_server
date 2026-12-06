@@ -85,7 +85,7 @@ def _user() -> object:
 
 
 class _DbFailure:
-    def get_media_by_id(
+    def get_media_status_by_id(
         self,
         _media_id: int,
         include_deleted: bool = False,
@@ -95,7 +95,7 @@ class _DbFailure:
 
 
 class _PdfDb:
-    def get_media_by_id(
+    def get_media_status_by_id(
         self,
         media_id: int,
         include_deleted: bool = False,
@@ -188,32 +188,35 @@ async def test_document_figures_sanitizes_extraction_error_log(monkeypatch):
     _assert_sanitized_error_log(logger_stub, "Error extracting document figures")
 
 
-def test_extract_pdf_figures_sanitizes_open_failure_log(monkeypatch):
+async def test_extract_pdf_figures_sanitizes_open_failure_log(monkeypatch):
     logger_stub = _patch_logger(monkeypatch)
+    monkeypatch.setattr("tldw_Server_API.app.core.Storage.get_storage_backend", lambda: _WorkingStorage())
+    with patch("pymupdf.open", side_effect=RuntimeError("figures helper leaked /private/tmp/pdf-figures")):
+        with pytest.raises(HTTPException) as failure:
+            await figures_endpoint.get_document_figures(media_id=42, min_size=50, db=_PdfDb(), current_user=_user())
 
-    with patch(
-        "pymupdf.open",
-        side_effect=RuntimeError("figures helper leaked /private/tmp/pdf-figures"),
-    ):
-        figures = figures_endpoint._extract_pdf_figures(b"%PDF-1.4\nfake pdf")
-
-    assert figures == []
-    _assert_sanitized_error_log(logger_stub, "Error extracting PDF figures")
+    assert failure.value.status_code == 500  # nosec B101
+    assert failure.value.detail == "Error extracting document figures"  # nosec B101
+    _assert_sanitized_error_log(logger_stub, "Error extracting document figures")
 
 
 def test_extract_pdf_figures_sanitizes_unreadable_image_debug_log(monkeypatch):
     logger_stub = _patch_logger(monkeypatch)
     page = MagicMock()
-    page.get_images.return_value = [(7,)]
+    page.get_images.return_value = [(7,), (8,), (9,)]
     doc = MagicMock()
     doc.page_count = 1
     doc.__getitem__.return_value = page
-    doc.extract_image.side_effect = RuntimeError("figures image leaked /private/tmp/pdf-image")
+    doc.extract_image.side_effect = [
+        RuntimeError("figures image leaked /private/tmp/pdf-image"),
+        {},
+        {"width": 70, "height": 60, "image": b"fixture pixels", "ext": "png"},
+    ]
 
     with patch("pymupdf.open", return_value=doc):
         figures = figures_endpoint._extract_pdf_figures(b"%PDF-1.4\nfake pdf")
 
-    assert figures == []
+    assert [figure.id for figure in figures] == ["fig_1_2"]  # nosec B101 - later images remain readable.
     _assert_sanitized_debug_log(
         logger_stub,
         "Skipping unreadable extracted image xref {} on page {}",

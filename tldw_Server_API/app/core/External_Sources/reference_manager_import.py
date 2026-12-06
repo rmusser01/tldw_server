@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.media_db import repositories
 from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_document_version,
     get_media_by_hash,
@@ -17,10 +19,13 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_write_ops import (
     update_version_safe_metadata_in_transaction,
 )
+from tldw_Server_API.app.core.exceptions import ReferenceImportError
 from tldw_Server_API.app.core.External_Sources.connectors_service import (
     get_reference_item_binding,
     upsert_reference_item_binding,
 )
+from tldw_Server_API.app.core.External_Sources.policy import file_policy_skip_reason
+from tldw_Server_API.app.core.External_Sources.reference_manager_adapter import ResponseTooLargeError
 from tldw_Server_API.app.core.External_Sources.reference_manager_dedupe import (
     build_metadata_fingerprint,
     rank_reference_item_match,
@@ -30,7 +35,6 @@ from tldw_Server_API.app.core.External_Sources.reference_manager_types import (
     ReferenceAttachmentCandidate,
 )
 from tldw_Server_API.app.core.Utils.metadata_utils import normalize_safe_metadata
-from tldw_Server_API.app.core.exceptions import ReferenceImportError
 
 _REFERENCE_CANONICAL_FIELDS = (
     "provider",
@@ -129,30 +133,15 @@ def _carry_forward_selected_attachment(
     return binding_metadata
 
 
-def _select_best_attachment(
-    attachments: list[ReferenceAttachmentCandidate],
-) -> ReferenceAttachmentCandidate | None:
-    if not attachments:
-        return None
-    return max(
-        attachments,
-        key=lambda attachment: (
-            int(attachment.size_bytes or 0),
-            len(str(attachment.title or "")),
-            str(attachment.attachment_key),
-        ),
-    )
-
-
 def _load_safe_metadata(raw_value: Any) -> dict[str, Any]:
     if isinstance(raw_value, dict):
         return dict(raw_value)
-    raw_text = str(raw_value or "").strip()
+    raw_text = raw_value if isinstance(raw_value, (str, bytes)) else ""
     if not raw_text:
         return {}
     try:
         parsed = json.loads(raw_text)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return {}
     return dict(parsed) if isinstance(parsed, dict) else {}
 
@@ -215,14 +204,9 @@ def _find_metadata_fingerprint_match(
         authors=item.authors,
         year=item.year,
     )
-    if not fingerprint or not str(item.title or "").strip():
+    if not fingerprint:
         return None
-    rows, _total = media_db.search_by_safe_metadata(
-        text_query=str(item.title or "").strip(),
-        per_page=25,
-        group_by_media=True,
-    )
-    for row in rows:
+    for row in repositories.MediaLookupRepository(media_db).reference_metadata_candidates():
         if _metadata_fingerprint_candidate(row) == fingerprint:
             return {"media_id": row.get("media_id")}
     return None
@@ -231,14 +215,8 @@ def _find_metadata_fingerprint_match(
 def _find_doi_match(media_db: Any, item: NormalizedReferenceItem) -> dict[str, Any] | None:
     if not item.doi:
         return None
-    rows, _total = media_db.search_by_safe_metadata(
-        filters=[{"field": "doi", "op": "eq", "value": item.doi}],
-        per_page=1,
-        group_by_media=True,
-    )
-    if not rows:
-        return None
-    return {"media_id": rows[0].get("media_id")}
+    media_id = repositories.MediaLookupRepository(media_db).reference_id_by_doi(item.doi)
+    return {"media_id": media_id} if media_id is not None else None
 
 
 def _find_file_hash_match(media_db: Any, content_hash: str | None) -> dict[str, Any] | None:
@@ -331,20 +309,63 @@ async def _download_reference_attachment(
     connector: Any,
     account: dict[str, Any],
     attachment: ReferenceAttachmentCandidate,
+    *,
+    max_bytes: int | None,
 ) -> bytes:
+    limit = {"max_bytes": max_bytes} if max_bytes is not None else {}
     if hasattr(connector, "resolve_attachment_download"):
-        raw_attachment = await connector.resolve_attachment_download(account, attachment)
+        raw_attachment = await connector.resolve_attachment_download(account, attachment, **limit)
     else:
         raw_attachment = await connector.download_file(
             account,
             attachment.attachment_key,
             mime_type=attachment.mime_type,
+            **limit,
         )
     if not raw_attachment:
         raise ValueError(
             f"Attachment download returned no bytes for {attachment.provider}:{attachment.attachment_key}"
         )
+    if max_bytes is not None and len(raw_attachment) > max_bytes:
+        raise ResponseTooLargeError("Attachment exceeds organization byte limit")
     return raw_attachment
+
+
+async def _select_and_download_attachment(
+    connector: Any,
+    account: dict[str, Any],
+    attachments: list[ReferenceAttachmentCandidate],
+    *,
+    allowed_file_types: list[str] | None,
+    max_bytes: int | None,
+    skips: Counter[str],
+) -> tuple[ReferenceAttachmentCandidate | None, bytes]:
+    """Download the best eligible attachment, trying the next if its actual size exceeds policy."""
+    eligible = []
+    for attachment in attachments:
+        reason = file_policy_skip_reason(
+            name=str(attachment.metadata.get("filename") or "").strip() or attachment.title,
+            mime=attachment.mime_type,
+            size=attachment.size_bytes,
+            allowed_file_types=allowed_file_types,
+            max_bytes=max_bytes,
+        )
+        if reason:
+            skips[reason] += 1
+        else:
+            eligible.append(attachment)
+    eligible.sort(
+        key=lambda attachment: (attachment.size_bytes or 0, len(attachment.title or ""), attachment.attachment_key),
+        reverse=True,
+    )
+    for attachment in eligible:
+        try:
+            raw = await _download_reference_attachment(connector, account, attachment, max_bytes=max_bytes)
+        except ResponseTooLargeError:
+            skips["file_too_large"] += 1
+            continue
+        return attachment, raw
+    return None, b""
 
 
 async def _resolve_reference_item_match(
@@ -359,8 +380,8 @@ async def _resolve_reference_item_match(
         item,
         same_provider_item=same_provider_item,
         doi_match=doi_match,
-        hash_match=_find_file_hash_match(media_db, content_hash),
-        metadata_match=_find_metadata_fingerprint_match(media_db, item),
+        hash_match=lambda: _find_file_hash_match(media_db, content_hash),
+        metadata_match=lambda: _find_metadata_fingerprint_match(media_db, item),
     )
     return match.reason, match.media_id
 
@@ -375,6 +396,8 @@ async def sync_reference_manager_source(
     media_db: Any,
     job_id: str,
     convert_bytes_to_text: Callable[[bytes, str, str], Awaitable[str]],
+    allowed_file_types: list[str] | None = None,
+    max_bytes: int | None = None,
 ) -> dict[str, Any]:
     """Import one collection page and keep the cursor stable on partial failures."""
     source_id = int(source["id"])
@@ -386,6 +409,7 @@ async def sync_reference_manager_source(
     imported = 0
     duplicates = 0
     metadata_only = 0
+    attachment_skips: Counter[str] = Counter()
     failed = 0
     total = 0
     collection_name = str(source.get("path") or "").strip() or None
@@ -478,15 +502,17 @@ async def sync_reference_manager_source(
                 continue
 
             attachments = await _load_item_attachments(connector, account, item)
-            selected_attachment = _select_best_attachment(attachments)
+            selected_attachment, raw_attachment = await _select_and_download_attachment(
+                connector,
+                account,
+                attachments,
+                allowed_file_types=allowed_file_types,
+                max_bytes=max_bytes,
+                skips=attachment_skips,
+            )
             content_text = ""
             content_hash = None
             if selected_attachment is not None:
-                raw_attachment = await _download_reference_attachment(
-                    connector,
-                    account,
-                    selected_attachment,
-                )
                 attachment_name = (
                     str(selected_attachment.metadata.get("filename") or "").strip()
                     or selected_attachment.title
@@ -605,5 +631,6 @@ async def sync_reference_manager_source(
         "imported": imported,
         "duplicates": duplicates,
         "metadata_only": metadata_only,
+        "attachment_skips": dict(attachment_skips),
         "cursor": next_cursor,
     }

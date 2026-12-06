@@ -47,6 +47,24 @@ def test_render_slide_frame_draws_slide_text_content(tmp_path):
     assert ImageChops.difference(rendered, background).getbbox() is not None
 
 
+@pytest.mark.parametrize("body", ["", "Measurements", "- Errors: 0"])
+def test_frame_shows_visual_fallback_once_with_title_and_notes(tmp_path, body):
+    expected_body = "Measurements\n\n- Errors: 0" if body == "Measurements" else "- Errors: 0"
+    slide = {"order": 1, "title": "Results", "speaker_notes": "Narration", "content": expected_body}
+    reference = tmp_path / "reference.png"
+    actual = tmp_path / "actual.png"
+    _render_slide_frame(slide, output_path=reference, collections_db=None, user_id=None)
+    slide.update(
+        content=body,
+        metadata={
+            "visual_blocks": [{"type": "stat_group", "items": [{"label": "Errors", "value": 0}]}],
+        },
+    )
+    _render_slide_frame(slide, output_path=actual, collections_db=None, user_id=None)
+    with Image.open(actual) as frame, Image.open(reference) as expected:
+        assert ImageChops.difference(frame, expected).getbbox() is None
+
+
 def test_load_presentation_render_snapshot_accepts_richer_style_snapshot_metadata():
     db = SimpleNamespace(
         get_presentation_kind=lambda *_args, **_kwargs: SimpleNamespace(content_kind="structured_slides"),

@@ -581,13 +581,11 @@ class VNAssetPackService:
         self._require_pack(pack_id)
         slot = self._require_slot_in_pack(pack_id, slot_id)
         _validate_variant_index(slot, variant_index)
-        if len(self.repo.list_items(pack_id)) + 1 > self.item_limit:
-            raise ValueError(ERROR_ITEM_LIMIT_EXCEEDED)
-
         image_format = image_format_from_mime_type(mime_type)
         width, height = detect_image_dimensions(image_bytes, mime_type)
         item = self.repo.create_item(
             pack_id=pack_id,
+            capacity_limit=self.item_limit,
             slot_id=slot_id,
             variant_index=variant_index,
             mime_type=mime_type,
@@ -743,6 +741,8 @@ class VNAssetPackService:
         if request.source_batch_id is not None:
             raise ValueError("vn_asset_retry_override_conflict")
         requested_by_user_id = self.owner_user_id if user_id is None else int(user_id)
+        if requested_by_user_id != self.owner_user_id:
+            raise VNAssetGenerationError("vn_asset_job_owner_mismatch", pack_id=pack_id)
         selected_slot_ids = set(request.slot_ids)
         with self.repo.generation_transaction():
             pack = self._require_pack(pack_id)
@@ -756,7 +756,8 @@ class VNAssetPackService:
 
             variant_count = request.variant_count
             total_variants = sum(int(variant_count or slot["variant_count"]) for slot in slots)
-            self._enforce_item_limit(self.repo.count_items_for_generation(pack_id) + total_variants)
+            if total_variants:
+                self._enforce_item_limit(self.repo.generation_capacity_used(pack_id) + total_variants)
 
             options = dict(request.options)
             if selected_slot_ids:
@@ -951,7 +952,7 @@ class VNAssetPackService:
                 raise ValueError("vn_asset_retry_source_unavailable")
             if request.variant_count is not None and request.variant_count != count:
                 raise ValueError("vn_asset_retry_override_conflict")
-            self._enforce_item_limit(self.repo.count_items_for_generation(pack_id) + count)
+            self._enforce_item_limit(self.repo.generation_capacity_used(pack_id) + count)
             retry_recipe = {**recipe, "slots": [authored_slot]}
             execution_recipe = None
             if source["execution_recipe_json"] is not None:
