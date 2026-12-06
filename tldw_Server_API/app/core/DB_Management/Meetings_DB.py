@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import threading
@@ -48,7 +49,9 @@ class InputError(ValueError):
 class MeetingsDatabase:
     """Lightweight per-user meetings persistence over SQLite."""
 
-    _schema_init_paths: ClassVar[set[str]] = set()
+    # Readiness belongs to the Meetings catalog; stores with the same definitions
+    # share one entry regardless of how many user paths are opened or replaced.
+    _schema_init_paths: ClassVar[set[bytes]] = set()
 
     def __init__(self, db_path: str | Path, client_id: str, user_id: int | str) -> None:
         if not client_id:
@@ -96,7 +99,12 @@ class MeetingsDatabase:
         if conn is None:
             conn = sqlite3.connect(self._db_path_str, check_same_thread=False)
             conn.row_factory = sqlite3.Row
-            configure_sqlite_connection(conn)
+            try:
+                configure_sqlite_connection(conn)
+                self._initialize_schema(conn)
+            except BaseException:
+                conn.close()
+                raise
             self._local.connection = conn
         return conn
 
@@ -120,12 +128,27 @@ class MeetingsDatabase:
             raise
 
     def ensure_schema(self) -> None:
-        if self._db_path_str in self._schema_init_paths:
-            return
-        conn = self.get_connection()
+        """Open an initialized connection to the current thread's Meetings store."""
+        self.get_connection()
+
+    @staticmethod
+    def _schema_fingerprint(conn: sqlite3.Connection) -> bytes:
+        """Identify the actual Meetings definitions, independent of other Media tables."""
+        rows = conn.execute(
+            """SELECT sql FROM sqlite_schema
+               WHERE tbl_name GLOB 'meeting_*' AND sql IS NOT NULL ORDER BY type, name"""
+        )
+        definitions = "\0".join(row[0] for row in rows)
+        return hashlib.sha256(definitions.encode()).digest()
+
+    def _initialize_schema(self, conn: sqlite3.Connection) -> None:
+        """Bootstrap this new connection atomically when its Meetings catalog has changed."""
         try:
+            if self._schema_fingerprint(conn) in self._schema_init_paths:
+                return
             conn.executescript(
                 """
+                BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS meeting_sessions (
                     id TEXT PRIMARY KEY,
                     user_id TEXT NOT NULL,
@@ -197,9 +220,6 @@ class MeetingsDatabase:
                 );
                 CREATE INDEX IF NOT EXISTS idx_meeting_dispatch_user_session
                     ON meeting_integration_dispatch(user_id, session_id, created_at DESC);
-                CREATE INDEX IF NOT EXISTS idx_meeting_dispatch_due
-                    ON meeting_integration_dispatch(user_id, status, next_attempt_at, updated_at);
-
                 CREATE TABLE IF NOT EXISTS meeting_event_log (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     user_id TEXT NOT NULL,
@@ -214,8 +234,9 @@ class MeetingsDatabase:
                 """
             )
             self._run_schema_migrations(conn)
+            fingerprint = self._schema_fingerprint(conn)
             conn.commit()
-            self._schema_init_paths.add(self._db_path_str)
+            self._schema_init_paths.add(fingerprint)
         except sqlite3.Error as exc:
             conn.rollback()
             raise SchemaError(f"Failed to initialize Meetings DB schema: {exc}") from exc
