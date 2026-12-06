@@ -45,6 +45,10 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_execution_con
     _normalize_audio_endpoint,
     actual_execution_from_route,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_local_waveform import (
+    load_mono_waveform,
+    maybe_resample_waveform,
+)
 from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import resolve_safe_local_path
 from tldw_Server_API.app.core.testing import is_truthy
 
@@ -167,49 +171,19 @@ def _load_audio(
     *,
     target_sample_rate: int,
 ) -> tuple[np.ndarray, int, float]:
-    """Load audio file and resample if needed."""
-    try:
-        audio_np, sample_rate = sf.read(str(audio_path))
-    except Exception as exc:
-        raise BadRequestError(f"Failed to read audio file {audio_path}: {exc}") from exc
-
-    if not isinstance(audio_np, np.ndarray):
-        audio_np = np.array(audio_np, dtype="float32")
-
-    # Fold stereo/multi-channel to mono
-    if audio_np.ndim > 1:
-        audio_np = np.mean(audio_np, axis=1)
-
-    audio_np = np.asarray(audio_np, dtype="float32")
-    duration_seconds = float(len(audio_np)) / float(sample_rate or 1)
-
-    if sample_rate != target_sample_rate and target_sample_rate > 0:
-        resampled, sr_out = _maybe_resample(audio_np, sample_rate, target_sample_rate)
-        audio_np, sample_rate = resampled, sr_out
-        duration_seconds = float(len(audio_np)) / float(sample_rate or 1)
-
-    return audio_np, int(sample_rate), duration_seconds
+    """Load mono float32 audio for Qwen3-ASR."""
+    return load_mono_waveform(audio_path, target_sample_rate, read=sf.read, resample=_maybe_resample)
 
 
 def _maybe_resample(audio_np: np.ndarray, sample_rate: int, target_sample_rate: int) -> tuple[np.ndarray, int]:
-    """Resample audio to target sample rate."""
-    if sample_rate == target_sample_rate:
-        return audio_np, sample_rate
-    try:
-        import torch
-        import torchaudio.functional as F  # type: ignore  # noqa: N812
-
-        wav = torch.from_numpy(np.asarray(audio_np, dtype="float32")).unsqueeze(0)
-        resampled = F.resample(wav, sample_rate, target_sample_rate)
-        return resampled.squeeze(0).cpu().numpy().astype("float32"), target_sample_rate
-    except _QWEN3_ASR_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning(
-            'Qwen3-ASR: resampling from {} Hz to {} Hz failed; proceeding at original rate. Error: {}',
-            sample_rate,
-            target_sample_rate,
-            exc,
-        )
-        return audio_np, sample_rate
+    """Apply Qwen3-ASR's optional resampling policy."""
+    return maybe_resample_waveform(
+        audio_np,
+        sample_rate,
+        target_sample_rate,
+        provider="Qwen3-ASR",
+        recoverable_errors=_QWEN3_ASR_NONCRITICAL_EXCEPTIONS,
+    )
 
 
 def _get_torch_dtype(dtype_name: str) -> Any:
