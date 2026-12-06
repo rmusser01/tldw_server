@@ -12,12 +12,21 @@ interface BibTeXReference {
   arxivId?: string
 }
 
-function escapeBibTeX(value: string): string {
-  return value
-    .replace(/\\/g, "\\textbackslash{}")
-    .replace(/([&%$#_{}])/g, "\\$1")
-    .replace(/~/g, "\\textasciitilde{}")
-    .replace(/\^/g, "\\textasciicircum{}")
+const BIBTEX_ESCAPE_MAP: Record<string, string> = {
+  "\\": "\\textbackslash{}",
+  "&": "\\&",
+  "%": "\\%",
+  "$": "\\$",
+  "#": "\\#",
+  "_": "\\_",
+  "{": "\\{",
+  "}": "\\}",
+  "~": "\\textasciitilde{}",
+  "^": "\\textasciicircum{}"
+}
+
+export function escapeBibTeX(value: string): string {
+  return value.replace(/[\\&%$#_{}~^]/g, (ch) => BIBTEX_ESCAPE_MAP[ch] ?? ch)
 }
 
 /**

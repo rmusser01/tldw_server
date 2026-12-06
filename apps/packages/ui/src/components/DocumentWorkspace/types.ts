@@ -59,6 +59,12 @@ export interface OpenDocument {
   title: string
   type: DocumentType
   url?: string
+  /** Optional auth headers for Range-capable authenticated stream URLs (in-memory only) */
+  streamHttpHeaders?: Record<string, string>
+  /** Whether Range stream requests should include session cookies */
+  streamWithCredentials?: boolean
+  /** Epoch ms when a signed stream URL token expires */
+  streamExpiresAt?: number
   /** Per-document viewer state, saved when switching away */
   viewerState?: DocumentViewerState
 }

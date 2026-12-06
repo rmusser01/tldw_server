@@ -8,7 +8,6 @@ import hashlib
 import hmac
 import json
 import os
-import secrets
 import time
 from typing import Any
 from urllib.parse import quote
@@ -17,30 +16,75 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Resp
 from fastapi.responses import StreamingResponse
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import (
-    get_media_db_for_user,
-    managed_media_db_for_owner,
-)
+from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
-from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.Storage.storage_interface import StorageError
 import tldw_Server_API.app.core.Storage as _Storage
 
 router = APIRouter(tags=["Media Files"])
 
 _STREAM_TOKEN_TTL_SECONDS = 300
-_EPHEMERAL_STREAM_SECRET = secrets.token_bytes(32)
+_INSECURE_SECRET_PLACEHOLDERS = frozenset(
+    {
+        "a_very_insecure_default_secret_key_for_dev_only",
+        "your-secret-key-change-in-production",
+        "change-me-in-production",
+        "changeme",
+        "secret",
+    }
+)
 
 
 def _get_stream_token_secret() -> bytes:
-    configured = (
-        settings.get("JWT_SECRET_KEY")
-        or os.getenv("JWT_SECRET_KEY")
-        or os.getenv("SINGLE_USER_API_KEY")
+    """Derive a multi-worker consistent HMAC key or fail closed with 503."""
+    auth_settings = None
+    try:
+        from tldw_Server_API.app.core.AuthNZ.settings import get_settings as get_auth_settings
+
+        auth_settings = get_auth_settings()
+    except Exception:
+        auth_settings = None
+
+    candidates = (
+        getattr(auth_settings, "JWT_SECRET_KEY", None) if auth_settings is not None else None,
+        os.getenv("JWT_SECRET_KEY"),
+        getattr(auth_settings, "SINGLE_USER_API_KEY", None) if auth_settings is not None else None,
+        os.getenv("SINGLE_USER_API_KEY"),
     )
-    if isinstance(configured, str) and configured.strip():
-        return hashlib.sha256(f"media-stream:{configured.strip()}".encode("utf-8")).digest()
-    return _EPHEMERAL_STREAM_SECRET
+    for configured in candidates:
+        if isinstance(configured, str):
+            stripped = configured.strip()
+            if stripped and stripped.lower() not in _INSECURE_SECRET_PLACEHOLDERS:
+                return hashlib.sha256(f"media-stream:{stripped}".encode("utf-8")).digest()
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Media stream signing secret is not configured",
+    )
+
+
+def _resolve_authenticated_user_id(current_user: User) -> int:
+    """Resolve a strictly positive integer user ID from the authenticated principal."""
+    raw_id = getattr(current_user, "id_int", None)
+    if raw_id is None:
+        raw_id = getattr(current_user, "id", None)
+    if isinstance(raw_id, bool):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authenticated user identity is invalid",
+        )
+    try:
+        user_id = int(raw_id)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authenticated user identity is invalid",
+        ) from exc
+    if user_id <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authenticated user identity is invalid",
+        )
+    return user_id
 
 
 def _create_stream_token(*, user_id: int, media_id: int, file_type: str, ttl_seconds: int = _STREAM_TOKEN_TTL_SECONDS) -> str:
@@ -533,6 +577,7 @@ async def head_media_file(
     summary="Issue short-lived Range-capable stream token for media file",
 )
 async def create_media_file_stream_token(
+    response: Response,
     media_id: int = Path(..., description="The ID of the media item"),
     file_type: str = Query(
         "original",
@@ -541,7 +586,8 @@ async def create_media_file_stream_token(
     db: Any = Depends(get_media_db_for_user),
     current_user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
-    """Issue a short-lived HMAC-signed stream token for <audio>/<video> Range streaming."""
+    """Issue a short-lived HMAC-signed stream token for Range streaming."""
+    user_id = _resolve_authenticated_user_id(current_user)
     media = db.get_media_by_id(media_id, include_deleted=False, include_trash=False)
     if not media:
         raise HTTPException(
@@ -554,11 +600,9 @@ async def create_media_file_stream_token(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"No {file_type} file available for this media item",
         )
-    user_id = getattr(current_user, "id_int", None)
-    if user_id is None:
-        user_id = int(getattr(current_user, "id", 1))
     token = _create_stream_token(user_id=user_id, media_id=media_id, file_type=file_type)
     stream_url = f"/api/v1/media/{media_id}/stream?token={quote(token, safe='')}&file_type={quote(file_type, safe='')}"
+    response.headers["Cache-Control"] = "no-store"
     return {
         "token": token,
         "stream_url": stream_url,
@@ -578,23 +622,31 @@ async def stream_media_file_with_token(
     file_type: str = Query("original", description="Type of file to stream"),
     range_header: str | None = Header(None, alias="Range"),
     if_none_match: str | None = Header(None, alias="If-None-Match"),
+    db: Any = Depends(get_media_db_for_user),
+    current_user: User = Depends(get_request_user),
 ):
     """Stream media bytes with HTTP Range support using a verified single-resource token."""
+    authenticated_user_id = _resolve_authenticated_user_id(current_user)
     owner_user_id = _verify_stream_token(
         token,
         expected_media_id=media_id,
         expected_file_type=file_type,
     )
-    with managed_media_db_for_owner(owner_user_id) as db:
-        owner_user = User(id=owner_user_id, username=f"owner-{owner_user_id}", email="")
-        return await get_media_file(
-            media_id=media_id,
-            file_type=file_type,
-            range_header=range_header,
-            if_none_match=if_none_match,
-            db=db,
-            current_user=owner_user,
+    if owner_user_id != authenticated_user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Stream token owner mismatch",
         )
+    stream_response = await get_media_file(
+        media_id=media_id,
+        file_type=file_type,
+        range_header=range_header,
+        if_none_match=if_none_match,
+        db=db,
+        current_user=current_user,
+    )
+    stream_response.headers["Cache-Control"] = "no-store"
+    return stream_response
 
 
 __all__ = ["router"]

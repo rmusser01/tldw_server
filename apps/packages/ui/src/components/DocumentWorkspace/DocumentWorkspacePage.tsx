@@ -1170,7 +1170,12 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
   }, [setLoadingDocumentId])
 
   const openDocumentById = useCallback(
-    async (mediaId: number, docTypeHint?: "pdf" | "epub" | null, providedOwner?: QuickIngestOperation) => {
+    async (
+      mediaId: number,
+      docTypeHint?: "pdf" | "epub" | null,
+      providedOwner?: QuickIngestOperation,
+      options?: { skipStreamToken?: boolean }
+    ) => {
       const operation = providedOwner ?? owner
       operation.assertCurrent()
       openAbortRef.current?.abort()
@@ -1254,7 +1259,11 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
         )
 
         let url: string | null = null
+        let streamHttpHeaders: Record<string, string> | undefined
+        let streamWithCredentials: boolean | undefined
+        let streamExpiresAt: number | undefined
         if (
+          !options?.skipStreamToken &&
           docType === "pdf" &&
           Number.isFinite(rawFileSize) &&
           rawFileSize > LARGE_PDF_STREAM_THRESHOLD_BYTES &&
@@ -1277,6 +1286,41 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
                 : serverUrl
                   ? `${serverUrl.replace(/\/+$/, "")}${streamPath}`
                   : streamPath
+              const headers: Record<string, string> = {}
+              const runtimeCfg =
+                typeof tldwClient.getConfig === "function"
+                  ? await tldwClient.getConfig()
+                  : null
+              if (openDocumentRequestRef.current !== requestId || !operation.isCurrent() || signal.aborted) {
+                return
+              }
+              const normalizedScopeServer = serverUrl.trim().replace(/\/+$/, "")
+              const normalizedRuntimeServer = (runtimeCfg?.serverUrl || "").trim().replace(/\/+$/, "")
+              if (runtimeCfg && normalizedRuntimeServer === normalizedScopeServer) {
+                if (
+                  operation.requestScope.config.authMode === "single-user" &&
+                  operation.requestScope.config.authSource !== "cookie-session" &&
+                  runtimeCfg.apiKey?.trim()
+                ) {
+                  headers["X-API-KEY"] = runtimeCfg.apiKey.trim()
+                } else if (
+                  operation.requestScope.config.authMode === "multi-user" &&
+                  runtimeCfg.accessToken
+                ) {
+                  headers["Authorization"] = `Bearer ${runtimeCfg.accessToken}`
+                }
+              }
+              if (
+                operation.requestScope.config.orgId != null &&
+                String(operation.requestScope.config.orgId).trim()
+              ) {
+                headers["X-TLDW-Org-Id"] = String(operation.requestScope.config.orgId)
+              }
+              streamHttpHeaders = Object.keys(headers).length > 0 ? headers : undefined
+              streamWithCredentials =
+                operation.requestScope.config.authSource === "cookie-session" || !streamHttpHeaders
+              const ttlSeconds = Math.max(30, Number(tokenRes?.expires_in ?? 300))
+              streamExpiresAt = Date.now() + ttlSeconds * 1000
             }
           } catch {
             // Fall through to bgRequest blob download
@@ -1366,7 +1410,10 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
             titleFromMetadata ||
             `Media ${mediaId}`,
           type: docType,
-          url
+          url,
+          streamHttpHeaders,
+          streamWithCredentials,
+          streamExpiresAt
         })
       } catch (err) {
         if (openDocumentRequestRef.current !== requestId || !operation.isCurrent() || signal.aborted) {
@@ -1389,6 +1436,26 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
     },
     [owner, message, openDocument, registerBlobUrl, setLoadingDocumentId, t]
   )
+
+  const handleReloadDocument = useCallback(
+    (
+      mediaId: number,
+      docTypeHint?: "pdf" | "epub" | null,
+      reloadOptions?: { skipStreamToken?: boolean }
+    ) => openDocumentById(mediaId, docTypeHint, undefined, reloadOptions),
+    [openDocumentById]
+  )
+
+  // Refresh expiring signed stream URLs cleanly when switching back to a streamed tab
+  const activeStreamDoc = openDocuments.find((d) => d.id === activeDocumentId)
+  useEffect(() => {
+    if (!activeStreamDoc?.streamExpiresAt) return
+    if (openingMediaIdRef.current === activeStreamDoc.id) return
+    const msRemaining = activeStreamDoc.streamExpiresAt - Date.now()
+    if (msRemaining <= 30_000) {
+      void openDocumentById(activeStreamDoc.id, activeStreamDoc.type)
+    }
+  }, [activeStreamDoc?.id, activeStreamDoc?.streamExpiresAt, activeStreamDoc?.type, openDocumentById])
 
   // Handle ?open={mediaId} or ?media_id={mediaId} URL parameter for auto-opening documents
   const autoOpenId = searchParams.get("open") ?? searchParams.get("media_id")
@@ -1567,7 +1634,7 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
             loadingDocumentId={loadingDocumentId}
             onOpenLibrary={() => handleOpenPicker("library")}
             onOpenUpload={() => handleOpenPicker("upload")}
-            onReloadDocument={openDocumentById}
+            onReloadDocument={handleReloadDocument}
           />
         </Suspense>
       ),
@@ -1771,7 +1838,7 @@ const OwnedDocumentWorkspace: React.FC<{operation: QuickIngestOperation}> = ({op
                 loadingDocumentId={loadingDocumentId}
                 onOpenLibrary={() => handleOpenPicker("library")}
                 onOpenUpload={() => handleOpenPicker("upload")}
-                onReloadDocument={openDocumentById}
+                onReloadDocument={handleReloadDocument}
               />
             </Suspense>
           </main>

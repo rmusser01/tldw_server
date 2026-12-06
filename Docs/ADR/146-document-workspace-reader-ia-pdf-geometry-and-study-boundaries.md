@@ -4,12 +4,12 @@
 **Date:** 2026-12-05
 **Backfilled from:** not backfilled
 **Decision owner:** Repository owner (product decisions 1B, 2B, 3B, 4B, 5B)
-**Related task:** TASK-16056
+**Related task:** TASK-16068
 **Related spec/plan:** `IMPLEMENTATION_PLAN_document_workspace_ux_remediation.md`, `Docs/Design/document_workspace_generated_pdf_20261028.md`
 
 ## Decision
 
-Establish `/document-workspace` as a distraction-free, evidence-grounded native PDF and EPUB deep-reading workbench aligned with [ADR-007](007-research-workspace-canonical-first-slice-shell.md), [ADR-020](020-db-management-per-user-paths-and-content-backend.md), [ADR-049](049-chat-history-selection-ownership.md), [ADR-100](100-document-workspace-chat-association.md), [ADR-143](143-media-library-ia-server-collections-and-multimodal-boundaries.md), and `DESIGN.md` by adopting five durable product and architectural rules:
+Establish `/document-workspace` as a distraction-free, evidence-grounded native PDF and EPUB deep-reading workbench aligned with [ADR-007](007-research-workspace-canonical-first-slice-shell.md), [ADR-020](020-db-management-per-user-paths-and-content-backend.md), [ADR-049](049-chat-history-selection-ownership.md), [ADR-100](100-document-workspace-chat-association.md), and `DESIGN.md` by adopting five durable product and architectural rules:
 
 1. **Generate Document Placement (Decision 1B):** Relocate `"Generate document"` (AI plain-text PDF drafting) out of the reader's primary top header bar into the `+ Open ▾` split menu (`From library`, `Upload PDF / EPUB`, `Generate PDF draft…`) and empty-state secondary actions, removing decorative `<Sparkles>` gloss and keeping the reader header focused on reading, navigation, sync, and focus controls.
 2. **Optional PDF Highlight Geometry & Native Export (Decision 2B):** Extend `document_annotations` in per-user `Media_DB_v2` with optional nullable geometry and text-quote anchor fields (`rects_json`, `quote_prefix`, `quote_suffix`). PDF highlights captured in `/document-workspace` persist normalized page rectangles (`0..1` coordinate space), render translucent interactive highlight overlays directly on `PdfPage`, and export via PyMuPDF `page.add_highlight_annot(quads)` in `GET /api/v1/media/{id}/annotated-file`, while gracefully falling back to existing sticky-note page comments for legacy or coordinate-less rows and filtering non-page locations rather than failing export with HTTP 422.
@@ -19,7 +19,7 @@ Establish `/document-workspace` as a distraction-free, evidence-grounded native 
 
 ## Context
 
-An independent HCI/UX, code, and backend-to-UI audit of `/document-workspace` (`TASK-16056`) identified structural friction across deep reading, annotation honesty, document chat, study tools, responsive parity, and cross-route continuity:
+An independent HCI/UX, code, and backend-to-UI audit of `/document-workspace` (`TASK-16068`) identified structural friction across deep reading, annotation honesty, document chat, study tools, responsive parity, and cross-route continuity:
 
 - **Broken study contract & silent styling rot:** `useDocumentQuiz.ts` invoked raw unauthenticated `fetch("/api/v1/quizzes/generate")` with drifted request/response fields (`question_type`, `llm_provider`, `q.question`, `data.quiz_id`), rendering broken/blank quizzes; ~15 workspace components used undefined Tailwind utilities (`hover:bg-hover`, `bg-surface-hover`, `bg-bg-subtle`, `text-text-secondary`, `text-error`, `text-warning`) emitting zero CSS in both light and dark themes.
 - **Canvas starvation & mobile/tablet parity breaks:** Four stacked top bars (~178px) plus `OptionLayout` `ChatSidebar` (`48–260px`) and desktop 3-pane layout at `1024px` squeezed the canvas to `148–360px` wide; two separate `More ▾` dropdowns hid `Pages`, `References`, `Cite`, and `Quiz` with disorienting tab-order jumping; mobile omitted `DocumentTabBar` completely and mislabeled the 4-tab right panel `"Chat"`.
@@ -44,5 +44,5 @@ An independent HCI/UX, code, and backend-to-UI audit of `/document-workspace` (`
 
 ## Follow-up
 
-- `TASK-16056` tracks Horizons 0–2 implementation, backend `pytest`, frontend `vitest` + `tsc --noEmit`, and Bandit touched-scope verification.
-- Related governing decisions: [ADR-007](007-research-workspace-canonical-first-slice-shell.md), [ADR-020](020-db-management-per-user-paths-and-content-backend.md), [ADR-049](049-chat-history-selection-ownership.md), [ADR-098](098-advisory-ui-design-drift-reporting.md), [ADR-100](100-document-workspace-chat-association.md), [ADR-142](142-notes-workspace-ia-calm-writing-and-lifecycle-boundaries.md), [ADR-143](143-media-library-ia-server-collections-and-multimodal-boundaries.md), [ADR-144](144-flashcards-study-ecosystem-ia-srs-and-lifecycle-boundaries.md), [ADR-145](145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md).
+- `TASK-16068` tracks Horizons 0–2 implementation, backend `pytest`, frontend `vitest` + `tsc --noEmit`, and Bandit touched-scope verification.
+- Related governing decisions: [ADR-007](007-research-workspace-canonical-first-slice-shell.md), [ADR-020](020-db-management-per-user-paths-and-content-backend.md), [ADR-049](049-chat-history-selection-ownership.md), [ADR-098](098-advisory-ui-design-drift-reporting.md), [ADR-100](100-document-workspace-chat-association.md).

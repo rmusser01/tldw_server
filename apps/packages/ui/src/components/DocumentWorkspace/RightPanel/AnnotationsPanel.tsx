@@ -35,6 +35,7 @@ import {
 } from "@/hooks/document-workspace"
 import type { Annotation, AnnotationColor, DocumentType } from "../types"
 import { useDocumentOperation } from "@/hooks/document-workspace/useDocumentOperation"
+import { smoothScrollBehavior } from "@/utils/reduced-motion"
 import { COLOR_BADGES, HIGHLIGHT_COLORS } from "../config"
 
 const { TextArea } = Input
@@ -69,7 +70,7 @@ const AnnotationCard: React.FC<AnnotationCardProps> = ({
 
   useEffect(() => {
     if (focused && cardRef.current) {
-      cardRef.current.scrollIntoView?.({ behavior: "smooth", block: "nearest" })
+      cardRef.current.scrollIntoView?.({ behavior: smoothScrollBehavior(), block: "nearest" })
     }
   }, [focused])
 

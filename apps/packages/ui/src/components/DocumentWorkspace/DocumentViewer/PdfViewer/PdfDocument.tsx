@@ -28,6 +28,8 @@ pdfjs.GlobalWorkerOptions.workerSrc = getPdfWorkerSrc()
 
 interface PdfDocumentProps {
   url?: string
+  httpHeaders?: Record<string, string>
+  withCredentials?: boolean
   documentId: number
   currentPage: number
   zoomLevel: number
@@ -44,6 +46,8 @@ interface PdfDocumentProps {
 
 export const PdfDocument: React.FC<PdfDocumentProps> = ({
   url,
+  httpHeaders,
+  withCredentials,
   documentId,
   currentPage,
   zoomLevel,
@@ -511,6 +515,18 @@ export const PdfDocument: React.FC<PdfDocumentProps> = ({
     }
   }, [])
 
+  const fileSource = useMemo(() => {
+    if (!url) return undefined
+    if (url.startsWith("blob:") || url.startsWith("data:")) return url
+    const hasHeaders = Boolean(httpHeaders && Object.keys(httpHeaders).length > 0)
+    if (!hasHeaders && !withCredentials) return url
+    return {
+      url,
+      ...(hasHeaders ? { httpHeaders } : {}),
+      ...(withCredentials ? { withCredentials: true } : {})
+    }
+  }, [url, httpHeaders, withCredentials])
+
   if (!url) {
     return (
       <div className="flex h-full items-center justify-center p-4">
@@ -552,7 +568,7 @@ export const PdfDocument: React.FC<PdfDocumentProps> = ({
       )}
 
       <Document
-        file={url}
+        file={fileSource}
         onLoadSuccess={handleDocumentLoadSuccess}
         onLoadError={handleDocumentLoadError}
         onItemClick={handleInternalLink}

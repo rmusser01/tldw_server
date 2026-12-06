@@ -50,14 +50,24 @@ interface DocumentViewerProps {
   loadingDocumentId?: number | null
   onOpenLibrary?: () => void
   onOpenUpload?: () => void
-  onReloadDocument?: (mediaId: number, docTypeHint?: DocumentType | null) => Promise<void> | void
+  onReloadDocument?: (
+    mediaId: number,
+    docTypeHint?: DocumentType | null,
+    options?: { skipStreamToken?: boolean }
+  ) => Promise<void> | void
 }
 
-const shouldRetryBlobLoad = (error: Error, url?: string): boolean => {
-  if (!url || !url.startsWith("blob:")) return false
+const isMediaStreamUrl = (url?: string): boolean =>
+  Boolean(url && /\/api\/v1\/media\/\d+\/stream(?:\?|$)/.test(url))
+
+const shouldRetryDocumentLoad = (error: Error, url?: string): boolean => {
+  if (!url) return false
+  const isBlob = url.startsWith("blob:")
+  const isStream = isMediaStreamUrl(url)
+  if (!isBlob && !isStream) return false
   const message = String(error?.message || "")
   const status = (error as Error & { status?: number })?.status
-  if (status === 0) return true
+  if (status === 0 || (isStream && (status === 401 || status === 403))) return true
   if ((error as Error & { name?: string })?.name === "UnexpectedResponseException") return true
   return [
     "Unexpected server response",
@@ -279,13 +289,16 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
       if (!activeDocument) return
       const { url, type } = activeDocument
       if (!url) return
-      if (!shouldRetryBlobLoad(error, url)) return
+      if (!shouldRetryDocumentLoad(error, url)) return
+      const isStream = isMediaStreamUrl(url)
+      const maxAttempts = isStream ? 2 : 1
       const attempts = reloadAttemptsRef.current.get(activeDocumentId) ?? 0
-      if (attempts >= 1) return
+      if (attempts >= maxAttempts) return
       if (reloadInFlightRef.current.has(activeDocumentId)) return
       reloadAttemptsRef.current.set(activeDocumentId, attempts + 1)
       reloadInFlightRef.current.add(activeDocumentId)
-      Promise.resolve(onReloadDocument(activeDocumentId, type))
+      const skipStreamToken = isStream && attempts >= 1
+      Promise.resolve(onReloadDocument(activeDocumentId, type, { skipStreamToken }))
         .catch((reloadError) => {
           console.error("Failed to reload document:", reloadError)
           const prevAttempts = reloadAttemptsRef.current.get(activeDocumentId) ?? 0
@@ -426,6 +439,8 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
             <PdfDocument
               key={activeDocumentId}
               url={activeDocument.url}
+              httpHeaders={activeDocument.streamHttpHeaders}
+              withCredentials={activeDocument.streamWithCredentials}
               documentId={activeDocumentId}
               currentPage={currentPage}
               zoomLevel={zoomLevel}

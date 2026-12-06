@@ -109,6 +109,17 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
   const tocRef = useRef<NavItem[]>([])
   const relocatedPageRef = useRef<number | null>(null)
   const locationsReadyRef = useRef(false)
+  const mountedRef = useRef(true)
+  const onLocationChangeRef = useRef(onLocationChange)
+  onLocationChangeRef.current = onLocationChange
+  const renditionCleanupRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   // Text selection state for popover
   const [selection, setSelection] = useState<{
@@ -168,9 +179,10 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
     (
       rendition: Rendition,
       book: Book,
-      tocItems: NavItem[],
-      isMounted: () => boolean
-    ) => {
+      tocItems: NavItem[]
+    ): (() => void) => {
+      const isCurrent = () => mountedRef.current && renditionRef.current === rendition
+
       const findTocItem = (items: NavItem[], href?: string): NavItem | undefined => {
         if (!href) return undefined
         const normalizedHref = href.split("#")[0]
@@ -186,8 +198,8 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
         return undefined
       }
 
-      rendition.on("relocated", (location: any) => {
-        if (!isMounted()) return
+      const handleRelocated = (location: any) => {
+        if (!isCurrent()) return
 
         const store = useDocumentWorkspaceStore.getState()
         const relocated = applyRelocatedLocation(book, location, {
@@ -219,28 +231,30 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
         store.setCurrentChapterTitle(chapterTitle ?? null)
         store.setCurrentChapterHref(href ?? null)
 
-        onLocationChange?.({
+        onLocationChangeRef.current?.({
           cfi,
           percentage: percentage * 100,
           chapterIndex,
           chapterTitle
         })
-      })
+      }
 
-      rendition.on("selected", (cfiRange: string) => {
-        if (!isMounted()) return
+      const handleSelected = (cfiRange: string) => {
+        if (!isCurrent()) return
         try {
           captureSelection(rendition, cfiRange)
         } catch (e) {
           console.error("Selection error:", e)
         }
-      })
+      }
 
-      rendition.on("click", () => {
+      const handleClick = () => {
+        if (!isCurrent()) return
         setSelection(null)
-      })
+      }
 
-      rendition.on("keydown", (event: KeyboardEvent) => {
+      const handleKeyDown = (event: KeyboardEvent) => {
+        if (!isCurrent()) return
         dismissSelectionOnEscape(event)
         if (isEditableTarget(document.activeElement)) return
         switch (event.key) {
@@ -255,9 +269,24 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
             rendition.prev()
             break
         }
-      })
+      }
+
+      rendition.on("relocated", handleRelocated)
+      rendition.on("selected", handleSelected)
+      rendition.on("click", handleClick)
+      rendition.on("keydown", handleKeyDown)
+
+      return () => {
+        const off = (rendition as unknown as { off?: (event: string, listener: (...args: any[]) => void) => void }).off
+        if (typeof off === "function") {
+          off.call(rendition, "relocated", handleRelocated)
+          off.call(rendition, "selected", handleSelected)
+          off.call(rendition, "click", handleClick)
+          off.call(rendition, "keydown", handleKeyDown)
+        }
+      }
     },
-    [captureSelection, dismissSelectionOnEscape, onLocationChange]
+    [captureSelection, dismissSelectionOnEscape]
   )
 
   // Dispatch loading event when starting
@@ -317,6 +346,13 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
         const initialFontSize = initialState.epubFontSize
         const initialFontFamily = initialState.epubFontFamily
         const initialLineHeight = initialState.epubLineHeight
+        prevLayoutRef.current = {
+          epubScrollMode: initialScrollMode,
+          epubSpreadMode: initialSpreadMode,
+          epubFontSize: initialFontSize,
+          epubFontFamily: initialFontFamily,
+          epubLineHeight: initialLineHeight
+        }
 
         // Create rendition with current scroll mode and spread
         const rendition = book.renderTo(containerRef.current, {
@@ -326,6 +362,8 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
           flow: initialScrollMode === "continuous" ? "scrolled" : "paginated"
         })
 
+        renditionCleanupRef.current?.()
+        renditionCleanupRef.current = null
         renditionRef.current = rendition
 
         // Load navigation
@@ -360,7 +398,7 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
         rendition.themes.select(initialTheme)
 
         // Attach event handlers before displaying
-        attachRenditionListeners(rendition, book, navToc, () => mounted)
+        renditionCleanupRef.current = attachRenditionListeners(rendition, book, navToc)
 
         // Display the book immediately without waiting for full-book locations indexing
         const savedCfi = initialState.currentCfi
@@ -371,6 +409,8 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
         }
 
         if (!mounted) {
+          renditionCleanupRef.current?.()
+          renditionCleanupRef.current = null
           rendition.destroy()
           book.destroy()
           return
@@ -427,6 +467,8 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
     return () => {
       mounted = false
       locationsReadyRef.current = false
+      renditionCleanupRef.current?.()
+      renditionCleanupRef.current = null
       if (renditionRef.current) {
         renditionRef.current.destroy()
         renditionRef.current = null
@@ -547,13 +589,13 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
     }
   }, [currentPage, isLoading])
 
-  // Handle theme changes
+  // Handle theme changes without recreating the rendition or detaching listeners
   useEffect(() => {
     const rendition = renditionRef.current
     if (!rendition || isLoading) return
 
     rendition.themes.select(epubTheme)
-  }, [epubTheme, isLoading])
+  }, [epubTheme, isLoading, renditionGeneration])
 
   // Track initial layout values to skip redundant recreation on initial mount
   const prevLayoutRef = useRef({
@@ -589,8 +631,12 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
 
     let active = true
     const currentLocation = rendition.currentLocation()
-    const currentCfiFromStore = useDocumentWorkspaceStore.getState().currentCfi
+    const storeState = useDocumentWorkspaceStore.getState()
+    const currentCfiFromStore = storeState.currentCfi
+    const activeTheme = storeState.epubTheme
 
+    renditionCleanupRef.current?.()
+    renditionCleanupRef.current = null
     rendition.destroy()
 
     const newRendition = book.renderTo(containerRef.current, {
@@ -617,17 +663,17 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
       })
     })
 
-    newRendition.themes.select(epubTheme)
+    newRendition.themes.select(activeTheme)
 
     // Re-attach FULL listener suite (including chapter title/href tracking + keyboard navigation)
-    attachRenditionListeners(newRendition, book, tocRef.current, () => active)
+    renditionCleanupRef.current = attachRenditionListeners(newRendition, book, tocRef.current)
 
     const targetCfi = currentCfiFromStore || (currentLocation as any)?.start?.cfi
     const displayPromise = targetCfi
       ? newRendition.display(targetCfi)
       : newRendition.display()
     void Promise.resolve(displayPromise).then(() => {
-      if (active) {
+      if (active && renditionRef.current === newRendition) {
         setRenditionGeneration((gen) => gen + 1)
       }
     })
@@ -642,7 +688,6 @@ export const EpubViewer: React.FC<EpubViewerProps> = ({
     epubFontSize,
     epubFontFamily,
     epubLineHeight,
-    epubTheme,
     isLoading
   ])
 

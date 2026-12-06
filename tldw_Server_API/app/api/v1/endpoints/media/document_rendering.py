@@ -28,6 +28,7 @@ from tldw_Server_API.app.core import Storage
 from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_CREATE, MEDIA_READ
 from tldw_Server_API.app.core.Chat.bounded_daemon import DaemonCapacityError
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.document_workspace_repository import (
+    MAX_EXPORT_RECTS_JSON_CHARS,
     DocumentWorkspaceRepository,
 )
 from tldw_Server_API.app.core.Document_Workspace.pdf_service import (
@@ -133,6 +134,8 @@ async def _export_document(media_id: int, db: Any, user: User) -> Response:
             parsed_rects = None
             raw_rects = row.get("rects_json")
             if isinstance(raw_rects, str) and raw_rects.strip():
+                if len(raw_rects) > MAX_EXPORT_RECTS_JSON_CHARS:
+                    raise ValueError(PDF_ERRORS["invalid_annotation"])
                 try:
                     loaded = json.loads(raw_rects)
                     if isinstance(loaded, list) and loaded:

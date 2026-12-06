@@ -1,4 +1,4 @@
-# Implementation Plan: `/document-workspace` UX Audit Remediation (TASK-16056 / ADR-146)
+# Implementation Plan: `/document-workspace` UX Audit Remediation (TASK-16068 / ADR-146)
 
 **ADR check:** `ADR required: yes` · `ADR path: Docs/ADR/146-document-workspace-reader-ia-pdf-geometry-and-study-boundaries.md` · Establishes durable Document Workspace IA, optional PDF highlight geometry persistence/export, canonical Quiz/Study boundary, Focus/Zen chrome policy, and cross-DB read-only All Highlights aggregation (Owner decisions 1B, 2B, 3B, 4B, 5B).
 
@@ -50,10 +50,10 @@
 ---
 
 ## Stage 4: Verification, Security & Closure
-**Goal:** Run full frontend + backend verification suites, Bandit touched-scope security gate, and update `TASK-16056` with evidence.
+**Goal:** Run full frontend + backend verification suites, Bandit touched-scope security gate, and update `TASK-16068` with evidence.
 **Success Criteria:**
 - Frontend: `vitest run` on all `DocumentWorkspace`, `Media`, and `Collections` affected tests passes; `tsc --noEmit` passes cleanly.
 - Backend: `pytest` on all Document Workspace, Media, Annotations, Rendering, Figures, File streaming, and ADR-146 tests passes.
 - Security: `bandit` on all touched Python files reports zero high/medium unresolved issues.
-- Backlog task `TASK-16056` updated with implementation notes, touched files, verification evidence, and final summary.
+- Backlog task `TASK-16068` updated with implementation notes, touched files, verification evidence, and final summary.
 **Status:** Complete
