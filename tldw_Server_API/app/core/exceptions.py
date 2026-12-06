@@ -720,6 +720,10 @@ class NetworkError(Exception):
         super().__init__(message)
 
 
+class ResponseTooLargeError(NetworkError):
+    """A response body exceeded the caller's byte limit during download."""
+
+
 HTTPHopErrorCode = Literal[
     "invalid_request",
     "dns_resolution_failed",

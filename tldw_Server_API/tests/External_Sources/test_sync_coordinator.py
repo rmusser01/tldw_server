@@ -628,6 +628,104 @@ async def test_pdf_failure_retains_connector_state_until_successful_retry(mode, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("allowed", "downloads", "skip_counts", "imported"),
+    [
+        ([".pdf"], ["understated", "exact", "unknown"], {"file_too_large": 3}, 1),
+        (["text/"], [], {"disallowed_file_type": 4}, 0),
+    ],
+)
+async def test_reference_attachment_policy_preserves_bindings_and_selects_eligible_files(
+    connectors_db, media_db, allowed, downloads, skip_counts, imported
+):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.External_Sources.reference_manager_import import sync_reference_manager_source
+    from tldw_Server_API.app.core.External_Sources.reference_manager_types import (
+        NormalizedReferenceItem,
+        ReferenceAttachmentCandidate,
+    )
+
+    def item(key, sizes):
+        return NormalizedReferenceItem(
+            provider="zotero",
+            provider_item_key=key,
+            title=key,
+            attachments=[
+                ReferenceAttachmentCandidate(
+                    provider="zotero",
+                    provider_item_key=key,
+                    attachment_key=name,
+                    mime_type="application/pdf",
+                    size_bytes=size,
+                    title="Full Text",
+                    metadata={"filename": f"{name}.pdf"},
+                )
+                for name, size in sizes
+            ],
+        )
+
+    account, source = await _create_account_and_source_for_provider(connectors_db, provider="zotero")
+    items = [
+        item("multiple", [("exact", 2), ("known-large", 5), ("understated", 4)]),
+        item("no-fit", [("unknown", None)]),
+    ]
+    payloads = {"exact": b"1234", "unknown": b"123456"}
+
+    async def download(account, file_id, *, mime_type, max_bytes):
+        from tldw_Server_API.app.core.exceptions import ResponseTooLargeError
+
+        assert max_bytes == 4
+        if file_id == "understated":
+            raise ResponseTooLargeError("Response exceeds max_response_bytes limit")
+        return payloads[file_id]
+
+    connector = SimpleNamespace(
+        list_collection_items=AsyncMock(return_value=(items, "next-page")),
+        download_file=AsyncMock(side_effect=download),
+    )
+
+    @asynccontextmanager
+    async def transaction():
+        yield connectors_db
+
+    convert = AsyncMock(return_value="Approved article")
+    result = await sync_reference_manager_source(
+        connectors_pool=SimpleNamespace(transaction=transaction),
+        connector=connector,
+        account=account,
+        source=source,
+        sync_state={"cursor": "previous-page"},
+        media_db=media_db,
+        job_id="import",
+        convert_bytes_to_text=convert,
+        allowed_file_types=allowed,
+        max_bytes=4,
+    )
+    assert [call.args[1] for call in connector.download_file.await_args_list] == downloads
+    assert (result["processed"], result["failed"], result["cursor"]) == (2, 0, "next-page")
+    assert (result["imported"], result["metadata_only"]) == (imported, 2 - imported)
+    assert result["attachment_skips"] == skip_counts
+    assert convert.await_count == imported
+    bindings = [
+        await svc.get_reference_item_binding(
+            connectors_db, source_id=source["id"], provider="zotero", provider_item_key=entry.provider_item_key
+        )
+        for entry in items
+    ]
+    for binding in bindings[imported:]:
+        assert binding["media_id"] is None
+        assert binding["dedupe_match_reason"] == "metadata_only"
+        assert "selected_attachment" not in binding["raw_reference_metadata"]
+    if imported:
+        convert.assert_awaited_once_with(b"1234", "exact.pdf", "application/pdf")
+        assert bindings[0]["raw_reference_metadata"]["selected_attachment"]["attachment_key"] == "exact"
+        assert media_db.get_media_by_id(bindings[0]["media_id"])["content"] == "Approved article"
+
+
+@pytest.mark.asyncio
 async def test_reference_pdf_attachment_uses_connector_conversion_and_retries_failed_page(
     connectors_db, media_db, monkeypatch
 ):
