@@ -567,7 +567,7 @@ async def test_every_judge_evaluator_of_a_run_gets_the_users_handle(monkeypatch,
         async def evaluate(self, **kwargs):
             if "provider_credentials" in kwargs:
                 seen.append(kwargs["provider_credentials"])
-            return {"metrics": {}}
+            return {"metrics": {"relevance": {"score": 0.5}}}
 
     monkeypatch.setattr(eval_runner, "run_geval", lambda **kwargs: seen.append(kwargs["provider_credentials"]) or {})
     monkeypatch.setattr(eval_runner, "RAGEvaluator", _Evaluator)

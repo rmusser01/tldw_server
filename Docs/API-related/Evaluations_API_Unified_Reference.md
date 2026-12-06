@@ -405,6 +405,12 @@ Evaluates retrieval-augmented generation quality.
 }
 ```
 
+Numeric judge grades range from 1 to 5. Scores normalize to 0 through 1, with a grade of 1 contributing zero. Embedding similarity uses cosine with negative values reported as zero. The answer relevance and faithfulness aliases each contribute once to the overall score and suggestions.
+
+When both `context_precision` and `context_relevance` are selected, they share one judgment per input context. Each metric's `metadata.individual_scores` follows the input order. An unavailable judgment appears as `null`. The average uses `judged_count` successful observations, and `failed_count` counts unavailable observations. For example, `[0, null, 1]` has a score of 0.5.
+
+If any judgment is unavailable, response `metadata.partial_results` is true. A metric with no valid judgments is omitted from `metrics` and listed in `metadata.failed_metrics`. For context metrics, `metadata.failed_metric_details` retains the counts and ordered observations under the metric name. When every metric is unavailable, `overall_score` is `null`. Model-graded RAG runs record unscored samples as failures. Workflow evaluation steps return a null score and fail their threshold check when the judge supplies no evidence. Pipeline comparisons average the scored samples and omit configurations from the leaderboard when their weighted RAG score has no observations.
+
 ### Response Quality
 `POST /api/v1/evaluations/response-quality`
 

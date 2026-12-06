@@ -702,6 +702,9 @@ class EvaluationRunner:
                 },
             )
 
+        weights = rp.get("aggregation_weights") or {"rag_overall": 1.0}
+        rag_weight = weights.get("rag_overall", 1.0)
+
         # Iterate configs
         for idx, cfg in enumerate(config_grid):
             cfg_id = f"cfg_{idx+1:03d}"
@@ -709,6 +712,7 @@ class EvaluationRunner:
             # Aggregate accumulators
             agg_scores = []
             agg_latency = []
+            scored_samples = 0
 
             # Unpack blocks
             ck = cfg.get("chunking", {}) or {}
@@ -900,11 +904,13 @@ class EvaluationRunner:
                         score_val = _extract_score(mdata)
                         if score_val is not None:
                             scores[mname] = score_val
-                    overall = float(rag_metrics.get("overall_score", 0.0))
+                    overall = rag_metrics.get("overall_score")
+                    if overall is not None:
+                        overall = float(overall)
                 except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
                     logger.error(f"RAG metrics failed for {cfg_id} sample {s_idx}: {e}")
                     scores = {}
-                    overall = 0.0
+                    overall = None
 
                 # Optional: retrieval diversity/coverage (gated + timeboxed)
                 if enable_custom_metrics and custom_metrics is not None:
@@ -969,6 +975,22 @@ class EvaluationRunner:
                 per_sample.append(rec)
                 if overall is not None:
                     agg_scores.append(overall)
+                if rag_weight:
+                    has_weighted_score = overall is not None
+                else:
+                    evidence = {
+                        "retrieval_coverage": scores.get("retrieval_coverage"),
+                        "retrieval_diversity": scores.get("retrieval_diversity"),
+                        "mrr": scores.get("mrr"),
+                        "ndcg": scores.get("ndcg"),
+                        "chunk_cohesion": (chunk_index_stats or {}).get("cohesion_mean"),
+                        "chunk_separation": (chunk_index_stats or {}).get("separation_mean"),
+                    }
+                    has_weighted_score = any(weights.get(name) and value is not None for name, value in evidence.items())
+                if has_weighted_score:
+                    scored_samples += 1
+                else:
+                    failed += 1
                 if latency:
                     agg_latency.append(latency)
 
@@ -984,7 +1006,7 @@ class EvaluationRunner:
                 )
 
             # Aggregate per-config
-            mean_overall = statistics.mean(agg_scores) if agg_scores else 0.0
+            mean_overall = statistics.mean(agg_scores) if agg_scores else None
             mean_latency = statistics.mean(agg_latency) if agg_latency else 0.0
             # Compute aggregated retrieval stats across samples if present
             def _mean_score(key: str, _per_sample=per_sample) -> float:
@@ -1010,9 +1032,8 @@ class EvaluationRunner:
             separation_mean = (chunk_stats or {}).get("separation_mean", 0.0)
 
             # Aggregation weights for leaderboard score
-            weights = rp.get("aggregation_weights") or {"rag_overall": 1.0}
             config_score = (
-                (weights.get("rag_overall", 1.0) * mean_overall)
+                (rag_weight * (mean_overall or 0.0))
                 + (weights.get("retrieval_diversity", 0.0) * retrieval_div_mean)
                 + (weights.get("retrieval_coverage", 0.0) * retrieval_cov_mean)
                 + (weights.get("chunk_cohesion", 0.0) * cohesion_mean)
@@ -1020,6 +1041,9 @@ class EvaluationRunner:
                 + (weights.get("mrr", 0.0) * mrr_mean)
                 + (weights.get("ndcg", 0.0) * ndcg_mean)
             )
+
+            if not scored_samples:
+                config_score = None
 
             config_summary = {
                 "config_id": cfg_id,
@@ -1038,6 +1062,8 @@ class EvaluationRunner:
                 "per_sample": per_sample,
             }
             per_config_results.append(config_summary)
+            if config_score is None:
+                continue
             leaderboard.append({
                 "config_id": cfg_id,
                 "overall": mean_overall,
@@ -1603,7 +1629,7 @@ class EvaluationRunner:
                 try:
                     scores[metric_name] = float(score_val)
                 except (TypeError, ValueError):
-                    scores[metric_name] = 0.0
+                    continue
 
             # Calculate pass/fail. Alias keys (answer_relevance, ...) mirror their
             # canonical metric; averaging both would count that metric twice.
@@ -1612,7 +1638,9 @@ class EvaluationRunner:
                 for name, value in scores.items()
                 if _CANONICAL_METRIC_FOR_ALIAS.get(name) not in scores
             ]
-            avg_score = statistics.mean(scored) if scored else 0
+            if not scored:
+                return {"sample_id": sample_id, "error": "No RAG metrics were scored"}
+            avg_score = statistics.mean(scored)
             passed = self._evaluate_passed(scores, avg_score, eval_spec, default_threshold=0.7)
 
             return {

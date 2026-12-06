@@ -456,7 +456,7 @@ def mock_llm_analyze(monkeypatch):
         elif "faithfulness" in combined_text:
             return "4.7"
         elif "similarity" in combined_text:
-            return "0.85"
+            return "4.4"  # RAG requests a 1–5 grade.
         elif "coherence" in combined_text:
             return "4.4"
         elif "quality" in combined_text:
@@ -1045,7 +1045,7 @@ def auto_mock_llm_for_unit_tests(request, monkeypatch):
             elif 'relevance' in combined_text:
                 return "4.3"
             elif 'similarity' in combined_text:
-                return "0.88"
+                return "4.52"
             else:
                 return "4.0"
 
