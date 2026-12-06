@@ -493,14 +493,13 @@ class VibeVoiceAdapter(TTSAdapter):
                 self.model.eval()
 
                 # Register model with resource manager
-                register_result = resource_manager.register_model(
+                await self._register_managed_model(
+                    resource_manager,
                     provider=self.provider_name.lower(),
                     model_instance=self.model,
-                    cleanup_callback=self._cleanup_resources,
+                    cleanup_callback=self._model_slot_cleanup("model", self._release_evicted_model),
                     model_key=f"{self.variant}:{self.model_path}",
                 )
-                if asyncio.iscoroutine(register_result):
-                    await register_result
 
             # Warm up the model
             await self._warmup_model()
@@ -1348,8 +1347,17 @@ class VibeVoiceAdapter(TTSAdapter):
         if variant not in self.MODEL_VARIANTS:
             raise ValueError(f"Invalid variant: {variant}. Must be one of {list(self.MODEL_VARIANTS.keys())}")
 
-        # Clean up existing model
+        previous_model_key = f"{self.variant}:{self.model_path}"
+        previous_model = self.model
+
+        # Clean up existing model and detach its superseded cache entry before loading the next variant.
         await self._cleanup_resources()
+        await self._unregister_managed_model(
+            self.provider_name.lower(),
+            previous_model_key,
+            model_instance=previous_model,
+        )
+        del previous_model
 
         # Update configuration for new variant
         self.variant = variant
