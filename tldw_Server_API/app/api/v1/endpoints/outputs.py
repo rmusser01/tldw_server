@@ -43,6 +43,21 @@ import tldw_Server_API.app.services.outputs_service as _outputs_service
 
 router = APIRouter(prefix="/outputs", tags=["outputs"])
 
+_OUTPUT_MEDIA_TYPES = {
+    "md": "text/markdown; charset=utf-8",
+    "html": "text/html; charset=utf-8",
+    "mp3": "audio/mpeg",
+    "mp4": "video/mp4",
+    "webm": "video/webm",
+}
+_DEFAULT_MEDIA_TYPE = "application/octet-stream"
+_DOWNLOAD_RESPONSES = {
+    200: {
+        "description": "Output artifact file",
+        "content": {media_type: {} for media_type in (_DEFAULT_MEDIA_TYPE, *_OUTPUT_MEDIA_TYPES.values())},
+    },
+}
+
 _OUTPUTS_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
     AttributeError,
@@ -517,6 +532,7 @@ async def get_output(
         storage_path=row.storage_path,
         media_item_id=row.media_item_id,
         created_at=datetime.fromisoformat(row.created_at),
+        workspace_tag=row.workspace_tag,
     )
 
 
@@ -524,17 +540,7 @@ async def get_output(
     "/{output_id}/download",
     summary="Download output artifact",
     response_class=FileResponse,
-    responses={
-        200: {
-            "description": "Output artifact file",
-            "content": {
-                "application/octet-stream": {},
-                "audio/mpeg": {},
-                "text/html; charset=utf-8": {},
-                "text/markdown; charset=utf-8": {},
-            },
-        },
-    },
+    responses=_DOWNLOAD_RESPONSES,
 )
 async def download_output(
     output_id: int = FastAPIPath(..., ge=1),
@@ -562,12 +568,7 @@ async def download_output(
     if not path.exists():
         raise HTTPException(status_code=404, detail="file_missing")
 
-    media_types = {
-        "md": "text/markdown; charset=utf-8",
-        "html": "text/html; charset=utf-8",
-        "mp3": "audio/mpeg",
-    }
-    mt = media_types.get(row.format.lower(), "application/octet-stream")
+    mt = _OUTPUT_MEDIA_TYPES.get(row.format.lower(), _DEFAULT_MEDIA_TYPE)
     # lgtm[py/path-injection] path is resolved by _resolve_output_path_for_user.
     return FileResponse(
         str(path),
@@ -580,17 +581,7 @@ async def download_output(
     "/download/by-name",
     summary="Download output artifact by title",
     response_class=FileResponse,
-    responses={
-        200: {
-            "description": "Output artifact file",
-            "content": {
-                "application/octet-stream": {},
-                "audio/mpeg": {},
-                "text/html; charset=utf-8": {},
-                "text/markdown; charset=utf-8": {},
-            },
-        },
-    },
+    responses=_DOWNLOAD_RESPONSES,
 )
 async def download_output_by_name(
     title: str,
@@ -617,12 +608,7 @@ async def download_output_by_name(
     path = _outputs_service._resolve_output_path_for_user(user_id, storage_name)
     if not path.exists():
         raise HTTPException(status_code=404, detail="file_missing")
-    media_types = {
-        "md": "text/markdown; charset=utf-8",
-        "html": "text/html; charset=utf-8",
-        "mp3": "audio/mpeg",
-    }
-    mt = media_types.get(row.format.lower(), "application/octet-stream")
+    mt = _OUTPUT_MEDIA_TYPES.get(row.format.lower(), _DEFAULT_MEDIA_TYPE)
     # lgtm[py/path-injection] path is resolved by _resolve_output_path_for_user.
     return FileResponse(
         str(path),
@@ -666,12 +652,7 @@ async def head_download_output(
     if not path.exists():
         raise HTTPException(status_code=404, detail="file_missing")
     # Return headers; FastAPI will send no body
-    media_types = {
-        "md": "text/markdown; charset=utf-8",
-        "html": "text/html; charset=utf-8",
-        "mp3": "audio/mpeg",
-    }
-    mt = media_types.get(row.format.lower(), "application/octet-stream")
+    mt = _OUTPUT_MEDIA_TYPES.get(row.format.lower(), _DEFAULT_MEDIA_TYPE)
     headers = {"Content-Type": mt, "Content-Length": str(path.stat().st_size)}
     return Response(status_code=200, headers=headers)
 
