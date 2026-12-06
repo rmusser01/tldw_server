@@ -78,6 +78,7 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     ProviderCredentialRuntime,
     reject_provider_call_credentials,
 )
+from tldw_Server_API.app.core.RAG.exceptions import RAGDatabaseError
 from tldw_Server_API.app.core.RAG.rag_service import transport as rag_transport
 from tldw_Server_API.app.core.RAG.rag_service.agentic_chunker import (
     AgenticConfig,
@@ -1615,6 +1616,11 @@ async def unified_search_endpoint(
                 )
             except _RAG_PROVIDER_FAILURES:
                 raise
+            except RAGDatabaseError:
+                raise_detached_error(HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail={"error_code": "document_retrieval_failed", "message": "Document retrieval failed."},
+                ))
             except Exception:  # noqa: BLE001 - unexpected failures must fail closed
                 logger.warning("Agentic RAG pipeline failed")
                 raise

@@ -319,6 +319,7 @@ ENDPOINT_RUNTIME_READS = frozenset(
         "CACHE_TTL_SECONDS",
         "MAX_CACHE_SIZE",
         "_refuse_unimplemented_provider",
+        "_refuse_admin_denied_provider",
     }
 )
 ENGINE_ALIAS = "_engine_execution"

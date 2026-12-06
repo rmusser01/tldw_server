@@ -168,6 +168,7 @@ TASK7_SERVICE_TAIL_SPEC_NAMES = {
     "persona_visual_portability_task",
     "claims_alerts_task",
     "claims_review_metrics_task",
+    "personalization_consolidation",
     "tts_history_cleanup_task",
     "connectors_jobs_task",
     "quality_eval_task",

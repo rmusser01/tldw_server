@@ -40,7 +40,7 @@ CONSUMER_IMPORTS = {
         ORCHESTRATION_MODULE: {"scrape_article"},
         LEGACY_MODULE: set(),
     },
-    "tldw_Server_API/app/core/Web_Scraping/WebSearch_APIs.py": {
+    "tldw_Server_API/app/core/Web_Scraping/search/workflow.py": {
         ORCHESTRATION_MODULE: {"scrape_article"},
         LEGACY_MODULE: set(),
     },

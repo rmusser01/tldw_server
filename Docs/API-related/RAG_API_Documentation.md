@@ -125,6 +125,8 @@ curl -X POST http://localhost:8000/api/v1/rag/search \
   }'
 ```
 
+The API guide describes empty results, partial results and retrieval failures. [Agentic strategy outcomes](RAG-API-Guide.md#agentic-strategy)
+
 ### Streaming Search
 
 `POST /search/stream` returns NDJSON. Streaming requires `enable_generation: true`.

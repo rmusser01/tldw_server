@@ -254,6 +254,7 @@ Authorization: Bearer your-jwt-token
 - `is_current` is true only for the session making the request. The server derives it from the verified credential (the `session_id` claim of the access token, or the validated single-user cookie) and checks that the session is one of the caller's live sessions. A client cannot claim it.
 - `device_label` is a short browser and OS label computed on read from the stored user agent. It is client-reported and not a proof of identity.
 - `same_install` is true when a session was signed in from the same browser install (the `X-TLDW-Device-Id` header) as the caller's. The install id itself is never returned.
+- Times are UTC and end in `Z`. The same holds for the times of `GET /api/v1/users/api-keys`. Servers before this change sent them without a zone; read such a time as UTC.
 
 #### Revoke Session
 ```http

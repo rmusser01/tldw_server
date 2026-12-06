@@ -130,6 +130,10 @@ Three rules apply when you edit pipeline code:
 
 Stage moves are checked by `Helper_Scripts/rag_split/rag_split.py` (`shared`, `apply`, `verify`) against the manifests in `Helper_Scripts/rag_split/manifests/`. The golden test `tests/RAG_NEW/unit/test_unified_pipeline_golden.py` pins the observable behavior and must not change in a refactor.
 
+The research loop checks each planned action against the active query classification before execution or reuse. Local searches use the request's database handles, selected sources, ID filters, workspace, search mode, and minimum score. Repeated searches count each local document once toward the request's result limit. Requests that include SQL or claims use the ordinary retrieval pipeline for those sources' specialized configuration.
+
+Web search supplies snippets. The first successful scrape replaces a discovered snippet with article text. Later scrapes of the requested or final URL reuse that text. An unsuccessful scrape can be retried.
+
 ## Extension Points
 
 Retrieval source:
@@ -154,6 +158,7 @@ Reranker:
 2. Wire strategy selection through the pipeline.
 3. Expose only stable knobs in `UnifiedRAGRequest` and batch schema.
 4. Add tests for ordering, truncation, score metadata, and failure fallback.
+5. Keep model weights separate from request settings such as `top_k`. Each local loader retains up to four model configurations per server process and shares concurrent loads for the same configuration. A failed load can be retried. Async callers offload synchronous factories, and each loaded model runs inference serially on its own worker. Already-running inference can finish after a request is cancelled.
 
 Query expansion:
 

@@ -158,3 +158,37 @@ async def test_failed_attempt_window_survives_utc_midnight_sqlite(
     first = await _fail_at(sqlite_rate_limits_repo, before_midnight)
     second = await _fail_at(sqlite_rate_limits_repo, before_midnight + timedelta(minutes=3))
     assert (first["attempt_count"], second["attempt_count"]) == (1, 2)
+
+
+@pytest.mark.asyncio
+async def test_failed_attempt_subsecond_after_lockout_expiry_resets_window_sqlite(
+    sqlite_rate_limits_repo: AuthnzRateLimitsRepo,
+) -> None:
+    """A failed attempt <1s after lockout expiry resets the window to 1 instead of re-locking at 6."""
+    start = datetime(2026, 6, 15, 12, 0, 0, 100000, tzinfo=timezone.utc)
+    for _ in range(5):
+        last = await _fail_at(sqlite_rate_limits_repo, start)
+    assert last["attempt_count"] == 5
+    assert last["is_locked"] is True
+
+    just_after_expiry = start + timedelta(minutes=15, milliseconds=500)
+    assert (
+        await sqlite_rate_limits_repo.get_active_lockout(
+            identifier="user:7",
+            attempt_type="current_password",
+            now=just_after_expiry,
+        )
+        is None
+    )
+
+    after = await _fail_at(sqlite_rate_limits_repo, just_after_expiry)
+    assert after["attempt_count"] == 1
+    assert after["is_locked"] is False
+    assert (
+        await sqlite_rate_limits_repo.get_active_lockout(
+            identifier="user:7",
+            attempt_type="current_password",
+            now=just_after_expiry,
+        )
+        is None
+    )
