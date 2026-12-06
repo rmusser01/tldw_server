@@ -245,6 +245,12 @@
   "highlights_empty": {
     "message": "No highlights yet"
   },
+  "highlights_partialLoad": {
+    "message": "Some articles could not load their highlights."
+  },
+  "highlights_accountUnavailable": {
+    "message": "Could not verify the account for this collection."
+  },
   "highlights_emptyHint": {
     "message": "Highlights you create while reading will appear here."
   },

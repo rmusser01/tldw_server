@@ -5,14 +5,19 @@ the handler's use cases move (Tasks E-K). Each ``expected`` literal is what dev 
 written; never edit one to make a move pass. The LLM is stubbed at ``gateway._get_llm_registry``.
 """
 
+import asyncio
+import gc
 import json
+import weakref
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
 
+from tldw_Server_API.app.api.v1.utils.chat_http_errors import chat_completion_error_response
 from tldw_Server_API.app.core.Audit.unified_audit_service import MandatoryAuditWriteError
 from tldw_Server_API.app.core.Chat import chat_service
+from tldw_Server_API.app.core.Chat.call_state import ChatCompletionCall
 from tldw_Server_API.app.core.Chat.chat_exceptions import ChatErrorCode, ChatModuleException
 from tldw_Server_API.app.core.exceptions import (
     ChatAuthenticationError,
@@ -213,3 +218,202 @@ def test_stream_and_non_stream_return_the_same_reply_and_persist_once(
     for cid in ids.values():
         roles = [m["sender"] for m in mock_chacha_db.get_messages_for_conversation(cid)]
         assert roles.count("assistant") == 1
+
+
+def test_an_unexpected_error_logs_its_conversation_id(
+    authenticated_client, mock_chacha_db, setup_dependencies, stub_registry, monkeypatch
+):
+    logged = []
+
+    async def raiser(**kwargs):
+        raise RuntimeError("boom")
+
+    def record_log(self, level="error"):
+        logged.append((self.code, level, self.details))
+
+    monkeypatch.setattr(chat_service, "execute_non_stream_call", raiser)
+    monkeypatch.setattr(ChatModuleException, "log", record_log)
+    cid = mock_chacha_db.add_conversation({"character_id": 1, "title": "unexpected"})
+    response = authenticated_client.post(
+        "/api/v1/chat/completions", json={**_BODY, "save_to_db": True, "conversation_id": cid}
+    )
+
+    assert response.status_code == 500
+    (code, level, details), = [entry for entry in logged if entry[0] == ChatErrorCode.INT_UNEXPECTED_ERROR]
+    assert level == "critical"
+    assert details["conversation_id"] == cid
+
+
+# ---- the ladder as a function (TASK-13950.26 PR G): what it raises, and what its frames keep ----------
+
+def _state(*, stream=False, admission=None):
+    """A call state with just the slots the ladder reads."""
+    state = ChatCompletionCall()
+    state.request_data = SimpleNamespace(stream=stream)
+    state.history_admission = admission
+    state.native_stream_failure = None
+    state.audit_service = None
+    state.context = None
+    state.request_id = "req-1"
+    state.provider = _PROVIDER
+    state.model = "claude-x"
+    state.final_conversation_id = None
+    return state
+
+
+def _safe_error(private, state):
+    """Run the ladder on ``private`` and return the error it raised (its own frame is skipped by the walkers)."""
+    try:
+        asyncio.run(chat_completion_error_response(private, state))
+    except HTTPException as safe:
+        return safe
+    raise AssertionError("the ladder returned")
+
+
+def _unmatched():
+    class Unmatched(Exception):
+        """No ladder clause and no member of the non-critical tuple names this."""
+
+    err = Unmatched("no clause")
+    err.__cause__ = ValueError("explicit cause")  # also sets __suppress_context__
+    return err
+
+
+def _chain(err):
+    return (err.__context__, err.__cause__, err.__suppress_context__)
+
+
+def test_an_unmatched_exception_propagates_unchanged():
+    err = _unmatched()
+    before = _chain(err)
+    with pytest.raises(type(err)) as excinfo:
+        asyncio.run(chat_completion_error_response(err, ChatCompletionCall()))
+    assert excinfo.value is err
+    assert _chain(err) == before
+    assert before[1] is not None
+
+
+def test_an_unmatched_exception_propagates_unchanged_when_awaited_inside_an_except_clause():
+    err = _unmatched()
+    before = _chain(err)
+
+    async def as_the_handler_does():
+        try:
+            raise err
+        except Exception as exc:  # noqa: BLE001 - the handler's own clause
+            return await chat_completion_error_response(exc, ChatCompletionCall())
+
+    with pytest.raises(type(err)) as excinfo:
+        asyncio.run(as_the_handler_does())
+    assert excinfo.value is err
+    assert _chain(err) == before
+
+
+def _held_private(safe, private):
+    """The frames of ``safe``'s traceback (outside this file) whose locals hold ``private``, and its chain links."""
+    hits = []
+    tb = safe.__traceback__
+    while tb is not None:
+        frame = tb.tb_frame
+        if frame.f_code.co_filename != __file__:
+            hits += [(frame.f_code.co_name, k) for k, v in frame.f_locals.items() if v is private]
+        tb = tb.tb_next
+    return hits, safe.__context__, safe.__cause__
+
+
+class _UnexpectedError(RuntimeError):
+    """A RuntimeError subclass, because a weak reference needs a Python-level class."""
+
+
+_PRIVATE = {
+    "provider_credential": lambda: ProviderCredentialTerminalError("provider_configuration_invalid"),
+    "model_not_available": lambda: ChatModelNotAvailableError("anthropic", "claude-x"),
+    "chat_module_exception": lambda: _chat(ChatErrorCode.VAL_INVALID_REQUEST),
+    "unexpected_runtime_error": lambda: _UnexpectedError("secret provider detail"),
+}
+
+
+@pytest.mark.parametrize("case", list(_PRIVATE))
+def test_a_safe_error_holds_no_private_exception_in_its_frames(case):
+    private = _PRIVATE[case]()
+    safe = _safe_error(private, _state())
+    assert _held_private(safe, private) == ([], None, None)
+
+
+@pytest.mark.parametrize("case", ["provider_credential", "unexpected_runtime_error"])
+def test_a_returned_error_response_frees_the_exception(case):
+    private = _PRIVATE[case]()
+    probe = weakref.ref(private)
+    gc.collect()
+    gc.disable()
+    try:
+        response = asyncio.run(chat_completion_error_response(private, _state(stream=True, admission={"id": "adm-1"})))
+        assert response.media_type == "text/event-stream"
+        del private  # the caller's own reference
+        assert probe() is None
+    finally:
+        gc.enable()
+
+
+def test_the_handlers_safe_error_holds_no_private_exception_in_its_frames(
+    authenticated_client, mock_chacha_db, setup_dependencies, stub_registry, monkeypatch
+):
+    """The HTTPException the app sees: the handler's own frame is in its traceback too."""
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+
+    private = ProviderCredentialTerminalError("provider_configuration_invalid")
+    seen = []
+    app = authenticated_client.app
+    original = app.exception_handlers.get(StarletteHTTPException)
+
+    async def capture(request, exc):
+        seen.append(exc)
+        if original is not None:
+            return await original(request, exc)
+        from fastapi.exception_handlers import http_exception_handler
+
+        return await http_exception_handler(request, exc)
+
+    async def raiser(**kwargs):
+        raise private
+
+    monkeypatch.setitem(app.exception_handlers, StarletteHTTPException, capture)
+    monkeypatch.setattr(app, "middleware_stack", None)  # rebuilt on the next request, so it sees the handler
+    monkeypatch.setattr(chat_service, "execute_non_stream_call", raiser)
+    response = authenticated_client.post("/api/v1/chat/completions", json=_BODY)
+
+    assert response.status_code == 503
+    (safe,) = seen
+    assert _held_private(safe, private) == ([], None, None)
+
+
+def test_mock_provider_detection_compares_the_endpoint_capture(
+    authenticated_client, mock_chacha_db, setup_dependencies, monkeypatch
+):
+    """TEST_MODE answers an openai call with the mock reply unless ``chat_service.perform_chat_api_call`` was replaced.
+
+    The handler decides by comparing that attribute with the function the endpoint captured at import (D2): a
+    replaced function must run, once, and its reply must be returned.
+    """
+    body = {**_BODY, "api_provider": "openai", "model": "gpt-4o-mini"}
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-mock-key-12345")
+
+    unpatched = authenticated_client.post("/api/v1/chat/completions", json=body)
+    assert unpatched.status_code == 200, unpatched.text
+    assert unpatched.json()["choices"][0]["message"]["content"] == "Mock response: hi"
+
+    ran = []
+
+    def marker_call(**kwargs):
+        ran.append(kwargs["api_endpoint"])
+        return {
+            "id": "marker", "object": "chat.completion", "model": "m", "usage": dict(_USAGE),
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "marker reply"}, "finish_reason": "stop"}],
+        }
+
+    monkeypatch.setattr(chat_service, "perform_chat_api_call", marker_call)
+    patched = authenticated_client.post("/api/v1/chat/completions", json=body)
+
+    assert patched.status_code == 200, patched.text
+    assert ran == ["openai"]
+    assert patched.json()["choices"][0]["message"]["content"] == "marker reply"

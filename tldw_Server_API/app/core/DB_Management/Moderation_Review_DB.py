@@ -14,7 +14,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
+from tldw_Server_API.app.core.DB_Management.sqlite_policy import begin_immediate_if_needed, configure_sqlite_connection
 from tldw_Server_API.app.core.Utils.Utils import get_project_root
 
 _ACTION_STATUS = {
@@ -175,9 +175,6 @@ class ModerationReviewStore:
                     );
                 CREATE INDEX IF NOT EXISTS idx_moderation_review_decisions_item
                     ON moderation_review_decisions(item_id, decided_at DESC);
-                CREATE UNIQUE INDEX IF NOT EXISTS idx_moderation_review_decisions_undo_hash
-                    ON moderation_review_decisions(undo_token_hash)
-                    WHERE undo_token_hash IS NOT NULL;
 
                 CREATE TABLE IF NOT EXISTS moderation_review_audit_events (
                     id TEXT PRIMARY KEY,
@@ -232,8 +229,12 @@ class ModerationReviewStore:
             conn.execute(row[0])
 
     def _ensure_column(self, conn: sqlite3.Connection, table: str, column: str, sql_type: str) -> None:
-        rows = conn.execute(f"PRAGMA table_info({table})").fetchall()  # nosec B608
-        if column not in {row["name"] for row in rows}:
+        lookup = "SELECT 1 FROM pragma_table_info(?) WHERE name = ?"
+        if conn.execute(lookup, (table, column)).fetchone():
+            return
+        # Another opener may add the column while we wait for the write lock.
+        begin_immediate_if_needed(conn)
+        if conn.execute(lookup, (table, column)).fetchone() is None:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}")  # nosec B608
 
     def _row_to_item(self, row: sqlite3.Row | None) -> dict[str, Any] | None:

@@ -20,7 +20,7 @@ from ..models import (
 )
 from ..store import SyncV2Store
 from .base import MaterializationResult
-from .guarded_product_mutation import GuardedProductMutation
+from .guarded_product_mutation import GuardedProductMutation, has_guard_required_routing_key
 from .satisfied_tombstone import is_foreign_device_tombstone, satisfied_result, unheld_tombstone_outcome
 
 _INGESTION_EXPECTED_VERSION_KEY = "notes_ingestion_expected_product_version"
@@ -78,8 +78,12 @@ class NotesMaterializer:
     ) -> MaterializationResult:
         """Project one accepted note envelope and record apply status."""
 
-        if guarded_mutation is not None:
+        if guarded_mutation is None and has_guard_required_routing_key(envelope.routing_metadata):
             raise SyncMaterializationContractError()
+        if guarded_mutation is not None:
+            if not guarded_mutation.supports_step(envelope.domain, envelope.operation, envelope.routing_metadata):
+                raise SyncMaterializationContractError()
+            guarded_mutation.require_identity(envelope.domain, envelope.object_id)
         if envelope.domain != self.domain:
             return MaterializationResult(status="skipped")
         if envelope.server_cursor is None:
@@ -153,7 +157,14 @@ class NotesMaterializer:
         object_revision = self._next_object_revision(envelope, current_state)
         object_hash = envelope.payload_hash or ""
         try:
-            self.project_product(envelope, object_revision=object_revision, conn=None)
+            if guarded_mutation is None:
+                self.project_product(envelope, object_revision=object_revision, conn=None)
+            else:
+                with self.note_db.savepoint_transaction() as conn:
+                    guarded_mutation.before(conn)
+                    self.project_product(envelope, object_revision=object_revision, conn=conn)
+                    if guarded_mutation.after is not None:
+                        guarded_mutation.after(conn, object_id)
             deleted = envelope.operation == "tombstone"
 
             store.upsert_object_state(

@@ -865,3 +865,13 @@ Notes:
 - Snapshot guard: CI compares the live privilege route registry (collected at runtime) against `tldw_Server_API/tests/fixtures/privilege_route_registry_snapshot.json`. If the snapshot drifts, CI fails with guidance to rerun `python Helper_Scripts/update_privilege_registry_snapshot.py` and commit the refreshed file. Use this script whenever you intentionally add or modify FastAPI routes or privilege dependencies.
 
 - `AUTOMATION_MESSAGE_ENCRYPTION_KEY`: Base64-encoded 32-byte key for the scheduled-automation encrypted message store (`agent_task` raw prompts; per-owner sqlite under `USER_DB_BASE_DIR`). Falls back to `BYOK_ENCRYPTION_KEY` when unset; `BYOK_SECONDARY_ENCRYPTION_KEY` is honored as a secondary for dual-read during key rotation (store-native re-encryption is a tracked follow-up — keep the retired key as secondary until it lands). No key resolvable: agent_task authoring refuses with `message_store_unavailable` (fail closed).
+
+## Performance Tuning
+- `CHACHA_HEALTH_PROBE_TTL_SECS`: TTL (seconds) for skipping repeated ChaCha DB health probes on recently-verified connections (default `60`).
+- `EMBEDDINGS_CONTEXTUAL_CONCURRENCY`: Max concurrent contextual-embedding LLM calls per batch (default `4`).
+- `JOBS_EMPTY_POLL_MAX_SLEEP_SEC`: Upper bound (seconds) on exponential backoff when a jobs worker polls an empty queue.
+- `RAG_LATE_CHUNK_MAX_DOCS`: Maximum number of documents processed by late-chunking expansion in a single RAG query.
+- `SCRAPER_SITEMAP_CONCURRENCY`: Max concurrent URL fetches when scraping filtered sitemaps (default `8`).
+- `WATCHLISTS_SOURCE_SCOPE_MAX`: Cap on source-scope expansion size for watchlist queries.
+- `WORKFLOWS_PAUSE_POLL_SEC`: Initial poll interval (seconds) when a workflow run is paused.
+- `WORKFLOWS_PAUSE_POLL_MAX_SEC`: Maximum poll interval (seconds) under exponential backoff while a workflow run is paused.

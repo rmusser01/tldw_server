@@ -238,7 +238,11 @@ class SupervisedPolicyEngine:
     @staticmethod
     def _execute_supervised_batch(text: str, rules: list[RegexRuleSnapshot], phase: str) -> SupervisedBatchResult:
         """Execute only copied matching data; keep governance/DB metadata outside."""
-        from tldw_Server_API.app.core.Moderation.execution_incidents import report_execution_failure
+        from tldw_Server_API.app.core.Moderation.async_execution import is_in_moderation_offload
+        from tldw_Server_API.app.core.Moderation.execution_incidents import (
+            report_execution_failure,
+            report_execution_failure_background,
+        )
         from tldw_Server_API.app.core.Moderation.execution_runner import get_execution_runner
 
         with execution_scope() as scope:
@@ -247,9 +251,16 @@ class SupervisedPolicyEngine:
                 return get_execution_runner().execute(request, scope).result
             except ModerationExecutionError as error:
                 try:
-                    report_execution_failure(
-                        error, operation="supervised_evaluate", phase=phase, scope=scope, input_chars=len(text)
-                    )
+                    if is_in_moderation_offload():
+                        report_execution_failure_background(
+                            error,
+                            metadata=FailureMetadata("supervised_evaluate", phase, len(text)),
+                            scope=scope,
+                        )
+                    else:
+                        report_execution_failure(
+                            error, operation="supervised_evaluate", phase=phase, scope=scope, input_chars=len(text)
+                        )
                 except Exception:  # noqa: BLE001 - reporting must never replace enforcement.
                     with contextlib.suppress(Exception):
                         logger.warning("Moderation failure reporting unavailable")

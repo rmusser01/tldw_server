@@ -12,17 +12,17 @@ const watchlistsBasics: TutorialDefinition = {
   labelFallback: "Watchlists Basics",
   descriptionKey: "tutorials:watchlists.basics.description",
   descriptionFallback:
-    "Learn how to add feeds, create monitors, and review collected articles",
+    "Learn how to add feeds, create monitors, and review collected updates",
   icon: Rss,
   priority: 1,
   steps: [
     {
       target: '[data-testid="watchlists-outcome-first-region"]',
       titleKey: "tutorials:watchlists.basics.setupTitle",
-      titleFallback: "Quick Setup",
+      titleFallback: "Your Watchlist",
       contentKey: "tutorials:watchlists.basics.setupContent",
       contentFallback:
-        "Start here to add your first feed and create a monitor. The guided setup walks you through it step by step.",
+        "Pick a Watchlist here. Create Watchlist walks you through sources, schedule, format and delivery.",
       placement: "bottom",
       disableBeacon: true
     },
@@ -41,16 +41,16 @@ const watchlistsBasics: TutorialDefinition = {
       titleFallback: "Create Monitors",
       contentKey: "tutorials:watchlists.basics.monitorsContent",
       contentFallback:
-        "Monitors run on a schedule to fetch and process content from your feeds. Choose a preset schedule like daily or hourly.",
+        "Monitors run on a schedule to fetch and process content from your feeds. Find them beside your feeds, and choose a preset schedule like daily or hourly.",
       placement: "bottom"
     },
     {
       target: '[data-tour="watchlists-review-updates"]',
       titleKey: "tutorials:watchlists.basics.articlesTitle",
-      titleFallback: "Review Articles",
+      titleFallback: "Review Updates",
       contentKey: "tutorials:watchlists.basics.articlesContent",
       contentFallback:
-        "Articles are collected content from successful monitor runs. Switch to the Articles tab to browse and read them.",
+        "Updates are what your monitors collected. Open Updates to read and triage them.",
       placement: "top"
     }
   ]

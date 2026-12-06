@@ -27,9 +27,9 @@ from email.utils import getaddresses
 from pathlib import PurePosixPath
 from typing import Any
 
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Chunking import improved_chunking_process
 from tldw_Server_API.app.core.config import loaded_config_data
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Email.attachment_policy import (
     attachment_mime_skip_reason,
     normalize_attachment_mime_patterns,
@@ -70,6 +70,7 @@ except ImportError:
     _html2text = None  # Optional dependency; fallback stripping will apply
 
 _EMAIL_HTML_VALIDATOR: FileValidator | None = None
+_ENCAPSULATED_EMAIL_TYPES = ("message/rfc822", "message/global")
 
 
 def _decode_mime_header(value: str | None) -> str:
@@ -214,7 +215,7 @@ def _email_parts(message: Message) -> Iterator[Message]:
     yield message
     if message.get_content_disposition() == "attachment" or message.get_filename():
         return
-    if message.is_multipart() and message.get_content_type() != "message/rfc822":
+    if message.is_multipart() and message.get_content_type() not in _ENCAPSULATED_EMAIL_TYPES:
         for part in message.get_payload():
             yield from _email_parts(part)
 
@@ -268,7 +269,7 @@ def parse_eml_bytes(
         ctype = (part.get_content_type() or "").lower()
         filename_part = part.get_filename()
 
-        if cdisp == "attachment" or filename_part or ctype == "message/rfc822":
+        if cdisp == "attachment" or filename_part or ctype in _ENCAPSULATED_EMAIL_TYPES:
             decoded_size = _attachment_payload_size(part)
             descriptor = {
                 "name": _decode_mime_header(filename_part) if filename_part else (part.get("Content-ID") or "unknown_file_name"),

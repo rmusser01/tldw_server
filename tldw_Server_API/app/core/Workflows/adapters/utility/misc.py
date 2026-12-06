@@ -377,7 +377,7 @@ async def run_embed_adapter(config: dict[str, Any], context: dict[str, Any]) -> 
 
     from tldw_Server_API.app.core.config import settings as _settings
     from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
-    from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import create_embeddings_batch_async
+    from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import run_embeddings_batch
 
     # Resolve texts
     texts_cfg = config.get("texts")
@@ -403,7 +403,7 @@ async def run_embed_adapter(config: dict[str, Any], context: dict[str, Any]) -> 
     # Build embedding config
     user_app_config = dict(_settings.get("EMBEDDING_CONFIG", {}))
     user_app_config["USER_DB_BASE_DIR"] = _settings.get("USER_DB_BASE_DIR")
-    embeds = await create_embeddings_batch_async(texts=texts, user_app_config=user_app_config, model_id_override=model_id)
+    embeds = await run_embeddings_batch(texts=texts, user_app_config=user_app_config, model_id_override=model_id)
 
     ids = [f"wf_{_uuid.uuid4().hex}" for _ in texts]
     metadatas = []

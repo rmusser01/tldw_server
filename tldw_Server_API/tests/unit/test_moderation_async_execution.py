@@ -589,9 +589,8 @@ async def test_cleanup_owner_reports_independently_of_cancellation_order(
 
     def run():
         if primary_claimed:
-            incidents.report_execution_failure(
-                ModerationExecutionError("invalid_response"), operation="redact_many", phase="output",
-                scope=shared, input_chars=25,
+            incidents.report_execution_failure_background(
+                ModerationExecutionError("invalid_response"), metadata=metadata, scope=shared,
             )
         try:
             return owner.execute(submitted, shared)
@@ -629,7 +628,7 @@ async def test_cleanup_owner_reports_independently_of_cancellation_order(
         assert item["context"]["input_chars"] == 25
         assert item["phase"] == "output"
         assert item["excerpt"] == incidents.ENGINE_FAILURE_EXCERPT
-        assert io_threads == (["moderation-offload"] if primary_claimed else ["moderation-incident"])
+        assert io_threads == ["moderation-incident"]
         assert len([m for m in metrics if m[0] == "moderation_execution_failures_total"]) == 1
         assert entry.quarantined and len(owner._entries) == 1 and execution._active == 1
         assert shared.cancelled.is_set() is (cancel_at is not None)
@@ -696,3 +695,98 @@ async def test_closed_loop_delivery_retires_offload_without_warning(monkeypatch)
         release.set()
         if not loop.is_closed():
             loop.close()
+
+
+@pytest.mark.parametrize("boundary", ["moderation_service", "supervised_policy"])
+async def test_offloaded_boundaries_report_in_background_without_holding_offload_slot(
+    incident_store, monkeypatch, boundary,
+):
+    from unittest.mock import Mock
+
+    from tldw_Server_API.app.core.exception_types import ModerationExecutionError
+    from tldw_Server_API.app.core.Moderation import async_execution as execution
+    from tldw_Server_API.app.core.Moderation import execution_incidents as incidents
+    from tldw_Server_API.app.core.Moderation import execution_runner
+    from tldw_Server_API.app.core.Moderation.execution_models import FailureMetadata, RegexRuleSnapshot
+    from tldw_Server_API.app.core.Moderation.supervised_policy import SupervisedPolicyEngine
+    from tldw_Server_API.tests.unit.test_moderation_execution_service import make_policy, make_service
+
+    persist_entered, release_persist = threading.Event(), threading.Event()
+    io_threads, metrics = [], []
+    persist = incidents._persist_failure
+
+    def blocked_persist(*args, **kwargs):
+        io_threads.append(threading.current_thread().name)
+        persist_entered.set()
+        release_persist.wait(2)
+        return persist(*args, **kwargs)
+
+    failing_runner = Mock()
+    failing_runner.execute.side_effect = ModerationExecutionError("worker_crashed")
+    monkeypatch.setattr(execution_runner, "get_execution_runner", lambda: failing_runner)
+    monkeypatch.setattr(incidents, "_persist_failure", blocked_persist)
+    monkeypatch.setattr(incidents, "log_counter", lambda name, **kw: metrics.append(name))
+
+    if boundary == "moderation_service":
+        service = make_service()
+        policy = make_policy()
+        call = lambda: service.evaluate_action("secret", policy, "input")
+        metadata = FailureMetadata("evaluate", "input", 6)
+    else:
+        rules = [RegexRuleSnapshot(pattern="secret", flags=0, action="block", phase="input")]
+        call = lambda: SupervisedPolicyEngine._execute_supervised_batch("secret", rules, "input")
+        metadata = FailureMetadata("supervised_evaluate", "input", 6)
+
+    try:
+        with pytest.raises(ModerationExecutionError, match="worker_crashed"):
+            await execution.run_moderation_async(call, metadata=metadata)
+        assert await asyncio.to_thread(persist_entered.wait, 1)
+        assert execution._active == 0
+        assert await execution.run_moderation_async(lambda: "ok", metadata=FailureMetadata("evaluate", "input", 2)) == "ok"
+        release_persist.set()
+        async with asyncio.timeout(2):
+            while incidents._report_thread and incidents._report_thread.is_alive():
+                await asyncio.sleep(0.005)
+        assert io_threads == ["moderation-incident"]
+        assert metrics.count("moderation_execution_failures_total") == 1
+        assert incident_store.list_items()["total"] == 1
+    finally:
+        release_persist.set()
+        async with asyncio.timeout(2):
+            while execution._active or (incidents._report_thread and incidents._report_thread.is_alive()):
+                await asyncio.sleep(0.005)
+
+
+@pytest.mark.parametrize("boundary", ["moderation_service", "supervised_policy"])
+def test_direct_sync_boundaries_retain_inline_reporting(incident_store, monkeypatch, boundary):
+    from unittest.mock import Mock
+
+    from tldw_Server_API.app.core.exception_types import ModerationExecutionError
+    from tldw_Server_API.app.core.Moderation import execution_incidents as incidents
+    from tldw_Server_API.app.core.Moderation import execution_runner
+    from tldw_Server_API.app.core.Moderation.execution_models import RegexRuleSnapshot
+    from tldw_Server_API.app.core.Moderation.supervised_policy import SupervisedPolicyEngine
+    from tldw_Server_API.tests.unit.test_moderation_execution_service import make_policy, make_service
+
+    io_threads = []
+    persist = incidents._persist_failure
+
+    def record_persist(*args, **kwargs):
+        io_threads.append(threading.current_thread().name)
+        return persist(*args, **kwargs)
+
+    failing_runner = Mock()
+    failing_runner.execute.side_effect = ModerationExecutionError("worker_crashed")
+    monkeypatch.setattr(execution_runner, "get_execution_runner", lambda: failing_runner)
+    monkeypatch.setattr(incidents, "_persist_failure", record_persist)
+
+    if boundary == "moderation_service":
+        with pytest.raises(ModerationExecutionError, match="worker_crashed"):
+            make_service().evaluate_action("secret", make_policy(), "input")
+    else:
+        rules = [RegexRuleSnapshot(pattern="secret", flags=0, action="block", phase="input")]
+        with pytest.raises(ModerationExecutionError, match="worker_crashed"):
+            SupervisedPolicyEngine._execute_supervised_batch("secret", rules, "input")
+
+    assert io_threads == [threading.current_thread().name]
+    assert incident_store.list_items()["total"] == 1

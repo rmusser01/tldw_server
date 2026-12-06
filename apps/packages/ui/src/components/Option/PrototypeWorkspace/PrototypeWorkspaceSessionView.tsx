@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { usePrototypePrivateLinkExchange } from "@/hooks/useSharing"
 import {
@@ -6,7 +6,7 @@ import {
   useCreateCollaboratorBranchSession,
   useCreatePromotionRequest
 } from "@/hooks/usePrototypeWorkspaces"
-import { getStructuredApiErrorDetail } from "@/services/tldw/api-error"
+import { ApiError, getStructuredApiErrorDetail } from "@/services/tldw/api-error"
 import { usePrototypeWorkspaceStore } from "@/store/prototype-workspace"
 import type { PrototypeWorkspaceDetail } from "@/types/prototype-workspace"
 
@@ -14,7 +14,6 @@ interface PrototypeWorkspaceSessionViewProps {
   prototypeWorkspaceId?: string | null
   sessionToken?: string | null
   shareToken?: string | null
-  initialPassword?: string | null
   workspace?: PrototypeWorkspaceDetail | null
 }
 
@@ -84,7 +83,6 @@ export const PrototypeWorkspaceSessionView = ({
   prototypeWorkspaceId,
   sessionToken,
   shareToken,
-  initialPassword,
   workspace
 }: PrototypeWorkspaceSessionViewProps) => {
   const navigate = useNavigate()
@@ -114,7 +112,17 @@ export const PrototypeWorkspaceSessionView = ({
   )
 
   const [displayName, setDisplayName] = useState("Stakeholder")
-  const [password, setPassword] = useState(initialPassword ?? "")
+  const [handoff, setHandoff] = useState(() => {
+    const pending = usePrototypeWorkspaceStore.getState().sharePasswordHandoff
+    return pending && pending.token === shareToken ? pending : null
+  })
+  const [password, setPassword] = useState(handoff?.password ?? "")
+  const active = useRef(true)
+  useEffect(() => {
+    active.current = true
+    usePrototypeWorkspaceStore.setState({ sharePasswordHandoff: null })
+    return () => { active.current = false }
+  }, [shareToken])
   const [candidateSnapshotId, setCandidateSnapshotId] = useState("")
   const [requestReason, setRequestReason] = useState("")
 
@@ -190,11 +198,24 @@ export const PrototypeWorkspaceSessionView = ({
     if (!shareToken) {
       return
     }
-    const result = await exchangeLink.mutateAsync({
-      token: shareToken,
-      display_name: displayName,
-      password: password || undefined
-    })
+    let result
+    try {
+      result = await exchangeLink.mutateAsync({
+        token: shareToken,
+        display_name: displayName,
+        password: password || undefined,
+        ...(handoff && { sharingBase: handoff.sharingBase })
+      })
+    } catch (error) {
+      if (active.current && error instanceof ApiError && error.errorCode === "share_server_changed") {
+        setPassword("")
+        setHandoff(null)
+      }
+      return
+    }
+    if (!active.current) return
+    setPassword("")
+    setHandoff(null)
     setCollaboratorEntry({
       collaboratorWorkspaceId: null,
       collaboratorSessionToken: result.session_token,

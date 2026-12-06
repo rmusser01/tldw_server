@@ -347,6 +347,8 @@ async def test_streaming_tool_autoexec_rejects_multi_choice_fallback_args_before
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fallback_provider_called = False
+    check_budget = Mock(wraps=chat_service._check_fallback_prompt_cost)
+    monkeypatch.setattr(chat_service, "_check_fallback_prompt_cost", check_budget)
 
     def fake_fallback_call(**_kwargs):
         nonlocal fallback_provider_called
@@ -386,6 +388,7 @@ async def test_streaming_tool_autoexec_rejects_multi_choice_fallback_args_before
     chunks = await _collect_sse_chunks(response)
 
     assert fallback_provider_called is False
+    check_budget.assert_called_once()
     assert provider_manager.failures == [("openai", "SanitizedProviderStreamError")]
     assert "unsupported_multi_choice_tool_autoexec" in "".join(chunks)
 
@@ -396,6 +399,8 @@ async def test_streaming_tool_autoexec_rejects_multi_choice_queued_fallback_args
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fallback_provider_called = False
+    check_budget = Mock(wraps=chat_service._check_fallback_prompt_cost)
+    monkeypatch.setattr(chat_service, "_check_fallback_prompt_cost", check_budget)
 
     def fake_fallback_call(**_kwargs):
         nonlocal fallback_provider_called
@@ -461,6 +466,7 @@ async def test_streaming_tool_autoexec_rejects_multi_choice_queued_fallback_args
     chunks = await _collect_sse_chunks(response)
 
     assert fallback_provider_called is False
+    check_budget.assert_not_called()
     assert provider_manager.failures == [("openai", "SanitizedProviderStreamError")]
     assert "unsupported_multi_choice_tool_autoexec" in "".join(chunks)
 

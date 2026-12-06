@@ -1099,6 +1099,7 @@ class SessionManager:
         expires_at_override: Optional[datetime] = None,
         refresh_expires_at_override: Optional[datetime] = None,
         alert_new_sign_in: bool = False,
+        credential_checked_at: Optional[int] = None,
     ) -> dict[str, Any]:
         """
         Create a new session for a user
@@ -1113,6 +1114,8 @@ class SessionManager:
             expires_at_override: Optional override for access token expiry
             refresh_expires_at_override: Optional override for refresh token expiry
             alert_new_sign_in: Write a new-sign-in inbox alert (best-effort, off the request path)
+            credential_checked_at: Whole second at which the sign-in read the account; the insert raises
+                ``StaleCredentialError`` when it is before ``credentials_valid_after`` (None: no time check)
 
         Returns:
             Session information dictionary
@@ -1165,6 +1168,7 @@ class SessionManager:
                 access_jti=access_jti,
                 refresh_jti=refresh_jti,
                 max_live_sessions=self.settings.MAX_SESSIONS_PER_USER,
+                credential_checked_at=credential_checked_at,
             )
             if evicted:
                 # Evicted session:<hash> cache keys lapse on their TTL; validation re-reads is_active.

@@ -28,7 +28,8 @@ import { formatRelativeTime } from "@/utils/dateFormatters"
 import { StatusTag } from "../shared"
 import {
   isWatchlistRunSuccessful,
-  normalizeWatchlistRunStatus
+  normalizeWatchlistRunStatus,
+  toBackendRunStatus
 } from "../shared/runStatus"
 import { RunDetailDrawer } from "./RunDetailDrawer"
 import { Download, Square } from "lucide-react"
@@ -156,7 +157,7 @@ export const RunsTab: React.FC = () => {
   const pagination = { page: runsPage, size: runsPageSize }
   const status = runsStatusFilter || undefined
   const watchlistId = selectedWatchlistId ?? undefined
-  const globalParams = { ...pagination, watchlist_id: watchlistId, q: status }
+  const globalParams = { ...pagination, watchlist_id: watchlistId, q: toBackendRunStatus(status) }
   const runsParams = runsJobFilter ? { ...pagination, job_id: runsJobFilter, status } : globalParams
   const runsQuery = useWatchlistsQuery<RunsPage>("runs", runsParams, async ({ signal }) => {
     if (!runsJobFilter) return fetchWatchlistRuns(globalParams, signal)
@@ -762,6 +763,7 @@ export const RunsTab: React.FC = () => {
     { value: "pending", label: getRunStatusLabel("pending") },
     { value: "running", label: getRunStatusLabel("running") },
     { value: "completed", label: getRunStatusLabel("completed") },
+    { value: "partial", label: getRunStatusLabel("partial") },
     { value: "failed", label: getRunStatusLabel("failed") },
     { value: "cancelled", label: getRunStatusLabel("cancelled") }
   ]), [getRunStatusLabel])
@@ -809,16 +811,10 @@ export const RunsTab: React.FC = () => {
       failedCount: failedRuns.length,
       stalledCount: stalledEvents.length,
       newestFailedRunId: newestFailedRun?.id ?? null,
-      description: t(
-        "watchlists:runs.attention.description",
-        "{{failed}} failed run{{failedPlural}} and {{stalled}} stalled run{{stalledPlural}} need review.",
-        {
-          failed: failedRuns.length,
-          failedPlural: failedRuns.length === 1 ? "" : "s",
-          stalled: stalledEvents.length,
-          stalledPlural: stalledEvents.length === 1 ? "" : "s"
-        }
-      ),
+      description: [
+        failedRuns.length > 0 && t("watchlists:runs.attention.failed", "{{count}} failed.", { count: failedRuns.length }),
+        stalledEvents.length > 0 && t("watchlists:runs.attention.stalled", "{{count}} stalled.", { count: stalledEvents.length })
+      ].filter(Boolean).join(" "),
       hint: failedHint || fallbackHint
     }
   }, [runs, t])
@@ -950,7 +946,7 @@ export const RunsTab: React.FC = () => {
         )
       })}
       <div className="text-xs text-text-subtle">
-        {t("watchlists:runs.totalItems", "{{total}} runs", { total: runsTotal })}
+        {t("watchlists:runs.totalItems", "{{total}} runs", { total: runsTotal, count: runsTotal })}
       </div>
       {runsTotal > runsPageSize && (
         <Pagination
@@ -958,7 +954,7 @@ export const RunsTab: React.FC = () => {
           pageSize={runsPageSize}
           total={runsTotal}
           showSizeChanger
-          showTotal={(total) => t("watchlists:runs.totalItems", "{{total}} runs", { total })}
+          showTotal={(total) => t("watchlists:runs.totalItems", "{{total}} runs", { total, count: total })}
           onChange={(page, pageSize) => {
             setRunsPage(page)
             if (pageSize !== runsPageSize) {
@@ -1036,11 +1032,6 @@ export const RunsTab: React.FC = () => {
                 options={statusOptions}
               />
             </>
-          )}
-          {!showAdvancedFilters && (
-            <span className="text-xs text-text-subtle">
-              {t("watchlists:runs.metricsHint", "Showing core columns. Use advanced mode for run metrics.")}
-            </span>
           )}
         </div>
         <div
@@ -1122,7 +1113,7 @@ export const RunsTab: React.FC = () => {
       {runsAttention && (
         <Alert
           variant="warning"
-          title={t("watchlists:runs.attention.title", "Reliability attention required")}
+          title={t("watchlists:runs.attention.title", "Some runs need attention")}
           action={runsAttention.newestFailedRunId != null
             ? {
                 label: t("watchlists:runs.attention.viewFailedRun", "View newest failed run"),
@@ -1169,7 +1160,7 @@ export const RunsTab: React.FC = () => {
             total: runsTotal,
             showSizeChanger: true,
             showTotal: (total) =>
-              t("watchlists:runs.totalItems", "{{total}} runs", { total }),
+              t("watchlists:runs.totalItems", "{{total}} runs", { total, count: total }),
             onChange: (page, pageSize) => {
               setRunsPage(page)
               if (pageSize !== runsPageSize) {
@@ -1185,6 +1176,7 @@ export const RunsTab: React.FC = () => {
       {/* Run Detail Drawer */}
       <RunDetailDrawer
         runId={selectedRunId}
+        getMonitorName={getJobName}
         open={runDetailOpen}
         onClose={closeRunDetail}
       />

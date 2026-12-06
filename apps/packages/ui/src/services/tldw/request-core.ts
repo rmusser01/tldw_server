@@ -32,6 +32,7 @@ import {
 import { isPlaceholderApiKey } from "@/utils/api-key";
 import { formatErrorMessage } from "@/utils/format-error-message";
 import { isExplicitRequestCancellation } from "@/services/request-events";
+import { ACCOUNT_LOCKED_CODE } from "@/services/tldw/session-identity";
 
 export {
   isUnsafeMethod,
@@ -112,6 +113,8 @@ export type TldwCredentialContext = {
 type TldwRequestRuntime = {
   getConfig: () => Promise<TldwConfigLike>;
   refreshAuth?: (signal?: AbortSignal) => Promise<void>;
+  /** A signed-in multi-user request answered 423 account_locked. */
+  onAccountLocked?: () => Promise<void>;
   fetchFn?: typeof fetch;
   useRuntimeAuthOverride?: boolean;
   getAuthenticatedPrincipal?: (
@@ -1050,6 +1053,7 @@ const performTldwRequest = async (
           code: failure?.code,
           headers: failure?.headers,
           retryAfterMs: failure?.retryAfterMs,
+          data: (refreshError as { details?: unknown } | null)?.details,
         };
       }
       if (abortSignal?.aborted) {
@@ -1207,6 +1211,23 @@ const performTldwRequest = async (
     }
 
     if (!resp.ok) {
+      // Assumes a 423 account_locked names the caller. POST
+      // /api/v1/admin/impersonate/{user_id}/token answers it about another
+      // user; no shared-UI code calls that route today, so a future caller
+      // must send noAuth or handle the 423 itself. No refresh, retry or
+      // navigation here: the shell navigates on tldw:config-updated.
+      if (
+        resp.status === 423 &&
+        !shouldSkipAuth &&
+        !hostedMode &&
+        cfg?.authMode === "multi-user" &&
+        data?.detail?.code === ACCOUNT_LOCKED_CODE &&
+        runtime.onAccountLocked
+      ) {
+        // A failed hook is dropped: this request still returns its 423, and
+        // the shell's next check gets a 423 of its own that calls it again.
+        await runtime.onAccountLocked().catch(() => undefined);
+      }
       let detail: unknown = undefined;
       if (typeof data === "object" && data) {
         const raw = data.detail ?? data.error ?? data.message;

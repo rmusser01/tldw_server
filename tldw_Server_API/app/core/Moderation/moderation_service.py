@@ -36,6 +36,7 @@ from tldw_Server_API.app.core.Moderation.execution_models import (
     BaseOperation,
     ExecutionBounds,
     ExecutionScope,
+    FailureMetadata,
     Operation,
     OutputBudget,
     execution_scope,
@@ -685,17 +686,30 @@ class ModerationService:
     @contextlib.contextmanager
     def _execution_boundary(self, operation: Operation, text: str | Sequence[str], phase: str | None) -> Iterator[ExecutionScope]:
         """Keep overrides and nested batches inside one reporting/deadline scope."""
-        from tldw_Server_API.app.core.Moderation.execution_incidents import report_execution_failure
+        from tldw_Server_API.app.core.Moderation.async_execution import is_in_moderation_offload
+        from tldw_Server_API.app.core.Moderation.execution_incidents import (
+            report_execution_failure,
+            report_execution_failure_background,
+        )
 
         with execution_scope() as scope:
             try:
                 yield scope
             except ModerationExecutionError as error:
                 try:
-                    report_execution_failure(
-                        error, operation=operation, phase=phase, scope=scope,
-                        input_chars=len(text) if isinstance(text, str) else sum(len(item) for item in text if isinstance(item, str)),
+                    input_chars = (
+                        len(text) if isinstance(text, str) else sum(len(item) for item in text if isinstance(item, str))
                     )
+                    if is_in_moderation_offload():
+                        report_execution_failure_background(
+                            error,
+                            metadata=FailureMetadata(operation, phase, input_chars),
+                            scope=scope,
+                        )
+                    else:
+                        report_execution_failure(
+                            error, operation=operation, phase=phase, scope=scope, input_chars=input_chars,
+                        )
                 except Exception:  # noqa: BLE001 - reporting must never replace enforcement.
                     with contextlib.suppress(Exception):
                         logger.warning("Moderation failure reporting unavailable")

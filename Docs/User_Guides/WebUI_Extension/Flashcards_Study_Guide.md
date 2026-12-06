@@ -30,6 +30,10 @@ Why the 8 KB field limit did not increase:
 5. Use `Manage` when you want to inspect queue state on expanded cards or document rows while cleaning up a deck.
 6. Repeat daily. The scheduler adjusts next due dates from your ratings.
 
+If two clients rate the same card, both accepted reviews appear in history and the scheduler applies them in order. Finishing a study session includes reviews already committed and freezes its counts and last activity time. A later submission for that completed session is rejected.
+
+Card edits, scheduling resets and deletes that supply an outdated version report a conflict. Reload the card before retrying so that its current text, tags and schedule are available.
+
 ## Create a Study Pack from Media
 
 1. In Flashcards, open **Import / Export** and select **Create cards**. Then choose **Create study pack** in the **Study packs** card.
@@ -68,7 +72,7 @@ Important behavior:
 
 ## Study Assistant Conflict Recovery
 
-The flashcard study assistant and quiz remediation assistant now recover cleanly if the same thread changes in another tab or client.
+The flashcard study assistant and quiz remediation assistant show the latest eight messages in conversation order. Each question and its generated reply are saved together. If saving fails, the thread keeps its previous messages and you can retry.
 
 What happens on a thread version conflict:
 
@@ -80,6 +84,14 @@ Retry labels:
 
 - Text questions use `Retry my message`.
 - Voice transcript fact-checks use `Retry transcript review`.
+
+## Review Session History
+
+Simultaneous first reviews in the same deck, all-decks or tag-filtered queue share one active session. A completed session stays in history. After 30 minutes of inactivity, the next review starts a new session.
+
+When upgrading older storage, the server combines reviews that were split across duplicate active sessions. The most recently active receipt holds the combined history and counts. Previously completed and abandoned sessions keep their own histories.
+
+For PostgreSQL installations with separate migration and runtime roles, drain old review writers, run the normal ChaCha schema initialization as the owner of the flashcard, review and session tables, then start the updated writers. Runtime roles can verify the installed index with read-only catalog access.
 
 ## Quiz Remediation Conversion State
 
@@ -294,6 +306,12 @@ Current limits:
 - Each region must have a label before drafts can be generated.
 - The generation run is capped at 25 regions.
 - Existing occlusion cards do not reopen in the authoring surface yet; edit the resulting flashcards directly instead.
+
+### Downloading a large deck
+
+`GET /api/v1/flashcards/export` downloads every matching card as CSV, JSON, or APKG. The download uses a single snapshot, so edits made during an export appear in the next download. Deck, workspace, tag, and search filters apply to every row.
+
+The `flashcards.export` MCP tool returns CSV, TSV, or APKG as base64. Its default limit is 786,432 bytes for the complete JSON result, including base64 padding and response fields. Use the HTTP download when the tool reports that the result is too large. Operators who configure a different gateway result budget can set the flashcards module’s `max_export_result_bytes` to match.
 
 ### APKG Export
 

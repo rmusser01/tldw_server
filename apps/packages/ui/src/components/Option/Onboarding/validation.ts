@@ -1,7 +1,7 @@
 import type { InitialChatSetupAttempt } from "@/utils/settings-return"
 import type { TFunction } from "i18next"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
-import { tldwAuth } from "@/services/tldw/TldwAuth"
+import { tldwAuth, type PendingMfaLogin } from "@/services/tldw/TldwAuth"
 import {
   normalizeServerOrigin,
   type ApiKeyPersistence
@@ -170,10 +170,12 @@ export const categorizeConnectionError = (
 export const validateMultiUserAuth = async (
   username: string,
   password: string,
-  t: TFunction
+  t: TFunction,
+  confirmMfa?: (challenge: PendingMfaLogin) => Promise<boolean>
 ): Promise<ValidationResult> => {
   try {
-    await tldwAuth.login({ username, password })
+    const result = await tldwAuth.login({ username, password })
+    if (result?.mfa_required) return { success: await confirmMfa?.(result) ?? false }
     return { success: true }
   } catch (error: unknown) {
     const friendly = mapMultiUserLoginErrorMessage(t, error, "onboarding")

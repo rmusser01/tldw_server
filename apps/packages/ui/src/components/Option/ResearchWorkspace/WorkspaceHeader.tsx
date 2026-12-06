@@ -270,7 +270,7 @@ const getDefaultAssistantDegradedReasonCopy = (
     case "permission_denied":
       return {
         key: "playground:workspace.defaultAssistantDegraded.permissionDenied",
-        fallback: "Permission denied"
+        fallback: getDesignSystemState("permission_denied").label
       }
     case "invalid_default":
       return {
@@ -285,7 +285,7 @@ const getDefaultAssistantDegradedReasonCopy = (
     default:
       return {
         key: "playground:workspace.defaultAssistantDegraded.unavailable",
-        fallback: "Unavailable"
+        fallback: getDesignSystemState("unavailable").label
       }
   }
 }
@@ -1588,7 +1588,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
             messageApi.destroy(undoMessageKey)
           }}
         >
-          {t("common:undo", "Undo")}
+          {t("common:undo.action", "Undo")}
         </button>
       )
     }
@@ -1700,7 +1700,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
                 messageApi.destroy(undoMessageKey)
               }}
             >
-              {t("common:undo", "Undo")}
+              {t("common:undo.action", "Undo")}
             </Button>
           )
         }

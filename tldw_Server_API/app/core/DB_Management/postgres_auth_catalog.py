@@ -264,6 +264,7 @@ _STARTUP_COLUMNS = {
     },
     "retention_policy_overrides": {"policy_key", "days", "updated_at"},
     "password_history": {"id", "user_id", "password_hash", "created_at"},
+    "password_reset_tokens": {"id", "user_id", "token_hash", "expires_at", "used_at", "ip_address", "created_at"},
     "registration_codes": _RBAC_COLUMNS["registration_codes"]
     | {"description", "allowed_email_domain", "org_id", "org_role", "team_id"},
     "rbac_role_rate_limits": {"role_id", "resource", "limit_per_min", "burst"},
@@ -308,6 +309,7 @@ _STARTUP_INDEXES = {
     "idx_sessions_expires_at": "sessions",
     "idx_sessions_access_jti": "sessions",
     "idx_password_history_user_created_at": "password_history",  # nosec B105 -- canonical table name, not a credential.
+    "idx_reset_tokens_user": "password_reset_tokens",  # nosec B105 -- canonical table name, not a credential.
     "idx_org_invites_code": "org_invites",
     "idx_org_invites_org_active": "org_invites",
     "idx_org_invites_expires": "org_invites",
@@ -319,6 +321,7 @@ _STARTUP_NOT_NULL = {
     "audit_logs": {"action"},
     "retention_policy_overrides": {"days"},
     "password_history": {"user_id", "password_hash"},
+    "password_reset_tokens": {"user_id", "expires_at"},
     "org_invites": {"code", "org_id", "expires_at"},
     "org_invite_redemptions": {"invite_id", "user_id"},
 }
@@ -332,6 +335,7 @@ _STARTUP_DEFAULTS = {
     },
     "audit_logs": {"created_at": ("CURRENT_TIMESTAMP", "now()")},
     "password_history": {"created_at": ("CURRENT_TIMESTAMP", "now()")},
+    "password_reset_tokens": {"created_at": ("CURRENT_TIMESTAMP", "now()")},
     "org_invites": {
         "is_active": ("TRUE",),
         "uses_count": ("0",),
@@ -339,7 +343,14 @@ _STARTUP_DEFAULTS = {
     },
     "org_invite_redemptions": {"redeemed_at": ("CURRENT_TIMESTAMP", "now()")},
 }
-_STARTUP_GENERATED_IDS = {"sessions", "audit_logs", "password_history", "org_invites", "org_invite_redemptions"}
+_STARTUP_GENERATED_IDS = {
+    "sessions",
+    "audit_logs",
+    "password_history",
+    "password_reset_tokens",
+    "org_invites",
+    "org_invite_redemptions",
+}
 _COLUMNS_SQL = """
 SELECT relation.relname AS table_name, attribute.attname AS column_name, column_type.typname AS data_type,
        attribute.attnotnull AS not_null, pg_get_expr(default_info.adbin, default_info.adrelid) AS default_expression,
@@ -414,6 +425,7 @@ _UNIQUE_KEYS = {
     "permissions": {("name",)},
     "registration_codes": {("code",)},
     "audio_studio_media_tickets": {("token_hash",)},
+    "password_reset_tokens": {("token_hash",)},
 }
 _FOREIGN_KEYS = {
     "user_provider_secrets": {(("user_id",), "users", ("id",), "c")},
@@ -429,6 +441,7 @@ _FOREIGN_KEYS = {
     "sessions": {(("user_id",), "users", ("id",), "c")},
     "audit_logs": {(("user_id",), "users", ("id",), "n")},
     "password_history": {(("user_id",), "users", ("id",), "c")},
+    "password_reset_tokens": {(("user_id",), "users", ("id",), "c")},
     "rbac_role_rate_limits": {(("role_id",), "roles", ("id",), "c")},
     "rbac_user_rate_limits": {(("user_id",), "users", ("id",), "c")},
     "org_invites": {
@@ -484,6 +497,7 @@ _INDEX_COLUMNS = {
     "idx_sessions_expires_at": ("expires_at",),
     "idx_sessions_access_jti": ("access_jti",),
     "idx_password_history_user_created_at": ("user_id", "created_at", "id"),
+    "idx_reset_tokens_user": ("user_id",),
     "idx_org_invites_code": ("code",),
     "idx_org_invites_org_active": ("org_id", "is_active"),
     "idx_org_invites_expires": ("expires_at",),

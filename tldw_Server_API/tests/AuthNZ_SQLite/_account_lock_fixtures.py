@@ -3,31 +3,15 @@
 from __future__ import annotations
 
 import re
-import sqlite3
 
+import pyotp
 import pytest
 
 from tldw_Server_API.app.core.AuthNZ import email_service
 from tldw_Server_API.app.core.AuthNZ.account_lock import ACCOUNT_LOCK_REVOKE_REASON, clear_lock, set_lock
-from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
-from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
-
-
-async def repair_reset_tokens_table() -> None:
-    """Rebuild ``password_reset_tokens`` as migration 011 defines it.
-
-    Pre-existing bug, not the lock's: the packaged SQLite schema creates the table with ``token``, and
-    migration 011's ``ADD COLUMN token_hash TEXT UNIQUE`` fails silently (SQLite cannot add a UNIQUE
-    column), so forgot-password and reset-password cannot store or find a token on a fresh SQLite database.
-    Fixing it, and deleting this helper, is TASK-15678.
-    """
-    with sqlite3.connect((await get_db_pool()).db_path) as conn:
-        conn.execute("DROP TABLE password_reset_tokens")
-        conn.execute(
-            "CREATE TABLE password_reset_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, "
-            "token_hash TEXT UNIQUE, expires_at TIMESTAMP NOT NULL, used_at TIMESTAMP, ip_address TEXT, "
-            "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE)"
-        )
+from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager, get_session_manager
+from tldw_Server_API.app.core.config import settings as app_settings
+from tldw_Server_API.app.core.DB_Management import DB_Manager
 
 
 async def lock_user(user_id: int) -> None:
@@ -39,6 +23,50 @@ async def lock_user(user_id: int) -> None:
 async def unlock_user(user_id: int) -> None:
     """Unlock the account; returns once every token minted before it is older than credentials_valid_after."""
     assert await clear_lock(user_id) is not None, "the account was not locked"
+
+
+async def enable_mfa_for(user_id: int, monkeypatch) -> str:
+    """Turn TOTP on for the user, with the one backup code ``backup-code-1``; returns the TOTP secret.
+
+    A test that signs in over HTTP turns it off again with ``disable_mfa_for``. Nothing resets the process's MFA
+    service between tests: it stays bound to this test's database file, and the next test's password sign-in
+    reads the user with the same id there. Left on, MFA would answer that sign-in with a challenge.
+    """
+    from tldw_Server_API.app.core.AuthNZ import mfa_service as mfa_module
+
+    monkeypatch.setattr(mfa_module, "_mfa_service", None)  # a previous test's would hold another database
+    secret = pyotp.random_base32()
+    service = mfa_module.get_mfa_service()
+    await service.initialize()
+    assert await service.enable_mfa(user_id, secret, ["backup-code-1"])
+    return secret
+
+
+async def disable_mfa_for(user_id: int) -> None:
+    """Turn MFA off for the user, whatever state it is in."""
+    from datetime import datetime, timezone
+
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+    from tldw_Server_API.app.core.AuthNZ.repos.mfa_repo import AuthnzMfaRepo
+
+    await AuthnzMfaRepo(await get_db_pool()).clear_mfa_config(user_id=user_id, updated_at=datetime.now(timezone.utc))
+
+
+def take_back_before_the_next_session(monkeypatch, user_id: int, address: str) -> list:
+    """Make the next session insert wait for a whole take-back to ``address``; the list gets its result.
+
+    The sign-in has already read the account and verified its credential when the take-back runs.
+    """
+    real_create_session = SessionManager.create_session
+    took_back: list = []
+
+    async def _take_back_first(self, *args, **kwargs):
+        if not took_back:
+            took_back.append(await clear_lock(user_id, take_back=address))
+        return await real_create_session(self, *args, **kwargs)
+
+    monkeypatch.setattr(SessionManager, "create_session", _take_back_first)
+    return took_back
 
 
 def assert_locked(response) -> None:
@@ -68,3 +96,25 @@ def unlock_token_from(outbox: list[tuple[str, str]], address: str) -> str:
     """The ``token=`` value of the unlock link mailed to ``address``."""
     body = next(text for to, text in outbox if to == address)
     return re.search(r"token=([\w.\-]+)", body).group(1)
+
+
+@pytest.fixture(autouse=True)
+def take_back_stores_in_tmp(tmp_path, monkeypatch):
+    """Point every store a take-back sweep can open at ``tmp_path`` (TASK-15683).
+
+    Without it a take-back in a test would open the developer's own ACP, Jobs and workflows databases. The content
+    backend resolves to none, so the workflows store is a SQLite file here also on a machine whose environment
+    names a PostgreSQL content database (the sweep cancels runs and deletes retry rows by user id).
+    """
+    monkeypatch.delenv("TLDW_CONTENT_DB_BACKEND", raising=False)  # the notification store reads it itself
+    monkeypatch.setattr(DB_Manager, "get_content_backend_instance", lambda: None)
+    monkeypatch.setattr(DB_Manager, "_ensure_content_backend_loaded", lambda: None)
+    base = tmp_path / "user_databases"
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(base))
+    monkeypatch.setitem(app_settings, "USER_DB_BASE_DIR", str(base))
+    monkeypatch.setenv("ACP_SESSIONS_DB_PATH", str(tmp_path / "acp_sessions.db"))
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "jobs.db"))
+    monkeypatch.delenv("JOBS_DB_URL", raising=False)
+    monkeypatch.delenv("WORKFLOWS_SCHEDULER_DATABASE_URL", raising=False)
+    monkeypatch.delenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", raising=False)
+    monkeypatch.setattr(DB_Manager, "single_user_workflows_path", str(tmp_path / "workflows.db"))

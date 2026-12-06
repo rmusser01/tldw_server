@@ -1387,79 +1387,9 @@ async def test_setup_mfa_accepts_dict_current_user(monkeypatch):
     assert auth._mfa_setup_cache_key(7) in sm.cached
 
 
-@pytest.mark.asyncio
-async def test_verify_mfa_setup_succeeds_when_email_send_fails(monkeypatch):
-    monkeypatch.setenv("AUTH_MODE", "multi_user")
-    monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
-    reset_settings()
-
-    import tldw_Server_API.app.api.v1.endpoints.auth as auth
-
-    async def _fake_mfa_supported() -> bool:
-        return True
-
-    class _StubMFA:
-        def verify_totp(self, _secret: str, _token: str) -> bool:
-            return True
-
-        async def enable_mfa(self, user_id: int, secret: str, backup_codes: list[str]) -> bool:
-            return bool(user_id and secret and backup_codes)
-
-    class _StubSessionManager:
-        def __init__(self):
-            self.redis_client = object()
-            self.deleted = []
-            self.values = {
-                auth._mfa_setup_cache_key(9): json.dumps(
-                    {"secret": "SECRET", "backup_codes": ["b1", "b2"]}
-                )
-            }
-
-        async def initialize(self):
-            return None
-
-        async def get_ephemeral_value(self, key: str):
-            return self.values.get(key)
-
-        async def delete_ephemeral_value(self, key: str):
-            self.deleted.append(key)
-
-    class _FailingEmail:
-        async def send_mfa_enabled_email(self, **kwargs):
-            raise RuntimeError("mail provider unavailable")
-
-    monkeypatch.setattr(auth, "_is_mfa_backend_supported", _fake_mfa_supported)
-    monkeypatch.setattr(auth, "_get_mfa_service", lambda: _StubMFA())
-    monkeypatch.setattr(auth, "_get_email_service", lambda: _FailingEmail())
-
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "path": "/api/v1/auth/mfa/verify",
-        "headers": [],
-        "client": ("203.0.113.10", 1234),
-        "scheme": "http",
-        "query_string": b"",
-        "server": ("testserver", 80),
-    }
-    request = Request(scope)
-    sm = _StubSessionManager()
-    out = await auth.verify_mfa_setup(
-        data=auth.MFAVerifyRequest(token="123456"),
-        request=request,
-        current_user={
-            "id": 9,
-            "username": "dictmfa",
-            "email": "dictmfa@example.com",
-            "is_active": True,
-            "is_verified": True,
-        },
-        session_manager=sm,
-    )
-
-    assert "enabled" in out.get("message", "").lower()
-    assert out.get("backup_codes") == ["b1", "b2"]
-    assert auth._mfa_setup_cache_key(9) in sm.deleted
+# The mail-failure case of /auth/mfa/verify is tested over HTTP on a real database since the route checks the
+# password on a transaction (TASK-15680): tests/AuthNZ_SQLite/test_mfa_login_sqlite.py,
+# test_turning_mfa_on_succeeds_when_the_mail_fails.
 
 
 @pytest.mark.asyncio

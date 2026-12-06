@@ -52,6 +52,22 @@ const expectedScopeFields = {
 }
 
 describe("TldwApiClient captured request scope", () => {
+  it("requests system statistics on the captured admin connection", async () => {
+    const options = {
+      configSnapshot: requestScope.config,
+      abortSignal: new AbortController().signal,
+      timeoutMs: 10_000
+    }
+
+    await new TldwApiClient().getSystemStats(options)
+
+    expect(mocks.bgRequest).toHaveBeenCalledWith({
+      path: "/api/v1/admin/stats",
+      method: "GET",
+      ...options
+    })
+  })
+
   it("pins document chat listing, attachment and native writes to the verified account and Media UUID", async () => {
     const client = new TldwApiClient()
     const target = { mediaId: 12, mediaUuid: "b679f16d-b053-4f9d-9f39-a6153d2d3cab" }
@@ -631,7 +647,7 @@ it.each([
       ...expectedScopeFields,
       abortSignal: signal,
       body: request,
-      path: "/api/v1/chat/conversations/chat%2Fone/history/selection?scope_type=workspace&workspace_id=7&include_native_completion=true&include_reasoning_history_support=true"
+      path: "/api/v1/chat/conversations/chat%2Fone/history/selection?scope_type=workspace&workspace_id=7&include_native_completion=true&include_reasoning_history_support=true&include_existing_input_system_messages_support=true"
     })
     await capture("chat/one", request, {
       requestScope

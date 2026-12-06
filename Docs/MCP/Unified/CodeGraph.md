@@ -38,7 +38,7 @@ The pinned optional extra currently installs:
 - `tree-sitter-typescript>=0.23,<0.24`
 - `tree-sitter-java>=0.23,<0.24`
 - `tree-sitter-kotlin>=1.1,<1.2`
-- `tree-sitter-c-sharp>=0.23,<0.24`
+- `tree-sitter-c-sharp>=0.23,<0.25`
 - `tree-sitter-c>=0.24,<0.25`
 - `tree-sitter-cpp>=0.23,<0.24`
 
@@ -131,6 +131,8 @@ curl -H "Authorization: Bearer <token>" \
 ```
 
 Foreground runs are bounded by file count, total bytes, per-file size, and wall-clock time. If the workspace is too large for foreground execution, the result status is `index_too_large_for_foreground`. If the run exceeds the wall-clock cap after starting file work, the result status is `index_timed_out_for_foreground`.
+
+A `partial` run retains the last recorded graph for paths it could not inspect and for languages with missing parsers. The counters report skipped work, and the error summary lists filesystem failures. An incomplete directory scan defers deletion until a successful scan. A binary or oversized source appears in `codegraph.files` with status `binary` or `too_large` and zero symbols. A later sync indexes it again when it becomes eligible.
 
 ## Jobs-Backed Indexing
 

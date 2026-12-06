@@ -41,6 +41,59 @@ def _make_payload(**overrides):
     return base
 
 
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
+def test_timeline_provider_receives_timestamped_text_without_image_bytes(
+    authenticated_client, mock_chacha_db, monkeypatch, stream
+):
+    from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import DEFAULT_CHARACTER_NAME
+    from tldw_Server_API.app.core.Chat import document_generator
+
+    character = mock_chacha_db.get_character_card_by_name(DEFAULT_CHARACTER_NAME)
+    conversation_id = mock_chacha_db.add_conversation({"character_id": character["id"], "title": "Timeline"})
+    mock_chacha_db.add_message({
+        "conversation_id": conversation_id,
+        "sender": "user",
+        "timestamp": "2040-06-18T14:30:20.125+02:00",
+        "content": "We met at the station.",
+        "images": [{"data": b"avatar" * 2000, "mime": "image/png"}],
+    })
+    mock_chacha_db.add_message({
+        "conversation_id": conversation_id,
+        "sender": "Riley",
+        "timestamp": "2040-06-19T09:15:00Z",
+        "images": [{"data": b"portrait", "mime": "image/png"}],
+    })
+
+    async def stream_reply():
+        yield 'data: {"choices":[{"delta":{"content":"Generated timeline"}}]}\n\n'
+        yield "data: [DONE]\n\n"
+
+    requests = []
+
+    def offline_provider(**kwargs):
+        requests.append(kwargs)
+        return stream_reply() if kwargs["stream"] else "Generated timeline"
+
+    monkeypatch.setattr(document_generator, "chat_api_call", offline_provider)
+    response = authenticated_client.post(
+        "/api/v1/chat/documents/generate",
+        json=_make_payload(
+            conversation_id=conversation_id, document_type="timeline", provider="ollama", model="test-model",
+            stream=stream, specific_message="Focus on the station.",
+        ),
+    )
+    assert response.status_code == 200, response.text
+    assert "Generated timeline" in response.text
+    request, = requests
+    assert request["stream"] is stream
+    context = request["messages_payload"][0]["content"].split("Conversation Context:\n", 1)[1]
+    assert "[2040-06-18T14:30:20.125+02:00] USER: We met at the station." in context
+    assert "[2040-06-19T09:15:00Z] ASSISTANT: [Image attachment]" in context
+    assert "Focus on the station." in context
+    assert "data:image" not in context and "'image_url'" not in context
+    assert len(context) <= 8000
+
+
 def _direct_request() -> Request:
     return Request({"type": "http", "method": "POST", "path": "/documents/generate", "headers": []})
 
@@ -786,7 +839,7 @@ async def test_document_stream_does_not_send_an_unrequested_usage_chunk(monkeypa
     persisted = []
     content = 'data: {"choices":[{"index":0,"delta":{"content":"Doc"}}],"usage":null}'
     usage_chunk = 'data: {"choices":[],"usage":{"prompt_tokens":9,"completion_tokens":1,"total_tokens":10}}'
-    # Not OpenAI's usage chunk, so each one passes as before.
+    # Plain SSE data is text. Incomplete envelopes and empty choices have no assistant delta.
     others = ["data: plain text", 'data: {"choices": [], "usage"', 'data: {"choices":[],"usage":null}']
 
     class StreamingService:
@@ -798,6 +851,7 @@ async def test_document_stream_does_not_send_an_unrequested_usage_chunk(monkeypa
 
         def record_streamed_document(self, **kwargs):
             persisted.append(kwargs["content"])
+            return 1
 
     _install_direct_document_runtime(monkeypatch, lifecycle)
     if stream_mode == "unified":
@@ -822,9 +876,10 @@ async def test_document_stream_does_not_send_an_unrequested_usage_chunk(monkeypa
     )
 
     assert '"prompt_tokens":9' not in wire
-    assert [line for line in (content, *others) if line not in wire] == []
+    assert "data: Doc\n\n" in wire and "data: plain text\n\n" in wire  # nosec B101
+    assert '"choices"' not in wire  # nosec B101
     (document,) = persisted
-    assert '"prompt_tokens":9' not in document
+    assert document == "Docplain text"  # nosec B101
 
 
 @pytest.mark.asyncio

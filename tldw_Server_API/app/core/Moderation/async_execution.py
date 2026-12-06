@@ -18,6 +18,12 @@ T = TypeVar("T")
 _lock = threading.Lock()
 _active = 0
 _closed = False
+_IN_MODERATION_OFFLOAD: contextvars.ContextVar[bool] = contextvars.ContextVar("moderation_in_offload", default=False)
+
+
+def is_in_moderation_offload() -> bool:
+    """Return True while running inside a moderation offload worker thread."""
+    return _IN_MODERATION_OFFLOAD.get()
 
 
 async def run_moderation_async(call: Callable[[], T], *, metadata: FailureMetadata) -> T:
@@ -89,6 +95,13 @@ async def _run_moderation_offload(call: Callable[[], T], *, scope: ExecutionScop
             else:
                 future.set_result(value)
 
+    def invoke() -> T:
+        token = _IN_MODERATION_OFFLOAD.set(True)
+        try:
+            return call()
+        finally:
+            _IN_MODERATION_OFFLOAD.reset(token)
+
     def run() -> None:
         global _active
         value, error = None, None
@@ -97,7 +110,7 @@ async def _run_moderation_offload(call: Callable[[], T], *, scope: ExecutionScop
                 raise asyncio.CancelledError
             if time.monotonic() >= scope.deadline:
                 raise ModerationExecutionError("deadline_exceeded")
-            value = context.run(call)
+            value = context.run(invoke)
         except BaseException as caught:  # noqa: BLE001 - transport preserves cancellation too.
             error = caught
         finally:

@@ -43,6 +43,8 @@ const interpolate = (template: string, values?: Record<string, unknown>) => {
   })
 }
 
+vi.mock("../../shared/AudioProviderNotice", () => ({ AudioProviderNotice: () => null }))
+
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: translationMock.t

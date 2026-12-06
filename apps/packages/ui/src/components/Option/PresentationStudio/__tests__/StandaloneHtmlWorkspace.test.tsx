@@ -158,6 +158,12 @@ const SECOND_EDIT_DIGEST = "71777a47ce4d4473a7c68a686b27278eddc0c8c4ae21d1bcd82c
 const THIRD_EDIT = "<!doctype html><title>Third pending local edit</title>"
 const EMPTY_DIGEST = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
+const findMonacoSource = () => waitFor(() => {
+  const input = screen.getByLabelText("HTML source")
+  expect(input).toHaveAttribute("data-workspace-monaco")
+  return input
+})
+
 const installSourceDigestSentinel = (sentinel: string) => {
   const observed: string[] = []
   const realDigest = crypto.subtle.digest.bind(crypto.subtle)
@@ -2415,28 +2421,97 @@ describe("StandaloneHtmlWorkspace", () => {
     }
   )
 
-  it("preserves a pending empty draft through same-scope reauthentication", async () => {
-    const { StandaloneHtmlWorkspace } = await loadWorkspace()
-    render(<StandaloneHtmlWorkspace presentationId="html-1" />)
-    const editor = await screen.findByLabelText("HTML source")
-    let resolveDigest: ((value: ArrayBuffer) => void) | null = null
-    vi.spyOn(crypto.subtle, "digest").mockReturnValueOnce(
-      new Promise<ArrayBuffer>((resolve) => { resolveDigest = resolve })
-    )
+  it.each(["Not saved", "Saved"] as const)(
+    "shows %s for a pending empty edit through same-scope reauthentication",
+    async (expectedStatus) => {
+      const emptyBase = expectedStatus === "Saved"
+      if (emptyBase) {
+        mocks.getPresentation.mockResolvedValueOnce(detail({
+          html_document: "",
+          html_sha256: EMPTY_DIGEST,
+          html_bytes: 0
+        }))
+      }
+      const { StandaloneHtmlWorkspace } = await loadWorkspace()
+      render(<StandaloneHtmlWorkspace presentationId="html-1" />)
+      const editor = await findMonacoSource()
+      if (emptyBase) {
+        fireEvent.change(editor, { target: { value: EDITED } })
+        await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled())
+      }
+      const emptyDigest = await crypto.subtle.digest("SHA-256", new Uint8Array())
+      let finishOriginal!: (digest: ArrayBuffer) => void
+      let finishResumed!: (digest: ArrayBuffer) => void
+      const digest = vi.spyOn(crypto.subtle, "digest")
+        .mockReturnValueOnce(new Promise<ArrayBuffer>((resolve) => { finishOriginal = resolve }))
+        .mockReturnValueOnce(new Promise<ArrayBuffer>((resolve) => { finishResumed = resolve }))
 
-    act(() => mocks.editorProps?.onChange?.(""))
-    expect(editor).toHaveValue("")
-    const scopeCalls = mocks.getCurrentUser.mock.calls.length
-    act(() => window.dispatchEvent(new Event("focus")))
+      fireEvent.change(editor, { target: { value: "" } })
+      expect(editor).toHaveValue("")
+      const scopeCalls = mocks.getCurrentUser.mock.calls.length
+      act(() => window.dispatchEvent(new Event("focus")))
 
-    expect(screen.queryByLabelText("HTML source")).not.toBeInTheDocument()
-    await waitFor(() => expect(mocks.getCurrentUser.mock.calls.length).toBeGreaterThan(scopeCalls))
-    expect(await screen.findByLabelText("HTML source")).toHaveValue("")
-    expect(screen.getByTestId("standalone-html-save-status")).toHaveTextContent("Not saved")
+      expect(screen.queryByLabelText("HTML source")).not.toBeInTheDocument()
+      await waitFor(() => expect(mocks.getCurrentUser.mock.calls.length).toBeGreaterThan(scopeCalls))
+      expect(await screen.findByLabelText("HTML source")).toHaveValue("")
+      await waitFor(() => expect(digest).toHaveBeenCalledTimes(2))
+      const status = screen.getByTestId("standalone-html-save-status")
+      const save = screen.getByRole("button", { name: "Save" })
+      expect(status.textContent).toBe(expectedStatus)
+      expect(save).toBeDisabled()
 
-    resolveDigest?.(new ArrayBuffer(32))
-    await act(async () => Promise.resolve())
-  })
+      await act(async () => finishOriginal(emptyDigest))
+      expect(save).toBeDisabled()
+      await act(async () => finishResumed(emptyDigest))
+      expect(status.textContent).toBe(expectedStatus)
+      expect(screen.getByLabelText("HTML source")).toHaveValue("")
+      if (emptyBase) {
+        expect(sessionStorage.length).toBe(0)
+        expect(save).toBeDisabled()
+      } else {
+        const stored = JSON.parse(sessionStorage.getItem(sessionStorage.key(0)!)!)
+        expect(stored.source).toBe("")
+        expect(save).toBeEnabled()
+      }
+      expect(mocks.saveStandaloneHtmlSource).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(["immediately", "after remount"] as const)(
+    "restores the last validated edit when its replacement fails validation %s after sign-in",
+    async (timing) => {
+      const { StandaloneHtmlWorkspace } = await loadWorkspace()
+      render(<StandaloneHtmlWorkspace presentationId="html-1" />)
+      const editor = await findMonacoSource()
+      fireEvent.change(editor, { target: { value: EDITED } })
+      await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled())
+
+      let rejectResumed!: (error: Error) => void
+      const digest = vi.spyOn(crypto.subtle, "digest")
+        .mockReturnValueOnce(new Promise<ArrayBuffer>(() => undefined))
+        .mockImplementationOnce(() => timing === "immediately"
+          ? Promise.reject(new Error("Digest failed"))
+          : new Promise<ArrayBuffer>((_, reject) => { rejectResumed = reject }))
+      fireEvent.change(editor, { target: { value: "" } })
+      act(() => window.dispatchEvent(new Event("focus")))
+      await waitFor(() => expect(digest).toHaveBeenCalledTimes(2))
+      if (timing === "after remount") {
+        expect(await screen.findByLabelText("HTML source")).toHaveValue("")
+        await act(async () => rejectResumed(new Error("Digest failed")))
+      }
+
+      expect(await screen.findByLabelText("HTML source")).toHaveValue(EDITED)
+      expect(screen.getByRole("alert")).toHaveTextContent("HTML source digest is unavailable")
+      expect(screen.getByTestId("standalone-html-save-status").textContent).toBe("Not saved")
+      const savedDraft = JSON.parse(sessionStorage.getItem(sessionStorage.key(0)!)!)
+      expect(savedDraft.source).toBe(EDITED)
+      expect(mocks.saveStandaloneHtmlSource).not.toHaveBeenCalled()
+
+      mocks.saveStandaloneHtmlSource.mockReturnValueOnce(new Promise(() => undefined))
+      fireEvent.click(screen.getByRole("button", { name: "Save" }))
+      expect(mocks.saveStandaloneHtmlSource).toHaveBeenCalledWith("html-1", EDITED, expect.anything())
+    }
+  )
 
   it("persists a divergent pending empty draft synchronously on pagehide", async () => {
     const { StandaloneHtmlWorkspace } = await loadWorkspace()

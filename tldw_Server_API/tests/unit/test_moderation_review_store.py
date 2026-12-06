@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
@@ -55,6 +57,45 @@ def test_review_store_creates_schema_and_idempotent_items(tmp_path):
         "moderation_review_decisions",
         "moderation_review_audit_events",
     }.issubset(tables)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("openers", [1, 4], ids=["single", "concurrent"])
+def test_populated_legacy_decisions_keep_history_and_support_new_undo(tmp_path, openers):
+    db_path = tmp_path / "moderation_review.db"
+    store = ModerationReviewStore(db_path)
+    item_id = store.upsert_item(_item_payload())["id"]
+    original = store.record_decision(item_id, action="approve", decided_by="reviewer", reason="original reason")
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DROP INDEX idx_moderation_review_decisions_undo_hash")
+        conn.execute("ALTER TABLE moderation_review_decisions DROP COLUMN undo_token_hash")
+        conn.execute("ALTER TABLE moderation_review_decisions DROP COLUMN undo_expires_at")
+
+    ready = Barrier(openers)
+
+    def open_store(_):
+        ready.wait(timeout=10)
+        return ModerationReviewStore(db_path)
+
+    with ThreadPoolExecutor(max_workers=openers) as threads:
+        stores = list(threads.map(open_store, range(openers)))
+    upgraded = stores[0]
+    historical, = upgraded.get_item(item_id, include_history=True)["decision_history"]
+    assert (historical["id"], historical["reason"], historical["undo_eligible"]) == (
+        original["id"], "original reason", False,
+    )
+    new = upgraded.record_decision(item_id, action="block", decided_by="reviewer")
+    assert upgraded.undo_decision(item_id, undo_token=new["undo_token"], actor_id="reviewer")["status"] == "approved"
+
+    for _ in range(2):
+        reopened = ModerationReviewStore(db_path)
+        history = reopened.get_item(item_id, include_history=True)["decision_history"]
+        assert {row["id"] for row in history} == {original["id"], new["id"]}
+        assert reopened.list_audit(item_id=item_id, limit=10)["events"][0]["action"] == "decision.undo"
+    with sqlite3.connect(db_path) as conn:
+        indexes = conn.execute("PRAGMA index_list(moderation_review_decisions)").fetchall()
+        undo_indexes = [index for index in indexes if index[1] == "idx_moderation_review_decisions_undo_hash"]
+        assert [(index[2], index[4]) for index in undo_indexes] == [(1, 1)]  # unique and partial
 
 
 @pytest.mark.unit

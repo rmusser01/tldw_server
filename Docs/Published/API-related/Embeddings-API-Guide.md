@@ -403,7 +403,7 @@ graph TB
 | Cohere | embed-english-v3.0 | 1024 | Fast | High | $$ |
 
 Note: Some commercial providers shown here may be planned or partially integrated; the OpenAI, HuggingFace, ONNX, and Local API paths are fully supported.
-Providers such as Cohere/Voyage/Google/Mistral appear in examples for illustration but may require additional wiring before use.
+Voyage and Mistral appear in the diagram and examples for illustration only: they are not implemented, and an embeddings request for either is refused with a 400 ("Provider '<name>' not implemented").
 
 ### Choosing a Provider
 

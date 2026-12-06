@@ -338,7 +338,7 @@ describe("WatchlistsPlaygroundPage run notifications", () => {
 
     config.onClick?.()
 
-    expect(mocks.state.setActiveTab).toHaveBeenCalledWith("items")
+    expect(mocks.state.setActiveTab).toHaveBeenCalledWith("runs")
     expect(mocks.openRunDetailMock).toHaveBeenCalledWith(12)
     expect(mocks.notificationDestroyMock).toHaveBeenCalledWith(config.key)
   })

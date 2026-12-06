@@ -1,6 +1,8 @@
 import { createWithEqualityFn } from "zustand/traditional"
+import type { VerifiedSharePassword } from "@/types/sharing"
 
 type PrototypeWorkspaceStoreState = {
+  sharePasswordHandoff: VerifiedSharePassword | null
   activeWorkspaceId: string | null
   ownerSessionId: string | null
   collaboratorWorkspaceId: string | null
@@ -23,6 +25,7 @@ type PrototypeWorkspaceStoreState = {
 }
 
 const initialState = {
+  sharePasswordHandoff: null,
   activeWorkspaceId: null,
   ownerSessionId: null,
   collaboratorWorkspaceId: null,

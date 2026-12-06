@@ -73,20 +73,19 @@ async def test_supervised_async_keeps_db_resolution_on_owner_thread(db, engine, 
     db.create_policy(relationship_id=rel.id, category="topic", pattern="secret", action="notify")
     owner_thread = threading.get_ident()
     resolve = engine._get_compiled_policies
-    runner = execution_runner.get_execution_runner()
-    execute = runner.execute
+    execute = execution_runner.ModerationExecutionRunner.execute
     observed = []
 
     def resolve_owned(*args, **kwargs):
         assert threading.get_ident() == owner_thread
         return resolve(*args, **kwargs)
 
-    def execute_off_thread(request, scope):
+    def execute_off_thread(self, request, scope):
         observed.append(threading.get_ident() != owner_thread)
-        return execute(request, scope)
+        return execute(self, request, scope)
 
     monkeypatch.setattr(engine, "_get_compiled_policies", resolve_owned)
-    monkeypatch.setattr(runner, "execute", execute_off_thread)
+    monkeypatch.setattr(execution_runner.ModerationExecutionRunner, "execute", execute_off_thread)
     assert (await engine.check_text_async("secret", "child1")).action == "notify"
     assert observed == [True]
 

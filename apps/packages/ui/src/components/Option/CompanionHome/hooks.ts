@@ -314,7 +314,7 @@ export const useScheduledTaskHomeSignals = ({
       const [tasksResult, notificationsResult, resultsResult] = await Promise.allSettled([
         caller.scheduledTasks === "denied" ? Promise.resolve(null) : listScheduledTasks(options),
         caller.notifications === "denied" ? Promise.resolve(null) : listNotifications({ limit: 50 }, options),
-        caller.scheduledTasks === "denied" ? Promise.resolve(null) : listScheduledTaskResults({ limit: 50 }, options)
+        caller.scheduledTasks === "denied" ? Promise.resolve(null) : listScheduledTaskResults({ limit: 50, destination: "home" }, options)
       ])
 
       if (controller.signal.aborted || lease.scopeSignal.aborted) {

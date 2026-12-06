@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import type { useMessageOption as useMessageOptionHook } from "@/hooks/useMessageOption"
 import type { StagedWorkspaceSource } from "../types"
@@ -398,6 +398,91 @@ describe("WorkspaceChatPanel", () => {
         chatMode: "normal"
       })
     })
+  })
+
+  const beginPendingSend = () => {
+    type Result = Awaited<ReturnType<UseMessageOptionState["onSubmit"]>>
+    let settle!: (result: Result) => void
+    const pending = new Promise<Result>((resolve) => { settle = resolve })
+    chatHookState.onSubmit.mockReturnValueOnce(pending)
+    const clearSources = vi.fn()
+    const panel = (workspaceId: string) => (
+      <WorkspaceChatPanel workspaceId={workspaceId} stagedSources={staged}
+        onClearStagedSources={clearSources} backendAvailable />
+    )
+    const { rerender, unmount } = render(panel("workspace-a"))
+    const composer = screen.getByRole("textbox", { name: "Chat workspace message" })
+    const type = (value: string) => fireEvent.change(composer, { target: { value } })
+    const send = () => fireEvent.click(screen.getByRole("button", { name: "Send message" }))
+    type("First")
+    send()
+    return {
+      composer, type, send, clearSources, unmount,
+      switchWorkspace: (id: string) => rerender(panel(id)),
+      settle: (result: Result) => act(async () => { settle(result); await pending })
+    }
+  }
+
+  it("keeps the next multiline draft and submits it exactly once after the first send succeeds", async () => {
+    const chat = beginPendingSend()
+    chat.type("Second\nline")
+    await chat.settle({ status: "submitted" })
+    expect(chat.composer).toHaveValue("Second\nline")
+    fireEvent.keyDown(chat.composer, { key: "Enter", ctrlKey: true, isComposing: true })
+    expect(chatHookState.onSubmit).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(chat.composer, { key: "Enter", metaKey: true })
+    await waitFor(() => expect(chat.composer).toHaveValue(""))
+    expect(chatHookState.onSubmit.mock.calls.map(([payload]) => payload.message))
+      .toEqual(["First", "Second\nline"])
+  })
+
+  it("keeps a draft the user retyped with the original text", async () => {
+    const chat = beginPendingSend()
+    chat.type("")
+    chat.type("First")
+    await chat.settle({ status: "submitted" })
+    expect(chat.composer).toHaveValue("First")
+  })
+
+  it.each(["submitted", "failed"] as const)(
+    "ignores a stale %s result after leaving and returning to a workspace",
+    async (status) => {
+      const chat = beginPendingSend()
+      chat.switchWorkspace("workspace-b")
+      chat.type("Workspace B")
+      chat.switchWorkspace("workspace-a")
+      chat.type("New workspace A draft")
+      await chat.settle(status === "submitted" ? { status } : { status, errorMessage: "Old failure" })
+      expect(chat.composer).toHaveValue("New workspace A draft")
+      expect(chat.clearSources).not.toHaveBeenCalled()
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+    }
+  )
+
+  it("removes only the sources sent when more context is staged during a send", async () => {
+    let finish!: () => void
+    chatHookState.onSubmit.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({ status: "submitted" })
+    }))
+    const removeSource = vi.fn()
+    const clearSources = vi.fn()
+    const panel = (sources: StagedWorkspaceSource[]) => (
+      <WorkspaceChatPanel workspaceId="workspace-a" stagedSources={sources}
+        onClearStagedSources={clearSources} onRemoveStagedSource={removeSource} backendAvailable />
+    )
+    const { rerender } = render(panel(staged))
+    fireEvent.click(screen.getByRole("button", { name: "Send with staged context" }))
+    rerender(panel(stagedWithMixedAvailability))
+    await act(async () => finish())
+    expect(removeSource.mock.calls).toEqual([["source-1"]])
+    expect(clearSources).not.toHaveBeenCalled()
+  })
+
+  it("does not clear staged sources after the workspace panel unmounts", async () => {
+    const chat = beginPendingSend()
+    chat.unmount()
+    await chat.settle({ status: "submitted" })
+    expect(chat.clearSources).not.toHaveBeenCalled()
   })
 
   it("includes staged source summary in the submitted message when no ready media ids can carry it", async () => {

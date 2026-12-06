@@ -242,9 +242,13 @@ def test_redaction_delegates_exactly_once_with_one_snapshot(monkeypatch, method,
     service = _service()
     limits = service._evaluation_limits()
     service._evaluation_limits = Mock(return_value=limits)
-    owner = execution_runner.get_execution_runner()
-    execute = Mock(wraps=owner.execute)
-    monkeypatch.setattr(owner, "execute", execute)
+    original_execute = execution_runner.ModerationExecutionRunner.execute
+    execute = Mock(side_effect=lambda *args, **kwargs: original_execute(execution_runner.get_execution_runner(), *args, **kwargs))
+    monkeypatch.setattr(
+        execution_runner.ModerationExecutionRunner,
+        "execute",
+        lambda self, *args, **kwargs: execute(*args, **kwargs),
+    )
     assert getattr(service, method)("secret", _policy(), "output") == want
     service._evaluation_limits.assert_called_once_with()
     request = execute.call_args.args[0]
@@ -262,9 +266,13 @@ def test_decision_only_evaluation_delegates_exactly_once_with_one_snapshot(monke
     from tldw_Server_API.app.core.Moderation import execution_runner
 
     service = _service()
-    owner = execution_runner.get_execution_runner()
-    execute = Mock(wraps=owner.execute)
-    monkeypatch.setattr(owner, "execute", execute)
+    original_execute = execution_runner.ModerationExecutionRunner.execute
+    execute = Mock(side_effect=lambda *args, **kwargs: original_execute(execution_runner.get_execution_runner(), *args, **kwargs))
+    monkeypatch.setattr(
+        execution_runner.ModerationExecutionRunner,
+        "execute",
+        lambda self, *args, **kwargs: execute(*args, **kwargs),
+    )
     service.redact_text = Mock(side_effect=AssertionError("public redaction must not run"))
     result = service._evaluate_text_core("secret", _policy(), "output", include_redacted_text=False)
     assert result.action == "redact"
@@ -281,9 +289,13 @@ def test_service_evaluation_and_redaction_use_separate_snapshots(monkeypatch):
     service = _service()
     service._evaluation_limits = Mock(side_effect=[first, second])
     service.redact_text = Mock(wraps=service.redact_text)
-    owner = execution_runner.get_execution_runner()
-    execute = Mock(wraps=owner.execute)
-    monkeypatch.setattr(owner, "execute", execute)
+    original_execute = execution_runner.ModerationExecutionRunner.execute
+    execute = Mock(side_effect=lambda *args, **kwargs: original_execute(execution_runner.get_execution_runner(), *args, **kwargs))
+    monkeypatch.setattr(
+        execution_runner.ModerationExecutionRunner,
+        "execute",
+        lambda self, *args, **kwargs: execute(*args, **kwargs),
+    )
     policy = _policy()
     result = service.evaluate_text("secret", policy, "output")
     assert service._evaluation_limits.call_args_list == [call(), call()]

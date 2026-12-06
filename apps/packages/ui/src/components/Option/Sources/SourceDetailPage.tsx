@@ -1,9 +1,11 @@
 import React from "react"
-import { Button, Empty, Space, Spin, Tag, Typography } from "antd"
+import { Button, Space, Spin, Tag, Typography } from "antd"
 import { useTranslation } from "react-i18next"
+import { Link } from "react-router-dom"
 
 import { PageShell } from "@/components/Common/PageShell"
 import { Alert } from "@/components/ui/primitives"
+import { buildCapabilityState, getCapabilityErrorStatus, RecoveryCallout } from "@/components/ui/state"
 import {
   useIngestionSourceDetailQuery,
   useIngestionSourceItemsQuery,
@@ -30,50 +32,110 @@ const matchesFilter = (syncStatus: string, filter: SourceItemsFilter): boolean =
   return true
 }
 
+type SourceQueryErrorProps = {
+  error: Error
+  items?: boolean
+  cached: boolean
+  onRetry: () => void
+}
+
+function SourceQueryError({ error, items = false, cached, onRetry }: SourceQueryErrorProps) {
+  const { t } = useTranslation(["sources", "common"])
+  const missing = getCapabilityErrorStatus(error) === 404
+  const state = buildCapabilityState({
+    featureName: items ? t("sources:items.title", "Tracked items") : t("sources:detail.title", "Source details"),
+    capabilityName: "ingestion source management",
+    method: "GET",
+    error,
+  })
+  let message = state.message
+  if (missing) {
+    message = t("sources:detail.notFoundMessage", "This source is no longer available to this account.")
+  } else if (cached) {
+    message = t("sources:detail.refreshError", "Showing the last loaded data. Try again to refresh it.")
+  } else if (state.state === "error") {
+    message = t("sources:detail.retryMessage", "Try again to load the latest data from the server.")
+  }
+  return (
+    <RecoveryCallout
+      {...state}
+      title={missing ? t("sources:detail.notFound", "Source not found") : state.title}
+      message={message}
+      primaryAction={{ label: t("common:actions.retry", "Try again"), onClick: onRetry }}
+    />
+  )
+}
+
+function TrackedItems({ sourceId }: { sourceId: string }) {
+  const { t } = useTranslation(["sources"])
+  const [filter, setFilter] = React.useState<SourceItemsFilter>("all")
+  const query = useIngestionSourceItemsQuery(sourceId)
+  const reattach = useReattachIngestionSourceItemMutation(sourceId)
+  const data = query.data
+  const items = React.useMemo(
+    () => data?.items.filter(item => matchesFilter(item.sync_status, filter)) ?? [],
+    [data, filter]
+  )
+  return (
+    <div className="space-y-3">
+      <Typography.Title level={4} className="!mb-0">
+        {t("sources:items.title", "Tracked items")}
+      </Typography.Title>
+      {query.error && (
+        <SourceQueryError items error={query.error} cached={Boolean(data)} onRetry={() => void query.refetch()} />
+      )}
+      {!data && !query.error && (
+        <div role="status" aria-label={t("sources:items.loading", "Loading tracked items")}><Spin /></div>
+      )}
+      {data && (
+        <SourceItemsTable
+          items={items}
+          filter={filter}
+          onFilterChange={setFilter}
+          onReattach={itemId => reattach.mutate(itemId)}
+          isReattaching={reattach.isPending}
+        />
+      )}
+      {reattach.isError && (
+        <Alert variant="error" title={t("sources:items.reattachError", "Could not reattach this item. Try again.")} />
+      )}
+    </div>
+  )
+}
+
 export const SourceDetailPage: React.FC<SourceDetailPageProps> = ({
   sourceId,
   mode = "user"
 }) => {
   const { t } = useTranslation(["sources", "common"])
-  const [itemsFilter, setItemsFilter] = React.useState<SourceItemsFilter>("all")
   const fileInputRef = React.useRef<HTMLInputElement | null>(null)
 
   const detailQuery = useIngestionSourceDetailQuery(sourceId, undefined, {
     refetchInterval: 2000
   })
-  const itemsQuery = useIngestionSourceItemsQuery(sourceId)
   const syncMutation = useSyncIngestionSourceMutation()
   const uploadMutation = useUploadIngestionSourceArchiveMutation(sourceId)
-  const reattachMutation = useReattachIngestionSourceItemMutation(sourceId)
-
   const detail = detailQuery.data
-  const items = React.useMemo(() => {
-    const allItems = itemsQuery.data?.items ?? []
-    return allItems.filter((item) =>
-      matchesFilter(item.sync_status, itemsFilter)
-    )
-  }, [itemsFilter, itemsQuery.data?.items])
-
-  if (detailQuery.isLoading) {
-    return (
-      <PageShell className="py-6" maxWidthClassName="max-w-6xl">
-        <div className="flex justify-center py-10">
-          <Spin />
-        </div>
-      </PageShell>
-    )
-  }
+  const detailError = detailQuery.error && (
+    <SourceQueryError error={detailQuery.error} cached={Boolean(detail)} onRetry={() => void detailQuery.refetch()} />
+  )
 
   if (!detail) {
     return (
       <PageShell className="py-6" maxWidthClassName="max-w-6xl">
-        <Empty description="Source not found." />
+        {detailError || (sourceId && (
+          <div className="flex justify-center py-10" role="status" aria-label={t("sources:detail.loading", "Loading source details")}>
+            <Spin />
+          </div>
+        ))}
+        <Link to="/sources">{t("sources:actions.back", "Back to sources")}</Link>
       </PageShell>
     )
   }
 
   return (
     <PageShell className="space-y-6 py-6" maxWidthClassName="max-w-6xl">
+      {detailError}
       <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
         <div className="space-y-2">
           <div className="flex items-center gap-2">
@@ -139,22 +201,7 @@ export const SourceDetailPage: React.FC<SourceDetailPageProps> = ({
         <SourceForm mode="edit" source={detail} />
       </div>
 
-      <div className="space-y-3">
-        <Typography.Title level={4} className="!mb-0">
-          Tracked items
-        </Typography.Title>
-        <SourceItemsTable
-          items={items}
-          filter={itemsFilter}
-          onFilterChange={setItemsFilter}
-          onReattach={(itemId) => {
-            void reattachMutation.mutateAsync(itemId)
-          }}
-          isReattaching={Boolean(
-            (reattachMutation as { isPending?: boolean }).isPending
-          )}
-        />
-      </div>
+      <TrackedItems key={sourceId} sourceId={sourceId} />
     </PageShell>
   )
 }

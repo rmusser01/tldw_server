@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Iterable
-from contextlib import suppress
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager, nullcontext, suppress
 from typing import Any, Optional, Union
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.fts_translator import FTSQueryTranslator
-from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories._common import DB_ERRORS
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories._common import DB_ERRORS, is_unique_violation
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import ConflictError, DatabaseError, InputError
 from tldw_Server_API.app.core.DB_Management.retry_policy import run_with_contention_retry
 
@@ -24,7 +24,10 @@ _INSERT_SQL = """
         uuid, project_id, signature_id, name, description,
         inputs, expected_outputs, actual_outputs, tags,
         is_golden, is_generated, client_id
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+    WHERE ? = '' OR NOT EXISTS (
+        SELECT 1 FROM prompt_studio_test_cases WHERE project_id = ? AND name = ? AND deleted = FALSE
+    )
     RETURNING *
 """
 
@@ -98,27 +101,49 @@ class TestCasesRepository:
 
         return run_with_contention_retry(_read)
 
+    @contextmanager
+    def _create_transaction(self, project_id: int) -> Iterator[Any]:
+        """Serialize named creates per project inside the caller's write transaction."""
+        db = self.session
+        # A waiting writer may hold the process lock while the caller owns the database row.
+        lock = db._write_lock if db._active_write_connection is None else nullcontext()
+        with lock, db.transaction() as conn:
+            if db.backend_type == BackendType.POSTGRESQL:
+                db._cursor_exec(
+                    conn, "SELECT id FROM prompt_studio_projects WHERE id = ? FOR NO KEY UPDATE", (project_id,),
+                )
+            yield conn
+
     def _insert(self, conn: Any, project_id: int, case: dict[str, Any], client_id: Optional[str]) -> dict[str, Any]:
         db = self.session
-        cursor = db._cursor_exec(
-            conn,
-            _INSERT_SQL,
-            (
-                str(uuid.uuid4()),
-                project_id,
-                case.get("signature_id"),
-                str(case.get("name") or "").strip(),
-                case.get("description"),
-                json.dumps(case.get("inputs") or {}),
-                _json_unless_empty(case.get("expected_outputs")),
-                _json_unless_empty(case.get("actual_outputs")),
-                _serialise_tags(case.get("tags")),
-                bool(case.get("is_golden", False)),
-                bool(case.get("is_generated", False)),
-                client_id or case.get("client_id") or db.client_id,
-            ),
+        name = str(case.get("name") or "").strip()
+        params = (
+            str(uuid.uuid4()),
+            project_id,
+            case.get("signature_id"),
+            name,
+            case.get("description"),
+            json.dumps(case.get("inputs") or {}),
+            _json_unless_empty(case.get("expected_outputs")),
+            _json_unless_empty(case.get("actual_outputs")),
+            _serialise_tags(case.get("tags")),
+            bool(case.get("is_golden", False)),
+            bool(case.get("is_generated", False)),
+            client_id or case.get("client_id") or db.client_id,
+            name,
+            project_id,
+            name,
         )
-        return self._format(cursor, cursor.fetchone()) or {}
+        try:
+            cursor = db._cursor_exec(conn, _INSERT_SQL, params)
+        except (*DB_ERRORS, ConflictError) as exc:
+            if is_unique_violation(exc):
+                raise ConflictError("Test case conflicts with an existing record") from exc  # noqa: TRY003
+            raise
+        row = cursor.fetchone()
+        if row is None:
+            raise ConflictError(f"Test case with name '{name}' already exists")  # noqa: TRY003
+        return self._format(cursor, row) or {}
 
     # --- writes --------------------------------------------------------------
 
@@ -139,29 +164,13 @@ class TestCasesRepository:
     ) -> dict[str, Any]:
         if not name or not name.strip():
             raise InputError("Test case name cannot be empty")  # noqa: TRY003
-        db = self.session
         case = {
             "name": name, "description": description, "inputs": inputs, "expected_outputs": expected_outputs,
             "actual_outputs": actual_outputs, "tags": tags, "is_golden": is_golden, "is_generated": is_generated,
             "signature_id": signature_id,
         }
 
-        def _create() -> dict[str, Any]:
-            with db._write_lock, db.transaction() as conn:
-                # No database constraint backs this; single creates have always enforced it.
-                duplicate = db._cursor_exec(
-                    conn,
-                    "SELECT 1 FROM prompt_studio_test_cases WHERE project_id = ? AND name = ? AND deleted = FALSE",
-                    (project_id, name.strip()),
-                ).fetchone()
-                if duplicate:
-                    raise ConflictError(f"Test case with name '{name}' already exists")  # noqa: TRY003
-                return self._insert(conn, project_id, case, client_id)
-
-        try:
-            return run_with_contention_retry(_create)
-        except DB_ERRORS as exc:
-            raise DatabaseError(f"Failed to create test case: {exc}") from exc  # noqa: TRY003
+        return self.create_bulk(project_id, [case], client_id=client_id)[0]
 
     def create_bulk(
         self,
@@ -171,11 +180,12 @@ class TestCasesRepository:
         signature_id: Optional[int] = None,
         client_id: Optional[str] = None,
     ) -> list[dict[str, Any]]:
-        """All or nothing. Unlike create(), names are not checked for duplicates, as before."""
-        db = self.session
+        """Insert the ordered batch atomically, checking active names within its project."""
+        if not test_cases:
+            return []
 
         def _create_all() -> list[dict[str, Any]]:
-            with db._write_lock, db.transaction() as conn:
+            with self._create_transaction(project_id) as conn:
                 return [
                     self._insert(
                         conn,
