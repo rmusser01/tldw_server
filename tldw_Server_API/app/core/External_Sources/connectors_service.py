@@ -2151,11 +2151,11 @@ async def should_ingest_item(
             r = {"version": r[0], "modified_at": r[1], "hash": r[2]}
         except _CONNECTORS_NONCRITICAL_EXCEPTIONS:
             r = dict(r)
-    # Decide using hash > version > modified_at
-    if content_hash and r.get("hash") and content_hash == r.get("hash"):
-        return False
-    if version and r.get("version") and version == r.get("version"):
-        return False
+    # The strongest marker present on both sides decides whether to ingest.
+    if content_hash and r.get("hash"):
+        return content_hash != r["hash"]
+    if version and r.get("version"):
+        return version != r["version"]
     if is_pg and modified_at and isinstance(r.get("modified_at"), datetime):
         try:
             return _naive_utc_timestamp(modified_at) != r["modified_at"]
