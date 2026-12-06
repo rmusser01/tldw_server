@@ -56,9 +56,28 @@ export const DocumentInfoTab: React.FC = () => {
   const { data: claimsSummary } = useQuery<{ count: number } | null>({
     queryKey: ["document-claims-summary", activeDocumentId],
     queryFn: async ({ signal }) => {
-      if (!activeDocumentId || typeof tldwClient.getMediaClaims !== "function") return null
+      const getMediaClaims = (
+        tldwClient as unknown as {
+          getMediaClaims?: (
+            mediaId: number,
+            params?: { limit?: number; offset?: number },
+            options?: { signal?: AbortSignal }
+          ) => Promise<{
+            claims?: unknown[]
+            items?: unknown[]
+            total?: number
+            total_count?: number
+          }>
+        }
+      ).getMediaClaims
+      if (!activeDocumentId || typeof getMediaClaims !== "function") return null
       try {
-        const res = await tldwClient.getMediaClaims(activeDocumentId, { limit: 1, offset: 0 }, { signal })
+        const res = await getMediaClaims.call(
+          tldwClient,
+          activeDocumentId,
+          { limit: 1, offset: 0 },
+          { signal }
+        )
         const list = Array.isArray(res?.claims) ? res.claims : Array.isArray(res?.items) ? res.items : []
         const total = typeof res?.total === "number" ? res.total : typeof res?.total_count === "number" ? res.total_count : list.length
         return { count: total }

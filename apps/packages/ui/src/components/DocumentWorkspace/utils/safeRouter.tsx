@@ -1,6 +1,8 @@
 import React, { useCallback, useContext } from "react"
 import * as RouterDom from "react-router-dom"
-import type { LinkProps } from "react-router-dom"
+
+type RouterLinkProps = React.ComponentProps<typeof RouterDom.Link>
+export type SafeLinkProps = Omit<RouterLinkProps, "to"> & { to: string }
 
 const NavigationContext = (
   RouterDom as unknown as {
@@ -61,9 +63,7 @@ export function useSafeNavigate(): (to: string) => void {
  * Router-safe Link that renders react-router-dom <Link> when mounted inside
  * a Router (or Next.js shim), or a standard <a> anchor in standalone unit tests.
  */
-export const SafeLink: React.FC<
-  Omit<LinkProps, "to"> & { to: string }
-> = ({ to, children, ...rest }) => {
+export const SafeLink: React.FC<SafeLinkProps> = ({ to, children, ...rest }) => {
   const inRouter = useInRouterContextFn ? useInRouterContextFn() : true
   if (inRouter) {
     const RouterLink = RouterDom.Link

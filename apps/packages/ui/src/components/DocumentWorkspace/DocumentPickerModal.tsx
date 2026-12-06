@@ -200,12 +200,24 @@ const OwnedDocumentPickerModal: React.FC<DocumentPickerModalProps> = ({
 
         // Fetch batch reading progress for "Continue reading" badges (ADR-143 / ADR-146)
         const candidateIds = filtered.filter(isDocumentCandidate).map((item) => item.id)
-        if (candidateIds.length > 0 && typeof tldwClient.getReadingProgressBatch === "function") {
-          void tldwClient
-            .getReadingProgressBatch(candidateIds, operation)
+        const getReadingProgressBatch = (
+          tldwClient as unknown as {
+            getReadingProgressBatch?: (
+              mediaIds: number[],
+              options?: unknown
+            ) => Promise<{
+              progress?: Record<string, { percent_complete?: number }>
+              items?: Record<string, { percent_complete?: number }>
+            }>
+          }
+        ).getReadingProgressBatch
+        if (candidateIds.length > 0 && typeof getReadingProgressBatch === "function") {
+          void getReadingProgressBatch
+            .call(tldwClient, candidateIds, operation)
             .then((batch) => {
               if (!operation.isCurrent()) return
-              const rawMap = (batch as { progress?: Record<string, { percent_complete?: number }>; items?: Record<string, { percent_complete?: number }> })?.progress ?? (batch as { items?: Record<string, { percent_complete?: number }> })?.items ?? {}
+              const rawMap: Record<string, { percent_complete?: number }> =
+                batch?.progress ?? batch?.items ?? {}
               const nextMap: Record<number, number> = {}
               for (const [key, entry] of Object.entries(rawMap)) {
                 const pct = entry?.percent_complete
