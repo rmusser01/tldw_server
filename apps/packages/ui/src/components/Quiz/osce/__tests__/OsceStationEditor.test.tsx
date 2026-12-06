@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import type { ReactElement } from "react"
+import { useState, type ReactElement } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { OsceStationEditor } from "../OsceStationEditor"
@@ -163,14 +163,38 @@ describe("OsceStationEditor", () => {
     expect(createOsceStation).toHaveBeenCalledTimes(1)
   })
 
-  it("lets the caller show the controlled uncertain-create warning without enabling Save", () => {
-    renderWithQueryClient(
-      <OsceStationEditor quizId={7} initialContent={station.content} createStatusUncertain />
-    )
+  it("notifies the caller of uncertain creation and blocks a second Save", async () => {
+    const onUncertain = vi.fn()
+    vi.mocked(createOsceStation).mockRejectedValueOnce(Object.assign(new Error("offline"), { status: 0 }))
+    const ManagedEditor = () => {
+      const [uncertain, setUncertain] = useState(false)
+      return (
+        <>
+          {uncertain && <div data-testid="parent-create-warning" role="alert">Station creation status is unknown.</div>}
+          <OsceStationEditor
+            quizId={7}
+            initialContent={station.content}
+            createStatusUncertain={uncertain}
+            onCreateStatusUncertainChange={(value) => {
+              onUncertain(value)
+              setUncertain(value)
+            }}
+          />
+        </>
+      )
+    }
+    renderWithQueryClient(<ManagedEditor />)
     fireEvent.change(screen.getByLabelText("Station title"), { target: { value: "Preserved draft" } })
+    const save = screen.getByRole("button", { name: "Save station" })
+    fireEvent.click(save)
 
-    expect(screen.queryByText("Station creation status is unknown.")).not.toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Save station" })).toBeDisabled()
+    const warning = await screen.findByText("Station creation status is unknown.")
+    expect(warning).toBe(screen.getByTestId("parent-create-warning"))
+    expect(onUncertain).toHaveBeenCalledExactlyOnceWith(true)
+    expect(screen.getByLabelText("Station title")).toHaveValue("Preserved draft")
+    expect(save).toBeDisabled()
+    fireEvent.click(save)
+    expect(createOsceStation).toHaveBeenCalledTimes(1)
   })
 
   it("keeps a definitive direct station rejection retryable", async () => {
@@ -225,15 +249,20 @@ describe("OsceStationEditor", () => {
     const serverRefresh = {
       ...station,
       version: 5,
-      content: { ...station.content, title: "Server refresh" }
+      content: { ...station.content, title: "Prop refresh" }
     }
-    vi.mocked(getOsceStation).mockResolvedValue(serverRefresh)
+    vi.mocked(getOsceStation).mockResolvedValue({
+      ...station,
+      version: 6,
+      content: { ...station.content, title: "Fetched server version" }
+    })
     fireEvent.change(screen.getByLabelText("Station title"), { target: { value: "Local draft" } })
 
     view.rerender(<OsceStationEditor quizId={7} station={serverRefresh} />)
 
     expect(screen.getByLabelText("Station title")).toHaveValue("Local draft")
-    fireEvent.click(screen.getByRole("button", { name: "Save station" }))
+    const save = screen.getByRole("button", { name: "Save station" })
+    fireEvent.click(save)
     await waitFor(() => expect(updateOsceStation).toHaveBeenCalledWith(
       7,
       9,
@@ -244,14 +273,16 @@ describe("OsceStationEditor", () => {
     ))
     const conflict = await expectInsideDesignSystemAlertAsync("This station changed on the server.")
     expect(conflict).toHaveAttribute("role", "alert")
-    expect(conflict).toHaveTextContent("Server version 5 was loaded for conflict recovery. Your local draft is unchanged.")
+    expect(conflict).toHaveTextContent("Server version 6 was loaded for conflict recovery. Your local draft is unchanged.")
     expect(screen.getByLabelText("Station title")).toHaveValue("Local draft")
+    expect(save).toBeDisabled()
+    fireEvent.click(save)
+    expect(updateOsceStation).toHaveBeenCalledTimes(1)
 
     fireEvent.click(within(conflict).getByRole("button", { name: "Reload server version" }))
-    expect(screen.getByLabelText("Station title")).toHaveValue("Server refresh")
+    expect(screen.getByLabelText("Station title")).toHaveValue("Fetched server version")
     expect(conflict).not.toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Save station" })).toBeDisabled()
-    expect(updateOsceStation).toHaveBeenCalledTimes(1)
+    expect(save).toBeDisabled()
   })
 
   it("adopts server content when clean or when station identity changes", () => {
