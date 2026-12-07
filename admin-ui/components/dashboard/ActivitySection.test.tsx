@@ -79,7 +79,7 @@ describe('ActivitySection', () => {
     expect(screen.getAllByText(/Last checked:/).length).toBe(9);
   });
 
-  it('keeps health rows visible when some subsystem checks fail', () => {
+  it('keeps independent activity warnings and health rows visible', () => {
     const systemHealth: DashboardSystemHealth = {
       api: { status: 'healthy', checkedAt: '2026-02-17T10:00:00.000Z' },
       database: { status: 'healthy', checkedAt: '2026-02-17T10:00:01.000Z' },
@@ -97,10 +97,13 @@ describe('ActivitySection', () => {
         activityChartData={activityData}
         systemHealth={systemHealth}
         activityRange="7d"
+        warnings={['request_metrics_partial', 'user_metrics_unavailable']}
         onActivityRangeChange={vi.fn()}
       />
     );
 
+    expect(screen.getByText(/only this worker.s retained request history/i)).toBeInTheDocument();
+    expect(screen.getByText(/active user counts are unavailable/i)).toBeInTheDocument();
     expect(screen.getAllByText('Down').length).toBeGreaterThanOrEqual(7);
     expect(screen.getByText('5 quarantined job(s)')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'View Details' })).toBeInTheDocument();

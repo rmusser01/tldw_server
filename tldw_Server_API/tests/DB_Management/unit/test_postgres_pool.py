@@ -68,12 +68,15 @@ def test_psycopg_pool_constructor_opens_primary_and_compatibility_paths(
         SimpleNamespace(ConnectionPool=_pool_factory),
         raising=False,
     )
-    cfg = DatabaseConfig(backend_type=BackendType.POSTGRESQL, pool_size=1)
+    cfg = DatabaseConfig(backend_type=BackendType.POSTGRESQL, pool_size=2, pool_timeout=7.5)
 
     pool = pg_backend.PostgreSQLConnectionPool(cfg)
 
     assert cast(object, pool._pool) is delegate
     assert [call.get("open") for call in calls] == [True, True]
+    assert [(call.get("min_size"), call.get("max_size"), call.get("timeout")) for call in calls] == [
+        (1, 2, 7.5), (1, 2, 7.5),
+    ]
 
 
 @pytest.mark.unit

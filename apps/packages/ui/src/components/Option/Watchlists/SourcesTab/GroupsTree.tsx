@@ -1,6 +1,6 @@
-import React, { useMemo, useState } from "react"
-import { Button, Empty, Form, Input, Modal, Popconfirm, Select, Skeleton, Tooltip, Tree, message } from "antd"
-import { FolderPlus, Pencil, Trash2 } from "lucide-react"
+import React, { useEffect, useMemo, useState } from "react"
+import { Button, Form, Input, Modal, Popconfirm, Select, Skeleton, Tooltip, Tree, message } from "antd"
+import { ChevronDown, ChevronRight, FolderPlus, Pencil, Trash2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import {
   createWatchlistGroup,
@@ -18,22 +18,36 @@ interface GroupsTreeProps {
   groups: WatchlistGroup[]
   selectedGroupId: number | null
   loading: boolean
+  sourceCountsByGroupId?: Record<number, number>
   onSelect: (groupId: number | null) => void
   onRefresh: () => void
 }
 
 type TreeNode = {
-  title: string
+  title: React.ReactNode
   key: string
   children?: TreeNode[]
 }
 
-const buildTree = (groups: WatchlistGroup[]): TreeNode[] => {
+const buildTree = (
+  groups: WatchlistGroup[],
+  sourceCountsByGroupId?: Record<number, number>
+): TreeNode[] => {
   const nodes = new Map<number, TreeNode>()
   const roots: TreeNode[] = []
 
   groups.forEach((group) => {
-    nodes.set(group.id, { title: group.name, key: String(group.id), children: [] })
+    const count = sourceCountsByGroupId?.[group.id]
+    const title =
+      typeof count === "number" ? (
+        <span className="inline-flex items-center gap-1.5">
+          <span>{group.name}</span>
+          <span className="text-xs text-text-muted tabular-nums">({count})</span>
+        </span>
+      ) : (
+        group.name
+      )
+    nodes.set(group.id, { title, key: String(group.id), children: [] })
   })
 
   groups.forEach((group) => {
@@ -50,10 +64,19 @@ const buildTree = (groups: WatchlistGroup[]): TreeNode[] => {
   return roots
 }
 
+const isBelowXlViewport = (): boolean => {
+  if (typeof window === "undefined") return false
+  if (typeof window.matchMedia === "function") {
+    return window.matchMedia("(max-width: 1279px)").matches
+  }
+  return window.innerWidth < 1280
+}
+
 export const GroupsTree: React.FC<GroupsTreeProps> = ({
   groups,
   selectedGroupId,
   loading,
+  sourceCountsByGroupId,
   onSelect,
   onRefresh
 }) => {
@@ -61,9 +84,32 @@ export const GroupsTree: React.FC<GroupsTreeProps> = ({
   const [editorOpen, setEditorOpen] = useState(false)
   const [editorMode, setEditorMode] = useState<"create" | "edit">("create")
   const [saving, setSaving] = useState(false)
+  const [compactViewport, setCompactViewport] = useState<boolean>(isBelowXlViewport)
+  const [collapsed, setCollapsed] = useState<boolean>(() => isBelowXlViewport() && selectedGroupId == null)
   const [form] = Form.useForm()
 
-  const treeData = useMemo(() => buildTree(groups), [groups])
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return
+    const media = window.matchMedia("(max-width: 1279px)")
+    const handleChange = (event: MediaQueryListEvent) => {
+      setCompactViewport(event.matches)
+      if (!event.matches) {
+        setCollapsed(false)
+      }
+    }
+    setCompactViewport(media.matches)
+    if (typeof media.addEventListener === "function") {
+      media.addEventListener("change", handleChange)
+      return () => media.removeEventListener("change", handleChange)
+    }
+    media.addListener?.(handleChange)
+    return () => media.removeListener?.(handleChange)
+  }, [])
+
+  const treeData = useMemo(
+    () => buildTree(groups, sourceCountsByGroupId),
+    [groups, sourceCountsByGroupId]
+  )
   const selectedGroup = useMemo(
     () => groups.find((group) => group.id === selectedGroupId) ?? null,
     [groups, selectedGroupId]
@@ -134,7 +180,7 @@ export const GroupsTree: React.FC<GroupsTreeProps> = ({
         await updateWatchlistGroup(selectedGroup.id, {
           name: values.name,
           description: values.description || undefined,
-          parent_group_id: nextParentGroupId
+          parent_group_id: (nextParentGroupId ?? null) as unknown as number | undefined
         })
         message.success(t("watchlists:groups.updated", "Group updated"))
       } else {
@@ -176,11 +222,40 @@ export const GroupsTree: React.FC<GroupsTreeProps> = ({
     }
   }
 
+  const isContentVisible = !compactViewport || !collapsed
+
   return (
-    <div className="rounded-lg border border-border p-3 space-y-3">
-      <div className="flex items-center justify-between">
-        <div className="flex flex-wrap items-baseline gap-x-3 text-sm">
-          <span className="font-medium">{t("watchlists:groups.title", "Groups")}</span>
+    <div className="rounded-lg border border-border p-3 space-y-3" data-testid="groups-tree-panel">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-baseline gap-x-2 text-sm">
+          {compactViewport && groups.length > 0 ? (
+            <button
+              type="button"
+              className="inline-flex items-center gap-1.5 font-medium text-text hover:text-primary"
+              aria-expanded={isContentVisible}
+              onClick={() => setCollapsed((prev) => !prev)}
+              data-testid="groups-tree-collapse-toggle"
+            >
+              {isContentVisible ? (
+                <ChevronDown className="h-4 w-4" aria-hidden />
+              ) : (
+                <ChevronRight className="h-4 w-4" aria-hidden />
+              )}
+              <span>
+                {t("watchlists:groups.title", "Groups")} ({groups.length})
+              </span>
+              {!isContentVisible && selectedGroup && (
+                <span className="text-xs font-normal text-text-muted">
+                  · {selectedGroup.name}
+                </span>
+              )}
+            </button>
+          ) : (
+            <span className="font-medium">
+              {t("watchlists:groups.title", "Groups")}
+              {groups.length > 0 ? ` (${groups.length})` : ""}
+            </span>
+          )}
           {!loading && treeData.length === 0 && (
             <span className="text-xs text-text-muted">
               {t("watchlists:groups.emptyHint", "Sort feeds into groups to filter them together.")}
@@ -198,7 +273,7 @@ export const GroupsTree: React.FC<GroupsTreeProps> = ({
         </Tooltip>
       </div>
 
-      {groups.length > 0 && <div className="flex flex-wrap items-center justify-between gap-2">
+      {isContentVisible && groups.length > 0 && <div className="flex flex-wrap items-center justify-between gap-2">
         <Button
           size="small"
           onClick={() => onSelect(null)}
@@ -231,7 +306,7 @@ export const GroupsTree: React.FC<GroupsTreeProps> = ({
         </div>
       </div>}
 
-      {loading ? (
+      {isContentVisible && (loading ? (
         <Skeleton active paragraph={{ rows: 4 }} />
       ) : treeData.length === 0 ? null : (
         <Tree
@@ -243,7 +318,7 @@ export const GroupsTree: React.FC<GroupsTreeProps> = ({
           }}
           showLine
         />
-      )}
+      ))}
 
       <Modal
         title={
@@ -287,7 +362,7 @@ export const GroupsTree: React.FC<GroupsTreeProps> = ({
             label={t("watchlists:groups.fields.parent", "Parent Group")}
           >
             <Select
-              allowClear={editorMode === "create"}
+              allowClear
               placeholder={t("watchlists:groups.none", "None")}
               options={parentOptions}
             />

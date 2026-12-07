@@ -32,7 +32,66 @@ type FailedMutation = FailedMutationCommand & {
   generation: number;
 };
 
-function notificationDestination(item: NotificationItem): string | undefined {
+const toPositiveIntString = (value: unknown): string | undefined => {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) {
+    return String(value);
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^\d+$/.test(trimmed) && Number(trimmed) > 0) {
+      return trimmed;
+    }
+  }
+  return undefined;
+};
+
+function buildWatchlistsNotificationDestination(item: NotificationItem, lt: string): string {
+  const meta =
+    item && typeof (item as Record<string, unknown>).metadata === 'object' &&
+    (item as Record<string, unknown>).metadata !== null &&
+    !Array.isArray((item as Record<string, unknown>).metadata)
+      ? ((item as Record<string, unknown>).metadata as Record<string, unknown>)
+      : {};
+
+  const runId =
+    toPositiveIntString(meta.run_id) ??
+    toPositiveIntString(item.source_task_run_id) ??
+    (lt.includes('run') ? toPositiveIntString(item.link_id) : undefined);
+  const jobId =
+    toPositiveIntString(meta.job_id) ??
+    toPositiveIntString(item.source_job_id) ??
+    (lt.includes('job') || lt.includes('monitor') ? toPositiveIntString(item.link_id) : undefined);
+  const watchlistId = toPositiveIntString(meta.watchlist_id);
+  const outputId =
+    toPositiveIntString(meta.output_id) ??
+    (lt.includes('output') || lt.includes('report') ? toPositiveIntString(item.link_id) : undefined);
+
+  const params = new URLSearchParams();
+  if (watchlistId) params.set('watchlist_id', watchlistId);
+
+  if (lt.includes('alert') || String(item.kind || '').toLowerCase().includes('alert')) {
+    params.set('tab', 'alerts');
+  } else if (outputId || lt.includes('output') || lt.includes('report')) {
+    params.set('tab', 'outputs');
+    if (outputId) {
+      params.set('output_id', outputId);
+      params.set('open_output', '1');
+    }
+    if (jobId) params.set('job_id', jobId);
+  } else if (runId || jobId || lt.includes('run') || lt.includes('job')) {
+    params.set('tab', 'activity');
+    if (jobId) params.set('job_id', jobId);
+    if (runId) {
+      params.set('run_id', runId);
+      params.set('open_run', '1');
+    }
+  }
+
+  const query = params.toString();
+  return query ? `/watchlists?${query}` : '/watchlists';
+}
+
+export function notificationDestination(item: NotificationItem): string | undefined {
   if (item.link_url) {
     try {
       const url = new URL(item.link_url, window.location.origin)
@@ -44,12 +103,14 @@ function notificationDestination(item: NotificationItem): string | undefined {
     }
     return undefined
   }
-  const linkType = item.link_type
+  const linkType = item.link_type || item.source_domain || item.kind || ''
   if (!linkType) return undefined
   const lt = linkType.toLowerCase()
   if (lt.includes("reading")) return "/collections"
   if (lt.includes("note") || lt.includes("document")) return "/notes"
-  if (lt.includes("watchlist") || lt.includes("job")) return "/watchlists"
+  if (lt.includes("watchlist") || lt.includes("job")) {
+    return buildWatchlistsNotificationDestination(item, lt)
+  }
   return undefined
 }
 

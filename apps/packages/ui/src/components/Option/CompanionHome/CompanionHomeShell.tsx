@@ -84,6 +84,11 @@ export function CompanionHomeShell({
             href: "/media-multi",
             label: "Open Analysis",
             description: "Review and compare media from the main workspace."
+          },
+          {
+            href: "/watchlists",
+            label: "Open Watchlists",
+            description: "Review automated briefings, alerts, and monitored feeds."
           }
         ]
 

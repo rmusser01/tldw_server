@@ -12,6 +12,9 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     ConflictError,
     InputError,
 )
+from tldw_Server_API.app.core.Notes_Tasks.markdown_parser import parse_note_checklists
+from tldw_Server_API.app.core.Notes_Tasks.models import TaskActor
+from tldw_Server_API.app.core.Notes_Tasks.service import NotesTaskService
 
 pytestmark = pytest.mark.unit
 
@@ -2388,3 +2391,121 @@ def test_bind_local_task_graph_rejects_target_collision_without_partial_rekey(db
         )["id"]
         == local_task["id"]
     )
+
+
+def test_discovery_preserves_parser_results_for_imported_and_fenced_bullets(db: CharactersRAGDB) -> None:
+    bodies = [
+        "- [ ] Dash", "* [x] Star", "+ [X] Plus", "-   [ ] Wide", "*\t[x] Tab", "+ \t [ ] Mixed",
+        "```markdown\n+ [ ] Example\n```", "Plain prose",
+    ]
+    notes = {_create_note(db, body): body for body in bodies}
+    scope = {"owner_user_id": db.client_id, "dataset_id": LOCAL_UNBOUND}
+    selected = db.candidate_notes_for_task_discovery(**scope)
+    assert len(selected) == db.count_candidate_notes_for_task_discovery(**scope)  # nosec B101
+    NotesTaskService().reconcile_stale_notes(
+        db=db, owner_user_id=db.client_id, limit=10, actor=TaskActor(actor_type="system", actor_id="sweep"),
+    )
+    for note_id, body in notes.items():
+        parsed = parse_note_checklists(note_id=note_id, note_version=1, content=body)
+        tasks = db.list_tasks(**scope, note_id=note_id)
+        assert [(t["text"], t["status"]) for t in tasks] == [  # nosec B101
+            (item.text, "done" if item.checked else "open") for item in parsed.items
+        ]
+
+
+def test_projection_only_discovery_uses_active_owner_and_dataset_without_reconciliation_state(db: CharactersRAGDB) -> None:
+    scope = {"owner_user_id": db.client_id, "dataset_id": LOCAL_UNBOUND}
+    live_note = _create_note(db, "No markup")
+    tombstone = _create_note(db, "Also no markup")
+    _create_note(db, "Never projected")
+    for note in (live_note, tombstone):
+        _create_task(db, note, task_id=note)
+        _set_projection(db, note, note)
+    db.soft_delete_note(tombstone, expected_version=1)
+    assert db.get_reconciliation_state(**scope, note_id=live_note) is None  # nosec B101
+    for owner, dataset, expected in (
+        (db.client_id, LOCAL_UNBOUND, [live_note]), ("other", LOCAL_UNBOUND, []), (db.client_id, "other", []),
+    ):
+        key = {"owner_user_id": owner, "dataset_id": dataset}
+        assert [row["id"] for row in db.candidate_notes_for_task_discovery(**key, limit=1)] == expected  # nosec B101
+        assert db.count_candidate_notes_for_task_discovery(**key) == len(expected)  # nosec B101
+        assert db.count_candidate_notes_for_task_discovery(**key, note_id=live_note) == len(expected)  # nosec B101
+
+
+@pytest.mark.parametrize("size", [1, 500])
+def test_unchanged_reconciliation_reads_live_tasks_and_locators_in_bulk(db, monkeypatch, size) -> None:
+    service = NotesTaskService()
+    note = _create_note(db, "\n".join(f"- [ ] Task {i}" for i in range(size)))
+    scope = {"owner_user_id": db.client_id, "dataset_id": LOCAL_UNBOUND}
+    args = {"db": db, "note_id": note, "owner_user_id": db.client_id, "actor": TaskActor(actor_type="system")}
+    initial = service.reconcile_note_current(**args)
+    assert initial.created_count == size  # nosec B101
+    first_id = initial.created_task_ids[0]
+    initial_pair = {
+        "task": db.get_task(**scope, task_id=first_id),
+        "projection": db.get_task_projection(**scope, task_id=first_id),
+    }
+    loader = db.task_store.list_live_projected_tasks
+    reads = []
+    pairs = []
+
+    def measure(**kwargs):
+        sql = []
+        conn = kwargs["conn"]
+        conn.set_trace_callback(sql.append)
+        try:
+            result = loader(**kwargs)
+        finally:
+            conn.set_trace_callback(None)
+        reads.append(sum(query.lstrip().upper().startswith("SELECT") for query in sql))
+        pairs.extend(result)
+        return result
+
+    monkeypatch.setattr(db.task_store, "list_live_projected_tasks", measure)
+    unchanged = service.reconcile_note_current(**args)
+    assert reads == [1]  # nosec B101
+    assert (unchanged.created_count, unchanged.updated_count, unchanged.unlinked_count) == (0, 0, 0)  # nosec B101
+    assert set(unchanged.matched_task_ids) == set(initial.created_task_ids)  # nosec B101
+    ordering = [(pair["task"]["created_at"], pair["task"]["id"]) for pair in pairs]
+    assert ordering == sorted(ordering)  # nosec B101
+    assert next(pair for pair in pairs if pair["task"]["id"] == first_id) == initial_pair  # nosec B101
+
+
+@pytest.mark.parametrize(
+    ("damage", "reason"),
+    [("missing", "missing"), ("wrong_status", "status mismatch"), ("wrong_note", "ownership mismatch")],
+)
+def test_bulk_live_projection_load_retains_conflicts_and_owner_isolation(db, damage, reason) -> None:
+    note = _create_note(db)
+    task_id = "projected-task"
+    _create_task(db, note, task_id=task_id)
+    if damage != "missing":
+        _set_projection(db, task_id, note)
+        if damage == "wrong_status":
+            _force_projection_status_drift(db, task_id, task_status="live", projection_status="unlinked")
+        else:
+            _force_projection_note_drift(db, task_id, _create_note(db))
+    loader = db.task_store.list_live_projected_tasks
+    assert loader(owner_user_id="other", dataset_id=LOCAL_UNBOUND, note_id=note) == []  # nosec B101
+    assert loader(owner_user_id=db.client_id, dataset_id="other", note_id=note) == []  # nosec B101
+    with pytest.raises(ConflictError, match=reason):
+        loader(owner_user_id=db.client_id, dataset_id=LOCAL_UNBOUND, note_id=note)
+
+
+def test_another_owners_locator_cannot_satisfy_a_missing_live_projection(db: CharactersRAGDB) -> None:
+    task_id = "overlapping-id"
+    local_note = _create_note(db)
+    _create_task(db, local_note, task_id=task_id)
+    other = CharactersRAGDB(str(db.db_path), client_id="other")
+    try:
+        other_note = _create_note(other)
+        _create_task(other, other_note, task_id=task_id)
+        _set_projection(other, task_id, other_note)
+        foreign, = other.task_store.list_live_projected_tasks(
+            owner_user_id=other.client_id, dataset_id=LOCAL_UNBOUND, note_id=other_note,
+        )
+        assert foreign["projection"]["note_id"] == other_note  # nosec B101
+        with pytest.raises(ConflictError, match="missing"):
+            db.task_store.list_live_projected_tasks(owner_user_id=db.client_id, dataset_id=LOCAL_UNBOUND, note_id=local_note)
+    finally:
+        other.close_all_connections()

@@ -88,9 +88,31 @@ const toTitleCase = (value: string): string =>
 const normalizeStatus = (status: string): string =>
   status.trim().toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ")
 
+export type SourceHealthCategory = "healthy" | "paused" | "error" | "inactive"
+
 /** Whether the server switched this feed off after repeated failed checks. */
 export const isSourcePaused = (source: Pick<WatchlistSource, "active" | "status">): boolean =>
   !source.active && normalizeStatus(source.status ?? "").startsWith("paused")
+
+/** Classifies a feed into one of the toolbar health filter buckets. */
+export const getSourceHealthCategory = (
+  source: Pick<WatchlistSource, "active" | "status" | "defer_until" | "consec_errors">
+): SourceHealthCategory => {
+  if (isSourcePaused(source)) return "paused"
+  if (!source.active) return "inactive"
+  const visual = getSourceStatusVisual(source.status, source.active)
+  const hasFutureBackoff =
+    typeof source.defer_until === "string" && Date.parse(source.defer_until) > Date.now()
+  if (
+    visual.color === "red" ||
+    visual.color === "gold" ||
+    hasFutureBackoff ||
+    (source.consec_errors ?? 0) > 0
+  ) {
+    return "error"
+  }
+  return "healthy"
+}
 
 export const getSourceStatusVisual = (
   status: string | null | undefined,
@@ -102,12 +124,19 @@ export const getSourceStatusVisual = (
   const [base, detail = ""] = normalized.split(":", 2)
 
   if (base === "paused") {
+    if (!active) {
+      return {
+        color: "gold",
+        iconToken: "attention",
+        label: detail
+          ? label(t, "pausedReason", "Paused: {{reason}}", { reason: errorLabel(detail, t) })
+          : label(t, "paused", "Paused after errors")
+      }
+    }
     return {
-      color: "gold",
-      iconToken: "attention",
-      label: detail
-        ? label(t, "pausedReason", "Paused: {{reason}}", { reason: errorLabel(detail, t) })
-        : label(t, "paused", "Paused after errors")
+      color: "blue",
+      iconToken: "activity",
+      label: label(t, "pending", "Pending")
     }
   }
 

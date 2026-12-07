@@ -237,7 +237,6 @@ export interface MediaReviewState {
   previewedDetail: MediaDetail | null
   previewIndex: number
   cardCls: string
-  prefersReducedMotion: boolean
   isOnline: boolean
 
   // Selection status

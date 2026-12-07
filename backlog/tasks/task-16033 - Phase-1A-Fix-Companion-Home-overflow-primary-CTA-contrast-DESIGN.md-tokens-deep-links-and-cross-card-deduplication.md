@@ -9,7 +9,7 @@ labels:
 - companion-home
 - phase-1
 dependencies:
-- TASK-16032
+- TASK-16074
 ---
 
 ## Description
