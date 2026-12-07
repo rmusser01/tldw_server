@@ -580,6 +580,9 @@ def load_parakeet_model(
     """
     Load and cache the Parakeet TDT model.
 
+    A legacy MLX request may return the standard CPU model when native MLX
+    is unavailable. Explicit execution plans retain their required route.
+
     Args:
         variant: Model variant to load ('standard', 'onnx', 'mlx')
 
@@ -974,8 +977,12 @@ def transcribe_with_parakeet(
         )
         loaded_runtime = validate_stt_loaded_runtime(loaded, route)
         model = loaded.components[0]
+        resolved_variant = variant
+    elif variant == "mlx":
+        model, resolved_variant = _load_legacy_parakeet(variant)
     else:
         model = load_parakeet_model(variant)
+        resolved_variant = variant
     if model is None:
         return f"[Error: Parakeet model ({variant}) could not be loaded]"
 
@@ -984,8 +991,13 @@ def transcribe_with_parakeet(
     audio_source: Union[np.ndarray, str] = audio_data
 
     try:
-        # Perform transcription based on variant
-        if variant == 'mlx':
+        # Chunk controls belong to the MLX and ONNX transcription interfaces.
+        chunk_options = {
+            "chunk_duration": chunk_duration,
+            "overlap_duration": overlap_duration,
+            "chunk_callback": chunk_callback,
+        } if resolved_variant in {"mlx", "onnx"} else {}
+        if resolved_variant == 'mlx':
             # Use specialized MLX transcription
             from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Parakeet_MLX import (
                 transcribe_with_parakeet_mlx as mlx_transcribe,
@@ -993,20 +1005,13 @@ def transcribe_with_parakeet(
             result = mlx_transcribe(
                 audio_source,
                 sample_rate=sample_rate,
-                chunk_duration=chunk_duration,
-                overlap_duration=overlap_duration,
-                chunk_callback=chunk_callback
+                **chunk_options,
             )
             transcriptions = [result] if result else ["[No transcription produced]"]
         elif isinstance(audio_source, np.ndarray):
             audio_np, model_sample_rate = _prepare_numpy_audio_for_nemo(audio_source, sample_rate)
             try:
-                transcriptions = model.transcribe(
-                    audio_np,
-                    chunk_duration=chunk_duration,
-                    overlap_duration=overlap_duration,
-                    chunk_callback=chunk_callback
-                )
+                transcriptions = model.transcribe(audio_np, **chunk_options)
             except _NEMO_NONCRITICAL_EXCEPTIONS as direct_err:
                 if execution_plan is not None:
                     raise STTTranscriptionError(
@@ -1016,19 +1021,9 @@ def transcribe_with_parakeet(
                 audio_path = _temp_wav_from_numpy(audio_np, model_sample_rate)
                 audio_source = audio_path
                 cleanup_temp = True
-                transcriptions = model.transcribe(
-                    audio_source,
-                    chunk_duration=chunk_duration,
-                    overlap_duration=overlap_duration,
-                    chunk_callback=chunk_callback
-                )
+                transcriptions = model.transcribe(audio_source, **chunk_options)
         else:
-            transcriptions = model.transcribe(
-                audio_source,
-                chunk_duration=chunk_duration,
-                overlap_duration=overlap_duration,
-                chunk_callback=chunk_callback
-            )
+            transcriptions = model.transcribe(audio_source, **chunk_options)
 
         if transcriptions and len(transcriptions) > 0:
             result = transcriptions[0]

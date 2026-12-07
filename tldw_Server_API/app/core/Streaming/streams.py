@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.LLM_Calls.sse import (
     normalize_provider_line,
     sse_data,
     sse_done,
+    sse_text,
 )
 from tldw_Server_API.app.core.Metrics.metrics_manager import (
     MetricDefinition,
@@ -204,6 +205,10 @@ class SSEStream:
 
     async def send_json(self, payload: dict[str, Any], *, force: bool = False) -> None:
         await self._enqueue(sse_data(payload), force=force)
+
+    async def send_text(self, text: str) -> None:
+        """Send one application text event with its original whitespace."""
+        await self._enqueue(sse_text(text))
 
     async def send_raw_sse_line(self, line: str) -> None:
         for raw_line in str(line).splitlines() or [str(line)]:

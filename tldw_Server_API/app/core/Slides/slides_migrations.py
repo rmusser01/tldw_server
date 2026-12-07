@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Sequence
 from typing import Any
 
-SLIDES_SCHEMA_VERSION = 2
+from tldw_Server_API.app.core.Slides.visual_style_generation import slide_body_with_visuals, visual_blocks
+
+SLIDES_SCHEMA_VERSION = 3
 
 
 class SlidesMigrationError(RuntimeError):
@@ -171,8 +174,8 @@ def _reject_unsupported_versions(versions: Sequence[int]) -> None:
         raise SlidesMigrationError(f"Unsupported Slides schema versions: {list(versions)!r}")
 
 
-def slides_schema_v2_is_complete(conn: sqlite3.Connection) -> bool:
-    """Probe schema-v2 completeness without mutating or taking a write lock."""
+def slides_schema_is_current(conn: sqlite3.Connection) -> bool:
+    """Probe current schema completeness without mutating or taking a write lock."""
     versions = _read_schema_versions(conn)
     if versions is None:
         return False
@@ -208,17 +211,36 @@ def slides_schema_v2_is_complete(conn: sqlite3.Connection) -> bool:
     )
 
 
+def _backfill_visual_search_text(conn: sqlite3.Connection) -> None:
+    """Add missing visual text to existing structured indexes without editing slide history."""
+    rows = conn.execute(
+        "SELECT id, slides, slides_text FROM presentations "
+        "WHERE content_kind = 'structured_slides' AND instr(slides, 'visual_blocks') > 0 "
+        "AND json_valid(slides) ORDER BY rowid"
+    )
+    for presentation_id, raw_slides, previous in rows:
+        slides = json.loads(raw_slides)
+        if not isinstance(slides, list):
+            continue
+        blocks = [
+            block for slide in slides if isinstance(slide, dict) for block in visual_blocks(slide.get("metadata"))
+        ]
+        updated = slide_body_with_visuals(previous, blocks)
+        if updated != previous:
+            conn.execute("UPDATE presentations SET slides_text = ? WHERE id = ?", (updated, presentation_id))
+
+
 def migrate_slides_schema(conn: sqlite3.Connection) -> None:
-    """Migrate an initialized Slides database to schema v2 atomically."""
+    """Migrate an initialized Slides database to the current version atomically."""
     if conn.in_transaction:
         raise SlidesMigrationError("Slides migration requires an idle connection")
 
-    if slides_schema_v2_is_complete(conn):
+    if slides_schema_is_current(conn):
         return
 
     conn.execute("BEGIN IMMEDIATE")
     try:
-        if slides_schema_v2_is_complete(conn):
+        if slides_schema_is_current(conn):
             conn.rollback()
             return
         _execute_migration_statement(
@@ -268,7 +290,7 @@ def migrate_slides_schema(conn: sqlite3.Connection) -> None:
                 _PRESENTATION_VERSION_BACKFILL_SQL[column_name],
             )
 
-        legacy_schema = not versions or max(versions) < SLIDES_SCHEMA_VERSION
+        legacy_schema = not versions or max(versions) < 2
         if legacy_schema:
             fts_table = conn.execute(
                 "SELECT 1 FROM sqlite_master " "WHERE type = 'table' AND name = 'presentations_fts'"
@@ -291,6 +313,9 @@ def migrate_slides_schema(conn: sqlite3.Connection) -> None:
                     generation_provenance_json = NULL
                 """,
             )
+
+        if not versions or max(versions) < 3:
+            _backfill_visual_search_text(conn)
 
         _execute_migration_statement(conn, _RECEIPTS_TABLE_SQL)
         _execute_migration_statement(conn, _INPUTS_TABLE_SQL)
