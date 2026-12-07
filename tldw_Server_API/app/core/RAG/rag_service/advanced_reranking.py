@@ -18,7 +18,6 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import Enum
 from fnmatch import fnmatch
-from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
 
@@ -33,6 +32,7 @@ from tldw_Server_API.app.core.Chat.bounded_daemon import (
 from tldw_Server_API.app.core.Context_Integrity.prompt_loader import load_prompt
 from tldw_Server_API.app.core.RAG.exceptions import RAGConfigurationError, RAGError
 
+from .reranker_model_cache import CachedRerankerModel, LoadedRerankerModel
 from .types import DataSource, Document
 from .utils import get_float_env as _get_float_env
 
@@ -151,11 +151,9 @@ def _load_cross_encoder_model_from_config() -> Optional[str]:
 # Reranker models are hundreds of MB of weights; build each one once per process,
 # keyed on every input that changes what gets loaded. Exceptions are not cached,
 # so a failed load is retried on the next request.
-# ponytail: small fixed LRU bound, no per-entry memory accounting
-_RERANKER_MODEL_CACHE_SIZE = 4
 
 
-@lru_cache(maxsize=_RERANKER_MODEL_CACHE_SIZE)
+@CachedRerankerModel
 def _load_flashrank_ranker(model_name: str, cache_dir: str) -> Any:
     """Load (once per process) a FlashRank ranker."""
     from flashrank import Ranker
@@ -163,7 +161,7 @@ def _load_flashrank_ranker(model_name: str, cache_dir: str) -> Any:
     return Ranker(model_name=model_name, cache_dir=cache_dir)
 
 
-@lru_cache(maxsize=_RERANKER_MODEL_CACHE_SIZE)
+@CachedRerankerModel
 def _load_preinstalled_flashrank_ranker(
     *,
     model_name: str,
@@ -445,7 +443,29 @@ class BaseReranker(ABC):
         return [(s - min_score) / (max_score - min_score) for s in scores]
 
 
-class FlashRankReranker(BaseReranker):
+class _LocalModelReranker(BaseReranker):
+    """Run local inference on a worker while serializing access to each shared model."""
+
+    # Unavailable or directly injected scorers can use the loop's default pool.
+    _loaded_model: Optional[LoadedRerankerModel] = None
+
+    async def rerank(
+        self, query: str, documents: list[Document], original_scores: Optional[list[float]] = None
+    ) -> list[ScoredDocument]:
+        if not documents:
+            return []
+        # Independent loops submit to the same model's serial executor. Cancelling
+        # queued work skips it; running native work keeps its turn until it returns.
+        if self._loaded_model is None:
+            return await asyncio.to_thread(self._score, query, documents, original_scores)
+        return await asyncio.wrap_future(self._loaded_model.submit(self._score, query, documents, original_scores))
+
+    @abstractmethod
+    def _score(self, query: str, documents: list[Document], original_scores: Optional[list[float]]) -> list[ScoredDocument]:
+        """Score one nonempty request on the worker assigned to the model."""
+
+
+class FlashRankReranker(_LocalModelReranker):
     """Fast neural reranking using FlashRank."""
 
     def __init__(
@@ -464,11 +484,12 @@ class FlashRankReranker(BaseReranker):
             resolved_model_dir = local_model_dir.resolve()
             self._flashrank_model_name = config.model_name
             self._flashrank_cache_dir = str(resolved_model_dir.parent)
-            self._ranker = _load_preinstalled_flashrank_ranker(
+            loaded = _load_preinstalled_flashrank_ranker(
                 model_name=config.model_name,
                 model_dir=resolved_model_dir,
                 required_files=tuple(sorted(required_local_files)),
             )
+            self._ranker, self._loaded_model = loaded.value, loaded
             return
         default_model_name, default_cache_dir = _load_flashrank_defaults_from_config()
         self._flashrank_model_name = default_model_name
@@ -483,7 +504,8 @@ class FlashRankReranker(BaseReranker):
             resolved_cache_dir = _resolve_flashrank_cache_dir(configured_cache)
             os.makedirs(resolved_cache_dir, exist_ok=True)
 
-            self._ranker = _load_flashrank_ranker(str(configured_model), resolved_cache_dir)
+            loaded = _load_flashrank_ranker(str(configured_model), resolved_cache_dir)
+            self._ranker, self._loaded_model = loaded.value, loaded
             self._flashrank_model_name = str(configured_model)
             self._flashrank_cache_dir = resolved_cache_dir
             logger.info(
@@ -502,15 +524,13 @@ class FlashRankReranker(BaseReranker):
                 e,
             )
 
-    async def rerank(
+    def _score(
         self,
         query: str,
         documents: list[Document],
         original_scores: Optional[list[float]] = None
     ) -> list[ScoredDocument]:
         """Rerank using FlashRank."""
-        if not documents:
-            return []
         if not self._ranker:
             if self.config.fail_closed_on_error:
                 raise RAGError("Local reranking failed.", operation="reranking")
@@ -835,7 +855,7 @@ class LlamaCppReranker(BaseReranker):
         return arrays if arrays else None
 
 
-@lru_cache(maxsize=_RERANKER_MODEL_CACHE_SIZE)
+@CachedRerankerModel
 def _load_cross_encoder_model(
     model_id: str,
     device: str,
@@ -886,7 +906,7 @@ def _load_cross_encoder_model(
     return None, tokenizer, model, torch
 
 
-class TransformersCrossEncoderReranker(BaseReranker):
+class TransformersCrossEncoderReranker(_LocalModelReranker):
     """Cross-encoder reranking using HuggingFace/Sentence-Transformers models.
 
     Works with models like 'BAAI/bge-reranker-v2-m3' and other CE models.
@@ -928,13 +948,15 @@ class TransformersCrossEncoderReranker(BaseReranker):
 
         if model_id:
             try:
-                ce, tokenizer, model, torch_mod = _load_cross_encoder_model(
+                loaded = _load_cross_encoder_model(
                     model_id,
                     self._device,
                     self._hf_revision,
                     self._local_files_only,
                     self._trust_remote_code,
                 )
+                self._loaded_model = loaded
+                ce, tokenizer, model, torch_mod = loaded.value
                 if ce is not None:
                     self._ce = ce
                     self._using_st = True
@@ -945,11 +967,9 @@ class TransformersCrossEncoderReranker(BaseReranker):
             except Exception as e:  # noqa: BLE001 - model loading best-effort
                 logger.warning("Failed to load transformers reranker model (error_type={})", type(e).__name__)
 
-    async def rerank(
+    def _score(
         self, query: str, documents: list[Document], original_scores: Optional[list[float]] = None
     ) -> list[ScoredDocument]:
-        if not documents:
-            return []
 
         if self._ce is None and not hasattr(self, "_model"):
             if self.config.fail_closed_on_error:
@@ -1044,7 +1064,7 @@ class TransformersCrossEncoderReranker(BaseReranker):
             ]
 
 
-@lru_cache(maxsize=_RERANKER_MODEL_CACHE_SIZE)
+@CachedRerankerModel
 def _load_qwen3_reranker_model(model_id: str, revision: Optional[str], device: str) -> tuple[Any, Any, Any]:
     """Load (once per process) the Qwen3 reranker tokenizer and model."""
     import torch
@@ -1083,7 +1103,7 @@ def clear_reranker_model_cache() -> None:
         loader.cache_clear()
 
 
-class Qwen3CausalLMReranker(BaseReranker):
+class Qwen3CausalLMReranker(_LocalModelReranker):
     """
     Qwen3 Transformers reranker that follows the official yes/no next-token
     judging prompt. It formats inputs exactly as specified and computes the
@@ -1100,13 +1120,9 @@ class Qwen3CausalLMReranker(BaseReranker):
         model_id = config.model_name or "Qwen/Qwen3-Reranker-8B"
         model_revision = config.hf_revision or os.getenv("RAG_QWEN3_RERANKER_REVISION") or None
         self._device = (config.transformers_device or "auto").lower()
-        self.tokenizer, self.model, self._torch = _load_qwen3_reranker_model(
-            model_id, model_revision, self._device
-        )
-
-        # Yes/No token ids
-        self.token_false_id = self.tokenizer.convert_tokens_to_ids("no")
-        self.token_true_id = self.tokenizer.convert_tokens_to_ids("yes")
+        loaded = _load_qwen3_reranker_model(model_id, model_revision, self._device)
+        self._loaded_model = loaded
+        self.tokenizer, self.model, self._torch = loaded.value
 
         # Max length per official guidance
         self.max_length = self.config.transformers_max_length or 8192
@@ -1133,13 +1149,19 @@ class Qwen3CausalLMReranker(BaseReranker):
             "<think>\n\n"
             "</think>\n\n"
         )
-        self.prefix_tokens = self.tokenizer.encode(self.prefix, add_special_tokens=False)
-        self.suffix_tokens = self.tokenizer.encode(self.suffix, add_special_tokens=False)
+        self._loaded_model.submit(self._initialize_prompt_tokens).result()
 
         # Default instruction text used inside the message body
         self.default_instruction = (
             "Given a web search query, retrieve relevant passages that answer the query"
         )
+
+    def _initialize_prompt_tokens(self) -> None:
+        """Read the shared tokenizer on the same worker used for inference."""
+        self.token_false_id = self.tokenizer.convert_tokens_to_ids("no")
+        self.token_true_id = self.tokenizer.convert_tokens_to_ids("yes")
+        self.prefix_tokens = self.tokenizer.encode(self.prefix, add_special_tokens=False)
+        self.suffix_tokens = self.tokenizer.encode(self.suffix, add_special_tokens=False)
 
     # --- Formatting utilities (kept 1:1 with the reference example) ---
     def _format_instruction(self, instruction: Optional[str], query: str, doc: str) -> str:
@@ -1176,14 +1198,12 @@ class Qwen3CausalLMReranker(BaseReranker):
             scores = batch_scores[:, 1].exp().tolist()
             return [float(s) for s in scores]
 
-    async def rerank(
+    def _score(
         self,
         query: str,
         documents: list[Document],
         original_scores: Optional[list[float]] = None,
     ) -> list[ScoredDocument]:
-        if not documents:
-            return []
 
         # Prefer unique YAML override for Qwen3 reranker, else fallback to default
         try:

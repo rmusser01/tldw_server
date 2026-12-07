@@ -92,13 +92,13 @@ def create_tts_history_entry(
             params_str,
             status,
             segments_str,
-            1 if favorite else 0,
+            bool(favorite),
             int(job_id) if job_id is not None else None,
             int(output_id) if output_id is not None else None,
             artifacts_str,
             artifact_deleted_at,
             error_message,
-            1 if deleted else 0,
+            bool(deleted),
             deleted_at,
         ),
         commit=True,
@@ -135,7 +135,7 @@ def _build_tts_history_filters(
         conditions.append("deleted = 0")
     if favorite is not None:
         conditions.append("favorite = ?")
-        params.append(1 if favorite else 0)
+        params.append(bool(favorite))
     if provider:
         conditions.append("provider = ?")
         params.append(str(provider))
@@ -299,7 +299,7 @@ def update_tts_history_favorite(
     """Set or clear the favorite bit for a TTS history row."""
     cursor = self.execute_query(
         "UPDATE tts_history SET favorite = ? WHERE id = ? AND user_id = ? AND deleted = 0",
-        (1 if favorite else 0, int(history_id), str(user_id)),
+        (bool(favorite), int(history_id), str(user_id)),
         commit=True,
     )
     try:

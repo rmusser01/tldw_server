@@ -56,7 +56,7 @@ def migration_with_failed_restoration(
             return super().execute(sql, parameters)
 
     @contextmanager
-    def get_connection() -> Iterator[sqlite3.Connection]:
+    def get_connection(*, read_only: bool = False) -> Iterator[sqlite3.Connection]:
         """Provide and close the injected SQLite connection for this migrator."""
         conn = sqlite3.connect(db_path, factory=RestoreFailureConnection)
         conn.row_factory = sqlite3.Row
@@ -71,6 +71,36 @@ def migration_with_failed_restoration(
         yield db_path, migrator, messages
     finally:
         db_migration_module.logger.remove(sink)
+
+
+def test_failed_duplicate_execution_preserves_already_committed_history(versioned_migration_db):
+    db_path, migrator = versioned_migration_db
+    migration = db_migration_module.Migration(1, "ledger", "CREATE TABLE saved (value INTEGER);")
+    migrator.execute_migration(migration)
+    original = migrator.get_applied_migrations()
+    with pytest.raises(MigrationError):
+        migrator.execute_migration(migration)
+    assert migrator.get_applied_migrations() == original
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT version FROM schema_version").fetchall() == [(1,)]
+
+
+def test_idempotent_column_checks_roll_back_and_retry_per_table(versioned_migration_db):
+    db_path, migrator = versioned_migration_db
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript("CREATE TABLE first (id INTEGER, value TEXT); CREATE TABLE second (id INTEGER);")
+    columns = "ALTER TABLE first ADD COLUMN value TEXT; ALTER TABLE second ADD COLUMN value TEXT;"
+    with pytest.raises(MigrationError):
+        migrator.execute_migration(db_migration_module.Migration(
+            1, "columns", columns + "ALTER TABLE absent ADD COLUMN extra TEXT;", idempotent=True,
+        ))
+    with sqlite3.connect(db_path) as conn:
+        assert [col[1] for col in conn.execute("PRAGMA table_info(second)")] == ["id"]
+        assert conn.execute("SELECT version, success FROM schema_migrations").fetchall() == [(1, 0)]
+    migrator.execute_migration(db_migration_module.Migration(1, "columns", columns, idempotent=True))
+    with sqlite3.connect(db_path) as conn:
+        assert [col[1] for col in conn.execute("PRAGMA table_info(second)")] == ["id", "value"]
+        assert conn.execute("SELECT version, success FROM schema_migrations").fetchall() == [(1, 1)]
 
 
 def test_migrate_to_version_rejects_missing_intermediate_versions(tmp_path: Path):
@@ -514,7 +544,8 @@ def test_migrate_to_version_rejects_rollback_without_down_sql(
     db_path.touch()
     migrator = DatabaseMigrator(str(db_path), str(tmp_path / "unused"))
 
-    monkeypatch.setattr(migrator, "get_current_version", lambda: 2)
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript("CREATE TABLE schema_version (version INTEGER); INSERT INTO schema_version VALUES (2);")
     monkeypatch.setattr(
         migrator,
         "load_migrations",
@@ -550,7 +581,8 @@ def test_migrate_to_version_rejects_rollback_with_missing_intermediate_versions(
     db_path.touch()
     migrator = DatabaseMigrator(str(db_path), str(tmp_path / "unused"))
 
-    monkeypatch.setattr(migrator, "get_current_version", lambda: 3)
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript("CREATE TABLE schema_version (version INTEGER); INSERT INTO schema_version VALUES (3);")
     monkeypatch.setattr(
         migrator,
         "load_migrations",

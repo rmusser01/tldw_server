@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
-from contextlib import suppress
-from typing import Callable
+from typing import Any, Callable
 
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     BackendType,
@@ -61,6 +63,30 @@ class MediaDbSession:
     def __getattr__(self, item: str) -> object:
         """Delegate attribute access to the wrapped database implementation."""
         return getattr(self.database, item)
+
+    @contextmanager
+    def worker_connection_scope(self) -> Iterator[None]:
+        """Keep tenant and auth scope while isolating connections in a copied worker context."""
+        db: Any = self.database
+        with ExitStack() as resources:
+            if not isinstance(getattr(db, "_txn_conn_var", None), ContextVar):
+                # Injected database implementations own their connection bookkeeping.
+                resources.callback(self.release_context_connection)
+                yield
+                return
+            for variable, initial in (
+                (db._txn_conn_var, None),
+                (db._tx_depth_var, 0),
+                (db._persistent_conn_var, None),
+            ):
+                resources.callback(variable.reset, variable.set(initial))
+            if db.backend_type == BackendType.SQLITE:
+                # Only this worker's pooled handle can be released. An in-memory
+                # database's persistent anchor belongs to the original request.
+                resources.callback(db.backend.get_pool().clear_thread_local_connection)
+            else:
+                resources.callback(db.release_context_connection)
+            yield
 
     def release_context_connection(self) -> None:
         """Release any request-bound connection held by the wrapped database."""

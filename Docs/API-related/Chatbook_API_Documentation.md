@@ -555,6 +555,8 @@ Image files are copied into tldw-owned storage and message metadata is updated. 
 
 Hydration output storage uses `OPENWEBUI_HYDRATION_MEDIA_STORAGE_PATH` when set, otherwise `MEDIA_STORAGE_PATH`, otherwise the server's default media storage directory.
 
+Overlapping jobs that hydrate the same image reference on a message return the same image position. Different source keys retain separate positions. For a new non-image original, the job reads the source once and records the size and SHA-256 of the captured bytes. A later edit at the source path leaves the registered original intact.
+
 **Request**: Same JSON shape as preview.
 
 **Response**:

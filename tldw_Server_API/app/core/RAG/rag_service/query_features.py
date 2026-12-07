@@ -113,13 +113,11 @@ def _download_with_timeout(resource: str, timeout_s: int = 60) -> bool:
     except Exception:
         return False
 
-# Ensure NLTK resources are present, but avoid hangs by enforcing timeouts.
-# In tests or when explicitly disabled, skip downloads and degrade gracefully.
+# Corpus downloads are an explicit deployment choice, including for a first query.
 _TEST_MODE = is_test_mode()
 _DISABLE_NLTK_DOWNLOADS = env_flag_enabled("DISABLE_NLTK_DOWNLOADS")
 _RUNNING_PYTEST = is_explicit_pytest_runtime()
-_FORCE_ALLOW_NLTK = env_flag_enabled("ALLOW_NLTK_DOWNLOADS")
-_ALLOW_NLTK_DOWNLOADS = _FORCE_ALLOW_NLTK or not (_TEST_MODE or _DISABLE_NLTK_DOWNLOADS or _RUNNING_PYTEST)
+_ALLOW_NLTK_DOWNLOADS = env_flag_enabled("ALLOW_NLTK_DOWNLOADS")
 
 def _ensure_resource(path: str, resource_key: str) -> bool:
     try:
@@ -139,17 +137,30 @@ def _ensure_resource(path: str, resource_key: str) -> bool:
 
 @lru_cache(maxsize=None)
 def _has_punkt() -> bool:
-    return _ensure_resource('tokenizers/punkt', 'punkt')
+    if hasattr(_lazy_nltk("nltk").tokenize, "PunktTokenizer"):
+        return _ensure_resource("tokenizers/punkt_tab/english/", "punkt_tab")
+    return _ensure_resource("tokenizers/punkt/english.pickle", "punkt")
 
 
 @lru_cache(maxsize=None)
 def _has_wordnet() -> bool:
-    return _ensure_resource('corpora/wordnet', 'wordnet')
+    return _ensure_resource('corpora/wordnet/', 'wordnet')
 
 
 @lru_cache(maxsize=None)
 def _has_stopwords() -> bool:
     return _ensure_resource('corpora/stopwords', 'stopwords')
+
+
+_TEMPORAL_PATTERNS = (
+    re.compile(r"\b(?:19|20)\d{2}\b"),
+    re.compile(
+        r"\b(?:January|February|March|April|May|June|July|August|September|October|November|December|"
+        r"Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b", re.I,
+    ),
+    re.compile(r"\b(?:yesterday|today|tomorrow|last\s+\w+|next\s+\w+|recent|recently)\b", re.I),
+)
+_TEMPORAL_ALTERNATIVES = "(?i:" + "|".join(pattern.pattern for pattern in _TEMPORAL_PATTERNS) + ")"
 
 
 class QueryIntent(Enum):
@@ -419,28 +430,7 @@ class QueryAnalyzer:
 
     def _extract_temporal_references(self, query: str) -> list[str]:
         """Extract temporal references from query."""
-        temporal_refs = []
-
-        # Year patterns
-        years = re.findall(r'\b(19|20)\d{2}\b', query)
-        temporal_refs.extend(years)
-
-        # Month patterns
-        months = re.findall(
-            r'\b(January|February|March|April|May|June|July|August|September|October|November|December|'
-            r'Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b',
-            query, re.I
-        )
-        temporal_refs.extend(months)
-
-        # Relative time patterns
-        relative = re.findall(
-            r'\b(yesterday|today|tomorrow|last\s+\w+|next\s+\w+|recent|recently)\b',
-            query, re.I
-        )
-        temporal_refs.extend(relative)
-
-        return temporal_refs
+        return [reference for pattern in _TEMPORAL_PATTERNS for reference in pattern.findall(query)]
 
     def _detect_question_type(self, query: str) -> Optional[str]:
         """Detect the type of question."""
@@ -589,14 +579,15 @@ class QueryRewriter:
         """Generalize specific query."""
         rewrites = []
 
-        # Remove specific entities
-        generalized = query
-        for entity in analysis.entities:
-            generalized = generalized.replace(entity, "[entity]")
-
-        # Remove temporal references
-        for temporal in analysis.temporal_refs:
-            generalized = generalized.replace(temporal, "[time]")
+        # Match the original query once. Substitutions must not create new token boundaries.
+        pattern = _TEMPORAL_ALTERNATIVES
+        entities = sorted({entity for entity in analysis.entities if entity}, key=len, reverse=True)
+        if entities:
+            names = "|".join(re.escape(entity) for entity in entities)
+            pattern = rf"(?P<entity>(?<!\w)(?:{names})(?!\w))|{pattern}"
+        generalized = re.sub(
+            pattern, lambda match: "[entity]" if match.lastgroup == "entity" else "[time]", query,
+        )
 
         if generalized != query:
             rewrites.append(QueryRewrite(

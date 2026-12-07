@@ -7,6 +7,7 @@ import { App, ConfigProvider } from "antd"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import ServerAdminPage from "../ServerAdminPage"
 import { adminMethods } from "@/services/tldw/domains/admin"
+import { formatAdminDateTime } from "../admin-format"
 
 
 const adminQueryClients: QueryClient[] = []
@@ -116,6 +117,39 @@ describe("Admin security unlock", () => {
     fill(dialog)
     submit(dialog)
     expect(await within(dialog).findByText("Admin reauthentication failed")).toBeVisible()
+    expect(within(dialog).getByLabelText("Audit reason")).toHaveValue(reason)
+    expect(mocks.request).toHaveBeenCalledTimes(1)
+    expect(mocks.listAdminUsers).toHaveBeenCalledTimes(1)
+  })
+
+  it("formats the lock time in the Locked badge's screen-reader text", async () => {
+    mocks.listAdminUsers.mockResolvedValue(userPage(locked))
+    renderPage()
+    const lockedRow = await row()
+    expect(within(lockedRow).getByText(`since ${formatAdminDateTime(locked.security_locked_at)}`)).toBeInTheDocument()
+    expect(lockedRow).not.toHaveTextContent("T10:00:00Z")
+  })
+
+  it("shows an unreadable lock time as it is", async () => {
+    const unreadable = { ...locked, security_locked_at: "garbage" }
+    mocks.listAdminUsers.mockResolvedValue(userPage(unreadable))
+    renderPage()
+    expect(within(await row()).getByText("since garbage")).toBeInTheDocument()
+  })
+
+  // coverage: these pass before the change; they pin what the dialog shows for each kind of refusal
+  it.each([
+    [404, "User not found", "User not found"],
+    [422, "Reason must be at least 8 characters", "Reason must be at least 8 characters"],
+    [500, "Request failed: 500 (POST /api/v1/admin/users/22/security-unlock)", "Request failed: 500"]
+  ])("keeps a %i refusal in the dialog", async (status, message, shown) => {
+    mocks.listAdminUsers.mockResolvedValue(userPage(locked))
+    mocks.request.mockRejectedValueOnce(Object.assign(new Error(message), { status }))
+    renderPage()
+    const dialog = await openUnlock()
+    fill(dialog)
+    submit(dialog)
+    expect(await within(dialog).findByText(shown)).toBeVisible()
     expect(within(dialog).getByLabelText("Audit reason")).toHaveValue(reason)
     expect(mocks.request).toHaveBeenCalledTimes(1)
     expect(mocks.listAdminUsers).toHaveBeenCalledTimes(1)

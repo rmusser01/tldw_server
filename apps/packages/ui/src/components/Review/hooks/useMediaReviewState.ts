@@ -184,10 +184,6 @@ export function useMediaReviewState(
   const lastEscapePressRef = React.useRef<number>(0)
   const prevAutoViewModeRef = React.useRef<string | null>(null)
   const contentFilterRunRef = React.useRef(0)
-  const prefersReducedMotion = React.useMemo(() =>
-    typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
-    []
-  )
   const isOnline = useServerOnline()
   const [selectionRestored, setSelectionRestored] = React.useState(false)
 
@@ -432,7 +428,7 @@ export function useMediaReviewState(
     cardRefs, lastClickedRef, lastEscapePressRef,
     pendingRestoreFocusIdRef, contentFilterRunRef, prevAutoViewModeRef, ensureDetailRef,
     allResults, hasResults, viewerItems, hasTranscriptTimingContentInViewer,
-    visibleIds, focusedDetail, focusIndex, previewedDetail, previewIndex, cardCls, prefersReducedMotion, isOnline,
+    visibleIds, focusedDetail, focusIndex, previewedDetail, previewIndex, cardCls, isOnline,
     selectionStatusLevel, selectionStatusText, activeFilterCount, contentProgressLabel,
     hasDateRangeFilter, sortOptions, sortLabelLookup, dateRangeLabel,
     collapsedFilterChips: [], // Will be computed in main component or actions
