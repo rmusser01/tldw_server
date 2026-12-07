@@ -375,4 +375,61 @@ describe("ReportBuilderDrawer", () => {
 
     expect(await screen.findByTestId("report-builder-layout")).toHaveAttribute("data-layout", "stacked")
   })
+
+  it("shows explicit error alert with retry when queued items fetch fails", async () => {
+    serviceMocks.fetchScrapedItems.mockRejectedValueOnce(new Error("queue fetch failed"))
+    serviceMocks.fetchScrapedItems.mockRejectedValueOnce(new Error("all items fetch failed"))
+
+    render(
+      <ReportBuilderDrawer
+        open
+        selectedWatchlist={ctiWatchlist}
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+      />
+    )
+
+    expect(await screen.findByTestId("report-builder-queue-error")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Generate report" })).toBeDisabled()
+
+    setupQueueMocks()
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(await screen.findByText("1 queued update")).toBeInTheDocument()
+  })
+
+  it("renders more than 8 queued items and allows toggling items and readiness checkboxes", async () => {
+    const manyItems: ScrapedItem[] = Array.from({ length: 10 }, (_, idx) => ({
+      ...queuedItem,
+      id: 200 + idx,
+      source_id: 11 + idx,
+      reviewed: true,
+      title: `Queued update #${idx + 1}`
+    }))
+    setupQueueMocks(manyItems, manyItems)
+
+    render(
+      <ReportBuilderDrawer
+        open
+        selectedWatchlist={newsWatchlist}
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+      />
+    )
+
+    expect(await screen.findByText("Queued update #10")).toBeInTheDocument()
+
+    // Toggle require_reviewed_items and allow_weak_evidence checkboxes
+    fireEvent.click(screen.getByTestId("report-builder-require-reviewed"))
+    fireEvent.click(screen.getByTestId("report-builder-allow-weak-evidence"))
+
+    fireEvent.click(screen.getByRole("button", { name: "Generate report" }))
+    await waitFor(() => expect(serviceMocks.createWatchlistOutput).toHaveBeenCalledTimes(1))
+    expect(serviceMocks.createWatchlistOutput).toHaveBeenCalledWith(
+      expect.objectContaining({
+        item_ids: manyItems.map((i) => i.id),
+        require_reviewed_items: true,
+        allow_weak_evidence: false
+      })
+    )
+  })
 })
