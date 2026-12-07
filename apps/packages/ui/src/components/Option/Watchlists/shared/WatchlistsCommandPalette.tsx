@@ -184,6 +184,7 @@ export const useWatchlistsCommands = (actions: {
   onSelectWatchlist?: (choice: number | "all") => void
   toggleShowAllViews?: () => void
   openBriefingSetup?: () => void
+  openDiscoveryChat?: () => void
 }): CommandPaletteCommand[] => {
   const { t } = useTranslation(["watchlists"])
 
@@ -277,6 +278,18 @@ export const useWatchlistsCommands = (actions: {
           actions.openJobForm()
         }
       },
+      ...(actions.openDiscoveryChat
+        ? [
+            {
+              id: "action-discover-feeds",
+              label: t("watchlists:commandPalette.commands.discoverFeeds", "Discover feeds with AI"),
+              icon: <Sparkles className="h-4 w-4" />,
+              category: "action" as const,
+              keywords: ["ai", "discover", "find", "rss", "feeds", "chat", "assistant"],
+              onExecute: actions.openDiscoveryChat
+            }
+          ]
+        : []),
       {
         id: "action-refresh",
         label: t("watchlists:commandPalette.commands.refresh", "Refresh current view"),
