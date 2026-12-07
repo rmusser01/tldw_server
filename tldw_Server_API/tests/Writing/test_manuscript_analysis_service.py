@@ -101,11 +101,9 @@ async def test_handles_llm_error():
         new_callable=AsyncMock,
         side_effect=RuntimeError("API down"),
     ):
-        result = await analyze_pacing("Text")
-        assert result == {
-            "error": "analysis_failed",
-            "message": "Analysis service unavailable",
-        }
+        from tldw_Server_API.app.core.exceptions import ManuscriptAnalysisUnavailable
+        with pytest.raises(ManuscriptAnalysisUnavailable, match="Analysis service unavailable"):
+            await analyze_pacing("Text")
 
 
 @pytest.mark.asyncio
@@ -117,8 +115,9 @@ async def test_handles_invalid_json():
         new_callable=AsyncMock,
         return_value=_mock_llm_response("not valid json {"),
     ):
-        result = await analyze_pacing("Text")
-        assert "error" in result
+        from tldw_Server_API.app.core.exceptions import StructuredOutputSchemaError
+        with pytest.raises(StructuredOutputSchemaError, match="invalid manuscript analysis"):
+            await analyze_pacing("Text")
 
 
 @pytest.mark.asyncio
@@ -217,3 +216,30 @@ async def test_an_llm_quota_refusal_is_raised_not_stored_as_a_failed_analysis():
     with patch(f"{MODULE}.perform_chat_api_call_async", new_callable=AsyncMock, side_effect=refusal):
         with pytest.raises(LLMQuotaExceededError):
             await analyze_pacing("Some scene text.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "body"),
+    [
+        ("pacing", {"beats": "intro"}),
+        ("plot_holes", {"plot_holes": [False]}),
+        ("consistency", {"character_issues": [{"issue": "missing identity"}]}),
+    ],
+)
+async def test_rejects_invalid_analysis_fields(kind, body):
+    from tldw_Server_API.app.core.exceptions import StructuredOutputSchemaError
+    from tldw_Server_API.app.core.Writing import manuscript_analysis
+
+    with patch(f"{MODULE}.perform_chat_api_call_async", AsyncMock(return_value=_mock_llm_response(json.dumps(body)))):
+        with pytest.raises(StructuredOutputSchemaError):
+            await getattr(manuscript_analysis, f"analyze_{kind}")("synthetic")
+
+
+@pytest.mark.asyncio
+async def test_partial_analysis_preserves_extra_provider_metadata():
+    from tldw_Server_API.app.core.Writing.manuscript_analysis import analyze_pacing
+
+    body = {"pacing": 0.2, "provider_evidence": {"markers": [1, 2]}}
+    with patch(f"{MODULE}.perform_chat_api_call_async", AsyncMock(return_value=_mock_llm_response(json.dumps(body)))):
+        assert await analyze_pacing("synthetic") == body
