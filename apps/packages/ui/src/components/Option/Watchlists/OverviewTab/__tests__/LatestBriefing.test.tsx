@@ -49,8 +49,23 @@ vi.mock("react-i18next", () => ({
 vi.mock("antd", async () => {
   const actual = await vi.importActual<typeof import("antd")>("antd")
   const react = await vi.importActual<typeof import("react")>("react")
+  const Popover = ({ open, onOpenChange, content, children }: any) =>
+    react.createElement(
+      "div",
+      null,
+      react.isValidElement(children)
+        ? react.cloneElement(children as React.ReactElement<any>, {
+            onClick: (...args: any[]) => {
+              ;(children as any).props?.onClick?.(...args)
+              onOpenChange?.(!open)
+            }
+          })
+        : children,
+      open ? react.createElement("div", null, content) : null
+    )
   return {
     ...actual,
+    Popover,
     Modal: (props: React.ComponentProps<typeof actual.Modal>) => react.createElement(actual.Modal, {
       ...props,
       transitionName: "",
@@ -184,19 +199,41 @@ describe("LatestBriefing", () => {
   })
 
   it("shows playback, deliveries, provenance, counts, and the exact next run", async () => {
-    render(<LatestBriefing projection={readyEpisode()} unreadCount={3} newCount={4} {...actions()} />)
+    render(
+      <LatestBriefing
+        projection={readyEpisode({
+          output: {
+            ...readyEpisode().output!,
+            metadata: {
+              ...readyEpisode().output!.metadata,
+              summary: "Summer League standouts and roster updates from five beat feeds."
+            }
+          }
+        })}
+        unreadCount={3}
+        newCount={4}
+        {...actions()}
+      />
+    )
 
-    expect(screen.getByRole("heading", { name: "Latest briefing" })).toBeVisible()
+    expect(screen.getByRole("heading", { name: "Latest episode" })).toBeVisible()
     expect(await screen.findByRole("button", { name: "Play Purple and Gold Weekly" })).toBeEnabled()
-    expect(screen.getByText("Email delivered")).toBeVisible()
-    expect(screen.getByText("Chatbook delivered")).toBeVisible()
+    expect(screen.getByTestId("latest-briefing-excerpt")).toHaveTextContent(
+      "Summer League standouts and roster updates from five beat feeds."
+    )
+    // Healthy pipeline details stay collapsed by default until opened.
+    const details = screen.getByTestId("latest-briefing-pipeline-status") as HTMLDetailsElement
+    expect(details.open).toBe(false)
+    expect(within(details).getByText("Email")).toBeInTheDocument()
+    expect(within(details).getByText("Chatbook")).toBeInTheDocument()
+    expect(within(details).getAllByText("Delivered").length).toBeGreaterThanOrEqual(2)
     expect(screen.getByText("Next run: Sunday, July 12 at 6:00 PM GMT-7")).toBeVisible()
     expect(screen.getByText("Included 7")).toBeVisible()
     expect(screen.getByText("Unread 3")).toBeVisible()
     expect(screen.getByText("New 4")).toBeVisible()
-    expect(screen.getByText("5 tracked sources")).toBeVisible()
+    expect(screen.getByText("5 tracked feeds")).toBeVisible()
     expect(screen.getByText("Morgan, Avery")).toBeVisible()
-    expect(screen.getByText("targeting 20 minutes")).toBeVisible()
+    expect(screen.getByText("~20 min")).toBeVisible()
   })
 
   it("exposes Play, Pause, Resume, seek, elapsed duration, loading, and error states", async () => {
@@ -249,7 +286,11 @@ describe("LatestBriefing", () => {
 
     render(<LatestBriefing projection={pending} {...actions()} />)
     expect(screen.getByText("No qualifying updates were found. A status episode was saved.")).toBeVisible()
-    expect(screen.getByText("Audio script running")).toBeVisible()
+    const details = screen.getByTestId("latest-briefing-pipeline-status") as HTMLDetailsElement
+    expect(details.open).toBe(true)
+    const scriptRow = within(details).getByText("Audio script").closest("div")
+    expect(scriptRow).not.toBeNull()
+    expect(within(scriptRow!).getByText("Running")).toBeVisible()
     expect(screen.getByRole("button", { name: "Open show notes for Purple and Gold Weekly" })).toBeEnabled()
   })
 
@@ -346,7 +387,11 @@ describe("LatestBriefing", () => {
       }
     })} {...actions()} />)
 
-    expect(screen.getByText("Email delivered")).toBeVisible()
+    const details = screen.getByTestId("latest-briefing-pipeline-status") as HTMLDetailsElement
+    expect(details.open).toBe(true)
+    const emailRow = within(details).getByText("Email").closest("div")
+    expect(emailRow).not.toBeNull()
+    expect(within(emailRow!).getByText("Delivered")).toBeVisible()
     expect(screen.queryByRole("button", {
       name: /retry email delivery for Purple and Gold Weekly/i
     })).not.toBeInTheDocument()
@@ -364,10 +409,14 @@ describe("LatestBriefing", () => {
       }
     })} {...actions()} />)
 
-    expect(screen.getByText("Email localized partial")).toBeVisible()
+    const details = screen.getByTestId("latest-briefing-pipeline-status")
+    const emailRow = within(details).getByText("Email").closest("div")
+    expect(emailRow).not.toBeNull()
+    expect(within(emailRow!).getByText("Localized partial")).toBeVisible()
   })
 
-  it("uses record-specific names for multiple briefing records", () => {
+  it("uses record-specific names for multiple briefing records", async () => {
+    const user = userEvent.setup()
     const callbacks = actions()
     render(
       <>
@@ -386,6 +435,9 @@ describe("LatestBriefing", () => {
 
     expect(screen.getByRole("button", { name: "Open show notes for Purple and Gold Weekly" })).toBeVisible()
     expect(screen.getByRole("button", { name: "Open report for City Hall AM" })).toBeVisible()
+    for (const moreButton of screen.getAllByTestId("latest-briefing-more-actions")) {
+      await user.click(moreButton)
+    }
     expect(screen.getByRole("button", { name: "Inspect run 123 for Purple and Gold Weekly" })).toBeVisible()
     expect(screen.getByRole("button", { name: "Inspect run 124 for City Hall AM" })).toBeVisible()
   })
@@ -414,11 +466,14 @@ describe("LatestBriefing", () => {
     const section = container.querySelector("section")
     expect(section).toHaveClass("rounded-xl")
     expect(section?.querySelector("[data-testid='latest-briefing-layout']")).toHaveClass("lg:grid-cols-[minmax(0,1fr)_minmax(13rem,0.35fr)]")
-    expect(screen.getByText(longCast).closest(".ant-tag")).toHaveClass(
+    expect(screen.getByText(longCast).closest('[data-ds-component="Badge"]')).toHaveClass(
       "max-w-full",
       "whitespace-normal",
       "break-words"
     )
+    expect(
+      screen.getByTestId("latest-briefing-pipeline-status").querySelector(".text-text")
+    ).not.toBeNull()
     expect(screen.getAllByRole("button")[0]).toHaveClass("min-h-11")
     expect(section).not.toHaveAttribute("style")
   })
@@ -442,7 +497,7 @@ describe("LatestBriefing", () => {
     render(<LatestBriefing projection={null} {...callbacks} />)
 
     expect(screen.queryByRole("button", { name: "Run now" })).not.toBeInTheDocument()
-    expect(screen.getByText(/Choose sources, a schedule and a format/)).toBeVisible()
+    expect(screen.getByText(/Choose feeds, a schedule and a format/)).toBeVisible()
     await user.click(screen.getByRole("button", { name: "Set up briefing" }))
     expect(callbacks.onTestNow).toHaveBeenCalledWith(undefined)
   })
@@ -546,9 +601,10 @@ describe("LatestBriefing", () => {
   it("reports completed current audio as ready", async () => {
     render(<LatestBriefing projection={readyEpisode()} {...actions()} />)
 
-    const audioRow = screen.getByText("Audio", { selector: "span" }).closest("div")
+    const details = screen.getByTestId("latest-briefing-pipeline-status")
+    const audioRow = within(details).getByText("Audio", { selector: "span" }).closest("div")
     expect(audioRow).not.toBeNull()
-    expect(within(audioRow!).getByText("Ready")).toBeVisible()
+    expect(within(audioRow!).getByText("Ready")).toBeInTheDocument()
     expect(await screen.findByRole("button", { name: "Play Purple and Gold Weekly" })).toBeEnabled()
   })
 
@@ -558,6 +614,7 @@ describe("LatestBriefing", () => {
     artifactMocks.createUrl.mockReturnValueOnce("blob:player").mockReturnValueOnce("blob:download")
     render(<LatestBriefing projection={readyEpisode()} {...actions()} />)
 
+    await user.click(screen.getByTestId("latest-briefing-more-actions"))
     await user.click(await screen.findByRole("button", { name: "Download audio for Purple and Gold Weekly" }))
     expect(artifactMocks.fetchBlob).toHaveBeenCalledWith(
       "/api/v1/watchlists/runs/123/audio/download",
@@ -566,6 +623,7 @@ describe("LatestBriefing", () => {
     expect(click).toHaveBeenCalled()
     expect(artifactMocks.revokeUrl).toHaveBeenCalledWith("blob:download")
 
+    await user.click(screen.getByTestId("latest-briefing-more-actions"))
     await user.click(screen.getByRole("button", { name: "Review script for Purple and Gold Weekly" }))
     expect(artifactMocks.fetchText).toHaveBeenCalledWith(
       "/api/v1/watchlists/runs/123/audio/script/download",
@@ -584,6 +642,7 @@ describe("LatestBriefing", () => {
     const callbacks = actions()
     const { rerender } = render(<LatestBriefing projection={readyEpisode()} {...callbacks} />)
 
+    await user.click(screen.getByTestId("latest-briefing-more-actions"))
     await user.click(screen.getByRole("button", { name: "Review script for Purple and Gold Weekly" }))
     await waitFor(() => expect(artifactMocks.fetchText).toHaveBeenCalledTimes(1))
     const firstOptions = artifactMocks.fetchText.mock.calls[0][1]
@@ -603,6 +662,7 @@ describe("LatestBriefing", () => {
       }
     })} {...callbacks} />)
 
+    await user.click(screen.getByTestId("latest-briefing-more-actions"))
     await user.click(screen.getByRole("button", { name: "Review script for New occurrence" }))
     await act(async () => resolveB("# New occurrence script"))
     expect(await screen.findByRole("dialog", { name: "New occurrence script" }))
@@ -619,6 +679,7 @@ describe("LatestBriefing", () => {
     artifactMocks.fetchText.mockImplementation(() => new Promise(() => undefined))
     const { unmount } = render(<LatestBriefing projection={readyEpisode()} {...actions()} />)
 
+    await user.click(screen.getByTestId("latest-briefing-more-actions"))
     await user.click(screen.getByRole("button", { name: "Review script for Purple and Gold Weekly" }))
     await waitFor(() => expect(artifactMocks.fetchText).toHaveBeenCalledTimes(1))
     const options = artifactMocks.fetchText.mock.calls[0][1]
@@ -635,24 +696,34 @@ describe("LatestBriefing", () => {
       .mockRejectedValueOnce({ kind: "auth", status: 403 })
     render(<LatestBriefing projection={readyEpisode()} {...actions()} />)
 
-    const review = screen.getByRole("button", { name: "Review script for Purple and Gold Weekly" })
-    await user.click(review)
+    await user.click(screen.getByTestId("latest-briefing-more-actions"))
+    await user.click(screen.getByRole("button", { name: "Review script for Purple and Gold Weekly" }))
     expect(await screen.findByText("This script artifact is no longer available.")).toBeInTheDocument()
     await user.click(screen.getByRole("button", { name: "Close" }))
-    await user.click(review)
+    await user.click(screen.getByTestId("latest-briefing-more-actions"))
+    await user.click(screen.getByRole("button", { name: "Review script for Purple and Gold Weekly" }))
     expect(await screen.findByText("Script access failed. Check your sign-in and server connection.")).toBeInTheDocument()
   })
 
   it("does not report audio as ready when the current artifact is missing", async () => {
+    const user = userEvent.setup()
     artifactMocks.fetchBlob.mockRejectedValueOnce({ kind: "missing", status: 404 })
     render(<LatestBriefing projection={readyEpisode()} {...actions()} />)
 
     expect(await screen.findByText("This audio artifact is no longer available.")).toBeVisible()
-    expect(screen.getByText("Localized partial")).toBeVisible()
+    expect(screen.getAllByText("Localized partial").length).toBeGreaterThanOrEqual(1)
     expect(screen.getByText("Unavailable")).toHaveClass("text-danger")
     expect(screen.queryByRole("button", { name: "Play Purple and Gold Weekly" })).not.toBeInTheDocument()
+    await user.click(screen.getByTestId("latest-briefing-more-actions"))
     expect(screen.queryByRole("button", { name: "Download audio for Purple and Gold Weekly" })).not.toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Regenerate two-host episode audio for Purple and Gold Weekly" })).toBeEnabled()
+  })
+
+  it("disables the seek slider until duration is loaded and exposes aria-valuetext", async () => {
+    render(<LatestBriefing projection={readyEpisode()} {...actions()} />)
+    const slider = await screen.findByRole("slider", { name: "Seek Purple and Gold Weekly" })
+    expect(slider).toBeDisabled()
+    expect(slider).toHaveAttribute("aria-valuetext", "0:00 of 0:00")
   })
 
   it("uses authoritative show_notes instead of the outcome noun", () => {

@@ -334,7 +334,7 @@ def list_claims_monitoring_events(
     return [dict(row) for row in rows]
 
 
-def list_claims_monitoring_events_page(
+def _claims_monitoring_metadata_query(
     self,
     *,
     user_id: str,
@@ -344,20 +344,10 @@ def list_claims_monitoring_events_page(
     model: str | None = None,
     start_time: str | None = None,
     end_time: str | None = None,
-    after_created_at: Any = None,
-    after_id: int | None = None,
     max_event_id: int | None = None,
     max_filter_source_bytes: int = _DEFAULT_FILTER_SOURCE_BYTES,
-    limit: int = 1000,
-) -> list[dict[str, Any]]:
-    if (after_created_at is None) != (after_id is None):
-        raise ValueError("after_created_at and after_id must be provided together")
-    try:
-        limit = int(limit)
-    except (TypeError, ValueError):
-        limit = 1000
-    limit = max(1, min(1000, limit))
-
+) -> tuple[str, list[Any]]:
+    """Build the shared narrow, owner-scoped projections and typed filters."""
     conditions: list[str] = ["user_id = ?"]
     params: list[Any] = [str(user_id)]
     select_params: list[Any] = []
@@ -432,20 +422,78 @@ def list_claims_monitoring_events_page(
             raise ValueError("max_event_id must be a non-negative integer")
         conditions.append("id <= ?")
         params.append(max_event_id)
-    if after_created_at is not None and after_id is not None:
-        conditions.append("(created_at > ? OR (created_at = ? AND id > ?))")
-        params.extend([after_created_at, after_created_at, int(after_id)])
 
     query = (
         "SELECT "  # nosec B608
         + select_columns
-        + " "
-        "FROM claims_monitoring_events WHERE "
+        + " FROM claims_monitoring_events WHERE "
         + " AND ".join(conditions)
-        + " ORDER BY created_at ASC, id ASC LIMIT ?"
     )
+    return query, select_params + params
+
+
+def count_claims_monitoring_export_candidates(
+    self, *, prefix_limit: int | None = None, **filters: Any,
+) -> dict[str, int]:
+    """Count a full JSON result or check only the skipped CSV prefix for oversize sources."""
+    query, params = _claims_monitoring_metadata_query(self, **filters)
+    if prefix_limit is not None:
+        if type(prefix_limit) is not int or prefix_limit < 0:
+            raise ValueError("prefix_limit must be a non-negative integer")
+        query += " ORDER BY created_at ASC, id ASC LIMIT ?"
+        params.append(min(prefix_limit, 2**63 - 1))
+    filtered_payload = filters.get("provider") is not None or filters.get("model") is not None
+    oversized = "COALESCE(MAX(filter_payload_oversized), 0)" if filtered_payload else "0"
+    # Both SQL expressions consist of local fragments. Request values remain bound in params.
+    aggregate = (
+        "SELECT COUNT(*) AS total, "  # nosec B608
+        + oversized
+        + " AS filter_payload_oversized FROM (" + query + ") AS candidates"
+    )
+    return dict(self.execute_query(aggregate, tuple(params)).fetchone())
+
+
+def list_claims_monitoring_events_page(
+    self,
+    *,
+    user_id: str,
+    event_type: str | None = None,
+    severity: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    start_time: str | None = None,
+    end_time: str | None = None,
+    after_created_at: Any = None,
+    after_id: int | None = None,
+    max_event_id: int | None = None,
+    max_filter_source_bytes: int = _DEFAULT_FILTER_SOURCE_BYTES,
+    limit: int = 1000,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
+    if (after_created_at is None) != (after_id is None):
+        raise ValueError("after_created_at and after_id must be provided together")
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = 1000
+    limit = max(1, min(1000, limit))
+
+    if type(offset) is not int or offset < 0:
+        raise ValueError("offset must be a non-negative integer")
+    query, params = _claims_monitoring_metadata_query(
+        self, user_id=user_id, event_type=event_type, severity=severity, provider=provider,
+        model=model, start_time=start_time, end_time=end_time, max_event_id=max_event_id,
+        max_filter_source_bytes=max_filter_source_bytes,
+    )
+    if after_created_at is not None and after_id is not None:
+        query += " AND (created_at > ? OR (created_at = ? AND id > ?))"
+        params.extend([after_created_at, after_created_at, int(after_id)])
+    query += " ORDER BY created_at ASC, id ASC LIMIT ?"
     params.append(limit)
-    rows = self.execute_query(query, tuple(select_params + params)).fetchall()
+    if offset:
+        query += " OFFSET ?"
+        params.append(min(offset, 2**63 - 1))
+    rows = self.execute_query(query, tuple(params)).fetchall()
     return [dict(row) for row in rows]
 
 

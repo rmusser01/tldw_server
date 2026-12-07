@@ -14,12 +14,15 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import sqlite3
 import uuid
 from collections.abc import Callable
+from configparser import ConfigParser
 from datetime import datetime, timezone
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path
+from threading import Lock
 from typing import Any, Optional, Union
 
 import numpy as np
@@ -32,6 +35,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import (
 )
 from tldw_Server_API.app.core.DB_Management.migrations import migrate_evaluations_database
 from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
+from tldw_Server_API.app.core.Evaluations.benchmark_utils import BenchmarkInput
 from tldw_Server_API.app.core.Evaluations.identity import canonical_evaluations_user_scope
 from tldw_Server_API.app.core.Evaluations.scoring import normalize_judge_score
 from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
@@ -45,8 +49,15 @@ _SQLITE_BUSY_TIMEOUT_MS = 10_000
 class EvaluationManager:
     """Manages evaluation operations and persistence."""
 
-    def __init__(self, db_path: Optional[Union[str, Path]] = None, *, user_id: Optional[int | str] = None) -> None:
-        self.config = load_comprehensive_config()
+    def __init__(
+        self,
+        db_path: Optional[Union[str, Path]] = None,
+        *,
+        user_id: Optional[int | str] = None,
+        defer_storage: bool = False,
+    ) -> None:
+        """Create a manager, optionally postponing storage until its first database operation."""
+        self._explicit_db_path = db_path
         if user_id is None:
             self._user_id = canonical_evaluations_user_scope(
                 user_id,
@@ -56,12 +67,24 @@ class EvaluationManager:
             raise ValueError("Evaluations user scope is required")
         else:
             self._user_id = canonical_evaluations_user_scope(user_id)
-        self.db_path = self._get_db_path(explicit_path=db_path)
-        self._init_database()
+        self._deferred_init = Lock() if defer_storage else None
+        if not defer_storage:
+            self.config = load_comprehensive_config()
+            self._init_database()
         # Session identifier to isolate list operations within the lifetime of this manager
         self._session_id = uuid.uuid4().hex
         # Track evaluations created since last listing (for property tests)
         self._recent_created_ids: list[str] = []
+
+    @cached_property
+    def config(self) -> ConfigParser:
+        """Load storage configuration on first access for a deferred manager."""
+        return load_comprehensive_config()
+
+    @cached_property
+    def db_path(self) -> Path:
+        """Resolve the database path within this manager's user scope."""
+        return self._get_db_path(explicit_path=self._explicit_db_path)
 
     def _connect(self, *, row_factory: bool = False) -> sqlite3.Connection:
         """Open a policy-configured connection to the evaluations database.
@@ -70,6 +93,14 @@ class EvaluationManager:
         timeout). Without a busy timeout SQLite fails a contended statement
         immediately with "database is locked" rather than waiting.
         """
+        init_lock = self._deferred_init
+        if init_lock is not None:
+            # _run_db opens this connection in a worker. Concurrent first uses
+            # share initialization, and a failed migration remains retryable.
+            with init_lock:
+                if self._deferred_init is not None:
+                    self._init_database()
+                    self._deferred_init = None
         conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         configure_sqlite_connection(conn, busy_timeout_ms=_SQLITE_BUSY_TIMEOUT_MS)
         if row_factory:
@@ -172,14 +203,15 @@ class EvaluationManager:
 
     def _init_database(self):
         """Initialize evaluation database using migration system"""
+        db_path = self.db_path
         try:
             # Apply all pending migrations
-            migrate_evaluations_database(self.db_path)
+            migrate_evaluations_database(db_path)
             logger.info("Database migrations applied successfully")
         except Exception as e:
             # In production, database migration failures should be fatal
             # This ensures consistency and prevents silent data corruption
-            error_msg = f"CRITICAL: Failed to apply database migrations to {self.db_path}: {e}"
+            error_msg = f"CRITICAL: Failed to apply database migrations to {db_path}: {e}"
             logger.critical(error_msg)
 
             # Production (runtime_environment) or an ENVIRONMENT=staging tier
@@ -565,7 +597,8 @@ class EvaluationManager:
         or the reply held none): the callers count it unscored, in no average (TASK-15485).
         """
         runtime_input_data = dict(input_data)
-        if self._contains_model_response_placeholder(runtime_input_data):
+        response_keys = self._model_response_keys(runtime_input_data)
+        if response_keys:
             model_call = self._generate_model_response(
                 input_data=runtime_input_data,
                 api_name=api_name,
@@ -588,15 +621,14 @@ class EvaluationManager:
                     "explanation": model_response,
                     "raw_output": None,
                 }
-            runtime_input_data = {
-                key: (model_response if value == "{model_response}" else value)
-                for key, value in runtime_input_data.items()
-            }
+            runtime_input_data.update(dict.fromkeys(response_keys, model_response))
 
-        # Format the evaluation prompt with input data
+        # Match literal field names only in the original template. Replacement text stays opaque.
+        fields = {f"{{{key}}}": value for key, value in runtime_input_data.items()}
         formatted_prompt = evaluation_prompt
-        for key, value in runtime_input_data.items():
-            formatted_prompt = formatted_prompt.replace(f"{{{key}}}", str(value))
+        if fields:
+            pattern = "|".join(map(re.escape, sorted(fields, key=len, reverse=True)))
+            formatted_prompt = re.sub(pattern, lambda match: str(fields[match[0]]), evaluation_prompt)
 
         # Add scoring criteria to prompt
         criteria_text = "\n".join([f"- {k}: {v}" for k, v in scoring_criteria.items()])
@@ -626,7 +658,6 @@ class EvaluationManager:
 
             # Parse response with strict validation
             import json as json_module
-            import re
 
             # A JSON object is the most reliable; anything else (prose, a bare number) is read by the patterns below
             score = None
@@ -713,16 +744,15 @@ class EvaluationManager:
             }
 
     @staticmethod
-    def _contains_model_response_placeholder(input_data: dict[str, Any]) -> bool:
-        return any(value == "{model_response}" for value in input_data.values())
+    def _model_response_keys(input_data: dict[str, Any]) -> set[str]:
+        """Built-in benchmarks mark the generated field; custom metrics may use the original string."""
+        designated = {key for key, value in input_data.items() if value is BenchmarkInput.MODEL_RESPONSE}
+        return designated or {key for key, value in input_data.items() if value == "{model_response}"}
 
     @staticmethod
     def _build_model_response_prompt(input_data: dict[str, Any]) -> str:
-        visible = {
-            key: value
-            for key, value in input_data.items()
-            if value != "{model_response}"
-        }
+        response_keys = EvaluationManager._model_response_keys(input_data)
+        visible = {key: value for key, value in input_data.items() if key not in response_keys}
 
         question = visible.get("question")
         if question:

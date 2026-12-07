@@ -57,7 +57,7 @@ services:
       timeout: 5s
       retries: 5
     volumes:
-      - ../docker-data/postgres:/var/lib/postgresql/data
+      - ../docker-data/postgres:/var/lib/postgresql
 
   redis:
     image: redis:7-alpine
