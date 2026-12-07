@@ -2525,7 +2525,7 @@ const WatchlistsPage: React.FC = () => {
             open={discoveryChatOpen}
             onClose={closeDiscoveryChat}
             selectedWatchlistId={showingAll ? null : selectedWatchlistId}
-            watchlists={watchlists}
+            watchlists={switcherWatchlists}
           />
         </Suspense>
       )}

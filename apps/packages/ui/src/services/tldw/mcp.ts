@@ -30,6 +30,7 @@ export type McpToolListParams = {
   catalogId?: number | null
   module?: string | string[]
   catalogStrict?: boolean
+  throwOnError?: boolean
 }
 
 export const fetchMcpTools = async (
@@ -70,7 +71,10 @@ export const fetchMcpTools = async (
     if (Array.isArray(res.tools)) return res.tools
     if (Array.isArray(res.data)) return res.data
     return []
-  } catch {
+  } catch (error) {
+    if (params.throwOnError === true) {
+      throw error
+    }
     return []
   }
 }

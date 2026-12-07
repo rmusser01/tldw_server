@@ -29,7 +29,11 @@ import { useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { setSetting } from "@/services/settings"
 import { DISCUSS_WATCHLIST_PROMPT_SETTING } from "@/services/settings/ui-settings"
 import { fetchWatchlistSources } from "@/services/watchlists"
-import { deriveConnectionUxState } from "@/types/connection"
+import {
+  deriveConnectionUxState,
+  type ConnectionState,
+  type ConnectionUxState
+} from "@/types/connection"
 import {
   getFocusableActiveElement,
   restoreFocusToElement
@@ -97,7 +101,13 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
   const { t } = useTranslation(["watchlists", "common"])
   const navigate = useSafeNavigate()
   const { isConstrained } = useWatchlistsViewport()
-  const connectionState = useConnectionState()
+  const connectionSelection = useConnectionState((state) => ({
+    uxState: deriveConnectionUxState(state)
+  }))
+  const connectionUxState: ConnectionUxState =
+    typeof (connectionSelection as { uxState?: unknown }).uxState === "string"
+      ? connectionSelection.uxState
+      : deriveConnectionUxState(connectionSelection as unknown as ConnectionState)
 
   const [pickerWatchlistId, setPickerWatchlistId] = useState<number | null>(null)
   const [draft, setDraft] = useState("")
@@ -207,10 +217,11 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
   }, [error])
 
   useEffect(() => {
+    if (!open) return
     const container = transcriptRef.current
     if (!container) return
     container.scrollTop = container.scrollHeight
-  }, [messages, isStreaming])
+  }, [open, messages, isStreaming])
 
   const navigateToPath = useCallback(
     (path: string) => {
@@ -227,11 +238,6 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
       }
     },
     [navigate, onNavigate]
-  )
-
-  const connectionUxState = useMemo(
-    () => deriveConnectionUxState(connectionState),
-    [connectionState]
   )
 
   const isServerOffline =
