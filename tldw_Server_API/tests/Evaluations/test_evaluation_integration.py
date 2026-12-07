@@ -177,7 +177,10 @@ class TestEvaluationIntegration:
     async def test_embedding_fallback(self):
         """Test that evaluation falls back to LLM when embeddings unavailable."""
         # Create evaluator without embeddings
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embedding') as mock_create:
+        with (
+            patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embedding') as mock_create,
+            patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embeddings_batch', side_effect=RuntimeError('No API key')),
+        ):
             mock_create.side_effect = RuntimeError("No API key")
 
             evaluator = RAGEvaluator()

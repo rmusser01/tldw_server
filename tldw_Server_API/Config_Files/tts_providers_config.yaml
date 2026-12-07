@@ -390,6 +390,9 @@ providers:
     #  - "neuphonic/neutts-*-q4-gguf" or "neuphonic/neutts-*-q8-gguf" (llama-cpp; enables streaming)
     backbone_repo: "neuphonic/neutts-nano"
     backbone_device: "cpu"  # or "gpu" if using llama-cpp with GPU layers
+    # backbone_repo also accepts a local Transformers directory, a GGUF file, or a directory with one GGUF.
+    # codec_repo accepts one local .onnx decoder or pytorch_model.bin checkpoint (or its directory).
+    # Native codecs also need cached facebook/w2v-bert-2.0 or ntu-spml/distilhubert semantic weights.
     # Codec options: "neuphonic/neucodec", "neuphonic/distill-neucodec", or "neuphonic/neucodec-onnx-decoder"
     codec_repo: "neuphonic/neucodec"
     codec_device: "cpu"

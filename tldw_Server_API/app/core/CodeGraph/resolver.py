@@ -71,21 +71,15 @@ class CodeGraphReferenceResolver:
             file_paths=source_file_paths,
             limit=_limit_plus_one(max_import_nodes),
         )
-        truncated = _over_limit(import_nodes, max_import_nodes)
-        if max_import_nodes is not None:
-            import_nodes = import_nodes[:max_import_nodes]
-        bindings = self._build_import_bindings(import_nodes, deadline_monotonic=deadline_monotonic, monotonic=clock)
-        if bindings is None:
-            return ResolutionResult(stale_resolutions_cleared=stale, truncated=True)
-
-        import_edges, import_truncated = self._collect_import_edges(
-            bindings,
-            deadline_monotonic=deadline_monotonic,
-            monotonic=clock,
+        selected = import_nodes if max_import_nodes is None else import_nodes[:max(1, int(max_import_nodes))]
+        bindings, import_edges, evaluated = self._build_import_bindings(
+            selected, deadline_monotonic=deadline_monotonic, monotonic=clock,
         )
-        truncated = truncated or import_truncated
-        if import_edges:
-            self._repository.upsert_edges(import_edges)
+        truncated = evaluated < len(import_nodes)
+        # A later import in the same file can shadow an earlier alias. Only resolve
+        # calls after seeing that file's complete binding list.
+        incomplete_file = import_nodes[evaluated].file_path if truncated else None
+        stale += self._repository.reconcile_import_edges(selected[:evaluated], import_edges)
 
         references = self._repository.list_references_for_resolution(
             file_paths=source_file_paths,
@@ -100,7 +94,7 @@ class CodeGraphReferenceResolver:
             if _deadline_expired(deadline_monotonic, clock):
                 truncated = True
                 break
-            if reference.reference_kind != "call":
+            if reference.reference_kind != "call" or reference.file_path == incomplete_file:
                 continue
             target = self._resolve_call_reference(reference, bindings)
             if target is None:
@@ -128,7 +122,7 @@ class CodeGraphReferenceResolver:
             resolved_imports=len(import_edges),
             stale_resolutions_cleared=stale,
             truncated=truncated,
-            import_nodes_scanned=len(import_nodes),
+            import_nodes_scanned=evaluated,
             references_scanned=len(references),
         )
 
@@ -138,19 +132,36 @@ class CodeGraphReferenceResolver:
         *,
         deadline_monotonic: float | None,
         monotonic: Callable[[], float],
-    ) -> _BindingIndex | None:
-        """Build local import bindings grouped by source file."""
+    ) -> tuple[_BindingIndex, list[CodeGraphEdge], int]:
+        """Build bindings and edges for the same fully evaluated prefix of import nodes."""
         by_file: dict[str, list[_ImportBinding]] = {}
         by_local_name: dict[str, dict[str, _ImportBinding]] = {}
+        edges: list[CodeGraphEdge] = []
+        evaluated = 0
         for import_node in import_nodes:
             if _deadline_expired(deadline_monotonic, monotonic):
-                return None
+                break
             binding = self._binding_for_import_node(import_node)
+            evaluated += 1
             if binding is None:
                 continue
             by_file.setdefault(import_node.file_path, []).append(binding)
             by_local_name.setdefault(import_node.file_path, {})[binding.local_name] = binding
-        return _BindingIndex(by_file=by_file, by_local_name=by_local_name)
+            target = binding.target_node
+            if target is not None:
+                edges.append(CodeGraphEdge(
+                    id=make_edge_id(import_node.id, "imports", target.id, import_node.file_path,
+                                    int(import_node.start_line or 0), int(import_node.start_column or 0)),
+                    source=import_node.id,
+                    target=target.id,
+                    kind="imports",
+                    file_path=import_node.file_path,
+                    line=import_node.start_line,
+                    column=import_node.start_column,
+                    metadata={"local_name": binding.local_name},
+                    provenance="codegraph_resolver",
+                ))
+        return _BindingIndex(by_file=by_file, by_local_name=by_local_name), edges, evaluated
 
     def _binding_for_import_node(self, import_node: CodeGraphNode) -> _ImportBinding | None:
         metadata = dict(import_node.metadata)
@@ -232,42 +243,6 @@ class CodeGraphReferenceResolver:
             if "exported" in node.flags and node.kind != "module":
                 return node
         return None
-
-    def _collect_import_edges(
-        self,
-        bindings: _BindingIndex,
-        *,
-        deadline_monotonic: float | None,
-        monotonic: Callable[[], float],
-    ) -> tuple[list[CodeGraphEdge], bool]:
-        """Build import dependency edges for impact/context traversal."""
-        edges: list[CodeGraphEdge] = []
-        seen: set[str] = set()
-        for file_bindings in bindings.by_file.values():
-            for binding in file_bindings:
-                if _deadline_expired(deadline_monotonic, monotonic):
-                    return edges, True
-                target = binding.target_node
-                if target is None:
-                    continue
-                line = int(binding.import_node.start_line or 0)
-                column = int(binding.import_node.start_column or 0)
-                edge = CodeGraphEdge(
-                    id=make_edge_id(binding.import_node.id, "imports", target.id, binding.import_node.file_path, line, column),
-                    source=binding.import_node.id,
-                    target=target.id,
-                    kind="imports",
-                    file_path=binding.import_node.file_path,
-                    line=binding.import_node.start_line,
-                    column=binding.import_node.start_column,
-                    metadata={"local_name": binding.local_name},
-                    provenance="codegraph_resolver",
-                )
-                if edge.id in seen:
-                    continue
-                edges.append(edge)
-                seen.add(edge.id)
-        return edges, False
 
     def _resolve_call_reference(
         self,

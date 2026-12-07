@@ -96,7 +96,7 @@ def update_claim(
         params.append(str(extractor_version))
     if deleted is not None:
         update_parts.append("deleted = ?")
-        params.append(1 if deleted else 0)
+        params.append(bool(deleted))
 
     if not update_parts:
         return self.get_claim_with_media(int(claim_id), include_deleted=True)

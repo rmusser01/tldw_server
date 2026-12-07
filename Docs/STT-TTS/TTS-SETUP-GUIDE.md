@@ -342,6 +342,11 @@ Source checkout behavior:
 - If `../OmniVoice` exists relative to the repo root, the installer prefers that checkout.
 - Otherwise it uses `external/OmniVoice` and can clone the upstream repo there.
 
+The supervisor shares one authenticated startup across concurrent synthesis
+requests. After the last request finishes, it stops the child automatically
+when `idle_shutdown_seconds` expires (900 seconds by default). Set the value to
+`0` to keep the child resident until service shutdown.
+
 Runtime notes:
 
 - The sidecar supervisor reads the configured OmniVoice interpreter path from provider config, so the dedicated `.venv` created by the installer is the runtime that gets launched.
@@ -349,6 +354,7 @@ Runtime notes:
 - Public requests that target OmniVoice and omit `voice` normalize to `auto`.
 - Explicit voices still win over the provider default.
 - Supported request modes are automatic voice selection, voice design via `extra_params.instruct`, and cloning via direct `voice_reference` or stored `custom:<voice_id>` plus `extra_params.reference_text`.
+- For cloning, the adapter validates the request before staging a private copy of the recording. If the caller cancels after synthesis starts, the adapter waits for the sidecar request to finish or time out before removing its copy.
 - The sidecar returns native 24 kHz WAV/PCM; public `response_format` conversion and any resampling happen in the main tldw adapter.
 
 Example request:
@@ -1400,6 +1406,10 @@ curl -X POST http://localhost:8000/api/v1/audio/speech \
 ```
 
 ## Performance Optimization
+
+The resource manager reads its performance settings and detects the automatic
+model-cache limit when it first starts. Synthesis requests reuse those settings.
+Restart the service to apply changes to the resource manager.
 
 ### GPU Acceleration
 

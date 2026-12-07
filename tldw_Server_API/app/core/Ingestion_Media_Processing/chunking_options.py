@@ -615,14 +615,13 @@ def apply_chunking_template_if_any(
                 try:
                     import json as _json
 
-                    cfg = _json.loads(t.get("template_json") or "{}")
-                    if not isinstance(cfg, dict):
-                        cfg = {}
+                    raw_cfg = t.get("template_json")
+                    cfg = _json.loads(raw_cfg) if isinstance(raw_cfg, str) else raw_cfg
                 except _CHUNKING_OPTIONS_COERCE_EXCEPTIONS:
                     cfg = {}
 
                 try:
-                    score = TemplateClassifier.score(  # type: ignore[call-arg]
+                    key = TemplateClassifier.rank(
                         cfg,
                         media_type=getattr(form_data, "media_type", None),
                         title=getattr(form_data, "title", None),
@@ -630,13 +629,9 @@ def apply_chunking_template_if_any(
                         filename=first_filename,
                     )
                 except _CHUNKING_OPTIONS_NONCRITICAL_EXCEPTIONS:
-                    score = 0.0
-
-                if score <= 0:
                     continue
-
-                priority = (cfg.get("classifier") or {}).get("priority") or 0  # type: ignore[assignment]
-                key = (float(score), int(priority))
+                if key[0] <= 0:
+                    continue
 
                 if best_cfg is None or best_key is None or key > best_key:
                     best_cfg, best_key = cfg, key
