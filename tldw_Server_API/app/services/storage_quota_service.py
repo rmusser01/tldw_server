@@ -958,13 +958,14 @@ class StorageQuotaService:
             if raise_on_exceed:
                 level = combined_info["blocking_level"]
                 if level == "user":
-                    used_mb = user_info.get("projected_usage_mb") or 0
-                    quota_mb = user_info.get("quota_mb") or 0
+                    # Summary values are rounded for display; the exception carries actual usage.
+                    used_mb = user_info["legacy_usage_mb"] + user_info["native_usage_mb"]
+                    quota_mb = user_info["quota_mb"]
                 else:
                     pool = team_info if level == "team" else org_info
-                    used_mb = (pool.get("used_mb") or 0) + new_bytes / (1024 * 1024)
+                    used_mb = pool.get("used_mb") or 0
                     quota_mb = pool.get("quota_mb") or 0
-                raise QuotaExceededError(used_mb, quota_mb)
+                raise QuotaExceededError(used_mb + new_bytes / (1024 * 1024), quota_mb)
 
         return has_quota, combined_info
 

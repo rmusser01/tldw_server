@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -537,6 +540,177 @@ def test_snippet_apply_stale_revision_conflicts_before_anchor_validation(
     details = response.json()["detail"]["details"]
     assert details["reason"] == "draft_revision_conflict"
     assert details["current_revision"] == 2
+
+
+@pytest.fixture
+def script_selects(
+    client: TestClient, chacha_dbs: dict[int, CharactersRAGDB], monkeypatch: pytest.MonkeyPatch
+) -> list[str]:
+    """Trace the VN reads on the connection used by each HTTP request."""
+    from collections.abc import AsyncIterator
+
+    statements: list[str] = []
+    db = chacha_dbs[42]
+
+    def record(sql: str) -> None:
+        normalized = " ".join(sql.lower().split())
+        if normalized.startswith("select ") and ("vn_scripts" in normalized or "vn_script_drafts" in normalized):
+            statements.append(normalized)
+
+    async def traced_db() -> AsyncIterator[CharactersRAGDB]:
+        connection = db.get_connection()
+        connection.set_trace_callback(record)
+        try:
+            yield db
+        finally:
+            connection.set_trace_callback(None)
+
+    monkeypatch.setitem(client.app.dependency_overrides, get_chacha_db_for_user, traced_db)
+    return statements
+
+
+def test_metadata_page_uses_two_reads_without_draft_data(
+    client: TestClient, chacha_dbs: dict[int, CharactersRAGDB], script_selects: list[str]
+) -> None:
+    from tldw_Server_API.app.core.DB_Management.VNScripts_DB import VNScriptsRepository
+
+    db = chacha_dbs[42]
+    repo = VNScriptsRepository.initialized(db)
+    fields = {
+        "primary_asset_pack_id": 7,
+        "policy_profile_id": "local_default",
+        "generation_profile_id": "story_default",
+        "generation_profiles": {"voice": "alternate"},
+        "initial_draft": {"note": "stored program"},
+        "initial_diagnostics": {"valid": False, "errors": [{"code": "stored"}], "warnings": []},
+    }
+    ids = [repo.create_script(owner_user_id=42, title=f"Script {n}", **fields)["id"] for n in range(100)]
+    repo.create_script(owner_user_id=7, title="Other owner", **fields)
+    deleted = repo.create_script(owner_user_id=42, title="Deleted", **fields)
+    repo.soft_delete_script(deleted["id"], owner_user_id=42)
+    with db.transaction() as conn:
+        conn.execute("UPDATE vn_scripts SET updated_at = '2025-01-01'")
+        conn.execute("UPDATE vn_scripts SET updated_at = '2025-02-01' WHERE id = ?", (ids[0],))
+    ordered = [ids[0], *reversed(ids[1:])]
+    for limit, offset in ((100, 0), (1, 0), (3, 98), (3, 100)):
+        script_selects.clear()
+        response = client.get("/api/v1/vn/vn-scripts/scripts", params={"limit": limit, "offset": offset})
+        assert response.status_code == 200
+        page = response.json()
+        assert len(script_selects) == 2, script_selects
+        assert all("vn_script_drafts" not in query for query in script_selects)
+        assert [item["id"] for item in page["items"]] == ordered[offset : offset + limit]
+        next_offset = offset + limit if offset + limit < 100 else None
+        assert (page["total"], page["next_offset"], page["has_more"]) == (100, next_offset, next_offset is not None)
+        if page["items"] and offset == 0:
+            assert page["items"][0] == {
+                "id": ids[0],
+                "title": "Script 0",
+                "description": None,
+                "status": "draft",
+                "primary_asset_pack_id": 7,
+                "policy_profile_id": "local_default",
+                "generation_profile_id": "story_default",
+                "generation_profiles": {"default": "story_default", "voice": "alternate"},
+                "content_rating": "general",
+            }
+
+    detailed, total = repo.list_scripts(owner_user_id=42, limit=1)
+    assert total == 100
+    assert detailed[0]["draft"] == repo.get_draft(ids[0], owner_user_id=42)
+    assert detailed[0]["draft"]["draft"] == fields["initial_draft"]
+    assert detailed[0]["draft"]["diagnostics"] == fields["initial_diagnostics"]
+    assert detailed[0]["draft"]["revision"] == 1
+
+
+def test_stored_graph_reads_one_authoritative_script_and_draft(
+    client: TestClient, chacha_dbs: dict[int, CharactersRAGDB], script_selects: list[str]
+) -> None:
+    asset_pack_id, _ = _create_asset_pack(chacha_dbs[42])
+    script_id = _create_script(client, asset_pack_id=asset_pack_id)
+    url = f"/api/v1/vn/vn-scripts/scripts/{script_id}/draft"
+    saved = client.put(url, json={"if_revision": 0, "draft": _program(asset_pack_id)})
+    assert saved.status_code == 200
+    script_selects.clear()
+    response = client.get(f"{url}/graph")
+    assert response.status_code == 200
+    assert response.json()["base_revision"] == saved.json()["revision"]
+    assert len(script_selects) == 1, script_selects
+    assert "vn_scripts" in script_selects[0] and "vn_script_drafts" in script_selects[0]
+
+
+def test_stored_graph_reuses_revision_while_audio_lookup_is_suspended(
+    client: TestClient, chacha_dbs: dict[int, CharactersRAGDB], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from tldw_Server_API.app.api.v1.endpoints.vn_scripts import _generated_files_repo
+
+    asset_pack_id, _ = _create_asset_pack(chacha_dbs[42])
+    script_id = _create_script(client, asset_pack_id=asset_pack_id)
+    url = f"/api/v1/vn/vn-scripts/scripts/{script_id}/draft"
+    pause = Event()
+    started = Event()
+    release = Event()
+
+    class AudioFiles:
+        async def get_files_by_ids(self, ids: list[int]) -> list[dict[str, Any]]:
+            if ids == [11] and pause.is_set():
+                started.set()
+                if not await asyncio.to_thread(release.wait, 10):
+                    pytest.fail("Graph audio lookup never resumed")
+            return [{"id": file_id, "user_id": 42, "mime_type": "audio/mpeg"} for file_id in ids]
+
+    def program(label: str, file_id: int) -> dict[str, Any]:
+        return {
+            **_program(asset_pack_id),
+            "entry_label": label,
+            "labels": {label: [{"op": "play_bgm", "media_ref": label}, {"op": "end"}]},
+            "media_refs": {label: {"generated_file_id": file_id, "mime_type": "audio/mpeg"}},
+        }
+
+    monkeypatch.setitem(client.app.dependency_overrides, _generated_files_repo, AudioFiles)
+    first = client.put(url, json={"if_revision": 0, "draft": program("first", 11)})
+    assert first.json()["diagnostics"]["valid"] is True
+    original = client.get(f"{url}/graph").json()
+    pause.set()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(client.get, f"{url}/graph")
+        try:
+            assert started.wait(10), "Graph did not reach its audio lookup"
+            edited = client.put(url, json={"if_revision": 1, "draft": program("second", 22)})
+            assert edited.status_code == 200
+            assert edited.json()["revision"] == 2
+        finally:
+            release.set()
+        observed = pending.result(timeout=10)
+    assert observed.status_code == 200
+    assert observed.json() == original
+    assert (
+        original["base_revision"],
+        original["outline"]["entry_label"],
+        original["validation_diagnostics"]["valid"],
+    ) == (1, "first", True)
+    latest = client.get(f"{url}/graph").json()
+    assert (latest["base_revision"], latest["outline"]["entry_label"], latest["validation_diagnostics"]["valid"]) == (
+        2,
+        "second",
+        True,
+    )
+    assert client.get(url).json() == edited.json()
+
+
+def test_stored_graph_requires_an_owned_draft(client: TestClient, chacha_dbs: dict[int, CharactersRAGDB]) -> None:
+    db = chacha_dbs[42]
+    asset_pack_id, _ = _create_asset_pack(db)
+    script_id = _create_script(client, asset_pack_id=asset_pack_id)
+    url = f"/api/v1/vn/vn-scripts/scripts/{script_id}"
+    with db.transaction() as conn:
+        conn.execute("UPDATE vn_script_drafts SET owner_user_id = 7 WHERE script_id = ?", (script_id,))
+    assert client.get(url).status_code == 200
+    assert client.get(f"{url}/draft").status_code == 404
+    assert client.get(f"{url}/draft/graph").status_code == 404
 
 
 def test_draft_graph_endpoint_returns_stored_graph(
@@ -1508,6 +1682,137 @@ def test_draft_save_validate_and_diagnostics(
     assert validate_response.json()["errors"][0]["code"] == "jump_target_missing"
     assert diagnostics_response.status_code == 200
     assert diagnostics_response.json()["revision"] == 1
+    assert diagnostics_response.json()["diagnostics"] == save_response.json()["diagnostics"]
+
+
+def test_saved_validation_refreshes_only_the_current_revision(
+    client: TestClient, chacha_dbs: dict[int, CharactersRAGDB], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.api.v1.endpoints import vn_scripts
+
+    asset, _ = _create_asset_pack(chacha_dbs[42])
+    script_id = _create_script(client, asset_pack_id=asset)
+    url = f"/api/v1/vn/vn-scripts/scripts/{script_id}/draft"
+    program = _program(asset)
+    program["media_refs"] = {"opening": {"generated_file_id": 15}}
+    program["labels"]["start"].insert(0, {"op": "play_bgm", "media_ref": "opening"})
+    files = AsyncMock()
+    files.get_files_by_ids.return_value = []
+    monkeypatch.setitem(client.app.dependency_overrides, vn_scripts._generated_files_repo, lambda: files)
+    saved = client.put(url, json={"if_revision": 0, "draft": program}).json()
+    assert saved["diagnostics"]["valid"] is False
+
+    files.get_files_by_ids.return_value = [{"id": 15, "mime_type": "audio/mpeg", "user_id": 42, "is_deleted": False}]
+    response = client.post(url + "/validate", json={})
+    assert response.status_code == 200 and response.json()["valid"]
+    current = client.get(url).json()
+    assert current["revision"] == saved["revision"] and current["diagnostics"] == response.json()
+
+
+@pytest.mark.parametrize("change", ["save", "delete"])
+def test_saved_validation_interleaved_with_another_request(
+    client: TestClient, chacha_dbs: dict[int, CharactersRAGDB], current_user: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch, change: str,
+) -> None:
+    from tldw_Server_API.app.api.v1.endpoints import vn_scripts
+
+    asset, _ = _create_asset_pack(chacha_dbs[42])
+    script_id = _create_script(client, asset_pack_id=asset)
+    script_url = f"/api/v1/vn/vn-scripts/scripts/{script_id}"
+    url = script_url + "/draft"
+    original = _program(asset)
+    assert client.put(url, json={"if_revision": 0, "draft": original}).json()["diagnostics"]["valid"]
+    current_user["id"] = 7
+    assert client.post(url + "/validate", json={}).status_code == 404
+    current_user["id"] = 42
+    loaded, resume = Event(), Event()
+    resolve = vn_scripts._resolve_accessible_audio_refs
+
+    async def pause_after_snapshot(program, **kwargs):
+        if program == original:
+            loaded.set()
+            assert await asyncio.to_thread(resume.wait, 10)
+        return await resolve(program, **kwargs)
+
+    monkeypatch.setattr(vn_scripts, "_resolve_accessible_audio_refs", pause_after_snapshot)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        validation = worker.submit(client.post, url + "/validate", json={})
+        try:
+            assert loaded.wait(10)
+            if change == "save":
+                newer = _program(asset)
+                newer["entry_label"] = "missing"
+                changed = client.put(url, json={"if_revision": 1, "draft": newer}).json()
+                assert changed["revision"] == 2 and changed["diagnostics"]["valid"] is False
+            else:
+                assert client.delete(script_url).status_code == 204
+        finally:
+            resume.set()
+        response = validation.result(timeout=10)
+    if change == "save":
+        assert response.status_code == 409
+        assert response.json()["detail"]["details"] == {"reason": "draft_revision_conflict", "current_revision": 2}
+        assert client.get(url).json() == changed
+    else:
+        assert response.status_code == 404
+        assert client.post(url + "/validate", json={"draft": original}).status_code == 404
+
+
+@pytest.mark.parametrize("field", ["primary_asset_pack_id", "generation_profiles", "policy_profile_id", "content_rating", "title"])
+def test_saved_validation_checks_concurrent_script_metadata(client, chacha_dbs, monkeypatch, field):
+    from tldw_Server_API.app.api.v1.endpoints import vn_scripts
+
+    db = chacha_dbs[42]
+    asset, _ = _create_asset_pack(db)
+    script_id = _create_script(client, asset_pack_id=asset)
+    script_url = f"/api/v1/vn/vn-scripts/scripts/{script_id}"
+    draft_url = script_url + "/draft"
+    saved = client.put(draft_url, json={"if_revision": 0, "draft": _program(asset)}).json()
+    assert saved["revision"] == 1 and saved["diagnostics"]["valid"]
+    if field == "primary_asset_pack_id":
+        pack = VNAssetPacksRepository.initialized(db).get_pack(asset)
+        value = VNAssetPackService(db, owner_user_id=42).create_pack(
+            VNAssetPackCreate(title="Other pack", primary_character_id=pack["primary_character_id"])
+        ).id
+    else:
+        value = {
+            "generation_profiles": {"voice": "story_default"},
+            "policy_profile_id": "strict_hosted",
+            "content_rating": "teen",
+            "title": "Renamed",
+        }[field]
+
+    loaded, resume = Event(), Event()
+    resolve = vn_scripts._resolve_accessible_audio_refs
+
+    async def pause_first_read(program, **kwargs):
+        if not loaded.is_set():
+            loaded.set()
+            assert await asyncio.to_thread(resume.wait, 10)
+        return await resolve(program, **kwargs)
+
+    monkeypatch.setattr(vn_scripts, "_resolve_accessible_audio_refs", pause_first_read)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        pending = worker.submit(client.post, draft_url + "/validate", json={})
+        try:
+            assert loaded.wait(10)
+            client.patch(script_url, json={field: value}).raise_for_status()
+            fresh = client.post(draft_url + "/validate", json={}).raise_for_status().json()
+        finally:
+            resume.set()
+        response = pending.result(timeout=10)
+
+    if field == "title":
+        assert response.status_code == 200
+    else:
+        assert response.status_code == 409
+        assert response.json()["detail"]["details"] == {
+            "reason": "draft_validation_context_changed", "current_revision": 1,
+        }
+    if field == "primary_asset_pack_id":
+        assert not fresh["valid"]
+    current = client.get(draft_url).json()
+    assert current["revision"] == 1 and current["diagnostics"] == fresh
 
 
 def test_publish_versions_manifest_snapshot_and_policy_evaluate(
