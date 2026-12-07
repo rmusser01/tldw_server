@@ -1,6 +1,8 @@
 import React from "react"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { useStoreMessageOption } from "@/store/option"
 import { encodeChatErrorPayload } from "@/utils/chat-error-message"
 import { parseRoleplayResumeRecovery } from "@/services/tldw/roleplay-resume"
@@ -375,6 +377,55 @@ describe("CC-02: a send that got no reply explains itself", () => {
       expect(opened).toHaveBeenCalledTimes(1)
     } finally {
       window.removeEventListener("tldw:open-model-selector", opened)
+    }
+  })
+
+  it("offers Open model settings for credential failures and dispatches the settings event by default", () => {
+    const credentialFailure =
+      "The provider rejected the credentials for gpt-4o (OpenAI). Check the provider key and its access to this model, then retry."
+    const selection = recoveryController("client", "accepted_unsent", "", {
+      failure_reason: credentialFailure,
+      failure_action: "open-model-settings"
+    })
+    const opened = vi.fn()
+    window.addEventListener("tldw:open-model-settings", opened)
+    try {
+      render(<HistorySelectionReview selection={selection} />)
+      fireEvent.click(screen.getByText("Earlier messages to review (1)"))
+      expect(screen.getByRole("alert")).toHaveTextContent(credentialFailure)
+      expect(screen.queryByRole("button", { name: "Switch model" })).toBeNull()
+      fireEvent.click(screen.getByRole("button", { name: "Open model settings" }))
+      expect(opened).toHaveBeenCalledTimes(1)
+    } finally {
+      window.removeEventListener("tldw:open-model-settings", opened)
+    }
+  })
+
+  it("renders the live local provider endpoint origin from failure_provider", async () => {
+    vi.spyOn(tldwClient, "initialize").mockResolvedValue(undefined as never)
+    vi.spyOn(tldwClient, "getProviders").mockResolvedValue({
+      providers: [
+        { name: "ollama", type: "local", endpoint: "http://user:secret@127.0.0.1:11434/api/chat" }
+      ]
+    } as never)
+    const selection = recoveryController("client", "accepted_unsent", "", {
+      failure_reason: providerFailure,
+      failure_provider: "ollama",
+      failure_action: "open-model-selector"
+    })
+    const queryClient = new QueryClient()
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <HistorySelectionReview selection={selection} />
+      </QueryClientProvider>
+    )
+    try {
+      fireEvent.click(screen.getByText("Earlier messages to review (1)"))
+      expect(await screen.findByText("http://127.0.0.1:11434")).toBeVisible()
+      expect(view.container.textContent).not.toMatch(/secret|\/api\/chat/)
+    } finally {
+      view.unmount()
+      queryClient.clear()
     }
   })
 

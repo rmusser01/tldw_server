@@ -19,11 +19,12 @@ from loguru import logger
 from tldw_Server_API.app.core.DB_Management.db_path_utils import resolve_trusted_database_path
 from tldw_Server_API.app.core.DB_Management.evaluation_history import JSON_FIELDS, import_history, read_history
 from tldw_Server_API.app.core.exceptions import StoragePathValidationError
-from tldw_Server_API.cli.utils.config import get_database_path
+from tldw_Server_API.cli.utils.config import ConfigError, edit_cli_config, get_database_path, merge_config
 from tldw_Server_API.cli.utils.output import print_error, print_info, print_success
 
 _EXPORT_NONCRITICAL_EXCEPTIONS = (
     AttributeError,
+    ConfigError,
     csv.Error,
     json.JSONDecodeError,
     OSError,
@@ -171,11 +172,12 @@ def export_metrics(ctx, output_file):
 @click.option('--dry-run', is_flag=True, help='Show what would be imported without importing')
 @click.pass_context
 def import_data(ctx, input_file, import_type, dry_run):
-    """Import evaluation data or configuration."""
+    """Import evaluation data or merge settings into the selected evaluation YAML file."""
     cli_context = ctx.obj['cli_context']
 
     try:
-        cli_context.load_config()
+        if import_type == "evaluations":
+            cli_context.load_config()
 
         with input_file.open(encoding='utf-8') as f:
             try:
@@ -190,14 +192,14 @@ def import_data(ctx, input_file, import_type, dry_run):
                 print_info(f"DRY RUN: Would import {count} evaluations ({skipped} already present)")
             else:
                 print_success(f"Imported {count} evaluations ({skipped} already present)")
-        elif dry_run:
-            print_info(f"DRY RUN: Would import {len(data) if isinstance(data, list) else 1} {import_type} record(s)")
-        else:
-            from tldw_Server_API.cli.utils.config import save_config
-
-            # Merge with existing config
-            cli_context.config.update(data)
-            save_config(cli_context.config)
+        elif import_type == 'config':
+            if not isinstance(data, dict):
+                raise ConfigError("A configuration import must contain a JSON object")
+            if dry_run:
+                print_info(f"DRY RUN: Would import 1 {import_type} record(s)")
+                return
+            with edit_cli_config(cli_context.config_path) as document:
+                document.update(merge_config(document, data))
 
             print_success("Configuration imported and saved")
 

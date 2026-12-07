@@ -636,6 +636,11 @@ const setupWatchlistsReadinessRoutes = async (
       return
     }
 
+    if (method === "GET" && pathname === "/api/v1/watchlists/overview") {
+      await jsonResponse(route, { detail: "overview summary not mocked" }, 404)
+      return
+    }
+
     if (method === "GET" && pathname === "/api/v1/watchlists/settings") {
       await jsonResponse(route, {
         default_output_ttl_seconds: 86400,
@@ -691,7 +696,6 @@ test.describe("Watchlists demo readiness gate", () => {
     await assertNoRuntimeOverlay(page)
 
     const wizard = await openBriefingSetup(page)
-    await wizard.getByRole("radio", { name: "Add a new feed" }).check()
     await wizard.getByLabel("Feed URL").fill("https://example.com/feed.xml")
     await wizard.getByLabel("Feed name").fill("Demo Feed")
     await wizard.getByRole("button", { name: "Test feed" }).click()
@@ -815,15 +819,19 @@ test.describe("Watchlists demo readiness gate", () => {
     await assertNoRuntimeOverlay(page)
 
     for (const expected of [
-      { title: "Pending audio report", status: "Queued", detail: "task_audio_pending" },
-      { title: "Failed audio report", status: "Failed", detail: "TTS provider timeout" },
-      { title: "Skipped audio report", status: "Skipped", detail: "no briefing text" }
+      { title: "Pending audio report", status: "Queued", detail: "task_audio_pending", inDiagnostics: true },
+      { title: "Failed audio report", status: "Failed", detail: "TTS provider timeout", inDiagnostics: false },
+      { title: "Skipped audio report", status: "Skipped", detail: "no briefing text", inDiagnostics: false }
     ]) {
       const row = page.getByRole("row").filter({ hasText: expected.title }).first()
       await expect(row).toBeVisible()
       await row.getByRole("button", { name: "Preview" }).click()
       const previewDrawer = page.getByRole("dialog", { name: expected.title })
       await expect(previewDrawer).toContainText(expected.status)
+      if (expected.inDiagnostics) {
+        const diagnostics = previewDrawer.locator("details summary", { hasText: /Diagnostics/i })
+        if (await diagnostics.count()) await diagnostics.click()
+      }
       await expect(previewDrawer).toContainText(expected.detail)
       await previewDrawer.getByRole("button", { name: "Close" }).click()
     }
@@ -877,12 +885,12 @@ test.describe("Watchlists demo readiness gate", () => {
 
     await wizard.getByLabel("Monitor name").fill("Demo Sportscast")
     await expect(wizard.getByText(/Saturday, July 11 at 8:00 AM/)).toBeVisible()
-    await expect(wizard.getByText("America/Los_Angeles")).toBeVisible()
+    await expect(wizard.getByText("America/Los_Angeles").first()).toBeVisible()
     await page.getByTestId("watchlists-pipeline-next-step").click()
 
+    await wizard.getByRole("switch", { name: "Audio" }).click()
     await wizard.getByRole("radio", { name: "Sportscast" }).check()
     await wizard.getByLabel("Show name").fill("Demo Sports Desk")
-    await wizard.getByRole("switch", { name: "Audio" }).click()
     await wizard.getByLabel("Target duration in minutes").fill("15")
     await wizard.getByLabel("Target duration in minutes").blur()
     await wizard.getByLabel("Cast size").click()
@@ -981,8 +989,8 @@ test.describe("Watchlists demo readiness gate", () => {
     })
     await expect(wizard).toBeHidden()
 
-    const latestBriefing = page.getByRole("region", { name: "Latest briefing" })
-    await expect(latestBriefing.getByRole("heading", { name: "Latest briefing" })).toBeVisible()
+    const latestBriefing = page.getByRole("region", { name: /Latest (briefing|episode)/ })
+    await expect(latestBriefing.getByRole("heading", { name: /Latest (briefing|episode)/ })).toBeVisible()
     await expect(latestBriefing.getByText("Demo Sports Desk")).toBeVisible()
     await expect(latestBriefing.getByText("Audio failed")).toBeVisible()
     await page.getByRole("button", { name: "Retry generating audio for Demo Sports Desk" }).click()
@@ -992,17 +1000,25 @@ test.describe("Watchlists demo readiness gate", () => {
 
     await expect(latestBriefing.getByRole("button", { name: "Play Demo Sports Desk" })).toBeVisible()
     await expect(latestBriefing.getByRole("button", { name: "View all reports" })).toBeVisible()
-    await expect(latestBriefing.getByText("Email delivered")).toBeVisible()
-    await expect(latestBriefing.getByText("Chatbook delivered")).toBeVisible()
-    await expect(latestBriefing.getByText("3 tracked sources")).toBeVisible()
+    const pipelineDetails = latestBriefing.getByTestId("latest-briefing-pipeline-status")
+    if ((await pipelineDetails.getAttribute("open")) === null) {
+      await pipelineDetails.locator("summary").click()
+    }
+    await expect(pipelineDetails).toContainText("Email")
+    await expect(pipelineDetails).toContainText("Delivered")
+    await expect(pipelineDetails).toContainText("Chatbook")
+    await expect(latestBriefing.getByText(/3 tracked (feeds|sources)/)).toBeVisible()
     await expect(latestBriefing.getByText("Included 6")).toBeVisible()
     await expect(latestBriefing.getByText(/Next run: Saturday, July 11 at 8:00 AM/)).toBeVisible()
+    await latestBriefing.getByTestId("latest-briefing-more-actions").click()
     await page.getByRole("button", { name: "Review script for Demo Sports Desk" }).click()
     const scriptDialog = page.getByRole("dialog", { name: "Demo Sports Desk script" })
     await expect(scriptDialog).toContainText("Show notes text")
     await scriptDialog.getByRole("button", { name: "Close" }).click()
     await expect(page.getByRole("button", { name: "Open show notes for Demo Sports Desk" })).toBeVisible()
+    await latestBriefing.getByTestId("latest-briefing-more-actions").click()
     await expect(page.getByRole("button", { name: "Inspect run 404 for Demo Sports Desk" })).toBeVisible()
+    await page.keyboard.press("Escape")
     await page.getByRole("button", { name: "Run now: Demo Sports Desk" }).click()
     // This monitor sends outside the app, so a run is confirmed first.
     const confirmRun = page.getByRole("dialog", { name: "Run and deliver this briefing?" })

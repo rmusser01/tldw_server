@@ -57,8 +57,8 @@ def _extract_pdf_outline(pdf_data: bytes | BinaryIO) -> tuple[list[OutlineEntry]
 
     entries: list[OutlineEntry] = []
 
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     try:
-        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
         total_pages = doc.page_count
 
         # get_toc returns list of [level, title, page_number, ...]
@@ -79,17 +79,14 @@ def _extract_pdf_outline(pdf_data: bytes | BinaryIO) -> tuple[list[OutlineEntry]
                     if title_stripped:
                         entries.append(OutlineEntry(level=level, title=title_stripped, page=page))
 
-        doc.close()
         logger.debug(
             "Extracted {} outline entries from PDF with {} pages",
             len(entries),
             total_pages,
         )
         return entries, total_pages
-
-    except Exception:
-        logger.error("Error extracting PDF outline")
-        return [], 0
+    finally:
+        doc.close()
 
 
 @router.get(
@@ -158,7 +155,7 @@ async def get_document_outline(
 
     # 1. Verify media item exists
     try:
-        media = db.get_media_by_id(media_id, include_deleted=False, include_trash=False)
+        media = db.get_media_status_by_id(media_id, include_deleted=False, include_trash=False)
     except Exception as e:
         logger.error("Database error fetching media item")
         raise HTTPException(
@@ -292,7 +289,8 @@ async def get_document_outline(
 
     # 5. Extract outline
     try:
-        entries, total_pages = _extract_pdf_outline(pdf_file)
+        with pdf_file:
+            entries, total_pages = _extract_pdf_outline(pdf_file)
 
         return DocumentOutlineResponse(
             media_id=media_id,

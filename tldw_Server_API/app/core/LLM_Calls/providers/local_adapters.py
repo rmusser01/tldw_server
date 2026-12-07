@@ -38,7 +38,7 @@ from tldw_Server_API.app.core.LLM_Calls.payload_utils import (
 from tldw_Server_API.app.core.LLM_Calls.provider_config_resolution import (
     resolve_trusted_provider_endpoint,
 )
-from tldw_Server_API.app.core.LLM_Calls.provider_results import extract_response_content
+from tldw_Server_API.app.core.LLM_Calls.provider_results import PROVIDER_STREAM_ERROR_MESSAGES, extract_response_content
 from tldw_Server_API.app.core.LLM_Calls.sse import (
     finalize_stream,
     is_done_line,
@@ -155,21 +155,21 @@ def _close_local_provider_resource(
 
 
 def _local_provider_stream_error_frame(provider_name: Any, status: int | None = None) -> str:
-    """Build the canonical bounded SSE error for local-provider failures.
-
-    A 401 or 403 reply gets the code a remote provider's stream gets for one; every other
-    failure, a 429 included, is ``provider_unavailable``, as it is for a remote provider.
-    """
+    """Report local authentication and rate limits using the public stream error codes."""
 
     provider = _bounded_local_provider_name(provider_name)
-    auth_failed = status in (401, 403)
+    if status in (401, 403):
+        code, message = "provider_authentication_failed", _LOCAL_PROVIDER_AUTH_MESSAGE
+    elif status == 429:
+        code = "provider_rate_limited"
+        message = PROVIDER_STREAM_ERROR_MESSAGES[code]
+    else:
+        code, message = "provider_unavailable", _LOCAL_PROVIDER_UNAVAILABLE_MESSAGE
     return sse_data(
         {
             "error": {
-                "code": "provider_authentication_failed" if auth_failed else "provider_unavailable",
-                "message": (
-                    _LOCAL_PROVIDER_AUTH_MESSAGE if auth_failed else _LOCAL_PROVIDER_UNAVAILABLE_MESSAGE
-                ),
+                "code": code,
+                "message": message,
                 "type": f"{provider}_stream_error",
             }
         }
