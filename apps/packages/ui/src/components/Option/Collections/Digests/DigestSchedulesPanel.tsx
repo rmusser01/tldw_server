@@ -18,7 +18,16 @@ import {
 } from "antd"
 import { CalendarClock, Plus } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { useNavigate } from "react-router-dom"
 import { Alert } from "@/components/ui/primitives/Alert"
+
+const useSafeNavigate = () => {
+  try {
+    return useNavigate()
+  } catch {
+    return null
+  }
+}
 import { useTldwApiClient } from "@/hooks/useTldwApiClient"
 import { dedupeTags } from "@/utils/tag-identity"
 import type {
@@ -116,6 +125,7 @@ const getBrowserTimezone = (): string => {
 export const DigestSchedulesPanel: React.FC = () => {
   const { t } = useTranslation(["collections", "common"])
   const api = useTldwApiClient()
+  const navigate = useSafeNavigate()
   const [form] = Form.useForm<DigestScheduleFormValues>()
 
   const [loading, setLoading] = useState(false)
@@ -297,6 +307,32 @@ export const DigestSchedulesPanel: React.FC = () => {
 
   return (
     <div className="space-y-4">
+      <Alert
+        variant="info"
+        data-testid="collections-digests-watchlists-boundary"
+        title={t(
+          "collections:digests.boundaryTitle",
+          "Collections is your personal reading library"
+        )}
+        action={
+          navigate
+            ? {
+                label: t(
+                  "collections:digests.manageInWatchlists",
+                  "Manage recurring schedules in Watchlists"
+                ),
+                onClick: () => navigate("/watchlists?tab=monitors"),
+                variant: "outline"
+              }
+            : undefined
+        }
+      >
+        {t(
+          "collections:digests.boundaryDescription",
+          "Use Collections for saved reading, highlights, and on-demand compilation. For recurring automated briefings and monitored feeds, manage schedules in Watchlists."
+        )}
+      </Alert>
+
       <div className="flex items-center justify-between">
         <div>
           <h3 className="text-base font-medium text-text">

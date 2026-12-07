@@ -100,6 +100,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDBError,
     ConflictError,
     InputError,
+    NotFoundError,
 )
 from tldw_Server_API.app.core.DB_Management.ManuscriptDB import ManuscriptDBHelper
 from tldw_Server_API.app.core.Jobs.manager import JobManager
@@ -128,6 +129,7 @@ _MANUSCRIPT_NONCRITICAL_EXCEPTIONS = (
     InputError,
     KeyError,
     LookupError,
+    NotFoundError,
     OSError,
     PermissionError,
     RuntimeError,
@@ -161,6 +163,8 @@ def _handle_db_errors(exc: Exception, entity_label: str) -> NoReturn:
     """Translate database exceptions into HTTP errors."""
     if isinstance(exc, HTTPException):
         raise exc
+    if isinstance(exc, NotFoundError):
+        raise map_db_error_to_http(exc) from exc
     if isinstance(exc, InputError):
         logger.warning("Input error for {}: {}", entity_label, exc)
         raise map_db_error_to_http(exc) from exc
@@ -542,7 +546,7 @@ async def reorder_entities(
     items = []
     for item in payload.items:
         entry: dict[str, Any] = {"id": item.id, "sort_order": item.sort_order, "version": item.version}
-        if item.new_parent_id is not None and entity_type == "chapter":
+        if entity_type == "chapter" and _field_present(item, "new_parent_id"):
             entry["part_id"] = item.new_parent_id
         items.append(entry)
 

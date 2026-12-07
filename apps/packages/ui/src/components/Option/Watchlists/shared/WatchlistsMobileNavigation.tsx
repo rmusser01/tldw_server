@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react"
-import { Button, Drawer, Tag } from "antd"
+import { Button, Drawer } from "antd"
 import { Menu } from "lucide-react"
+import { Badge, type BadgeVariant } from "@/components/ui/primitives/Badge"
 import type { WatchlistTab } from "@/types/watchlists"
 
 export interface WatchlistsMobileNavigationItem {
@@ -8,6 +9,7 @@ export interface WatchlistsMobileNavigationItem {
   label: string
   description?: string
   count?: number
+  badgeVariant?: BadgeVariant
 }
 
 export interface WatchlistsMobileNavigationGroup {
@@ -48,7 +50,8 @@ export const WatchlistsMobileNavigation: React.FC<WatchlistsMobileNavigationProp
     <div className="mb-4">
       <Button
         block
-        icon={<Menu className="h-4 w-4" />}
+        className="min-h-11"
+        icon={<Menu className="h-4 w-4" aria-hidden />}
         onClick={() => setOpen(true)}
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -70,37 +73,47 @@ export const WatchlistsMobileNavigation: React.FC<WatchlistsMobileNavigationProp
         >
           {groups.map((group) => (
             <section key={group.key} className="space-y-2">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-text-subtle">
+              <h2 className="m-0 text-xs font-semibold uppercase tracking-wide text-text-subtle">
                 {group.label}
-              </h3>
+              </h2>
               <div className="space-y-2">
                 {group.items.map((item) => {
                   const selected = item.key === activeKey
+                  const hasCount = typeof item.count === "number" && item.count > 0
+                  const badgeVariant: BadgeVariant =
+                    item.badgeVariant || (item.key === "runs" || item.key === "sources" ? "danger" : "warning")
+                  const accessibleLabel = [
+                    item.label,
+                    hasCount ? `${item.count}` : null,
+                    item.description
+                  ]
+                    .filter(Boolean)
+                    .join(" — ")
                   return (
                     <button
                       key={item.key}
                       type="button"
-                      className={`flex w-full items-start justify-between gap-3 rounded-lg border px-3 py-2.5 text-left transition ${
+                      className={`flex min-h-11 w-full items-start justify-between gap-3 rounded-lg border px-3 py-2.5 text-left transition ${
                         selected
                           ? "border-primary bg-primary/10 text-text"
                           : "border-border bg-surface text-text-muted hover:bg-surface-hover hover:text-text"
                       }`}
-                      aria-label={item.label}
+                      aria-label={accessibleLabel}
                       aria-current={selected ? "page" : undefined}
                       onClick={() => handleNavigate(item.key)}
                     >
                       <span className="min-w-0">
-                        <span className="block font-medium">{item.label}</span>
+                        <span className="block font-medium text-text">{item.label}</span>
                         {item.description ? (
                           <span className="mt-0.5 block text-xs text-text-subtle">
                             {item.description}
                           </span>
                         ) : null}
                       </span>
-                      {typeof item.count === "number" && item.count > 0 ? (
-                        <Tag color="blue" className="shrink-0">
+                      {hasCount ? (
+                        <Badge variant={badgeVariant} className="shrink-0">
                           {item.count}
-                        </Tag>
+                        </Badge>
                       ) : null}
                     </button>
                   )

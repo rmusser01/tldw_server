@@ -6,6 +6,7 @@ import json
 import os
 import re
 from datetime import datetime, timedelta, timezone
+from functools import partial
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response, StreamingResponse
@@ -67,7 +68,9 @@ from tldw_Server_API.app.core.Collections.reading_import_jobs import (
     READING_IMPORT_JOB_TYPE,
     reading_import_queue,
 )
+from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, publish_output_text
 from tldw_Server_API.app.core.Collections.reading_service import ReadingService
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import (
     ContentItemNoteLinkRow,
     ContentItemRow,
@@ -1005,6 +1008,7 @@ async def summarize_reading_item(
             lambda: _Summarization_General_Lib.analyze(
                 api_name=provider,
                 input_data=text,
+                input_is_literal_text=True,
                 custom_prompt_arg=payload.prompt,
                 api_key=None,
                 system_message=payload.system_prompt,
@@ -1195,6 +1199,9 @@ async def update_reading_item(
         return item
     except KeyError:
         raise HTTPException(status_code=404, detail="reading_item_not_found") from None
+    except DatabaseError:
+        logger.error("reading_update_failed")
+        raise HTTPException(status_code=500, detail="reading_update_failed") from None
     except _READING_NONCRITICAL_EXCEPTIONS as exc:
         logger.error("reading_update_failed")
         raise HTTPException(status_code=400, detail="reading_update_failed") from exc
@@ -1303,6 +1310,7 @@ async def create_reading_archive(
     if READING_ARCHIVE_MAX_BYTES > 0 and len(content_bytes) > READING_ARCHIVE_MAX_BYTES:
         raise HTTPException(status_code=413, detail="reading_archive_too_large")
 
+    retention_until = _resolve_archive_retention(payload)
     user_id = int(current_user.id)
     out_dir = _outputs_service._outputs_dir_for_user(user_id)
     try:
@@ -1317,14 +1325,6 @@ async def create_reading_archive(
     filename = f"reading_archive_{item_id}_{safe_title}_{ts}.{ext}"
     path = _outputs_service._resolve_output_path_for_user(user_id, filename)
 
-    try:
-        # lgtm[py/path-injection] path is resolved by _resolve_output_path_for_user under the user's outputs dir.
-        path.write_text(content, encoding="utf-8")
-    except _READING_NONCRITICAL_EXCEPTIONS as exc:
-        logger.error("reading_archive_write_failed")
-        raise HTTPException(status_code=500, detail="reading_archive_write_failed") from exc
-
-    retention_until = _resolve_archive_retention(payload)
     meta = {
         "item_id": row.id,
         "url": row.url,
@@ -1333,23 +1333,23 @@ async def create_reading_archive(
         "format": format_value,
         "title": row.title,
     }
+    register = partial(
+        service.collections.create_output_artifact,
+        disambiguate_title=True,
+        type_="reading_archive",
+        title=archive_title,
+        format_=format_value,
+        metadata_json=json.dumps(meta),
+        media_item_id=row.media_id,
+        retention_until=retention_until,
+    )
     try:
-        output_row = service.collections.create_output_artifact(
-            type_="reading_archive",
-            title=archive_title,
-            format_=format_value,
-            storage_path=filename,
-            metadata_json=json.dumps(meta),
-            media_item_id=row.media_id,
-            retention_until=retention_until,
-        )
-    except _READING_NONCRITICAL_EXCEPTIONS as exc:
+        output_row = await asyncio.to_thread(publish_output_text, path, content, register)
+    except OutputFileWriteError as exc:
+        logger.error("reading_archive_write_failed")
+        raise HTTPException(status_code=500, detail="reading_archive_write_failed") from exc
+    except (*_READING_NONCRITICAL_EXCEPTIONS, DatabaseError) as exc:
         logger.error("reading_archive_db_failed")
-        try:
-            # lgtm[py/path-injection] path is resolved by _resolve_output_path_for_user under the user's outputs dir.
-            path.unlink(missing_ok=True)
-        except OSError:
-            logger.warning("reading_archive_cleanup_failed")
         raise HTTPException(status_code=500, detail="reading_archive_db_failed") from exc
 
     return ReadingArchiveResponse(
@@ -1557,7 +1557,7 @@ async def get_reading_digest_schedule(
     current_user: User = Depends(get_request_user),
 ) -> ReadingDigestScheduleResponse:
     svc = get_reading_digest_scheduler()
-    schedule = svc.get(schedule_id)
+    schedule = svc.get(schedule_id, user_id=int(current_user.id))
     if not schedule or str(schedule.user_id) != str(current_user.id):
         raise HTTPException(status_code=404, detail="reading_digest_schedule_not_found")
     return _digest_schedule_response(schedule)
@@ -1575,7 +1575,7 @@ async def update_reading_digest_schedule(
     collections_db=Depends(get_collections_db_for_user),
 ) -> ReadingDigestScheduleResponse:
     svc = get_reading_digest_scheduler()
-    schedule = svc.get(schedule_id)
+    schedule = svc.get(schedule_id, user_id=int(current_user.id))
     if not schedule or str(schedule.user_id) != str(current_user.id):
         raise HTTPException(status_code=404, detail="reading_digest_schedule_not_found")
     if body.cron:
@@ -1588,7 +1588,7 @@ async def update_reading_digest_schedule(
         patch["filters"] = filters_payload
     if not patch:
         return _digest_schedule_response(schedule)
-    svc.update(schedule_id, patch)
+    svc.update(schedule_id, patch, user_id=int(current_user.id))
     updated = collections_db.get_reading_digest_schedule(schedule_id)
     return _digest_schedule_response(updated)
 
@@ -1603,10 +1603,10 @@ async def delete_reading_digest_schedule(
     current_user: User = Depends(get_request_user),
 ) -> dict[str, bool]:
     svc = get_reading_digest_scheduler()
-    schedule = svc.get(schedule_id)
+    schedule = svc.get(schedule_id, user_id=int(current_user.id))
     if not schedule or str(schedule.user_id) != str(current_user.id):
         raise HTTPException(status_code=404, detail="reading_digest_schedule_not_found")
-    ok = svc.delete(schedule_id)
+    ok = svc.delete(schedule_id, user_id=int(current_user.id))
     return {"ok": bool(ok)}
 
 

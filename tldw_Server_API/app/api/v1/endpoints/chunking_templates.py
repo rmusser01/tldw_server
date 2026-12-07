@@ -10,8 +10,9 @@ from collections.abc import Iterator
 from typing import Any, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
+from fastapi.exceptions import RequestValidationError
 from loguru import logger
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 import tldw_Server_API.app.core.Chunking.templates as _templates
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
@@ -29,10 +30,6 @@ from tldw_Server_API.app.api.v1.schemas.chunking_templates_schemas import (
     TemplateValidationError,
     TemplateValidationResponse,
 )
-from tldw_Server_API.app.core.Chunking.chunker import Chunker
-from tldw_Server_API.app.core.Chunking.regex_safety import check_pattern as _rx_check
-from tldw_Server_API.app.core.Chunking.regex_safety import compile_flags as _rx_flags
-from tldw_Server_API.app.core.Chunking.regex_safety import warn_ambiguity as _rx_warn
 from tldw_Server_API.app.core.Chunking.templates import (
     ChunkingTemplate,
     TemplateClassifier,
@@ -521,195 +518,17 @@ async def validate_template(
     Returns:
         Validation results with any errors or warnings
     """
-    errors = []
-    warnings = []
-
     try:
-        # First pass: try structured validation using TemplateConfig.
-        # Do not expose 422; convert validation errors into a 200 response payload.
-        from pydantic import ValidationError
-        try:
-            parsed = TemplateConfig.model_validate(template_config)  # type: ignore[arg-type]
-            # Use normalized dict for the remaining checks
-            template_config = model_dump_compat(parsed)  # type: ignore[assignment]
-        except ValidationError as ve:
-            for err in ve.errors():
-                loc = err.get('loc') or []
-                field = '.'.join(str(x) for x in loc) if isinstance(loc, (list, tuple)) else str(loc)
-                msg = err.get('msg') or 'Invalid value'
-                errors.append(TemplateValidationError(field=field or 'template_config', message=str(msg)))
-            return TemplateValidationResponse(valid=False, errors=errors, warnings=warnings or None)
-
-        # Check required fields
-        if 'chunking' not in template_config:
-            errors.append(TemplateValidationError(
-                field='chunking',
-                message='Chunking configuration is required'
-            ))
-        else:
-            chunking = template_config['chunking']
-            if 'method' not in chunking:
-                errors.append(TemplateValidationError(
-                    field='chunking.method',
-                    message='Chunking method is required'
-                ))
-            else:
-                # Validate chunking method against actual available methods
-                try:
-                    available_methods = Chunker().get_available_methods()
-                except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS:
-                    available_methods = ['words', 'sentences', 'paragraphs', 'tokens', 'semantic', 'json', 'xml', 'ebook_chapters', 'rolling_summarize', 'structure_aware', 'propositions']
-                if chunking['method'] not in available_methods:
-                    errors.append(TemplateValidationError(
-                        field='chunking.method',
-                        message=f"Unknown chunking method '{chunking['method']}'. Valid methods: {', '.join(sorted(available_methods))}"
-                    ))
-
-        # Validate hierarchical options (either top-level or inside chunking.config)
-        def _get_cfg_path(cfg: dict[str, Any], path: list[str]) -> Optional[Any]:
-            cur = cfg
-            for key in path:
-                if not isinstance(cur, dict) or key not in cur:
-                    return None
-                cur = cur[key]
-            return cur
-
-        hier_flag = _get_cfg_path(template_config, ['chunking', 'config', 'hierarchical'])
-        hier_tpl = _get_cfg_path(template_config, ['chunking', 'config', 'hierarchical_template'])
-        if hier_flag is not None and not isinstance(hier_flag, bool):
-            errors.append(TemplateValidationError(
-                field='chunking.config.hierarchical',
-                message='hierarchical must be a boolean'
-            ))
-        # Validate boundaries with limits
-        if isinstance(hier_tpl, dict) and 'boundaries' in hier_tpl:
-            boundaries = hier_tpl.get('boundaries')
-            if not isinstance(boundaries, list):
-                errors.append(TemplateValidationError(
-                    field='chunking.config.hierarchical_template.boundaries',
-                    message='boundaries must be a list'
-                ))
-            else:
-                if len(boundaries) > 20:
-                    errors.append(TemplateValidationError(
-                        field='chunking.config.hierarchical_template.boundaries',
-                        message='Too many boundary rules (max 20)'
-                    ))
-                for i, rule in enumerate(boundaries[:20]):
-                    if not isinstance(rule, dict) or 'pattern' not in rule:
-                        errors.append(TemplateValidationError(
-                            field=f'chunking.config.hierarchical_template.boundaries[{i}]',
-                            message='Each boundary must include a pattern'
-                        ))
-                        continue
-                    pat = str(rule.get('pattern') or '')
-                    # Safety check (length + nested quantifier guard + compile test)
-                    err = _rx_check(pat, max_len=256)
-                    if err:
-                        with contextlib.suppress(_CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS):
-                            increment_counter("chunking_templates_regex_reject_total", labels={"reason": "safety_check"})
-                        errors.append(TemplateValidationError(
-                            field=f'chunking.config.hierarchical_template.boundaries[{i}].pattern',
-                            message=err
-                        ))
-                    flags_str = str(rule.get('flags') or '').lower()
-                    re_flags, ferr = _rx_flags(flags_str)
-                    if ferr:
-                        with contextlib.suppress(_CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS):
-                            increment_counter("chunking_templates_regex_reject_total", labels={"reason": "flags"})
-                        errors.append(TemplateValidationError(
-                            field=f'chunking.config.hierarchical_template.boundaries[{i}].flags',
-                            message=ferr
-                        ))
-                    # Ambiguity warning (non-fatal)
-                    w = _rx_warn(pat)
-                    if w:
-                        warnings.append(TemplateValidationError(
-                            field=f'chunking.config.hierarchical_template.boundaries[{i}].pattern',
-                            message=w
-                        ))
-
-        # Validate classifier
-        classifier = template_config.get('classifier') or _get_cfg_path(template_config, ['chunking', 'config', 'classifier'])
-        if classifier is not None and not isinstance(classifier, dict):
-            errors.append(TemplateValidationError(
-                field='classifier',
-                message='classifier must be an object'
-            ))
-        elif isinstance(classifier, dict):
-            ms = classifier.get('min_score')
-            if ms is not None:
-                try:
-                    f = float(ms)
-                    if f < 0 or f > 1:
-                        raise ValueError
-                except (TypeError, ValueError):
-                    errors.append(TemplateValidationError(field='classifier.min_score', message='min_score must be in [0,1]'))
-            pr = classifier.get('priority')
-            if pr is not None and not isinstance(pr, int):
-                errors.append(TemplateValidationError(field='classifier.priority', message='priority must be integer'))
-            # Validate classifier regex patterns with light guardrails
-            for key in ('filename_regex', 'title_regex', 'url_regex'):
-                pat = classifier.get(key)
-                if pat is None:
-                    continue
-                if not isinstance(pat, str):
-                    errors.append(TemplateValidationError(field=f'classifier.{key}', message='must be a string'))
-                    continue
-                if len(pat) > 128:
-                    errors.append(TemplateValidationError(field=f'classifier.{key}', message='Pattern too long (max 128)'))
-                    continue
-                perr = _rx_check(pat, max_len=128)
-                if perr:
-                    with contextlib.suppress(_CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS):
-                        increment_counter("chunking_templates_regex_reject_total", labels={"reason": "classifier"})
-                    errors.append(TemplateValidationError(field=f'classifier.{key}', message=perr))
-
-        # Validate preprocessing operations
-        if 'preprocessing' in template_config:
-            if not isinstance(template_config['preprocessing'], list):
-                errors.append(TemplateValidationError(
-                    field='preprocessing',
-                    message='Preprocessing must be a list of operations'
-                ))
-            else:
-                for i, op in enumerate(template_config['preprocessing']):
-                    if not isinstance(op, dict) or 'operation' not in op:
-                        errors.append(TemplateValidationError(
-                            field=f'preprocessing[{i}]',
-                            message='Each preprocessing operation must have an "operation" field'
-                        ))
-
-        # Validate postprocessing operations
-        if 'postprocessing' in template_config:
-            if not isinstance(template_config['postprocessing'], list):
-                errors.append(TemplateValidationError(
-                    field='postprocessing',
-                    message='Postprocessing must be a list of operations'
-                ))
-            else:
-                for i, op in enumerate(template_config['postprocessing']):
-                    if not isinstance(op, dict) or 'operation' not in op:
-                        errors.append(TemplateValidationError(
-                            field=f'postprocessing[{i}]',
-                            message='Each postprocessing operation must have an "operation" field'
-                        ))
-
-        # Try to serialize as JSON to catch any serialization issues
-        try:
-            json.dumps(template_config)
-        except (TypeError, ValueError) as e:
-            errors.append(TemplateValidationError(
-                field='template_config',
-                message=f'Template configuration is not JSON serializable: {str(e)}'
-            ))
-
-        return TemplateValidationResponse(
-            valid=len(errors) == 0,
-            errors=errors if errors else None,
-            warnings=warnings if warnings else None
-        )
-
+        parsed = TemplateConfig.model_validate(template_config)
+        return TemplateValidationResponse(valid=True, warnings=parsed.warnings() or None)
+    except ValidationError as exc:
+        errors = []
+        for error in exc.errors():
+            field = "".join(
+                f"[{part}]" if isinstance(part, int) else f".{part}" for part in error["loc"]
+            ).lstrip(".")
+            errors.append(TemplateValidationError(field=field or "template_config", message=error["msg"]))
+        return TemplateValidationResponse(valid=False, errors=errors)
     except _CHUNKING_TEMPLATES_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Error validating template")
         return TemplateValidationResponse(
@@ -742,9 +561,9 @@ async def match_templates(
                 cfg = json.loads(t['template_json']) if isinstance(t.get('template_json'), str) else (t.get('template_json') or {})
             except (TypeError, ValueError, json.JSONDecodeError):
                 cfg = {}
-            s = TemplateClassifier.score(cfg, media_type=media_type, title=title, url=url, filename=filename)
-            if s > 0:
-                ranked.append({"name": t['name'], "score": s, "priority": (cfg.get('classifier') or {}).get('priority', 0)})
+            score, priority = TemplateClassifier.rank(cfg, media_type=media_type, title=title, url=url, filename=filename)
+            if score > 0:
+                ranked.append({"name": t['name'], "score": score, "priority": priority})
         # sort by score desc then priority desc
         ranked.sort(key=lambda x: (x['score'], x.get('priority', 0)), reverse=True)
         return {"matches": ranked}
@@ -759,6 +578,30 @@ class LearnTemplateRequest(BaseModel):
     save: bool = False
     classifier: Optional[dict[str, Any]] = None
 
+    def build_template(self) -> dict[str, Any]:
+        """Generate the preview and validate the complete configuration before a requested save."""
+        boundaries = TemplateLearner.learn_boundaries(self.example_text or "")
+        tmpl = {
+            "name": self.name,
+            "description": self.description or "Learned template",
+            "chunking": {
+                "method": "sentences",
+                "config": {
+                    "hierarchical": True,
+                    "hierarchical_template": boundaries,
+                    "classifier": self.classifier or {},
+                }
+            }
+        }
+        if self.save:
+            try:
+                validated = TemplateConfig.model_validate(tmpl)
+            except ValidationError as exc:
+                errors = [{**error, "loc": ("body", *error["loc"])} for error in exc.errors(include_context=False)]
+                raise RequestValidationError(errors) from exc
+            tmpl.update(validated.model_dump(exclude_unset=True))
+        return tmpl
+
 
 @router.post("/learn")
 async def learn_template(
@@ -770,19 +613,7 @@ async def learn_template(
     """Learn a basic hierarchical boundary template from an example text and optionally save it."""
     try:
         owner_user_id = _resolve_owner(None, current_user)
-        boundaries = TemplateLearner.learn_boundaries(req.example_text or "")
-        tmpl = {
-            "name": req.name,
-            "description": req.description or "Learned template",
-            "chunking": {
-                "method": "sentences",
-                "config": {
-                    "hierarchical": True,
-                    "hierarchical_template": boundaries,
-                    "classifier": req.classifier or {},
-                }
-            }
-        }
+        tmpl = req.build_template()
         if req.save:
             with _store(db, owner_user_id, [CREATE, GET], response) as store:
                 store.create(req.name, json.dumps(tmpl), req.description or "Learned", ["learned"])
