@@ -118,7 +118,37 @@ _LOCAL_SOURCE_ALIASES = {
     "chat_history": "chat_history",
     "kanban": "kanban",
     "kanban_db": "kanban",
+    "prompts": "prompts",
+    "prompts_db": "prompts",
+    "world_books": "world_books",
+    "world_books_db": "world_books",
+    "dictionaries": "dictionaries",
+    "chat_dictionaries": "dictionaries",
+    "chat_dictionaries_db": "dictionaries",
+    "claims": "claims",
 }
+
+
+def _normalize_local_sources(values: Any) -> list[str]:
+    """Resolve the research action's public source aliases, preserving request order."""
+    if not isinstance(values, (list, tuple, set)):
+        return []
+    sources: list[str] = []
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        source = _LOCAL_SOURCE_ALIASES.get(value.strip().lower())
+        if source and source not in sources:
+            sources.append(source)
+    return sources
+
+
+def _unavailable_action(name: str) -> ActionOutput:
+    """Return a bounded result for a registered action the planner cannot use."""
+    return ActionOutput(
+        action_name=name, success=False, error="action_unavailable",
+        metadata={"failure_code": "action_unavailable"},
+    )
 
 
 def _action_failure_code(exc: BaseException) -> str:
@@ -167,19 +197,25 @@ class ActionRegistry:
 
     def get_available(self, classification: QueryClassification) -> list[ResearchAction]:
         """Get actions available for the given classification."""
-        available = []
-        for action in self._actions.values():
-            try:
-                if action.enabled(classification):
-                    available.append(action)
-            except Exception as action_error:
-                logger.debug(
-                    "Research action capability check failed; action skipped",
-                    error_type=type(action_error).__name__,
-                )
-        return available
+        return [action for action in self._actions.values() if self.is_available(action.name, classification)]
 
-    async def execute(self, name: str, params: dict[str, Any]) -> ActionOutput:
+    def is_available(self, name: str, classification: QueryClassification) -> bool:
+        """Check an action's current capability, failing closed if its predicate fails."""
+        action = self.get(name)
+        if action is None:
+            return False
+        try:
+            return bool(action.enabled(classification))
+        except Exception as action_error:
+            logger.debug(
+                "Research action capability check failed; action skipped",
+                error_type=type(action_error).__name__,
+            )
+            return False
+
+    async def execute(
+        self, name: str, params: dict[str, Any], *, classification: QueryClassification | None = None,
+    ) -> ActionOutput:
         """Execute a named action with given parameters."""
         action = self._actions.get(name)
         if action is None:
@@ -188,6 +224,8 @@ class ActionRegistry:
                 success=False,
                 error=f"Unknown action: {name}",
             )
+        if classification is not None and not self.is_available(name, classification):
+            return _unavailable_action(name)
         try:
             result = action.execute(params)
             if asyncio.iscoroutine(result):
@@ -274,18 +312,27 @@ def _create_local_db_search_action(credential_runtime: Any = None) -> ResearchAc
     async def _execute(params: dict[str, Any]) -> ActionOutput:
         try:
             from .database_retrievers import MultiDatabaseRetriever, RetrievalConfig
+            from .unified_pipeline import _filter_workspace_artifacts
 
             query = params.get("query", "")
             try:
                 top_k = max(1, int(params.get("top_k", 10)))
             except (TypeError, ValueError):
                 top_k = 10
-            sources = params.get("sources", ["media_db"])
+            allowed_sources = params.get("allowed_sources")
+            sources = _normalize_local_sources(params.get("sources", allowed_sources if allowed_sources is not None else ["media_db"]))
+            if allowed_sources is not None:
+                allowed = set(_normalize_local_sources(allowed_sources))
+                sources = [source for source in sources if source in allowed]
+            mode = params.get("search_mode", "hybrid")
+            if "max_results" in params:
+                top_k = min(top_k, max(1, int(params["max_results"])))
 
             config = RetrievalConfig(
                 max_results=top_k,
-                use_fts=True,
-                use_vector=True,
+                min_score=float(params.get("min_score", 0.0)),
+                use_fts=mode in {"fts", "hybrid"},
+                use_vector=mode in {"vector", "hybrid"},
             )
             path_aliases = {
                 "media_db_path": "media_db",
@@ -308,27 +355,34 @@ def _create_local_db_search_action(credential_runtime: Any = None) -> ResearchAc
                 if value is not None and str(value).strip():
                     db_paths[canonical_key] = str(value).strip()
 
-            retriever = MultiDatabaseRetriever(
+            with MultiDatabaseRetriever(
                 db_paths,
                 user_id=str(params.get("user_id") or "0"),
+                media_config=config,
                 media_db=params.get("media_db"),
                 chacha_db=params.get("chacha_db"),
+                prompts_db=params.get("prompts_db"),
                 credential_runtime=credential_runtime,
-            )
-            results = await retriever.retrieve(
-                query=query,
-                sources=sources,
-                config=config,
-            )
+            ) as retriever:
+                results = await retriever.retrieve(
+                    query=query,
+                    sources=sources,
+                    config=config,
+                    index_namespace=params.get("index_namespace"),
+                    allowed_media_ids=params.get("allowed_media_ids"),
+                    allowed_note_ids=params.get("allowed_note_ids"),
+                )
 
+            results, _ = _filter_workspace_artifacts(results, workspace_id=params.get("workspace_id"))
             docs = []
             for doc in results:
                 if hasattr(doc, "content"):
+                    source = getattr(doc, "source", "local_db")
                     docs.append({
                         "id": getattr(doc, "id", ""),
                         "content": doc.content[:500],  # Truncate for agent context
                         "score": getattr(doc, "score", 0.0),
-                        "source": str(getattr(doc, "source", "local_db")),
+                        "source": getattr(source, "value", source),
                         "metadata": getattr(doc, "metadata", {}),
                     })
                 elif isinstance(doc, dict):
@@ -583,7 +637,7 @@ def _create_scrape_url_action() -> ResearchAction:
 
             result = await scrape_article(url)
 
-            if result.get("extraction_successful"):
+            if result.get("extraction_successful") and (result.get("content") or "").strip():
                 content = result.get("content", "")
                 # Truncate for agent context
                 if len(content) > 3000:
@@ -1189,9 +1243,12 @@ async def research_loop(
 
     # URL deduplication tracking
     seen_urls: dict[str, dict[str, Any]] = {}  # url -> merged result dict
+    fetched_urls: dict[str, str] = {}  # requested URL -> extracted result URL
     _dedup_merged = 0
     _duplicate_fetches_skipped = 0
     seen_action_signatures: dict[tuple[Any, ...], ActionOutput] = {}
+    local_ids: set[tuple[str, str]] = set()
+    local_result_cap = (db_context or {}).get("max_results")
     _action_dedup_skipped = 0
     _action_dedup_reused = 0
 
@@ -1224,18 +1281,6 @@ async def research_loop(
             return ()
         normalized = sorted(_normalize_query(v) for v in values if str(v or "").strip())
         return tuple(v for v in normalized if v)
-
-    def _normalize_local_sources(values: Any) -> list[str]:
-        if not isinstance(values, (list, tuple, set)):
-            return []
-        sources: list[str] = []
-        for value in values:
-            if not isinstance(value, str):
-                continue
-            source = _LOCAL_SOURCE_ALIASES.get(value.strip().lower())
-            if source and source not in sources:
-                sources.append(source)
-        return sources
 
     def _bounded_int(value: Any, default: int) -> int:
         try:
@@ -1408,7 +1453,7 @@ async def research_loop(
             action_params = {
                 "query": action_query,
                 "sources": _normalize_local_sources(
-                    action_params.get("sources", ["media_db"])
+                    action_params.get("sources", (db_context or {}).get("allowed_sources", ["media_db"]))
                 ),
                 "top_k": _bounded_int(action_params.get("top_k", 10), 10),
             }
@@ -1484,7 +1529,7 @@ async def research_loop(
                 ),
                 "plan": f"Initial intended action: {action_name}",
             }
-            preamble_output = await registry.execute("__reasoning_preamble", preamble_params)
+            preamble_output = await registry.execute("__reasoning_preamble", preamble_params, classification=classification)
             if preamble_output.success:
                 _reasoning_preamble_completed = True
             _preamble_auto_injected += 1
@@ -1494,27 +1539,22 @@ async def research_loop(
                 mode,
             )
 
-        # Inject DB context into local_db_search params
-        if action_name == "local_db_search":
-            if db_context:
-                for key in (
-                    "db_paths",
-                    "media_db_path",
-                    "notes_db_path",
-                    "character_db_path",
-                    "kanban_db_path",
-                    "prompts_db_path",
-                    "world_books_db_path",
-                    "chat_dictionaries_db_path",
-                    "media_db",
-                    "chacha_db",
-                    "user_id",
-                ):
-                    if key in db_context:
-                        action_params[key] = db_context[key]
+        # Keep request handles and scope out of planner history and progress events.
+        execution_params = action_params
+        if action_name == "local_db_search" and db_context:
+            context_keys = (
+                "db_paths", "media_db_path", "notes_db_path", "character_db_path", "kanban_db_path",
+                "prompts_db_path", "world_books_db_path", "chat_dictionaries_db_path",
+                "media_db", "chacha_db", "prompts_db", "user_id", "allowed_sources", "allowed_media_ids", "allowed_note_ids",
+                "search_mode", "max_results", "min_score", "index_namespace", "workspace_id",
+            )
+            execution_params = {**action_params, **{key: db_context[key] for key in context_keys if key in db_context}}
 
         action_signature = _action_signature(action_name, action_params)
-        if (
+        if not registry.is_available(action_name, classification):
+            action_output = _unavailable_action(action_name)
+            step_duration = 0.0
+        elif (
             enable_action_dedup
             and action_name not in {"scrape_url", "__reasoning_preamble"}
             and action_signature in seen_action_signatures
@@ -1545,7 +1585,7 @@ async def research_loop(
             pass
         elif action_name == "scrape_url":
             candidate_url = str(action_params.get("url", "")).strip()
-            if candidate_url and candidate_url in seen_urls:
+            if candidate_url in fetched_urls:
                 url_reused = True
                 reused_url = candidate_url
                 _duplicate_fetches_skipped += 1
@@ -1558,7 +1598,7 @@ async def research_loop(
                 action_output = ActionOutput(
                     action_name="scrape_url",
                     success=True,
-                    results=[seen_urls[candidate_url]],
+                    results=[seen_urls[fetched_urls[candidate_url]]],
                     result_count=1,
                     metadata={
                         "url_reused": True,
@@ -1575,7 +1615,7 @@ async def research_loop(
                 })
                 # Execute the action
                 step_start = time.time()
-                action_output = await registry.execute(action_name, action_params)
+                action_output = await registry.execute(action_name, execution_params, classification=classification)
                 step_duration = time.time() - step_start
         else:
             # Emit searching event
@@ -1587,7 +1627,7 @@ async def research_loop(
 
             # Execute the action
             step_start = time.time()
-            action_output = await registry.execute(action_name, action_params)
+            action_output = await registry.execute(action_name, execution_params, classification=classification)
             step_duration = time.time() - step_start
 
         if (
@@ -1613,22 +1653,40 @@ async def research_loop(
         # Collect results with URL deduplication
         if action_output.success and action_output.results:
             for result_item in action_output.results:
+                if action_name == "local_db_search":
+                    identity = (str(result_item.get("source", "")), str(result_item.get("id", "")))
+                    if identity in local_ids or (local_result_cap is not None and len(local_ids) >= local_result_cap):
+                        continue
+                    local_ids.add(identity)
                 url = _extract_result_url(result_item)
-                if url and url in seen_urls:
-                    # Merge: append new content if different, update score if higher
-                    existing = seen_urls[url]
-                    new_content = str(result_item.get("content", ""))
-                    existing_content = str(existing.get("content", ""))
-                    if new_content and new_content not in existing_content:
-                        existing["content"] = f"{existing_content}\n\n{new_content}"
-                    new_score = result_item.get("score", 0)
-                    if isinstance(new_score, (int, float)) and new_score > existing.get("score", 0):
-                        existing["score"] = new_score
-                    _dedup_merged += 1
-                else:
-                    output.all_results.append(result_item)
+                requested_url = str(action_params.get("url", "")).strip() if action_name == "scrape_url" else ""
+                if requested_url and url and not url_reused:
+                    fetched_urls[requested_url] = fetched_urls[url] = url
+
+                canonical_result = seen_urls.get(fetched_urls.get(url, url))
+                requested_result = seen_urls.get(requested_url)
+                existing = canonical_result or requested_result
+                if existing is None:
+                    merged = dict(result_item)
+                    output.all_results.append(merged)
                     if url:
-                        seen_urls[url] = result_item
+                        seen_urls[url] = merged
+                else:
+                    if requested_url and not url_reused:
+                        # The fetched article supersedes the discovery snippet.
+                        if requested_result is not None and requested_result is not existing:
+                            output.all_results.remove(requested_result)
+                        existing.update(result_item)
+                        seen_urls[url] = seen_urls[requested_url] = existing
+                    elif not url_reused:
+                        new_content = str(result_item.get("content", ""))
+                        content = str(existing.get("content", ""))
+                        if new_content and new_content not in content and url not in fetched_urls:
+                            existing["content"] = f"{content}\n\n{new_content}"
+                        new_score = result_item.get("score", 0)
+                        if isinstance(new_score, (int, float)) and new_score > existing.get("score", 0):
+                            existing["score"] = new_score
+                    _dedup_merged += 1
 
         # Emit results event
         await _emit("research_results", {

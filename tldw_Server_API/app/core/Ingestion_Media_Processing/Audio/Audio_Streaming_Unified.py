@@ -2703,6 +2703,80 @@ def _audio_protocol_frame_for_config(
     return protocol_frame
 
 
+async def _finalize_diarization_frames(
+    diarizer: Any,
+    config: Any,
+    status: Any,
+    details: Any,
+    frames: list[dict[str, Any]],
+) -> tuple[Any, Any]:
+    """Finalize diarization; append follow-up frames and return the transcript (status, details)."""
+    transcript_diarization_status = status
+    transcript_diarization_details = details
+    try:
+        mapping, audio_path, speakers = await diarizer.finalize()
+        if mapping or audio_path or speakers:
+            speaker_map = [
+                {
+                    "segment_id": seg_id,
+                    "speaker_id": info.get("speaker_id"),
+                    "speaker_label": info.get("speaker_label"),
+                }
+                for seg_id, info in sorted(mapping.items())
+            ]
+            frames.append({
+                "type": "diarization_summary",
+                "speaker_map": speaker_map,
+                "audio_path": audio_path,
+                "speakers": speakers,
+                "persistence_method": getattr(diarizer, "persistence_method", None),
+            })
+        # Emit structured warning when persistence requested but unavailable
+        try:
+            if (
+                config.diarization_store_audio
+                and (audio_path is None or not audio_path)
+            ):
+                frames.append({
+                    "type": "warning",
+                    "warning_type": "audio_persistence_unavailable",
+                    "message": "Audio persistence was requested but is unavailable; continuing without persisted WAV",
+                })
+            # Emit detailed status for persistence state
+            if config.diarization_store_audio:
+                _method = getattr(diarizer, "persistence_method", None)
+                if audio_path and _method and _method != "soundfile":
+                    transcript_diarization_details = {
+                        "code": "persist_degraded",
+                        "summary": "Audio persisted using degraded fallback method",
+                    }
+                    frames.append({
+                        "type": "status",
+                        "state": "diarization_persist_degraded",
+                        "persistence_method": _method,
+                    })
+                elif (not audio_path) or (_method is None):
+                    transcript_diarization_details = {
+                        "code": "persist_disabled",
+                        "summary": "Audio persistence unavailable for this session",
+                    }
+                    frames.append({
+                        "type": "status",
+                        "state": "diarization_persist_disabled",
+                        "persistence_method": _method,
+                    })
+        except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
+            pass
+    except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as diar_err:
+        transcript_diarization_status = "unavailable"
+        transcript_diarization_details = {
+            "code": "finalize_failed",
+            "summary": "Diarization finalize failed",
+        }
+        logger.exception("Diarization finalize failed: {}", diar_err)
+    return transcript_diarization_status, transcript_diarization_details
+
+
 async def handle_unified_websocket(
     websocket,
     config: Optional[UnifiedStreamingConfig] = None,
@@ -3225,67 +3299,13 @@ async def handle_unified_websocket(
                 except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as insight_err:
                     logger.exception("Live insights final summary failed: {}", insight_err)
             if diarizer:
-                try:
-                    mapping, audio_path, speakers = await diarizer.finalize()
-                    if mapping or audio_path or speakers:
-                        speaker_map = [
-                            {
-                                "segment_id": seg_id,
-                                "speaker_id": info.get("speaker_id"),
-                                "speaker_label": info.get("speaker_label"),
-                            }
-                            for seg_id, info in sorted(mapping.items())
-                        ]
-                        diarization_followup_frames.append({
-                            "type": "diarization_summary",
-                            "speaker_map": speaker_map,
-                            "audio_path": audio_path,
-                            "speakers": speakers,
-                            "persistence_method": getattr(diarizer, "persistence_method", None),
-                        })
-                    # Emit structured warning when persistence requested but unavailable
-                    try:
-                        if (
-                            config.diarization_store_audio
-                            and (audio_path is None or not audio_path)
-                        ):
-                            diarization_followup_frames.append({
-                                "type": "warning",
-                                "warning_type": "audio_persistence_unavailable",
-                                "message": "Audio persistence was requested but is unavailable; continuing without persisted WAV",
-                            })
-                        # Emit detailed status for persistence state
-                        if config.diarization_store_audio:
-                            _method = getattr(diarizer, "persistence_method", None)
-                            if audio_path and _method and _method != "soundfile":
-                                transcript_diarization_details = {
-                                    "code": "persist_degraded",
-                                    "summary": "Audio persisted using degraded fallback method",
-                                }
-                                diarization_followup_frames.append({
-                                    "type": "status",
-                                    "state": "diarization_persist_degraded",
-                                    "persistence_method": _method,
-                                })
-                            elif (not audio_path) or (_method is None):
-                                transcript_diarization_details = {
-                                    "code": "persist_disabled",
-                                    "summary": "Audio persistence unavailable for this session",
-                                }
-                                diarization_followup_frames.append({
-                                    "type": "status",
-                                    "state": "diarization_persist_disabled",
-                                    "persistence_method": _method,
-                                })
-                    except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
-                        pass
-                except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as diar_err:
-                    transcript_diarization_status = "unavailable"
-                    transcript_diarization_details = {
-                        "code": "finalize_failed",
-                        "summary": "Diarization finalize failed",
-                    }
-                    logger.exception("Diarization finalize failed: {}", diar_err)
+                transcript_diarization_status, transcript_diarization_details = await _finalize_diarization_frames(
+                    diarizer,
+                    config,
+                    transcript_diarization_status,
+                    transcript_diarization_details,
+                    diarization_followup_frames,
+                )
 
             payload = {
                 "type": "full_transcript",

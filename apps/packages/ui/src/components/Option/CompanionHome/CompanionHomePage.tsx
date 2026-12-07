@@ -379,7 +379,7 @@ export function CompanionHomePage({
 
   return (
     <div className="flex flex-col gap-6" data-testid="companion-home-page">
-      <header className="rounded-3xl border border-border/80 bg-surface/90 p-6 shadow-sm backdrop-blur-sm">
+      <header className="rounded-3xl border border-border/80 bg-surface p-6 shadow-sm">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
           <div className="max-w-3xl">
             <p className="text-xs font-semibold uppercase tracking-[0.18em] text-text-muted">
@@ -496,6 +496,44 @@ export function CompanionHomePage({
           partial={scheduledTaskSignalsPartial}
           error={scheduledTaskSignalsError}
         />
+        <section
+          className="rounded-3xl border border-border/80 bg-surface p-5 shadow-sm xl:col-span-2"
+          data-testid="companion-home-watchlists-card"
+        >
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-text-muted">
+                Watchlists
+              </p>
+              <h2 className="mt-1 text-base font-semibold text-text">
+                Briefings &amp; monitored attention
+              </h2>
+              <p className="mt-1 text-sm text-text-muted">
+                Check your latest automated briefings, unread reports, and content alerts.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Link
+                to="/watchlists"
+                className="rounded-full border border-border bg-bg px-3.5 py-1.5 text-xs font-medium text-text transition-colors hover:border-primary/40 hover:bg-primary/5"
+              >
+                Latest briefing
+              </Link>
+              <Link
+                to="/watchlists?tab=reports"
+                className="rounded-full border border-border bg-bg px-3.5 py-1.5 text-xs font-medium text-text transition-colors hover:border-primary/40 hover:bg-primary/5"
+              >
+                Reports
+              </Link>
+              <Link
+                to="/watchlists?tab=alerts"
+                className="rounded-full border border-border bg-bg px-3.5 py-1.5 text-xs font-medium text-text transition-colors hover:border-primary/40 hover:bg-primary/5"
+              >
+                Alerts
+              </Link>
+            </div>
+          </div>
+        </section>
         {inboxWaitingOnSetup ? null : (
           <InboxPreviewCard items={resolvedSnapshot.inbox} state={inboxState} />
         )}
