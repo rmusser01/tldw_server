@@ -39,7 +39,7 @@ from tldw_Server_API.app.services.osce_generator import (
 )
 from tldw_Server_API.app.services.osce_practice import utc_now
 from tldw_Server_API.app.services.quiz_generation_metrics import QuizGenerationMetrics
-from tldw_Server_API.app.services.quiz_source_resolver import resolve_quiz_sources
+from tldw_Server_API.app.services.quiz_source_resolver import MAX_EVIDENCE_ITEMS, resolve_quiz_sources
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
@@ -196,7 +196,7 @@ Content:
 
 Requirements:
 - Difficulty: {difficulty}
-- Question types to include: {question_types}
+- Use only the requested question types: {question_types}
 {focus_instruction}
 {source_contract}
 
@@ -322,7 +322,9 @@ def _coerce_question_types(
         q_type = _normalize_question_type(raw)
         if q_type in SUPPORTED_GENERATED_QUESTION_TYPES and q_type in allowed_types and q_type not in normalized:
             normalized.append(q_type)
-    return normalized or defaults
+    if not normalized:
+        raise ValueError(f"None of the requested question types are supported by the {profile['id']} profile")
+    return normalized
 
 
 def _coerce_options(
@@ -705,7 +707,7 @@ def _normalize_planned_multi_select_answer(raw: Any, options: list[str]) -> list
             text = str(item).strip()
             if text.isdigit():
                 idx = int(text)
-            elif len(text) == 1 and text.isalpha():
+            elif len(text) == 1 and text.isascii() and text.isalpha():
                 idx = ord(text.upper()) - ord("A")
             else:
                 raise ValueError("multi_select correct_answer entries must be indices or letters")
@@ -729,11 +731,11 @@ def _normalize_planned_matching_answer(raw: Any, options: list[str]) -> dict[str
         canonical_key = option_by_key.get(str(raw_key).strip().lower())
         if canonical_key is None or canonical_key in normalized:
             raise ValueError("matching correct_answer must include exactly the left-side options")
-        normalized[canonical_key] = str(raw_value).strip()
+        if not isinstance(raw_value, str) or not raw_value.strip():
+            raise ValueError("matching correct_answer values must be non-empty strings")
+        normalized[canonical_key] = raw_value.strip()
     if set(normalized) != set(options):
         raise ValueError("matching correct_answer must include exactly the left-side options")
-    if any(not value for value in normalized.values()):
-        raise ValueError("matching correct_answer values must be non-empty")
     if len(set(normalized.values())) != len(normalized):
         raise ValueError("matching correct_answer values must be unique")
     return {option: normalized[option] for option in options}
@@ -779,6 +781,10 @@ def _normalize_planned_question(
 
     options: list[str] | None = None
     correct_answer: int | str | list[int] | dict[str, str]
+    if q_type in {"matching", "multi_select"}:
+        labels = raw.get("options")
+        if not isinstance(labels, list) or any(not isinstance(label, str) or not label.strip() for label in labels):
+            raise ValueError(f"{q_type} options must be an array of non-empty strings")
     if q_type == "multiple_choice":
         options = _coerce_planned_or_ranged_options(raw.get("options"), plan_item, count_key="option_count")
         correct_answer = _normalize_planned_mc_answer(raw.get("correct_answer"), options)
@@ -1079,6 +1085,7 @@ def _normalize_questions(
     default_source_type: str,
     default_source_id: str,
     generation_profile: Any = DEFAULT_GENERATION_PROFILE,
+    selected_types: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
     profile_id = _normalize_generation_profile(generation_profile)
     is_emq = profile_id == "emq"
@@ -1096,7 +1103,11 @@ def _normalize_questions(
             raise ValueError("Assertion / Reasoning questions must use the multiple_choice question type")
         if is_best_of_five and q_type != "multiple_choice":
             raise QuizMalformedOutputError("Best-of-Five questions must use the multiple_choice question type")
-        if q_type in {"multi_select", "matching"} and profile_id in {"standard_recall", "mixed_assessment"}:
+        if selected_types is not None and q_type not in selected_types:
+            raise ValueError(f"Generated an unselected question type: {q_type}")
+        if q_type in {"multi_select", "matching"} and (
+            profile_id in {"standard_recall", "mixed_assessment"} or selected_types
+        ):
             normalized.append(
                 _normalize_planned_question(
                     raw,
@@ -1853,40 +1864,18 @@ def _persist_generated_quiz(
     workspace_id: str | None,
     workspace_tag: str | None,
 ) -> dict[str, Any]:
-    quiz_id = db.create_quiz(
-        name=f"Quiz: {quiz_title}" if quiz_title else "Quiz: Mixed Sources",
-        description=quiz_description,
-        workspace_id=workspace_id,
-        workspace_tag=workspace_tag,
-        media_id=primary_media_id,
-        source_bundle_json=normalized_sources,
+    quiz, items = db.create_quiz_with_questions(
+        {
+            "name": f"Quiz: {quiz_title}" if quiz_title else "Quiz: Mixed Sources",
+            "description": quiz_description,
+            "workspace_id": workspace_id,
+            "workspace_tag": workspace_tag,
+            "media_id": primary_media_id,
+            "source_bundle_json": normalized_sources,
+        },
+        questions,
     )
-    for idx, question in enumerate(questions):
-        db.create_question(
-            quiz_id=quiz_id,
-            question_type=question["question_type"],
-            question_text=question["question_text"],
-            correct_answer=question["correct_answer"],
-            options=question.get("options"),
-            explanation=question.get("explanation"),
-            hint=question.get("hint"),
-            hint_penalty_points=question.get("hint_penalty_points", 0),
-            source_citations=question.get("source_citations"),
-            points=question.get("points", 1),
-            order_index=idx,
-            tags=question.get("tags"),
-            group_id=question.get("group_id"),
-            group_prompt=question.get("group_prompt"),
-        )
-
-    quiz = db.get_quiz(quiz_id)
-    if not quiz:
-        raise ValueError("Failed to load generated quiz")
-    questions_payload = db.list_questions(quiz_id, include_answers=True, limit=None, offset=0)
-    return {
-        "quiz": quiz,
-        "questions": questions_payload.get("items", []),
-    }
+    return {"quiz": quiz, "questions": items}
 
 
 async def generate_quiz_from_sources(
@@ -1914,11 +1903,22 @@ async def generate_quiz_from_sources(
         metrics.profile = normalized_profile
         normalized_sources = _normalize_sources(sources)
         metrics.start(normalized_sources)
+        deterministic = is_test_mode() and _call_quiz_generation_llm is _ORIGINAL_CALL_QUIZ_GENERATION_LLM
+        limits: dict[str, int] = {}
+        # OSCE validates citation uniqueness across the selected source, including
+        # chunks outside its generation prompt. Keep that verification input intact.
+        if normalized_profile != "osce_scenario":
+            if deterministic:
+                sample_count = max(2 if normalized_profile == "emq" else 1, num_questions)
+                limits["max_items"] = min(MAX_EVIDENCE_ITEMS, sample_count)
+            else:
+                limits["max_content_chars"] = MAX_CONTENT_CHARS
         evidence = await asyncio.to_thread(
             resolve_quiz_sources,
             normalized_sources,
             db=db,
             media_db=media_db,
+            **limits,
         )
 
         metrics.phase = "validation"
@@ -2018,7 +2018,7 @@ async def generate_quiz_from_sources(
             }
 
         metrics.phase = "validation"
-        if is_test_mode() and _call_quiz_generation_llm is _ORIGINAL_CALL_QUIZ_GENERATION_LLM:
+        if deterministic:
             questions = _build_test_mode_questions(
                 evidence=evidence,
                 normalized_sources=normalized_sources,
@@ -2127,6 +2127,7 @@ async def generate_quiz_from_sources(
                 default_source_type=default_source["source_type"],
                 default_source_id=default_source["source_id"],
                 generation_profile=normalized_profile,
+                selected_types=normalized_types if question_types else None,
             )
             questions = _limit_questions_by_profile(
                 questions,

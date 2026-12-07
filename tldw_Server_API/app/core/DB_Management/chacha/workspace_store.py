@@ -3,6 +3,7 @@ activity, runtime bindings and source-review plans (TASK-13950.22 PR I2)."""
 
 from __future__ import annotations
 
+import collections.abc
 import contextlib
 import json
 import re
@@ -47,6 +48,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.Flashcards.source_review import build_source_review_launch_metadata
+from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 from tldw_Server_API.app.core.Workspaces.file_inventory_models import (
     bounded_inventory_diagnostics,
     decode_inventory_cursor,
@@ -159,6 +161,99 @@ class WorkspaceStore:
         cursor = self._ctx.execute_query(query, params)
         return [dict(row) for row in cursor.fetchall()]
 
+    def save_note_clipper_workspace_placement(
+        self, *, clip_id: str, workspace_id: str, request_note_version: int | None, keywords: list[str]
+    ) -> dict[str, Any]:
+        """Put the current canonical revision and its workspace placement in one transaction."""
+        with self._ctx.transaction() as conn:
+            # save_clip reports partial success even inside a caller's transaction.
+            conn.execute("SAVEPOINT clip_workspace_placement")
+            try:
+                return self._project_clipper_workspace_note(
+                    conn, clip_id, workspace_id, request_note_version, keywords
+                )
+            except BaseException as exc:
+                conn.execute("ROLLBACK TO SAVEPOINT clip_workspace_placement")
+                if isinstance(exc, sqlite3.Error):
+                    raise CharactersRAGDBError("Could not persist the workspace placement.") from exc
+                raise
+            finally:
+                conn.execute("RELEASE SAVEPOINT clip_workspace_placement")
+
+    def _project_clipper_workspace_note(
+        self, conn: Any, clip_id: str, workspace_id: str, request_note_version: int | None, keywords: list[str]
+    ) -> dict[str, Any]:
+        """Serialize even the first placement, when there is no placement row to lock."""
+        postgres = self._ctx.backend_type == BackendType.POSTGRESQL
+        owner = (self._ctx.client_id,) if postgres else ()
+        source_query = (
+            "SELECT n.id, n.title, n.content, n.version FROM note_clipper_documents d "
+            "JOIN notes n ON n.id = d.note_id "
+            "WHERE d.clip_id = ? AND NOT d.deleted AND NOT n.deleted"
+        )
+        if postgres:
+            source_query += " AND d.client_id = ? AND n.client_id = d.client_id FOR NO KEY UPDATE OF n"
+        # SQLite's outer transaction already owns the writer lock.
+        source = conn.execute(source_query, (clip_id, *owner)).fetchone()
+        if source is None:
+            raise ConflictError(
+                "Canonical clip document not found or deleted.", entity="note_clipper_documents", entity_id=clip_id,
+            )
+        placement_query = (
+            "SELECT workspace_note_id FROM note_clipper_workspace_placements "
+            "WHERE clip_id = ? AND workspace_id = ?"
+        )
+        if postgres:
+            placement_query += " AND client_id = ?"
+        placement = conn.execute(placement_query, (clip_id, workspace_id, *owner)).fetchone()
+        note = None
+        if placement is not None and placement["workspace_note_id"] is not None:
+            workspace_note_id = int(placement["workspace_note_id"])
+            note = self.get_workspace_note(workspace_id, workspace_note_id)
+            if note is None:
+                raise ConflictError(
+                    f"Workspace note '{workspace_note_id}' not found.",
+                    entity="workspace_notes",
+                    entity_id=str(workspace_note_id),
+                )
+
+        keywords = self._clip_workspace_keywords(
+            source["id"], keywords, note, request_is_current=request_note_version == source["version"],
+        )
+        title, content = str(source["title"] or ""), str(source["content"] or "")
+        if note is None:
+            note = self.add_workspace_note(workspace_id, {"title": title, "content": content, "keywords": keywords})
+        else:
+            values = {"title": title, "content": content, "keywords_json": json.dumps(keywords)}
+            if any(note[key] != value for key, value in values.items()):
+                self.update_workspace_note(workspace_id, note["id"], values, expected_version=note["version"])
+        return self.upsert_note_clipper_workspace_placement(
+            clip_id=clip_id,
+            workspace_id=workspace_id,
+            workspace_note_id=note["id"],
+            source_note_id=source["id"],
+            source_note_version=source["version"],
+            conn=conn,
+        )
+
+    def _clip_workspace_keywords(
+        self, note_id: str, requested: list[str], workspace_note: dict[str, Any] | None, *, request_is_current: bool
+    ) -> list[str]:
+        """Keep display order when the tags still match the canonical note's current links."""
+        current = [row["keyword"] for row in self._ctx.db.get_keywords_for_note(note_id)]
+        identities = {normalize_keyword_identity(tag) for tag in current}
+        if request_is_current and {normalize_keyword_identity(tag) for tag in requested} == identities:
+            return requested
+        if workspace_note is not None:
+            try:
+                stored = json.loads(workspace_note["keywords_json"])
+            except (TypeError, ValueError):
+                return current
+            if isinstance(stored, list) and all(isinstance(tag, str) for tag in stored):
+                if {normalize_keyword_identity(tag) for tag in stored} == identities:
+                    return stored
+        return current
+
     def upsert_note_clipper_workspace_placement(
         self,
         *,
@@ -258,18 +353,9 @@ class WorkspaceStore:
                 now,
                 deleted_value,
             )
-            prepared_query, prepared_params = self._ctx.prepare_statement(query, params)
-            inner_conn.execute(prepared_query, prepared_params or ())
             result = inner_conn.execute(
-                "SELECT clip_id, workspace_id, workspace_note_id, source_note_id, source_note_version "
-                f"FROM note_clipper_workspace_placements WHERE {owner_clause}clip_id = ? "  # nosec B608
-                "AND workspace_id = ? AND deleted = ?",
-                (
-                    *owner_params,
-                    normalized_clip_id,
-                    normalized_workspace_id,
-                    False if self._ctx.backend_type == BackendType.POSTGRESQL else 0,
-                ),
+                query + " RETURNING clip_id, workspace_id, workspace_note_id, source_note_id, source_note_version",
+                params,
             ).fetchone()
             if result is None:
                 raise CharactersRAGDBError(
@@ -793,7 +879,13 @@ class WorkspaceStore:
         )
         try:
             with self._ctx.transaction() as conn:
-                conn.execute(query, params)
+                # This insert can hit an invisible or concurrently-created target.
+                # PostgreSQL needs a rollback before the ownership read below.
+                nested_postgres = (
+                    self._ctx.backend_type == BackendType.POSTGRESQL and self._ctx.connection_state().tx_depth > 1
+                )
+                with _workspace_savepoint(conn) if nested_postgres else contextlib.nullcontext():
+                    conn.execute(query, params)
         except (sqlite3.IntegrityError, BackendDatabaseError) as exc:
             # Race condition: another thread inserted between our check and insert.
             existing = self.get_workspace(workspace_id)
@@ -3294,6 +3386,33 @@ class WorkspaceStore:
         row = cursor.fetchone()
         return dict(row) if row else None
 
+    def _existing_workspace_migration_claim(
+        self, migration_id: str, idempotency_key: str, manifest_hash: str
+    ) -> dict[str, Any] | None:
+        """Return a matching winner, including receipts, or reject conflicting identifiers."""
+        existing = self._get_workspace_migration_session_by_idempotency_key(idempotency_key)
+        if existing is None:
+            existing = self.get_workspace_migration_session(migration_id)
+        if existing is None:
+            return None
+        # Session identifiers are global on shared PostgreSQL. The stored
+        # workspace enforces the owner's visibility, including soft-deleted rows.
+        if self.get_workspace(existing["target_workspace_id"], include_deleted=True) is None:
+            raise NotFoundError("Workspace not found")  # noqa: TRY003
+        if existing["id"] != migration_id:
+            raise ConflictError(  # noqa: TRY003
+                "Workspace migration idempotency key is already used by another migration.",
+                entity="workspace_migration_sessions",
+                entity_id=idempotency_key,
+            )
+        if existing["idempotency_key"] != idempotency_key or existing["manifest_hash"] != manifest_hash:
+            raise ConflictError(  # noqa: TRY003
+                "Workspace migration already exists with different idempotency data.",
+                entity="workspace_migration_sessions",
+                entity_id=migration_id,
+            )
+        return existing
+
     def upsert_workspace_migration_session(self, data: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         """Create a workspace migration session or return the existing idempotent session."""
         migration_id = str(data.get("id") or "").strip()
@@ -3307,82 +3426,83 @@ class WorkspaceStore:
                 "id, idempotency_key, target_workspace_id, target_workspace_name, and manifest_hash are required."
             )
 
-        existing = self.get_workspace_migration_session(migration_id)
-        existing_by_key = self._get_workspace_migration_session_by_idempotency_key(idempotency_key)
-        if existing_by_key is not None and existing_by_key["id"] != migration_id:
-            raise ConflictError(  # noqa: TRY003
-                "Workspace migration idempotency key is already used by another migration.",
-                entity="workspace_migration_sessions",
-                entity_id=idempotency_key,
+        with self._ctx.transaction(preserve_existing=True) as conn:
+            existing = self._existing_workspace_migration_claim(migration_id, idempotency_key, manifest_hash)
+            if existing is not None:
+                return existing, False
+            now = self._ctx.utc_now_iso()
+            manifest_json = serialize_workspace_migration_json(data.get("manifest"), "manifest", default={})
+            diagnostics_json = serialize_workspace_migration_json(
+                data.get("diagnostics"),
+                "diagnostics",
+                default={},
             )
-        if existing is not None:
-            if existing["idempotency_key"] != idempotency_key or existing["manifest_hash"] != manifest_hash:
-                raise ConflictError(  # noqa: TRY003
-                    "Workspace migration already exists with different idempotency data.",
-                    entity="workspace_migration_sessions",
-                    entity_id=migration_id,
-                )
-            return existing, False
-
-        self.upsert_workspace(
-            target_workspace_id,
-            target_workspace_name,
-            study_materials_policy="workspace",
-            initial_assistant_opt_out=True,
-        )
-
-        now = self._ctx.utc_now_iso()
-        manifest_json = serialize_workspace_migration_json(data.get("manifest"), "manifest", default={})
-        diagnostics_json = serialize_workspace_migration_json(
-            data.get("diagnostics"),
-            "diagnostics",
-            default={},
-        )
-        declared_chunks_json = serialize_workspace_migration_json(
-            data.get("declared_chunks"),
-            "declared_chunks",
-            default=[],
-        )
-        false_value = False if self._ctx.backend_type == BackendType.POSTGRESQL else 0
-        params = (
-            migration_id,
-            target_workspace_id,
-            target_workspace_name,
-            source_product,
-            idempotency_key,
-            manifest_hash,
-            manifest_json,
-            diagnostics_json,
-            declared_chunks_json,
-            "created",
-            false_value,
-            now,
-            now,
-            1,
-        )
-        with self._ctx.transaction() as conn:
+            declared_chunks_json = serialize_workspace_migration_json(
+                data.get("declared_chunks"),
+                "declared_chunks",
+                default=[],
+            )
+            false_value = False if self._ctx.backend_type == BackendType.POSTGRESQL else 0
+            params = (
+                migration_id,
+                target_workspace_id,
+                target_workspace_name,
+                source_product,
+                idempotency_key,
+                manifest_hash,
+                manifest_json,
+                diagnostics_json,
+                declared_chunks_json,
+                "created",
+                false_value,
+                now,
+                now,
+                1,
+            )
             try:
-                conn.execute(
-                    "INSERT INTO workspace_migration_sessions ("
-                    "id, target_workspace_id, target_workspace_name, source_product, idempotency_key, "
-                    "manifest_hash, manifest_json, diagnostics_json, declared_chunks_json, status, "
-                    "client_delete_eligible, created_at, updated_at, version"
-                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    params,
+                with _workspace_savepoint(conn):
+                    self.upsert_workspace(
+                        target_workspace_id,
+                        target_workspace_name,
+                        study_materials_policy="workspace",
+                        initial_assistant_opt_out=True,
+                    )
+                    conn.execute(
+                        "INSERT INTO workspace_migration_sessions ("
+                        "id, target_workspace_id, target_workspace_name, source_product, idempotency_key, "
+                        "manifest_hash, manifest_json, diagnostics_json, declared_chunks_json, status, "
+                        "client_delete_eligible, created_at, updated_at, version"
+                        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        params,
+                    )
+                    created = self.get_workspace_migration_session(migration_id)
+                    if created is None:
+                        raise CharactersRAGDBError(  # noqa: TRY003
+                            f"Failed to read workspace migration '{migration_id}' after create."
+                        )
+                    return created, True
+            except (sqlite3.DatabaseError, BackendDatabaseError, ConflictError) as exc:
+                sqlite_unique = getattr(exc, "sqlite_errorcode", None) in (
+                    sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY,
+                    sqlite3.SQLITE_CONSTRAINT_UNIQUE,
                 )
-            except sqlite3.IntegrityError as exc:
-                raced = self.get_workspace_migration_session(migration_id)
-                if raced is not None and raced["idempotency_key"] == idempotency_key and raced["manifest_hash"] == manifest_hash:
+                if not sqlite_unique and not isinstance(exc, (UniqueConstraintError, ConflictError)):
+                    raise CharactersRAGDBError("Failed to create workspace migration.") from exc  # noqa: TRY003
+                # The speculative target write has been rolled back, even if the
+                # caller catches the conflict and commits its own surrounding work.
+                raced = self._existing_workspace_migration_claim(migration_id, idempotency_key, manifest_hash)
+                if raced is not None:
                     return raced, False
+                if isinstance(exc, ConflictError):
+                    raise
+                if self._ctx.backend_type == BackendType.POSTGRESQL:
+                    # A global primary key can conflict with an invisible winner.
+                    raise NotFoundError("Workspace not found") from exc  # noqa: TRY003
                 raise ConflictError(  # noqa: TRY003
                     "Workspace migration could not be created due to a uniqueness conflict.",
                     entity="workspace_migration_sessions",
                     entity_id=migration_id,
                 ) from exc
-        created = self.get_workspace_migration_session(migration_id)
-        if created is None:
-            raise CharactersRAGDBError(f"Failed to read workspace migration '{migration_id}' after create.")  # noqa: TRY003
-        return created, True
 
     def _declared_workspace_migration_chunks(self, session: dict[str, Any]) -> list[dict[str, Any]]:
         parsed = parse_workspace_migration_json(session.get("declared_chunks_json"), fallback=[])
@@ -6498,3 +6618,16 @@ class WorkspaceStore:
             raise CharactersRAGDBError(f"Failed to delete source review plan: {exc}") from exc  # noqa: TRY003
         except BackendDatabaseError as exc:
             raise CharactersRAGDBError(f"Failed to delete source review plan: {exc}") from exc  # noqa: TRY003
+
+
+@contextlib.contextmanager
+def _workspace_savepoint(conn: Any) -> collections.abc.Iterator[None]:
+    """Undo just this write when the enclosing transaction belongs to a caller."""
+    conn.execute("SAVEPOINT workspace_write")
+    try:
+        yield
+    except BaseException:
+        conn.execute("ROLLBACK TO SAVEPOINT workspace_write")
+        conn.execute("RELEASE SAVEPOINT workspace_write")
+        raise
+    conn.execute("RELEASE SAVEPOINT workspace_write")

@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import tempfile
 import zipfile
 from dataclasses import dataclass
@@ -51,6 +52,7 @@ from ..DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
 )
+from ..DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from ..DB_Management.db_path_utils import DatabasePaths
 from ..Notes.organization_capture import active_coordinator, capture_note_upsert, stable_note_id
 from ..Templating.template_renderer import (
@@ -82,6 +84,7 @@ from .chatbook_models import (
     ImportStatus,
     ImportStatusData,
     coerce_chatbook_export_version,
+    evaluation_continuation_cursors,
 )
 from .chatbook_account_inventory import ACCOUNT_DATA_INVENTORY
 from .chatbook_format_v1_1 import (
@@ -2313,6 +2316,13 @@ class ChatbookService:
         work_dir: Path | None = None
         output_path: Path | None = None
         try:
+            pages = evaluation_continuation_cursors(continuations)
+            if not pages:
+                return False, "No continuation tokens provided", None
+            evals_db = self._get_evaluations_db()
+            if evals_db is None:
+                raise ExportError("Evaluations database unavailable for continuation")
+
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             work_dir = await self._new_work_dir("continue", timestamp)
 
@@ -2336,9 +2346,6 @@ class ChatbookService:
                 metadata={"continues_export_id": export_id},
             )
             manifest.binary_limits = self._get_binary_limits_bytes()
-            content = ChatbookContent()
-
-            evals_db = self._get_evaluations_db()
 
             raw_max_rows = os.getenv("CHATBOOKS_EVAL_EXPORT_MAX_ROWS", "200")
             try:
@@ -2349,61 +2356,51 @@ class ChatbookService:
             eval_dir = work_dir / "content" / "evaluations"
             eval_dir.mkdir(parents=True, exist_ok=True)
 
-            for token in continuations:
-                eval_id = token.get("evaluation_id")
-                after = token.get("continuation_token")
-                if not eval_id or not after:
-                    logger.debug(f"Skipping invalid continuation token: {token}")
-                    continue
-                if evals_db is None:
-                    self._note_todo("Continuation requires EvaluationsDatabase; skipping.")
-                    continue
+            for page_number, (eval_id, after) in enumerate(pages.items(), start=1):
+                runs, has_more = evals_db.list_runs(
+                    eval_id=eval_id, limit=max_rows,
+                    after=after, return_has_more=True
+                )
+                runs_payload = [self._normalize_evaluation_run(run) for run in runs]
 
-                try:
-                    runs, has_more = evals_db.list_runs(
-                        eval_id=str(eval_id), limit=max_rows,
-                        after=str(after), return_has_more=True
-                    )
-                    runs_payload = [self._normalize_evaluation_run(run) for run in runs]
+                eval_data: dict[str, Any] = {
+                    "evaluation_id": eval_id,
+                    "continued_from": after,
+                    "runs": runs_payload,
+                }
 
-                    eval_data: dict[str, Any] = {
-                        "evaluation_id": str(eval_id),
-                        "continued_from": str(after),
-                        "runs": runs_payload,
-                    }
+                if has_more:
+                    eval_data["truncated"] = True
+                    eval_data["max_rows"] = max_rows
+                    truncation = manifest.truncation.setdefault("evaluations", {})
+                    truncation["truncated"] = True
+                    truncation["max_rows"] = max_rows
+                    truncation["exported_count"] = truncation.get("exported_count", 0) + len(runs_payload)
+                    if runs_payload:
+                        last_run_id = runs_payload[-1].get("id")
+                        if last_run_id:
+                            new_continuations = truncation.setdefault("continuations", [])
+                            new_continuations.append({
+                                "evaluation_id": eval_id,
+                                "run_id": str(last_run_id),
+                                "continuation_token": str(last_run_id)
+                            })
 
-                    if has_more:
-                        eval_data["truncated"] = True
-                        eval_data["max_rows"] = max_rows
-                        truncation = manifest.truncation.setdefault("evaluations", {})
-                        truncation["truncated"] = True
-                        truncation["max_rows"] = max_rows
-                        truncation["exported_count"] = truncation.get("exported_count", 0) + len(runs_payload)
-                        if runs_payload:
-                            last_run_id = runs_payload[-1].get("id")
-                            if last_run_id:
-                                new_continuations = truncation.setdefault("continuations", [])
-                                new_continuations.append({
-                                    "evaluation_id": str(eval_id),
-                                    "run_id": str(last_run_id),
-                                    "continuation_token": str(last_run_id)
-                                })
+                safe_eval_id = self._safe_path_component(eval_id, fallback="evaluation")
+                eval_file = eval_dir / f"evaluation_{safe_eval_id}_cont.json"
+                if eval_file.exists():
+                    # Distinct IDs may sanitize to the same filename on this filesystem.
+                    eval_file = eval_dir / f"evaluation_{page_number}.json"
+                with eval_file.open("x", encoding="utf-8") as ef:
+                    json.dump(eval_data, ef, indent=2, ensure_ascii=False)
+                manifest.content_items.append(ContentItem(
+                    id=eval_id,
+                    type=ContentType.EVALUATION,
+                    title=f"Evaluation {eval_id} (continuation)",
+                    file_path=f"content/evaluations/{eval_file.name}"
+                ))
 
-                    safe_eval_id = self._safe_path_component(eval_id, fallback="evaluation")
-                    eval_file = eval_dir / f"evaluation_{safe_eval_id}_cont.json"
-                    with open(eval_file, "w", encoding="utf-8") as ef:
-                        json.dump(eval_data, ef, indent=2, ensure_ascii=False)
-                    content.evaluations[str(eval_id)] = eval_data
-                    manifest.content_items.append(ContentItem(
-                        id=str(eval_id),
-                        type=ContentType.EVALUATION,
-                        title=f"Evaluation {eval_id} (continuation)",
-                        file_path=f"content/evaluations/{eval_file.name}"
-                    ))
-                except _CHATBOOK_NONCRITICAL_EXCEPTIONS as exc:
-                    logger.debug(f"Failed to continue evaluation {eval_id}: {exc}")
-
-            manifest.total_evaluations = len(content.evaluations)
+            manifest.total_evaluations = len(manifest.content_items)
 
             # Write manifest
             manifest_path = work_dir / "manifest.json"
@@ -2421,7 +2418,7 @@ class ChatbookService:
 
             return True, "Continuation chatbook created successfully", str(output_path)
 
-        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
+        except (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, sqlite3.Error, BackendDatabaseError) as e:
             logger.error(f"Error creating continuation chatbook: {e}")
             if output_path and output_path.exists():
                 try:
@@ -3130,6 +3127,7 @@ class ChatbookService:
                     "file_token": file_token,
                     "source_format": source_format_value,
                     "selected_openwebui_user_id": selected_openwebui_user_id,
+                    "selection_mode": "all" if content_selections is None else "allowlist",
                     "content_selections": (
                         None
                         if content_selections is None
@@ -6435,6 +6433,7 @@ class ChatbookService:
         """Collect character cards for export."""
         chars_dir = work_dir / "content" / "characters"
         chars_dir.mkdir(parents=True, exist_ok=True)
+        member_limit, _ = self._get_archive_limits()
 
         for char_id in character_ids:
             try:
@@ -6448,14 +6447,17 @@ class ChatbookService:
                 if image is not None:
                     if not isinstance(image, (bytes, bytearray, memoryview)):
                         raise ExportError("Unsupported character image representation")
+                    if 4 * ((memoryview(image).nbytes + 2) // 3) > member_limit:
+                        raise ExportError("Encoded character portrait exceeds the archive file size limit")
                     char["image"] = base64.b64encode(bytes(image)).decode("ascii")
                     char["image_encoding"] = "base64"
-                serialized = json.dumps(char, indent=2, ensure_ascii=False)
+                serialized = json.dumps(char, indent=2, ensure_ascii=False).encode("utf-8")
+                if len(serialized) > member_limit:
+                    raise ExportError("Character record exceeds the archive file size limit")
 
                 # Write character file
                 char_file = chars_dir / f"character_{char_id}.json"
-                with open(char_file, 'w', encoding='utf-8') as f:
-                    f.write(serialized)
+                char_file.write_bytes(serialized)
 
                 # Add to content
                 content.characters[char_id] = char
@@ -6870,10 +6872,25 @@ class ChatbookService:
                             new_message_id = self.db.add_message(msg_dict)
                             if not new_message_id:
                                 raise ValidationError("Message could not be imported")
+                            # Native archives always include an empty citations list on plain messages.
+                            rag_context = {
+                                key: msg[field]
+                                for field, key in (
+                                    ("citations", "retrieved_documents"),
+                                    ("formal_citations", "citations"),
+                                    ("rag_settings", "settings_snapshot"),
+                                    ("rag_generated_answer", "generated_answer"),
+                                    ("rag_search_query", "search_query"),
+                                )
+                                if msg.get(field)
+                            }
+                            if rag_context and not self.db.message_store.set_message_rag_context(
+                                new_message_id, rag_context
+                            ):
+                                raise ValidationError("Message RAG context could not be imported")
                             if msg.get("id") is not None:
                                 imported_messages[str(msg["id"])] = new_message_id
 
-                        status.successful_items += 1
                     else:
                         # If add failed, it might be a duplicate not caught by search
                         # Count as skipped if we're in skip mode
@@ -6883,6 +6900,7 @@ class ChatbookService:
                             status.failed_items += 1
 
                 if new_conv_id:
+                    status.successful_items += 1
                     if conversation_id_map is not None:
                         conversation_id_map[str(conv_id)] = new_conv_id
                     if message_id_map is not None:

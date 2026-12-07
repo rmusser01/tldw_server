@@ -7,7 +7,7 @@ import sqlite3
 from collections.abc import Iterable, Mapping
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, overload
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     BackendType,
@@ -3969,6 +3969,50 @@ class PersonaStateStore:
             if (item := self._persona_visual_candidate_row_to_dict(row)) is not None
         ]
 
+    def accept_persona_visual_candidate(
+        self,
+        *,
+        candidate_id: str,
+        pack_id: str,
+        persona_id: str,
+        user_id: str,
+        manifest: dict[str, Any],
+        expected_pack_version: int,
+        expected_statuses: set[str],
+    ) -> dict[str, Any] | None:
+        """Apply the validated revision only if the candidate can still be accepted."""
+        with self.transaction() as conn:
+            # A caller can catch a review failure inside a larger transaction.
+            conn.execute("SAVEPOINT accept_visual_candidate")
+            candidate = None
+            try:
+                pack = self.update_persona_visual_pack_manifest(
+                    pack_id=pack_id,
+                    persona_id=persona_id,
+                    user_id=user_id,
+                    manifest=manifest,
+                    expected_version=expected_pack_version,
+                )
+                if pack is None:
+                    raise ConflictError(
+                        "Persona visual pack disappeared during candidate review.",
+                        entity="persona_visual_packs",
+                        entity_id=pack_id,
+                    )
+                candidate = self.update_persona_visual_candidate_status(
+                    candidate_id=candidate_id,
+                    pack_id=pack_id,
+                    persona_id=persona_id,
+                    user_id=user_id,
+                    status="accepted",
+                    expected_statuses=expected_statuses,
+                )
+            finally:
+                if candidate is None:
+                    conn.execute("ROLLBACK TO SAVEPOINT accept_visual_candidate")
+                conn.execute("RELEASE SAVEPOINT accept_visual_candidate")
+            return candidate
+
     def update_persona_visual_candidate_status(
         self,
         *,
@@ -4515,7 +4559,29 @@ class PersonaStateStore:
             cursor = conn.execute(prepared_query, prepared_params or ())
             return cursor.rowcount > 0
 
-    def add_persona_memory_entry(self, entry_data: dict[str, Any]) -> str:
+    def add_persona_memory_entries(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Insert a batch atomically, including when a caller owns the surrounding transaction."""
+        if not entries:
+            return []
+        with self.transaction(preserve_existing=True) as conn:
+            conn.execute("SAVEPOINT persona_memory_batch")
+            try:
+                rows = [self.add_persona_memory_entry(entry, return_row=True) for entry in entries]
+            except BaseException:
+                conn.execute("ROLLBACK TO SAVEPOINT persona_memory_batch")
+                conn.execute("RELEASE SAVEPOINT persona_memory_batch")
+                raise
+            conn.execute("RELEASE SAVEPOINT persona_memory_batch")
+            return rows
+
+    @overload
+    def add_persona_memory_entry(self, entry_data: dict[str, Any], *, return_row: Literal[False] = False) -> str: ...
+
+    @overload
+    def add_persona_memory_entry(self, entry_data: dict[str, Any], *, return_row: Literal[True]) -> dict[str, Any]: ...
+
+    def add_persona_memory_entry(self, entry_data: dict[str, Any], *, return_row: bool = False) -> str | dict[str, Any]:
+        """Insert an owned memory, optionally returning its persisted fields in the same statement."""
         persona_id = str(entry_data.get("persona_id") or "").strip()
         user_id = str(entry_data.get("user_id") or "").strip()
         memory_type = str(entry_data.get("memory_type") or "").strip()
@@ -4576,8 +4642,15 @@ class PersonaStateStore:
                 bool_cast(deleted),
                 version,
             )
+            if return_row:
+                query += " RETURNING *"
             prepared_query, prepared_params = self._prepare_backend_statement(query, params)
-            conn.execute(prepared_query, prepared_params or ())
+            cursor = conn.execute(prepared_query, prepared_params or ())
+            if return_row:
+                row = self._persona_memory_row_to_dict(cursor.fetchone())
+                if row is None:
+                    raise CharactersRAGDBError("Inserted memory row was unavailable")
+                return row
         return entry_id
 
     def list_persona_memory_entries(
