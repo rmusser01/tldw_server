@@ -36,7 +36,7 @@ class _ReferenceManagerStub:
     async def list_item_attachments(self, account, provider_item_key):  # pragma: no cover - contract stub
         return []
 
-    async def resolve_attachment_download(self, account, attachment):  # pragma: no cover - contract stub
+    async def resolve_attachment_download(self, account, attachment, *, max_bytes=None):  # pragma: no cover - contract stub
         return b""
 
 

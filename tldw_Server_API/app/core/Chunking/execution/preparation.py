@@ -61,8 +61,9 @@ def prepare_execution(
     if kind == "metadata" and align_text_to_source_opt is not None:
         strategy_options["align_text_to_source"] = align_text_to_source
     strategy_options.pop("code_mode", None)
-    strategy_options.pop("tokenizer_name", None)
-    strategy_options.pop("tokenizer_name_or_path", None)
+    if method != ChunkingMethod.SEMANTIC.value:
+        strategy_options.pop("tokenizer_name", None)
+        strategy_options.pop("tokenizer_name_or_path", None)
     return PreparedExecution(
         method=method,
         max_size=max_size,

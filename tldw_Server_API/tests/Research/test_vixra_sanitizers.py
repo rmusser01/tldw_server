@@ -2,19 +2,18 @@ from typing import Any
 
 import pytest
 
-from tldw_Server_API.app.core.Third_Party import Vixra as vixra
-
+from tldw_Server_API.app.core.Third_Party import Vixra
 
 pytestmark = pytest.mark.unit
 
 
 def test_get_vixra_by_id_sanitizes_resolution_failures(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fail_try_pdf(_url: str) -> None:
+    def fail_fetch(**_kwargs: Any) -> None:
         raise RuntimeError("vixra token at /private/vixra.key")
 
-    monkeypatch.setattr(vixra, "_try_pdf", fail_try_pdf)
+    monkeypatch.setattr(Vixra, "fetch", fail_fetch)
 
-    item, error = vixra.get_vixra_by_id("1901.0001")
+    item, error = Vixra.get_vixra_by_id("1901.0001")
 
     assert item is None
     assert error == "viXra request failed."
@@ -23,12 +22,12 @@ def test_get_vixra_by_id_sanitizes_resolution_failures(monkeypatch: pytest.Monke
 
 
 def test_get_vixra_by_id_preserves_timeout_classification(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fail_try_pdf(_url: str) -> None:
+    def fail_fetch(**_kwargs: Any) -> None:
         raise TimeoutError("timed out at /private/vixra-timeout.key")
 
-    monkeypatch.setattr(vixra, "_try_pdf", fail_try_pdf)
+    monkeypatch.setattr(Vixra, "fetch", fail_fetch)
 
-    item, error = vixra.get_vixra_by_id("1901.0001")
+    item, error = Vixra.get_vixra_by_id("1901.0001")
 
     assert item is None
     assert error == "viXra request timed out."
@@ -40,9 +39,9 @@ def test_search_sanitizes_setup_failures(monkeypatch: pytest.MonkeyPatch) -> Non
     def fail_quote(_value: str) -> None:
         raise RuntimeError("vixra search token at /private/vixra-search.key")
 
-    monkeypatch.setattr(vixra, "urlquote", fail_quote)
+    monkeypatch.setattr(Vixra, "urlquote", fail_quote)
 
-    items, total, error = vixra.search("quantum", 1, 10)
+    items, total, error = Vixra.search("quantum", 1, 10)
 
     assert items is None
     assert total == 0
@@ -55,9 +54,9 @@ def test_search_preserves_timeout_classification(monkeypatch: pytest.MonkeyPatch
     def fail_quote(_value: str) -> None:
         raise TimeoutError("timed out at /private/vixra-search-timeout.key")
 
-    monkeypatch.setattr(vixra, "urlquote", fail_quote)
+    monkeypatch.setattr(Vixra, "urlquote", fail_quote)
 
-    items, total, error = vixra.search("quantum", 1, 10)
+    items, total, error = Vixra.search("quantum", 1, 10)
 
     assert items is None
     assert total == 0
@@ -73,7 +72,6 @@ def test_search_applies_page_before_enriching_results(monkeypatch: pytest.Monkey
         <a href="/abs/1001.0003">Third result</a>
     """
     abs_requests: list[str] = []
-    responses: list["FakeResponse"] = []
 
     class FakeResponse:
         def __init__(self, text: str) -> None:
@@ -84,6 +82,8 @@ def test_search_applies_page_before_enriching_results(monkeypatch: pytest.Monkey
 
         def close(self) -> None:
             self.closed = True
+
+    responses: list[FakeResponse] = []
 
     def fake_fetch(**kwargs: Any) -> FakeResponse:
         url = kwargs["url"]
@@ -103,9 +103,9 @@ def test_search_applies_page_before_enriching_results(monkeypatch: pytest.Monkey
             return response
         raise AssertionError(f"unexpected URL: {url}")
 
-    monkeypatch.setattr(vixra, "fetch", fake_fetch)
+    monkeypatch.setattr(Vixra, "fetch", fake_fetch)
 
-    items, total, error = vixra.search("quantum", page=2, results_per_page=1)
+    items, total, error = Vixra.search("quantum", page=2, results_per_page=1)
 
     assert error is None
     assert total == 3

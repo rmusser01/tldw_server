@@ -710,6 +710,16 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
             self._ensure_extensions(conn)
             if not self.backend.table_exists('prompt_studio_projects', connection=conn):
                 self._apply_postgres_migrations(conn, scripts)
+            tag_column = self.backend.execute(
+                "SELECT 1 FROM pg_attribute WHERE attrelid = 'prompt_studio_test_cases'::regclass "
+                "AND attname = 'tag_list_json' AND NOT attisdropped",
+                connection=conn,
+            )
+            if not tag_column.rows:
+                self.backend.execute(
+                    "ALTER TABLE prompt_studio_test_cases ADD COLUMN IF NOT EXISTS tag_list_json TEXT",
+                    connection=conn,
+                )
             # Ensure auxiliary tables exist even on existing DBs (idempotency mapping)
             try:
                 self.backend.execute(
@@ -955,7 +965,7 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
         stmt = re.sub(r'BOOLEAN\s+DEFAULT\s+0', 'BOOLEAN DEFAULT FALSE', stmt, flags=re.IGNORECASE)
         stmt = re.sub(r'BOOLEAN\s+DEFAULT\s+1', 'BOOLEAN DEFAULT TRUE', stmt, flags=re.IGNORECASE)
 
-        stmt = re.sub(r'JSON\b', 'JSONB', stmt, flags=re.IGNORECASE)
+        stmt = re.sub(r'\bJSON\b', 'JSONB', stmt, flags=re.IGNORECASE)
         stmt = re.sub(r'DATETIME', 'TIMESTAMPTZ', stmt, flags=re.IGNORECASE)
 
         stmt = replace_collate_nocase(stmt)
@@ -1133,6 +1143,12 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
             if not cursor.fetchone():
                 logger.info("Initializing Prompt Studio schema...")
                 self._apply_prompt_studio_migrations(conn, scripts)
+            tag_column = "SELECT 1 FROM pragma_table_info('prompt_studio_test_cases') WHERE name = 'tag_list_json'"
+            if not conn.execute(tag_column).fetchone():
+                # Recheck after obtaining the migration write lock: another opener may have upgraded it.
+                with self.transaction() as upgrade:
+                    if not upgrade.execute(tag_column).fetchone():
+                        upgrade.execute("ALTER TABLE prompt_studio_test_cases ADD COLUMN tag_list_json TEXT")
             # Ensure auxiliary tables exist even on existing DBs
             try:
                 cursor.execute(
@@ -1652,6 +1668,12 @@ class PromptStudioDatabase:
     def get_test_case(self, test_case_id: int, *, include_deleted: bool = False) -> Optional[dict[str, Any]]:
         return TestCasesRepository(self._impl).get(test_case_id, include_deleted=include_deleted)
 
+    def list_test_cases_for_export(
+        self, project_id: int, *, is_golden: Optional[bool] = None, tags: Optional[list[str]] = None,
+    ) -> list[dict[str, Any]]:
+        """Read the matching export fields from one database snapshot."""
+        return TestCasesRepository(self._impl).for_export(project_id, is_golden=is_golden, tags=tags)
+
     def list_test_cases(
         self,
         project_id: int,
@@ -1752,11 +1774,16 @@ class PromptStudioDatabase:
             client_id=client_id,
         )
 
+    def get_prompt_version_snapshot(self, prompt_id: int) -> dict[str, Any]:
+        """Return the live source row for detached editing."""
+        return PromptVersionsRepository(self._impl).source_snapshot(prompt_id)
+
     def create_prompt_version(
         self,
         prompt_id: int,
         *,
         change_description: str,
+        expected_version: int | None = None,
         name: Optional[str] = None,
         system_prompt: Optional[str] = None,
         user_prompt: Optional[str] = None,
@@ -1766,9 +1793,11 @@ class PromptStudioDatabase:
         few_shot_examples: Optional[Any] = None,
         modules_config: Optional[Any] = None,
         client_id: Optional[str] = None,
+        allow_historical_parent: bool = False,
     ) -> dict[str, Any]:
         return PromptVersionsRepository(self._impl).create(
             prompt_id,
+            expected_version=expected_version,
             change_description=change_description,
             name=name,
             system_prompt=system_prompt,
@@ -1779,6 +1808,7 @@ class PromptStudioDatabase:
             few_shot_examples=few_shot_examples,
             modules_config=modules_config,
             client_id=client_id,
+            allow_historical_parent=allow_historical_parent,
         )
 
     def revert_prompt_to_version(

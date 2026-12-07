@@ -242,8 +242,8 @@ describe("OutputsTab constrained management", () => {
     expect(screen.getByRole("button", { name: "Show advanced filters" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Refresh" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Create report" })).toBeInTheDocument()
-    expect(await screen.findByRole("button", { name: "Show failed only" })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Open failed runs" })).toBeInTheDocument()
+    expect(await screen.findByRole("button", { name: "Show issues" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Open Activity" })).toBeInTheDocument()
 
     const card = screen.getByTestId("watchlists-output-card-18")
     expect(within(card).getByText("CTI Evidence Report")).toBeInTheDocument()
@@ -276,5 +276,32 @@ describe("OutputsTab constrained management", () => {
       expect(screen.getByRole("table", { name: "Reports table" })).toBeInTheDocument()
     })
     expect(screen.queryByTestId("watchlists-outputs-constrained-list")).not.toBeInTheDocument()
+  })
+
+  it("renders pagination controls and 44px touch targets in constrained mobile view", async () => {
+    setViewport(420)
+    const setOutputsPage = vi.fn()
+    mocks.storeStateRef.current = baseState({
+      outputsPage: 1,
+      outputsPageSize: 10,
+      setOutputsPage
+    })
+    mocks.fetchWatchlistOutputsMock.mockResolvedValue({
+      items: [buildOutput()],
+      total: 25,
+      has_more: true
+    })
+
+    render(<OutputsTab />)
+
+    const pagination = await screen.findByTestId("watchlists-outputs-constrained-pagination")
+    expect(pagination).toHaveTextContent("Page 1 of 3")
+    fireEvent.click(within(pagination).getByRole("button", { name: "Next" }))
+    expect(setOutputsPage).toHaveBeenCalledWith(2)
+
+    const card = screen.getByTestId("watchlists-output-card-18")
+    expect(within(card).getByRole("button", { name: "Preview" })).toHaveClass("min-h-11", "min-w-11")
+    expect(within(card).getByRole("button", { name: "Download" })).toHaveClass("min-h-11", "min-w-11")
+    expect(within(card).getByRole("button", { name: "Regenerate" })).toHaveClass("min-h-11", "min-w-11")
   })
 })
