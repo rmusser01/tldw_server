@@ -23,6 +23,7 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     ProviderCallCredentials,
 )
 
+from .optimization_budget import OptimizationBudgetExhausted
 from .prompt_executor import PromptExecutor
 from .test_runner import TestRunner
 
@@ -405,7 +406,7 @@ Suggest specific refinements to fix these errors:"""
             parameters = dict(model_config.get("parameters") or {})
             parameters.update({"temperature": 0.7, "max_tokens": 500})
             result = await self.executor._call_llm(
-                provider=str(model_config.get("provider") or "openai"),
+                provider=str(model_config.get("provider") or model_config.get("api_name") or "openai"),
                 model=str(model_config.get("model") or "gpt-3.5-turbo"),
                 prompt=refinement_prompt,
                 parameters=parameters,
@@ -419,8 +420,8 @@ Suggest specific refinements to fix these errors:"""
                 on_provider_success=on_provider_success,
             )
             return result["content"].strip()
-        except LLMPolicyRefusal:
-            raise  # a refusal is not a fallback prompt or a score
+        except (LLMPolicyRefusal, OptimizationBudgetExhausted):
+            raise
         except Exception as e:
             if on_provider_success is not None:
                 raise

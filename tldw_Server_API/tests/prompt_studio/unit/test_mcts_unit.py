@@ -1,11 +1,12 @@
 import os
+
 import pytest
 
 import tldw_Server_API.app.core.Prompt_Management.prompt_studio.mcts_optimizer as mcts_module
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptStudioDatabase
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.mcts_optimizer import MCTSOptimizer
-from tldw_Server_API.app.core.Prompt_Management.prompt_studio.prompt_quality import PromptQualityScorer
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_engine import MetricType
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.prompt_quality import PromptQualityScorer
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import TestRunner
 
 
@@ -81,7 +82,7 @@ async def test_node_dedup_by_score_bins(monkeypatch, temp_ps_db):
     mcts._counters = {}
 
     # Force candidate proposals to two items mapped into same score bin
-    async def fake_props(system_so_far, segment_text, k):
+    async def fake_props(system_so_far, segment_text, k, **_kwargs):
         return [system_so_far + " A", system_so_far + " B"]
 
     monkeypatch.setattr(mcts, "_propose_candidates", fake_props)
@@ -114,22 +115,23 @@ async def test_token_budget_cutoff(monkeypatch, temp_ps_db):
     mcts_low = MCTSOptimizer(temp_ps_db, TestRunner(temp_ps_db))
     mcts_high = MCTSOptimizer(temp_ps_db, TestRunner(temp_ps_db))
 
-    # Enable token callback in scorer by configuring a scorer_model and monkeypatching executor
-    class _Exec:
-        async def _call_llm(self, **kwargs):
-            return {"content": "5", "tokens": 50}
+    from types import SimpleNamespace
 
-    mcts_low.scorer.set_model("gpt-3.5-turbo")
-    mcts_low.scorer.set_executor(_Exec())
-    mcts_high.scorer.set_model("gpt-3.5-turbo")
-    mcts_high.scorer.set_executor(_Exec())
+    from tldw_Server_API.tests.helpers.gateway_routing import route_gateway_adapters
+
+    def chat(request, **_kwargs):
+        return {"choices": [{"message": {"content": "5"}}], "usage": {"total_tokens": 50}}
+
+    route_gateway_adapters(monkeypatch, lambda _provider: SimpleNamespace(chat=chat))
+    mcts_low.scorer.set_model("judge")
+    mcts_high.scorer.set_model("judge")
 
     # Decomposer: single segment to allow one expansion
     monkeypatch.setattr(mcts_low.decomposer, "decompose_text", lambda _: ["seg"])  # type: ignore[attr-defined]
     monkeypatch.setattr(mcts_high.decomposer, "decompose_text", lambda _: ["seg"])  # type: ignore[attr-defined]
     # _propose_candidates: one child
-    monkeypatch.setattr(mcts_low, "_propose_candidates", lambda sys, seg, k: [sys + " X"])  # type: ignore[misc]
-    monkeypatch.setattr(mcts_high, "_propose_candidates", lambda sys, seg, k: [sys + " X"])  # type: ignore[misc]
+    monkeypatch.setattr(mcts_low, "_propose_candidates", lambda sys, seg, k, **_kwargs: [sys + " X"])  # type: ignore[misc]
+    monkeypatch.setattr(mcts_high, "_propose_candidates", lambda sys, seg, k, **_kwargs: [sys + " X"])  # type: ignore[misc]
     # Evaluator: constant score
     async def fake_eval(*args, **kwargs):
         return {"success": True, "scores": {"aggregate_score": 0.1}}
@@ -176,7 +178,7 @@ async def test_early_stop_no_improve(monkeypatch, temp_ps_db):
 
     # Single segment, constant candidates and constant evaluation equals baseline
     monkeypatch.setattr(mcts.decomposer, "decompose_text", lambda _: ["seg1"])  # type: ignore[attr-defined]
-    monkeypatch.setattr(mcts, "_propose_candidates", lambda sys, seg, k: [sys + " X"])  # type: ignore[misc]
+    monkeypatch.setattr(mcts, "_propose_candidates", lambda sys, seg, k, **_kwargs: [sys + " X"])  # type: ignore[misc]
 
     async def fake_eval_prompt(self, prompt_id: int, test_case_ids, model_config, target_metric):
         return 0.5  # constant
@@ -238,15 +240,13 @@ async def test_scorer_model_parameter_applies_to_runtime(monkeypatch, temp_ps_db
     mcts = MCTSOptimizer(temp_ps_db, TestRunner(temp_ps_db))
     seen: dict[str, str] = {}
 
-    original_set_model = mcts.scorer.set_model
+    async def capture_scorer_call(**kwargs):
+        seen["model"] = kwargs["model"]
+        return {"content": "7", "tokens": 1}
 
-    def capture_set_model(model_name: str):
-        seen["model"] = str(model_name)
-        return original_set_model(model_name)
-
-    monkeypatch.setattr(mcts.scorer, "set_model", capture_set_model, raising=True)
+    monkeypatch.setattr(mcts.executor, "_call_llm", capture_scorer_call)
     monkeypatch.setattr(mcts.decomposer, "decompose_text", lambda _: ["seg"])  # type: ignore[attr-defined]
-    monkeypatch.setattr(mcts, "_propose_candidates", lambda sys, seg, k: [sys + " X"])  # type: ignore[misc]
+    monkeypatch.setattr(mcts, "_propose_candidates", lambda sys, seg, k, **_kwargs: [sys + " X"])  # type: ignore[misc]
 
     async def fake_eval_prompt(self, prompt_id: int, test_case_ids, model_config, target_metric):
         return 0.4
@@ -295,7 +295,7 @@ async def test_feedback_knobs_change_refinement_behavior(monkeypatch, temp_ps_db
         mcts = MCTSOptimizer(temp_ps_db, TestRunner(temp_ps_db))
         mcts._refiner_cls = _FakeRefiner
         monkeypatch.setattr(mcts.decomposer, "decompose_text", lambda _: ["seg"])  # type: ignore[attr-defined]
-        monkeypatch.setattr(mcts, "_propose_candidates", lambda sys, seg, k: [sys + " X"])  # type: ignore[misc]
+        monkeypatch.setattr(mcts, "_propose_candidates", lambda sys, seg, k, **_kwargs: [sys + " X"])  # type: ignore[misc]
         _FakeRefiner.calls = 0
         result = await mcts.optimize(
             initial_prompt_id=prompt_id,
@@ -350,7 +350,7 @@ async def test_mcts_error_metrics_emit_all_required_labels(monkeypatch, temp_ps_
     mcts = MCTSOptimizer(temp_ps_db, TestRunner(temp_ps_db))
     monkeypatch.setattr(mcts.decomposer, "decompose_text", lambda _: ["seg"])  # type: ignore[attr-defined]
 
-    async def _fake_props(system_so_far, segment_text, k):
+    async def _fake_props(system_so_far, segment_text, k, **_kwargs):
         return [
             system_so_far + " FAILSCORE",
             system_so_far + " LOWQ",
@@ -358,7 +358,7 @@ async def test_mcts_error_metrics_emit_all_required_labels(monkeypatch, temp_ps_
             system_so_far + " GOOD_B",
         ]
 
-    async def _fake_score_prompt_async(*, system_text: str, user_text: str) -> float:
+    async def _fake_score_prompt_async(*, system_text: str, user_text: str, **_kwargs) -> float:
         if system_text.endswith("FAILSCORE"):
             raise RuntimeError("scorer failure")
         if system_text.endswith("LOWQ"):
@@ -414,3 +414,28 @@ async def test_mcts_error_metrics_emit_all_required_labels(monkeypatch, temp_ps_
     assert int(errors["prune_dedup"]) >= 1
     assert int(errors["scorer_failures"]) >= 1
     assert int(errors["evaluator_timeouts"]) >= 1
+
+
+
+@pytest.mark.asyncio
+async def test_named_scorer_cache_includes_actual_provider_without_external_scope():
+    calls = []
+    provider_scores = {"ollama": "6", "vllm": "9"}
+
+    class Executor:
+        async def _call_llm(self, **kwargs):
+            calls.append((kwargs["provider"], kwargs["model"]))
+            return {"content": provider_scores[kwargs["provider"]], "tokens": 1}
+
+    scorer = PromptQualityScorer(executor=Executor(), scorer_model="judge")
+    scores = [
+        await scorer.score_prompt_async(
+            system_text="Scoring instructions",
+            user_text="Example",
+            model_config={"provider": provider},
+        )
+        for provider in ("ollama", "ollama", "vllm")
+    ]
+    assert scores[0] == scores[1]
+    assert scores[2] > scores[0]
+    assert calls == [("ollama", "judge"), ("vllm", "judge")]

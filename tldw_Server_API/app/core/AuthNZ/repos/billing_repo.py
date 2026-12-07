@@ -15,7 +15,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
-from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import fetch_one
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import fetch_all, fetch_one
 from tldw_Server_API.app.core.Billing.plan_limits import get_plan_limits
 
 
@@ -1252,3 +1252,45 @@ class AuthnzBillingRepo:
             )
             free_plan = self._plan_row_to_dict(row) if row else None
         return self._effective_org_limits(subscription, free_plan)
+
+    async def get_budget_plan_contexts_on_connection(
+        self, conn: Any, org_ids: list[int]
+    ) -> dict[int, dict[str, Any]]:
+        """Read plan labels, custom overrides and effective limits for one budget page."""
+        if not org_ids:
+            return {}
+        postgres = self._is_postgres(conn)
+        placeholders = ", ".join("?" for _ in org_ids)
+        query_template = """
+            SELECT os.org_id, os.status, sp.name AS plan_name, sp.display_name AS plan_display_name,
+                   sp.limits_json AS plan_limits_json, os.custom_limits_json
+            FROM org_subscriptions os JOIN subscription_plans sp ON sp.id = os.plan_id
+            WHERE os.org_id IN ({placeholders})
+        """
+        # Format the number of placeholders. All organization IDs stay bound parameters.
+        query = query_template.format(placeholders=placeholders)
+        columns = ("org_id", "status", "plan_name", "plan_display_name", "plan_limits_json", "custom_limits_json")
+        rows = await fetch_all(conn, postgres, query, org_ids, columns)
+        subscriptions = {row["org_id"]: self._subscription_row_to_dict(row) for row in rows}
+        free_plan = {}
+        if any(not self._has_active_subscription(subscriptions.get(org_id)) for org_id in org_ids):
+            row = await fetch_one(
+                conn,
+                postgres,
+                "SELECT limits_json FROM subscription_plans WHERE name = ?",
+                ("free",),
+                ("limits_json",),
+            )
+            if row:
+                free_plan = self._plan_row_to_dict(row)
+
+        result = {}
+        for org_id in org_ids:
+            subscription = subscriptions.get(org_id, {})
+            result[org_id] = {
+                "plan_name": subscription.get("plan_name"),
+                "plan_display_name": subscription.get("plan_display_name"),
+                "custom_limits": subscription.get("custom_limits", {}),
+                "effective_limits": self._effective_org_limits(subscription, free_plan),
+            }
+        return result

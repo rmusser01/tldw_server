@@ -63,114 +63,71 @@ async def handle_reminder_job(
     now_iso = datetime.now(timezone.utc).isoformat()
 
     cdb = collections_db or CollectionsDatabase.for_user(user_id=user_id)
-    run = cdb.create_reminder_task_run(
-        task_id=task_id,
-        scheduled_for=payload.get("scheduled_for"),
-        job_id=str(job.get("id")) if job.get("id") is not None else None,
-        run_slot_utc=run_slot_utc,
-        run_slot_key=run_slot_key,
-        status="running",
-        error=None,
-        started_at=now_iso,
-    )
+    job_id = str(job["id"]) if job.get("id") is not None else None
+    with cdb.reminder_transaction() as connection:
+        run = cdb.create_reminder_task_run(
+            task_id=task_id,
+            scheduled_for=payload.get("scheduled_for"),
+            job_id=job_id,
+            run_slot_utc=run_slot_utc,
+            run_slot_key=run_slot_key,
+            status="running",
+            started_at=now_iso,
+            connection=connection,
+        )
+        if run.status in {"succeeded", "skipped"}:
+            return {"status": run.status, "task_id": task_id, "run_id": run.id, "deduped": True}
 
-    if run.status == "succeeded":
-        return {"status": "succeeded", "task_id": task_id, "run_id": run.id, "deduped": True}
-    if run.status == "skipped":
-        return {"status": "skipped", "task_id": task_id, "run_id": run.id, "deduped": True}
+        # A cancellation that wins this lock suppresses even a previously queued job.
+        try:
+            task = cdb.get_reminder_task(task_id, connection=connection, for_update=True)
+        except KeyError:
+            task = None
 
-    try:
-        task = cdb.get_reminder_task(task_id)
-    except KeyError:
-        completed_at = datetime.now(timezone.utc).isoformat()
+        reason = None
+        if task is None:
+            reason = "task_missing"
+        elif not task.enabled:
+            reason = "task_disabled"
+        elif not cdb.get_notification_preferences(connection=connection).reminder_enabled:
+            reason = "reminder_notifications_disabled"
+
+        result: dict[str, Any] = {"task_id": task_id, "run_id": run.id}
+        if reason is not None:
+            status = "skipped"
+            result["reason"] = reason
+        else:
+            notification = cdb.create_user_notification(
+                kind="reminder_due",
+                title=task.title,
+                message=task.body or "",
+                severity="info",
+                source_task_id=task.id,
+                source_task_run_id=run.id,
+                source_job_id=job_id,
+                source_domain=REMINDERS_DOMAIN,
+                source_job_type=REMINDER_JOB_TYPE,
+                link_type=task.link_type,
+                link_id=task.link_id,
+                link_url=task.link_url,
+                dedupe_key=f"task:{task_id}:{run_slot_utc}",
+                connection=connection,
+            )
+            result["notification_id"] = notification.id
+            status = "succeeded"
         cdb.update_reminder_task_run_status(
             run_id=run.id,
-            status="skipped",
-            error="task_missing",
-            completed_at=completed_at,
+            status=status,
+            error=reason,
+            completed_at=datetime.now(timezone.utc).isoformat(),
+            connection=connection,
         )
-        logger.info("Reminder job skipped for missing task: task_id={} run_id={}", task_id, run.id)
-        return {
-            "status": "skipped",
-            "reason": "task_missing",
-            "task_id": task_id,
-            "run_id": run.id,
-        }
-
-    if not task.enabled:
-        completed_at = datetime.now(timezone.utc).isoformat()
-        cdb.update_reminder_task_run_status(
-            run_id=run.id,
-            status="skipped",
-            error="task_disabled",
-            completed_at=completed_at,
-        )
-        cdb.update_reminder_task(
-            task_id,
-            _task_run_completion_patch(task, now_iso=now_iso, last_status="skipped"),
-        )
-        logger.info("Reminder job skipped for disabled task: task_id={} run_id={}", task_id, run.id)
-        return {
-            "status": "skipped",
-            "reason": "task_disabled",
-            "task_id": task_id,
-            "run_id": run.id,
-        }
-
-    prefs = cdb.get_notification_preferences()
-    if not prefs.reminder_enabled:
-        completed_at = datetime.now(timezone.utc).isoformat()
-        cdb.update_reminder_task_run_status(
-            run_id=run.id,
-            status="skipped",
-            error="reminder_notifications_disabled",
-            completed_at=completed_at,
-        )
-        cdb.update_reminder_task(
-            task_id,
-            _task_run_completion_patch(task, now_iso=now_iso, last_status="skipped"),
-        )
-        logger.info("Reminder job skipped by notification preferences: task_id={} run_id={}", task_id, run.id)
-        return {
-            "status": "skipped",
-            "reason": "reminder_notifications_disabled",
-            "task_id": task_id,
-            "run_id": run.id,
-        }
-
-    notification = cdb.create_user_notification(
-        kind="reminder_due",
-        title=task.title,
-        message=task.body or "",
-        severity="info",
-        source_task_id=task.id,
-        source_task_run_id=run.id,
-        source_job_id=str(job.get("id")) if job.get("id") is not None else None,
-        source_domain=REMINDERS_DOMAIN,
-        source_job_type=REMINDER_JOB_TYPE,
-        link_type=task.link_type,
-        link_id=task.link_id,
-        link_url=task.link_url,
-        dedupe_key=f"task:{task_id}:{run_slot_utc}",
-    )
-
-    cdb.update_reminder_task_run_status(
-        run_id=run.id,
-        status="succeeded",
-        error=None,
-        completed_at=datetime.now(timezone.utc).isoformat(),
-    )
-    cdb.update_reminder_task(
-        task_id,
-        _task_run_completion_patch(task, now_iso=now_iso, last_status="succeeded"),
-    )
-    logger.info("Reminder job handled successfully: task_id={} run_id={}", task_id, run.id)
-    return {
-        "status": "succeeded",
-        "task_id": task_id,
-        "run_id": run.id,
-        "notification_id": notification.id,
-    }
+        if task is not None:
+            cdb.update_reminder_task(
+                task_id, _task_run_completion_patch(task, now_iso=now_iso, last_status=status), connection=connection
+            )
+    logger.info("Reminder job {}: task_id={} run_id={} reason={}", status, task_id, run.id, reason)
+    return {"status": status, **result}
 
 
 __all__ = [

@@ -201,6 +201,8 @@ Knobs (strategy_params):
 - `score_dedup_bin`: dedup bin size for scorer
 - `ws_throttle_every`: throttle iteration WS events and persisted iterations (default ≈ n_sims/50)
 - `trace_top_k`: how many top candidates to store in final trace
+- `scorer_model` selects an alternate scoring model on the configured provider. Rewrites, feedback, and case runs use the main model.
+- `token_budget` limits the whole run, including baseline cases, candidate rewrites, model scoring, rollouts and feedback retries. A call already in progress can exceed the limit by its own usage. Further provider calls stop once the limit is reached. Cached results consume zero additional tokens. Responses without usage use a completion-length estimate.
 
 Observability:
 - Iteration WS events are throttled; see `/api/v1/prompt-studio/ws`.

@@ -68,6 +68,7 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError, TemplateValidationError
+from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, reserved_output_file
 from tldw_Server_API.app.core.Personalization.companion_activity import (
     build_watchlist_source_bulk_import_activity,
     record_companion_activity_events_bulk,
@@ -5177,20 +5178,6 @@ async def _list_run_watchlist_outputs(collections_db: Any, run_id: int, *, limit
     return list(rows or [])
 
 
-def _output_row_id(row: Any) -> Any:
-    """Return a stable output artifact identifier across dict and row-like shapes."""
-    if isinstance(row, dict):
-        return row.get("id")
-    return getattr(row, "id", None)
-
-
-def _output_row_metadata(row: Any) -> dict[str, Any]:
-    """Parse output metadata without dropping row-provided compatibility fields."""
-    if isinstance(row, dict):
-        return _parse_json_object(row.get("metadata_json") or row.get("metadata"))
-    return _parse_output_metadata(row)
-
-
 def _retry_audio_projection(run_id: int, audio_result: Any, status: str) -> dict[str, Any]:
     """Build the active empty audio graph used immediately after a queued retry."""
     return {
@@ -5207,44 +5194,6 @@ def _retry_audio_projection(run_id: int, audio_result: Any, status: str) -> dict
         "mime_type": None,
         "stale": False,
     }
-
-
-def _mirror_audio_retry_state_to_output(
-    collections_db: Any,
-    *,
-    run_id: int,
-    active_projection: dict[str, Any],
-    superseded_by: str | None,
-) -> bool:
-    """Mirror retry stale/active audio state into the canonical Watchlists output artifact."""
-    from tldw_Server_API.app.core.Watchlists.audio_artifact_projection import (
-        find_canonical_watchlist_output,
-        mark_audio_projection_stale,
-        merge_audio_projection_metadata,
-    )
-
-    try:
-        output = find_canonical_watchlist_output(collections_db, run_id)
-        if output is None:
-            return False
-        output_id = _output_row_id(output)
-        if output_id is None:
-            return False
-        output_metadata = _output_row_metadata(output)
-        output_metadata = mark_audio_projection_stale(output_metadata, superseded_by=superseded_by)
-        output_metadata = merge_audio_projection_metadata(output_metadata, active_projection)
-        collections_db.update_output_artifact_metadata(
-            output_id,
-            metadata_json=json.dumps(output_metadata, sort_keys=True),
-        )
-        return True
-    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning(
-            "watchlists.retry_audio output metadata mirror failed for run={} (error_type={})",
-            run_id,
-            type(exc).__name__,
-        )
-        return False
 
 
 async def _build_briefing_projection(
@@ -5575,13 +5524,12 @@ async def retry_run_audio(
     output_prefs[BRIEFING_PIPELINE_KEY]["audio"]["enabled"] = True
 
     from tldw_Server_API.app.core.Watchlists.audio_briefing_workflow import (
-        apply_audio_briefing_result_metadata,
         persisted_audio_briefing_status,
         trigger_audio_briefing,
     )
     from tldw_Server_API.app.core.Watchlists.audio_artifact_projection import (
-        mark_audio_projection_stale,
-        merge_audio_projection_metadata,
+        mirror_audio_projection,
+        persist_audio_retry,
     )
 
     if str(getattr(run, "status", "")).lower() in {"running", "queued"}:
@@ -5597,27 +5545,22 @@ async def retry_run_audio(
     if not audio_result.submitted:
         raise HTTPException(status_code=409, detail="audio_retry_not_queued")
 
-    run_stats = _parse_json_object(getattr(run, "stats_json", None))
-    run_stats = mark_audio_projection_stale(run_stats, superseded_by=audio_result.audio_request_id)
     active_audio_projection = _retry_audio_projection(
         run_id,
         audio_result,
         persisted_audio_briefing_status(audio_result),
     )
-    run_stats = merge_audio_projection_metadata(run_stats, active_audio_projection)
-    apply_audio_briefing_result_metadata(run_stats, audio_result, retry=True)
     try:
-        await run_in_threadpool(target_db.update_run, run_id, stats_json=json.dumps(run_stats))
-    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
+        current = await run_in_threadpool(persist_audio_retry, target_db, run, active_audio_projection, audio_result)
+    except (*_WATCHLISTS_NONCRITICAL_EXCEPTIONS, _DatabaseError) as exc:
         logger.error("watchlists.retry_audio failed to persist retry state for run={}: {}", run_id, exc)
         raise HTTPException(status_code=500, detail="audio_retry_state_update_failed") from exc
+    if current is None:
+        raise HTTPException(status_code=409, detail="audio_retry_superseded")
     if target_collections_db is not None:
         await run_in_threadpool(
-            _mirror_audio_retry_state_to_output,
-            target_collections_db,
-            run_id=run_id,
-            active_projection=active_audio_projection,
-            superseded_by=audio_result.audio_request_id,
+            mirror_audio_projection, target_db, target_collections_db, current,
+            active_audio_projection, user_id=int(resolved_user_id),
         )
 
     return RunStageRetryResponse(
@@ -6199,16 +6142,32 @@ async def get_run_audio(
             target_user_id=resolved_user_id,
         )
 
-    try:
-        from tldw_Server_API.app.core.Watchlists.audio_artifact_projection import (
-            apply_scheduler_status_to_audio_projection,
-            build_audio_projection,
-            find_matching_workflow_run,
-            get_mirrored_audio_projection,
-            mirror_audio_projection,
-        )
+    from tldw_Server_API.app.core.Watchlists.audio_artifact_projection import (
+        apply_scheduler_status_to_audio_projection,
+        build_audio_projection,
+        find_matching_workflow_run,
+        get_mirrored_audio_projection,
+        mirror_audio_projection,
+    )
 
-        mirrored_projection = get_mirrored_audio_projection(run)
+    mirrored_projection = get_mirrored_audio_projection(run)
+
+    async def respond(projection: dict[str, Any], queue_name: str | None = None) -> dict[str, Any]:
+        if target_collections_db is not None:
+            mirrored = await run_in_threadpool(
+                mirror_audio_projection, target_db, target_collections_db, run, projection,
+                user_id=int(resolved_user_id),
+            )
+            if not mirrored:
+                try:
+                    latest = get_mirrored_audio_projection(await run_in_threadpool(target_db.get_run, run_id))
+                except (*_WATCHLISTS_NONCRITICAL_EXCEPTIONS, _DatabaseError):
+                    latest = None
+                if latest is not None and latest != mirrored_projection:
+                    return _audio_projection_response(latest, run_id=run_id, task_id=latest.get("task_id"))
+        return _audio_projection_response(projection, run_id=run_id, task_id=task_id, queue_name=queue_name)
+
+    try:
         wf_db = await run_in_threadpool(_get_watchlists_workflow_db)
         tenant_id = await _resolve_watchlist_workflow_tenant_id(
             current_user=current_user,
@@ -6223,23 +6182,10 @@ async def get_run_audio(
             run_id=run_id,
             audio_request_id=str(audio_request_id) if audio_request_id else None,
         )
-        if not matching_run:
-            if mirrored_projection:
-                return _audio_projection_response(
-                    mirrored_projection,
-                    run_id=run_id,
-                    task_id=task_id,
-                )
-            return await _audio_scheduler_status_or_pending(run_id, task_id)
-
-        matching_run_id = _workflow_run_identifier(matching_run)
+        matching_run_id = _workflow_run_identifier(matching_run) if matching_run else None
         if not matching_run_id:
             if mirrored_projection:
-                return _audio_projection_response(
-                    mirrored_projection,
-                    run_id=run_id,
-                    task_id=task_id,
-                )
+                return await respond(mirrored_projection)
             return await _audio_scheduler_status_or_pending(run_id, task_id)
 
         artifacts = await run_in_threadpool(_list_workflow_audio_artifacts, wf_db, matching_run_id)
@@ -6251,48 +6197,21 @@ async def get_run_audio(
             artifacts=artifacts,
         )
 
-        response_status = projection.get("status") or "unknown"
         queue_name = None
         if not projection.get("final_artifact"):
             scheduler_status = await _get_audio_scheduler_task_status(str(task_id))
             if scheduler_status:
                 queue_name = scheduler_status.get("queue_name")
                 projection = apply_scheduler_status_to_audio_projection(projection, scheduler_status)
-                response_status = projection.get("status") or response_status
-
-        if target_collections_db is not None:
-            mirror_ok = await run_in_threadpool(
-                mirror_audio_projection,
-                target_db,
-                target_collections_db,
-                run,
-                projection,
-                user_id=int(resolved_user_id),
-            )
-            if not mirror_ok:
-                logger.warning("Watchlists audio projection mirror failed for run={}", run_id)
-
-        return _audio_projection_response(
-            projection,
-            run_id=run_id,
-            task_id=task_id,
-            queue_name=queue_name,
-        )
+        return await respond(projection, queue_name)
 
     except HTTPException:
         raise
     except asyncio.CancelledError:
         raise
     except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
-        from tldw_Server_API.app.core.Watchlists.audio_artifact_projection import get_mirrored_audio_projection
-
-        mirrored_projection = get_mirrored_audio_projection(run)
         if mirrored_projection:
-            return _audio_projection_response(
-                mirrored_projection,
-                run_id=run_id,
-                task_id=task_id,
-            )
+            return await respond(mirrored_projection)
         logger.opt(exception=exc).warning(f"Failed to look up audio artifact for run {run_id}")
         return {
             "run_id": run_id,
@@ -7181,7 +7100,7 @@ async def create_output(
                 "id": getattr(it, "id", None),
                 "title": getattr(it, "title", None),
                 "summary": getattr(it, "summary", None),
-                "content": getattr(it, "summary", None) or getattr(it, "title", ""),
+                "content": getattr(it, "content", None),
             }
             for it in items
         ]
@@ -7404,53 +7323,50 @@ async def create_output(
         if tpl is not None:
             _apply_template_meta(meta, tpl)
         filename = _build_output_filename(output_title, filename_suffix, ts, output_format)
-        path = _resolve_output_path_for_user(user_id, filename)
-        if output_format == "mp3":
-            await _write_tts_audio_file(
-                rendered=output_content or "",
-                path=path,
-                tts_model=effective_tts_model,
-                tts_voice=effective_tts_voice,
-                tts_speed=effective_tts_speed,
-                template_row=tpl,
-            )
-        else:
+        proposed = _resolve_output_path_for_user(user_id, filename)
+        with reserved_output_file(proposed) as path:
+            if output_format == "mp3":
+                await _write_tts_audio_file(
+                    rendered=output_content or "",
+                    path=path,
+                    tts_model=effective_tts_model,
+                    tts_voice=effective_tts_voice,
+                    tts_speed=effective_tts_speed,
+                    template_row=tpl,
+                )
+            else:
+                try:
+                    await run_in_threadpool(path.write_text, output_content or "", encoding="utf-8")
+                except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
+                    logger.error("watchlists outputs: failed to write output file")
+                    raise HTTPException(status_code=500, detail="write_failed") from exc
             try:
-                await run_in_threadpool(path.write_text, output_content or "", encoding="utf-8")
-            except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
-                logger.error(f"watchlists outputs: failed to write output file: {exc}")
-                raise HTTPException(status_code=500, detail="write_failed") from exc
-        try:
-            row = collections_db.create_output_artifact(
-                type_=output_type,
-                title=output_title,
-                format_=output_format,
-                storage_path=filename,
-                metadata_json=json.dumps(meta),
-                job_id=job_id,
-                run_id=payload.run_id,
-                media_item_id=None,
-                retention_until=expires_at,
-            )
-        except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.error(f"watchlists outputs: failed to insert output row: {exc}")
-            try:
-                if path.exists():
-                    path.unlink()
-            except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as cleanup_exc:
-                logger.debug(f"watchlists outputs: cleanup failed for {path}: {cleanup_exc}")
-            raise HTTPException(status_code=500, detail="db_insert_failed") from exc
+                row = collections_db.create_output_artifact(
+                    disambiguate_title=True,
+                    type_=output_type,
+                    title=output_title,
+                    format_=output_format,
+                    storage_path=path.name,
+                    metadata_json=json.dumps(meta),
+                    job_id=job_id,
+                    run_id=payload.run_id,
+                    media_item_id=None,
+                    retention_until=expires_at,
+                )
+            except (*_WATCHLISTS_NONCRITICAL_EXCEPTIONS, _DatabaseError) as exc:
+                logger.error("watchlists outputs: failed to insert output row")
+                raise HTTPException(status_code=500, detail="db_insert_failed") from exc
         created_outputs.append((row.id, path))
 
         if payload.ingest_to_media_db:
             media_id = await _ingest_output_to_media_db(
                 media_db=media_db,
                 output_id=row.id,
-                title=output_title,
+                title=row.title,
                 content=output_content or "",
                 output_type=output_type,
                 output_format=output_format,
-                storage_path=filename,
+                storage_path=row.storage_path,
                 template_id=(tpl.id if tpl is not None else template_id_override),
                 run_id=payload.run_id,
                 item_ids=meta.get("item_ids", []),
@@ -7475,8 +7391,8 @@ async def create_output(
                 logger.debug(f"watchlists: cleanup failed to remove file {path}: {exc}")
             try:
                 collections_db.delete_output_artifact(oid, hard=True)
-            except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(f"watchlists: cleanup failed to delete artifact {oid}: {exc}")
+            except (*_WATCHLISTS_NONCRITICAL_EXCEPTIONS, _DatabaseError):
+                logger.debug("watchlists: cleanup failed to delete artifact {}", oid)
 
     try:
         row = await _persist_output_artifact(
@@ -7491,9 +7407,10 @@ async def create_output(
             template_id_override=template_id,
         )
         report_snapshot["output_id"] = int(row.id)
-        report_snapshot_filename = _build_report_snapshot_filename(title, ts)
-        report_snapshot_path = _resolve_output_path_for_user(user_id, report_snapshot_filename)
-        await _write_report_snapshot_for_user(user_id, report_snapshot_filename, report_snapshot)
+        proposed_snapshot = _resolve_output_path_for_user(user_id, _build_report_snapshot_filename(title, ts))
+        with reserved_output_file(proposed_snapshot) as report_snapshot_path:
+            report_snapshot_filename = report_snapshot_path.name
+            await _write_report_snapshot_for_user(user_id, report_snapshot_filename, report_snapshot)
         created_snapshot_paths.append(report_snapshot_path)
         metadata.update(
             _report_metadata_from_snapshot(
@@ -7580,11 +7497,15 @@ async def create_output(
                 variant_of=row.id,
                 template_id_override=None,
             )
-    except HTTPException:
+    except (HTTPException, asyncio.CancelledError):
         _cleanup_outputs()
         raise
-    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.error(f"watchlists outputs create failed: {exc}")
+    except OutputFileWriteError as exc:
+        _cleanup_outputs()
+        logger.error("watchlists outputs: failed to write output file")
+        raise HTTPException(status_code=500, detail="write_failed") from exc
+    except (*_WATCHLISTS_NONCRITICAL_EXCEPTIONS, _DatabaseError) as exc:
+        logger.error("watchlists outputs create failed")
         _cleanup_outputs()
         raise HTTPException(status_code=500, detail="output_create_failed") from exc
 

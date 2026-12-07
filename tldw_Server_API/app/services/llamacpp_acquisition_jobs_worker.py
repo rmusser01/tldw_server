@@ -17,6 +17,7 @@ from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
 from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int
 from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env as _jobs_manager
+from tldw_Server_API.app.core.Local_LLM import llamacpp_acquisition_publication as publication
 from tldw_Server_API.app.core.Local_LLM import llamacpp_acquisition_service as acquisition_service
 from tldw_Server_API.app.core.Local_LLM.llamacpp_acquisition_jobs import (
     LLAMACPP_ACQUISITION_DOMAIN,
@@ -205,7 +206,7 @@ def _job_status_cancelled(job_manager: Any, job_id: int) -> bool:
     except _CANCEL_CHECK_EXCEPTIONS as exc:
         logger.debug(f"llama.cpp acquisition Jobs status check failed for job {job_id}: {exc}")
         return False
-    return str(current.get("status") or "").lower() == "cancelled"
+    return bool(current.get("cancel_requested_at")) or str(current.get("status") or "").lower() == "cancelled"
 
 
 def _finalize_cancelled(
@@ -249,26 +250,33 @@ async def process_llamacpp_acquisition_job(
         job_id = int(job.get("id"))
     except (TypeError, ValueError) as exc:
         raise LlamaCppAcquisitionJobError("invalid job id", retryable=False) from exc
-    if str(job.get("job_type") or "").lower() != LLAMACPP_DOWNLOAD_JOB_TYPE:
+    if (
+        job.get("domain", LLAMACPP_ACQUISITION_DOMAIN) != LLAMACPP_ACQUISITION_DOMAIN
+        or str(job.get("job_type") or "").lower() != LLAMACPP_DOWNLOAD_JOB_TYPE
+    ):
         raise LlamaCppAcquisitionJobError("unsupported job_type", retryable=False)
 
+    if not str(job.get("uuid") or "").strip():
+        raise LlamaCppAcquisitionJobError("missing job UUID", retryable=False)
     payload = _normalize_payload(job.get("payload"))
     partial_path = None
     try:
-        validated = acquisition_service.validate_download_payload(payload)
+        validated = await asyncio.to_thread(
+            acquisition_service.validate_download_payload, payload, check_remote=publication.RECEIPT not in payload
+        )
+        record = publication.read_receipt(job, validated)
         final_path = validated.destination_path
-        if final_path.exists() and not validated.overwrite:
+        if record is None and final_path.exists() and not validated.overwrite:
             raise ServerError("Destination file already exists; set overwrite=true to replace it.")
-        partial_path = acquisition_service.partial_download_path(final_path, str(job_id))
 
         if _should_cancel(job_manager, job_id, cancel_check):
-            acquisition_service.cleanup_partial_if_needed(partial_path)
             _finalize_cancelled(
                 job_manager,
                 job,
                 worker_id=worker_id,
                 reason="cancel requested before download",
             )
+            await asyncio.to_thread(publication.release_terminal_witness, job_manager, job)
             return {}
 
         if progress is not None:
@@ -301,45 +309,25 @@ async def process_llamacpp_acquisition_job(
                 progress_message=message,
             )
 
-        cancellation_poller = _CancellationPoller(job_manager, job_id, cancel_check)
-        bytes_written = await acquisition_service.download_to_partial(
-            validated,
-            partial_path,
-            progress_callback=_progress_callback,
-            cancel_check=cancellation_poller,
-            stream_factory=stream_factory,
-        )
-
-        if _should_cancel(job_manager, job_id, cancel_check):
-            acquisition_service.cleanup_partial_if_needed(partial_path)
-            _finalize_cancelled(
-                job_manager,
-                job,
-                worker_id=worker_id,
-                reason="cancel requested during download",
-            )
-            return {}
-
-        warnings = list(validated.warnings)
-        warnings.extend(
-            acquisition_service.validate_completed_download(
+        if record is None:
+            partial_path = acquisition_service.partial_download_path(final_path, publication.attempt_token(job))
+            await acquisition_service.download_to_partial(
+                validated,
                 partial_path,
-                validated.expected_sha256,
-                validated.expected_size_bytes,
+                progress_callback=_progress_callback,
+                cancel_check=_CancellationPoller(job_manager, job_id, cancel_check),
+                stream_factory=stream_factory,
             )
-        )
-        final_path = acquisition_service.promote_partial_download(
+        record = await asyncio.to_thread(
+            publication.finish_publication,
+            job_manager,
+            job,
+            validated,
+            record,
             partial_path,
-            final_path,
-            overwrite=validated.overwrite,
+            lambda: _should_cancel(job_manager, job_id, cancel_check),
         )
-        partial_path = None
-
-        asset_id = None
-        if validated.register_asset:
-            asset = acquisition_service.register_completed_download(final_path)
-            asset_id = _asset_value(asset, "asset_id")
-            warnings.extend(_asset_warnings(asset))
+        bytes_written = record.size
 
         if progress is not None:
             progress.percent = 100.0
@@ -361,30 +349,29 @@ async def process_llamacpp_acquisition_job(
             result_progress["total_bytes"] = total_bytes
         return {
             "status": "ready",
-            "asset_id": asset_id,
+            "asset_id": record.asset_id,
             "destination_path": str(final_path),
             "bytes": bytes_written,
-            "warnings": warnings,
+            "warnings": [*validated.warnings, *record.warnings],
             "progress": result_progress,
         }
     except acquisition_service.LlamaCppDownloadCancelled:
-        if partial_path is not None:
-            acquisition_service.cleanup_partial_if_needed(partial_path)
         _finalize_cancelled(
             job_manager,
             job,
             worker_id=worker_id,
             reason="cancel requested during download",
         )
+        await asyncio.to_thread(publication.release_terminal_witness, job_manager, job)
         return {}
     except (acquisition_service.LlamaCppDownloadError, OSError) as exc:
         cause = exc.__cause__ if isinstance(exc, acquisition_service.LlamaCppDownloadError) else exc
         storage_full = isinstance(cause, OSError) and cause.errno in {errno.ENOSPC, errno.EDQUOT}
         if isinstance(exc, OSError) and not storage_full:
             raise
-        if partial_path is not None:
-            acquisition_service.cleanup_partial_if_needed(partial_path)
         if storage_full:
+            if partial_path is not None:
+                acquisition_service.cleanup_partial_if_needed(partial_path)
             raise LlamaCppAcquisitionJobError(
                 "Insufficient model storage; free disk space or quota before retrying.",
                 retryable=False,
@@ -396,34 +383,16 @@ async def process_llamacpp_acquisition_job(
             failure_code="download_failed",
         ) from exc
     except ServerError as exc:
-        if partial_path is not None:
-            acquisition_service.cleanup_partial_if_needed(partial_path)
         raise LlamaCppAcquisitionJobError(
             _safe_error_message(exc),
             retryable=False,
-            failure_code="validation_failed",
+            failure_code=getattr(exc, "failure_code", "validation_failed"),
         ) from exc
-
-
-def _asset_value(asset: Any, key: str) -> str | None:
-    if isinstance(asset, dict):
-        value = asset.get(key)
-    else:
-        value = getattr(asset, key, None)
-    if value is None:
-        return None
-    text = str(value)
-    return text or None
-
-
-def _asset_warnings(asset: Any) -> list[str]:
-    if isinstance(asset, dict):
-        value = asset.get("warnings")
-    else:
-        value = getattr(asset, "warnings", None)
-    if not isinstance(value, list):
-        return []
-    return [str(item) for item in value]
+    finally:
+        # Before the prepared checkpoint, only this claim owns the partial. Later
+        # retries need its verified inode until publication or a terminal callback.
+        if partial_path is not None and publication.RECEIPT not in job["payload"]:
+            acquisition_service.cleanup_partial_if_needed(partial_path)
 
 
 async def run_llamacpp_acquisition_jobs_worker(stop_event: asyncio.Event | None = None) -> None:
@@ -452,6 +421,12 @@ async def run_llamacpp_acquisition_jobs_worker(stop_event: asyncio.Event | None 
         except (TypeError, ValueError):
             return False
 
+    async def _completed(job: dict[str, Any], result: dict[str, Any]) -> None:
+        await asyncio.to_thread(publication.release_terminal_witness, jm, job, result)
+
+    async def _failed(job: dict[str, Any], exc: Exception) -> None:
+        await asyncio.to_thread(publication.release_terminal_witness, jm, job)
+
     def _progress_cb() -> dict[str, Any]:
         update: dict[str, Any] = {}
         if progress.percent is not None:
@@ -469,7 +444,14 @@ async def run_llamacpp_acquisition_jobs_worker(stop_event: asyncio.Event | None 
     logger.info("Starting llama.cpp Acquisition Jobs worker (queue={})", queue_name)
     watcher = asyncio.create_task(_watch_stop())
     try:
-        await sdk.run(handler=_handler, cancel_check=_cancel_check, progress_cb=_progress_cb)
+        await sdk.run(
+            handler=_handler,
+            cancel_check=_cancel_check,
+            progress_cb=_progress_cb,
+            on_completed=_completed,
+            on_completion_rejected=_completed,
+            on_failed=_failed,
+        )
     finally:
         watcher.cancel()
         with contextlib.suppress(asyncio.CancelledError):

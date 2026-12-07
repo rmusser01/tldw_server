@@ -133,7 +133,7 @@ paths:
                 content_selections:
                   type: string
                   format: json
-                  description: Optional JSON object encoded as a string, for example '{"conversation":["conv_123"]}'. Unsupported import content types are rejected.
+                  description: JSON object encoded as a string, for example '{"conversation":["conv_123"]}'. Omit to select all manifest items, or send '{}' to select none. Unsupported import content types are rejected.
                 conflict_resolution:
                   $ref: '#/components/schemas/ConflictResolution'
                 prefix_imported:
@@ -733,6 +733,8 @@ components:
           description: Required for OpenWebUI database imports.
         content_selections:
           type: object
+          nullable: true
+          description: Omit or use null for all manifest items. An empty object selects none.
           additionalProperties:
             type: array
             items:
