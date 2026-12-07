@@ -82,6 +82,7 @@
   - A new Google Drive source keeps its watch token (or a token obtained before listing) as a pending bootstrap position. The worker lists the selected file or folder and its configured descendants before promoting that position to the incremental cursor.
   - OneDrive reads the complete initial Graph delta enumeration, including repeated items and tombstones, and selects the configured subtree by item and parent IDs before downloading content. The final page supplies the replay position. An interrupted scan or transfer leaves the source eligible for another bootstrap. The next sync replays changes from the saved position.
   - Pagination and cursor-based delta sync are used for large sources
+  - During import, the worker compares the strongest marker available on both copies of an item. It checks content hash first, then provider version, then modification time. A difference triggers ingestion. First-seen items and items with no comparable markers are ingested.
 - Error Handling:
   - Consistent HTTP 4xx/5xx; policy evaluation yields 403 with reason; token refresh envelope helpers covered by tests
   - The worker imports PDF text after the parser reports success or a warning with a text result. A completed blank PDF is valid. Extraction errors retain the previous revision and cursor so the failed file can be retried.
