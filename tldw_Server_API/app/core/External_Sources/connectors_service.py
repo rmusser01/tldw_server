@@ -11,6 +11,7 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
 from tldw_Server_API.app.core.DB_Management.Connectors_DB import ensure_connectors_tables
+from tldw_Server_API.app.core.DB_Management.Connectors_DB import fetch_owner_source_health
 from tldw_Server_API.app.core.External_Sources.gmail import GmailConnector
 from tldw_Server_API.app.core.External_Sources.google_drive import GoogleDriveConnector
 from tldw_Server_API.app.core.External_Sources.notion import NotionConnector
@@ -46,6 +47,7 @@ _SYNC_STATE_FIELDS = (
     "sync_mode",
     "cursor",
     "cursor_kind",
+    "bootstrap_cursor",
     "last_bootstrap_at",
     "last_sync_started_at",
     "last_sync_succeeded_at",
@@ -950,6 +952,7 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
         bool(data.get("needs_full_rescan")),
         data.get("active_job_id"),
         data.get("active_job_started_at"),
+        data.get("bootstrap_cursor"),
     ]
     if is_pg:
         row = await db.fetchrow(
@@ -971,10 +974,11 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
                 webhook_metadata,
                 needs_full_rescan,
                 active_job_id,
-                active_job_started_at
+                active_job_started_at,
+                bootstrap_cursor
             ) VALUES (
                 $1, $2, $3, $4, $5, $6, $7, $8,
-                $9, $10, $11, $12, $13, $14, $15, $16, $17
+                $9, $10, $11, $12, $13, $14, $15, $16, $17, $18
             )
             ON CONFLICT (source_id) DO UPDATE SET
                 sync_mode = EXCLUDED.sync_mode,
@@ -989,15 +993,18 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
                 webhook_status = EXCLUDED.webhook_status,
                 webhook_subscription_id = EXCLUDED.webhook_subscription_id,
                 webhook_expires_at = EXCLUDED.webhook_expires_at,
-                webhook_metadata = CASE WHEN $18 THEN EXCLUDED.webhook_metadata
+                webhook_metadata = CASE WHEN $19 THEN EXCLUDED.webhook_metadata
                                         ELSE external_source_sync_state.webhook_metadata END,
                 needs_full_rescan = EXCLUDED.needs_full_rescan,
                 active_job_id = EXCLUDED.active_job_id,
-                active_job_started_at = EXCLUDED.active_job_started_at
+                active_job_started_at = EXCLUDED.active_job_started_at,
+                bootstrap_cursor = CASE WHEN $20 THEN EXCLUDED.bootstrap_cursor
+                                        ELSE external_source_sync_state.bootstrap_cursor END
             RETURNING *
             """,
             *values,
             "webhook_metadata" in updates,
+            "bootstrap_cursor" in updates,
         )
         return _normalize_sync_state_row(row) or {}
 
@@ -1020,8 +1027,9 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
             webhook_metadata,
             needs_full_rescan,
             active_job_id,
-            active_job_started_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            active_job_started_at,
+            bootstrap_cursor
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(source_id) DO UPDATE SET
             sync_mode = excluded.sync_mode,
             cursor = excluded.cursor,
@@ -1039,9 +1047,11 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
                                     ELSE external_source_sync_state.webhook_metadata END,
             needs_full_rescan = excluded.needs_full_rescan,
             active_job_id = excluded.active_job_id,
-            active_job_started_at = excluded.active_job_started_at
+            active_job_started_at = excluded.active_job_started_at,
+            bootstrap_cursor = CASE WHEN ? THEN excluded.bootstrap_cursor
+                                    ELSE external_source_sync_state.bootstrap_cursor END
         """,
-        (*values, "webhook_metadata" in updates),
+        (*values, "webhook_metadata" in updates, "bootstrap_cursor" in updates),
     )
     await getattr(db, "commit", lambda: None)()
     return await get_source_sync_state(db, source_id=source_id) or {}
@@ -2114,11 +2124,11 @@ async def should_ingest_item(
             r = {"version": r[0], "modified_at": r[1], "hash": r[2]}
         except _CONNECTORS_NONCRITICAL_EXCEPTIONS:
             r = dict(r)
-    # Decide using hash > version > modified_at
-    if content_hash and r.get("hash") and content_hash == r.get("hash"):
-        return False
-    if version and r.get("version") and version == r.get("version"):
-        return False
+    # The strongest marker present on both sides decides whether to ingest.
+    if content_hash and r.get("hash"):
+        return content_hash != r["hash"]
+    if version and r.get("version"):
+        return version != r["version"]
     if is_pg and modified_at and isinstance(r.get("modified_at"), datetime):
         try:
             return _naive_utc_timestamp(modified_at) != r["modified_at"]
@@ -2272,6 +2282,15 @@ async def list_sources(db, user_id: int) -> list[dict[str, Any]]:
     )
     rows = await cur.fetchall()
     return [_source_row(r) for r in rows]
+
+
+async def list_sources_with_health(db: Any, user_id: int) -> list[dict[str, Any]]:
+    """Return owner-scoped listing rows with the same normalized values as detail reads."""
+    await _ensure_tables(db)
+    rows = await fetch_owner_source_health(db, user_id, is_postgres=_is_postgres_connection(db))
+    for row in rows:
+        row["needs_full_rescan"] = _normalize_bool(row.get("needs_full_rescan"))
+    return [_source_row(row) for row in rows]
 
 
 async def list_sources_for_scheduler(db) -> list[dict[str, Any]]:

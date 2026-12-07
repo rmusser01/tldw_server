@@ -88,7 +88,7 @@ def test_mcts_ws_schema_and_persistence_match_throttle_cadence(
     )
     db.update_optimization(opt["id"], {"test_case_ids": [case["id"]]})
 
-    async def _fake_props(self, system_so_far, segment_text, k):
+    async def _fake_props(self, system_so_far, segment_text, k, **_kwargs):
         return [f"{system_so_far}\n\nstable-{segment_text}"]
 
     async def _fake_run_single_test(self, *, prompt_id, test_case_id, model_config, metrics=None):
@@ -198,7 +198,7 @@ async def test_mcts_cancellation_mid_run(prompt_studio_dual_backend_db, monkeypa
     )
     db.update_optimization(opt["id"], {"test_case_ids": [case["id"]]})
 
-    async def _fake_props(self, system_so_far, segment_text, k):
+    async def _fake_props(self, system_so_far, segment_text, k, **_kwargs):
         return [f"{system_so_far}\n\nstable-{segment_text}"]
 
     async def _slow_run_single_test(self, *, prompt_id, test_case_id, model_config, metrics=None):
@@ -251,7 +251,7 @@ def test_mcts_final_trace_persisted(prompt_studio_dual_backend_db, monkeypatch):
     )
     db.update_optimization(opt["id"], {"test_case_ids": [case["id"]]})
 
-    async def _fake_props(self, system_so_far, segment_text, k):
+    async def _fake_props(self, system_so_far, segment_text, k, **_kwargs):
         return [f"{system_so_far}\n\nstable-{segment_text}"]
 
     async def _fake_run_single_test(self, *, prompt_id, test_case_id, model_config, metrics=None):
@@ -297,7 +297,7 @@ def test_mcts_without_optional_transport_still_persists_results(
     )
     db.update_optimization(opt["id"], {"test_case_ids": [case["id"]]})
 
-    async def fake_proposals(self, system_so_far, segment_text, k):
+    async def fake_proposals(self, system_so_far, segment_text, k, **_kwargs):
         return [system_so_far]
 
     async def fake_evaluation(self, **kwargs):
