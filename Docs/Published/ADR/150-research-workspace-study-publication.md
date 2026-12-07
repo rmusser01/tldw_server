@@ -1,4 +1,4 @@
-# ADR-097 · Publish Research Studio Study outputs atomically
+# ADR-150 · Publish Research Studio Study outputs atomically
 
 **Status:** Proposed
 **Date:** 2026-11-24

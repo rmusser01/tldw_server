@@ -1,7 +1,7 @@
 # Research Workspace Study publication
 
 - ADR required is yes.
-- ADR path is [ADR-097](../ADR/097-research-workspace-study-publication.md).
+- ADR path is [ADR-150](../ADR/150-research-workspace-study-publication.md).
 - A public creation contract and durable replay receipt establish a new
   persistence boundary. The native Study owner remains authoritative.
 

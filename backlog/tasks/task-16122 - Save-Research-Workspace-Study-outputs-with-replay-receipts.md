@@ -8,7 +8,7 @@ labels:
 - api
 references:
 - Docs/Design/research-workspace-study-publication.md
-- Docs/ADR/097-research-workspace-study-publication.md
+- Docs/ADR/150-research-workspace-study-publication.md
 ---
 
 ## Description
@@ -28,7 +28,7 @@ Let a qualified Research Workspace workflow save generated flashcards or a quiz 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
-ADR required: yes. ADR path: Docs/ADR/097-research-workspace-study-publication.md. Native Study publication adds an authenticated workspace API and durable receipt boundary.
+ADR required: yes. ADR path: Docs/ADR/150-research-workspace-study-publication.md. Native Study publication adds an authenticated workspace API and durable receipt boundary.
 
 The Workspace Study contract publishes a canonical deck with cards or quiz with questions and cites captured, selected source associations. The native owner and its bounded receipt commit together. A matching operation retries against the same scoped owner. A changed request, stale source, moved or deleted owner, or mismatched account fails without another write. Exact native deck reads let Study reopen records outside its first page. SQLite v87 and PostgreSQL v93 install the receipt store after Document Workspace links. Both prior schema variants upgrade in place, and PostgreSQL applies forced owner RLS.
 
