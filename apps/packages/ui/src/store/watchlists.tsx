@@ -32,6 +32,7 @@ interface WatchlistsViewState {
   jobFormEditId: number | null
   runDetailOpen: boolean
   outputPreviewOpen: boolean
+  discoveryChatOpen: boolean
 }
 
 interface WatchlistsViewActions {
@@ -65,6 +66,8 @@ interface WatchlistsViewActions {
   closeRunDetail: () => void
   openOutputPreview: (outputId: number) => void
   closeOutputPreview: () => void
+  openDiscoveryChat: () => void
+  closeDiscoveryChat: () => void
   resetStore: () => void
 }
 
@@ -96,7 +99,8 @@ const initialState: WatchlistsViewState = {
   jobFormOpen: false,
   jobFormEditId: null,
   runDetailOpen: false,
-  outputPreviewOpen: false
+  outputPreviewOpen: false,
+  discoveryChatOpen: false
 }
 
 export const useWatchlistsStore = createWithEqualityFn<WatchlistsViewState & WatchlistsViewActions>()((set) => ({
@@ -139,6 +143,8 @@ export const useWatchlistsStore = createWithEqualityFn<WatchlistsViewState & Wat
   closeRunDetail: () => set({ runDetailOpen: false }),
   openOutputPreview: (outputId) => set({ outputPreviewOpen: true, selectedOutputId: outputId }),
   closeOutputPreview: () => set({ outputPreviewOpen: false }),
+  openDiscoveryChat: () => set({ discoveryChatOpen: true }),
+  closeDiscoveryChat: () => set({ discoveryChatOpen: false }),
   resetStore: () => set(initialState)
 }))
 
