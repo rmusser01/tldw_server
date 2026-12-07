@@ -1,7 +1,7 @@
 ---
 id: TASK-16073
 title: Add Watchlists MCP tool-calling module
-status: To Do
+status: Done
 labels:
 - watchlists
 - mcp
@@ -16,11 +16,11 @@ Expose Watchlists management (watchlists, sources/feeds, groups, tags, scraped i
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Extract shared non-HTTP Watchlists source validation and bounded preview helpers into app/core/Watchlists/ with zero REST regressions
-- [ ] #2 Implement WatchlistsModule in MCP_unified exposing 22 watchlists.* tools with per-user DB isolation, SQLite pool cleanup, and Postgres content-backend support
-- [ ] #3 Enforce ADR-026 tenant egress policy across both RSS and site preview paths, including fetch_site_top_links and allow_network_preview gating
-- [ ] #4 Register watchlists in mcp_modules.yaml (after slides), module_surface.py (write tier), and mcp_tool_categories.yaml
-- [ ] #5 Add unit, integration, and regression tests covering CRUD, bulk create, soft-delete/restore, isolation, egress gating, and Chat ToolExecutor integration
+- [x] #1 Extract shared non-HTTP Watchlists source validation and bounded preview helpers into app/core/Watchlists/ with zero REST regressions
+- [x] #2 Implement WatchlistsModule in MCP_unified exposing 22 watchlists.* tools with per-user DB isolation, SQLite pool cleanup, and Postgres content-backend support
+- [x] #3 Enforce ADR-026 tenant egress policy across both RSS and site preview paths, including fetch_site_top_links and allow_network_preview gating
+- [x] #4 Register watchlists in mcp_modules.yaml (after slides), module_surface.py (write tier), and mcp_tool_categories.yaml
+- [x] #5 Add unit, integration, and regression tests covering CRUD, bulk create, soft-delete/restore, isolation, egress gating, and Chat ToolExecutor integration
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -33,6 +33,7 @@ Implementation plan: Docs/superpowers/plans/2026-12-07-watchlists-mcp-tool-calli
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Implemented WatchlistsModule (22 tools across watchlists, sources/feeds, groups, tags, and scraped items) in MCP_unified with extracted HTTP-free source_validation and source_preview helpers, RSS/Atom feed_title parsing, fail-closed tenant egress in fetch_site_top_links, MCP registration/surface/rate-limit categories, and a JSON-RPC request-id fix in ToolExecutor. Verified with 952 Watchlists+MCP regression tests (plus 63 post-fix targeted tests) and Bandit -ll (0 issues).
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
