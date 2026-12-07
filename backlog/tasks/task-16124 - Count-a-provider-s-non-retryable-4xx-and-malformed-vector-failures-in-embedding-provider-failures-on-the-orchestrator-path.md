@@ -1,5 +1,5 @@
 ---
-id: TASK-15942
+id: TASK-16124
 title: Count a provider's non-retryable 4xx and malformed-vector failures in embedding_provider_failures
   on the orchestrator path
 status: To Do

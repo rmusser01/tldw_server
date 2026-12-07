@@ -507,7 +507,7 @@ def test_orchestrator_counts_a_fallback_skipped_for_credentials_but_not_its_fail
         json={"model": "text-embedding-3-small", "input": "fallback has no key"},
     )
 
-    assert response.status_code >= 500  # nosec B101
+    assert response.status_code == 503  # nosec B101
     assert calls == ["openai", "huggingface"]  # nosec B101
     assert _counter_value(admin_client, "fallbacks", **fallback) == fallbacks_before + 1  # nosec B101
     assert _counter_value(admin_client, "provider_failures", provider="huggingface") == failures_before  # nosec B101
@@ -589,3 +589,28 @@ def test_post_embeddings_fails_closed_when_the_override_store_is_unhealthy(admin
         "message": "Provider credential storage is temporarily unavailable.",
     }
     assert calls == []  # nosec B101
+
+
+@pytest.mark.unit
+def test_orchestrator_metric_errors_do_not_abort_fallback_or_token_inputs(admin_client, monkeypatch):
+    from fastapi import HTTPException
+
+    import tldw_Server_API.app.api.v1.utils.embeddings_requests as emb_requests
+
+    class BrokenCounter:
+        def labels(self, **_kwargs):
+            raise RuntimeError("prometheus registry unavailable")
+
+    calls = _openai_then_huggingface(monkeypatch, HTTPException(status_code=503, detail="openai down"))
+    monkeypatch.setattr(emb_requests, "embedding_fallbacks_total", BrokenCounter())
+    monkeypatch.setattr(emb_requests, "embedding_provider_failures", BrokenCounter())
+    monkeypatch.setattr(emb_requests, "embedding_token_inputs_total", BrokenCounter())
+
+    response = admin_client.post(
+        "/api/v1/embeddings",
+        json={"model": "text-embedding-3-small", "input": [101, 102, 103]},
+    )
+
+    assert response.status_code == 200  # nosec B101
+    assert response.headers["X-Embeddings-Fallback-From"] == "openai"  # nosec B101
+    assert calls == ["openai", "huggingface"]  # nosec B101
