@@ -580,11 +580,14 @@ async def test_run_ephemeral_cleanup_loop_stops_delete_batch_after_stop_request(
     marked: list[str] = []
 
     class _FakeDB:
-        def list_expired_ephemeral_collections(self) -> list[str]:
+        def list_expired_ephemeral_collections(self, *, user_id: str) -> list[str]:
+            assert user_id == "11"
             return ["expired-a", "expired-b"]
 
-        def mark_ephemeral_deleted(self, collection_name: str) -> None:
+        def mark_ephemeral_deleted(self, collection_name: str, *, user_id: str) -> bool:
+            assert user_id == "11"
             marked.append(collection_name)
+            return True
 
     class _FakeAdapter:
         def initialize(self) -> None:
@@ -622,6 +625,36 @@ async def test_start_ephemeral_cleanup_worker_skips_when_disabled() -> None:
     )
 
     assert task is None
+
+
+@pytest.mark.asyncio
+async def test_worker_uses_authnz_owners_on_shared_registry_with_no_local_files(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.AuthNZ import settings as auth_settings
+    from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
+
+    worker = _import_startup_cleanup_workers()
+    stop = asyncio.Event()
+    registry_owners = []
+    def list_expired(*, user_id):
+        registry_owners.append(user_id)
+        return []
+
+    monkeypatch.setattr(auth_settings, "get_settings", lambda: SimpleNamespace(AUTH_MODE="multi_user"))
+    owner_repo = SimpleNamespace(list_owner_ids_page=AsyncMock(return_value=[{"id": 12}, {"id": 7}]))
+    monkeypatch.setattr(AuthnzUsersRepo, "from_pool", AsyncMock(return_value=owner_repo))
+    registry = SimpleNamespace(list_expired_ephemeral_collections=list_expired)
+    monkeypatch.setattr(worker, "_get_shared_evaluations_db", lambda: registry)
+    monkeypatch.setattr(worker, "_get_evaluations_db_path", lambda _: pytest.fail("local path for shared database"))
+    monkeypatch.setattr(worker, "_create_vector_store_adapter", lambda *_: pytest.fail("adapter for empty store"))
+
+    async def finish_tick(_event, _delay):
+        stop.set()
+
+    monkeypatch.setattr(worker, "_sleep_or_stop", finish_tick)
+    await worker._run_ephemeral_cleanup_loop({"EPHEMERAL_CLEANUP_INTERVAL_SEC": 5}, stop_event=stop)
+    assert registry_owners == ["12", "7"]
 
 
 @pytest.mark.asyncio

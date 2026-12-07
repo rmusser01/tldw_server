@@ -36,6 +36,9 @@ test.describe('VN asset packs smoke', () => {
     await page.route(/\/api\/v1\/persona\/profiles(?:\?.*)?$/, async (route) => {
       await fulfillJson(route, 200, [{ id: 'smoke-profile', name: 'Smoke profile' }]);
     });
+    await page.route(/\/api\/v1\/users\/me\/profile(?:\?.*)?$/, async (route) => {
+      await fulfillJson(route, 200, { user: { id: 1, is_active: true } });
+    });
 
     await page.route(/\/api\/v1\/vn\/vn-assets(?:\/.*)?$/, async (route) => {
       const request = route.request();
@@ -67,6 +70,7 @@ test.describe('VN asset packs smoke', () => {
         const body = request.postDataJSON() as Record<string, unknown>;
         const created = {
           id: 1,
+          owner_user_id: 1,
           title: body.title,
           primary_character_id: body.primary_character_id,
           planned_output_count: 0,
@@ -329,17 +333,21 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
   test(`VN generation retries a failed slot and refreshes progress at ${viewport.width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport);
     await seedAuth(page);
-    const requests: Array<Record<string, unknown>> = [];
+    const requests: Array<VNPendingCommand['request']> = [];
     let retried = false;
+    let failedSourceBatchId = 1;
     const slot = {
       id: 12, pack_id: 7, slot_key: 'sprite_neutral', asset_type: 'sprite',
       variant_count: 1, status: 'failed', last_error: 'image_backend_unavailable',
     };
+    await page.route(/\/api\/v1\/users\/me\/profile(?:\?.*)?$/, async (route) => {
+      await fulfillJson(route, 200, { user: { id: 1, is_active: true } });
+    });
     await page.route(/\/api\/v1\/vn\/vn-assets(?:\/.*)?$/, async (route) => {
       const path = new URL(route.request().url()).pathname.replace('/api/v1/vn/vn-assets', '');
       if (path === '/starter-matrices') return fulfillJson(route, 200, { matrices: [] });
       if (path === '/packs') return fulfillJson(route, 200, [
-        { id: 7, title: 'Recovery pack', primary_character_id: 42, status: 'draft' },
+        { id: 7, owner_user_id: 1, title: 'Recovery pack', primary_character_id: 42, status: 'draft' },
       ]);
       if (path === '/packs/7/slots') return fulfillJson(route, 200, [
         retried ? { ...slot, status: 'reviewing', last_error: null } : slot,
@@ -357,13 +365,16 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
       });
       if (path === '/packs/7/generation') return fulfillJson(route, 200, {
         status: retried ? 'completed' : 'failed',
-        failed_count: retried ? 0 : 1, completed_count: retried ? 1 : 0,
+        batch_id: retried ? 3 : failedSourceBatchId,
+        failed_count: retried ? 0 : failedSourceBatchId, completed_count: retried ? 1 : 0,
+        failed_slot_batch_ids: retried ? {} : { 12: failedSourceBatchId },
+        failed_slot_recipe_available: retried ? {} : { 12: true },
       });
       if (path === '/packs/7/slots/12/retry') {
         requests.push(route.request().postDataJSON());
         if (requests.length === 1) return route.abort('failed');
         retried = true;
-        return fulfillJson(route, 202, { status: 'queued', batch_id: 2 });
+        return fulfillJson(route, 202, { status: 'queued', batch_id: 3 });
       }
       return fulfillJson(route, 404, { detail: 'Unexpected VN test request' });
     });
@@ -375,12 +386,18 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     await page.screenshot({ path: testInfo.outputPath('generation-failure.png'), fullPage: true });
     await retry.click();
     await expect.poll(() => requests.length).toBe(1);
+    expect(requests[0]).toEqual({ idempotency_key: expect.any(String), source_batch_id: 1 });
     await expect(retry).toBeDisabled();
     const recover = page.getByRole('button', { name: 'Recover pending request' });
     await expect(recover).toBeEnabled();
+    // Another batch for this slot can fail while the original request is unresolved.
+    failedSourceBatchId = 2;
+    await page.reload();
+    await expect(recover).toBeEnabled();
+    await expect(page.locator('dt').filter({ hasText: /^Failed$/ }).locator('..').locator('dd')).toHaveText('2');
+    expect(requests).toHaveLength(1);
     await recover.click();
     await expect.poll(() => requests.length).toBe(2);
-    expect(requests[0].idempotency_key).toEqual(expect.any(String));
     expect(requests[1]).toEqual(requests[0]);
     await expect(page.getByRole('status', { name: 'Generation status' })).toHaveText('completed');
     await expect(retry).toHaveCount(0);

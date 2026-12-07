@@ -34,6 +34,90 @@ def _client_with_service(service):
     return TestClient(app)
 
 
+@pytest.fixture
+def local_discovery_search(tmp_path):
+    from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
+    from tldw_Server_API.app.core.Research.discovery.adapters import CrossrefDiscoveryAdapter, OpenAlexDiscoveryAdapter
+    from tldw_Server_API.app.core.Research.discovery.catalog import default_source_catalog
+    from tldw_Server_API.app.core.Research.discovery.oa import ResearchOAResolver
+    from tldw_Server_API.app.core.Research.discovery.router import ResearchSourceRouter
+    from tldw_Server_API.app.core.Research.discovery.service import ResearchDiscoveryService
+
+    shared = "10.1000/shared"
+    alpha = {"title": "Catalog A", "doi": shared, "rank": "1", "pdf_url": "https://openalex.example/paper.pdf"}
+    other = {
+        "title": "Second in A", "doi": "10.1000/second", "source_rank": 2,
+        "pdf_url": "https://openalex.example/second.pdf",
+    }
+    unranked = {"title": "Unranked in A", "doi": "10.1000/unranked"}
+    beta = {"title": "Catalog B", "doi": shared, "source_rank": 1, "pdf_url": "https://crossref.example/paper.pdf"}
+    beta_only = {"title": "Provider B result with a longer title", "doi": "10.1000/beta", "rank": 1}
+    # Duplicate hits from this provider have one physical candidate identity.
+    records_a = [alpha, other, unranked, alpha.copy()]
+    records_b = [beta, beta_only]
+    catalog = default_source_catalog()
+    router = ResearchSourceRouter(
+        catalog=catalog,
+        adapters={
+            "openalex": OpenAlexDiscoveryAdapter(search_fn=lambda *_a, **_kw: (records_a, len(records_a), None)),
+            "crossref": CrossrefDiscoveryAdapter(search_fn=lambda *_a, **_kw: (records_b, len(records_b), None)),
+        },
+    )
+
+    def resolve(doi):
+        if doi == shared:
+            return "https://repository.example/paper.pdf", None
+        return None, "No open copy available"
+
+    db = ResearchSessionsDB(tmp_path / "discovery.db")
+    service = ResearchDiscoveryService(
+        catalog=catalog, router=router, snapshot_db=db, oa_resolver=ResearchOAResolver(resolve)
+    )
+    with _client_with_service(service) as client:
+        response = client.post(
+            "/api/v1/research/discovery/search",
+            json={"query": "catalog ranking", "source_ids": ["crossref", "openalex"], "per_source_limit": 8},
+        )
+        response.raise_for_status()
+        payload = response.json()
+        snapshot = db.get_discovery_snapshot(payload["discovery_id"], owner_user_id="1")
+        assert snapshot.response_json["results"] == payload["results"]  # nosec B101
+        yield payload["results"]
+
+
+def test_mounted_search_and_snapshot_retain_provider_local_ranks(local_discovery_search):
+    by_doi = {item["doi"]: item for item in local_discovery_search}
+    shared = by_doi["10.1000/shared"]
+    assert shared["primary_source_id"] == "openalex"  # nosec B101
+    assert "source_rank" not in shared["safe_metadata"]  # nosec B101
+    assert [(p["source_id"], p["source_rank"]) for p in shared["merged_provenance"]] == [  # nosec B101
+        ("openalex", 1), ("openalex", 1), ("crossref", 1)
+    ]
+    assert by_doi["10.1000/second"]["merged_provenance"][0]["source_rank"] == 2  # nosec B101
+    assert by_doi["10.1000/unranked"]["merged_provenance"][0]["source_rank"] is None  # nosec B101
+    assert [item["ranking_signals"]["primary_source_priority"] for item in local_discovery_search] == [  # nosec B101
+        10, 10, 10, 30
+    ]
+
+
+def test_mounted_candidate_order_recommendation_and_warnings_survive_snapshot(local_discovery_search):
+    by_doi = {item["doi"]: item for item in local_discovery_search}
+    shared = by_doi["10.1000/shared"]
+    candidates = shared["oa_candidates"]
+    assert len({item["candidate_id"] for item in candidates}) == 3  # nosec B101
+    assert [item["rank"] for item in candidates] == [1, 2, 3]  # nosec B101
+    assert {item["provider"] for item in candidates[:2]} == {"openalex", "crossref"}  # nosec B101
+    assert candidates[-1]["provider"] == "unpaywall"  # nosec B101
+    assert shared["recommended_candidate_id"] == candidates[0]["candidate_id"]  # nosec B101
+    stable, warning = by_doi["10.1000/second"]["oa_candidates"]
+    assert (stable["rank"], warning["rank"], warning["safe_url"]) == (1, 2, None)  # nosec B101
+    assert by_doi["10.1000/second"]["recommended_candidate_id"] == stable["candidate_id"]  # nosec B101
+    warning_result = by_doi["10.1000/unranked"]
+    warning, = warning_result["oa_candidates"]
+    assert (warning["rank"], warning["provider"], warning["safe_url"]) == (1, "unpaywall", None)  # nosec B101
+    assert warning["warnings"] and warning_result["recommended_candidate_id"] is None  # nosec B101
+
+
 def _discovery_response() -> DiscoverySearchResponse:
     return DiscoverySearchResponse(
         discovery_id="rd_test",
