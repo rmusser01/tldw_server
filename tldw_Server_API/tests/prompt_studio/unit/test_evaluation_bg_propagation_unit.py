@@ -1428,6 +1428,16 @@ class _SnapshotDb:
 
     def __init__(self) -> None:
         self.connection = _SnapshotConnection()
+        # The repository returns JSON columns decoded.
+        self.evaluation = {
+            "id": 17,
+            "uuid": "00000000-0000-0000-0000-000000000017",
+            "project_id": 1,
+            "prompt_id": 1,
+            "status": "running",
+            "test_case_ids": [1],
+            "model_configs": [{"model_name": "model-a"}],
+        }
 
     def get_connection(self) -> _SnapshotConnection:
         return self.connection
@@ -1456,21 +1466,15 @@ class _SnapshotDb:
         return [{"id": 1, "inputs": {}, "expected_outputs": {}}]
 
     def get_evaluation(self, _evaluation_id: int) -> dict[str, Any]:
-        # The repository returns JSON columns decoded.
-        return {
-            "id": 17,
-            "uuid": "00000000-0000-0000-0000-000000000017",
-            "project_id": 1,
-            "prompt_id": 1,
-            "test_case_ids": [1],
-            "model_configs": [{"model_name": "model-a"}],
-        }
+        return dict(self.evaluation)
 
-    def create_evaluation(self, **_kwargs: Any) -> dict[str, Any]:
-        return {"id": 17, "uuid": "00000000-0000-0000-0000-000000000017"}
+    def create_evaluation(self, **fields: Any) -> dict[str, Any]:
+        self.evaluation.update(fields)
+        return dict(self.evaluation)
 
-    def update_evaluation(self, _evaluation_id: int, _updates: dict[str, Any]) -> None:
-        return None
+    def update_evaluation(self, _evaluation_id: int, updates: dict[str, Any]) -> dict[str, Any]:
+        self.evaluation.update(updates)
+        return dict(self.evaluation)
 
     def cancel_evaluation_if_active(self, _evaluation_id: int, _message: str) -> bool:
         return True

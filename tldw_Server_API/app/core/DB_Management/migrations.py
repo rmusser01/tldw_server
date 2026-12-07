@@ -12,6 +12,8 @@ from typing import Callable, Optional
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import check_migration_lock_ownership
+
 
 class Migration:
     """Represents a single database migration."""
@@ -92,12 +94,13 @@ class MigrationManager:
         current_version = self.get_current_version()
         return [m for m in self.migrations if m.version > current_version]
 
-    def migrate(self, target_version: Optional[int] = None) -> None:
+    def migrate(self, target_version: Optional[int] = None, *, concurrent_writers: bool = False) -> None:
         """
         Apply migrations up to target version.
 
         Args:
             target_version: Version to migrate to (None = latest)
+            concurrent_writers: Recheck versions under the SQLite write lock for concurrent callers.
         """
         current_version = self.get_current_version()
 
@@ -124,12 +127,23 @@ class MigrationManager:
                     try:
                         # Begin transaction for each migration
                         logger.info(f"MigrationManager.migrate: BEGIN v={migration.version} name='{migration.name}'")
-                        conn.execute("BEGIN")
+                        check_migration_lock_ownership()
+                        conn.execute("BEGIN IMMEDIATE" if concurrent_writers else "BEGIN")
+                        if concurrent_writers:
+                            # Another request may have migrated this database after
+                            # our fast version check. Recheck under the writer lock.
+                            current_version = conn.execute(
+                                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations"
+                            ).fetchone()[0]
+                            if migration.version <= current_version:
+                                conn.commit()
+                                continue
 
                         # Apply migration
                         migration.apply(conn)
 
                         # Record migration
+                        check_migration_lock_ownership()
                         conn.execute("""
                             INSERT INTO schema_migrations (version, name, applied_at)
                             VALUES (?, ?, ?)
@@ -324,16 +338,10 @@ def migrate_evaluations_database(db_path: Optional[Path] = None) -> None:
     # Ensure directory exists
     db_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Create migration manager with the specific path
-    manager = MigrationManager(db_path)
+    manager = create_evaluations_migrations(db_path)
 
-    # Add all migrations
-    migrations = create_evaluations_migrations(db_path)
-    for migration in migrations.migrations:
-        manager.add_migration(migration)
-
-    # Apply pending migrations
-    manager.migrate()
+    # Benchmark requests can initialize the same per-user database concurrently.
+    manager.migrate(concurrent_writers=True)
 
     logger.info(f"Evaluations database at version {manager.get_current_version()}")
 

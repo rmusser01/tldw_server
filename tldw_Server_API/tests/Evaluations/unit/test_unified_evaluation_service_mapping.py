@@ -241,6 +241,7 @@ async def test_rag_evaluation_never_sends_resolved_llm_key_to_embeddings(
         raise AssertionError("resolved LLM key reached the embedding path")
 
     monkeypatch.setattr(rag_evaluator, "create_embedding", forbidden_embedding)
+    monkeypatch.setattr(rag_evaluator, "create_embeddings_batch", forbidden_embedding)
 
     llm_calls: list[dict[str, Any]] = []
 

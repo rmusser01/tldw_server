@@ -35,6 +35,38 @@ class MockDocument:
             self.metadata = {}
 
 
+@pytest.mark.parametrize(
+    ("query", "references", "expected"),
+    [
+        (
+            "1999, (2024), 1999. item 199900 / sku2024 / 2024_id / 20",
+            ["1999", "2024", "1999"],
+            "[time], ([time]), [time]. item 199900 / sku2024 / 2024_id / 20",
+        ),
+        (
+            "march, today and last week; marching todayish",
+            ["march", "today", "last week"],
+            "[time], [time] and [time]; marching todayish",
+        ),
+        (
+            'search "id" in 1999; id2024',
+            ["1999"],
+            'search "[entity]" in [time]; id2024',
+        ),
+        (
+            "search Acme in 1999; part Acme2024",
+            ["1999"],
+            "search [entity] in [time]; part Acme2024",
+        ),
+    ],
+)
+def test_generalization_changes_only_recognized_time_spans(query, references, expected):
+    rewriter = QueryRewriter()
+    assert rewriter.analyzer.analyze_query(query).temporal_refs == references
+    rewrite, = rewriter.rewrite_query(query, strategies=["generalize"])
+    assert rewrite.rewritten_query == expected
+
+
 class TestQueryRewriterImproveForRetrieval:
     """Tests for the improve_for_retrieval strategy."""
 

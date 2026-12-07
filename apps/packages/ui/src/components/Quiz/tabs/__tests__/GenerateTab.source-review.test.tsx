@@ -6,6 +6,7 @@ import {
   listFlashcards
 } from "@/services/flashcards"
 import { tldwClient } from "@/services/tldw"
+import { expectInsideDesignSystemAlert } from "@/test-utils/designSystemAlert"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { render, screen, waitFor } from "@testing-library/react"
 import React from "react"
@@ -153,6 +154,9 @@ describe("GenerateTab source-review handoff", () => {
       error: null
     })
 
+    const summary = expectInsideDesignSystemAlert("Scheduled review sources loaded")
+    expect(summary).toHaveAttribute("role", "alert")
+    expect(summary).toHaveTextContent("Neuro review")
     await waitFor(() => {
       expect(screen.getAllByText("2 sources selected").length).toBeGreaterThan(
         0
@@ -202,12 +206,13 @@ describe("GenerateTab source-review handoff", () => {
     ).toHaveTextContent("Figure snapshot retained for grounding.")
   })
 
-  it("shows a recoverable message when the token cannot be loaded", () => {
-    renderGenerateTab({ payload: null, error: "expired_or_missing" })
+  it.each([
+    ["expired_or_missing", /expired or is unavailable/],
+    ["missing_token", /source review link is incomplete/]
+  ] as const)("shows a recoverable warning for %s", (error, text) => {
+    renderGenerateTab({ payload: null, error })
 
-    expect(
-      screen.getByTestId("generate-source-review-handoff-error")
-    ).toHaveTextContent("expired or is unavailable")
+    expect(expectInsideDesignSystemAlert(text)).toHaveAttribute("role", "alert")
     expect(
       screen.getByRole("button", { name: /Generate Quiz/i })
     ).toBeDisabled()

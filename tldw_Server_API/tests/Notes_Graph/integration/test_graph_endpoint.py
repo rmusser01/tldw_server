@@ -355,28 +355,89 @@ def test_empty_graph(client_and_db):
     assert data["truncated"] is False
 
 
-def test_cursor_pagination_returns_more(client_and_db):
-    """When max_nodes truncates, response has has_more=True and a cursor string."""
+@pytest.mark.parametrize("route", ["graph", "neighbors"])
+def test_cursor_pages_cover_each_neighbor_once(client_and_db, route):
     client, db = client_and_db
-    h = _headers()
-    center = _create_note(client, "Center", "center content")
-    # Create enough neighbors to trigger truncation at max_nodes=3
-    neighbors = []
-    for i in range(5):
-        nid = _create_note(client, f"N{i}", f"content {i}")
-        neighbors.append(nid)
-        client.post(f"/api/v1/notes/{center}/links", json={"to_note_id": nid}, headers=h)
+    center = _create_note(client, "Center")
+    neighbors = {_create_note(client, f"N{i}") for i in range(5)}
+    headers = _headers()
+    for neighbor in neighbors:
+        link = client.post(f"/api/v1/notes/{center}/links", json={"to_note_id": neighbor}, headers=headers)
+        assert link.status_code == 200, link.text
 
-    resp = client.get(
-        f"/api/v1/notes/graph?center_note_id={center}&radius=1&max_nodes=3",
-        headers=h,
-    )
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data["truncated"] is True
-    assert data["has_more"] is True
-    assert data["cursor"] is not None
-    assert len(data["cursor"]) > 0
+    path = "/api/v1/notes/graph" if route == "graph" else f"/api/v1/notes/{center}/neighbors"
+    params = {"edge_types": "manual", "max_nodes": 3}
+    if route == "graph":
+        params["center_note_id"] = center
+    seen = set()
+    cursors = set()
+    for _ in range(len(neighbors)):
+        response = client.get(path, params=params, headers=headers)
+        assert response.status_code == 200, response.text
+        page = response.json()
+        note_ids = {node["id"] for node in page["nodes"]}
+        assert center in note_ids
+        added = note_ids - {center}
+        assert added and added.isdisjoint(seen)
+        seen.update(added)
+        if not page["has_more"]:
+            assert page["cursor"] is None
+            break
+        assert page["cursor"] and page["cursor"] not in cursors
+        cursors.add(page["cursor"])
+        params["cursor"] = page["cursor"]
+    else:
+        pytest.fail("The graph cursor did not reach a terminal page")
+    assert seen == neighbors
+    for invalid in ("invalid-cursor", next(iter(cursors))):
+        response = client.get(path, params={**params, "max_nodes": 2, "cursor": invalid}, headers=headers)
+        assert response.status_code == 400, response.text
+
+
+@pytest.mark.parametrize("route", ["graph", "neighbors"])
+@pytest.mark.parametrize("graph_format", ["default", "cytoscape"])
+def test_graph_metadata_describes_only_returned_edges(client_and_db, route, graph_format):
+    client, db = client_and_db
+    character_id = db.add_character_card({"name": "Source character"})
+    conversation = db.add_conversation({
+        "character_id": character_id, "title": "Source", "source": "book", "external_ref": "one",
+    })
+    center = db.add_note("Sourced note", "body", conversation_id=conversation)
+    tag_id = db.add_keyword("topic")
+    db.link_note_to_keyword(center, tag_id)
+    neighbor = _create_note(client, "Neighbor")
+    headers = _headers()
+    link = client.post(f"/api/v1/notes/{center}/links", json={"to_note_id": neighbor}, headers=headers)
+    assert link.status_code == 200, link.text
+
+    path = "/api/v1/notes/graph" if route == "graph" else f"/api/v1/notes/{center}/neighbors"
+    params = {"format": graph_format, "edge_types": "manual,tag_membership,source_membership"}
+    if route == "graph":
+        params["center_note_id"] = center
+    for limits in ({}, {"max_edges": 0}, {"max_edges": 1}, {"max_nodes": 2}, {"max_degree": 1}):
+        response = client.get(path, params={**params, **limits}, headers=headers)
+        assert response.status_code == 200, response.text
+        data = response.json()
+        if graph_format == "cytoscape":
+            nodes = [row["data"] for row in data["elements"]["nodes"]]
+            edges = [row["data"] for row in data["elements"]["edges"]]
+        else:
+            nodes, edges = data["nodes"], data["edges"]
+        if limits:
+            assert data["truncated"]
+            assert limits.keys() <= set(data["truncated_by"])
+        else:
+            assert {edge["type"] for edge in edges} == {"manual", "source_membership", "tag_membership"}
+        if "max_edges" in limits:
+            assert len(edges) == data["limits"]["max_edges"] == limits["max_edges"]
+        for node in nodes:
+            identifier = node["id"]
+            assert node["degree"] == sum((e["source"] == identifier) + (e["target"] == identifier) for e in edges)
+            if node["type"] == "note":
+                tags = [e for e in edges if e["source"] == identifier and e["type"] == "tag_membership"]
+                sources = [e["target"] for e in edges if e["source"] == identifier and e["type"] == "source_membership"]
+                assert node.get("tag_count") == (len(tags) or None)
+                assert node.get("primary_source_id") == (sources[0] if sources else None)
 
 
 def test_invalid_edge_type_returns_400(client_and_db):

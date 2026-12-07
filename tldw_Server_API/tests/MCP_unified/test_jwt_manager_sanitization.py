@@ -46,7 +46,7 @@ def test_verify_token_sanitizes_invalid_token_exception_log(monkeypatch: pytest.
     logger = _LoggerStub()
     manager = JWTManager.__new__(JWTManager)
     manager.config = SimpleNamespace(jwt_algorithm="HS256")
-    manager._revoked_tokens = set()
+    manager._revoked_tokens = {}
 
     def _raise_leaky_decode(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
         raise JWTError("invalid token raw.jwt.secret from /private/mcp/tokens.db")

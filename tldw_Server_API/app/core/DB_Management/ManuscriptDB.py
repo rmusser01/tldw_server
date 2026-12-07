@@ -32,6 +32,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (  # noqa: E40
     CharactersRAGDB,
     ConflictError,
     InputError,
+    NotFoundError,
 )
 from tldw_Server_API.app.core.Writing.manuscript_annotations import (  # noqa: E402
     VALID_ANNOTATION_CATEGORIES,
@@ -309,7 +310,7 @@ class ManuscriptDBHelper:
                     version_number INTEGER NOT NULL,
                     label TEXT,
                     payload_json TEXT NOT NULL,
-                    created_at DATETIME NOT NULL,
+                    created_at TIMESTAMP NOT NULL,
                     client_id TEXT NOT NULL DEFAULT 'unknown',
                     UNIQUE(entity_type, entity_id, version_number)
                 )
@@ -564,10 +565,12 @@ class ManuscriptDBHelper:
         entity_id: str,
         expected_project_id: str,
         label: str = "entity",
+        *,
+        missing_error: type[Exception] = InputError,
     ) -> None:
         """Verify an entity belongs to the expected project.
 
-        Raises :class:`InputError` on missing row, :class:`ConflictError` on mismatch.
+        Raises the caller's missing-target error on an absent row and ConflictError on mismatch.
         """
         if table not in self._PROJECT_CHECK_TABLES:
             raise InputError(f"Internal error: unknown table '{table}'")
@@ -577,7 +580,7 @@ class ManuscriptDBHelper:
             (entity_id,),
         ).fetchone()
         if row is None:
-            raise InputError(f"{label} '{entity_id}' not found or deleted")
+            raise missing_error(f"{label} '{entity_id}' not found or deleted")
         if row["project_id"] != expected_project_id:
             raise ConflictError(f"{label} '{entity_id}' belongs to a different project")
 
@@ -1841,7 +1844,7 @@ class ManuscriptDBHelper:
                 (normalized_type, entity_id, version_number),
             ).fetchone()
         if row is None:
-            raise InputError("manuscript version not found")
+            raise NotFoundError("manuscript version not found")
         return self._version_row_to_dict(row)
 
     def restore_version(
@@ -2238,17 +2241,28 @@ class ManuscriptDBHelper:
             if project_id is not None:
                 self._assert_active_project(conn, project_id)
             current_rows: list[dict[str, Any]] = []
+            next_versions: dict[str, int] = {}
             for item in items:
                 row = conn.execute(
                     f"SELECT * FROM {table} WHERE id = ? AND deleted = 0",  # nosec B608
                     (item["id"],),
                 ).fetchone()
                 if row is None:
-                    raise ValueError(f"{entity_type} {item['id']!r} not found")
+                    raise NotFoundError(f"{entity_type} {item['id']!r} not found")
                 if project_id is not None and row["project_id"] != project_id:
-                    raise ValueError(
-                        f"{entity_type} {item['id']!r} does not belong to project {project_id!r}"
+                    raise ConflictError(
+                        f"{entity_type.title()} belongs to a different project",
+                        entity=table,
+                        entity_id=item["id"],
                     )
+                current_version = next_versions.get(item["id"], row["version"])
+                if item.get("version") is not None and item["version"] != current_version:
+                    raise ConflictError(
+                        f"{entity_type.title()} reorder failed (version conflict).",
+                        entity=table,
+                        entity_id=item["id"],
+                    )
+                next_versions[item["id"]] = current_version + 1
                 if (
                     entity_type == "chapter"
                     and "part_id" in item
@@ -2261,20 +2275,9 @@ class ManuscriptDBHelper:
                         item["part_id"],
                         effective_project_id,
                         "part",
+                        missing_error=NotFoundError,
                     )
                 current_rows.append(dict(row))
-
-            if entity_type == "chapter":
-                for item, row in zip(items, current_rows, strict=True):
-                    if "part_id" not in item or item["part_id"] is None:
-                        continue
-                    self._assert_same_project(
-                        conn,
-                        "manuscript_parts",
-                        item["part_id"],
-                        row["project_id"],
-                        "part",
-                    )
 
             stale_project_ids: set[str] = set()
             stale_chapter_ids: set[str] = set()
@@ -2302,7 +2305,9 @@ class ManuscriptDBHelper:
                         (sort_order, now, item_id) + version_params,
                     )
 
-                if expected_version is not None and cur.rowcount == 0:
+                if cur.rowcount == 0:
+                    if expected_version is None:
+                        raise NotFoundError(f"{entity_type} {item_id!r} not found")
                     raise ConflictError(
                         f"{entity_type.title()} {item_id!r} reorder failed "
                         f"(version conflict or not found).",
@@ -3613,10 +3618,10 @@ class ManuscriptDBHelper:
                   FROM manuscript_ai_analyses
                  WHERE project_id = ?
                    AND deleted = 0
-                   AND (? = 1 OR stale = 0)
-                   AND (? IS NULL OR scope_type = ?)
-                   AND (? IS NULL OR scope_id = ?)
-                   AND (? IS NULL OR analysis_type = ?)
+                   AND (? OR stale = FALSE)
+                   AND (CAST(? AS TEXT) IS NULL OR scope_type = ?)
+                   AND (CAST(? AS TEXT) IS NULL OR scope_id = ?)
+                   AND (CAST(? AS TEXT) IS NULL OR analysis_type = ?)
                    AND (
                         scope_type = 'project'
                         OR (
@@ -3658,7 +3663,7 @@ class ManuscriptDBHelper:
                 """,
                 (
                     project_id,
-                    1 if include_stale else 0,
+                    include_stale,
                     scope_type,
                     scope_type,
                     scope_id,
@@ -3679,23 +3684,16 @@ class ManuscriptDBHelper:
 
         Returns the count of rows updated.
         """
-        now = self._now()
         with self.db.transaction() as conn:
-            cur = conn.execute(
-                "UPDATE manuscript_ai_analyses "
-                "SET stale = 1, last_modified = ?, version = version + 1, client_id = ? "
-                "WHERE scope_type = ? AND scope_id = ? AND stale = 0 AND deleted = 0",
-                (now, self._client_id, scope_type, scope_id),
-            )
-            return cur.rowcount
+            return self._mark_analyses_stale_in_txn(conn, scope_type, scope_id)
 
     def _mark_analyses_stale_in_txn(self, conn: Any, scope_type: str, scope_id: str) -> int:
         """Mark analyses stale within an existing transaction (no new txn opened)."""
         now = self._now()
         cur = conn.execute(
             "UPDATE manuscript_ai_analyses "
-            "SET stale = 1, last_modified = ?, version = version + 1, client_id = ? "
-            "WHERE scope_type = ? AND scope_id = ? AND stale = 0 AND deleted = 0",
+            "SET stale = TRUE, last_modified = ?, version = version + 1, client_id = ? "
+            "WHERE scope_type = ? AND scope_id = ? AND stale = FALSE AND deleted = 0",
             (now, self._client_id, scope_type, scope_id),
         )
         return cur.rowcount

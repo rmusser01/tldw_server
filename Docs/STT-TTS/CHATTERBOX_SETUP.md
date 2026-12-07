@@ -217,6 +217,7 @@ Notes:
 - `target_voice_id` resolves a stored custom voice for the authenticated user; do not send both `target_voice` and `target_voice_id`.
 - Supported output `response_format` values are `wav`, `mp3`, `flac`, `opus`, `aac`, and `pcm`; unsupported output formats return HTTP 400.
 - Source and target uploads are capped at 50 MiB each.
+- Cancelling an upload removes its partial recording. If conversion has already started, the server keeps the private inputs until the native model call and the response stream finish using them, then removes them even if the client disconnected.
 - Virtual keys can grant this route with the `audio.voice_conversion` privilege scope.
 
 Multilingual synthesis:

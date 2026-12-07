@@ -143,7 +143,7 @@ class Worker:
 
                 if success:
                     self.tasks_processed += 1
-                else:
+                elif success is False:
                     self.tasks_failed += 1
 
                 self.current_task = None
@@ -170,7 +170,7 @@ class Worker:
             logger.error(f"Failed to dequeue task: {e}")
             return None
 
-    async def _process_task(self, task: Task) -> bool:
+    async def _process_task(self, task: Task) -> Optional[bool]:
         """
         Process a single task.
 
@@ -178,26 +178,25 @@ class Worker:
             task: Task to process
 
         Returns:
-            True if successful
+            True for accepted success, False for accepted failure, None if the lease was lost.
         """
         logger.info(f"Worker {self.worker_id} processing task {task.id}")
 
         # Initialize lease task to None for proper cleanup
         lease_task = None
+        lease_id = task.lease_id
+        timeout = task.timeout or self.config.default_task_timeout
 
         try:
             # Start lease renewal
             lease_service = LeaseService(self.backend, self.config.lease_duration_seconds)
             lease_task = await lease_service.auto_renew(
-                task.id, task.lease_id, self.config.lease_renewal_interval
+                task.id, lease_id, self.config.lease_renewal_interval
             )
             self._lease_task = lease_task
 
             # Get handler
             self.registry.get_handler(task.handler)
-
-            # Set timeout
-            timeout = task.timeout or self.config.default_task_timeout
 
             # Execute with timeout
             result = await asyncio.wait_for(
@@ -206,36 +205,38 @@ class Worker:
             )
 
             # Acknowledge success
-            await self.backend.ack(
+            accepted = await self.backend.ack(
                 task.id,
                 result,
-                lease_id=task.lease_id,
+                lease_id=lease_id,
                 worker_id=self.worker_id,
             )
+            if not accepted:
+                return None
             logger.info(f"Task {task.id} completed successfully")
             return True
 
         except asyncio.TimeoutError:
             error = f"Task timeout after {timeout} seconds"
             logger.error(f"Task {task.id} failed: {error}")
-            await self.backend.nack(
+            accepted = await self.backend.nack(
                 task.id,
                 error,
-                lease_id=task.lease_id,
+                lease_id=lease_id,
                 worker_id=self.worker_id,
             )
-            return False
+            return False if accepted else None
 
         except Exception as e:
             error = str(e)
             logger.error(f"Task {task.id} failed: {error}")
-            await self.backend.nack(
+            accepted = await self.backend.nack(
                 task.id,
                 error,
-                lease_id=task.lease_id,
+                lease_id=lease_id,
                 worker_id=self.worker_id,
             )
-            return False
+            return False if accepted else None
 
         finally:
             # CRITICAL FIX: Always stop lease renewal, even if lease_task creation failed

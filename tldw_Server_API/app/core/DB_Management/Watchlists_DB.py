@@ -48,27 +48,31 @@ import re
 import sqlite3
 import threading
 from collections.abc import Generator, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
-from typing import Any
+from typing import Any, NoReturn
 
-from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
+from loguru import logger
+
 from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.DB_Management.content_backend import (
     backend_target_key,
     get_content_backend,
     load_content_db_settings,
 )
+from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
 from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords
 from tldw_Server_API.app.core.Watchlists.briefing_delivery_state import (
     aggregate_delivery_stage,
     aggregate_delivery_status,
 )
 
-from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, DatabaseError as _DatabaseError, UniqueConstraintError
+from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, UniqueConstraintError
+from .backends.base import DatabaseError as _DatabaseError
 from .backends.factory import DatabaseBackendFactory
 from .backends.query_utils import prepare_backend_statement
+from .backends.sqlite_backend import SQLiteBackend
 from .db_path_utils import DatabasePaths
 from .tag_identity import WATCHLIST_TAGS, ensure_tag_identity, match_tag_ids, tags_containing
 from .tag_identity import ensure_tag_ids as ensure_owner_tag_ids
@@ -93,9 +97,21 @@ _ITEM_PUBLISHED_SQL = (
 )
 
 _DEFAULT_WATCHLIST_NAME = "Imported Watchlist"
+_WEBSUB_OPEN_STATES = ("pending", "verified", "subscribe_failed", "unsubscribing", "unsubscribe_failed")
+# Older callbacks can still finish their own cancellation. Only the newest token
+# for an owner/feed may receive deliveries or negotiate a positive lease.
+_WEBSUB_GENERATION = (
+    "FROM feed_websub_subscriptions s WHERE (s.state IN ('unsubscribing','unsubscribe_failed','unsubscribed') "
+    "OR NOT EXISTS (SELECT 1 FROM feed_websub_subscriptions newer "
+    "WHERE newer.user_id = s.user_id AND newer.source_id = s.source_id AND newer.id > s.id))"
+)
+_WEBSUB_CALLBACK_ROWS = "SELECT s.* " + _WEBSUB_GENERATION
+_WEBSUB_OWNERS = "SELECT DISTINCT s.user_id " + _WEBSUB_GENERATION + " AND s.state IN (?,?,?,?,?)"
 _UNSCOPED_SOURCE_SQL = (
     "user_id = ? AND NOT EXISTS (SELECT 1 FROM watchlist_sources ws WHERE ws.source_id = sources.id)"
 )
+# Batch size for IN(...) lookups; 900 parameters stays below SQLite's 999 host-parameter limit.
+_SOURCE_TAG_BATCH_CHUNK = 900
 _VALID_WATCHLIST_DOMAINS = {"cti_osint", "news", "sports", "culture", "creator", "general"}
 _VALID_WATCHLIST_STATUSES = {"active", "paused", "archived"}
 _VALID_WATCHLIST_PRIORITIES = {"low", "medium", "high", "critical"}
@@ -507,6 +523,8 @@ _WATCHLISTS_REQUIRED_TABLES = (
     "feed_websub_subscriptions",
     "deleted_jobs",
 )
+_SAVED_VIEW_DEFAULT_INDEX = "ux_watchlist_item_saved_views_default"
+_OUTPUT_PRESET_DEFAULT_INDEX = "ux_watchlist_output_presets_default"
 
 # Complete read/write dependencies of published-cluster Watchlists evaluation,
 # including the notification insert's readback (not the generic startup sentinel).
@@ -599,6 +617,10 @@ class WatchlistsDatabase:
                 probe.replace("{columns}", identifiers).replace("{table}", backend.escape_identifier(table))
             )
 
+        return cls._borrow_backend(user_id, backend)
+
+    @classmethod
+    def _borrow_backend(cls, user_id: str, backend: DatabaseBackend) -> WatchlistsDatabase:
         instance = cls.__new__(cls)
         instance.user_id = user_id
         instance._local = threading.local()
@@ -656,20 +678,22 @@ class WatchlistsDatabase:
         table, so a database holding only part of the schema is rebuilt instead
         of being accepted. ``deleted_jobs`` is the last table the routine
         creates, which makes it the strongest single signal that a previous run
-        got all the way through.
+        got all the way through. The default indexes distinguish older databases
+        that already contained all the tables.
 
         Failures propagate to :func:`ensure_once`, which logs them and rebuilds.
         """
+        required_names = (*_WATCHLISTS_REQUIRED_TABLES, _SAVED_VIEW_DEFAULT_INDEX, _OUTPUT_PRESET_DEFAULT_INDEX)
         rows = self._backend.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
-            "(?, ?, ?, ?, ?, ?)",
-            _WATCHLISTS_REQUIRED_TABLES,
+            "SELECT name FROM sqlite_master WHERE (type='table' AND name IN "
+            "(?, ?, ?, ?, ?, ?)) OR (type='index' AND name IN (?, ?))",
+            required_names,
         )
         # QueryResult yields dict rows, so the column has to be named:
         # row[0] raises KeyError, which ensure_once() swallows as "absent"
         # and then replays the whole schema on every single call.
         found = {row["name"] for row in rows}
-        return found.issuperset(_WATCHLISTS_REQUIRED_TABLES)
+        return found.issuperset(required_names)
 
     def _ensure_schema_deduplicated(self) -> None:
         """Ensure the schema, going through the process-wide memo when possible.
@@ -1609,6 +1633,53 @@ class WatchlistsDatabase:
                     "ALTER TABLE scraped_items ADD COLUMN queued_for_briefing INTEGER NOT NULL DEFAULT 0",
                     (),
                 )
+        self._ensure_preference_default_indexes()
+
+    def _ensure_preference_default_indexes(self) -> None:
+        """Keep the first listed historical default per scope and enforce that choice on future writes."""
+        backend = self.backend
+        postgres = backend.backend_type == BackendType.POSTGRESQL
+        lookup = (
+            "SELECT indexname AS name FROM pg_indexes WHERE schemaname = current_schema() AND indexname IN (?, ?)"
+            if postgres
+            else "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (?, ?)"
+        )
+        found = {
+            row["name"] for row in backend.execute(lookup, (_SAVED_VIEW_DEFAULT_INDEX, _OUTPUT_PRESET_DEFAULT_INDEX))
+        }
+        if len(found) == 2:
+            return
+        with backend.transaction() as conn:
+            if postgres:
+                backend.execute(
+                    "LOCK TABLE watchlist_item_saved_views, watchlist_output_presets IN SHARE ROW EXCLUSIVE MODE",
+                    connection=conn,
+                )
+            for table, scope, index in (
+                ("watchlist_item_saved_views", "user_id, watchlist_id", _SAVED_VIEW_DEFAULT_INDEX),
+                ("watchlist_output_presets", "user_id", _OUTPUT_PRESET_DEFAULT_INDEX),
+            ):
+                if index in found:
+                    continue
+                # Only the fixed identifiers above are interpolated. Repair changes no timestamps.
+                backend.execute(
+                    f"""
+                    UPDATE {table} SET is_default = ? WHERE id IN (
+                        SELECT id FROM (
+                            SELECT id, ROW_NUMBER() OVER (
+                                PARTITION BY {scope} ORDER BY updated_at DESC, id DESC
+                            ) AS position FROM {table} WHERE is_default <> 0
+                        ) AS ranked WHERE position > 1
+                    )
+                    """,  # nosec B608
+                    (0,),
+                    connection=conn,
+                )
+                backend.execute(
+                    f"CREATE UNIQUE INDEX IF NOT EXISTS {index} ON {table} ({scope}) WHERE is_default <> 0",
+                    connection=conn,
+                )
+
     def _restore_expires_at(self, undo_window_seconds: int) -> str:
         seconds = max(1, int(undo_window_seconds))
         return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
@@ -1901,14 +1972,10 @@ class WatchlistsDatabase:
             (self.user_id, watchlist_id, limit, offset),
         ).rows
         out: list[SourceRow] = []
+        tags_map = self._fetch_tags_for_source_ids([int(row.get("id")) for row in rows])
         for row in rows:
             sid = int(row.get("id"))
-            tag_rows = self.backend.execute(
-                "SELECT t.name FROM source_tags st JOIN tags t ON st.tag_id = t.id WHERE st.source_id = ?",
-                (sid,),
-            ).rows
-            tags = [tag.get("name") for tag in tag_rows if tag.get("name")]
-            out.append(SourceRow(tags=tags, **row))  # type: ignore[arg-type]
+            out.append(SourceRow(tags=tags_map.get(sid, []), **row))  # type: ignore[arg-type]
         return out, total
 
     def get_watchlist_summaries(self, watchlist_ids: list[int]) -> dict[int, dict[str, Any]]:
@@ -2075,7 +2142,6 @@ class WatchlistsDatabase:
     def ensure_tag_ids(self, names: list[str]) -> list[int]:
         """Return this owner's tag ids for ``names``, matched by identity; new tags keep their casing."""
         return ensure_owner_tag_ids(self.backend, WATCHLIST_TAGS, self.user_id, names)
-
     def list_tags(self, q: str | None, limit: int, offset: int) -> tuple[list[TagRow], int]:
         """List this owner's tags by identity; ``q`` matches an identity substring ("ss" finds "Straße").
 
@@ -2219,6 +2285,52 @@ class WatchlistsDatabase:
         tags = [r.get("name") for r in trows if r.get("name")]
         return SourceRow(tags=tags, **row)  # type: ignore[arg-type]
 
+    def _fetch_tags_for_source_ids(self, source_ids: Iterable[int]) -> dict[int, list[str]]:
+        """Batch-fetch tag names for many sources: ``{source_id: [tag_name, ...]}``.
+
+        Replaces the per-source ``source_tags`` JOIN loop used to enrich
+        source listings, so a page of N sources issues one JOIN query (per
+        900-ID chunk) instead of N. Tag names keep per-source insertion order
+        ``get_source``) for deterministic output; IDs without tags map to an
+        empty list.
+        """
+        clean_ids: list[int] = []
+        seen: set[int] = set()
+        for raw in source_ids or []:
+            if raw is None:
+                continue
+            try:
+                sid = int(raw)
+            except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
+                continue
+            if sid in seen:
+                continue
+            seen.add(sid)
+            clean_ids.append(sid)
+        if not clean_ids:
+            return {}
+        mapping: dict[int, list[str]] = {sid: [] for sid in clean_ids}
+        for start in range(0, len(clean_ids), _SOURCE_TAG_BATCH_CHUNK):
+            chunk = clean_ids[start : start + _SOURCE_TAG_BATCH_CHUNK]
+            placeholders = ",".join("?" for _ in chunk)
+            # B608 rationale: only placeholder tokens are generated; values are parameter-bound.
+            rows = self.backend.execute(
+                f"""
+                SELECT st.source_id AS source_id, t.name AS name
+                FROM source_tags st
+                JOIN tags t ON st.tag_id = t.id
+                WHERE st.source_id IN ({placeholders})
+                ORDER BY st.source_id, st.tag_id
+                """,  # nosec B608
+                tuple(chunk),
+            ).rows
+            for row in rows:
+                sid = int(row.get("source_id"))
+                name = row.get("name")
+                if name is not None:
+                    mapping.setdefault(sid, []).append(str(name))
+        return mapping
+
     def get_source(self, source_id: int) -> SourceRow:
         row = self.backend.execute(
             "SELECT id, user_id, name, url, source_type, active, settings_json, last_scraped_at, etag, last_modified, defer_until, status, consec_not_modified, consec_errors, last_success_at, created_at, updated_at FROM sources WHERE id = ? AND user_id = ?",
@@ -2232,6 +2344,54 @@ class WatchlistsDatabase:
         ).rows
         tags = [r.get("name") for r in tags_rows if r.get("name")]
         return SourceRow(tags=tags, **row)  # type: ignore[arg-type]
+
+    def get_sources_by_ids(self, source_ids: Iterable[int]) -> dict[int, SourceRow]:
+        """Batch-fetch sources by ID: ``{source_id: SourceRow}``.
+
+        Equivalent to calling ``get_source`` per ID (same columns, same tag
+        ordering) but with one sources SELECT plus one batched tags SELECT per
+        900-ID chunk. Missing or non-owned IDs are absent from the result.
+        """
+        clean_ids: list[int] = []
+        seen: set[int] = set()
+        for raw in source_ids or []:
+            if raw is None:
+                continue
+            try:
+                sid = int(raw)
+            except _WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS:
+                continue
+            if sid in seen:
+                continue
+            seen.add(sid)
+            clean_ids.append(sid)
+        if not clean_ids:
+            return {}
+        rows_by_id: dict[int, Any] = {}
+        for start in range(0, len(clean_ids), _SOURCE_TAG_BATCH_CHUNK):
+            chunk = clean_ids[start : start + _SOURCE_TAG_BATCH_CHUNK]
+            placeholders = ",".join("?" for _ in chunk)
+            # B608 rationale: only placeholder tokens are generated; values are parameter-bound.
+            rows = self.backend.execute(
+                f"""
+                SELECT id, user_id, name, url, source_type, active, settings_json,
+                       last_scraped_at, etag, last_modified, defer_until, status,
+                       consec_not_modified, consec_errors, last_success_at, created_at, updated_at
+                FROM sources
+                WHERE user_id = ? AND id IN ({placeholders})
+                """,  # nosec B608
+                tuple([self.user_id, *chunk]),
+            ).rows
+            for row in rows:
+                if row.get("id") is not None:
+                    rows_by_id[int(row.get("id"))] = row
+        if not rows_by_id:
+            return {}
+        tags_map = self._fetch_tags_for_source_ids(list(rows_by_id))
+        return {
+            sid: SourceRow(tags=tags_map.get(sid, []), **row)  # type: ignore[arg-type]
+            for sid, row in rows_by_id.items()
+        }
 
     def list_sources(
         self,
@@ -2277,14 +2437,10 @@ class WatchlistsDatabase:
             tuple(params + [limit, offset]),
         ).rows
         out: list[SourceRow] = []
+        tags_map = self._fetch_tags_for_source_ids([int(r.get("id")) for r in rows])
         for r in rows:
             sid = int(r.get("id"))
-            trows = self.backend.execute(
-                "SELECT t.name FROM source_tags st JOIN tags t ON st.tag_id = t.id WHERE st.source_id = ?",
-                (sid,),
-            ).rows
-            tags = [tr.get("name") for tr in trows if tr.get("name")]
-            out.append(SourceRow(tags=tags, **r))  # type: ignore[arg-type]
+            out.append(SourceRow(tags=tags_map.get(sid, []), **r))  # type: ignore[arg-type]
         return out, total
 
     def update_source(self, source_id: int, patch: dict[str, Any]) -> SourceRow:
@@ -2713,8 +2869,20 @@ class WatchlistsDatabase:
 
         return self.get_source(source_id)
 
-    def list_sources_by_group_ids(self, group_ids: list[int], *, active_only: bool = True) -> list[SourceRow]:
-        """Return sources that belong to any of the provided group IDs (OR semantics)."""
+    def list_sources_by_group_ids(
+        self,
+        group_ids: list[int],
+        *,
+        active_only: bool = True,
+        limit: int = 500,
+        offset: int = 0,
+    ) -> list[SourceRow]:
+        """Return sources that belong to any of the provided group IDs (OR semantics).
+
+        Results are capped by ``limit`` (default 500, newest first) so the
+        previously unbounded listing cannot fan out into an arbitrary number
+        of per-source tag queries; page with ``offset`` for larger groups.
+        """
         if not group_ids:
             return []
         placeholders = ",".join(["?"] * len(group_ids))
@@ -2731,18 +2899,15 @@ class WatchlistsDatabase:
                 WHERE sg.source_id = s.id AND sg.group_id IN ({placeholders})
               )
             ORDER BY s.created_at DESC
+            LIMIT ? OFFSET ?
             """.format_map(locals()),  # nosec B608
-            tuple([self.user_id] + group_ids),
+            tuple([self.user_id, *group_ids, int(limit), int(offset)]),
         ).rows
         out: list[SourceRow] = []
+        tags_map = self._fetch_tags_for_source_ids([int(r.get("id")) for r in rows])
         for r in rows:
             sid = int(r.get("id"))
-            trows = self.backend.execute(
-                "SELECT t.name FROM source_tags st JOIN tags t ON st.tag_id = t.id WHERE st.source_id = ?",
-                (sid,),
-            ).rows
-            tags = [tr.get("name") for tr in trows if tr.get("name")]
-            out.append(SourceRow(tags=tags, **r))  # type: ignore[arg-type]
+            out.append(SourceRow(tags=tags_map.get(sid, []), **r))  # type: ignore[arg-type]
         return out
 
     # ------------------------
@@ -3187,16 +3352,16 @@ class WatchlistsDatabase:
             raise RuntimeError("failed_to_create_run")
         return self.get_run(new_id)
 
-    def get_run(self, run_id: int) -> RunRow:
-        row = self.backend.execute(
-            """
+    def get_run(self, run_id: int, *, connection: Any = None, for_update: bool = False) -> RunRow:
+        query = """
             SELECT sr.id, sr.job_id, sr.status, sr.started_at, sr.finished_at, sr.stats_json, sr.error_msg, sr.log_path
             FROM scrape_runs sr
             JOIN scrape_jobs sj ON sj.id = sr.job_id
             WHERE sr.id = ? AND sj.user_id = ?
-            """,
-            (run_id, self.user_id),
-        ).first
+        """
+        if for_update and self.backend.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE OF sr"
+        row = self.backend.execute(query, (run_id, self.user_id), connection=connection).first
         if not row:
             raise KeyError("run_not_found")
         return RunRow(**row)
@@ -4234,6 +4399,31 @@ class WatchlistsDatabase:
                 normalized[key] = str(value)
         return normalized
 
+    def _demote_preference_default(
+        self, conn: Any, *, updated_at: str, watchlist_id: int | None = None, except_id: int | None = None
+    ) -> None:
+        """Serialize a replacement even when its owner or watchlist has no default yet."""
+        params: list[Any] = [0, updated_at, self.user_id]
+        if watchlist_id is None:
+            lock_key = f"watchlists:output-preset:{self.user_id}"
+            query = "UPDATE watchlist_output_presets SET is_default = ?, updated_at = ? WHERE user_id = ?"
+        else:
+            lock_key = f"watchlists:saved-view:{self.user_id}:{watchlist_id}"
+            query = (
+                "UPDATE watchlist_item_saved_views SET is_default = ?, updated_at = ? "
+                "WHERE user_id = ? AND watchlist_id = ?"
+            )
+            params.append(watchlist_id)
+        # SQLite's write transaction already holds BEGIN IMMEDIATE. A PostgreSQL
+        # row lock alone cannot serialize two setters when the scope is empty.
+        if self.backend.backend_type == BackendType.POSTGRESQL:
+            self.backend.execute("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", (lock_key,), connection=conn)
+        query += " AND is_default <> 0"
+        if except_id is not None:
+            query += " AND id <> ?"
+            params.append(except_id)
+        self.backend.execute(query, tuple(params), connection=conn)
+
     def create_item_saved_view(
         self,
         *,
@@ -4252,34 +4442,35 @@ class WatchlistsDatabase:
             allow_smart_filter=True,
         )
         now = _utcnow_iso()
-        if is_default:
-            self.backend.execute(
-                "UPDATE watchlist_item_saved_views SET is_default = 0, updated_at = ? WHERE user_id = ? AND watchlist_id = ?",
-                (now, self.user_id, int(watchlist_id)),
+        with self.transaction() as conn:
+            if is_default:
+                self._demote_preference_default(conn, watchlist_id=int(watchlist_id), updated_at=now)
+            res = self._execute_insert(
+                """
+                INSERT INTO watchlist_item_saved_views
+                    (user_id, watchlist_id, name, filters_json, sort, is_default, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    self.user_id,
+                    int(watchlist_id),
+                    clean_name,
+                    json.dumps(clean_filters, sort_keys=True),
+                    clean_sort,
+                    1 if is_default else 0,
+                    now,
+                    now,
+                ),
+                connection=conn,
             )
-        res = self._execute_insert(
-            """
-            INSERT INTO watchlist_item_saved_views
-                (user_id, watchlist_id, name, filters_json, sort, is_default, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                self.user_id,
-                int(watchlist_id),
-                clean_name,
-                json.dumps(clean_filters, sort_keys=True),
-                clean_sort,
-                1 if is_default else 0,
-                now,
-                now,
-            ),
-        )
-        view_id = self._extract_lastrowid(res)
-        if not view_id:
-            raise RuntimeError("failed_to_create_item_saved_view")
-        return self.get_item_saved_view(view_id=int(view_id), watchlist_id=int(watchlist_id))
+            view_id = self._extract_lastrowid(res)
+            if not view_id:
+                raise RuntimeError("failed_to_create_item_saved_view")
+            return self.get_item_saved_view(view_id=view_id, watchlist_id=int(watchlist_id), connection=conn)
 
-    def get_item_saved_view(self, *, view_id: int, watchlist_id: int) -> WatchlistItemSavedViewRow:
+    def get_item_saved_view(
+        self, *, view_id: int, watchlist_id: int, connection: Any | None = None
+    ) -> WatchlistItemSavedViewRow:
         row = self.backend.execute(
             """
             SELECT id, user_id, watchlist_id, name, filters_json, sort, is_default, created_at, updated_at
@@ -4287,6 +4478,7 @@ class WatchlistsDatabase:
             WHERE id = ? AND user_id = ? AND watchlist_id = ?
             """,
             (int(view_id), self.user_id, int(watchlist_id)),
+            connection=connection,
         ).first
         if not row:
             raise KeyError("item_saved_view_not_found")
@@ -4331,34 +4523,31 @@ class WatchlistsDatabase:
         if "sort" in fields and fields["sort"] is not None:
             sets.append("sort = ?")
             params.append(self._validate_item_sort(str(fields["sort"])))
-        if "is_default" in fields and fields["is_default"] is not None:
-            is_default = bool(fields["is_default"])
-            if is_default:
-                now = _utcnow_iso()
-                self.backend.execute(
-                    """
-                    UPDATE watchlist_item_saved_views
-                    SET is_default = 0, updated_at = ?
-                    WHERE user_id = ? AND watchlist_id = ? AND id != ?
-                    """,
-                    (now, self.user_id, int(watchlist_id), int(view_id)),
-                )
+        make_default = bool(fields.get("is_default"))
+        if fields.get("is_default") is not None:
             sets.append("is_default = ?")
-            params.append(1 if is_default else 0)
+            params.append(int(make_default))
         if not sets:
             return current
+        now = _utcnow_iso()
         sets.append("updated_at = ?")
-        params.append(_utcnow_iso())
+        params.append(now)
         params.extend([int(view_id), self.user_id, int(watchlist_id)])
-        self.backend.execute(
-            f"""
-            UPDATE watchlist_item_saved_views
-            SET {', '.join(sets)}
-            WHERE id = ? AND user_id = ? AND watchlist_id = ?
-            """,  # nosec B608
-            tuple(params),
-        )
-        return self.get_item_saved_view(view_id=int(view_id), watchlist_id=int(watchlist_id))
+        with self.transaction() as conn:
+            if make_default:
+                self._demote_preference_default(
+                    conn, watchlist_id=int(watchlist_id), except_id=int(view_id), updated_at=now
+                )
+            self.backend.execute(
+                f"""
+                UPDATE watchlist_item_saved_views
+                SET {', '.join(sets)}
+                WHERE id = ? AND user_id = ? AND watchlist_id = ?
+                """,  # nosec B608
+                tuple(params),
+                connection=conn,
+            )
+            return self.get_item_saved_view(view_id=int(view_id), watchlist_id=int(watchlist_id), connection=conn)
 
     def delete_item_saved_view(self, *, view_id: int, watchlist_id: int) -> bool:
         result = self.backend.execute(
@@ -4424,7 +4613,7 @@ class WatchlistsDatabase:
 
     def _raise_output_preset_constraint_error(
         self, exc: _DatabaseError, *, name: str | None, exclude_id: int | None = None
-    ) -> None:
+    ) -> NoReturn:
         if isinstance(exc, UniqueConstraintError) and name is not None:
             try:
                 self._check_output_preset_name_available(name=name, exclude_id=exclude_id)
@@ -4448,11 +4637,7 @@ class WatchlistsDatabase:
         try:
             with self.transaction() as conn:
                 if is_default:
-                    self.backend.execute(
-                        "UPDATE watchlist_output_presets SET is_default = ?, updated_at = ? WHERE user_id = ?",
-                        (0, now, self.user_id),
-                        connection=conn,
-                    )
+                    self._demote_preference_default(conn, updated_at=now)
                 res = self._execute_insert(
                     """
                     INSERT INTO watchlist_output_presets
@@ -4470,14 +4655,14 @@ class WatchlistsDatabase:
                     ),
                     connection=conn,
                 )
+                preset_id = self._extract_lastrowid(res)
+                if not preset_id:
+                    raise RuntimeError("failed_to_create_output_preset")
+                return self.get_output_preset(preset_id=preset_id, connection=conn)
         except _DatabaseError as exc:
             self._raise_output_preset_constraint_error(exc, name=clean_name)
-        preset_id = self._extract_lastrowid(res)
-        if not preset_id:
-            raise RuntimeError("failed_to_create_output_preset")
-        return self.get_output_preset(preset_id=int(preset_id))
 
-    def get_output_preset(self, *, preset_id: int) -> WatchlistOutputPresetRow:
+    def get_output_preset(self, *, preset_id: int, connection: Any | None = None) -> WatchlistOutputPresetRow:
         row = self.backend.execute(
             """
             SELECT id, user_id, name, description, output_prefs_json, is_default, created_at, updated_at
@@ -4485,6 +4670,7 @@ class WatchlistsDatabase:
             WHERE id = ? AND user_id = ?
             """,
             (int(preset_id), self.user_id),
+            connection=connection,
         ).first
         if not row:
             raise KeyError("output_preset_not_found")
@@ -4533,21 +4719,14 @@ class WatchlistsDatabase:
             params.append(1 if make_default else 0)
         if not sets:
             return current
+        now = _utcnow_iso()
         sets.append("updated_at = ?")
-        params.append(_utcnow_iso())
+        params.append(now)
         params.extend([int(preset_id), self.user_id])
         try:
             with self.transaction() as conn:
                 if make_default:
-                    self.backend.execute(
-                        """
-                        UPDATE watchlist_output_presets
-                        SET is_default = ?, updated_at = ?
-                        WHERE user_id = ? AND id != ?
-                        """,
-                        (0, _utcnow_iso(), self.user_id, int(preset_id)),
-                        connection=conn,
-                    )
+                    self._demote_preference_default(conn, except_id=int(preset_id), updated_at=now)
                 self.backend.execute(
                     f"""
                     UPDATE watchlist_output_presets
@@ -4557,9 +4736,9 @@ class WatchlistsDatabase:
                     tuple(params),
                     connection=conn,
                 )
+                return self.get_output_preset(preset_id=int(preset_id), connection=conn)
         except _DatabaseError as exc:
             self._raise_output_preset_constraint_error(exc, name=clean_name, exclude_id=int(preset_id))
-        return self.get_output_preset(preset_id=int(preset_id))
 
     def delete_output_preset(self, *, preset_id: int) -> bool:
         result = self.backend.execute(
@@ -5565,6 +5744,7 @@ class WatchlistsDatabase:
         stats_json: str | None = None,
         error_msg: str | None = None,
         log_path: str | None = None,
+        connection: Any = None,
     ) -> RunRow:
         fields: list[str] = []
         params: list[Any] = []
@@ -5584,15 +5764,16 @@ class WatchlistsDatabase:
             fields.append("log_path = ?")
             params.append(log_path)
         if not fields:
-            return self.get_run(run_id)
+            return self.get_run(run_id, connection=connection)
         self.backend.execute(
             (
                 f"UPDATE scrape_runs SET {', '.join(fields)} "  # nosec B608
                 "WHERE id = ? AND job_id IN (SELECT id FROM scrape_jobs WHERE user_id = ?)"
             ),
             tuple(params + [run_id, self.user_id]),
+            connection=connection,
         )
-        return self.get_run(run_id)
+        return self.get_run(run_id, connection=connection)
 
     # ------------------------
     # RSS item-level dedup helpers
@@ -6270,6 +6451,60 @@ class WatchlistsDatabase:
     # ------------------------
     # WebSub subscriptions
     # ------------------------
+    @classmethod
+    def websub_owners(cls) -> list[int]:
+        """Find active subscription owners without initializing any user's content store."""
+        shared = get_content_backend(load_comprehensive_config())
+        if shared is not None:
+            if not shared.table_exists("feed_websub_subscriptions"):
+                return []
+            rows = shared.execute(_WEBSUB_OWNERS, _WEBSUB_OPEN_STATES).rows
+            return sorted(int(row["user_id"]) for row in rows if str(row["user_id"]).isdecimal())
+
+        base = DatabasePaths.resolve_user_db_base_dir()
+        owners = []
+        for child in base.iterdir():
+            if not child.name.isdecimal() or str(int(child.name)) != child.name:
+                continue
+            try:
+                directory = DatabasePaths.resolve_user_base_directory(child.name, base_dir_override=base)
+                path = directory / DatabasePaths.MEDIA_DB_NAME
+                if not path.is_file():
+                    continue
+                with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as conn:
+                    present = conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='feed_websub_subscriptions'"
+                    ).fetchone()
+                    if present and conn.execute(
+                        _WEBSUB_OWNERS + " AND s.user_id = ? LIMIT 1",
+                        (*_WEBSUB_OPEN_STATES, child.name),
+                    ).fetchone():
+                        owners.append(int(child.name))
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                logger.bind(error_type=type(exc).__name__).warning("Unable to read an existing WebSub store")
+        return sorted(owners)
+
+    @classmethod
+    @contextlib.contextmanager
+    def existing_websub_owner(cls, user_id: int | str) -> Generator[WatchlistsDatabase | None, None, None]:
+        """Open only an existing WebSub table. A shared PostgreSQL pool belongs to its provider."""
+        backend = get_content_backend(load_comprehensive_config())
+        local = None
+        if backend is None:
+            path = DatabasePaths.resolve_user_base_directory(user_id) / DatabasePaths.MEDIA_DB_NAME
+            if not path.is_file():
+                yield None
+                return
+            local = SQLiteBackend(DatabaseConfig(
+                backend_type=BackendType.SQLITE, sqlite_path=path.as_uri() + "?mode=rw", sqlite_wal_mode=False,
+            ))
+            backend = local
+        try:
+            yield cls._borrow_backend(str(user_id), backend) if backend.table_exists("feed_websub_subscriptions") else None
+        finally:
+            if local is not None:
+                local.get_pool().close_all()
+
     def _row_to_websub(self, row: dict[str, Any]) -> WebSubRow:
         return WebSubRow(
             id=int(row["id"]),
@@ -6298,17 +6533,35 @@ class WatchlistsDatabase:
         secret: str,
         lease_seconds: int | None = None,
     ) -> WebSubRow:
-        now = _utcnow_iso()
-        res = self._execute_insert(
-            "INSERT INTO feed_websub_subscriptions "
-            "(user_id, source_id, hub_url, topic_url, callback_token, secret, state, lease_seconds, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (self.user_id, source_id, hub_url, topic_url, callback_token, secret, "pending", lease_seconds, now, now),
-        )
-        sid = self._extract_lastrowid(res)
-        if sid is None:
-            raise RuntimeError("failed_to_create_websub_subscription")
-        return self.get_websub_subscription(sid)
+        # Lock the feed itself: on the first subscription there is no child row to lock.
+        with self.transaction() as conn:
+            source_query = "SELECT id FROM sources WHERE id = ? AND user_id = ?"
+            if self.backend.backend_type == BackendType.POSTGRESQL:
+                source_query += " FOR UPDATE"
+            if not self.backend.execute(source_query, (source_id, self.user_id), connection=conn).first:
+                raise KeyError("source_not_found")
+            previous = self.backend.execute(
+                "SELECT * FROM feed_websub_subscriptions WHERE source_id = ? AND user_id = ? ORDER BY id DESC LIMIT 1",
+                (source_id, self.user_id), connection=conn,
+            ).first
+            if previous and previous["state"] in ("pending", "verified", "subscribe_failed"):
+                return self._row_to_websub(previous)
+            now = _utcnow_iso()
+            res = self._execute_insert(
+                "INSERT INTO feed_websub_subscriptions "
+                "(user_id,source_id,hub_url,topic_url,callback_token,secret,state,lease_seconds,created_at,updated_at) "
+                "VALUES (?,?,?,?,?,?,'pending',?,?,?)",
+                (self.user_id, source_id, hub_url, topic_url, callback_token, secret, lease_seconds, now, now),
+                connection=conn,
+            )
+            sid = self._extract_lastrowid(res)
+            row = self.backend.execute(
+                "SELECT * FROM feed_websub_subscriptions WHERE id = ? AND user_id = ?", (sid, self.user_id),
+                connection=conn,
+            ).first
+            if row is None:
+                raise RuntimeError("failed_to_create_websub_subscription")
+            return self._row_to_websub(row)
 
     def get_websub_subscription(self, sub_id: int) -> WebSubRow:
         row = self.backend.execute(
@@ -6321,8 +6574,8 @@ class WatchlistsDatabase:
 
     def get_websub_subscription_by_token(self, callback_token: str) -> WebSubRow | None:
         row = self.backend.execute(
-            "SELECT * FROM feed_websub_subscriptions WHERE callback_token = ?",
-            (callback_token,),
+            _WEBSUB_CALLBACK_ROWS + " AND s.callback_token = ? AND s.user_id = ?",
+            (callback_token, self.user_id),
         ).first
         if not row:
             return None
@@ -6331,7 +6584,7 @@ class WatchlistsDatabase:
     def get_websub_subscription_for_source(self, source_id: int) -> WebSubRow | None:
         row = self.backend.execute(
             "SELECT * FROM feed_websub_subscriptions WHERE source_id = ? AND user_id = ? "
-            "ORDER BY created_at DESC LIMIT 1",
+            "ORDER BY id DESC LIMIT 1",
             (source_id, self.user_id),
         ).first
         if not row:
@@ -6348,8 +6601,10 @@ class WatchlistsDatabase:
                 params.append(patch[key])
         if not fields:
             return self.get_websub_subscription(sub_id)
-        fields.append("updated_at = ?")
-        params.append(_utcnow_iso())
+        # Delivery has its own timestamp. It must not postpone a pending verification retry.
+        if patch.keys() & (allowed - {"last_push_at"}):
+            fields.append("updated_at = ?")
+            params.append(_utcnow_iso())
         params.extend([sub_id, self.user_id])
         self.backend.execute(
             f"UPDATE feed_websub_subscriptions SET {', '.join(fields)} WHERE id = ? AND user_id = ?",  # nosec B608
@@ -6363,10 +6618,89 @@ class WatchlistsDatabase:
             (sub_id, self.user_id),
         )
 
-    def list_expiring_websub_subscriptions(self, before_iso: str) -> list[WebSubRow]:
+    def list_expiring_websub_subscriptions(self, before_iso: str, retry_before: str | None = None) -> list[WebSubRow]:
         rows = self.backend.execute(
-            "SELECT * FROM feed_websub_subscriptions "
-            "WHERE user_id = ? AND state = 'verified' AND expires_at IS NOT NULL AND expires_at <= ?",
-            (self.user_id, before_iso),
+            _WEBSUB_CALLBACK_ROWS + " AND s.user_id = ? "
+            "AND ((s.state = 'verified' AND (s.expires_at IS NULL OR s.expires_at <= ?)) OR "
+            "(s.state IN ('pending','subscribe_failed','unsubscribing','unsubscribe_failed') AND s.updated_at <= ?)) "
+            "ORDER BY s.id",
+            (self.user_id, before_iso, retry_before),
         ).rows
         return [self._row_to_websub(r) for r in (rows or [])]
+
+    def transition_websub_subscription(
+        self, sub: WebSubRow, state: str,
+    ) -> WebSubRow | None:
+        """Atomically move the observed attempt, returning its new reservation or a lost race."""
+        changed = _utcnow_iso()
+        with self.transaction() as conn:
+            result = self.backend.execute(
+                "UPDATE feed_websub_subscriptions SET state = ?, updated_at = ? "
+                "WHERE id = ? AND user_id = ? AND callback_token = ? AND state = ? AND updated_at = ?",
+                (state, changed, sub.id, self.user_id, sub.callback_token,
+                 sub.state, sub.updated_at), connection=conn,
+            )
+            return replace(sub, state=state, updated_at=changed) if result.rowcount else None
+
+    def request_websub_cancellation(self, source_id: int, retry_before: str) -> tuple[WebSubRow | None, bool]:
+        """Persist local refusal before sending an unsubscribe request to the hub."""
+        with self.transaction() as conn:
+            query = "SELECT id FROM sources WHERE id = ? AND user_id = ?"
+            if self.backend.backend_type == BackendType.POSTGRESQL:
+                query += " FOR UPDATE"
+            self.backend.execute(query, (source_id, self.user_id), connection=conn)
+            latest = "SELECT * FROM feed_websub_subscriptions WHERE source_id = ? AND user_id = ? ORDER BY id DESC LIMIT 1"
+            if self.backend.backend_type == BackendType.POSTGRESQL:
+                latest += " FOR UPDATE"
+            row = self.backend.execute(latest, (source_id, self.user_id), connection=conn).first
+            if not row:
+                return None, False
+            sub = self._row_to_websub(row)
+            if sub.state == "unsubscribed" or (
+                sub.state in ("unsubscribing", "unsubscribe_failed") and sub.updated_at > retry_before
+            ):
+                return sub, False
+            now = _utcnow_iso()
+            self.backend.execute(
+                "UPDATE feed_websub_subscriptions SET state = 'unsubscribing', updated_at = ? WHERE id = ? AND user_id = ?",
+                (now, sub.id, self.user_id), connection=conn,
+            )
+            return replace(sub, state="unsubscribing", updated_at=now), True
+
+    def confirm_websub_subscription(self, sub: WebSubRow, mode: str, lease_seconds: int) -> bool:
+        """Acknowledge the current intent exactly once, including an already confirmed retry."""
+        with self.transaction() as conn:
+            query = _WEBSUB_CALLBACK_ROWS + " AND s.id = ? AND s.user_id = ? AND s.callback_token = ?"
+            if self.backend.backend_type == BackendType.POSTGRESQL:
+                query += " FOR UPDATE"
+            params = (sub.id, self.user_id, sub.callback_token)
+            row = self.backend.execute(query, params, connection=conn).first
+            if not row:
+                return False
+            now = datetime.now(timezone.utc)
+            if mode == "subscribe":
+                if row["state"] == "verified":
+                    return True
+                if row["state"] not in ("pending", "subscribe_failed"):
+                    return False
+                try:
+                    expiry = (now + timedelta(seconds=lease_seconds)).isoformat()
+                except OverflowError:
+                    return False
+                self.backend.execute(
+                    "UPDATE feed_websub_subscriptions SET state = 'verified', updated_at = ?, verified_at = ?, "
+                    "lease_seconds = ?, expires_at = ? WHERE id = ? AND user_id = ? AND callback_token = ?",
+                    (now.isoformat(), now.isoformat(), lease_seconds, expiry, *params), connection=conn,
+                )
+                return True
+            if mode == "unsubscribe":
+                if row["state"] == "unsubscribed":
+                    return True
+                if row["state"] in ("unsubscribing", "unsubscribe_failed"):
+                    self.backend.execute(
+                        "UPDATE feed_websub_subscriptions SET state = 'unsubscribed', updated_at = ? "
+                        "WHERE id = ? AND user_id = ? AND callback_token = ?",
+                        (now.isoformat(), *params), connection=conn,
+                    )
+                    return True
+            return False

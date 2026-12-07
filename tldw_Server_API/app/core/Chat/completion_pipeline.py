@@ -224,43 +224,10 @@ async def _record_fallback_use_after_cancel(cst: "NonStreamCall", result: Any) -
         await _record_provider_use(cst, cst.fallback_provider)
 
 
-def prepare_non_stream_request(cst: "NonStreamCall") -> None:
-    """Structured-response preparation, the tool-autoexec guard and the prompt-cost guardrail."""
-    try:
-        if cst.structured_request_context is None:
-            cst.structured_request_context = cs.prepare_structured_response_request(
-                provider=cst.selected_provider,
-                response_format=cst.cleaned_args.get("response_format"),
-                requested_response_format=cst.cleaned_args.get("_structured_requested_response_format"),
-            )
-        cs.apply_structured_response_request(
-            cleaned_args=cst.cleaned_args,
-            structured_request_context=cst.structured_request_context,
-        )
-        cs.ensure_tool_autoexec_supports_request(
-            cleaned_args=cst.cleaned_args,
-            should_run_tool_autoexec=cs.should_run_legacy_tool_autoexec,
-        )
-        cst.prompt_guardrail_decision = cs._evaluate_chat_prompt_cost_guardrails(
-            cleaned_args=cst.cleaned_args,
-            templated_llm_payload=cst.templated_llm_payload,
-            selected_provider=cst.selected_provider,
-            model=cst.model,
-            streaming=False,
-            continuation_metadata=cst.normalized_continuation_metadata,
-        )
-    except (
-        cs.StructuredGenerationCapabilityError,
-        cs.StructuredGenerationParseError,
-        cs.StructuredGenerationSchemaError,
-    ) as structured_exc:
-        cs.raise_detached_error(cs.build_structured_http_exception(structured_exc))
-
-
 async def call_non_stream_provider(cst: "NonStreamCall") -> None:
     """Call the provider through the request queue or a bounded worker."""
     if cst.queue_enabled:
-        est_tokens_for_queue = cs.estimate_tokens_from_json(cst.request_json)
+        est_tokens_for_queue = cs._queue_token_estimate(cst.request_json, cst.estimated_request_tokens)
         try:
             fut = await cst.queue_for_exec.enqueue(
                 request_id=(cs.get_request_id() or "unknown"),
@@ -352,7 +319,7 @@ async def run_non_stream_call(cst: "NonStreamCall") -> dict[str, Any]:
     cst.prompt_guardrail_decision: cs.PromptCostGuardrailDecision | None = None
 
     try:
-        prepare_non_stream_request(cst)
+        cst.prompt_guardrail_decision = cs._prepare_chat_request(cst, streaming=False)
         cst.queue_for_exec = None
         try:
             cst.queue_for_exec = cs.get_request_queue()
@@ -403,157 +370,110 @@ async def run_non_stream_call(cst: "NonStreamCall") -> dict[str, Any]:
                     cs.sanitized_provider_stream_exception(e),
                 )
 
-        if cst.provider_manager:
-            if (
-                cst.enable_provider_fallback
-                and isinstance(e, (cs.ChatProviderError, cs.ChatAPIError))
-                and not cs._is_client_like_error(e)
-                and cs.provider_stream_error_allows_replay(e)
-            ):
-                cst.fallback_provider = cst.provider_manager.get_available_provider(exclude=[cst.selected_provider])
-                if cst.fallback_provider:
-                    cs.logger.warning(f"Trying fallback provider {cst.fallback_provider} after {cst.selected_provider} failed")
-                    try:
-                        refreshed = cst.refresh_provider_params(cst.fallback_provider)
-                        if hasattr(refreshed, "__await__"):
-                            refreshed_args, refreshed_model = await refreshed  # type: ignore[misc]
-                        else:
-                            refreshed_args, refreshed_model = refreshed
-                        # Validate refreshed params have required fields before proceeding
-                        if not isinstance(refreshed_args, dict) or "messages_payload" not in refreshed_args:
-                            raise ValueError(
-                                f"Invalid refreshed params for {cst.fallback_provider}: missing required fields"
-                            )
-                        try:
-                            cst.structured_request_context = cs.prepare_structured_response_request(
-                                provider=cst.fallback_provider,
-                                response_format=refreshed_args.get("response_format"),
-                                requested_response_format=(
-                                    cst.structured_request_context.requested_response_format
-                                    if cst.structured_request_context is not None
-                                    else refreshed_args.get("_structured_requested_response_format")
-                                ),
-                            )
-                        except (
-                            cs.StructuredGenerationCapabilityError,
-                            cs.StructuredGenerationParseError,
-                            cs.StructuredGenerationSchemaError,
-                        ) as structured_exc:
-                            cs.raise_detached_error(
-                                cs.build_structured_http_exception(structured_exc)
-                            )
-                        cs.apply_structured_response_request(
-                            cleaned_args=refreshed_args,
-                            structured_request_context=cst.structured_request_context,
-                        )
-                    except cs._CHAT_PROVIDER_REFRESH_EXCEPTIONS as refresh_error:
-                        if not isinstance(refresh_error, cs.ByokResolutionError):
-                            cst.provider_manager.record_failure(
-                                cst.fallback_provider,
-                                cs.sanitized_provider_stream_exception(refresh_error),
-                            )
-                        cs._emit_chat_run_first_completion_metric(
-                            cst.metrics,
-                            context=cst.run_first_metric_context,
-                            outcome="error",
-                        )
-                        cst.bounded_error = cs._bound_provider_http_exception(refresh_error)
-                        cs.raise_detached_error(cst.bounded_error)
-                    try:
-                        cs._check_fallback_prompt_cost(refreshed_args, cst.fallback_provider, refreshed_model or cst.model, streaming=False)
-                        cs.ensure_tool_autoexec_supports_request(
-                            cleaned_args=refreshed_args,
-                            should_run_tool_autoexec=cs.should_run_legacy_tool_autoexec,
-                        )
-                    except cs.HTTPException:
-                        cs._emit_chat_run_first_completion_metric(
-                            cst.metrics,
-                            context=cst.run_first_metric_context,
-                            outcome="error",
-                        )
-                        raise
-                    cst.cleaned_args = refreshed_args
-                    cst.model = refreshed_model or cst.model
-                    fallback_start_time = cs.time.time()
-
-                    try:
-                        cst.llm_response = await cs.await_owned_worker(
-                            cs.perform_chat_api_call_async(**cst.cleaned_args, llm_surface="chat.completions"),
-                            on_cancel_result=functools.partial(_record_fallback_use_after_cancel, cst),
-                        )
-                        cs._require_usable_nonstream_provider_result(cst.llm_response)
-                        await cs.await_owned_worker(
-                            _record_provider_use(cst, cst.fallback_provider)
-                        )
-                        fallback_latency = cs.time.time() - fallback_start_time
-                        cst.provider_manager.record_success(cst.fallback_provider, fallback_latency)
-                        cst.metrics.track_llm_call(cst.fallback_provider, cst.model, fallback_latency, success=True)
-                        cst.selected_provider = cst.fallback_provider
-                        cst.run_first_metric_context = cs._emit_chat_run_first_rollout_metrics(
-                            cst.metrics,
-                            cleaned_args=cst.cleaned_args,
-                            provider=cst.selected_provider,
-                            model=cst.model,
-                            streaming=False,
-                        )
-                        cst.metrics_recorded = True
-                        with contextlib.suppress(cs._CHAT_NONCRITICAL_EXCEPTIONS):
-                            cst.metrics.track_provider_fallback_success(
-                                requested_provider=cst.provider,
-                                selected_provider=cst.fallback_provider,
-                                streaming=False,
-                                queued=False,
-                            )
-                    except (cs.LLMQuotaExceededError, cs.LLMPolicyRefusal):
-                        cs._emit_chat_run_first_completion_metric(
-                            cst.metrics,
-                            context=cst.run_first_metric_context,
-                            outcome="error",
-                        )
-                        raise  # the user's refusal, not the fallback provider's health (TASK-13955)
-                    except Exception as fallback_error:  # noqa: BLE001 - adapter trust boundary
-                        fallback_latency = cs.time.time() - fallback_start_time
-                        cst.bounded_error = cs._bound_provider_invocation_exception(
-                            fallback_error
-                        )
-                        cst.metrics.track_llm_call(
-                            cst.fallback_provider,
-                            cst.model,
-                            fallback_latency,
-                            success=False,
-                            error_type=type(cst.bounded_error).__name__,
-                        )
-                        cst.provider_manager.record_failure(
-                            cst.fallback_provider,
-                            cs.sanitized_provider_stream_exception(cst.bounded_error),
-                        )
-                        cs._emit_chat_run_first_completion_metric(
-                            cst.metrics,
-                            context=cst.run_first_metric_context,
-                            outcome="error",
-                        )
-                        cs.raise_detached_error(cst.bounded_error)
-                else:
-                    cs._emit_chat_run_first_completion_metric(
-                        cst.metrics,
-                        context=cst.run_first_metric_context,
-                        outcome="error",
-                    )
-                    raise
-            else:
-                cs._emit_chat_run_first_completion_metric(
-                    cst.metrics,
-                    context=cst.run_first_metric_context,
-                    outcome="error",
-                )
-                raise
-        else:
+        cst.fallback_provider = cs._select_chat_fallback_provider(cst, e)
+        if not cst.fallback_provider:
             cs._emit_chat_run_first_completion_metric(
                 cst.metrics,
                 context=cst.run_first_metric_context,
                 outcome="error",
             )
             raise
+
+        cs.logger.warning(f"Trying fallback provider {cst.fallback_provider} after {cst.selected_provider} failed")
+        try:
+            refreshed = cst.refresh_provider_params(cst.fallback_provider)
+            if hasattr(refreshed, "__await__"):
+                refreshed_args, refreshed_model = await refreshed  # type: ignore[misc]
+            else:
+                refreshed_args, refreshed_model = refreshed
+            cs._prepare_chat_fallback_request(cst, cst.fallback_provider, refreshed_args)
+        except cs._CHAT_PROVIDER_REFRESH_EXCEPTIONS as refresh_error:
+            if not isinstance(refresh_error, cs.ByokResolutionError):
+                cst.provider_manager.record_failure(
+                    cst.fallback_provider,
+                    cs.sanitized_provider_stream_exception(refresh_error),
+                )
+            cs._emit_chat_run_first_completion_metric(
+                cst.metrics,
+                context=cst.run_first_metric_context,
+                outcome="error",
+            )
+            cst.bounded_error = cs._bound_provider_http_exception(refresh_error)
+            cs.raise_detached_error(cst.bounded_error)
+        try:
+            cs._check_fallback_prompt_cost(refreshed_args, cst.fallback_provider, refreshed_model or cst.model, streaming=False)
+            cs.ensure_tool_autoexec_supports_request(
+                cleaned_args=refreshed_args,
+                should_run_tool_autoexec=cs.should_run_legacy_tool_autoexec,
+            )
+        except cs.HTTPException:
+            cs._emit_chat_run_first_completion_metric(
+                cst.metrics,
+                context=cst.run_first_metric_context,
+                outcome="error",
+            )
+            raise
+        cst.cleaned_args = refreshed_args
+        cst.model = refreshed_model or cst.model
+        fallback_start_time = cs.time.time()
+
+        try:
+            cst.llm_response = await cs.await_owned_worker(
+                cs.perform_chat_api_call_async(**cst.cleaned_args, llm_surface="chat.completions"),
+                on_cancel_result=functools.partial(_record_fallback_use_after_cancel, cst),
+            )
+            cs._require_usable_nonstream_provider_result(cst.llm_response)
+            await cs.await_owned_worker(
+                _record_provider_use(cst, cst.fallback_provider)
+            )
+            fallback_latency = cs.time.time() - fallback_start_time
+            cst.provider_manager.record_success(cst.fallback_provider, fallback_latency)
+            cst.metrics.track_llm_call(cst.fallback_provider, cst.model, fallback_latency, success=True)
+            cst.selected_provider = cst.fallback_provider
+            cst.run_first_metric_context = cs._emit_chat_run_first_rollout_metrics(
+                cst.metrics,
+                cleaned_args=cst.cleaned_args,
+                provider=cst.selected_provider,
+                model=cst.model,
+                streaming=False,
+            )
+            cst.metrics_recorded = True
+            with contextlib.suppress(cs._CHAT_NONCRITICAL_EXCEPTIONS):
+                cst.metrics.track_provider_fallback_success(
+                    requested_provider=cst.provider,
+                    selected_provider=cst.fallback_provider,
+                    streaming=False,
+                    queued=False,
+                )
+        except (cs.LLMQuotaExceededError, cs.LLMPolicyRefusal):
+            cs._emit_chat_run_first_completion_metric(
+                cst.metrics,
+                context=cst.run_first_metric_context,
+                outcome="error",
+            )
+            raise  # the user's refusal, not the fallback provider's health (TASK-13955)
+        except Exception as fallback_error:  # noqa: BLE001 - adapter trust boundary
+            fallback_latency = cs.time.time() - fallback_start_time
+            cst.bounded_error = cs._bound_provider_invocation_exception(
+                fallback_error
+            )
+            cst.metrics.track_llm_call(
+                cst.fallback_provider,
+                cst.model,
+                fallback_latency,
+                success=False,
+                error_type=type(cst.bounded_error).__name__,
+            )
+            cst.provider_manager.record_failure(
+                cst.fallback_provider,
+                cs.sanitized_provider_stream_exception(cst.bounded_error),
+            )
+            cs._emit_chat_run_first_completion_metric(
+                cst.metrics,
+                context=cst.run_first_metric_context,
+                outcome="error",
+            )
+            cs.raise_detached_error(cst.bounded_error)
 
     await _response_processor.collect_non_stream_reply(cst)
 

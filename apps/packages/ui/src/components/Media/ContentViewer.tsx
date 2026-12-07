@@ -38,6 +38,7 @@ import {
 } from '@/services/settings/ui-settings'
 // estimateReadingTimeMinutes moved to useContentMetadata hook
 import type { MediaNavigationTargetLike } from '@/utils/media-navigation-target'
+import { smoothScrollBehavior } from '@/utils/reduced-motion'
 
 // Hooks
 import {
@@ -136,15 +137,6 @@ const clearDocumentSelection = (): void => {
     return
   }
   window.getSelection()?.removeAllRanges()
-}
-
-const getReadAlongScrollBehavior = (): ScrollBehavior => {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-    return 'smooth'
-  }
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    ? 'auto'
-    : 'smooth'
 }
 
 const escapeCssAttributeValue = (value: string): string => {
@@ -441,7 +433,7 @@ export function ContentViewer({
 
     if (isOutside && typeof activeNode.scrollIntoView === 'function') {
       activeNode.scrollIntoView({
-        behavior: getReadAlongScrollBehavior(),
+        behavior: smoothScrollBehavior(),
         block: 'center'
       })
     }

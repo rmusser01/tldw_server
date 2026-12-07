@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -1080,6 +1083,165 @@ def test_create_accepts_admin_created_profile_rows(
     assert response.json()["generation_profile_id"] == "custom_story"
 
 
+@pytest.mark.parametrize("named_count", [15, 16, 17])
+@pytest.mark.parametrize("explicit_default", [False, True])
+def test_generation_profile_alias_boundaries(client, chacha_dbs, named_count, explicit_default):
+    pack_id, _ = _create_asset_pack(chacha_dbs[42])
+    scripts_url = "/api/v1/vn/vn-scripts/scripts"
+    script_id = _create_script(client, asset_pack_id=pack_id)
+    original = client.get(f"{scripts_url}/{script_id}").json()
+    aliases = {f"alias_{n}": "story_default" for n in range(named_count)}
+    canonical_map = {"default": "story_default", **aliases}
+    request_map = canonical_map if explicit_default else aliases
+    fields = {"title": "Profile boundary", "generation_profiles": request_map}
+    payload = {**fields, "primary_asset_pack_id": pack_id}
+    create = client.post(scripts_url, json=payload)
+    patch = client.patch(f"{scripts_url}/{script_id}", json=fields)
+    template = client.post("/api/v1/vn/vn-scripts/templates/linear_scene/scripts", json=payload)
+
+    if named_count > 16 or explicit_default:
+        reason = "generation_profile_map_too_large" if named_count > 16 else "generation_profile_default_reserved"
+        for response in (create, patch, template):
+            assert (response.status_code, response.json()["detail"]["details"]["reason"]) == (400, reason)
+        assert client.get(scripts_url).json()["items"] == [original]
+        assert client.get(f"{scripts_url}/{script_id}").json() == original
+        assert chacha_dbs[42].execute_query("SELECT COUNT(*) FROM vn_script_drafts").fetchone()[0] == 1
+        return
+
+    assert (create.status_code, patch.status_code, template.status_code) == (201, 200, 201)
+    expected_scripts = [create.json(), patch.json(), template.json()["script"]]
+    for script in expected_scripts:
+        assert script["generation_profiles"] == canonical_map
+        assert client.get(f"{scripts_url}/{script['id']}").json()["generation_profiles"] == canonical_map
+    listed = client.get(scripts_url).json()
+    assert listed["total"] == 3
+    assert [item["generation_profiles"] for item in listed["items"]] == [canonical_map] * 3
+
+
+def test_read_legacy_script_with_sixteen_distinct_aliases(client, chacha_dbs):
+    from json import dumps
+
+    db = chacha_dbs[42]
+    pack_id, _ = _create_asset_pack(db)
+    script_id = _create_script(client, asset_pack_id=pack_id)
+    stored = {"default": "story_default", **{f"alias_{n}": f"old_profile_{n}" for n in range(16)}}
+    with db.transaction() as conn:
+        conn.execute("UPDATE vn_scripts SET generation_profile_ids_json = ? WHERE id = ?", (dumps(stored), script_id))
+    url = "/api/v1/vn/vn-scripts/scripts"
+    assert client.get(f"{url}/{script_id}").json()["generation_profiles"] == stored
+    assert client.get(url).json()["items"][0]["generation_profiles"] == stored
+
+
+@pytest.fixture
+def generation_profile_reads(authnz_pool, monkeypatch) -> list[str]:
+    store = VNPolicyProfileStore(authnz_pool)
+
+    async def seed():
+        await store.initialize()
+        for profile_id in ("alternate", "disabled"):
+            await store.create_generation_profile(
+                profile_id=profile_id,
+                display_name=profile_id,
+                definition=STORY_DEFAULT_GENERATION_DEFINITION,
+            )
+        await store.disable_generation_profile("disabled")
+
+    asyncio.run(seed())
+    reads = []
+    get_profile = VNPolicyProfileStore.get_generation_profile
+
+    async def record_read(self, profile_id, *, include_disabled=False):
+        # Definition bootstrap checks also see disabled records. Authoring only reads enabled ones.
+        if not include_disabled:
+            reads.append(profile_id)
+        return await get_profile(self, profile_id, include_disabled=include_disabled)
+
+    monkeypatch.setattr(VNPolicyProfileStore, "get_generation_profile", record_read)
+    return reads
+
+
+def test_authoring_reads_each_distinct_generation_profile_once(client, chacha_dbs, generation_profile_reads):
+    reads = generation_profile_reads
+    pack_id, _ = _create_asset_pack(chacha_dbs[42])
+    url = "/api/v1/vn/vn-scripts/scripts"
+    aliases = {f"alias_{n}": "story_default" for n in range(16)}
+    payload = {"title": "Repeated profiles", "primary_asset_pack_id": pack_id, "generation_profiles": aliases}
+    created = client.post(url, json=payload)
+    assert reads == ["story_default"]
+    assert created.status_code == 201
+    assert created.json()["generation_profiles"] == {"default": "story_default", **aliases}
+
+    reads.clear()
+    template = client.post("/api/v1/vn/vn-scripts/templates/linear_scene/scripts", json=payload)
+    assert template.status_code == 201
+    assert reads == ["story_default"]
+
+    reads.clear()
+    target = f"{url}/{created.json()['id']}"
+    mixed = {"one": "alternate", "two": "story_default", "three": "alternate"}
+    patched = client.patch(target, json={"generation_profile_id": "story_default", "generation_profile_ids": mixed})
+    assert patched.json()["generation_profiles"] == {"default": "story_default", **mixed}
+    assert reads == ["story_default", "alternate"]
+
+    reads.clear()
+    assert client.get(f"{target}/draft/graph").status_code == 200
+    assert sorted(reads) == ["alternate", "story_default"]
+
+    reads.clear()
+    assert (
+        client.patch(target, json={"generation_profiles": {"one": "alternate", "two": "alternate"}}).status_code == 200
+    )
+    assert reads == ["alternate"]
+
+
+@pytest.mark.parametrize(
+    ("bad_map", "reason", "expected_reads"),
+    [
+        ({"one": "disabled", "unused": "alternate"}, "generation_profile_not_found", ["disabled"]),
+        ({"one": "missing", "unused": "alternate"}, "generation_profile_not_found", ["missing"]),
+        ({"first": "alternate", "Bad key": "missing"}, "generation_profile_key_invalid", []),
+        ({"one": ""}, "generation_profile_id_invalid", []),
+        ({"one": "p" * 81}, "generation_profile_id_invalid", []),
+        ({"default": "alternate"}, "generation_profile_default_reserved", []),
+    ],
+)
+def test_invalid_profile_map_reads_only_needed_ids_and_keeps_data(
+    client,
+    chacha_dbs,
+    generation_profile_reads,
+    bad_map,
+    reason,
+    expected_reads,
+):
+    reads = generation_profile_reads
+    pack_id, _ = _create_asset_pack(chacha_dbs[42])
+    url = "/api/v1/vn/vn-scripts/scripts"
+    script_id = _create_script(client, asset_pack_id=pack_id)
+    before = client.get(f"{url}/{script_id}").json()
+    fields = {"title": "Rejected", "generation_profiles": bad_map}
+    reads.clear()
+    create = client.post(url, json={**fields, "primary_asset_pack_id": pack_id})
+    assert (create.status_code, create.json()["detail"]["details"]["reason"]) == (400, reason)
+    assert reads == (["story_default", *expected_reads] if expected_reads else [])
+    reads.clear()
+    patch = client.patch(f"{url}/{script_id}", json=fields)
+    assert (patch.status_code, patch.json()["detail"]["details"]["reason"]) == (400, reason)
+    assert reads == expected_reads
+    assert client.get(url).json()["items"] == [before]
+
+
+@pytest.mark.parametrize("malformed", [["story_default"], {"alias": 42}])
+def test_malformed_profile_map_types_fail_request_validation(client, chacha_dbs, generation_profile_reads, malformed):
+    pack_id, _ = _create_asset_pack(chacha_dbs[42])
+    url = "/api/v1/vn/vn-scripts/scripts"
+    response = client.post(
+        url, json={"title": "Invalid map", "primary_asset_pack_id": pack_id, "generation_profiles": malformed}
+    )
+    assert response.status_code == 422
+    assert generation_profile_reads == []
+    assert client.get(url).json()["total"] == 0
+
+
 def test_script_api_round_trips_authored_generation_profile_map(
     client: TestClient,
     chacha_dbs: dict[int, CharactersRAGDB],
@@ -1349,6 +1511,137 @@ def test_draft_save_validate_and_diagnostics(
     assert validate_response.json()["errors"][0]["code"] == "jump_target_missing"
     assert diagnostics_response.status_code == 200
     assert diagnostics_response.json()["revision"] == 1
+    assert diagnostics_response.json()["diagnostics"] == save_response.json()["diagnostics"]
+
+
+def test_saved_validation_refreshes_only_the_current_revision(
+    client: TestClient, chacha_dbs: dict[int, CharactersRAGDB], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.api.v1.endpoints import vn_scripts
+
+    asset, _ = _create_asset_pack(chacha_dbs[42])
+    script_id = _create_script(client, asset_pack_id=asset)
+    url = f"/api/v1/vn/vn-scripts/scripts/{script_id}/draft"
+    program = _program(asset)
+    program["media_refs"] = {"opening": {"generated_file_id": 15}}
+    program["labels"]["start"].insert(0, {"op": "play_bgm", "media_ref": "opening"})
+    files = AsyncMock()
+    files.get_files_by_ids.return_value = []
+    monkeypatch.setitem(client.app.dependency_overrides, vn_scripts._generated_files_repo, lambda: files)
+    saved = client.put(url, json={"if_revision": 0, "draft": program}).json()
+    assert saved["diagnostics"]["valid"] is False
+
+    files.get_files_by_ids.return_value = [{"id": 15, "mime_type": "audio/mpeg", "user_id": 42, "is_deleted": False}]
+    response = client.post(url + "/validate", json={})
+    assert response.status_code == 200 and response.json()["valid"]
+    current = client.get(url).json()
+    assert current["revision"] == saved["revision"] and current["diagnostics"] == response.json()
+
+
+@pytest.mark.parametrize("change", ["save", "delete"])
+def test_saved_validation_interleaved_with_another_request(
+    client: TestClient, chacha_dbs: dict[int, CharactersRAGDB], current_user: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch, change: str,
+) -> None:
+    from tldw_Server_API.app.api.v1.endpoints import vn_scripts
+
+    asset, _ = _create_asset_pack(chacha_dbs[42])
+    script_id = _create_script(client, asset_pack_id=asset)
+    script_url = f"/api/v1/vn/vn-scripts/scripts/{script_id}"
+    url = script_url + "/draft"
+    original = _program(asset)
+    assert client.put(url, json={"if_revision": 0, "draft": original}).json()["diagnostics"]["valid"]
+    current_user["id"] = 7
+    assert client.post(url + "/validate", json={}).status_code == 404
+    current_user["id"] = 42
+    loaded, resume = Event(), Event()
+    resolve = vn_scripts._resolve_accessible_audio_refs
+
+    async def pause_after_snapshot(program, **kwargs):
+        if program == original:
+            loaded.set()
+            assert await asyncio.to_thread(resume.wait, 10)
+        return await resolve(program, **kwargs)
+
+    monkeypatch.setattr(vn_scripts, "_resolve_accessible_audio_refs", pause_after_snapshot)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        validation = worker.submit(client.post, url + "/validate", json={})
+        try:
+            assert loaded.wait(10)
+            if change == "save":
+                newer = _program(asset)
+                newer["entry_label"] = "missing"
+                changed = client.put(url, json={"if_revision": 1, "draft": newer}).json()
+                assert changed["revision"] == 2 and changed["diagnostics"]["valid"] is False
+            else:
+                assert client.delete(script_url).status_code == 204
+        finally:
+            resume.set()
+        response = validation.result(timeout=10)
+    if change == "save":
+        assert response.status_code == 409
+        assert response.json()["detail"]["details"] == {"reason": "draft_revision_conflict", "current_revision": 2}
+        assert client.get(url).json() == changed
+    else:
+        assert response.status_code == 404
+        assert client.post(url + "/validate", json={"draft": original}).status_code == 404
+
+
+@pytest.mark.parametrize("field", ["primary_asset_pack_id", "generation_profiles", "policy_profile_id", "content_rating", "title"])
+def test_saved_validation_checks_concurrent_script_metadata(client, chacha_dbs, monkeypatch, field):
+    from tldw_Server_API.app.api.v1.endpoints import vn_scripts
+
+    db = chacha_dbs[42]
+    asset, _ = _create_asset_pack(db)
+    script_id = _create_script(client, asset_pack_id=asset)
+    script_url = f"/api/v1/vn/vn-scripts/scripts/{script_id}"
+    draft_url = script_url + "/draft"
+    saved = client.put(draft_url, json={"if_revision": 0, "draft": _program(asset)}).json()
+    assert saved["revision"] == 1 and saved["diagnostics"]["valid"]
+    if field == "primary_asset_pack_id":
+        pack = VNAssetPacksRepository.initialized(db).get_pack(asset)
+        value = VNAssetPackService(db, owner_user_id=42).create_pack(
+            VNAssetPackCreate(title="Other pack", primary_character_id=pack["primary_character_id"])
+        ).id
+    else:
+        value = {
+            "generation_profiles": {"voice": "story_default"},
+            "policy_profile_id": "strict_hosted",
+            "content_rating": "teen",
+            "title": "Renamed",
+        }[field]
+
+    loaded, resume = Event(), Event()
+    resolve = vn_scripts._resolve_accessible_audio_refs
+
+    async def pause_first_read(program, **kwargs):
+        if not loaded.is_set():
+            loaded.set()
+            assert await asyncio.to_thread(resume.wait, 10)
+        return await resolve(program, **kwargs)
+
+    monkeypatch.setattr(vn_scripts, "_resolve_accessible_audio_refs", pause_first_read)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        pending = worker.submit(client.post, draft_url + "/validate", json={})
+        try:
+            assert loaded.wait(10)
+            client.patch(script_url, json={field: value}).raise_for_status()
+            fresh = client.post(draft_url + "/validate", json={}).raise_for_status().json()
+        finally:
+            resume.set()
+        response = pending.result(timeout=10)
+
+    if field == "title":
+        assert response.status_code == 200
+    else:
+        assert response.status_code == 409
+        assert response.json()["detail"]["details"] == {
+            "reason": "draft_validation_context_changed", "current_revision": 1,
+        }
+    if field == "primary_asset_pack_id":
+        assert not fresh["valid"]
+    current = client.get(draft_url).json()
+    assert current["revision"] == 1 and current["diagnostics"] == fresh
 
 
 def test_publish_versions_manifest_snapshot_and_policy_evaluate(

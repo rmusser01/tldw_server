@@ -13,7 +13,6 @@
 ####################
 # Import necessary libraries
 import asyncio
-import contextvars
 import gc
 import importlib.util
 import re
@@ -321,10 +320,10 @@ def extract_text_and_format_from_pdf(pdf_path):
         log_counter("pdf_text_extraction_attempt", labels={"file_path": pdf_path})
         start_time = datetime.now()
 
-        markdown_text = ""
+        markdown_parts: list[str] = []
         with pymupdf.open(pdf_path) as doc:
             for page_num, page in enumerate(doc, 1):
-                markdown_text += f"## Page {page_num}\n\n"
+                markdown_parts.append(f"## Page {page_num}\n\n")
                 blocks = page.get_text("dict")["blocks"]
                 current_paragraph = ""
                 for block in blocks:
@@ -364,13 +363,14 @@ def extract_text_and_format_from_pdf(pdf_path):
                         if current_paragraph:
                             # Remove extra spaces
                             current_paragraph = re.sub(r'\s+', ' ', current_paragraph).strip()
-                            markdown_text += current_paragraph + "\n\n"
+                            markdown_parts.append(current_paragraph + "\n\n")
                             current_paragraph = ""
                     elif block["type"] == 1:  # Image block
-                        markdown_text += "[Image]\n\n"
-                markdown_text += "\n---\n\n"  # Page separator
+                        markdown_parts.append("[Image]\n\n")
+                markdown_parts.append("\n---\n\n")  # Page separator
 
         # Clean up hyphenated words
+        markdown_text = "".join(markdown_parts)
         markdown_text = re.sub(r'(\w+)-\s*\n(\w+)', r'\1\2', markdown_text)
 
         end_time = datetime.now()
@@ -678,17 +678,9 @@ def process_pdf(
             elif parser == "pymupdf":
                  content = extract_text_and_format_from_pdf(path_for_processing)
             elif parser == "docling":
-                DOCLING_AVAILABLE = importlib.util.find_spec("docling.document_converter") is not None
-                if not DOCLING_AVAILABLE:
-                    raise ImportError("Docling parser selected, but library is not installed.")
-                # Docling currently pulls torch-backed layout models. Avoid
-                # running docling when torch is missing or clearly stubbed.
-                if not _is_usable_torch_module_for_docling():
-                    logging.info(
-                        "Docling parser requested but torch is unavailable/stubbed; "
-                        "falling back to pymupdf4llm for %s",
-                        filename,
-                    )
+                # Probe the top-level package; probing a dotted name raises when the parent is absent.
+                if importlib.util.find_spec("docling") is None or not _is_usable_torch_module_for_docling():
+                    logging.info("Docling or torch unavailable; falling back to pymupdf4llm for %s", filename)
                     result["parser_used"] = "pymupdf4llm"
                     content = pymupdf4llm_parse_pdf(path_for_processing)
                 else:
@@ -1206,6 +1198,7 @@ def process_pdf(
                         analysis_text = analyze(
                             api_name=api_name,
                             input_data=chunk_text,
+                            input_is_literal_text=True,
                             custom_prompt_arg=custom_prompt, # User's custom prompt, if any
                             api_key=api_key,
                             recursive_summarization=False, # Summarize this single chunk first
@@ -1258,6 +1251,7 @@ def process_pdf(
                         final_summary = analyze(
                             api_name=api_name,
                             input_data=combined_summaries_text,
+                            input_is_literal_text=True,
                             # Use the original custom prompt, or a default recursive prompt if none provided
                             custom_prompt_arg=custom_prompt or "Provide a concise overall analysis of the preceding text sections.",
                             api_key=api_key,
@@ -1601,7 +1595,9 @@ def _ocr_pdf_pages(
 
     Returns: (markdown_text, total_pages, ocr_pages_count, structured_pages)
     """
-    text_by_index: list[str] = []
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.types import OCRResult
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.page_ocr import process_ocr_pages
+
     ocr_pages = 0
     with pymupdf.open(pdf_path) as doc:
         page_count = len(doc)
@@ -1621,7 +1617,7 @@ def _ocr_pdf_pages(
 
         # Persist structured OCR outputs whenever a backend provides them,
         # even if the caller did not explicitly request structured output.
-        persist_structured = (
+        use_structured = (
             supports_structured
             or bool(prompt_preset)
             or (
@@ -1629,96 +1625,57 @@ def _ocr_pdf_pages(
                 and str(output_format).strip().lower() not in ("", "text", "auto")
             )
         )
-        use_structured = persist_structured
-        if persist_structured:
+        if use_structured:
             structured_pages = [None] * page_count  # type: ignore[list-item]
-        scale = max(dpi, 72) / 72.0
 
-        # Render pages sequentially (PyMuPDF doc is not thread-safe),
-        # but dispatch OCR requests in a small thread pool to overlap I/O.
-        from concurrent.futures import ThreadPoolExecutor, as_completed
+        def use_native_text(idx: int, page: pymupdf.Page) -> bool:
+            try:
+                text = (page.get_text("text") or "").strip()
+            except _PDF_NONCRITICAL_EXCEPTIONS:
+                return False
+            if len(text) < max(per_page_min_text, 1):
+                return False
+            text_by_index[idx - 1] = f"## Page {idx}\n\n{text}\n\n---\n"
+            if structured_pages is not None:
+                structured_pages[idx - 1] = OCRResult(text=text, format="text", meta={"source": "pdf_text"}).as_dict()
+            return True
 
-        concurrency = max(1, int(concurrency))
-        futures = []
-        idx_map = {}
+        def recognize(image: bytes) -> Any:
+            if use_structured and hasattr(backend, "ocr_image_structured"):
+                try:
+                    return backend.ocr_image_structured(image, lang, output_format, prompt_preset)
+                except TypeError:
+                    if cancellation_checkpoint is not None:
+                        cancellation_checkpoint()
+                    return backend.ocr_image_structured(image, lang)
+            return backend.ocr_image(image, lang)
 
-        def run_ocr(ocr: Callable[..., Any], *args: Any) -> Any:
-            if cancellation_checkpoint is not None:
-                cancellation_checkpoint()
-            return ocr(*args)
-
-        with ThreadPoolExecutor(max_workers=concurrency) as pool:
-            for idx, page in enumerate(doc, start=1):
-                if cancellation_checkpoint is not None:
-                    cancellation_checkpoint()
-                do_ocr = True
-                if per_page_check:
-                    try:
-                        pre_text = page.get_text("text") or ""
-                        if len(pre_text.strip()) >= max(per_page_min_text, 1):
-                            text_by_index[idx - 1] = f"## Page {idx}\n\n{pre_text.strip()}\n\n---\n"
-                            if use_structured:
-                                try:
-                                    from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.types import OCRResult
-                                    structured_pages[idx - 1] = OCRResult(  # type: ignore[index]
-                                        text=pre_text.strip(),
-                                        format="text",
-                                        meta={"source": "pdf_text"},
-                                    ).as_dict()
-                                except _PDF_NONCRITICAL_EXCEPTIONS:
-                                    pass
-                            do_ocr = False
-                    except _PDF_NONCRITICAL_EXCEPTIONS:
-                        do_ocr = True
-
-                if do_ocr:
-                    mat = pymupdf.Matrix(scale, scale)
-                    pix = page.get_pixmap(matrix=mat, alpha=False)
-                    img_bytes = pix.tobytes("png")
-                    if use_structured and hasattr(backend, "ocr_image_structured"):
-                        def _call_structured(b: bytes) -> Any:
-                            try:
-                                return backend.ocr_image_structured(b, lang, output_format, prompt_preset)
-                            except TypeError:
-                                if cancellation_checkpoint is not None:
-                                    cancellation_checkpoint()
-                                return backend.ocr_image_structured(b, lang)
-
-                        ocr, args = _call_structured, (img_bytes,)
-                    else:
-                        ocr, args = backend.ocr_image, (img_bytes, lang)
-                    fut = pool.submit(contextvars.copy_context().run, run_ocr, ocr, *args)
-                    futures.append(fut)
-                    idx_map[fut] = idx
-
-            for fut in as_completed(futures):
-                result = fut.result()
-                idx = idx_map.get(fut)
-                page_text = ""
-                if use_structured and result is not None:
-                    try:
-                        from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.types import OCRResult
-                        if isinstance(result, OCRResult):
-                            page_text = result.text or ""
-                            if structured_pages is not None:
-                                structured_pages[idx - 1] = result.as_dict()  # type: ignore[index]
-                        elif isinstance(result, tuple) and len(result) == 2:
-                            page_text = str(result[0] or "")
-                            if structured_pages is not None and isinstance(result[1], dict):
-                                structured_pages[idx - 1] = result[1]  # type: ignore[index]
-                        elif isinstance(result, dict):
-                            page_text = str(result.get("text") or "")
-                            if structured_pages is not None:
-                                structured_pages[idx - 1] = result  # type: ignore[index]
-                        else:
-                            page_text = str(result or "")
-                    except _PDF_NONCRITICAL_EXCEPTIONS:
-                        page_text = str(result or "")
-                else:
+        def record(idx: int, result: Any) -> None:
+            nonlocal ocr_pages
+            if structured_pages is not None and isinstance(result, OCRResult):
+                page_text = result.text or ""
+                try:
+                    structured_pages[idx - 1] = result.as_dict()
+                except _PDF_NONCRITICAL_EXCEPTIONS:
                     page_text = str(result or "")
-                if page_text.strip():
-                    ocr_pages += 1
-                text_by_index[idx - 1] = f"## Page {idx}\n\n{page_text.strip()}\n\n---\n"
+            elif structured_pages is not None and isinstance(result, tuple) and len(result) == 2:
+                page_text = str(result[0] or "")
+                if isinstance(result[1], dict):
+                    structured_pages[idx - 1] = result[1]
+            elif structured_pages is not None and isinstance(result, dict):
+                page_text = str(result.get("text") or "")
+                structured_pages[idx - 1] = result
+            else:
+                page_text = str(result or "")
+            page_text = page_text.strip()
+            if page_text:
+                ocr_pages += 1
+            text_by_index[idx - 1] = f"## Page {idx}\n\n{page_text}\n\n---\n"
+
+        process_ocr_pages(
+            doc, dpi=dpi, concurrency=concurrency, recognize=recognize, record=record,
+            skip_page=use_native_text if per_page_check else None, checkpoint=cancellation_checkpoint,
+        )
 
     return ("".join(text_by_index).strip(), page_count, ocr_pages, structured_pages)
 

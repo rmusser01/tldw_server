@@ -7,8 +7,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, check_rate_limit, get_request_user
+from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import persona as persona_ep
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
@@ -18,7 +18,6 @@ from tldw_Server_API.app.core.Persona.visual_starter_fixtures import (
     DEFAULT_PERSONA_VISUAL_STARTER_PACK_IDS,
     LEGACY_PERSONA_VISUAL_STARTER_PACK_ID,
 )
-
 
 pytestmark = pytest.mark.unit
 
@@ -180,8 +179,6 @@ def test_persona_visual_renderer_capabilities_respect_persona_feature_flag(
     monkeypatch: pytest.MonkeyPatch,
     persona_db: CharactersRAGDB,
 ) -> None:
-    from tldw_Server_API.app.api.v1.endpoints import persona as persona_ep
-
     monkeypatch.setattr("tldw_Server_API.app.core.feature_flags.is_persona_enabled", lambda: False)
     with _client_for_user(1, persona_db) as client:
         response = client.get("/api/v1/persona/visual-renderers")
@@ -1699,7 +1696,7 @@ def test_start_import_preview_accepts_codex_pet_zip_without_mutating_packs(
     assert packs_after == packs_before
 
 
-def test_import_preview_status_is_scoped(persona_db: CharactersRAGDB) -> None:
+def test_import_preview_status_is_scoped(persona_db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch) -> None:
     from tldw_Server_API.app.core.DB_Management.PersonaVisualPortability_DB import (
         PersonaVisualPortabilityRepository,
     )
@@ -1741,11 +1738,23 @@ def test_import_preview_status_is_scoped(persona_db: CharactersRAGDB) -> None:
             owner_user_id="1",
         )
 
-        status_response = client.get(
-            f"/api/v1/persona/profiles/{persona_id}/visual-packs/import-previews/{payload['preview_id']}"
-        )
+        # The HTTP handler runs its SQLite reads on thread-local connections.
+        statements: list[str] = []
+        get_connection = persona_db.get_connection
 
-    assert status_response.status_code == 200, status_response.text
+        def traced_connection():
+            connection = get_connection()
+            connection.set_trace_callback(statements.append)
+            return connection
+
+        monkeypatch.setattr(persona_db, "get_connection", traced_connection)
+        status_url = f"/api/v1/persona/profiles/{persona_id}/visual-packs/import-previews/{payload['preview_id']}"
+        for _ in range(3):
+            status_response = client.get(status_url)
+            assert status_response.status_code == 200, status_response.text
+        assert any("FROM persona_visual_pack_import_previews" in sql for sql in statements)
+        assert not [sql for sql in statements if sql.lstrip().upper().startswith(("CREATE ", "BEGIN IMMEDIATE"))]
+
     body = status_response.json()
     assert body["status"] == "completed"
     assert body["bundle_summary"] == {"pack_title": "Imported Visuals"}

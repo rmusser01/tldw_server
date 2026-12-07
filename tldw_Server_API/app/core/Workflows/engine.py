@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 import os
 import re
 import threading
@@ -538,11 +539,34 @@ class WorkflowEngine:
     async def _wait_if_paused(self, run_id: str, step_run_id: str | None = None) -> None:
         """Cooperatively wait while run is paused; break if cancel is requested.
 
+        Polls with exponential backoff (1s -> 5s cap) instead of a fixed
+        200ms loop, and heartbeats at roughly one fifth of the lock TTL
+        rather than every iteration.
+
         An active run whose owner is locked or deactivated is cancelled instead (TASK-15851). A cancelled run whose
         cancel flag is unset (cancel() could not write it) gets the flag, so its step loop stops.
         """
+        try:
+            raw_pause_poll = float(os.getenv("WORKFLOWS_PAUSE_POLL_SEC", "1.0") or "1.0")
+        except (TypeError, ValueError):
+            raw_pause_poll = 1.0
+        if not math.isfinite(raw_pause_poll):
+            raw_pause_poll = 1.0
+        pause_poll = max(0.05, raw_pause_poll)
+        try:
+            raw_max_pause_poll = float(os.getenv("WORKFLOWS_PAUSE_POLL_MAX_SEC", "5.0") or "5.0")
+        except (TypeError, ValueError):
+            raw_max_pause_poll = 5.0
+        if not math.isfinite(raw_max_pause_poll):
+            raw_max_pause_poll = 5.0
+        max_pause_poll = max(pause_poll, raw_max_pause_poll)
+        heartbeat_ttl = int(self.config.heartbeat_interval_sec * 5)
+        heartbeat_period = max(1.0, heartbeat_ttl / 5.0)  # seconds, not iterations
+        delay = pause_poll
+        next_heartbeat = 0.0
+        waited = 0.0
         while True:
-            run = self.db.get_run(run_id)
+            run = await asyncio.to_thread(self.db.get_run, run_id)
             if (
                 run
                 and run.status in {"queued", "running", "paused", "waiting_human", "waiting_approval"}
@@ -559,14 +583,23 @@ class WorkflowEngine:
             if not run or run.status != "paused":
                 return
             try:
-                if step_run_id:
-                    # Keep lease alive while paused
-                    self.db.update_step_lock_and_heartbeat(step_run_id=step_run_id, locked_by="engine", lock_ttl_seconds=int(self.config.heartbeat_interval_sec * 5))
+                if step_run_id and waited >= next_heartbeat:
+                    # Keep lease alive while paused (at TTL/5 wall-clock cadence).
+                    await asyncio.to_thread(
+                        self.db.update_step_lock_and_heartbeat,
+                        step_run_id=step_run_id,
+                        locked_by="engine",
+                        lock_ttl_seconds=heartbeat_ttl,
+                    )
+                    next_heartbeat = waited + heartbeat_period
             except _WF_NONCRITICAL_EXCEPTIONS:
                 pass
-            if self.db.is_cancel_requested(run_id):
+            if await asyncio.to_thread(self.db.is_cancel_requested, run_id):
                 return
-            await asyncio.sleep(0.2)
+            sleep_for = min(delay, max(0.1, heartbeat_ttl / 2.0)) if step_run_id else delay
+            await asyncio.sleep(sleep_for)
+            waited += sleep_for
+            delay = min(max_pause_poll, delay * 2)
 
     def _llm_user_for_run(self, run_id: str) -> Any:
         """The run's owner, for LLM usage accounting; None when the run cannot be read."""
@@ -2009,7 +2042,7 @@ class WorkflowEngine:
         if adapter is None:
             raise RuntimeError(f"Unsupported step type: {step_type}")
         result = await adapter(step_cfg, ctx)
-        if step_type == "flashcard_generate" and isinstance(result, dict) and result.get("error"):
+        if step_type in {"flashcard_generate", "character_chat"} and isinstance(result, dict) and result.get("error"):
             raise AdapterError(str(result["error"]))
         return result
 

@@ -604,9 +604,9 @@ def get_voice_top_commands(
             AVG(response_time_ms) AS avg_response_time_ms,
             MAX(created_at) AS last_used
         FROM voice_command_events
-        {where_clause}
+        {where_clause} AND command_id IS NOT NULL
         GROUP BY command_id
-        ORDER BY total_invocations DESC
+        ORDER BY total_invocations DESC, command_id ASC
         LIMIT ?
         """
     top_commands_sql = top_commands_sql_template.format_map(locals())  # nosec B608

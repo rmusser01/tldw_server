@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from fnmatch import fnmatch
 from typing import TYPE_CHECKING, Any
 
+import httpx
 from loguru import logger
 
 if TYPE_CHECKING:
@@ -36,6 +37,7 @@ _CONNECTOR_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
     AttributeError,
     ConnectionError,
+    httpx.HTTPError,
     ImportError,
     LookupError,
     OSError,
@@ -535,7 +537,7 @@ def _file_sync_skip_reason(
     allowed_file_types: list[str],
     max_bytes: int | None,
 ) -> str | None:
-    from tldw_Server_API.app.core.External_Sources.policy import is_file_type_allowed
+    from tldw_Server_API.app.core.External_Sources.policy import file_policy_skip_reason
 
     if is_folder:
         return "folder"
@@ -545,37 +547,42 @@ def _file_sync_skip_reason(
         ext = name.lower().rsplit(".", 1)[-1] if "." in name else ""
         if ext not in include_types:
             return "extension_not_included"
-    if not is_file_type_allowed(name=name, mime=mime, allowed=allowed_file_types):
-        return "disallowed_file_type"
-    if max_bytes is not None and size is not None:
-        try:
-            if int(size) > max_bytes:
-                return "file_too_large"
-        except (TypeError, ValueError):
-            return None
-    return None
+    return file_policy_skip_reason(
+        name=name, mime=mime, size=size, allowed_file_types=allowed_file_types, max_bytes=max_bytes
+    )
 
 
-async def _convert_document_bytes_to_text(*, raw: bytes, name: str, effective_mime: str) -> str:
-    content_text = ""
+class _FileBootstrapIncomplete(RuntimeError):
+    """A file catalog could not be published completely and may be retried."""
+
+
+class _ConnectorPDFConversionError(ValueError):
+    """A PDF could not supply text for this import attempt."""
+
+
+async def _convert_document_bytes_to_text(raw: bytes, name: str, effective_mime: str) -> str:
+    """Return extracted text, preserving a completed empty document and raising on failure."""
+    is_pdf = effective_mime == "application/pdf" or (not effective_mime and name.lower().endswith(".pdf"))
+    if not is_pdf:
+        return raw.decode("utf-8", errors="replace") if raw else ""
+
     try:
-        if effective_mime == "application/pdf" or (not effective_mime and name.lower().endswith(".pdf")):
-            try:
-                from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf
+        from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf
 
-                res = await asyncio.to_thread(process_pdf, file_input=raw, filename=name, parser="docling")
-            except _CONNECTOR_NONCRITICAL_EXCEPTIONS:
-                from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf
-
-                res = await asyncio.to_thread(process_pdf, file_input=raw, filename=name, parser="pymupdf4llm")
-            if isinstance(res, dict):
-                content_text = (res.get("content") or "").strip()
-        else:
-            if raw:
-                content_text = raw.decode("utf-8", errors="replace")
+        result = await asyncio.to_thread(
+            process_pdf, file_input=raw, filename=name, parser="docling", perform_chunking=False,
+        )
     except _CONNECTOR_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning("content conversion failed for {}: {}", name, exc)
-    return content_text
+        raise _ConnectorPDFConversionError("PDF text extraction failed") from exc
+
+    if (
+        not isinstance(result, dict)
+        or result.get("status") not in ("Success", "Warning")
+        or result.get("error")
+        or not isinstance(result.get("content"), str)
+    ):
+        raise _ConnectorPDFConversionError("PDF text extraction failed")
+    return result["content"].strip()
 
 
 async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None:
@@ -596,7 +603,7 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
             logger.info("Stopping connectors worker on shutdown signal")
             return
         try:
-            job = jm.acquire_next_job(domain=DOMAIN, queue="default", lease_seconds=120, worker_id=worker_id)
+            job = await asyncio.to_thread(jm.acquire_next_job, domain=DOMAIN, queue="default", lease_seconds=120, worker_id=worker_id)
             if not job:
                 await asyncio.sleep(poll_sleep)
                 continue
@@ -665,7 +672,10 @@ async def run_connectors_worker(stop_event: asyncio.Event | None = None) -> None
                                 outcome="failure",
                                 error=str(_e),
                             )
-                jm.fail_job(jid, error=str(_e), retryable=False, worker_id=worker_id, lease_id=lease_id, completion_token=lease_id)
+                jm.fail_job(
+                    jid, error=str(_e), retryable=isinstance(_e, (_ConnectorPDFConversionError, _FileBootstrapIncomplete)),
+                    worker_id=worker_id, lease_id=lease_id, completion_token=lease_id,
+                )
         except _CONNECTOR_NONCRITICAL_EXCEPTIONS:
             await asyncio.sleep(poll_sleep)
 
@@ -677,6 +687,64 @@ async def start_connectors_worker(stop_event: asyncio.Event | None = None) -> as
     managed_stop_event = stop_event or asyncio.Event()
     task = asyncio.create_task(run_connectors_worker(managed_stop_event), name="connectors-worker")
     return task
+
+
+def _is_unauthorized(err: Exception) -> bool:
+    """Detect 401-like unauthorized errors from provider responses."""
+    status = None
+    try:
+        resp = getattr(err, "response", None)
+        if resp is not None:
+            status = getattr(resp, "status_code", None)
+            if status is None:
+                status = getattr(resp, "status", None)
+        if status is None:
+            status = getattr(err, "status_code", None)
+        if status is None:
+            status = getattr(err, "status", None)
+        if status is not None and int(status) == 401:
+            return True
+    except (AttributeError, TypeError, ValueError):
+        pass
+    msg = str(err).lower()
+    return "401" in msg or "unauthorized" in msg
+
+
+async def _unbound_change_in_source(
+    change: FileSyncChange,
+    *,
+    source_type: str | None,
+    remote_id: str,
+    recursive: bool,
+    fetch_metadata,
+) -> bool:
+    """Account-wide feeds can introduce files in an unrelated folder during the scan."""
+    if source_type == "file":
+        return change.remote_id == remote_id
+    if remote_id == "root" and recursive:
+        return True
+    parent = change.remote_parent_id
+    if not parent:
+        return False
+    folder = remote_id
+    if folder == "root":
+        root = await fetch_metadata("root")
+        folder = (root or {}).get("remote_id")
+    visited: set[str] = set()
+    while parent and parent not in visited:
+        if parent == folder:
+            return True
+        if not recursive:
+            return False
+        visited.add(parent)
+        try:
+            ancestor = await fetch_metadata(parent) or {}
+        except httpx.HTTPStatusError as exc:
+            if getattr(exc.response, "status_code", None) in {403, 404}:
+                return False
+            raise
+        parent = ancestor.get("remote_parent_id") or (ancestor.get("parents") or [None])[0]
+    return False
 
 
 async def _process_import_job(
@@ -745,26 +813,6 @@ async def _process_import_job(
 
     # Prepare connector
     conn = get_connector_by_name(provider)
-    # Helper to detect 401-like unauthorized errors from provider responses
-    def _is_unauthorized(err: Exception) -> bool:
-        status = None
-        try:
-            resp = getattr(err, "response", None)
-            if resp is not None:
-                status = getattr(resp, "status_code", None)
-                if status is None:
-                    status = getattr(resp, "status", None)
-            if status is None:
-                status = getattr(err, "status_code", None)
-            if status is None:
-                status = getattr(err, "status", None)
-            if status is not None and int(status) == 401:
-                return True
-        except (AttributeError, TypeError, ValueError):
-            pass
-        # Fallback: inspect message
-        msg = str(err).lower()
-        return '401' in msg or 'unauthorized' in msg
 
     async def _attempt_with_refresh(call_coro, *args, **kwargs):
         nonlocal acct
@@ -779,7 +827,7 @@ async def _process_import_job(
                 raise
             try:
                 new_toks = None
-                if provider in {"drive", "notion", "gmail"} and hasattr(conn, "refresh_access_token"):
+                if provider in {"drive", "onedrive", "notion", "gmail"} and hasattr(conn, "refresh_access_token"):
                     new_toks = await conn.refresh_access_token(rtok)
                 if not new_toks or not new_toks.get('access_token'):
                     raise
@@ -954,7 +1002,16 @@ async def _process_import_job(
         items: list[dict[str, Any]] = []
         page_size = 100
         recursive = bool(options.get("recursive", True))
-        if provider == "drive":
+        if provider == "drive" and src.get("type") == "file":
+            item = await _attempt_with_refresh(conn.get_item_metadata, acct, remote_id)
+            if item and not item.get("trashed"):
+                items.append({
+                    "id": item["remote_id"], "name": item.get("remote_name"),
+                    "mimeType": item.get("mime_type"), "size": item.get("size"),
+                    "modifiedTime": item.get("modified_time"), "remote_revision": item.get("remote_revision"),
+                    "md5Checksum": item.get("remote_hash"), "remote_parent_id": (item.get("parents") or [None])[0],
+                })
+        elif provider == "drive":
             # BFS traversal when recursive; otherwise single level
             queue: list[str] = [remote_id or "root"]
             visited: set[str] = set()
@@ -967,7 +1024,7 @@ async def _process_import_job(
                 while True:
                     batch, cursor = await _attempt_with_refresh(conn.list_files, acct, parent, page_size=page_size, cursor=cursor)
                     for f in (batch or []):
-                        items.append(f)
+                        items.append({**f, "remote_parent_id": f.get("remote_parent_id") or parent})
                         if recursive and f.get("is_folder"):
                             fid2 = str(f.get("id")) if f.get("id") else None
                             if fid2:
@@ -1090,6 +1147,8 @@ async def _process_import_job(
     failed = 0
     degraded = 0
     bootstrap_sync_storage_enabled = False
+    bootstrap_cursor = None
+    file_sync_state: dict[str, Any] = {}
     # Policy helpers
     allowed_export_formats = [str(f).lower() for f in (policy.get("allowed_export_formats") or [])]
     allowed_export_set = set(allowed_export_formats)
@@ -1178,25 +1237,30 @@ async def _process_import_job(
         nonlocal processed
         nonlocal total
         nonlocal failed
-        nonlocal degraded
+        nonlocal degraded, file_sync_state
 
         if provider not in FILE_SYNC_PROVIDERS:
             return False
 
-        try:
-            async with pool.transaction() as db:
-                sync_state = await get_source_sync_state(db, source_id=source_id)
-        except _CONNECTOR_NONCRITICAL_EXCEPTIONS:
+        async with pool.transaction() as db:
+            try:
+                file_sync_state = await get_source_sync_state(db, source_id=source_id) or {}
+            except _CONNECTOR_NONCRITICAL_EXCEPTIONS:
+                if _supports_connector_sync_storage(db):
+                    raise
+                return False
+        file_cursor = str(file_sync_state.get("cursor") or "").strip() or None
+        watch_token = (file_sync_state.get("webhook_metadata") or {}).get("pageToken")
+        # Older source creation stored the initial watch position as a completed cursor.
+        legacy_watch = provider == "drive" and file_cursor == watch_token and not file_sync_state.get("last_bootstrap_at")
+        if not file_cursor or file_sync_state.get("bootstrap_cursor") or legacy_watch:
             return False
-        file_cursor = str((sync_state or {}).get("cursor") or "").strip() or None
-        if not file_cursor:
-            return False
-        if bool((sync_state or {}).get("needs_full_rescan")):
+        if bool(file_sync_state.get("needs_full_rescan")):
             return False
 
         from tldw_Server_API.app.core.External_Sources import sync_coordinator
 
-        cursor_kind = str((sync_state or {}).get("cursor_kind") or "").strip() or _file_sync_cursor_kind(provider)
+        cursor_kind = str(file_sync_state.get("cursor_kind") or "").strip() or _file_sync_cursor_kind(provider)
         async with pool.transaction() as db:
             await upsert_source_sync_state(
                 db,
@@ -1237,6 +1301,23 @@ async def _process_import_job(
                     )
 
                 change = _normalize_file_sync_delta_event(change, binding)
+                if (
+                    binding and change.event_type == "content_updated" and change.remote_revision
+                    and binding.get("version") == change.remote_revision
+                    and binding.get("sync_status") == "active"
+                    and binding.get("name") == change.remote_name
+                    and binding.get("remote_parent_id") == change.remote_parent_id
+                    and binding.get("remote_path") == change.remote_path
+                ):
+                    continue
+                if not binding and change.event_type == "created" and not await _unbound_change_in_source(
+                    change,
+                    source_type=src.get("type"),
+                    remote_id=remote_id,
+                    recursive=bool(options.get("recursive", True)),
+                    fetch_metadata=lambda item_id: _attempt_with_refresh(conn.get_item_metadata, acct, item_id),
+                ):
+                    continue
                 if not binding and change.event_type != "created":
                     logger.warning(
                         "Skipping file sync change without binding for provider={} source_id={} remote_id={}",
@@ -1311,6 +1392,9 @@ async def _process_import_job(
                         )
                     if reconcile_result.action:
                         processed += 1
+                except _ConnectorPDFConversionError:
+                    # Keep this page's cursor and the last good binding available for retry.
+                    raise
                 except _CONNECTOR_NONCRITICAL_EXCEPTIONS as exc:
                     failed += 1
                     logger.warning(
@@ -1350,42 +1434,6 @@ async def _process_import_job(
                 )
             raise
         return True
-
-    async def _resolve_post_bootstrap_cursor() -> tuple[str | None, str | None]:
-        cursor_kind = _file_sync_cursor_kind(provider)
-        try:
-            async with pool.transaction() as db:
-                sync_state = await get_source_sync_state(db, source_id=source_id) or {}
-        except _CONNECTOR_NONCRITICAL_EXCEPTIONS:
-            sync_state = {}
-
-        existing_cursor = str(sync_state.get("cursor") or "").strip() or None
-        existing_kind = str(sync_state.get("cursor_kind") or "").strip() or cursor_kind
-        if existing_cursor:
-            return existing_cursor, existing_kind
-
-        try:
-            if provider == "drive" and hasattr(conn, "get_start_page_token"):
-                drive_cursor = await _attempt_with_refresh(conn.get_start_page_token, acct)
-                resolved = str(drive_cursor or "").strip() or None
-                return resolved, existing_kind
-            if hasattr(conn, "list_changes"):
-                _changes, next_cursor, cursor_hint = await _attempt_with_refresh(
-                    conn.list_changes,
-                    acct,
-                    cursor=None,
-                    page_size=1,
-                )
-                resolved = str(cursor_hint or next_cursor or "").strip() or None
-                return resolved, existing_kind
-        except _CONNECTOR_NONCRITICAL_EXCEPTIONS as exc:
-            logger.warning(
-                "Failed to resolve post-bootstrap cursor for provider={} source_id={}: {}",
-                provider,
-                source_id,
-                exc,
-            )
-        return None, existing_kind
 
     def _supports_connector_sync_storage(db: Any) -> bool:
         return callable(getattr(db, "execute", None))
@@ -1477,6 +1525,8 @@ async def _process_import_job(
                         media_db=mdb,
                         job_id=str(jid),
                         convert_bytes_to_text=_convert_document_bytes_to_text,
+                        allowed_file_types=allowed_file_types,
+                        max_bytes=max_bytes,
                     )
                 except _CONNECTOR_NONCRITICAL_EXCEPTIONS as exc:
                     async with pool.transaction() as db:
@@ -1506,6 +1556,7 @@ async def _process_import_job(
                     "imported": int(reference_result.get("imported") or 0),
                     "duplicates": int(reference_result.get("duplicates") or 0),
                     "metadata_only": int(reference_result.get("metadata_only") or 0),
+                    "attachment_skips": reference_result.get("attachment_skips", {}),
                 }
                 async with pool.transaction() as db:
                     await upsert_source_sync_state(
@@ -1528,21 +1579,38 @@ async def _process_import_job(
             if bootstrap_file_sync_scan:
                 async with pool.transaction() as db:
                     bootstrap_sync_storage_enabled = _supports_connector_sync_storage(db)
-                    if bootstrap_sync_storage_enabled:
-                        await upsert_source_sync_state(
-                            db,
-                            source_id=source_id,
-                            cursor_kind=_file_sync_cursor_kind(provider),
-                            last_sync_started_at=_utc_now_db_text(),
-                            last_error=None,
+            if bootstrap_file_sync_scan and bootstrap_sync_storage_enabled:
+                bootstrap_cursor = file_sync_state.get("bootstrap_cursor")
+                if (
+                    not bootstrap_cursor
+                    and provider == "drive"
+                    and not file_sync_state.get("last_bootstrap_at")
+                    and not bool(file_sync_state.get("needs_full_rescan"))
+                ):
+                    bootstrap_cursor = file_sync_state.get("cursor")
+                try:
+                    if provider == "drive":
+                        if not bootstrap_cursor:
+                            bootstrap_cursor = await _attempt_with_refresh(conn.get_start_page_token, acct)
+                        if not bootstrap_cursor:
+                            raise _FileBootstrapIncomplete("Drive did not return a starting change position")
+                    else:
+                        items, graph_cursor = await _attempt_with_refresh(
+                            conn.list_snapshot, acct, remote_id,
+                            recursive=bool(options.get("recursive", True)), source_type=str(src.get("type")),
                         )
-            if bootstrap_file_sync_scan and not bootstrap_sync_storage_enabled:
-                logger.debug(
-                    "Connector sync storage unavailable during bootstrap for provider={} source_id={}; falling back to legacy import path",
-                    provider,
-                    source_id,
-                )
-            items = await _enumerate_items()
+                        bootstrap_cursor = bootstrap_cursor or graph_cursor
+                    async with pool.transaction() as db:
+                        await upsert_source_sync_state(
+                            db, source_id=source_id, bootstrap_cursor=bootstrap_cursor,
+                            last_sync_started_at=_utc_now_db_text(), last_error=None,
+                        )
+                    if provider == "drive":
+                        items = await _enumerate_items()
+                except _CONNECTOR_NONCRITICAL_EXCEPTIONS as exc:
+                    raise _FileBootstrapIncomplete("Connector catalog enumeration failed") from exc
+            else:
+                items = await _enumerate_items()
             total = max(1, len(items))
 
             for idx, it in enumerate(items):
@@ -1788,7 +1856,7 @@ async def _process_import_job(
                 modified_at = it.get("modifiedTime") or it.get("last_edited_time")
                 size = it.get("size")
                 mime = it.get("mimeType") or ("text/markdown" if provider == "notion" else None)
-                version = it.get("md5Checksum") or None
+                version = it.get("remote_revision") or it.get("md5Checksum") or None
 
                 skip_reason = _file_sync_skip_reason(
                     name=name,
@@ -1855,6 +1923,8 @@ async def _process_import_job(
                         event_type="created",
                         remote_id=fid,
                         remote_name=name,
+                        remote_parent_id=it.get("remote_parent_id"),
+                        remote_path=it.get("remote_path"),
                         remote_revision=version,
                         remote_hash=content_hash,
                         metadata={
@@ -1873,18 +1943,7 @@ async def _process_import_job(
                                 external_id=fid,
                             )
                         if existing_binding:
-                            change = sync_coordinator.FileSyncChange(
-                                event_type="content_updated",
-                                remote_id=fid,
-                                remote_name=name,
-                                remote_revision=version,
-                                remote_hash=content_hash,
-                                metadata={
-                                    "mime_type": mime,
-                                    "size": size,
-                                    "modified_at": modified_at,
-                                },
-                            )
+                            change = replace(change, event_type="content_updated")
 
                         reconcile_content = sync_coordinator.FileSyncContentPayload(
                             text=content_text,
@@ -1954,13 +2013,16 @@ async def _process_import_job(
                         )
 
             if bootstrap_file_sync_scan and bootstrap_sync_storage_enabled:
-                resolved_cursor, resolved_cursor_kind = await _resolve_post_bootstrap_cursor()
+                if failed:
+                    raise _FileBootstrapIncomplete(f"Connector catalog has {failed} incomplete file transfers")
                 async with pool.transaction() as db:
                     await upsert_source_sync_state(
                         db,
                         source_id=source_id,
-                        cursor=resolved_cursor,
-                        cursor_kind=resolved_cursor_kind,
+                        cursor=bootstrap_cursor,
+                        cursor_kind=_file_sync_cursor_kind(provider),
+                        bootstrap_cursor=None,
+                        needs_full_rescan=False,
                         last_bootstrap_at=_utc_now_db_text(),
                         last_sync_succeeded_at=_utc_now_db_text(),
                         last_error=None,

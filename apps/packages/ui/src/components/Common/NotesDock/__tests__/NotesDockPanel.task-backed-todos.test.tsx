@@ -243,7 +243,7 @@ const openTaskBackedDockNote = async (overrides: Partial<NotesDockNote> = {}) =>
   useNotesDockStore.setState({ isOpen: true, notes: [], activeNoteId: null,
     position: { x: 24, y: 80 }, size: { width: 640, height: 520 } })
   render(<ConfigProvider theme={{ token: { motion: false } }}><NotesDockPanel /></ConfigProvider>)
-  await user.click(await screen.findByRole("button", { name: /^Dock task note -/ }))
+  await user.click(await screen.findByRole("button", { name: /^Dock task note Draft PRD\b/ }))
   await waitFor(() => expect(screen.getByRole("checkbox", { name: /Draft PRD/ })).toBeEnabled())
   await waitFor(() => expect(mockBgRequest).toHaveBeenCalledWith(expect.objectContaining({ path: expect.stringContaining("/api/v1/notes/tasks/activity") })))
   const row = useNotesDockStore.getState().notes.find((note) => note.id === 101)
@@ -451,7 +451,7 @@ const mountOwnedDock = () => render(
   <ConfigProvider theme={{ token: { motion: false } }}><NotesDockHost /></ConfigProvider>
 )
 const openOwnedDockNote = async (user: ReturnType<typeof userEvent.setup>, title = "Alpha", id = 101) => {
-  await user.click(await screen.findByRole("button", { name: new RegExp(`^${title} note -`) }))
+  await user.click(await screen.findByRole("button", { name: new RegExp(`^${title} note ${title}\\b`) }))
   await waitFor(() => expect(dockRow(id)?.isDirty, JSON.stringify({
     rows: useNotesDockStore.getState().notes.map((note) => ({ id: note.id, localId: note.localId })),
     activeNoteId: useNotesDockStore.getState().activeNoteId,
@@ -517,8 +517,8 @@ describe("Notes checkbox original ownership", () => {
     try {
       await act(async () => { mountOwnedDock() })
       await settleDock()
-      expect(screen.getByRole("button", { name: /^Alpha note -/ })).toBeEnabled()
-      expect(screen.getByRole("button", { name: /^Beta note -/ })).toBeEnabled()
+      expect(screen.getByRole("button", { name: /^Alpha note Alpha\b/ })).toBeEnabled()
+      expect(screen.getByRole("button", { name: /^Beta note Beta\b/ })).toBeEnabled()
       await act(async () => { await vi.advanceTimersByTimeAsync(250) })
       await settleDock()
       const initialLists = dockRequests().filter((request) => {
@@ -630,7 +630,7 @@ describe("Notes checkbox original ownership", () => {
     mountOwnedDock()
     const gate = dockDeferred(undefined)
     dockScript = async (request, response) => { if (String(request.path) === "/api/v1/notes/101") await gate.promise; return response }
-    await user.click(await screen.findByRole("button", { name: /^Alpha note -/ }))
+    await user.click(await screen.findByRole("button", { name: /^Alpha note Alpha\b/ }))
     await waitFor(() => expect(dockRequests().some((request) => String(request.path) === "/api/v1/notes/101")).toBe(true))
     changeDockAuthority("server")
     await act(async () => gate.resolve(undefined))
@@ -642,12 +642,12 @@ describe("Notes checkbox original ownership", () => {
   it("captures Open intent before delayed principal lookup and account away-return", async () => {
     const user = userEvent.setup()
     mountOwnedDock()
-    await screen.findByRole("button", { name: /^Alpha note -/ })
+    await screen.findByRole("button", { name: /^Alpha note Alpha\b/ })
     const gate = dockDeferred({ id: 1, is_active: true })
     dockAuthority.currentUser.mockClear()
     dockAuthority.currentUser.mockImplementation(() => gate.promise)
     mockBgRequest.mockClear()
-    await user.click(screen.getByRole("button", { name: /^Alpha note -/ }))
+    await user.click(screen.getByRole("button", { name: /^Alpha note Alpha\b/ }))
     expect(dockAuthority.currentUser).toHaveBeenCalled()
     expect(dockRequests().filter((request) => String(request.path) === "/api/v1/notes/101")).toHaveLength(0)
     changeDockAuthority("account")
@@ -810,7 +810,7 @@ describe("Notes checkbox original ownership", () => {
   it("scopes archive list and search transport to the verified owner", async () => {
     const user = userEvent.setup()
     mountOwnedDock()
-    await screen.findByRole("button", { name: /^Alpha note -/ })
+    await screen.findByRole("button", { name: /^Alpha note Alpha\b/ })
     const listing = dockRequests().find((request) => String(request.path).startsWith("/api/v1/notes/?"))
     expect(listing).toBeDefined()
     if (listing) expectScopedDock(listing)
@@ -823,17 +823,17 @@ describe("Notes checkbox original ownership", () => {
 
   it("clears revoked archive results", async () => {
     mountOwnedDock()
-    await screen.findByRole("button", { name: /^Alpha note -/ })
+    await screen.findByRole("button", { name: /^Alpha note Alpha\b/ })
     changeDockAuthority("account", false)
     await act(async () => { await Promise.resolve() })
-    expect(screen.queryByRole("button", { name: /^Alpha note -/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /^Alpha note\b/ })).not.toBeInTheDocument()
     expect(dockRow()).toBeUndefined()
   })
 
   it.each(["account", "server"] as const)("rejects a live archive Open after %s changes during principal lookup", async (change) => {
     const user = userEvent.setup()
     mountOwnedDock()
-    const button = await screen.findByRole("button", { name: /^Alpha note -/ })
+    const button = await screen.findByRole("button", { name: /^Alpha note Alpha\b/ })
     const gate = dockDeferred({ id: 1, is_active: true })
     dockAuthority.currentUser.mockImplementation(() => gate.promise)
     mockBgRequest.mockClear()

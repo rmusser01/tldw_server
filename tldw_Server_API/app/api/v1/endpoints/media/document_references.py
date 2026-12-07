@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import collections.abc
 import hashlib
 import json
 import re
@@ -298,6 +299,20 @@ def _find_reference_section(content: str) -> str | None:
     end = _line_offset(end_line_idx, lines)
     refs = content[start:end].strip()
     return refs or None
+
+
+def _partition_reference_candidates(
+    candidates: list[str], is_reference: collections.abc.Callable[[str], bool],
+) -> tuple[list[str], list[str]]:
+    """Classify each candidate once, preserving the order and multiplicity of both lists."""
+    kept: list[str] = []
+    rejected: list[str] = []
+    for candidate in candidates:
+        if is_reference(candidate):
+            kept.append(candidate)
+        else:
+            rejected.append(candidate)
+    return kept, rejected
 
 
 def _split_references_with_meta(
@@ -646,8 +661,7 @@ def _split_references_with_meta(
     references = merged_references
 
     # Filter out lines that do not look like references, but keep a minimum set.
-    filtered = [ref for ref in references if _looks_like_reference(ref)]
-    removed = [ref for ref in references if ref not in filtered]
+    filtered, removed = _partition_reference_candidates(references, _looks_like_reference)
     removed_all_obvious_noise = bool(removed) and all(
         _looks_like_prose_sentence_start(ref) or _is_markdown_url_fragment_line(ref) for ref in removed
     )
@@ -887,10 +901,6 @@ async def _enrich_with_semantic_scholar(references: list[ReferenceEntry]) -> tup
             enriched.append(enriched_ref)
             continue
 
-        # Add delay between API calls (skip first)
-        if api_call_count > 0:
-            await asyncio.sleep(SEMANTIC_SCHOLAR_DELAY)
-
         # Try to look up by DOI first
         if ref.doi:
             try:
@@ -899,6 +909,8 @@ async def _enrich_with_semantic_scholar(references: list[ReferenceEntry]) -> tup
                 if cached is not None:
                     paper_data, err = cached
                 else:
+                    if api_call_count:
+                        await asyncio.sleep(SEMANTIC_SCHOLAR_DELAY)
                     api_call_count += 1
                     paper_data, err = await asyncio.to_thread(
                         get_paper_details_semantic_scholar,
@@ -921,14 +933,14 @@ async def _enrich_with_semantic_scholar(references: list[ReferenceEntry]) -> tup
 
         # Try to look up by arXiv ID
         if ref.arxiv_id:
-            if api_call_count > 0:
-                await asyncio.sleep(SEMANTIC_SCHOLAR_DELAY)
             try:
                 cache_key = _make_external_cache_key("semantic_scholar", f"arxiv:{ref.arxiv_id}")
                 cached = _get_cached_external(cache_key)
                 if cached is not None:
                     paper_data, err = cached
                 else:
+                    if api_call_count:
+                        await asyncio.sleep(SEMANTIC_SCHOLAR_DELAY)
                     api_call_count += 1
                     paper_data, err = await asyncio.to_thread(
                         get_paper_details_semantic_scholar,
@@ -951,14 +963,14 @@ async def _enrich_with_semantic_scholar(references: list[ReferenceEntry]) -> tup
 
         # Try title search as fallback
         if ref.title:
-            if api_call_count > 0:
-                await asyncio.sleep(SEMANTIC_SCHOLAR_DELAY)
             try:
                 cache_key = _make_external_cache_key("semantic_scholar_search", ref.title)
                 cached = _get_cached_external(cache_key)
                 if cached is not None:
                     search_result, err = cached
                 else:
+                    if api_call_count:
+                        await asyncio.sleep(SEMANTIC_SCHOLAR_DELAY)
                     api_call_count += 1
                     search_result, err = await asyncio.to_thread(
                         search_papers_semantic_scholar,
@@ -1011,10 +1023,9 @@ def _apply_semantic_scholar_data(ref: ReferenceEntry, paper: dict[str, Any]) -> 
         if authors:
             ref.authors = ", ".join([a.get("name", "") for a in authors])
 
-    # Extract DOI from externalIds
-    if not ref.doi and paper.get("externalIds"):
-        external_ids = paper.get("externalIds", {})
-        if external_ids.get("DOI"):
+    external_ids = paper.get("externalIds")
+    if isinstance(external_ids, dict):
+        if not ref.doi and external_ids.get("DOI"):
             ref.doi = external_ids["DOI"]
         if not ref.arxiv_id and external_ids.get("ArXiv"):
             ref.arxiv_id = external_ids["ArXiv"]
@@ -1124,13 +1135,13 @@ async def _enrich_with_crossref(references: list[ReferenceEntry]) -> tuple[list[
             continue
         if ref.doi and _needs_external_enrichment(enriched_ref):
             try:
-                if api_call_count > 0:
-                    await asyncio.sleep(CROSSREF_DELAY)
                 cache_key = _make_external_cache_key("crossref", f"doi:{ref.doi}")
                 cached = _get_cached_external(cache_key)
                 if cached is not None:
                     item, err = cached
                 else:
+                    if api_call_count:
+                        await asyncio.sleep(CROSSREF_DELAY)
                     api_call_count += 1
                     item, err = await asyncio.to_thread(get_crossref_by_doi, ref.doi)
                     _set_cached_external(cache_key, item, err)
@@ -1174,13 +1185,13 @@ async def _enrich_with_arxiv(references: list[ReferenceEntry]) -> tuple[list[Ref
             continue
         if ref.arxiv_id and _needs_external_enrichment(enriched_ref):
             try:
-                if api_call_count > 0:
-                    await asyncio.sleep(ARXIV_DELAY)
                 cache_key = _make_external_cache_key("arxiv", f"id:{ref.arxiv_id}")
                 cached = _get_cached_external(cache_key)
                 if cached is not None:
                     item, err = cached
                 else:
+                    if api_call_count:
+                        await asyncio.sleep(ARXIV_DELAY)
                     api_call_count += 1
                     item, err = await asyncio.to_thread(get_arxiv_by_id, ref.arxiv_id)
                     _set_cached_external(cache_key, item, err)
@@ -1199,6 +1210,31 @@ async def _enrich_with_arxiv(references: list[ReferenceEntry]) -> tuple[list[Ref
 
     enriched.extend(unenriched_remainder)
     return enriched, enrichment_performed
+
+
+def _empty_reference_page(
+    cache_key: str,
+    media_id: int,
+    *,
+    offset: int,
+    limit: int,
+    total_available: int = 0,
+    total_detected: int = 0,
+    truncated: bool = False,
+) -> DocumentReferencesResponse:
+    """Return and cache an empty page, retaining totals from parsing and filtering."""
+    response = DocumentReferencesResponse(
+        media_id=media_id,
+        has_references=total_available > 0,
+        offset=offset,
+        limit=limit,
+        total_detected=total_detected,
+        total_available=total_available,
+        truncated=truncated,
+        pagination=build_offset_pagination_meta(total=total_available, limit=limit, offset=offset, count=0),
+    )
+    cache_response(cache_key, response.model_dump(), media_id=media_id)
+    return response
 
 
 @router.get(
@@ -1358,47 +1394,13 @@ async def get_document_references(
     content = content.strip()
     if not content:
         logger.debug("No content available for media_id={}", media_id)
-        response = DocumentReferencesResponse(
-            media_id=media_id,
-            has_references=False,
-            references=[],
-            enrichment_source=None,
-            enriched_count=0,
-            enrichment_limited=False,
-            total_detected=0,
-            truncated=False,
-            offset=offset,
-            limit=limit,
-            returned_count=0,
-            total_available=0,
-            has_more=False,
-            next_offset=None,
-        )
-        cache_response(cache_key, response.model_dump(), media_id=media_id)
-        return response
+        return _empty_reference_page(cache_key, media_id, offset=offset, limit=limit)
 
     # 3. Find references section
     refs_section = _find_reference_section(content)
     if not refs_section:
         logger.debug("No references section found in media_id={}", media_id)
-        response = DocumentReferencesResponse(
-            media_id=media_id,
-            has_references=False,
-            references=[],
-            enrichment_source=None,
-            enriched_count=0,
-            enrichment_limited=False,
-            total_detected=0,
-            truncated=False,
-            offset=offset,
-            limit=limit,
-            returned_count=0,
-            total_available=0,
-            has_more=False,
-            next_offset=None,
-        )
-        cache_response(cache_key, response.model_dump(), media_id=media_id)
-        return response
+        return _empty_reference_page(cache_key, media_id, offset=offset, limit=limit)
 
     # 4. Parse individual references (with DB-backed parsed-reference cache)
     repo = _document_workspace_repository.DocumentWorkspaceRepository.from_media_db(db)
@@ -1436,24 +1438,7 @@ async def get_document_references(
 
     if not raw_refs_all:
         logger.debug("No individual references parsed from media_id={}", media_id)
-        response = DocumentReferencesResponse(
-            media_id=media_id,
-            has_references=False,
-            references=[],
-            enrichment_source=None,
-            enriched_count=0,
-            enrichment_limited=False,
-            total_detected=0,
-            truncated=False,
-            offset=offset,
-            limit=limit,
-            returned_count=0,
-            total_available=0,
-            has_more=False,
-            next_offset=None,
-        )
-        cache_response(cache_key, response.model_dump(), media_id=media_id)
-        return response
+        return _empty_reference_page(cache_key, media_id, offset=offset, limit=limit)
 
     # 5. Apply parse cap, filter, and paginate raw references
     if parse_cap is None:
@@ -1476,30 +1461,15 @@ async def get_document_references(
     page_raw_refs = filtered_refs[page_start:page_end]
 
     if not page_raw_refs:
-        response = DocumentReferencesResponse(
-            media_id=media_id,
-            has_references=total_available > 0,
-            references=[],
-            enrichment_source=None,
-            enriched_count=0,
-            enrichment_limited=False,
-            total_detected=total_detected,
-            truncated=truncated,
+        return _empty_reference_page(
+            cache_key,
+            media_id,
             offset=offset,
             limit=limit,
-            returned_count=0,
             total_available=total_available,
-            has_more=False,
-            next_offset=None,
-            pagination=build_offset_pagination_meta(
-                total=total_available,
-                limit=limit,
-                offset=offset,
-                count=0,
-            ),
+            total_detected=total_detected,
+            truncated=truncated,
         )
-        cache_response(cache_key, response.model_dump(), media_id=media_id)
-        return response
 
     # 6. Parse each reference in current page
     references = [_parse_reference_basic(ref) for ref in page_raw_refs]
