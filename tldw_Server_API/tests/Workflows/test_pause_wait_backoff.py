@@ -59,118 +59,98 @@ def test_estimate_degenerate_cases() -> None:
     assert svc._estimate_percentiles(10.0, 4.0) == (10.0, 10.0, 10.0)
 
 
-def test_pause_wait_backoff_sequence(monkeypatch: pytest.MonkeyPatch) -> None:
-    """_wait_if_paused sleeps 1,2,4,5 (cap) and returns on unpause."""
-    from tldw_Server_API.app.core.Workflows.engine import WorkflowEngine
+def _paused_run_engine(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    heartbeat_interval_sec: float,
+    unpause_after_sleeps: int,
+) -> tuple[Any, Any, list[float]]:
+    """A real engine on a real WorkflowsDatabase whose run is paused until N sleeps have happened."""
+    from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
+    from tldw_Server_API.app.core.Workflows.engine import EngineConfig, WorkflowEngine
 
-    monkeypatch.delenv("WORKFLOWS_PAUSE_POLL_SEC", raising=False)
-    monkeypatch.delenv("WORKFLOWS_PAUSE_POLL_MAX_SEC", raising=False)
+    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    db.create_run(
+        run_id="run-1",
+        tenant_id="default",
+        user_id="u1",
+        inputs={},
+        workflow_id=None,
+        definition_version=1,
+        definition_snapshot={"name": "pause-wait", "version": 1, "steps": []},
+    )
+    db.update_run_status("run-1", "paused")
     sleeps: list[float] = []
-    state = {"polls": 0}
-
-    class _DB:
-        def get_run(self, run_id: str) -> Any:
-            state["polls"] += 1
-            if state["polls"] >= 5:
-                return types.SimpleNamespace(status="running", user_id="u1")
-            return types.SimpleNamespace(status="paused", user_id="u1")
-
-        def update_step_lock_and_heartbeat(self, **kwargs: Any) -> None:
-            return None
-
-        def is_cancel_requested(self, run_id: str) -> bool:
-            return False
 
     async def fake_sleep(seconds: float) -> None:
         sleeps.append(seconds)
+        if len(sleeps) == unpause_after_sleeps:
+            db.update_run_status("run-1", "running")
 
     monkeypatch.setattr(asyncio, "sleep", fake_sleep)
-    engine = WorkflowEngine.__new__(WorkflowEngine)
-    engine.db = _DB()
-    engine.config = types.SimpleNamespace(heartbeat_interval_sec=2)
+    engine = WorkflowEngine(db, EngineConfig(heartbeat_interval_sec=heartbeat_interval_sec))
+    return engine, db, sleeps
+
+
+def test_pause_wait_backoff_sequence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """_wait_if_paused sleeps 1,2,4,5 (cap) and returns on unpause."""
+    monkeypatch.delenv("WORKFLOWS_PAUSE_POLL_SEC", raising=False)
+    monkeypatch.delenv("WORKFLOWS_PAUSE_POLL_MAX_SEC", raising=False)
+    engine, db, sleeps = _paused_run_engine(
+        tmp_path, monkeypatch, heartbeat_interval_sec=2, unpause_after_sleeps=4
+    )
 
     asyncio.run(engine._wait_if_paused("run-1", "step-1"))
+
     assert sleeps == [1.0, 2.0, 4.0, 5.0], sleeps
+    assert db.get_run("run-1").status == "running"
 
 
-def test_pause_wait_clamps_invalid_env_vars(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_pause_wait_clamps_invalid_env_vars(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """WORKFLOWS_PAUSE_POLL_SEC='0' or 'bad' clamps safely instead of spinning or crashing."""
-    from tldw_Server_API.app.core.Workflows.engine import WorkflowEngine
 
-    def _run_with_env(poll_val: str, max_val: str) -> list[float]:
+    def _run_with_env(poll_val: str, max_val: str, subdir: str) -> list[float]:
         monkeypatch.setenv("WORKFLOWS_PAUSE_POLL_SEC", poll_val)
         monkeypatch.setenv("WORKFLOWS_PAUSE_POLL_MAX_SEC", max_val)
-        sleeps: list[float] = []
-        polls = 0
-
-        class _DB:
-            def get_run(self, run_id: str) -> Any:
-                nonlocal polls
-                polls += 1
-                return types.SimpleNamespace(status="paused" if polls < 4 else "running", user_id="u1")
-
-            def update_step_lock_and_heartbeat(self, **kwargs: Any) -> None:
-                return None
-
-            def is_cancel_requested(self, run_id: str) -> bool:
-                return False
-
-        async def fake_sleep(seconds: float) -> None:
-            sleeps.append(seconds)
-
-        monkeypatch.setattr(asyncio, "sleep", fake_sleep)
-        engine = WorkflowEngine.__new__(WorkflowEngine)
-        engine.db = _DB()
-        engine.config = types.SimpleNamespace(heartbeat_interval_sec=2)
+        (tmp_path / subdir).mkdir()
+        engine, db, sleeps = _paused_run_engine(
+            tmp_path / subdir, monkeypatch, heartbeat_interval_sec=2, unpause_after_sleeps=3
+        )
         asyncio.run(engine._wait_if_paused("run-1"))
+        assert db.get_run("run-1").status == "running"
         return sleeps
 
     # Zero clamps to 0.05 floor; backoff doubles 0.05 -> 0.1 -> 0.2
-    assert _run_with_env("0", "5.0") == [0.05, 0.1, 0.2]
+    assert _run_with_env("0", "5.0", "zero") == [0.05, 0.1, 0.2]
     # Non-numeric values fall back to defaults (1.0 -> 2.0 -> 4.0)
-    assert _run_with_env("bad", "also-bad") == [1.0, 2.0, 4.0]
+    assert _run_with_env("bad", "also-bad", "bad") == [1.0, 2.0, 4.0]
 
 
 def test_pause_wait_caps_sleep_at_half_heartbeat_ttl_and_retries_failed_hb(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """When step_run_id is set, sleep is capped at max(0.1, heartbeat_ttl / 2.0)
     so the step lock cannot expire before the next heartbeat; failed heartbeats
     do not advance next_heartbeat."""
-    from tldw_Server_API.app.core.Workflows.engine import WorkflowEngine
-
     monkeypatch.setenv("WORKFLOWS_PAUSE_POLL_SEC", "1.0")
     monkeypatch.setenv("WORKFLOWS_PAUSE_POLL_MAX_SEC", "20.0")
-    sleeps: list[float] = []
-    hb_attempts: list[tuple[float, bool]] = []
-    clock = {"waited": 0.0}
-
-    class _DB:
-        def __init__(self) -> None:
-            self.polls = 0
-
-        def get_run(self, run_id: str) -> Any:
-            self.polls += 1
-            return types.SimpleNamespace(status="paused" if self.polls < 6 else "running", user_id="u1")
-
-        def update_step_lock_and_heartbeat(self, **kwargs: Any) -> None:
-            if not hb_attempts:
-                hb_attempts.append((clock["waited"], False))
-                raise RuntimeError("transient db error")
-            hb_attempts.append((clock["waited"], True))
-
-        def is_cancel_requested(self, run_id: str) -> bool:
-            return False
-
-    async def fake_sleep(seconds: float) -> None:
-        sleeps.append(seconds)
-        clock["waited"] += seconds
-
-    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
-    engine = WorkflowEngine.__new__(WorkflowEngine)
-    engine.db = _DB()
     # heartbeat_ttl = 5s -> cap is 2.5s even though max_pause_poll is 20.0s
-    engine.config = types.SimpleNamespace(heartbeat_interval_sec=1)
+    engine, db, sleeps = _paused_run_engine(
+        tmp_path, monkeypatch, heartbeat_interval_sec=1, unpause_after_sleeps=5
+    )
+    hb_attempts: list[tuple[float, bool]] = []
+    real_heartbeat = db.update_step_lock_and_heartbeat
+
+    def flaky_heartbeat(**kwargs: Any) -> None:
+        waited = sum(sleeps)
+        if not hb_attempts:
+            hb_attempts.append((waited, False))
+            raise RuntimeError("transient db error")
+        hb_attempts.append((waited, True))
+        real_heartbeat(**kwargs)
+
+    monkeypatch.setattr(db, "update_step_lock_and_heartbeat", flaky_heartbeat)
 
     asyncio.run(engine._wait_if_paused("run-1", "step-1"))
 

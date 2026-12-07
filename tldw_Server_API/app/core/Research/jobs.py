@@ -129,6 +129,14 @@ async def _write_text_artifact(artifact_store: ResearchArtifactStore, **kwargs: 
     return await asyncio.to_thread(artifact_store.write_text, **kwargs)
 
 
+def phase_job_idempotency_key(
+    session_id: str, phase: str, checkpoint_id: str | None, policy_version: int, dispatch_id: str | None
+) -> str:
+    """Return the immutable Jobs key for both admission and cancellation recovery."""
+    suffix = f":{dispatch_id}" if dispatch_id else ""
+    return f"research:{session_id}:{phase}:{checkpoint_id or 'none'}:{policy_version}{suffix}"
+
+
 def enqueue_research_phase_job(
     *,
     jm: Any,
@@ -150,7 +158,7 @@ def enqueue_research_phase_job(
         "owner_user_id": str(owner_user_id),
         "policy_version": int(policy_version),
     }
-    suffix = ""
+    dispatch_id = None
     admission = {}
     if phase_dispatch is not None:
         dispatch = read_phase_dispatch(phase_dispatch)
@@ -169,7 +177,7 @@ def enqueue_research_phase_job(
         )
         checkpoint_id = dispatch["checkpoint_id"]
         policy_version = dispatch["policy_version"]
-        suffix = ":" + dispatch["dispatch_id"]
+        dispatch_id = dispatch["dispatch_id"]
         if continuation:
             if not dispatch["predecessor_job_uuid"]:
                 raise ValueError("research_continuation_requires_predecessor")
@@ -185,7 +193,7 @@ def enqueue_research_phase_job(
         payload=payload,
         owner_user_id=str(owner_user_id),
         priority=priority,
-        idempotency_key=f"research:{session_id}:{phase}:{checkpoint_id or 'none'}:{policy_version}{suffix}",
+        idempotency_key=phase_job_idempotency_key(session_id, phase, checkpoint_id, policy_version, dispatch_id),
         **admission,
     )
 

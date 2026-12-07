@@ -84,6 +84,12 @@ CREATE TABLE prompt_studio_optimizations (
 - Optimizations: Create record, enqueue job; workers iterate versions/parameters; persist progress + metrics.
 - Realtime: Job events broadcast via event broadcaster; clients subscribe to project/job channels.
 
+### Improving a stored prompt
+
+`PromptImprover(db).improve_prompt(prompt_id, strategies, model_name)` reads a version and releases its database resources before calling the provider. Pass the latest version ID. If another editor publishes a version during improvement, the call raises `ConflictError`. Reopen the latest version before retrying.
+
+For a legacy prompt, only populated system and user fields go to the provider. For structured prompts, improvement edits the text of enabled blocks used by the configured system and user projections. Single-text recipes use their configured target role. Block identities, variable declarations, examples, module settings and assembly options carry into the child. A template must retain its variable names. Provider failures and empty replies leave the source and its history intact. A successful call returns the child ID, its stored projections and the changes in text length.
+
 ## Job Orchestration
 
 - Queue: `prompt_studio_job_queue` stores jobs with `job_type`, `entity_id`, `payload`, `priority`.

@@ -106,6 +106,7 @@ from tldw_Server_API.app.core.Web_Scraping.selectors import (
 from tldw_Server_API.app.core.Web_Scraping.selectors import (
     get_selector_cache_stats as _get_selector_cache_stats,
 )
+from tldw_Server_API.app.core.Web_Scraping.summary_execution import record_web_summary, run_web_summary
 
 from .contracts.conversion import to_legacy_crawl
 from .contracts.execution import CrawlReport
@@ -425,7 +426,7 @@ async def scrape_and_summarize_multiple(
                             article_custom_prompt = summary_prompt_overrides.get("user", article_custom_prompt)
 
                         # Summarize the content using the summarize function
-                        summary = await asyncio.to_thread(
+                        summary = await run_web_summary(
                             analyze,
                             input_data=content,
                             custom_prompt_arg=article_custom_prompt,
@@ -434,9 +435,9 @@ async def scrape_and_summarize_multiple(
                             temp=temperature,
                             system_message=system_message_final,
                         )
-                        article["summary"] = summary
-                        log_counter("article_summarized", labels={"success": "true", "url": url})
-                        logging.info(f"Summary generated for URL {url}")
+                        record_web_summary(article, "summary", summary)
+                        success = article["summary"] is not None
+                        log_counter("article_summarized", labels={"success": str(success).lower(), "url": url})
                     else:
                         article["summary"] = "No content available to summarize."
                         logging.warning(f"No content to summarize for URL {url}")
