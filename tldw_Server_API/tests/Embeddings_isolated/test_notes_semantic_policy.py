@@ -24,6 +24,7 @@ from tldw_Server_API.app.core.Notes_Graph.semantic_embeddings import (
     build_notes_semantic_orchestrator,
 )
 from tldw_Server_API.app.core.Notes_Graph.semantic_settings import SemanticIndexSettings
+from tldw_Server_API.tests.helpers.embeddings_fetch_fake import fetch_through
 
 pytestmark = pytest.mark.unit
 
@@ -267,23 +268,21 @@ async def test_executor_request_is_accepted_by_real_provider_adapter(
         adapter = OpenAIEmbeddingsAdapter()
         model = "text-embedding-3-small"
     elif provider == "google":
-        import tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter as module
         from tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter import (
             GoogleEmbeddingsAdapter,
         )
 
         monkeypatch.setenv("LLM_EMBEDDINGS_NATIVE_HTTP_GOOGLE", "0")
-        monkeypatch.setattr(module, "create_client", lambda **_kwargs: Client())
+        monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kwargs: Client()))
         adapter = GoogleEmbeddingsAdapter()
         model = "text-embedding-004"
     else:
-        import tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter as module
         from tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter import (
             HuggingFaceEmbeddingsAdapter,
         )
 
         monkeypatch.setenv("LLM_EMBEDDINGS_NATIVE_HTTP_HUGGINGFACE", "0")
-        monkeypatch.setattr(module, "create_client", lambda **_kwargs: Client())
+        monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kwargs: Client()))
         adapter = HuggingFaceEmbeddingsAdapter()
         model = "sentence-transformers/all-MiniLM-L6-v2"
 
@@ -614,7 +613,6 @@ async def test_executor_maps_credential_and_provider_failures_to_content_free_co
 async def test_real_google_batch_result_count_is_validated_by_notes_executor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter as module
     from tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter import (
         GoogleEmbeddingsAdapter,
     )
@@ -641,7 +639,7 @@ async def test_real_google_batch_result_count_is_validated_by_notes_executor(
             calls.append(url)
             return Response()
 
-    monkeypatch.setattr(module, "create_client", lambda **_kwargs: Client())
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kwargs: Client()))
 
     async def resolver(provider: str, **kwargs: object) -> ResolvedByokCredentials:
         del provider, kwargs
@@ -680,7 +678,6 @@ async def test_real_google_batch_result_count_is_validated_by_notes_executor(
 async def test_pinned_google_dimension_is_transmitted_and_validated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter as module
     from tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter import (
         GoogleEmbeddingsAdapter,
     )
@@ -707,7 +704,7 @@ async def test_pinned_google_dimension_is_transmitted_and_validated(
             payloads.append(kwargs["json"])
             return Response()
 
-    monkeypatch.setattr(module, "create_client", lambda **_kwargs: Client())
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kwargs: Client()))
 
     async def resolver(provider: str, **kwargs: object) -> ResolvedByokCredentials:
         del provider, kwargs
@@ -770,7 +767,6 @@ async def test_pinned_google_dimension_is_transmitted_and_validated(
 async def test_cancelled_real_google_batch_records_failure_without_later_post(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter as module
     from tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter import (
         GoogleEmbeddingsAdapter,
     )
@@ -809,7 +805,7 @@ async def test_cancelled_real_google_batch_records_failure_without_later_post(
             assert release_request.wait(10)
             return Response()
 
-    monkeypatch.setattr(module, "create_client", lambda **_kwargs: Client())
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kwargs: Client()))
 
     async def resolver(provider: str, **kwargs: object) -> ResolvedByokCredentials:
         del provider, kwargs
@@ -969,3 +965,50 @@ async def test_notes_fails_closed_when_the_override_store_is_unreadable() -> Non
 
     assert exc_info.value.code == "credential_store_unavailable"
     assert adapter.requests == []
+_DENIED_HOST_CASES = {
+    "google": ("text-embedding-004", "https://embeddings.example/v1", "https://embeddings.example/v1/models/text-embedding-004:batchEmbedContents"),
+    "huggingface": ("org/hf-model", "https://embeddings.example/hf", "https://embeddings.example/hf/org/hf-model"),
+    "openai": ("text-embedding-3-small", "https://embeddings.example/v1", "https://embeddings.example/v1/embeddings"),
+}
+
+
+@pytest.mark.parametrize("provider", sorted(_DENIED_HOST_CASES))
+def test_notes_sync_embed_refuses_a_denied_host(monkeypatch, provider) -> None:
+    """The adapters' synchronous embed goes through the egress-checked client for every provider (TASK-13950.220).
+
+    The refusal happens before any connection; the suite's network blocker fails the test if one is attempted.
+    """
+    from tldw_Server_API.app.core import http_client
+    from tldw_Server_API.app.core.exceptions import EgressPolicyError
+    from tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter import GoogleEmbeddingsAdapter
+    from tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter import (
+        HuggingFaceEmbeddingsAdapter,
+    )
+    from tldw_Server_API.app.core.LLM_Calls.providers.openai_embeddings_adapter import OpenAIEmbeddingsAdapter
+
+    model, base_url, expected_url = _DENIED_HOST_CASES[provider]
+    adapter = {"google": GoogleEmbeddingsAdapter, "huggingface": HuggingFaceEmbeddingsAdapter, "openai": OpenAIEmbeddingsAdapter}[
+        provider
+    ]()
+    checked: list[str] = []
+
+    def refuse(url, **_kwargs):  # noqa: ANN001
+        checked.append(str(url))
+        raise EgressPolicyError("host is not allowed")
+
+    monkeypatch.setattr(http_client, "_validate_egress_or_raise", refuse)
+
+    async def resolver(name, **_kwargs):  # noqa: ANN001
+        return _credentials(provider=provider, base_url=base_url)
+
+    executor = NotesEmbeddingExecutor(
+        config=_config(provider=provider, model=model, endpoint_origin="https://embeddings.example"),
+        user_id="7",
+        credential_resolver=resolver,
+        adapter_registry=ProviderRegistry(provider, adapter),
+    )
+    with pytest.raises(SemanticEmbeddingSystemError) as caught:
+        asyncio.run(executor.create(["x"], provider=provider, model=model, dimensions=2))
+
+    assert caught.value.code == "provider_execution_failed"
+    assert checked == [expected_url]

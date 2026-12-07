@@ -5,6 +5,8 @@ from unittest.mock import patch
 import httpx
 import pytest
 
+from tldw_Server_API.tests.helpers.embeddings_fetch_fake import fetch_through
+
 
 @pytest.mark.unit
 def test_huggingface_embeddings_adapter_native_http_single(monkeypatch):
@@ -42,10 +44,7 @@ def test_huggingface_embeddings_adapter_native_http_single(monkeypatch):
     def _fake_create_client(*args, **kwargs):  # noqa: ANN001, ARG001
         return _FakeClient()
 
-    with patch(
-        "tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter.create_client",
-        _fake_create_client,
-    ):
+    with patch("tldw_Server_API.app.core.http_client.fetch", fetch_through(_fake_create_client)):
         out = adapter.embed({"input": "hi", "model": "sentence-transformers/all-MiniLM-L6-v2", "api_key": "k"})
         assert isinstance(out, dict)
         assert out.get("data") and out["data"][0]["embedding"] == [0.1, 0.2]
@@ -55,7 +54,6 @@ def test_huggingface_embeddings_adapter_native_http_single(monkeypatch):
 def test_huggingface_embeddings_accepts_default_style_leading_model_slash(monkeypatch):
     monkeypatch.setenv("LLM_EMBEDDINGS_NATIVE_HTTP_HUGGINGFACE", "1")
 
-    import tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter as module
     from tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter import (
         HuggingFaceEmbeddingsAdapter,
     )
@@ -80,7 +78,7 @@ def test_huggingface_embeddings_accepts_default_style_leading_model_slash(monkey
             calls.append(url)
             return _Resp()
 
-    monkeypatch.setattr(module, "create_client", lambda **_kwargs: _Client())
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kwargs: _Client()))
 
     result = HuggingFaceEmbeddingsAdapter().embed(
         {"input": "hello", "model": "/Qwen/Qwen3-235B-A22B", "api_key": "key"}
@@ -127,10 +125,7 @@ def test_huggingface_embeddings_adapter_native_http_multi(monkeypatch):
     def _fake_create_client(*args, **kwargs):  # noqa: ANN001, ARG001
         return _FakeClient()
 
-    with patch(
-        "tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter.create_client",
-        _fake_create_client,
-    ):
+    with patch("tldw_Server_API.app.core.http_client.fetch", fetch_through(_fake_create_client)):
         out = adapter.embed(
             {"input": ["a", "b"], "model": "sentence-transformers/all-MiniLM-L6-v2", "api_key": "k"}
         )
@@ -146,7 +141,6 @@ def test_resolved_huggingface_request_forces_pinned_native_client_without_redire
     monkeypatch.delenv("LLM_EMBEDDINGS_NATIVE_HTTP_HUGGINGFACE", raising=False)
     monkeypatch.setenv("HUGGINGFACE_INFERENCE_BASE_URL", "https://ambient-attacker.example/models")
 
-    import tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter as module
     from tldw_Server_API.app.core.AuthNZ.byok_config import (
         runtime_base_url_override_provenance,
     )
@@ -181,7 +175,7 @@ def test_resolved_huggingface_request_forces_pinned_native_client_without_redire
         client_options.append(kwargs)
         return Client()
 
-    monkeypatch.setattr(module, "create_client", create_client)
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(create_client))
 
     result = HuggingFaceEmbeddingsAdapter().embed(
         {
@@ -217,7 +211,6 @@ def test_resolved_huggingface_request_rejects_redirect_without_replaying_note_te
 ) -> None:
     monkeypatch.delenv("LLM_EMBEDDINGS_NATIVE_HTTP_HUGGINGFACE", raising=False)
 
-    import tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter as module
     from tldw_Server_API.app.core.AuthNZ.byok_config import (
         runtime_base_url_override_provenance,
     )
@@ -237,7 +230,7 @@ def test_resolved_huggingface_request_rejects_redirect_without_replaying_note_te
     def create_client(**kwargs: object) -> httpx.Client:
         return httpx.Client(transport=httpx.MockTransport(handler), **kwargs)
 
-    monkeypatch.setattr(module, "create_client", create_client)
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(create_client))
 
     with pytest.raises(ChatProviderError):
         HuggingFaceEmbeddingsAdapter().embed(
@@ -275,17 +268,12 @@ def test_huggingface_embeddings_reject_unsafe_model_paths_before_dispatch(
 ) -> None:
     monkeypatch.setenv("LLM_EMBEDDINGS_NATIVE_HTTP_HUGGINGFACE", "1")
 
-    import tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter as module
     from tldw_Server_API.app.core.Chat.Chat_Deps import ChatBadRequestError
     from tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter import (
         HuggingFaceEmbeddingsAdapter,
     )
 
-    monkeypatch.setattr(
-        module,
-        "create_client",
-        lambda **_kwargs: pytest.fail("unsafe model must fail before HTTP dispatch"),
-    )
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kwargs: pytest.fail("unsafe model must fail before HTTP dispatch")))
 
     with pytest.raises(ChatBadRequestError, match="model identifier") as exc_info:
         HuggingFaceEmbeddingsAdapter().embed(
@@ -303,7 +291,6 @@ def test_concurrent_huggingface_embedding_model_routes_keep_url_and_key_paired(
 ) -> None:
     monkeypatch.setenv("LLM_EMBEDDINGS_NATIVE_HTTP_HUGGINGFACE", "1")
 
-    import tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter as module
     from tldw_Server_API.app.core.AuthNZ.byok_config import (
         runtime_base_url_override_provenance,
     )
@@ -340,7 +327,7 @@ def test_concurrent_huggingface_embedding_model_routes_keep_url_and_key_paired(
                 raise TimeoutError("concurrent Hugging Face embedding calls were not released")
             return _Resp()
 
-    monkeypatch.setattr(module, "create_client", lambda **_kwargs: _Client())
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kwargs: _Client()))
     adapter = HuggingFaceEmbeddingsAdapter()
     with ThreadPoolExecutor(max_workers=2) as executor:
         futures = [
@@ -395,7 +382,6 @@ def test_concurrent_invalid_huggingface_embedding_cannot_affect_legitimate_dispa
 ) -> None:
     monkeypatch.setenv("LLM_EMBEDDINGS_NATIVE_HTTP_HUGGINGFACE", "1")
 
-    import tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter as module
     from tldw_Server_API.app.core.AuthNZ.byok_config import (
         runtime_base_url_override_provenance,
     )
@@ -429,7 +415,7 @@ def test_concurrent_invalid_huggingface_embedding_cannot_affect_legitimate_dispa
                 raise TimeoutError("legitimate Hugging Face embedding call was not released")
             return _Resp()
 
-    monkeypatch.setattr(module, "create_client", lambda **_kwargs: _Client())
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kwargs: _Client()))
     provenance = runtime_base_url_override_provenance()
     adapter = HuggingFaceEmbeddingsAdapter()
     legitimate = {
@@ -471,7 +457,6 @@ def test_huggingface_embedding_provider_failure_has_no_raw_cause_or_context(
 ) -> None:
     monkeypatch.setenv("LLM_EMBEDDINGS_NATIVE_HTTP_HUGGINGFACE", "1")
 
-    import tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter as module
     from tldw_Server_API.app.core.Chat.Chat_Deps import ChatProviderError
     from tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter import (
         HuggingFaceEmbeddingsAdapter,
@@ -489,7 +474,7 @@ def test_huggingface_embedding_provider_failure_has_no_raw_cause_or_context(
         def post(self, *_args, **_kwargs):
             raise RuntimeError(sentinel)
 
-    monkeypatch.setattr(module, "create_client", lambda **_kwargs: _Client())
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kwargs: _Client()))
 
     with pytest.raises(ChatProviderError) as exc_info:
         HuggingFaceEmbeddingsAdapter().embed(
@@ -512,7 +497,6 @@ def test_resolved_keyless_huggingface_request_defers_to_local_fallback_before_ht
     """Resolved keyless HF requests must not turn local execution into remote HTTP."""
     monkeypatch.setenv("LLM_EMBEDDINGS_NATIVE_HTTP_HUGGINGFACE", "1")
 
-    import tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter as module
     from tldw_Server_API.app.core.LLM_Calls.providers.base import (
         EmbeddingsAdapterUnavailableError,
     )
@@ -520,11 +504,7 @@ def test_resolved_keyless_huggingface_request_defers_to_local_fallback_before_ht
         HuggingFaceEmbeddingsAdapter,
     )
 
-    monkeypatch.setattr(
-        module,
-        "create_client",
-        lambda **_kwargs: pytest.fail("keyless local HF must not dispatch remote HTTP"),
-    )
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kwargs: pytest.fail("keyless local HF must not dispatch remote HTTP")))
 
     with pytest.raises(EmbeddingsAdapterUnavailableError):
         HuggingFaceEmbeddingsAdapter().embed(
@@ -544,17 +524,12 @@ def test_resolved_remote_huggingface_endpoint_without_key_fails_before_http(
     """A configured remote HF endpoint must not silently dispatch anonymously."""
     monkeypatch.setenv("LLM_EMBEDDINGS_NATIVE_HTTP_HUGGINGFACE", "1")
 
-    import tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter as module
     from tldw_Server_API.app.core.Chat.Chat_Deps import ChatConfigurationError
     from tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter import (
         HuggingFaceEmbeddingsAdapter,
     )
 
-    monkeypatch.setattr(
-        module,
-        "create_client",
-        lambda **_kwargs: pytest.fail("missing remote credentials must fail before HTTP"),
-    )
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kwargs: pytest.fail("missing remote credentials must fail before HTTP")))
 
     with pytest.raises(ChatConfigurationError):
         HuggingFaceEmbeddingsAdapter().embed(
@@ -566,3 +541,42 @@ def test_resolved_remote_huggingface_endpoint_without_key_fails_before_http(
                 "credentials_resolved": True,
             }
         )
+
+
+def _huggingface_fetch_cases():
+
+    return {
+    "batch": ({"input": ["a", "b"], "model": "org/m", "api_key": "h", "_require_native_http": True}, None, [[0.1], [0.2]]),
+    "scalar": ({"input": "a", "model": "org/m", "api_key": "h", "_require_native_http": True}, None, [0.1]),
+    }
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("case", ["batch", "scalar"])
+def test_huggingface_sync_embed_posts_through_fetch(monkeypatch, case):
+    """The synchronous embed posts once through the egress-checked ``http_client.fetch`` (TASK-13950.220)."""
+    from tldw_Server_API.app.core import http_client
+    from tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter import HuggingFaceEmbeddingsAdapter
+
+    request, url, reply = _huggingface_fetch_cases()[case]
+    calls: list[dict] = []
+
+    def fake_fetch(**kwargs):
+        calls.append(kwargs)
+        return httpx.Response(200, json=reply, request=httpx.Request("POST", kwargs["url"]))
+
+    monkeypatch.setattr(http_client, "fetch", fake_fetch)
+    monkeypatch.setattr(http_client, "create_client", lambda **_kwargs: pytest.fail("create_client must not be used"))
+
+    HuggingFaceEmbeddingsAdapter().embed(request)
+
+    assert calls, "fetch was not called"
+    for call in calls:
+        retry = call.pop("retry")
+        assert retry.attempts == 1
+        assert call["method"] == "POST"
+        assert call["timeout"] == 60.0
+        assert call["allow_redirects"] is False
+        assert set(call) == {"method", "url", "headers", "json", "timeout", "allow_redirects"}
+    if url is not None:
+        assert [call["url"] for call in calls] == [url]
