@@ -1086,7 +1086,8 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "db-management-a-c",
             "db-management-d-l",
             "db-management-m",
-            "db-management-n",
+            "db-management-n-assets-notes",
+            "db-management-n-forks-retention",
             "db-management-o-r",
             "db-management-s-z",
             "db-privileges",
@@ -2099,7 +2100,8 @@ def test_db_management_partitions_cover_each_file_once() -> None:
         ),
         "db-management-d-l": ("test_[d-l]*.py",),
         "db-management-m": ("test_m*.py",),
-        "db-management-n": ("test_n*.py",),
+        "db-management-n-assets-notes": ("test_native_[a-c]*.py", "test_note*.py"),
+        "db-management-n-forks-retention": ("test_native_[d-z]*.py",),
         "db-management-o-r": ("test_[o-r]*.py",),
         "db-management-s-z": ("test_[s-z]*.py",),
     }
@@ -2118,6 +2120,7 @@ def test_db_management_partitions_cover_each_file_once() -> None:
         }
         assert "db-management-a-l" not in shards
         assert "db-management-m-r" not in shards
+        assert "db-management-n" not in shards
         assert (root / "test_chacha_*.py").as_posix() in shards["chacha-core-stores"]
         covered: list[str] = [
             filename for filename in files
