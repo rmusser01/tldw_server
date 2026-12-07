@@ -16,7 +16,8 @@ Provider adapters for external scholarly/metadata services used by the Paper Sea
   - IEEE Xplore (keyed): search + DOI/ID lookup — `IEEE_Xplore.py`
   - Springer Nature (keyed): search + DOI lookup — `Springer_Nature.py`
   - Elsevier Scopus (keyed): search + DOI lookup — `Elsevier_Scopus.py`
-  - OSF/EarthArXiv, Figshare, Zenodo, IACR, RePEc, Vixra — dedicated adapters following the same pattern.
+  - OSF/EarthArXiv, Figshare, Zenodo, IACR and RePEc have dedicated provider adapters.
+  - viXra reads each abstract once during ID lookup. It checks the declared download first and verifies a five-byte PDF signature before returning the link. A known paper with missing title metadata uses its viXra identifier as the display title.
 - Inputs/Outputs:
   - Inputs: query strings, pagination/filters, optional provider API keys.
   - Outputs: lists of normalized paper dicts or single‑record lookups; on error: `(None, ..., error_message)`.
@@ -61,6 +62,7 @@ Provider adapters for external scholarly/metadata services used by the Paper Sea
 - Concurrency & Performance:
   - Endpoints use `run_in_executor` to avoid blocking the event loop; batching handled by providers where supported.
   - Retries/backoff configured per adapter; endpoints accept OK/timeout/gateway errors to avoid flakiness in CI when providers throttle.
+- Document reference enrichment (`GET /api/v1/media/{media_id}/references?enrich=true`) caches successful lookups and confirmed misses for one hour when Redis is available. If a provider returns HTTP 429, its lookups pause for `Retry-After`, or five minutes when the deadline is unavailable. Other providers continue. If Redis is unavailable, the endpoint can still return fresh metadata.
 - Error Handling:
   - All adapters map network/HTTP errors to informative `error_message` strings; endpoints convert to HTTP 502/504 or 404 when appropriate.
   - Raw passthrough endpoints (BioRxiv) return provider content and media types directly when requested.
