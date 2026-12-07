@@ -3,6 +3,8 @@ from __future__ import annotations
 import threading
 import time
 
+import pytest
+
 from tldw_Server_API.app.core.Persona.dialogue_tree_scorers import ScoreResult, ScoreSeverity
 
 
@@ -142,13 +144,15 @@ def test_runtime_explorer_does_not_spawn_concurrent_generator_while_first_call_i
     worker.start()
     assert generator_started.wait(timeout=0.2)
 
-    second = explorer.explore({"user_message": "two"})
-    release_generator.set()
-    worker.join(timeout=1.0)
+    try:
+        overlapping = [explorer.explore({"user_message": "two"}) for _ in range(4)]
+    finally:
+        release_generator.set()
+        worker.join(timeout=1.0)
 
-    assert second.fallback == ExplorationFallback.SOFT_EXISTING_BEHAVIOR
-    assert second.diagnostics["reason"] == "candidate_generation_busy"
-    assert second.budget.provider_calls == 0
+    assert all(result.fallback == ExplorationFallback.SOFT_EXISTING_BEHAVIOR for result in overlapping)
+    assert all(result.diagnostics["reason"] == "candidate_generation_busy" for result in overlapping)
+    assert all(result.budget.provider_calls == 0 and not result.circuit_open for result in overlapping)
     assert calls == 1
     assert first_result
 
@@ -187,6 +191,57 @@ def test_runtime_explorer_honors_depth_and_provider_call_budgets() -> None:
     assert call_depths == [1, 2]
     assert result.budget.provider_calls == 2
     assert result.budget.candidates_considered == 2
+
+
+@pytest.mark.parametrize("capacity", [0, 1])
+def test_full_branch_budget_stops_provider_rounds(capacity: int) -> None:
+    from tldw_Server_API.app.core.Persona.runtime_explorer import PersonaRuntimeExplorer, RuntimeExplorerConfig
+
+    calls = []
+    candidate = {"action_type": "assistant", "text": "A single grounded response to the question."}
+    explorer = PersonaRuntimeExplorer(
+        config=RuntimeExplorerConfig(enabled=True, max_branching=capacity, max_depth=10, max_provider_calls=10),
+        candidate_generator=lambda context: calls.append(context["runtime_depth"]) or candidate,
+    )
+    result = explorer.explore({})
+    assert calls == ([1] if capacity else [])
+    assert result.budget.provider_calls == result.budget.candidates_considered == len(calls)
+    assert result.selected_candidate == (candidate if capacity else None)
+
+
+def test_partial_and_empty_rounds_copy_only_the_remaining_candidates() -> None:
+    from tldw_Server_API.app.core.Persona.runtime_explorer import PersonaRuntimeExplorer, RuntimeExplorerConfig
+
+    first = {"action_type": "assistant", "text": "The first grounded candidate."}
+    second = {"action_type": "assistant", "text": "Another grounded answer."}
+
+    class MoreCandidates(list):
+        def __iter__(self):
+            yield second
+            raise AssertionError("iterated past the final available branch")
+
+    rounds = [[], [first], MoreCandidates([second, "extra"])]
+    depths = []
+    considered = []
+
+    def generate(context):
+        depths.append(context["runtime_depth"])
+        return rounds[len(depths) - 1]
+
+    def score(candidate):
+        considered.append(candidate["text"])
+        return ScoreResult(scorer="test", score=1.0, severity=ScoreSeverity.PASS)
+
+    explorer = PersonaRuntimeExplorer(
+        config=RuntimeExplorerConfig(enabled=True, max_branching=2, max_depth=10, max_provider_calls=10),
+        candidate_generator=generate,
+        scorers=[score],
+    )
+    result = explorer.explore({})
+    assert depths == [1, 2, 3]
+    assert considered == [first["text"], second["text"]]
+    assert result.selected_candidate == first
+    assert result.budget.provider_calls == 3 and result.budget.candidates_considered == 2
 
 
 def test_runtime_explorer_selects_highest_scoring_safe_candidate() -> None:
@@ -299,9 +354,17 @@ def test_runtime_explorer_opens_circuit_after_three_runtime_failures() -> None:
         RuntimeExplorerConfig,
     )
 
+    now = 0.0
+
+    def generate(_context):
+        if now < 30:
+            raise RuntimeError("provider unavailable")
+        return []
+
     explorer = PersonaRuntimeExplorer(
         config=RuntimeExplorerConfig(enabled=True, max_provider_calls=1),
-        candidate_generator=lambda _context: (_ for _ in ()).throw(RuntimeError("provider unavailable")),
+        candidate_generator=generate,
+        clock=lambda: now,
     )
 
     first = explorer.explore({"user_message": "one"})
@@ -315,3 +378,9 @@ def test_runtime_explorer_opens_circuit_after_three_runtime_failures() -> None:
     assert third.circuit_open is True
     assert fourth.fallback == ExplorationFallback.CIRCUIT_OPEN
     assert fourth.budget.provider_calls == 0
+
+    now = 30.0
+    recovered = explorer.explore({})
+    assert recovered.budget.provider_calls == 1
+    assert recovered.diagnostics["reason"] == "no_safe_candidate"
+    assert not recovered.circuit_open

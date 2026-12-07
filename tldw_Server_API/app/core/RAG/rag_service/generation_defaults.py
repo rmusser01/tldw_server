@@ -27,3 +27,33 @@ def resolve_generation_defaults(
     if not selected_model and selected_provider == "openai":
         selected_model = "gpt-4o-mini"
     return selected_provider, selected_model
+
+
+def resolve_grading_config(
+    prefix: str = "RAG_GRADING",
+    provider: str | None = None,
+    model: str | None = None,
+    *,
+    instance_provider: str | None = None,
+    instance_model: str | None = None,
+) -> tuple[str, str | None, float]:
+    """Apply RAG, stage, constructor and per-call overrides without crossing provider boundaries."""
+    from tldw_Server_API.app.core.config import load_and_log_configs
+
+    try:
+        config = load_and_log_configs() or {}
+    except (ImportError, AttributeError, OSError, TypeError, ValueError):
+        config = {}
+
+    resolved_provider = canonical_provider_name(str(config.get("default_api") or "openai")) or "openai"
+    models: dict[str, str] = {}
+    for next_provider, next_model in (
+        (config.get("RAG_DEFAULT_LLM_PROVIDER"), config.get("RAG_DEFAULT_LLM_MODEL")),
+        (config.get(f"{prefix}_PROVIDER"), config.get(f"{prefix}_MODEL")),
+        (instance_provider, instance_model),
+        (provider, model),
+    ):
+        resolved_provider = canonical_provider_name(str(next_provider or "")) or resolved_provider
+        if next_model and str(next_model).strip():
+            models[resolved_provider] = str(next_model).strip()
+    return resolved_provider, models.get(resolved_provider), 0.1

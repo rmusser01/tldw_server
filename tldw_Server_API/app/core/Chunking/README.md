@@ -10,6 +10,7 @@ This module provides robust, extensible text chunking for ingestion, RAG, embedd
 - Streaming chunking helpers for large inputs with overlap semantics per method
 - Language autodetection with script hints; explicit language override supported per call
 - Exact span metadata: start/end offsets, indices, relative position; token mapping where available
+- Ebook chapter chunking includes nonblank text before the first chapter as `Front matter` (chapter number 0). It uses the configured word limit and overlap. Detected chapters keep their original numbering starting at 1.
 - Safe regex handling: compile guards and ambiguity warnings for user-provided patterns
 - Metrics hooks and cache with tunable thresholds; graceful no-op when Metrics is unavailable
 
@@ -195,7 +196,8 @@ Add a simple classifier (top-level or under `chunking.config`) for `/chunking/te
 ### Tokens Strategy Notes
 - `TokenChunkingStrategy.chunk_with_metadata(...)` now emits precise character offsets when possible:
   - Transformers fast tokenizers: uses `offset_mapping` for exact spans.
-  - tiktoken: decodes each token and maps via a monotonic, rolling pointer.
+  - tiktoken maps each token’s UTF-8 bytes to the source characters they touch. When a character spans token IDs, each intersecting window includes that whole character. The count records the token IDs in the window. Text and metadata use the same source slice, including the configured grapheme-end expansion.
+  - The token and semantic strategies resolve the requested tiktoken model or encoding, then the named Transformers artifact. Semantic counting uses locally available Transformers files. When neither can resolve the name, word-based estimates are marked `approximate` in chunk metadata. Slow tokenizers that reproduce the input can recover shared UTF-8 spans from decoded token groups. When a decoder normalizes away source content, chunking returns flagged word estimates that preserve the source text and its whitespace.
   - Fallback tokenizer: approximates tokens via word windows, with precise char spans and approximate `token_count`.
 
 ### Streaming Overlap Semantics

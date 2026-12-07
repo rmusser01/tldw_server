@@ -17,32 +17,6 @@ pytestmark = pytest.mark.unit
 _LEAK = "cleanup failed for /tmp/secret-media-token"
 
 
-class _FakeCursor:
-    def __init__(self, rows):
-        self._rows = rows
-
-    def fetchall(self):
-        return self._rows
-
-
-class _FakeConnection:
-    def __init__(self, rows):
-        self._rows = rows
-        self.queries: list[str] = []
-
-    def execute(self, query: str):
-        self.queries.append(query)
-        return _FakeCursor(self._rows)
-
-
-class _FakeCleanupDb:
-    def __init__(self, rows):
-        self._connection = _FakeConnection(rows)
-
-    def get_connection(self):
-        return self._connection
-
-
 def _capture_logs():
     records: list[str] = []
     sink_id = logger.add(lambda message: records.append(str(message)), format="{message} {extra}")
@@ -55,127 +29,50 @@ def _assert_log_sanitized(rendered: str) -> None:
     assert "RuntimeError" in rendered
 
 
-def test_enumerate_user_ids_base_dir_failure_log_is_sanitized(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def _fail_get_user_db_base_dir():
+@pytest.mark.parametrize("failure", ["storage", "enumerate", "query"])
+def test_incomplete_inventory_logs_only_the_error_type(tmp_path, monkeypatch, failure):
+    (tmp_path / "77" / "media").mkdir(parents=True)
+    monkeypatch.setattr(cleanup, "_get_storage_base_path", lambda: tmp_path)
+    monkeypatch.setattr(cleanup, "_enumerate_user_ids", lambda _shared: {77})
+
+    def fail(*_args, **_kwargs):
         raise RuntimeError(_LEAK)
 
-    monkeypatch.setattr(
-        cleanup.DatabasePaths,
-        "get_user_db_base_dir",
-        _fail_get_user_db_base_dir,
-    )
-
+    patch = {"storage": "_get_storage_base_path", "enumerate": "_enumerate_user_ids",
+             "query": "_owner_references"}
+    monkeypatch.setattr(cleanup, patch[failure], fail)
     records, sink_id = _capture_logs()
     try:
-        assert cleanup._enumerate_user_ids() == []
+        result = cleanup._cleanup_files(dry_run=False)
     finally:
         logger.remove(sink_id)
-
+    assert result["status"] == "degraded"
+    assert result["files_removed"] == 0
     _assert_log_sanitized("\n".join(records))
 
 
-def test_collect_known_storage_paths_query_failure_log_is_sanitized(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def _fail_get_media_db_path(_user_id):
-        raise RuntimeError(_LEAK)
+def test_owner_references_use_existing_managed_media_database(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 
-    monkeypatch.setattr(
-        cleanup.DatabasePaths,
-        "get_media_db_path",
-        _fail_get_media_db_path,
-    )
-
-    records, sink_id = _capture_logs()
-    try:
-        assert cleanup._collect_known_storage_paths(77) == set()
-    finally:
-        logger.remove(sink_id)
-
-    _assert_log_sanitized("\n".join(records))
-
-
-def test_get_storage_base_path_config_failure_log_is_sanitized(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def _fail_load_comprehensive_config():
-        raise RuntimeError(_LEAK)
-
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.config.load_comprehensive_config",
-        _fail_load_comprehensive_config,
-    )
-
-    records, sink_id = _capture_logs()
-    try:
-        fallback_path = cleanup._get_storage_base_path()
-    finally:
-        logger.remove(sink_id)
-
-    assert fallback_path is not None
-    rendered = "\n".join(records)
-    assert "cleanup failed" not in rendered
-    assert "/tmp/secret-media-token" not in rendered
-    assert "failed to read storage path from config" in rendered
-    assert "RuntimeError" in rendered
-
-
-def test_collect_known_storage_paths_uses_managed_media_database(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    db_path = tmp_path / "media.db"
-    db_path.write_text("")
-    fake_db = _FakeCleanupDb(
-        rows=[
-            ("1/media/11/file-one.txt",),
-            {"storage_path": "1/media/12/file-two.txt"},
-        ]
-    )
-    captured = {}
+    path = tmp_path / "77" / cleanup.DatabasePaths.MEDIA_DB_NAME
+    path.parent.mkdir()
+    path.touch()
+    calls = []
 
     @contextlib.contextmanager
-    def _fake_managed_media_database(client_id, **kwargs):
-        captured["client_id"] = client_id
-        captured.update(kwargs)
-        yield fake_db
+    def fake_db(client_id, **kwargs):
+        calls.append((client_id, kwargs))
+        yield SimpleNamespace(
+            backend_type=BackendType.SQLITE,
+            transaction=lambda **_: contextlib.nullcontext(object()),
+            _fetchall_with_connection=lambda *_: [{"storage_path": "77/media/1/original"}],
+        )
 
-    monkeypatch.setattr(
-        cleanup.DatabasePaths,
-        "get_media_db_path",
-        lambda user_id: str(db_path),
-    )
-    monkeypatch.setattr(
-        cleanup,
-        "MediaDatabase",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            AssertionError("media_files_cleanup should not construct MediaDatabase directly")
-        ),
-        raising=False,
-    )
-    monkeypatch.setattr(
-        cleanup,
-        "managed_media_database",
-        _fake_managed_media_database,
-        raising=False,
-    )
-
-    result = cleanup._collect_known_storage_paths(77)
-
-    assert result == {
-        "1/media/11/file-one.txt",
-        "1/media/12/file-two.txt",
-    }
-    assert captured == {
-        "client_id": "cleanup_service",
-        "db_path": str(db_path),
-        "initialize": False,
-    }
-    assert fake_db.get_connection().queries == [
-        "SELECT storage_path FROM MediaFiles WHERE storage_path IS NOT NULL"
-    ]
+    monkeypatch.setattr(cleanup.DatabasePaths, "resolve_user_db_base_dir", lambda: tmp_path)
+    monkeypatch.setattr(cleanup, "managed_media_database", fake_db)
+    with cleanup._owner_references(77, shared=False) as refs:
+        assert refs == {"77/media/1/original"}
+    assert calls == [("cleanup_service", {"db_path": str(path), "existing_only": True})]
 
 
 @pytest.mark.asyncio
@@ -194,9 +91,10 @@ async def test_cleanup_orphaned_files_removal_failure_log_is_sanitized(
         raise RuntimeError(_LEAK)
 
     monkeypatch.setattr(cleanup, "_get_storage_base_path", lambda: storage_base)
-    monkeypatch.setattr(cleanup, "_enumerate_user_ids", lambda: [])
+    monkeypatch.setattr(cleanup, "_enumerate_user_ids", lambda _shared: {1})
+    monkeypatch.setattr(cleanup, "_owner_references", lambda *_args, **_kwargs: contextlib.nullcontext(set()))
     monkeypatch.setattr(cleanup, "GRACE_PERIOD_DAYS", 0)
-    monkeypatch.setattr(Path, "unlink", lambda self: _fail_unlink() if self == orphan_path else None)
+    monkeypatch.setattr(cleanup.os, "unlink", lambda name, **_: _fail_unlink() if name == orphan_path.name else None)
     monkeypatch.setattr(
         cleanup,
         "get_metrics_registry",
@@ -212,12 +110,9 @@ async def test_cleanup_orphaned_files_removal_failure_log_is_sanitized(
     finally:
         logger.remove(sink_id)
 
-    assert result == {
-        "status": "completed",
-        "files_removed": 0,
-        "bytes_freed": 0,
-        "errors": [str(orphan_path)],
-    }
+    assert result["status"] == "degraded"
+    assert result["files_selected"] == 1 and result["files_removed"] == result["bytes_freed"] == 0
+    assert result["errors"] == [str(orphan_path)]
     rendered = "\n".join(records)
     assert "cleanup failed" not in rendered
     assert "/tmp/secret-media-token" not in rendered

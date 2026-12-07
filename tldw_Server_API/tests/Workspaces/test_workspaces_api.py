@@ -2436,8 +2436,18 @@ def test_update_workspace_note_maps_input_error_to_400(workspace_fastapi_app):
 
 
 @pytest.mark.integration
-def test_workspace_note_endpoints_happy_path(workspace_fastapi_app, db: CharactersRAGDB):
-    from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+@pytest.mark.parametrize(
+    "database_fixture",
+    [
+        pytest.param("db", id="sqlite"),
+        pytest.param("postgres_db", id="postgres", marks=pytest.mark.postgres),
+    ],
+)
+def test_workspace_note_endpoints_happy_path(
+    workspace_fastapi_app: FastAPI, request: pytest.FixtureRequest, database_fixture: str,
+) -> None:
+    """Create a note and use its persisted ID throughout the workspace API lifecycle."""
+    db: CharactersRAGDB = request.getfixturevalue(database_fixture)
 
     async def _allow_rate_limit() -> None:
         return None
@@ -2474,10 +2484,16 @@ def test_workspace_note_endpoints_happy_path(workspace_fastapi_app, db: Characte
             )
             assert add_response.status_code == 201, add_response.text
             added = add_response.json()
+            assert type(added["id"]) is int
             assert added["title"] == "Draft Note"
             assert added["content"] == "Initial note body"
             assert json.loads(added["keywords_json"]) == ["alpha", "beta"]
             assert added["version"] == 1
+
+            reloaded = db.workspace_store.get_workspace_note("ws-note-api", added["id"])
+            assert reloaded is not None
+            assert reloaded["id"] == added["id"]
+            assert reloaded["content"] == "Initial note body"
 
             list_response = client.get("/api/v1/workspaces/ws-note-api/notes")
             assert list_response.status_code == 200, list_response.text

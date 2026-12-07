@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from loguru import logger
+
 from tldw_Server_API.app.core.DB_Management.PersonaVisualPortability_DB import (
     PersonaVisualPortabilityRepository,
 )
@@ -217,12 +219,12 @@ class PersonaVisualPackImporter:
         replaced_pack_id = None
         if replacement_pack is not None:
             replaced_pack_id = str(replacement_pack["id"])
-            self._progress(
-                progress,
-                "replacing_draft",
-                {"target_pack_id": replaced_pack_id, "pack_id": str(created_pack["id"])},
-            )
             try:
+                self._progress(
+                    progress,
+                    "replacing_draft",
+                    {"target_pack_id": replaced_pack_id, "pack_id": str(created_pack["id"])},
+                )
                 replaced = self.db.soft_delete_persona_visual_pack_with_assets(
                     pack_id=replaced_pack_id,
                     persona_id=target_persona_id,
@@ -242,11 +244,7 @@ class PersonaVisualPackImporter:
                     target_persona_id=target_persona_id,
                 )
                 raise ValueError("import_target_pack_not_replaceable")
-        self._progress(
-            progress,
-            "completed",
-            {"pack_id": str(created_pack["id"]), "asset_count": len(imported_assets)},
-        )
+        self._notify_committed(progress, str(created_pack["id"]), len(imported_assets))
         return {
             "status": "imported",
             "preview_id": str(preview_id),
@@ -353,12 +351,12 @@ class PersonaVisualPackImporter:
         replaced_pack_id = None
         if replacement_pack is not None:
             replaced_pack_id = str(replacement_pack["id"])
-            self._progress(
-                progress,
-                "replacing_draft",
-                {"target_pack_id": replaced_pack_id, "pack_id": str(created_pack["id"])},
-            )
             try:
+                self._progress(
+                    progress,
+                    "replacing_draft",
+                    {"target_pack_id": replaced_pack_id, "pack_id": str(created_pack["id"])},
+                )
                 replaced = self.db.soft_delete_persona_visual_pack_with_assets(
                     pack_id=replaced_pack_id,
                     persona_id=target_persona_id,
@@ -379,11 +377,7 @@ class PersonaVisualPackImporter:
                 )
                 raise ValueError("import_target_pack_not_replaceable")
 
-        self._progress(
-            progress,
-            "completed",
-            {"pack_id": str(created_pack["id"]), "asset_count": len(imported_assets)},
-        )
+        self._notify_committed(progress, str(created_pack["id"]), len(imported_assets))
         return {
             "status": "imported",
             "preview_id": preview_id,
@@ -442,6 +436,13 @@ class PersonaVisualPackImporter:
         expected_sha = str(preview.get("archive_sha256") or "")
         if expected_sha and sha256_file(archive_path) != expected_sha:
             raise ValueError("import_archive_checksum_changed")
+
+    def _notify_committed(self, progress: Any | None, pack_id: str, asset_count: int) -> None:
+        """A failed notification cannot roll back a published replacement."""
+        try:
+            self._progress(progress, "completed", {"pack_id": pack_id, "asset_count": asset_count})
+        except Exception as exc:  # noqa: BLE001 - an arbitrary observer runs after commit
+            logger.warning("Visual pack imported, but completion notification failed ({})", type(exc).__name__)
 
     def _progress(self, progress: Any | None, stage: str, payload: dict[str, Any]) -> None:
         if progress is not None:
