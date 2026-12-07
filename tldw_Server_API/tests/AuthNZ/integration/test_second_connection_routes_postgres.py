@@ -1,0 +1,22 @@
+"""TASK-15682 PR 2b on PostgreSQL: the SQLite route tests, imported and run here.
+
+Each test below is a ``tests/AuthNZ_SQLite`` module's, run through ``two_user_client`` on PostgreSQL. There the
+second-connection guard is not installed, so they pin the answers and the stored rows.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from tldw_Server_API.tests.AuthNZ.integration.test_admin_step_up_token_postgres import (  # noqa: F401 - fixture
+    two_user_client,
+)
+from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (  # noqa: F401 - fixtures
+    lockable,
+    take_back_stores_in_tmp,
+)
+from tldw_Server_API.tests.AuthNZ_SQLite.test_invite_redeem_sqlite import (  # noqa: F401 - collected here
+    test_invite_redeem_adds_the_member_once,
+)
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
