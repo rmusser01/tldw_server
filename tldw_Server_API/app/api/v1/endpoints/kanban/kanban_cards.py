@@ -179,6 +179,88 @@ async def reorder_cards(
         return ReorderResponse(success=True, message="Cards reordered successfully")
     except (NotFoundError, InputError, KanbanDBError) as e:
         raise map_db_error_to_http(e, default_detail="Failed to reorder cards") from e
+
+
+# =============================================================================
+# Search Operations (register /cards/search before /cards/{card_id})
+# =============================================================================
+
+@router.post(
+    "/cards/search",
+    response_model=CardSearchResponse,
+    summary="Search cards",
+    description="Search cards using full-text search.",
+    dependencies=[Depends(kanban_rate_limit("kanban.search"))]
+)
+async def search_cards(
+    search_in: CardSearchRequest,
+    db: KanbanDB = Depends(get_kanban_db_for_user)
+) -> CardSearchResponse:
+    """
+    Search cards using FTS5 full-text search.
+
+    Searches card titles and descriptions.
+    """
+    try:
+        cards, total = db.search_cards(
+            query=search_in.query,
+            board_id=search_in.board_id,
+            limit=search_in.limit,
+            offset=search_in.offset
+        )
+        return CardSearchResponse(
+            cards=[CardResponse(**c) for c in cards],
+            pagination=PaginationInfo(
+                total=total,
+                limit=search_in.limit,
+                offset=search_in.offset,
+                has_more=(search_in.offset + len(cards)) < total
+            )
+        )
+    except (InputError, KanbanDBError) as e:
+        raise map_db_error_to_http(e, default_detail="Failed to search cards") from e
+@router.get(
+    "/cards/search",
+    response_model=CardSearchResponse,
+    summary="Search cards (GET)",
+    description="Search cards using full-text search via query parameters.",
+    dependencies=[Depends(kanban_rate_limit("kanban.search"))]
+)
+async def search_cards_get(
+    q: str = Query(..., min_length=1, max_length=500, description="Search query"),
+    board_id: Optional[int] = Query(None, description="Filter by board ID"),
+    limit: int = Query(50, ge=1, le=200, description="Maximum results"),
+    offset: int = Query(0, ge=0, description="Results to skip"),
+    page: Optional[int] = Query(None, ge=1, description="Legacy page number (1-indexed)"),
+    per_page: Optional[int] = Query(None, ge=1, le=200, description="Legacy page size"),
+    db: KanbanDB = Depends(get_kanban_db_for_user)
+) -> CardSearchResponse:
+    """
+    Search cards using FTS5 full-text search (GET variant).
+
+    Searches card titles and descriptions.
+    """
+    try:
+        limit, offset = resolve_limit_offset(limit=limit, offset=offset, page=page, per_page=per_page)
+        cards, total = db.search_cards(
+            query=q,
+            board_id=board_id,
+            limit=limit,
+            offset=offset
+        )
+        return CardSearchResponse(
+            cards=[CardResponse(**c) for c in cards],
+            pagination=PaginationInfo(
+                total=total,
+                limit=limit,
+                offset=offset,
+                has_more=(offset + len(cards)) < total
+            )
+        )
+    except (InputError, KanbanDBError) as e:
+        raise _handle_error(e) from e
+
+
 # =============================================================================
 # Individual Card Endpoints (at /cards/{card_id})
 # =============================================================================
@@ -439,84 +521,8 @@ async def get_card_activities(
         )
     except (NotFoundError, KanbanDBError) as e:
         raise map_db_error_to_http(e, default_detail="Failed to fetch card activities") from e
-# =============================================================================
-# Search Operations
-# =============================================================================
 
-@router.post(
-    "/cards/search",
-    response_model=CardSearchResponse,
-    summary="Search cards",
-    description="Search cards using full-text search.",
-    dependencies=[Depends(kanban_rate_limit("kanban.search"))]
-)
-async def search_cards(
-    search_in: CardSearchRequest,
-    db: KanbanDB = Depends(get_kanban_db_for_user)
-) -> CardSearchResponse:
-    """
-    Search cards using FTS5 full-text search.
 
-    Searches card titles and descriptions.
-    """
-    try:
-        cards, total = db.search_cards(
-            query=search_in.query,
-            board_id=search_in.board_id,
-            limit=search_in.limit,
-            offset=search_in.offset
-        )
-        return CardSearchResponse(
-            cards=[CardResponse(**c) for c in cards],
-            pagination=PaginationInfo(
-                total=total,
-                limit=search_in.limit,
-                offset=search_in.offset,
-                has_more=(search_in.offset + len(cards)) < total
-            )
-        )
-    except (InputError, KanbanDBError) as e:
-        raise map_db_error_to_http(e, default_detail="Failed to search cards") from e
-@router.get(
-    "/cards/search",
-    response_model=CardSearchResponse,
-    summary="Search cards (GET)",
-    description="Search cards using full-text search via query parameters.",
-    dependencies=[Depends(kanban_rate_limit("kanban.search"))]
-)
-async def search_cards_get(
-    q: str = Query(..., min_length=1, max_length=500, description="Search query"),
-    board_id: Optional[int] = Query(None, description="Filter by board ID"),
-    limit: int = Query(50, ge=1, le=200, description="Maximum results"),
-    offset: int = Query(0, ge=0, description="Results to skip"),
-    page: Optional[int] = Query(None, ge=1, description="Legacy page number (1-indexed)"),
-    per_page: Optional[int] = Query(None, ge=1, le=200, description="Legacy page size"),
-    db: KanbanDB = Depends(get_kanban_db_for_user)
-) -> CardSearchResponse:
-    """
-    Search cards using FTS5 full-text search (GET variant).
-
-    Searches card titles and descriptions.
-    """
-    try:
-        limit, offset = resolve_limit_offset(limit=limit, offset=offset, page=page, per_page=per_page)
-        cards, total = db.search_cards(
-            query=q,
-            board_id=board_id,
-            limit=limit,
-            offset=offset
-        )
-        return CardSearchResponse(
-            cards=[CardResponse(**c) for c in cards],
-            pagination=PaginationInfo(
-                total=total,
-                limit=limit,
-                offset=offset,
-                has_more=(offset + len(cards)) < total
-            )
-        )
-    except (InputError, KanbanDBError) as e:
-        raise _handle_error(e) from e
 # =============================================================================
 # Bulk Operations Endpoints (Phase 3)
 # =============================================================================

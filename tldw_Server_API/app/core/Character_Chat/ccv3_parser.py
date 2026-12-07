@@ -135,7 +135,7 @@ def parse_v3_card(card_data: dict[str, Any]) -> Optional[dict[str, Any]]:
             "character_version": data.get("character_version") or "",
             "extensions": data.get("extensions", {}) or {},
         }
-        image_value = data.get("char_image") or data.get("image")
+        image_value = data.get("char_image") or data.get("image") or card_data.get("character_image")
         if image_value is not None:
             parsed["image_base64"] = image_value
         if not parsed["name"]:

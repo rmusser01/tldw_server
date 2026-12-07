@@ -3710,7 +3710,7 @@ class JobManager:
         fair_share_exempt: bool = False,
         canonical_delivery_id: str | None = None,
         resource_request: ResourceAdmissionRequest | None = None,
-    ) -> CreateJobCommand | AdmissionResult:
+    ) -> tuple[CreateJobCommand, BadRequestError | None] | AdmissionResult:
         """Apply the shared creation-only preparation, after resource lookup."""
         domain, queue, job_type = command.domain, command.queue, command.job_type
         payload, owner_user_id = command.payload, command.owner_user_id
@@ -3740,6 +3740,7 @@ class JobManager:
                     return AdmissionResult.existing(row=existing)
             raise error  # noqa: TRY003
 
+        replay_only_error = None
         # Fair-share scheduling: enforce per-user concurrency limits and adjust priority
         if owner_user_id and _fair_share_enabled():
             try:
@@ -3748,10 +3749,14 @@ class JobManager:
                 if not fair_share_exempt and not scheduler.can_submit(owner_user_id, active_count):
                     if resource_request is not None:
                         return AdmissionResult.rejected(AdmissionRejectionReason.FAIR_SHARE_LIMIT)
-                    raise BadRequestError(
+                    error = BadRequestError(
                         f"User {owner_user_id} has reached the maximum concurrent job limit "
                         f"({scheduler.max_per_user})"
                     )
+                    if not idempotency_key or slides_generation:
+                        raise error
+                    # The adapter may only return the locked, exact owner's already-admitted row.
+                    replay_only_error = error
                 fair_priority = scheduler.calculate_priority(owner_user_id, active_count)
                 fair_priority_mapped = self._map_fair_share_score_to_priority(fair_priority)
                 priority = min(priority, fair_priority_mapped)
@@ -3873,7 +3878,7 @@ class JobManager:
                     return AdmissionResult.existing(row=existing)
             raise error  # noqa: TRY003
 
-        return replace(command, payload=payload, priority=priority)
+        return replace(command, payload=payload, priority=priority), replay_only_error
 
     def admit_resource_job(self, command: CreateJobCommand, *, request: ResourceAdmissionRequest) -> ResourceAdmission:
         """Atomically replay, reuse, conflict or admit a registered resource Job.
@@ -3889,6 +3894,7 @@ class JobManager:
                 if prepared.outcome is OperationOutcome.ADMISSION_REJECTED:
                     return prepared
                 raise RuntimeError("unexpected resource preparation replay")
+            prepared, _ = prepared
             if not prepared.trace_id:
                 prepared = replace(prepared, trace_id=str(_uuid.uuid4()))
             return prepared
@@ -4133,6 +4139,7 @@ class JobManager:
         )
         if isinstance(prepared, AdmissionResult):
             return prepared
+        prepared, replay_only_error = prepared
         payload, priority = prepared.payload, prepared.priority
         conn = self._connect()
         try:
@@ -4237,6 +4244,7 @@ class JobManager:
                     submits_per_minute_quota=submits_per_minute_quota,
                     counters_enabled=JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")),
                     advisory_xact_lock_key=advisory_xact_lock_key,
+                    replay_only_error=replay_only_error,
                     pre_admission_lookup=pre_admission_lookup,
                 )
                 if result.outcome not in {
@@ -4331,6 +4339,7 @@ class JobManager:
                             max_queued_quota=max_queued_quota,
                             submits_per_minute_quota=submits_per_minute_quota,
                             counters_enabled=JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")),
+                            replay_only_error=replay_only_error,
                             begin_immediate=(
                                 slides_generation or owner_scope_admission is not None or cancellable_upload
                             ),
@@ -6078,8 +6087,9 @@ class JobManager:
         job_type: str | None = None,
         batch_group: str | None = None,
         missing_batch_group: bool = False,
-        created_after: datetime | None = None,
-        created_before: datetime | None = None,
+        created_after: datetime | str | None = None,
+        created_before: datetime | str | None = None,
+        after_id: int | None = None,
         before_id: int | None = None,
         limit: int = 100,
         sort_by: str = "created_at",
@@ -6096,10 +6106,16 @@ class JobManager:
             missing_batch_group: Keep only rows with no batch group (jobs created
                 before the column was populated).
             limit: Max rows to return (default 100).
-            before_id: Optional cursor id for stable pagination with created_before.
+            after_id: Exclusive (created_after, id) cursor when listing oldest first.
+            before_id: Exclusive (created_before, id) cursor when listing newest first.
+            Dates without a cursor id are inclusive.
         """
         sort_col = sort_by if sort_by in {"created_at", "priority", "status"} else "created_at"
         sort_ord = "DESC" if str(sort_order).lower() == "desc" else "ASC"
+        if after_id is not None and (
+            created_after is None or sort_col != "created_at" or sort_ord != "ASC"
+        ):
+            raise BadRequestError("after_id requires created_after with created_at ASC ordering")  # noqa: TRY003
         if before_id is not None and (
             created_before is None or sort_col != "created_at" or sort_ord != "DESC"
         ):
@@ -6129,11 +6145,14 @@ class JobManager:
                     params.append(batch_group)
                 if missing_batch_group:
                     query += " AND (batch_group IS NULL OR batch_group = '')"
-                if created_after:
+                if after_id is not None:
+                    query += " AND (created_at, id) > (%s, %s)"
+                    params.extend([created_after, int(after_id)])
+                elif created_after:
                     query += " AND created_at >= %s"
                     params.append(created_after)
                 if created_before:
-                    if before_id is not None and sort_col == "created_at" and sort_ord == "DESC":
+                    if before_id is not None:
                         query += " AND (created_at < %s OR (created_at = %s AND id < %s))"
                         params.extend([created_before, created_before, int(before_id)])
                     else:
@@ -6180,17 +6199,24 @@ class JobManager:
                 if missing_batch_group:
                     query += " AND (batch_group IS NULL OR batch_group = '')"
 
-                def _sqlite_dt(dt_val: datetime) -> str:
+                def _sqlite_dt(dt_val: datetime | str, *, cursor: bool = False) -> str:
+                    # A keyset cursor is the persisted SQLite sort key. Keep
+                    # its exact text, including any historical fractional seconds.
+                    if isinstance(dt_val, str):
+                        return dt_val
                     if dt_val.tzinfo is not None:
                         dt_val = dt_val.astimezone(_tz.utc).replace(tzinfo=None)
-                    return dt_val.strftime("%Y-%m-%d %H:%M:%S")
+                    return dt_val.isoformat(sep=" ", timespec="auto" if cursor else "seconds")
 
-                if created_after:
+                if after_id is not None and created_after is not None:
+                    query += " AND (created_at, id) > (?, ?)"
+                    params.extend([_sqlite_dt(created_after, cursor=True), int(after_id)])
+                elif created_after:
                     query += " AND created_at >= ?"
                     params.append(_sqlite_dt(created_after))
                 if created_before:
-                    if before_id is not None and sort_col == "created_at" and sort_ord == "DESC":
-                        created_before_str = _sqlite_dt(created_before)
+                    if before_id is not None:
+                        created_before_str = _sqlite_dt(created_before, cursor=True)
                         query += " AND (created_at < ? OR (created_at = ? AND id < ?))"
                         params.extend([created_before_str, created_before_str, int(before_id)])
                     else:
@@ -11161,17 +11187,22 @@ class JobManager:
                             cur.execute(
                                 (
                                     "WITH candidates AS ("  # nosec B608
-                                    f"SELECT id,status,(available_at IS NULL) AS was_ready FROM jobs WHERE {wh} FOR UPDATE"
+                                    "SELECT id,available_at IS NOT NULL AS was_scheduled,"
+                                    "COALESCE(available_at,NOW()) + (%s || ' seconds')::interval AS shifted_at "
+                                    f"FROM jobs WHERE {wh} FOR UPDATE"
                                     "), updated AS ("
-                                    "UPDATE jobs AS target SET available_at=COALESCE(target.available_at, NOW()) + "
-                                    "(%s || ' seconds')::interval FROM candidates "
+                                    "UPDATE jobs AS target SET available_at=CASE "
+                                    "WHEN target.status='queued' AND candidates.shifted_at <= NOW() THEN NULL "
+                                    "ELSE candidates.shifted_at END FROM candidates "
                                     "WHERE target.id=candidates.id "
-                                    "RETURNING target.domain,target.queue,target.job_type,target.status,candidates.was_ready"
+                                    "RETURNING target.domain,target.queue,target.job_type,target.status,"
+                                    "candidates.was_scheduled,target.available_at IS NOT NULL AS is_scheduled"
                                     ") SELECT domain,queue,job_type,COUNT(*) AS total_count,"
-                                    "COUNT(*) FILTER (WHERE status='queued' AND was_ready) AS moved_count "
+                                    "COUNT(*) FILTER (WHERE status='queued' AND was_scheduled AND NOT is_scheduled) AS to_ready,"
+                                    "COUNT(*) FILTER (WHERE status='queued' AND NOT was_scheduled AND is_scheduled) AS to_scheduled "
                                     "FROM updated GROUP BY domain,queue,job_type"
                                 ),
-                                (*params, int(delta_seconds)),
+                                (int(delta_seconds), *params),
                             )
                             grouped_rows = [dict(row) for row in (cur.fetchall() or [])]
                             count = sum(int(row.get("total_count") or 0) for row in grouped_rows)
@@ -11184,19 +11215,21 @@ class JobManager:
                                         str(row.get("job_type")),
                                     ),
                                 ):
-                                    moved = int(grouped_row.get("moved_count") or 0)
-                                    if moved == 0:
+                                    to_ready = int(grouped_row["to_ready"])
+                                    to_scheduled = int(grouped_row["to_scheduled"])
+                                    if not (to_ready or to_scheduled):
                                         continue
+                                    scheduled_delta = to_scheduled - to_ready
                                     cur.execute(
                                         (
                                             "UPDATE job_counters SET "
                                             "ready_count=GREATEST(ready_count - %s, 0), "
-                                            "scheduled_count=scheduled_count + %s, updated_at=NOW() "
+                                            "scheduled_count=GREATEST(scheduled_count + %s, 0), updated_at=NOW() "
                                             "WHERE domain=%s AND queue=%s AND job_type=%s"
                                         ),
                                         (
-                                            moved,
-                                            moved,
+                                            scheduled_delta,
+                                            scheduled_delta,
                                             grouped_row.get("domain"),
                                             grouped_row.get("queue"),
                                             grouped_row.get("job_type"),
@@ -11292,36 +11325,44 @@ class JobManager:
                             )
                         )
                         wh, params = mutation.where, list(mutation.params)
+                        # Both statements must classify the shift against the same database instant.
+                        now = conn.execute("SELECT DATETIME('now')").fetchone()[0]
+                        shift_params = (now, f"{int(delta_seconds):+d} seconds", *params)
+                        shifted_at = "DATETIME(COALESCE(available_at, ?1), ?2)"
                         counter_groups = []
                         if JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")):
                             counter_groups = list(
                                 conn.execute(
                                     (
-                                        f"SELECT domain,queue,job_type,COUNT(*) AS moved_count FROM jobs WHERE {wh} "  # nosec B608
-                                        "AND status='queued' AND available_at IS NULL "
+                                        "WITH changes AS ("  # nosec B608
+                                        "SELECT domain,queue,job_type,"
+                                        f"COALESCE({shifted_at} > ?1, 0) - (available_at IS NOT NULL) AS delta "
+                                        f"FROM jobs WHERE {wh} AND status='queued') "
+                                        "SELECT domain,queue,job_type,SUM(delta) FROM changes WHERE delta <> 0 "
                                         "GROUP BY domain,queue,job_type"
                                     ),
-                                    tuple(params),
+                                    shift_params,
                                 ).fetchall()
                                 or []
                             )
                         changed = conn.execute(
-                            f"UPDATE jobs SET available_at=DATETIME(COALESCE(available_at, DATETIME('now')), ?) WHERE {wh}",  # nosec B608
-                            (f"{int(delta_seconds):+d} seconds", *params),
+                            f"UPDATE jobs SET available_at=CASE WHEN status='queued' AND {shifted_at} <= ?1 "  # nosec B608
+                            f"THEN NULL ELSE {shifted_at} END WHERE {wh}",
+                            shift_params,
                         )
                         count = int(changed.rowcount)
                         for counter_group in counter_groups:
-                            moved = int(counter_group[3] or 0)
+                            scheduled_delta = int(counter_group[3])
                             counter_cursor = conn.execute(
                                 (
                                     "UPDATE job_counters SET "
                                     "ready_count=MAX(ready_count - ?, 0), "
-                                    "scheduled_count=scheduled_count + ?, updated_at=DATETIME('now') "
+                                    "scheduled_count=MAX(scheduled_count + ?, 0), updated_at=DATETIME('now') "
                                     "WHERE domain=? AND queue=? AND job_type=?"
                                 ),
                                 (
-                                    moved,
-                                    moved,
+                                    scheduled_delta,
+                                    scheduled_delta,
                                     counter_group[0],
                                     counter_group[1],
                                     counter_group[2],

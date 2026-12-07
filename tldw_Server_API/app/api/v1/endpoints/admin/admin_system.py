@@ -119,10 +119,13 @@ async def get_system_stats(
 
 @router.get("/activity", response_model=ActivitySummaryResponse)
 async def get_dashboard_activity(
-    days: int = Query(7, ge=1, le=30),
-    granularity: Literal["hour", "day", "auto"] = Query("auto"),
+    days: int = Query(7, ge=1, le=30, description="Window in days, including the current UTC bucket."),
+    granularity: Literal["hour", "day", "auto"] = Query(
+        "auto", description="Hourly (24 buckets per day) or daily. Auto uses hours for a single day."
+    ),
     db=Depends(get_db_transaction),
 ) -> ActivitySummaryResponse:
+    """Return retained request counts and distinct users creating sessions per UTC bucket."""
     return await admin_system_service.get_dashboard_activity(days, db, granularity)
 
 

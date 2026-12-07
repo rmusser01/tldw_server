@@ -17,11 +17,11 @@ import json
 import sqlite3
 import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from loguru import logger
 
@@ -34,6 +34,338 @@ from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlit
 from tldw_Server_API.app.core.exceptions import InvalidStoragePathError
 
 _SCHEMA_REVISION = 1
+
+_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS profiles (
+    user_id TEXT PRIMARY KEY,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    alpha REAL NOT NULL DEFAULT 0.2,
+    beta REAL NOT NULL DEFAULT 0.6,
+    gamma REAL NOT NULL DEFAULT 0.2,
+    recency_half_life_days INTEGER NOT NULL DEFAULT 14,
+    proactive_enabled INTEGER NOT NULL DEFAULT 1,
+    proactive_frequency TEXT NOT NULL DEFAULT 'normal',
+    proactive_types TEXT,
+    quiet_hours_start TEXT,
+    quiet_hours_end TEXT,
+    response_style TEXT NOT NULL DEFAULT 'balanced',
+    preferred_format TEXT NOT NULL DEFAULT 'auto',
+    session_continuity_enabled INTEGER NOT NULL DEFAULT 1,
+    session_summaries_enabled INTEGER NOT NULL DEFAULT 1,
+    companion_reflections_enabled INTEGER NOT NULL DEFAULT 1,
+    companion_daily_reflections_enabled INTEGER NOT NULL DEFAULT 1,
+    companion_weekly_reflections_enabled INTEGER NOT NULL DEFAULT 1,
+    purged_at TEXT,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS usage_events (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    timestamp TEXT NOT NULL,
+    type TEXT NOT NULL,
+    resource_id TEXT,
+    tags TEXT,
+    metadata TEXT,
+    FOREIGN KEY (user_id) REFERENCES profiles(user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_usage_user_ts ON usage_events(user_id, timestamp DESC);
+
+CREATE TABLE IF NOT EXISTS semantic_memories (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    content TEXT NOT NULL,
+    tags TEXT,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    hidden INTEGER NOT NULL DEFAULT 0,
+    last_validated TEXT,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES profiles(user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_semantic_user ON semantic_memories(user_id);
+CREATE INDEX IF NOT EXISTS idx_semantic_user_created_id
+    ON semantic_memories(user_id, created_at DESC, id);
+
+CREATE TABLE IF NOT EXISTS episodic_memories (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    event_id TEXT,
+    timestamp TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES profiles(user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_episodic_user_ts ON episodic_memories(user_id, timestamp DESC);
+
+CREATE TABLE IF NOT EXISTS topic_profiles (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    score REAL NOT NULL DEFAULT 0,
+    centroid_embedding BLOB,
+    last_seen TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES profiles(user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_topics_user ON topic_profiles(user_id);
+CREATE INDEX IF NOT EXISTS idx_topics_score ON topic_profiles(user_id, score DESC);
+
+CREATE TABLE IF NOT EXISTS companion_activity_events (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    source_type TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    surface TEXT NOT NULL,
+    dedupe_key TEXT NOT NULL,
+    tags TEXT,
+    provenance_json TEXT NOT NULL,
+    metadata_json TEXT,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES profiles(user_id),
+    UNIQUE(user_id, dedupe_key)
+);
+CREATE INDEX IF NOT EXISTS idx_companion_activity_user_created
+    ON companion_activity_events(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS companion_knowledge_cards (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    card_type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    evidence_json TEXT NOT NULL,
+    score REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'active',
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES profiles(user_id),
+    UNIQUE(user_id, card_type, title)
+);
+CREATE INDEX IF NOT EXISTS idx_companion_knowledge_user_score
+    ON companion_knowledge_cards(user_id, score DESC, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS companion_goals (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT,
+    goal_type TEXT NOT NULL,
+    config_json TEXT NOT NULL,
+    progress_json TEXT NOT NULL,
+    origin_kind TEXT NOT NULL DEFAULT 'manual',
+    progress_mode TEXT NOT NULL DEFAULT 'manual',
+    derivation_key TEXT,
+    evidence_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES profiles(user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_companion_goals_user_updated
+    ON companion_goals(user_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS personal_context_profile_keys (
+    profile_id TEXT PRIMARY KEY,
+    key_version INTEGER NOT NULL,
+    integrity_key_version INTEGER NOT NULL,
+    wrapped_profile_key BLOB NOT NULL,
+    wrap_nonce BLOB NOT NULL,
+    wrapped_integrity_key BLOB NOT NULL,
+    integrity_wrap_nonce BLOB NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS personal_context_object_versions (
+    profile_id TEXT NOT NULL,
+    object_type TEXT NOT NULL,
+    object_id TEXT NOT NULL,
+    version_id TEXT NOT NULL,
+    parent_version_id TEXT,
+    schema_version INTEGER NOT NULL,
+    algorithm TEXT NOT NULL,
+    key_version INTEGER NOT NULL,
+    nonce BLOB NOT NULL,
+    wrapped_dek BLOB NOT NULL,
+    wrapped_dek_nonce BLOB NOT NULL,
+    ciphertext BLOB NOT NULL,
+    integrity_tag TEXT NOT NULL,
+    payload_size_bytes INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (profile_id, object_type, object_id, version_id)
+);
+
+CREATE TABLE IF NOT EXISTS personal_context_object_heads (
+    profile_id TEXT NOT NULL,
+    object_type TEXT NOT NULL,
+    object_id TEXT NOT NULL,
+    current_version_id TEXT NOT NULL,
+    PRIMARY KEY (profile_id, object_type, object_id)
+);
+
+CREATE TABLE IF NOT EXISTS personal_context_runtime_heads (
+    profile_id TEXT NOT NULL,
+    scope_id TEXT NOT NULL,
+    current_version_id TEXT NOT NULL,
+    PRIMARY KEY (profile_id, scope_id)
+);
+
+CREATE TABLE IF NOT EXISTS personal_context_receipts (
+    profile_id TEXT NOT NULL,
+    receipt_id TEXT NOT NULL,
+    version_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (profile_id, receipt_id)
+);
+
+CREATE TABLE IF NOT EXISTS personal_context_publication_profiles (
+    profile_id TEXT PRIMARY KEY,
+    next_sequence INTEGER NOT NULL CHECK (next_sequence >= 1),
+    activation_covered_through_sequence INTEGER NOT NULL DEFAULT 0,
+    purge_generation INTEGER NOT NULL CHECK (purge_generation >= 0),
+    activation_epoch TEXT,
+    continuity_token TEXT,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS personal_context_publication_relay_leases (
+    profile_id TEXT PRIMARY KEY,
+    owner_token TEXT NOT NULL,
+    expires_at_ns INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS personal_context_activations (
+    activation_id TEXT PRIMARY KEY,
+    profile_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    baseline_digest TEXT NOT NULL,
+    purge_generation INTEGER NOT NULL CHECK (purge_generation >= 0),
+    publication_watermark INTEGER NOT NULL CHECK (publication_watermark >= 0),
+    state TEXT NOT NULL CHECK (state IN ('prepared','installed','active','expired')),
+    sync_receipt_id TEXT,
+    home_server_cursor INTEGER,
+    activation_epoch TEXT,
+    continuity_token TEXT,
+    algorithm TEXT NOT NULL,
+    key_version INTEGER NOT NULL,
+    nonce BLOB NOT NULL,
+    wrapped_dek BLOB NOT NULL,
+    wrapped_dek_nonce BLOB NOT NULL,
+    ciphertext BLOB NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_personal_context_activation_device
+    ON personal_context_activations(profile_id, device_id, created_at);
+CREATE TABLE IF NOT EXISTS personal_context_activation_devices (
+    activation_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    dataset_id TEXT NOT NULL,
+    baseline_digest TEXT NOT NULL,
+    local_receipt_id TEXT NOT NULL,
+    sync_ack_receipt_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (activation_id, device_id)
+);
+
+CREATE TABLE IF NOT EXISTS personal_context_publication_relay_attention (
+    profile_id TEXT NOT NULL,
+    profile_publication_sequence INTEGER NOT NULL,
+    error_code TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (profile_id, profile_publication_sequence)
+);
+
+CREATE TABLE IF NOT EXISTS personal_context_purge_cleanup_intents (
+    intent_id TEXT PRIMARY KEY,
+    profile_id TEXT NOT NULL,
+    old_generation_through INTEGER NOT NULL CHECK (old_generation_through >= 0),
+    purge_generation INTEGER NOT NULL CHECK (purge_generation = old_generation_through + 1),
+    origin TEXT NOT NULL CHECK (origin = 'direct_confirmed_full_profile_purge'),
+    state TEXT NOT NULL CHECK (state IN ('pending','claimed','complete')),
+    owner_token TEXT,
+    claim_expires_at_ns INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT,
+    CHECK (
+        (state = 'pending' AND owner_token IS NULL AND claim_expires_at_ns IS NULL AND completed_at IS NULL)
+        OR (state = 'claimed' AND owner_token IS NOT NULL AND claim_expires_at_ns IS NOT NULL AND completed_at IS NULL)
+        OR (state = 'complete' AND owner_token IS NOT NULL AND claim_expires_at_ns IS NULL AND completed_at IS NOT NULL)
+    ),
+    UNIQUE (profile_id, purge_generation)
+);
+
+CREATE TABLE IF NOT EXISTS personal_context_publication_batches (
+    profile_id TEXT NOT NULL,
+    profile_publication_sequence INTEGER NOT NULL,
+    publication_batch_id TEXT NOT NULL,
+    purge_generation INTEGER NOT NULL,
+    batch_size INTEGER NOT NULL CHECK (batch_size >= 1),
+    status TEXT NOT NULL CHECK (status IN ('pending','relaying','complete','covered_by_activation','purge_terminal')),
+    activation_id TEXT,
+    baseline_digest TEXT,
+    sync_receipt_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (profile_id, profile_publication_sequence),
+    UNIQUE (profile_id, publication_batch_id)
+);
+
+CREATE TABLE IF NOT EXISTS personal_context_publication_rows (
+    profile_id TEXT NOT NULL,
+    profile_publication_sequence INTEGER NOT NULL,
+    publication_batch_id TEXT NOT NULL,
+    batch_ordinal INTEGER NOT NULL CHECK (batch_ordinal >= 0),
+    batch_size INTEGER NOT NULL CHECK (batch_size >= 1),
+    purge_generation INTEGER NOT NULL CHECK (purge_generation >= 0),
+    role TEXT NOT NULL CHECK (role IN ('semantic','manifest','purge_barrier')),
+    opaque_object_id TEXT NOT NULL,
+    opaque_version_id TEXT NOT NULL,
+    operation TEXT NOT NULL CHECK (operation IN ('upsert','tombstone')),
+    algorithm TEXT NOT NULL,
+    key_version INTEGER NOT NULL,
+    nonce BLOB NOT NULL,
+    wrapped_dek BLOB NOT NULL,
+    wrapped_dek_nonce BLOB NOT NULL,
+    ciphertext BLOB NOT NULL,
+    integrity_tag TEXT NOT NULL,
+    payload_size_bytes INTEGER NOT NULL CHECK (payload_size_bytes >= 0),
+    deterministic_envelope_id TEXT NOT NULL,
+    sync_server_cursor INTEGER,
+    row_state TEXT NOT NULL CHECK (row_state IN ('pending','staged','acknowledged','shredded')),
+    PRIMARY KEY (profile_id, profile_publication_sequence, batch_ordinal),
+    UNIQUE (profile_id, deterministic_envelope_id),
+    FOREIGN KEY (profile_id, profile_publication_sequence)
+        REFERENCES personal_context_publication_batches(profile_id, profile_publication_sequence)
+);
+
+CREATE TABLE IF NOT EXISTS personal_context_ingress_receipts (
+    dataset_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    client_envelope_id TEXT NOT NULL,
+    canonical_payload_digest TEXT NOT NULL,
+    purge_generation INTEGER NOT NULL CHECK (purge_generation >= 0),
+    wire_entity_version TEXT NOT NULL,
+    resulting_object_id TEXT NOT NULL,
+    resulting_version_id TEXT NOT NULL,
+    resulting_manifest_revision INTEGER NOT NULL CHECK (resulting_manifest_revision >= 0),
+    resulting_manifest_version_id TEXT NOT NULL,
+    publication_batch_id TEXT NOT NULL,
+    profile_publication_sequence INTEGER NOT NULL CHECK (profile_publication_sequence >= 1),
+    receipt_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (dataset_id, device_id, client_envelope_id),
+    UNIQUE (receipt_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_personal_context_heads_type
+    ON personal_context_object_heads(profile_id, object_type, object_id);
+CREATE INDEX IF NOT EXISTS idx_personal_context_publication_rows_state
+    ON personal_context_publication_rows(profile_id, row_state, profile_publication_sequence, batch_ordinal);
+CREATE INDEX IF NOT EXISTS idx_personal_context_publication_batches_status
+    ON personal_context_publication_batches(profile_id, status, profile_publication_sequence);
+CREATE INDEX IF NOT EXISTS idx_personal_context_purge_cleanup_state
+    ON personal_context_purge_cleanup_intents(state, created_at, intent_id);
+"""
 
 
 def _utcnow_iso() -> str:
@@ -111,339 +443,7 @@ class PersonalizationDB:
                 if self._schema_is_current(conn):
                     return
                 # Execute statements individually so the schema and its revision commit together.
-                for statement in split_sql_statements(
-                    """
-                    CREATE TABLE IF NOT EXISTS profiles (
-                        user_id TEXT PRIMARY KEY,
-                        enabled INTEGER NOT NULL DEFAULT 0,
-                        alpha REAL NOT NULL DEFAULT 0.2,
-                        beta REAL NOT NULL DEFAULT 0.6,
-                        gamma REAL NOT NULL DEFAULT 0.2,
-                        recency_half_life_days INTEGER NOT NULL DEFAULT 14,
-                        proactive_enabled INTEGER NOT NULL DEFAULT 1,
-                        proactive_frequency TEXT NOT NULL DEFAULT 'normal',
-                        proactive_types TEXT,
-                        quiet_hours_start TEXT,
-                        quiet_hours_end TEXT,
-                        response_style TEXT NOT NULL DEFAULT 'balanced',
-                        preferred_format TEXT NOT NULL DEFAULT 'auto',
-                        session_continuity_enabled INTEGER NOT NULL DEFAULT 1,
-                        session_summaries_enabled INTEGER NOT NULL DEFAULT 1,
-                        companion_reflections_enabled INTEGER NOT NULL DEFAULT 1,
-                        companion_daily_reflections_enabled INTEGER NOT NULL DEFAULT 1,
-                        companion_weekly_reflections_enabled INTEGER NOT NULL DEFAULT 1,
-                        purged_at TEXT,
-                        updated_at TEXT NOT NULL
-                    );
-
-                    CREATE TABLE IF NOT EXISTS usage_events (
-                        id TEXT PRIMARY KEY,
-                        user_id TEXT NOT NULL,
-                        timestamp TEXT NOT NULL,
-                        type TEXT NOT NULL,
-                        resource_id TEXT,
-                        tags TEXT,
-                        metadata TEXT,
-                        FOREIGN KEY (user_id) REFERENCES profiles(user_id)
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_usage_user_ts ON usage_events(user_id, timestamp DESC);
-
-                    CREATE TABLE IF NOT EXISTS semantic_memories (
-                        id TEXT PRIMARY KEY,
-                        user_id TEXT NOT NULL,
-                        content TEXT NOT NULL,
-                        tags TEXT,
-                        pinned INTEGER NOT NULL DEFAULT 0,
-                        hidden INTEGER NOT NULL DEFAULT 0,
-                        last_validated TEXT,
-                        created_at TEXT NOT NULL,
-                        FOREIGN KEY (user_id) REFERENCES profiles(user_id)
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_semantic_user ON semantic_memories(user_id);
-                    CREATE INDEX IF NOT EXISTS idx_semantic_user_created_id
-                        ON semantic_memories(user_id, created_at DESC, id);
-
-                    CREATE TABLE IF NOT EXISTS episodic_memories (
-                        id TEXT PRIMARY KEY,
-                        user_id TEXT NOT NULL,
-                        summary TEXT NOT NULL,
-                        event_id TEXT,
-                        timestamp TEXT NOT NULL,
-                        FOREIGN KEY (user_id) REFERENCES profiles(user_id)
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_episodic_user_ts ON episodic_memories(user_id, timestamp DESC);
-
-                    CREATE TABLE IF NOT EXISTS topic_profiles (
-                        id TEXT PRIMARY KEY,
-                        user_id TEXT NOT NULL,
-                        label TEXT NOT NULL,
-                        score REAL NOT NULL DEFAULT 0,
-                        centroid_embedding BLOB,
-                        last_seen TEXT NOT NULL,
-                        FOREIGN KEY (user_id) REFERENCES profiles(user_id)
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_topics_user ON topic_profiles(user_id);
-                    CREATE INDEX IF NOT EXISTS idx_topics_score ON topic_profiles(user_id, score DESC);
-
-                    CREATE TABLE IF NOT EXISTS companion_activity_events (
-                        id TEXT PRIMARY KEY,
-                        user_id TEXT NOT NULL,
-                        event_type TEXT NOT NULL,
-                        source_type TEXT NOT NULL,
-                        source_id TEXT NOT NULL,
-                        surface TEXT NOT NULL,
-                        dedupe_key TEXT NOT NULL,
-                        tags TEXT,
-                        provenance_json TEXT NOT NULL,
-                        metadata_json TEXT,
-                        created_at TEXT NOT NULL,
-                        FOREIGN KEY (user_id) REFERENCES profiles(user_id),
-                        UNIQUE(user_id, dedupe_key)
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_companion_activity_user_created
-                        ON companion_activity_events(user_id, created_at DESC);
-
-                    CREATE TABLE IF NOT EXISTS companion_knowledge_cards (
-                        id TEXT PRIMARY KEY,
-                        user_id TEXT NOT NULL,
-                        card_type TEXT NOT NULL,
-                        title TEXT NOT NULL,
-                        summary TEXT NOT NULL,
-                        evidence_json TEXT NOT NULL,
-                        score REAL NOT NULL DEFAULT 0,
-                        status TEXT NOT NULL DEFAULT 'active',
-                        updated_at TEXT NOT NULL,
-                        FOREIGN KEY (user_id) REFERENCES profiles(user_id),
-                        UNIQUE(user_id, card_type, title)
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_companion_knowledge_user_score
-                        ON companion_knowledge_cards(user_id, score DESC, updated_at DESC);
-
-                    CREATE TABLE IF NOT EXISTS companion_goals (
-                        id TEXT PRIMARY KEY,
-                        user_id TEXT NOT NULL,
-                        title TEXT NOT NULL,
-                        description TEXT,
-                        goal_type TEXT NOT NULL,
-                        config_json TEXT NOT NULL,
-                        progress_json TEXT NOT NULL,
-                        origin_kind TEXT NOT NULL DEFAULT 'manual',
-                        progress_mode TEXT NOT NULL DEFAULT 'manual',
-                        derivation_key TEXT,
-                        evidence_json TEXT NOT NULL DEFAULT '[]',
-                        status TEXT NOT NULL DEFAULT 'active',
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL,
-                        FOREIGN KEY (user_id) REFERENCES profiles(user_id)
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_companion_goals_user_updated
-                        ON companion_goals(user_id, updated_at DESC);
-
-                    CREATE TABLE IF NOT EXISTS personal_context_profile_keys (
-                        profile_id TEXT PRIMARY KEY,
-                        key_version INTEGER NOT NULL,
-                        integrity_key_version INTEGER NOT NULL,
-                        wrapped_profile_key BLOB NOT NULL,
-                        wrap_nonce BLOB NOT NULL,
-                        wrapped_integrity_key BLOB NOT NULL,
-                        integrity_wrap_nonce BLOB NOT NULL,
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL
-                    );
-
-                    CREATE TABLE IF NOT EXISTS personal_context_object_versions (
-                        profile_id TEXT NOT NULL,
-                        object_type TEXT NOT NULL,
-                        object_id TEXT NOT NULL,
-                        version_id TEXT NOT NULL,
-                        parent_version_id TEXT,
-                        schema_version INTEGER NOT NULL,
-                        algorithm TEXT NOT NULL,
-                        key_version INTEGER NOT NULL,
-                        nonce BLOB NOT NULL,
-                        wrapped_dek BLOB NOT NULL,
-                        wrapped_dek_nonce BLOB NOT NULL,
-                        ciphertext BLOB NOT NULL,
-                        integrity_tag TEXT NOT NULL,
-                        payload_size_bytes INTEGER NOT NULL,
-                        created_at TEXT NOT NULL,
-                        PRIMARY KEY (profile_id, object_type, object_id, version_id)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS personal_context_object_heads (
-                        profile_id TEXT NOT NULL,
-                        object_type TEXT NOT NULL,
-                        object_id TEXT NOT NULL,
-                        current_version_id TEXT NOT NULL,
-                        PRIMARY KEY (profile_id, object_type, object_id)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS personal_context_runtime_heads (
-                        profile_id TEXT NOT NULL,
-                        scope_id TEXT NOT NULL,
-                        current_version_id TEXT NOT NULL,
-                        PRIMARY KEY (profile_id, scope_id)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS personal_context_receipts (
-                        profile_id TEXT NOT NULL,
-                        receipt_id TEXT NOT NULL,
-                        version_id TEXT NOT NULL,
-                        created_at TEXT NOT NULL,
-                        PRIMARY KEY (profile_id, receipt_id)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS personal_context_publication_profiles (
-                        profile_id TEXT PRIMARY KEY,
-                        next_sequence INTEGER NOT NULL CHECK (next_sequence >= 1),
-                        activation_covered_through_sequence INTEGER NOT NULL DEFAULT 0,
-                        purge_generation INTEGER NOT NULL CHECK (purge_generation >= 0),
-                        activation_epoch TEXT,
-                        continuity_token TEXT,
-                        updated_at TEXT NOT NULL
-                    );
-
-                    CREATE TABLE IF NOT EXISTS personal_context_publication_relay_leases (
-                        profile_id TEXT PRIMARY KEY,
-                        owner_token TEXT NOT NULL,
-                        expires_at_ns INTEGER NOT NULL
-                    );
-
-                    CREATE TABLE IF NOT EXISTS personal_context_activations (
-                        activation_id TEXT PRIMARY KEY,
-                        profile_id TEXT NOT NULL,
-                        device_id TEXT NOT NULL,
-                        baseline_digest TEXT NOT NULL,
-                        purge_generation INTEGER NOT NULL CHECK (purge_generation >= 0),
-                        publication_watermark INTEGER NOT NULL CHECK (publication_watermark >= 0),
-                        state TEXT NOT NULL CHECK (state IN ('prepared','installed','active','expired')),
-                        sync_receipt_id TEXT,
-                        home_server_cursor INTEGER,
-                        activation_epoch TEXT,
-                        continuity_token TEXT,
-                        algorithm TEXT NOT NULL,
-                        key_version INTEGER NOT NULL,
-                        nonce BLOB NOT NULL,
-                        wrapped_dek BLOB NOT NULL,
-                        wrapped_dek_nonce BLOB NOT NULL,
-                        ciphertext BLOB NOT NULL,
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_personal_context_activation_device
-                        ON personal_context_activations(profile_id, device_id, created_at);
-                    CREATE TABLE IF NOT EXISTS personal_context_activation_devices (
-                        activation_id TEXT NOT NULL,
-                        device_id TEXT NOT NULL,
-                        dataset_id TEXT NOT NULL,
-                        baseline_digest TEXT NOT NULL,
-                        local_receipt_id TEXT NOT NULL,
-                        sync_ack_receipt_id TEXT NOT NULL,
-                        created_at TEXT NOT NULL,
-                        PRIMARY KEY (activation_id, device_id)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS personal_context_publication_relay_attention (
-                        profile_id TEXT NOT NULL,
-                        profile_publication_sequence INTEGER NOT NULL,
-                        error_code TEXT NOT NULL,
-                        created_at TEXT NOT NULL,
-                        PRIMARY KEY (profile_id, profile_publication_sequence)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS personal_context_purge_cleanup_intents (
-                        intent_id TEXT PRIMARY KEY,
-                        profile_id TEXT NOT NULL,
-                        old_generation_through INTEGER NOT NULL CHECK (old_generation_through >= 0),
-                        purge_generation INTEGER NOT NULL CHECK (purge_generation = old_generation_through + 1),
-                        origin TEXT NOT NULL CHECK (origin = 'direct_confirmed_full_profile_purge'),
-                        state TEXT NOT NULL CHECK (state IN ('pending','claimed','complete')),
-                        owner_token TEXT,
-                        claim_expires_at_ns INTEGER,
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL,
-                        completed_at TEXT,
-                        CHECK (
-                            (state = 'pending' AND owner_token IS NULL AND claim_expires_at_ns IS NULL AND completed_at IS NULL)
-                            OR (state = 'claimed' AND owner_token IS NOT NULL AND claim_expires_at_ns IS NOT NULL AND completed_at IS NULL)
-                            OR (state = 'complete' AND owner_token IS NOT NULL AND claim_expires_at_ns IS NULL AND completed_at IS NOT NULL)
-                        ),
-                        UNIQUE (profile_id, purge_generation)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS personal_context_publication_batches (
-                        profile_id TEXT NOT NULL,
-                        profile_publication_sequence INTEGER NOT NULL,
-                        publication_batch_id TEXT NOT NULL,
-                        purge_generation INTEGER NOT NULL,
-                        batch_size INTEGER NOT NULL CHECK (batch_size >= 1),
-                        status TEXT NOT NULL CHECK (status IN ('pending','relaying','complete','covered_by_activation','purge_terminal')),
-                        activation_id TEXT,
-                        baseline_digest TEXT,
-                        sync_receipt_id TEXT,
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL,
-                        PRIMARY KEY (profile_id, profile_publication_sequence),
-                        UNIQUE (profile_id, publication_batch_id)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS personal_context_publication_rows (
-                        profile_id TEXT NOT NULL,
-                        profile_publication_sequence INTEGER NOT NULL,
-                        publication_batch_id TEXT NOT NULL,
-                        batch_ordinal INTEGER NOT NULL CHECK (batch_ordinal >= 0),
-                        batch_size INTEGER NOT NULL CHECK (batch_size >= 1),
-                        purge_generation INTEGER NOT NULL CHECK (purge_generation >= 0),
-                        role TEXT NOT NULL CHECK (role IN ('semantic','manifest','purge_barrier')),
-                        opaque_object_id TEXT NOT NULL,
-                        opaque_version_id TEXT NOT NULL,
-                        operation TEXT NOT NULL CHECK (operation IN ('upsert','tombstone')),
-                        algorithm TEXT NOT NULL,
-                        key_version INTEGER NOT NULL,
-                        nonce BLOB NOT NULL,
-                        wrapped_dek BLOB NOT NULL,
-                        wrapped_dek_nonce BLOB NOT NULL,
-                        ciphertext BLOB NOT NULL,
-                        integrity_tag TEXT NOT NULL,
-                        payload_size_bytes INTEGER NOT NULL CHECK (payload_size_bytes >= 0),
-                        deterministic_envelope_id TEXT NOT NULL,
-                        sync_server_cursor INTEGER,
-                        row_state TEXT NOT NULL CHECK (row_state IN ('pending','staged','acknowledged','shredded')),
-                        PRIMARY KEY (profile_id, profile_publication_sequence, batch_ordinal),
-                        UNIQUE (profile_id, deterministic_envelope_id),
-                        FOREIGN KEY (profile_id, profile_publication_sequence)
-                            REFERENCES personal_context_publication_batches(profile_id, profile_publication_sequence)
-                    );
-
-                    CREATE TABLE IF NOT EXISTS personal_context_ingress_receipts (
-                        dataset_id TEXT NOT NULL,
-                        device_id TEXT NOT NULL,
-                        client_envelope_id TEXT NOT NULL,
-                        canonical_payload_digest TEXT NOT NULL,
-                        purge_generation INTEGER NOT NULL CHECK (purge_generation >= 0),
-                        wire_entity_version TEXT NOT NULL,
-                        resulting_object_id TEXT NOT NULL,
-                        resulting_version_id TEXT NOT NULL,
-                        resulting_manifest_revision INTEGER NOT NULL CHECK (resulting_manifest_revision >= 0),
-                        resulting_manifest_version_id TEXT NOT NULL,
-                        publication_batch_id TEXT NOT NULL,
-                        profile_publication_sequence INTEGER NOT NULL CHECK (profile_publication_sequence >= 1),
-                        receipt_id TEXT NOT NULL,
-                        created_at TEXT NOT NULL,
-                        PRIMARY KEY (dataset_id, device_id, client_envelope_id),
-                        UNIQUE (receipt_id)
-                    );
-
-                    CREATE INDEX IF NOT EXISTS idx_personal_context_heads_type
-                        ON personal_context_object_heads(profile_id, object_type, object_id);
-                    CREATE INDEX IF NOT EXISTS idx_personal_context_publication_rows_state
-                        ON personal_context_publication_rows(profile_id, row_state, profile_publication_sequence, batch_ordinal);
-                    CREATE INDEX IF NOT EXISTS idx_personal_context_publication_batches_status
-                        ON personal_context_publication_batches(profile_id, status, profile_publication_sequence);
-                    CREATE INDEX IF NOT EXISTS idx_personal_context_purge_cleanup_state
-                        ON personal_context_purge_cleanup_intents(state, created_at, intent_id);
-                    """
-                ):
+                for statement in split_sql_statements(_SCHEMA_SQL):
                     conn.execute(statement)
                 self._migrate_schema(conn)
                 conn.execute("CREATE TABLE IF NOT EXISTS personalization_schema_migrations (revision INTEGER PRIMARY KEY)")
@@ -991,6 +991,33 @@ class PersonalizationDB:
             finally:
                 conn.close()
 
+    @staticmethod
+    def _usage_event_row(row: sqlite3.Row) -> dict[str, Any]:
+        event = dict(row)
+        try:
+            event["tags"] = (json.loads(row["tags"]) if row["tags"] else None) or []
+        except (TypeError, ValueError, RecursionError):
+            event["tags"] = []
+        return event
+
+    def list_persona_backfill_page(
+        self, user_id: str, stream: Literal["semantic", "events"], *, after: tuple[str, str], limit: int
+    ) -> list[dict[str, Any]]:
+        """Seek by the stored timestamp and immutable ID, including hidden memories for cutover."""
+        if stream == "semantic":
+            sql = """SELECT id, created_at AS timestamp, content, pinned, hidden FROM semantic_memories
+                     WHERE user_id = ? AND (created_at, id) > (?, ?) ORDER BY created_at, id LIMIT ?"""
+        elif stream == "events":
+            sql = """SELECT id, timestamp, type, resource_id, tags FROM usage_events
+                     WHERE user_id = ? AND (timestamp, id) > (?, ?) ORDER BY timestamp, id LIMIT ?"""
+        else:
+            raise ValueError("Unknown Persona backfill stream")
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(sql, (str(user_id), *after, int(limit))).fetchall()
+        if stream == "events":
+            return [self._usage_event_row(row) for row in rows]
+        return [dict(row) for row in rows]
+
     def list_recent_events(self, user_id: str, limit: int = 500, offset: int = 0) -> list[dict[str, Any]]:
         """Return recent usage events, thread-safe."""
         with self._lock:
@@ -1004,24 +1031,7 @@ class PersonalizationDB:
                     ),
                     (str(user_id), int(limit), int(offset)),
                 )
-                rows = cur.fetchall()
-                out: list[dict[str, Any]] = []
-                for r in rows:
-                    tags = None
-                    try:
-                        tags = json.loads(r["tags"]) if r["tags"] else None
-                    except Exception:
-                        tags = None
-                    out.append(
-                        {
-                            "id": r["id"],
-                            "timestamp": r["timestamp"],
-                            "type": r["type"],
-                            "resource_id": r["resource_id"],
-                            "tags": tags or [],
-                        }
-                    )
-                return out
+                return [self._usage_event_row(row) for row in cur]
             finally:
                 conn.close()
 
