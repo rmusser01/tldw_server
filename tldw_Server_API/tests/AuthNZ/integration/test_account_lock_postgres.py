@@ -755,13 +755,22 @@ async def test_reset_password_revokes_inside_the_request_so_a_failed_revoke_roll
     assert response.status_code == 500 and response.json() == {"detail": "Failed to reset password"}
     assert client.portal.call(_reset_token_used_at, user_id) is None
     assert _verifies(OWNER_PASSWORD, client.portal.call(_stored_identity, user_id)[1])
-    # The failed attempt left the session's tokens in this worker's in-process cache; another worker has none.
-    get_token_blacklist()._local_cache.clear()
-    assert client.get("/api/v1/auth/sessions", headers=bearer(signed_in)).status_code == 200
+    # The rows, not an HTTP check: the failed attempt already listed the tokens in the cache (and Redis, if running).
+    assert client.portal.call(_sessions_revoked, user_id) == [False]
     reset = client.post(RESET, json={"token": token, "new_password": NEW_PASSWORD})
     assert reset.status_code == 200, reset.text
+    assert client.portal.call(_sessions_revoked, user_id) == [True]
     get_token_blacklist()._local_cache.clear()
     assert client.get("/api/v1/auth/sessions", headers=bearer(signed_in)).status_code == 401
+
+
+async def _sessions_revoked(user_id: int) -> list[bool]:
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+
+    rows = await (await get_db_pool()).fetch(
+        "SELECT COALESCE(is_revoked, FALSE) AS revoked FROM sessions WHERE user_id = $1 ORDER BY id", user_id
+    )
+    return [row["revoked"] for row in rows]
 
 
 @pytest.mark.parametrize("route", ["change-password", "reset-password", "email-change"])
