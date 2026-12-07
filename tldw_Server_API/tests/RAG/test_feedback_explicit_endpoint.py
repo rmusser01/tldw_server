@@ -641,7 +641,7 @@ def test_explicit_feedback_finalizes_pending_idempotency_merges(feedback_setup, 
         dedupe_key = captured_dedupe_key.get("value")
         if dedupe_key:
             await feedback_endpoint._update_idempotency_record(
-                db,
+                self.user_feedback,
                 dedupe_key,
                 ["missing_details", "incorrect_information"],
                 "Merged while pending",

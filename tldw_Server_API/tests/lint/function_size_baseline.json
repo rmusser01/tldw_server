@@ -254,11 +254,6 @@
     "params": 7,
     "reason": null
   },
-  "tldw_Server_API.app.core.Character_Chat.modules.character_chat:process_db_messages_to_rich_ui_history": {
-    "lines": 350,
-    "params": 9,
-    "reason": null
-  },
   "tldw_Server_API.app.core.Character_Chat.modules.character_io:extract_json_from_image_file": {
     "lines": 388,
     "params": 1,
@@ -487,11 +482,6 @@
   "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create:create_embeddings_batch": {
     "lines": 421,
     "params": 8,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.Evaluations.embeddings_abtest_service:build_collections_vector_only": {
-    "lines": 303,
-    "params": 6,
     "reason": null
   },
   "tldw_Server_API.app.core.Evaluations.eval_runner:EvaluationRunner._execute_rag_pipeline_run": {

@@ -17,6 +17,7 @@ async def test_rag_pipeline_ephemeral_ops_use_run_user_context(tmp_path, monkeyp
     cleanup_user_ids: list[str] = []
     deleted_collections: list[str] = []
     pipeline_user_ids: list[str] = []
+    pipeline_collections: list[str] = []
 
     async def _fake_build_ephemeral_index(*, collection_name, samples, chunking_cfg, user_id):
         _ = (collection_name, samples, chunking_cfg)
@@ -43,6 +44,7 @@ async def test_rag_pipeline_ephemeral_ops_use_run_user_context(tmp_path, monkeyp
 
     async def _fake_unified_rag_pipeline(rcfg):
         pipeline_user_ids.append(str(rcfg.as_kwargs().get("user_id")))
+        pipeline_collections.append(rcfg.as_kwargs()["index_namespace"])
         return {
             "documents": [{"id": "doc_1", "content": "context"}],
             "generated_answer": "answer",
@@ -87,7 +89,11 @@ async def test_rag_pipeline_ephemeral_ops_use_run_user_context(tmp_path, monkeyp
     assert build_user_ids == ["tenant-42"]
     assert cleanup_user_ids == ["tenant-42"]
     assert pipeline_user_ids == ["tenant-42"]
-    assert deleted_collections == ["tenant_scope_cfg_001"]
+    assert deleted_collections == pipeline_collections == [results["by_config"][0]["collection_name"]]
+    with runner.db.get_connection() as conn:
+        row = conn.execute("SELECT deleted_at FROM ephemeral_collections WHERE collection_name = ?",
+                           (deleted_collections[0],)).fetchone()
+    assert row["deleted_at"] is not None
 
 
 def test_ocr_pdf_uses_consistent_endpoint_key_for_check_and_record(monkeypatch):

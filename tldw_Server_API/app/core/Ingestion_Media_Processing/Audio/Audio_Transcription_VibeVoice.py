@@ -34,6 +34,9 @@ from tldw_Server_API.app.core.exceptions import (
     STTTranscriptionError,
     TranscriptionCancelled,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.audio_file_metadata import (
+    audio_duration_seconds as _audio_duration_seconds,
+)
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_execution_contract import (
     PLANNED_STT_TRANSCRIPTION_FAILURE,
     SttAudioEgress,
@@ -49,8 +52,8 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import (
 )
 from tldw_Server_API.app.core.testing import is_truthy
 
-# Global cache for local model components
-_MODEL_CACHE: dict[str, tuple[Any, Any, str]] = {}
+# Retain the latest successful configuration. Active requests keep their own references.
+_MODEL_CACHE: dict[tuple[str, str | None, str, str, bool, Path], tuple[Any, Any, str]] = {}
 _MODEL_LOCK = threading.Lock()
 
 _VIBEVOICE_PARSE_EXCEPTIONS = (TypeError, ValueError, json.JSONDecodeError)
@@ -448,10 +451,7 @@ def _load_local_components(settings: dict[str, Any]) -> tuple[Any, Any, str]:
             "VibeVoice loaded device does not match the execution plan"
         )
 
-    cache_key = (
-        f"{model_id}|{model_revision}|{device}|{dtype_name}|"
-        f"{allow_download}"
-    )
+    cache_key = (model_id, model_revision, device, dtype_name, allow_download, cache_dir)
     with _MODEL_LOCK:
         cached = _MODEL_CACHE.get(cache_key)
         if cached is not None:
@@ -492,6 +492,7 @@ def _load_local_components(settings: dict[str, Any]) -> tuple[Any, Any, str]:
             model = model.to(device)
         model.eval()
 
+        _MODEL_CACHE.clear()
         _MODEL_CACHE[cache_key] = (processor, model, device)
         logger.info("VibeVoice: loaded local model on device '{}'", device)
         return processor, model, device
@@ -711,16 +712,6 @@ def _resolve_vllm_endpoint(base_url: str) -> str:
         base_url.rstrip("/") + "/",
         "v1/audio/transcriptions",
     )
-
-
-def _audio_duration_seconds(audio_path: Path) -> float:
-    try:
-        info = sf.info(str(audio_path))
-        if info.samplerate and info.frames:
-            return float(info.frames) / float(info.samplerate)
-    except (OSError, RuntimeError, TypeError, ValueError):
-        pass
-    return 0.0
 
 
 def _transcribe_via_vllm_http(

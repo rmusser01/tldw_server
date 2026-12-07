@@ -3352,16 +3352,16 @@ class WatchlistsDatabase:
             raise RuntimeError("failed_to_create_run")
         return self.get_run(new_id)
 
-    def get_run(self, run_id: int) -> RunRow:
-        row = self.backend.execute(
-            """
+    def get_run(self, run_id: int, *, connection: Any = None, for_update: bool = False) -> RunRow:
+        query = """
             SELECT sr.id, sr.job_id, sr.status, sr.started_at, sr.finished_at, sr.stats_json, sr.error_msg, sr.log_path
             FROM scrape_runs sr
             JOIN scrape_jobs sj ON sj.id = sr.job_id
             WHERE sr.id = ? AND sj.user_id = ?
-            """,
-            (run_id, self.user_id),
-        ).first
+        """
+        if for_update and self.backend.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE OF sr"
+        row = self.backend.execute(query, (run_id, self.user_id), connection=connection).first
         if not row:
             raise KeyError("run_not_found")
         return RunRow(**row)
@@ -5744,6 +5744,7 @@ class WatchlistsDatabase:
         stats_json: str | None = None,
         error_msg: str | None = None,
         log_path: str | None = None,
+        connection: Any = None,
     ) -> RunRow:
         fields: list[str] = []
         params: list[Any] = []
@@ -5763,15 +5764,16 @@ class WatchlistsDatabase:
             fields.append("log_path = ?")
             params.append(log_path)
         if not fields:
-            return self.get_run(run_id)
+            return self.get_run(run_id, connection=connection)
         self.backend.execute(
             (
                 f"UPDATE scrape_runs SET {', '.join(fields)} "  # nosec B608
                 "WHERE id = ? AND job_id IN (SELECT id FROM scrape_jobs WHERE user_id = ?)"
             ),
             tuple(params + [run_id, self.user_id]),
+            connection=connection,
         )
-        return self.get_run(run_id)
+        return self.get_run(run_id, connection=connection)
 
     # ------------------------
     # RSS item-level dedup helpers

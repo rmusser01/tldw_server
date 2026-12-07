@@ -214,7 +214,7 @@ class UserRateLimiter:
         self._init_database()
 
         # In-memory cache for rate limit data (with TTL)
-        self._cache: dict[str, dict[str, Any]] = {}
+        self._cache: dict[str, dict[str, tuple[RateLimitConfig, float]]] = {}
         self._cache_ttl = 60  # seconds
 
     def _connect(
@@ -416,46 +416,23 @@ class UserRateLimiter:
                         "rate_limit_source": "resource_governor",
                     }
 
-                # Enforce the daily caps locally and reserve the estimated
-                # request usage atomically.
-                usage_ok, usage_meta = await self._reserve_request_usage(
-                    user_id,
-                    endpoint,
-                    tokens_requested,
-                    **daily_caps,
-                    evaluations_requested=evaluations_requested,
-                )
-                if not usage_ok:
-                    return False, usage_meta
-
                 metadata: dict[str, Any] = {
                     "policy_id": rg_decision.get("policy_id", policy_id),
                     "rate_limit_source": "resource_governor",
                 }
-                metadata.update(usage_meta)
-                return True, metadata
+            else:
+                _log_rg_evals_fallback("rg_decision_unavailable")
+                _emit_evals_legacy_deprecation("rg_decision_unavailable")
+                metadata = {
+                    "rate_limit_source": "legacy_local",
+                    "fallback_reason": "rg_decision_unavailable",
+                    "tier": config.tier.value,
+                }
+        else:
+            _emit_evals_legacy_deprecation("rg_disabled_or_custom_tier")
+            metadata = {"rate_limit_source": "legacy_local", "tier": config.tier.value}
 
-            _log_rg_evals_fallback("rg_decision_unavailable")
-            _emit_evals_legacy_deprecation("rg_decision_unavailable")
-            # Fail-open for RG's eval/token caps; still enforce the local daily caps.
-            usage_ok, usage_meta = await self._reserve_request_usage(
-                user_id,
-                endpoint,
-                tokens_requested,
-                **daily_caps,
-                evaluations_requested=evaluations_requested,
-            )
-            if not usage_ok:
-                return False, usage_meta
-            return True, {
-                "policy_id": policy_id,
-                "rate_limit_source": "resource_governor",
-                **usage_meta,
-            }
-
-        # RG disabled or CUSTOM tier → skip the minute checks (Phase 2);
-        # the local daily caps are still enforced.
-        _emit_evals_legacy_deprecation("rg_disabled_or_custom_tier")
+        # Every path still reserves its daily evaluation and token units locally.
         usage_ok, usage_meta = await self._reserve_request_usage(
             user_id,
             endpoint,
@@ -465,119 +442,94 @@ class UserRateLimiter:
         )
         if not usage_ok:
             return False, usage_meta
-        return True, {
-            "rate_limit_source": "legacy_local",
-            "tier": config.tier.value,
-            **usage_meta,
-        }
+        return True, {**metadata, **usage_meta}
+
+    @staticmethod
+    def _store_user_config(
+        conn: sqlite3.Connection,
+        user_id: str,
+        tier: UserTier,
+        config: RateLimitConfig,
+        expires_at: datetime | None = None,
+    ) -> None:
+        """Store all effective tier limits together, preserving unrelated legacy columns."""
+        conn.execute(
+            """
+            INSERT INTO user_rate_limits (
+                user_id, tier, evaluations_per_minute, batch_evaluations_per_minute,
+                evaluations_per_day, total_tokens_per_day, burst_size, expires_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                tier = excluded.tier, evaluations_per_minute = excluded.evaluations_per_minute,
+                batch_evaluations_per_minute = excluded.batch_evaluations_per_minute,
+                evaluations_per_day = excluded.evaluations_per_day,
+                total_tokens_per_day = excluded.total_tokens_per_day, burst_size = excluded.burst_size,
+                expires_at = excluded.expires_at, updated_at = CURRENT_TIMESTAMP
+            """,
+            (
+                user_id,
+                tier.value,
+                config.evaluations_per_minute,
+                config.batch_evaluations_per_minute,
+                config.evaluations_per_day,
+                config.total_tokens_per_day,
+                config.burst_size,
+                expires_at,
+            ),
+        )
 
     async def _get_user_config(self, user_id: str) -> RateLimitConfig:
-        """Get user's rate limit configuration."""
-        # Check cache first
-        cache_key = f"config_{user_id}"
-        if cache_key in self._cache:
-            cached = self._cache[cache_key]
-            if time.time() - cached["timestamp"] < self._cache_ttl:
-                return cached["config"]
+        """Read the persisted entitlement and keep its cache lifetime within the grant."""
+        # An upgrade detaches this slot, including any reads still in flight.
+        slot = self._cache.setdefault(str(user_id), {})
+        cached = slot.get("entitlement")
+        if cached is not None and time.time() < cached[1]:
+            return cached[0]
 
-        # Query database
-        def _load(conn: sqlite3.Connection) -> RateLimitConfig:
-            cursor = conn.cursor()
-            cursor.execute("""
+        def read_active(conn: sqlite3.Connection) -> tuple[RateLimitConfig, float | None] | None:
+            row = conn.execute(
+                """
                 SELECT tier, evaluations_per_minute, batch_evaluations_per_minute,
-                       evaluations_per_day, total_tokens_per_day, burst_size,
-                       expires_at
-                FROM user_rate_limits
-                WHERE user_id = ?
-            """, (user_id,))
+                       evaluations_per_day, total_tokens_per_day, burst_size, expires_at
+                FROM user_rate_limits WHERE user_id = ?
+                """,
+                (user_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            expires_at = None
+            if row[6]:
+                try:
+                    expiry = datetime.fromisoformat(row[6])
+                    if expiry.tzinfo is None:
+                        expiry = expiry.replace(tzinfo=timezone.utc)
+                    expires_at = expiry.timestamp()
+                except (ValueError, TypeError, OverflowError, OSError):
+                    pass  # Historical malformed timestamps have no enforceable expiry.
+            if expires_at is not None and expires_at <= time.time():
+                return None
+            return RateLimitConfig(UserTier(row[0]), *row[1:6]), expires_at
 
-            row = cursor.fetchone()
+        def load(conn: sqlite3.Connection) -> tuple[RateLimitConfig, float | None]:
+            active = read_active(conn)
+            if active is not None:
+                return active
 
-            if row:
-                # Check if custom limits have expired (tolerate naive or aware timestamps)
-                expired = False
-                if row[6]:
-                    try:
-                        _exp_raw = row[6]
-                        exp_dt = datetime.fromisoformat(_exp_raw)
-                        if exp_dt.tzinfo is None:
-                            # Compare naive timestamps in UTC
-                            expired = exp_dt < datetime.utcnow()
-                        else:
-                            expired = exp_dt < datetime.now(timezone.utc)
-                    except _USER_RATE_LIMIT_NONCRITICAL_EXCEPTIONS:
-                        expired = False
-                if expired:
-                    # Reset to default tier
-                    tier = UserTier.FREE
-                    config = RateLimitConfig.for_tier(tier)
+            # Recheck while holding the write lock: a renewal can commit after
+            # our initial read. Active entitlements need only a normal SELECT.
+            conn.execute("BEGIN IMMEDIATE")
+            active = read_active(conn)
+            if active is not None:
+                return active
+            config = RateLimitConfig.for_tier(UserTier.FREE)
+            self._store_user_config(conn, user_id, UserTier.FREE, config)
+            return config, None
 
-                    # Update database
-                    cursor.execute("""
-                        UPDATE user_rate_limits
-                        SET tier = ?, expires_at = NULL
-                        WHERE user_id = ?
-                    """, (tier.value, user_id))
-                    conn.commit()
-                else:
-                    # Use stored configuration
-                    config = RateLimitConfig(
-                        tier=UserTier(row[0]),
-                        evaluations_per_minute=row[1],
-                        batch_evaluations_per_minute=row[2],
-                        evaluations_per_day=row[3],
-                        total_tokens_per_day=row[4],
-                        burst_size=row[5],
-                    )
-            else:
-                # Create default configuration for new user.
-                #
-                # The insert is idempotent because this runs in a worker thread:
-                # two first-time requests for the same user can both observe no
-                # row and both reach here, and user_id is the primary key. DO
-                # NOTHING plus a re-read makes both callers converge on whichever
-                # row actually persisted instead of one raising IntegrityError.
-                config = RateLimitConfig.for_tier(UserTier.FREE)
-
-                cursor.execute("""
-                    INSERT INTO user_rate_limits (
-                        user_id, tier, evaluations_per_minute, batch_evaluations_per_minute,
-                        evaluations_per_day, total_tokens_per_day, burst_size
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(user_id) DO NOTHING
-                """, (
-                    user_id, config.tier.value, config.evaluations_per_minute,
-                    config.batch_evaluations_per_minute, config.evaluations_per_day,
-                    config.total_tokens_per_day, config.burst_size,
-                ))
-                conn.commit()
-
-                cursor.execute("""
-                    SELECT tier, evaluations_per_minute, batch_evaluations_per_minute,
-                           evaluations_per_day, total_tokens_per_day, burst_size
-                    FROM user_rate_limits
-                    WHERE user_id = ?
-                """, (user_id,))
-                persisted = cursor.fetchone()
-                if persisted:
-                    config = RateLimitConfig(
-                        tier=UserTier(persisted[0]),
-                        evaluations_per_minute=persisted[1],
-                        batch_evaluations_per_minute=persisted[2],
-                        evaluations_per_day=persisted[3],
-                        total_tokens_per_day=persisted[4],
-                        burst_size=persisted[5],
-                    )
-            return config
-
-        config = await self._run_db(_load)
-
-        # Cache the configuration
-        self._cache[cache_key] = {
-            "config": config,
-            "timestamp": time.time()
-        }
-
+        config, expires_at = await self._run_db(load)
+        valid_until = time.time() + self._cache_ttl
+        if expires_at is not None:
+            valid_until = min(valid_until, expires_at)
+        slot["entitlement"] = (config, valid_until)
         return config
 
     @staticmethod
@@ -860,42 +812,12 @@ class UserRateLimiter:
                         logger.warning(f"Ignoring unknown custom limit {key!r} for user {user_id}")
 
             def _apply(conn: sqlite3.Connection) -> None:
-                cursor = conn.cursor()
-                cursor.execute("""
-                    UPDATE user_rate_limits
-                    SET tier = ?, evaluations_per_minute = ?, batch_evaluations_per_minute = ?,
-                        evaluations_per_day = ?, total_tokens_per_day = ?, burst_size = ?,
-                        expires_at = ?, updated_at = CURRENT_TIMESTAMP
-                    WHERE user_id = ?
-                """, (
-                    new_tier.value, config.evaluations_per_minute, config.batch_evaluations_per_minute,
-                    config.evaluations_per_day, config.total_tokens_per_day, config.burst_size,
-                    expires_at, user_id
-                ))
-
-                if cursor.rowcount == 0:
-                    # User doesn't exist, create new entry
-                    cursor.execute("""
-                        INSERT INTO user_rate_limits (
-                            user_id, tier, evaluations_per_minute, batch_evaluations_per_minute,
-                            evaluations_per_day, total_tokens_per_day, burst_size,
-                            expires_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """, (
-                        user_id, new_tier.value, config.evaluations_per_minute,
-                        config.batch_evaluations_per_minute, config.evaluations_per_day,
-                        config.total_tokens_per_day, config.burst_size,
-                        expires_at
-                    ))
-
+                self._store_user_config(conn, user_id, new_tier, config, expires_at)
                 conn.commit()
+                # The SQLite worker can commit even when its awaiting request is cancelled.
+                self._cache.pop(str(user_id), None)
 
             await self._run_db(_apply)
-
-            # Clear cache
-            cache_key = f"config_{user_id}"
-            if cache_key in self._cache:
-                del self._cache[cache_key]
 
             logger.info(f"Upgraded user {user_id} to tier {new_tier.value}")
             return True
@@ -1086,7 +1008,7 @@ def _log_rg_evals_init_failure(exc: Exception) -> None:
     _rg_evals_init_error_logged = True
     ctx = _rg_evals_context()
     logger.exception(
-        "Evaluations ResourceGovernor init failed; using diagnostics-only compatibility shim (no enforcement). "
+        "Evaluations ResourceGovernor init failed; using local daily evaluation and token limits. "
         "backend={backend} policy_path={policy_path} policy_path_resolved={policy_path_resolved} "
         "policy_store={policy_store} reload_enabled={policy_reload_enabled} "
         "reload_interval={policy_reload_interval} cwd={cwd}",
@@ -1101,7 +1023,7 @@ def _log_rg_evals_fallback(reason: str) -> None:
     _rg_evals_fallback_logged = True
     ctx = _rg_evals_context()
     logger.error(
-        "Evaluations ResourceGovernor unavailable; using diagnostics-only compatibility shim (no enforcement). "
+        "Evaluations ResourceGovernor unavailable; using local daily evaluation and token limits. "
         "reason={} init_error={} backend={backend} policy_path={policy_path} "
         "policy_path_resolved={policy_path_resolved} policy_store={policy_store} "
         "reload_enabled={policy_reload_enabled} reload_interval={policy_reload_interval} cwd={cwd}",
