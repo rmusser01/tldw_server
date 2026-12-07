@@ -82,6 +82,11 @@ export function CompanionHomeShell({
             href: "/media-multi",
             label: "Open Analysis",
             description: "Review and compare media from the main workspace."
+          },
+          {
+            href: "/watchlists",
+            label: "Open Watchlists",
+            description: "Review automated briefings, alerts, and monitored feeds."
           }
         ]
 
@@ -159,14 +164,14 @@ export function CompanionHomeShell({
         surface={surface}
       />
 
-      <div className="rounded-3xl border border-border/80 bg-surface/90 p-5 shadow-sm backdrop-blur-sm">
+      <div className="rounded-3xl border border-border/80 bg-surface p-5 shadow-sm">
         <div>
           <h2 className="text-lg font-semibold text-text">Quick actions</h2>
           <p className="mt-1 text-sm text-text-muted">
             Jump to the main features.
           </p>
         </div>
-        <div className="grid gap-3 pt-4 sm:grid-cols-2 xl:grid-cols-3" data-testid="companion-home-quick-actions">
+        <div className="grid gap-3 pt-4 sm:grid-cols-2 xl:grid-cols-4" data-testid="companion-home-quick-actions">
           {actions.map((action) => {
             const testId = `companion-home-action-${action.href.replace(/\//g, "-").replace(/^-/, "")}`
             const cardClass =

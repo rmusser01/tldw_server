@@ -1,8 +1,21 @@
-import { describe, expect, it } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+const settingsMocks = vi.hoisted(() => ({
+  setSetting: vi.fn()
+}))
+
+vi.mock("@/services/settings", () => ({
+  setSetting: (...args: unknown[]) => settingsMocks.setSetting(...args)
+}))
+
 import {
   buildWatchlistChatHint,
+  dispatchWatchlistChatHandoff,
+  getWatchlistChatMediaIds,
   getWatchlistChatTotalChars,
   normalizeWatchlistChatHandoffPayload,
+  sanitizeWatchlistReturnPath,
+  stripHtmlForChatContext,
   WATCHLIST_CHAT_CONTENT_WARN_THRESHOLD,
   type WatchlistChatArticle,
   type WatchlistChatHandoffPayload
@@ -136,5 +149,127 @@ describe("getWatchlistChatTotalChars", () => {
 describe("WATCHLIST_CHAT_CONTENT_WARN_THRESHOLD", () => {
   it("equals 80000", () => {
     expect(WATCHLIST_CHAT_CONTENT_WARN_THRESHOLD).toBe(80_000)
+  })
+})
+
+describe("stripHtmlForChatContext", () => {
+  it("strips HTML markup, scripts, styles, and decodes entities into plain text", () => {
+    const html =
+      "<html><head><style>.a{color:red}</style></head><body><h1>Daily Brief</h1><p>Breaking &amp; <b>important</b> news<br/>Line two</p><script>alert(1)</script><ul><li>Point A</li><li>Point B</li></ul></body></html>"
+    const cleaned = stripHtmlForChatContext(html)
+    expect(cleaned).not.toContain("<")
+    expect(cleaned).not.toContain("alert(1)")
+    expect(cleaned).not.toContain("color:red")
+    expect(cleaned).toContain("Daily Brief")
+    expect(cleaned).toContain("Breaking & important news")
+    expect(cleaned).toContain("Line two")
+    expect(cleaned).toContain("- Point A")
+    expect(cleaned).toContain("- Point B")
+  })
+
+  it("leaves plain Markdown without HTML tags intact", () => {
+    const markdown = "# Heading\n\nSee <https://example.com> where x < 5 and y > 2."
+    expect(stripHtmlForChatContext(markdown)).toBe(markdown)
+  })
+})
+
+describe("report wording and mediaId helpers", () => {
+  it("refers to sourceType === 'output' as report instead of article", () => {
+    const single = buildWatchlistChatHint({
+      articles: [{ title: "Weekly Digest", content: "Key points", sourceType: "output" }]
+    })
+    expect(single).toContain("I'd like to discuss this report:")
+    expect(single).not.toContain("this article")
+
+    const noContent = buildWatchlistChatHint({
+      articles: [{ title: "Empty Report", sourceType: "output" }]
+    })
+    expect(noContent).toContain("(Full content not available for this report)")
+
+    const multi = buildWatchlistChatHint({
+      articles: [
+        { title: "Report A", content: "A", sourceType: "output" },
+        { title: "Report B", content: "B", sourceType: "output" }
+      ]
+    })
+    expect(multi).toContain("I'd like to discuss these reports:")
+    expect(multi).toContain('--- Report 1: "Report A" ---')
+    expect(multi).toContain('--- Report 2: "Report B" ---')
+  })
+
+  it("extracts deduplicated positive integer mediaIds and sanitizes returnPath", () => {
+    expect(
+      getWatchlistChatMediaIds({
+        mediaId: 10,
+        articles: [
+          { title: "A", mediaId: 10 },
+          { title: "B", mediaId: 22 }
+        ]
+      })
+    ).toEqual([10, 22])
+
+    expect(sanitizeWatchlistReturnPath("/watchlists?watchlist=3&tab=updates")).toBe(
+      "/watchlists?watchlist=3&tab=updates"
+    )
+    expect(sanitizeWatchlistReturnPath("//evil.example")).toBeUndefined()
+    expect(sanitizeWatchlistReturnPath("https://evil.example")).toBeUndefined()
+  })
+})
+
+describe("dispatchWatchlistChatHandoff", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    settingsMocks.setSetting.mockResolvedValue(undefined)
+  })
+
+  it("persists normalized payload, navigates to /chat, and dispatches custom event", async () => {
+    const navigate = vi.fn()
+    const dispatched: CustomEvent[] = []
+    const originalWindow = globalThis.window
+    const dispatchEvent = vi.fn((evt: Event) => {
+      dispatched.push(evt as CustomEvent)
+      return true
+    })
+    Object.defineProperty(globalThis, "window", {
+      value: {
+        dispatchEvent,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        location: { hash: "" }
+      },
+      configurable: true
+    })
+
+    try {
+      const result = await dispatchWatchlistChatHandoff(
+        {
+          articles: [
+            {
+              title: "Daily Brief",
+              content: "<p>Top <b>story</b></p>",
+              sourceType: "output",
+              mediaId: 77
+            }
+          ]
+        },
+        navigate
+      )
+
+      expect(result).toBeDefined()
+      expect(result?.handoffId).toBeTruthy()
+      expect(result?.createdAt).toBeTypeOf("number")
+      expect(result?.returnPath).toBe("/watchlists")
+      expect(result?.articles[0].content).toBe("Top story")
+      expect(settingsMocks.setSetting).toHaveBeenCalledTimes(1)
+      expect(navigate).toHaveBeenCalledWith("/chat")
+      expect(dispatched).toHaveLength(1)
+      expect(dispatched[0].type).toBe("tldw:discuss-watchlist")
+      expect(dispatched[0].detail).toEqual(result)
+    } finally {
+      Object.defineProperty(globalThis, "window", {
+        value: originalWindow,
+        configurable: true
+      })
+    }
   })
 })

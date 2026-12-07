@@ -231,6 +231,19 @@ def _normalize_fts_level(level: str | None) -> Literal["media", "chunk"]:
 # from agentic_chunker.py while execution now lives in agentic_execution.py.
 
 
+def _agentic_cache_key(user_id: Any, namespace: Any, query: str, docs: list[Document]) -> str:
+    """Hash the owning principal, namespace, query and document fingerprints into the cache key."""
+
+    def _hashable_doc(d: Document) -> str:
+        md = d.metadata or {}
+        created = str(md.get("created_at") or md.get("ingestion_date") or "")
+        length = str(len(d.content or ""))
+        return f"{d.id}|{created}|{length}"
+
+    key_raw = json.dumps([user_id, namespace, query.strip().lower(), sorted(_hashable_doc(d) for d in docs)])
+    return hashlib.sha256(key_raw.encode("utf-8")).hexdigest()
+
+
 async def agentic_rag_pipeline(
     *,
     query: str,
@@ -519,19 +532,9 @@ async def agentic_rag_pipeline(
             logger.debug("Agentic VLM late chunking skipped")
 
     # 3) Cache key
-    def _hashable_doc(d: Document) -> str:
-        md = d.metadata or {}
-        created = str(md.get("created_at") or md.get("ingestion_date") or "")
-        length = str(len(d.content or ""))
-        return f"{d.id}|{created}|{length}"
-
-    key_raw = json.dumps([
-        resolved_request.user_id,
-        effective_index_namespace,
-        effective_query.strip().lower(),
-        sorted(_hashable_doc(d) for d in docs[: cfg.top_k_docs]),
-    ])
-    cache_key = hashlib.sha256(key_raw.encode("utf-8")).hexdigest()
+    cache_key = _agentic_cache_key(
+        resolved_request.user_id, effective_index_namespace, effective_query, docs[: cfg.top_k_docs]
+    )
     agentic_embedding_metadata: dict[str, Any] = {}
     use_ephemeral_cache = not (
         credential_runtime is not None

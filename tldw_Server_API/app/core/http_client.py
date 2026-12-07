@@ -4687,6 +4687,15 @@ async def apost(
                 await ac.aclose()
 
 
+def _validate_sync_deadline(deadline: float | None, client: httpx.Client | None, max_response_bytes: int | None) -> None:
+    """Reject deadlines that are not finite or that lack a bounded read on an owned client."""
+    if deadline is not None:
+        if type(deadline) not in (int, float) or not math.isfinite(deadline):
+            raise ValueError("deadline must be a finite monotonic timestamp")
+        if client is not None or max_response_bytes is None:
+            raise ValueError("deadline requires max_response_bytes and an owned client")
+
+
 @_with_sensitive_http_log_context
 def _fetch_httpx_response(
     *,
@@ -4726,11 +4735,7 @@ def _fetch_httpx_response(
     """
     if httpx is None:  # pragma: no cover
         raise RuntimeError("httpx is not available")  # noqa: TRY003
-    if deadline is not None:
-        if type(deadline) not in (int, float) or not math.isfinite(deadline):
-            raise ValueError("deadline must be a finite monotonic timestamp")
-        if client is not None or max_response_bytes is None:
-            raise ValueError("deadline requires max_response_bytes and an owned client")
+    _validate_sync_deadline(deadline, client, max_response_bytes)
     sensitive_observability = _effective_sensitive_observability(
         sensitive_observability
     )
