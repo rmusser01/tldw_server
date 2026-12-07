@@ -95,14 +95,15 @@ def test_encode_png_with_chara_metadata_with_source_image():
 @pytest.mark.parametrize(("name", "filename"), [
     ("星", "星.png"), ('cards/星 "a"\r', '星_"a".png'),
 ])
-async def test_png_download_name_and_bytes(name, filename):
-    from types import SimpleNamespace
+async def test_png_download_name_and_bytes(tmp_path, name, filename):
     from urllib.parse import quote
 
     from tldw_Server_API.app.api.v1.endpoints import characters_endpoint as cards
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
-    db = SimpleNamespace(get_character_card_by_id=lambda _: {"name": name})
-    response = await cards.export_character(1, "png", False, db)
+    db = CharactersRAGDB(str(tmp_path / "chacha.db"), client_id="test")
+    char_id = db.add_character_card({"name": name, "description": "desc", "first_message": "hi"})
+    response = await cards.export_character(char_id, "png", False, db)
     assert response.media_type == "image/png"
     assert response.headers["content-disposition"] == (
         f"""attachment; filename="character.png"; filename*=UTF-8''{quote(filename, safe="")}"""

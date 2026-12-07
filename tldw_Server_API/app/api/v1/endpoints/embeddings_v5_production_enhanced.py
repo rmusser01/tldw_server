@@ -685,6 +685,7 @@ async def create_collection(
     metadata = payload.metadata.copy() if isinstance(payload.metadata, dict) else {}
     model, provider = _policy._resolve_model_and_provider(payload.embedding_model, payload.provider)
     _runtime._refuse_unimplemented_provider(provider)
+    _runtime._refuse_admin_denied_provider(provider, model)
 
     if payload.embedding_model:
         metadata.setdefault("embedding_model", model)

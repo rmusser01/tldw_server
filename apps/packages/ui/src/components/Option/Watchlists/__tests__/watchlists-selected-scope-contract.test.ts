@@ -48,7 +48,7 @@ describe("Watchlists selected container scoping contract", () => {
     const page = readWatchlistsFile("WatchlistsPlaygroundPage.tsx")
 
     expect(page).toContain('data-testid="watchlists-tab-content-shell"')
-    expect(page).toContain("overflow-x-auto")
+    expect(page).toContain("min-w-0 max-w-full")
     // w-screen ignores the app sidebar and made the whole page scroll sideways.
     expect(page).not.toContain("w-screen")
   })

@@ -351,6 +351,7 @@ class EvaluationManager:
         on_provider_success: Callable[[], Awaitable[None]] | None = None,
         name: str | None = None,
         description: str | None = None,
+        model_configs: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Create and run an evaluation asynchronously."""
         prompt = self.db.get_prompt(prompt_id)
@@ -360,7 +361,7 @@ class EvaluationManager:
         evaluation_record = self.db.create_evaluation(
             prompt_id=prompt_id,
             project_id=prompt.get("project_id"),
-            model_configs={
+            model_configs=model_configs if model_configs is not None else {
                 "provider": provider,
                 "model": model,
                 "temperature": temperature,

@@ -774,7 +774,9 @@ async def import_chatbook(
     import_embeddings: bool | None = Form(None),
     async_mode: bool | None = Form(None),
     async_mode_query: bool | None = Query(None, alias="async_mode"),
-    content_selections: str | None = Form(None),
+    content_selections: str | None = Form(
+        None, description="JSON object of content IDs by type. Omit for all manifest items or send {} for none."
+    ),
     selected_openwebui_user_id: str | None = Form(None),
     service: ChatbookService = Depends(get_chatbook_service),
     user: User = Depends(get_request_user),
@@ -918,21 +920,13 @@ async def import_chatbook(
                 )
                 raise HTTPException(status_code=400, detail=error)
 
-        # Convert content selections if provided (schema enum or string keys)
-        content_selections = None
-        if import_request.content_selections:
-            content_selections = {}
-            for content_type, ids in import_request.content_selections.items():
-                ct_val = content_type.value if hasattr(content_type, "value") else str(content_type)
-                content_selections[ContentType(ct_val)] = ids
-
         # Import chatbook
         rid = ensure_request_id(request)
         ensure_traceparent(request)
         success, message, result = await service.import_chatbook(
             file_path=str(temp_file),
             source_filename=safe_filename,
-            content_selections=content_selections,
+            content_selections=import_request.content_selections,
             conflict_resolution=import_request.conflict_resolution,
             prefix_imported=import_request.prefix_imported,
             import_media=import_request.import_media,

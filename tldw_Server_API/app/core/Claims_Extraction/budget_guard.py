@@ -74,6 +74,8 @@ class ClaimsJobBudget:
             return True
         self._normalize()
         with self._lock:
+            if self.strict and self.exhausted:
+                return False
             next_cost = self.used_cost_usd + cost_val
             next_tokens = self.used_tokens + token_val
             if self.max_cost_usd is not None and next_cost > self.max_cost_usd:

@@ -41,6 +41,17 @@ _MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS = (
 )
 
 
+def _policy_refusal_result(exc: HTTPException, chunks_processed: int) -> dict[str, Any]:
+    """The error result for an admin denial: its code and message, as POST /embeddings answers (ADR-086)."""
+    return {
+        "status": "error",
+        "message": exc.detail["message"],
+        "error": exc.detail["error_code"],
+        "embedding_count": 0,
+        "chunks_processed": chunks_processed,
+    }
+
+
 def _user_embedding_config() -> dict[str, Any]:
     cfg = settings.get("EMBEDDING_CONFIG", {}).copy()
     try:
@@ -232,6 +243,15 @@ async def generate_embeddings_for_media(
             "embedding_count": 0,
             "chunks_processed": 0,
         }
+    from tldw_Server_API.app.core.Embeddings.provider_runtime import (
+        _is_embeddings_credential_http_exception,
+        _refuse_admin_denied_provider,
+    )
+
+    try:
+        _refuse_admin_denied_provider(embedding_provider, embedding_model)
+    except HTTPException as exc:
+        return _policy_refusal_result(exc, 0)
     request_metadata = {"user_id": str(user_id)}
     try:
         from tldw_Server_API.app.core.Embeddings.provider_runtime import create_embeddings_batch_async
@@ -424,6 +444,8 @@ async def generate_embeddings_for_media(
                         metadata=request_metadata,
                     )
                 except Exception as exc:
+                    if isinstance(exc, HTTPException) and _is_embeddings_credential_http_exception(exc):
+                        return _policy_refusal_result(exc, len(chunks))
                     logger.error("Fallback embedding generation failed")
                     return {
                         "status": "error",

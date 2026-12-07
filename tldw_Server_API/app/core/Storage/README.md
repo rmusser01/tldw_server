@@ -43,6 +43,16 @@ Storage defines shared storage abstractions and local filesystem helpers used by
   the async `StorageBackend` protocol instead of constructing paths directly.
 - `FileSystemStorage` sanitizes path components, resolves paths under the
   configured root, writes bytes, and streams reads back to endpoint helpers.
+- Retained media originals use a fresh storage key for each upload. The new
+  registration and retirement of earlier originals commit together. A cleanup
+  failure leaves the superseded registration available for a later cleanup.
+  New requests select the latest original. An in-flight download keeps its
+  opened reader until the response finishes or the client disconnects. If a
+  filesystem rename finishes during cancellation, `PublishedFileCancelled.path`
+  identifies the newly written key so ingestion can remove its unregistered bytes.
+- Backends may implement `retrieve_range(path, start, length)` for byte ranges.
+  The filesystem backend seeks once and reads only the requested extent.
+  Existing backends can continue to supply their sequential stream.
 - Generated outputs use `generated_file_helpers.py` to write bytes and then
   register metadata in the AuthNZ generated-files repository; both sides are
   part of the same logical operation.
@@ -70,8 +80,17 @@ If ownership is mixed or uncertain, keep the source intact and reconcile against
 each profile's file records first. There is no automatic legacy-root fallback,
 copy or deletion. A path change cannot recover an already-missing blob.
 
-The optional orphan cleanup service has its own root configuration; this factory
-change does not redirect or enable that deletion service.
+The optional original-file cleanup service uses the same filesystem root as the
+writer. It checks each owner's existing SQLite database or the shared PostgreSQL
+Media owner inventory, including soft-deleted registrations. Call
+`cleanup_orphaned_files(dry_run=True)` to count eligible files. A normal run
+checks references and file identity again before unlinking an old original.
+Empty directories stay in place. The result reports the number selected and
+removed, bytes reclaimed and skipped owner scopes. A degraded run can still
+reclaim files for verified owners. Owner discovery failures preserve the entire
+tree. Directory traversal requires descriptor-relative filesystem access with
+no-follow support. On platforms without it the service reports degraded and
+preserves the files. The periodic scheduler remains opt-in.
 
 ### State And Operations
 

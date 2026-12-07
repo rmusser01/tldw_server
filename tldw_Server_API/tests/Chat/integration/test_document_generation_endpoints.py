@@ -839,7 +839,7 @@ async def test_document_stream_does_not_send_an_unrequested_usage_chunk(monkeypa
     persisted = []
     content = 'data: {"choices":[{"index":0,"delta":{"content":"Doc"}}],"usage":null}'
     usage_chunk = 'data: {"choices":[],"usage":{"prompt_tokens":9,"completion_tokens":1,"total_tokens":10}}'
-    # Not OpenAI's usage chunk, so each one passes as before.
+    # Plain SSE data is text. Incomplete envelopes and empty choices have no assistant delta.
     others = ["data: plain text", 'data: {"choices": [], "usage"', 'data: {"choices":[],"usage":null}']
 
     class StreamingService:
@@ -851,6 +851,7 @@ async def test_document_stream_does_not_send_an_unrequested_usage_chunk(monkeypa
 
         def record_streamed_document(self, **kwargs):
             persisted.append(kwargs["content"])
+            return 1
 
     _install_direct_document_runtime(monkeypatch, lifecycle)
     if stream_mode == "unified":
@@ -875,9 +876,10 @@ async def test_document_stream_does_not_send_an_unrequested_usage_chunk(monkeypa
     )
 
     assert '"prompt_tokens":9' not in wire
-    assert [line for line in (content, *others) if line not in wire] == []
+    assert "data: Doc\n\n" in wire and "data: plain text\n\n" in wire  # nosec B101
+    assert '"choices"' not in wire  # nosec B101
     (document,) = persisted
-    assert '"prompt_tokens":9' not in document
+    assert document == "Docplain text"  # nosec B101
 
 
 @pytest.mark.asyncio

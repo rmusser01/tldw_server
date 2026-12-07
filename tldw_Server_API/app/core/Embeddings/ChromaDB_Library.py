@@ -2078,7 +2078,12 @@ class ChromaDBManager:
     def get_existing_collection_strict(self, collection_name: str) -> Collection:
         """Strict lookup: only NotFoundError means a proven absent collection."""
         with self._lock:
-            return self.client.get_collection(name=collection_name)
+            try:
+                return self.client.get_collection(name=collection_name)
+            except KeyError as exc:
+                if isinstance(self.client, _InMemoryChromaClient):
+                    raise NotFoundError(f"Collection {collection_name} does not exist") from exc
+                raise
 
     def get_collection(self, collection_name: str) -> Collection:
         """

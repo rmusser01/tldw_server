@@ -8,6 +8,12 @@ from typing import Any, cast
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.DB_Management.evaluation_ledger_schema import (
+    PG_EVAL_GUARD_FUNCTION,
+    PG_EVAL_GUARD_READY,
+    PG_EVAL_GUARD_TRIGGER,
+    SQLITE_EVAL_GUARD,
+)
 
 
 @dataclass(frozen=True)
@@ -40,6 +46,7 @@ class ResourceDailyLedger:
     def __init__(self, db_pool: DatabasePool | None = None) -> None:
         self.db_pool = db_pool
         self._initialized = False
+        self._evaluation_guard_ready = False
 
     async def _using_postgres_backend(self) -> bool:
         """Return True when this ledger's DatabasePool is backed by PostgreSQL."""
@@ -116,6 +123,11 @@ class ResourceDailyLedger:
                     await conn.execute(
                         "CREATE INDEX IF NOT EXISTS idx_ledger_lookup ON resource_daily_ledger (entity_scope, entity_value, category, day_utc)"
                     )
+                    if not await conn.fetchval(PG_EVAL_GUARD_READY):
+                        await conn.execute("SELECT pg_advisory_xact_lock(hashtext('resource_daily_ledger:eval_guard'))")
+                        if not await conn.fetchval(PG_EVAL_GUARD_READY):
+                            await conn.execute(PG_EVAL_GUARD_FUNCTION)
+                            await conn.execute(PG_EVAL_GUARD_TRIGGER)
                 else:
                     await conn.execute(
                         """
@@ -138,6 +150,8 @@ class ResourceDailyLedger:
                     await conn.execute(
                         "CREATE INDEX IF NOT EXISTS idx_ledger_lookup ON resource_daily_ledger (entity_scope, entity_value, category, day_utc)"
                     )
+                    await conn.execute(SQLITE_EVAL_GUARD)
+            self._evaluation_guard_ready = can_migrate
             self._initialized = True
             logger.info("ResourceDailyLedger initialized (table ensured)")
         except Exception as e:
@@ -514,6 +528,91 @@ class ResourceDailyLedger:
     async def add_if_within_daily_cap(self, entry: LedgerEntry, daily_cap: int) -> tuple[bool, int]:
         """Backward-compatible alias for atomic capped ledger consumption."""
         return await self.consume_if_available(entry, daily_cap=daily_cap)
+
+    async def publish_evaluation_totals(
+        self, user_id: str, day_utc: str, revision: int, evaluations: int, tokens: int,
+    ) -> None:
+        """Replace this producer's two daily totals if its source revision is newer.
+
+        The local tracking row ID orders reservations and actuals across workers.
+        The fixed-width operation ID carries that revision without changing the
+        ledger schema. Both categories become visible in one transaction.
+        """
+        if not self._initialized:
+            await self.initialize()
+        is_pg = await self._using_postgres_backend()
+        day = date.fromisoformat(day_utc) if is_pg else day_utc
+        now = datetime.now(timezone.utc)
+        day_start = datetime.fromisoformat(day_utc).replace(tzinfo=timezone.utc)
+        occurred_at = day_start if is_pg else day_start.isoformat()
+        created_at = now if is_pg else now.isoformat()
+        op_id = f"evals-total:{revision:020d}"
+        async with self.db_pool.transaction() as conn:
+            if is_pg:
+                if not self._evaluation_guard_ready:
+                    # Restricted serving roles can use the rest of the ledger
+                    # before the migration owner provisions the evaluation guard.
+                    self._evaluation_guard_ready = await conn.fetchval(PG_EVAL_GUARD_READY)
+                    if not self._evaluation_guard_ready:
+                        from tldw_Server_API.app.core.exceptions import SchemaReadinessError
+
+                        raise SchemaReadinessError("PostgreSQL evaluation snapshots require owner migration")
+                # Serialize an old worker's INSERT with this cutover. A legacy
+                # write committed first is replaced; one arriving later is ignored.
+                await conn.execute(
+                    """SELECT pg_advisory_xact_lock($1::date - DATE '1970-01-01', hashtext('evaluation:' || $2::text))""",
+                    day, user_id,
+                )
+                # SQLite's transaction already holds its writer lock.
+                for category in ("evaluations", "tokens"):
+                    await conn.execute(
+                        "SELECT pg_advisory_xact_lock($1)",
+                        self._advisory_lock_key(day_utc, "user", user_id, category),
+                    )
+            # SQLite TEXT here has binary collation. PostgreSQL deployments
+            # may sort punctuation differently; use its literal prefix operator.
+            latest_query = (
+                """SELECT op_id FROM resource_daily_ledger
+                   WHERE day_utc = $1 AND entity_scope = 'user' AND entity_value = $2
+                     AND category = 'evaluations' AND starts_with(op_id, 'evals-total:') LIMIT 1"""
+                if is_pg else
+                """SELECT op_id FROM resource_daily_ledger
+                   WHERE day_utc = $1 AND entity_scope = 'user' AND entity_value = $2
+                     AND category = 'evaluations' AND op_id >= 'evals-total:' AND op_id < 'evals-total;'
+                   LIMIT 1"""
+            )
+            latest = await self._fetchval_from_conn(conn, latest_query, day, user_id, is_pg=is_pg)
+            if latest is not None and latest >= op_id:
+                return
+            # Separate equality and range predicates preserve indexed lookups even
+            # when this owner has many unrelated token operations on the same day.
+            await conn.execute(
+                """DELETE FROM resource_daily_ledger
+                   WHERE day_utc = $1 AND entity_scope = 'user' AND entity_value = $2
+                     AND category IN ('evaluations', 'tokens') AND op_id IN ($3, $4, $5)""",
+                day, user_id, latest, f"evals-legacy:{user_id}:{day_utc}",
+                f"evals-legacy-tokens:{user_id}:{day_utc}",
+            )
+            prefix = f"evals:{user_id}:"
+            if is_pg:
+                await conn.execute(
+                    """DELETE FROM resource_daily_ledger WHERE day_utc = $1 AND entity_scope = 'user'
+                       AND entity_value = $2 AND category IN ('evaluations', 'tokens') AND starts_with(op_id, $3)""",
+                    day, user_id, prefix,
+                )
+            else:
+                await conn.execute(
+                    """DELETE FROM resource_daily_ledger WHERE day_utc = $1 AND entity_scope = 'user'
+                       AND entity_value = $2 AND category IN ('evaluations', 'tokens') AND op_id >= $3 AND op_id < $4""",
+                    day, user_id, prefix, f"evals:{user_id};",
+                )
+            for category, units in (("evaluations", evaluations), ("tokens", tokens)):
+                await conn.execute(
+                    """INSERT INTO resource_daily_ledger
+                       (day_utc, entity_scope, entity_value, category, units, op_id, occurred_at, created_at)
+                       VALUES ($1, 'user', $2, $3, $4, $5, $6, $7)""",
+                    day, user_id, category, units, op_id, occurred_at, created_at,
+                )
 
     async def total_for_day(self, entity_scope: str, entity_value: str, category: str, day_utc: str | None = None) -> int:
         if not self._initialized:
