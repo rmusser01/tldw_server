@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from uuid import uuid4
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig, QueryResult
-from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.backends.base import QueryResult
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     ConflictError,
@@ -17,17 +15,6 @@ from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Sharing.clone_models import CloneSnapshotUnavailable
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(60)]
-
-
-@pytest.fixture
-def postgres_db(pg_database_config: DatabaseConfig) -> Iterator[CharactersRAGDB]:
-    backend = DatabaseBackendFactory.create_backend(pg_database_config)
-    db = CharactersRAGDB(":memory:", client_id="user-1", backend=backend)
-    try:
-        yield db
-    finally:
-        db.close_all_connections()
-        backend.get_pool().close_all()
 
 
 def _reserve(

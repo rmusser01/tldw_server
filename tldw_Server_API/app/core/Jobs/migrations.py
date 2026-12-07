@@ -416,14 +416,8 @@ CREATE INDEX IF NOT EXISTS idx_jobs_lookup ON jobs(domain, queue, status, availa
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
 CREATE INDEX IF NOT EXISTS idx_jobs_lease ON jobs(leased_until);
 CREATE INDEX IF NOT EXISTS idx_jobs_owner_status ON jobs(owner_user_id, status, created_at);
-CREATE INDEX IF NOT EXISTS idx_jobs_batch_group ON jobs(batch_group);
 -- Cover ready vs scheduled scans
 CREATE INDEX IF NOT EXISTS idx_jobs_status_available_at ON jobs(status, available_at);
-
--- Emulate Postgres partial unique index: scope idempotency to (domain,queue,job_type) when key is not NULL
-CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_idempotent
-  ON jobs(domain, queue, job_type, idempotency_key)
-  WHERE idempotency_key IS NOT NULL;
 
 -- Keep updated_at current
 CREATE TRIGGER IF NOT EXISTS trg_jobs_updated_at
@@ -986,9 +980,10 @@ def _ensure_sqlite_dependency_snapshot_columns(conn: sqlite3.Connection) -> None
         ) from exc
 
 
-def _sqlite_archive_index_matches(
+def _sqlite_partial_index_matches(
     conn: sqlite3.Connection,
     *,
+    table: str,
     index_name: str,
     unique: bool,
     columns: tuple[tuple[str, bool], ...],
@@ -998,12 +993,11 @@ def _sqlite_archive_index_matches(
         "SELECT tbl_name, sql FROM sqlite_master WHERE type='index' AND name=?",
         (index_name,),
     ).fetchone()
-    if row is None or row[0] != "jobs_archive" or not row[1]:
+    if row is None or row[0] != table or not row[1]:
         return False
-    listed = next(
-        (item for item in conn.execute("PRAGMA index_list('jobs_archive')") if item[1] == index_name),
-        None,
-    )
+    listed = conn.execute(
+        "SELECT * FROM pragma_index_list(?) WHERE name=?", (table, index_name)
+    ).fetchone()
     if listed is None or bool(listed[2]) is not unique or not bool(listed[4]):
         return False
     key_rows = tuple(
@@ -1025,11 +1019,36 @@ def _sqlite_archive_index_matches(
     )
 
 
+def _ensure_sqlite_idempotency_indexes(conn: sqlite3.Connection) -> None:
+    """Install and verify both Jobs scopes before retiring the legacy index."""
+    scope = ("domain", "queue", "job_type", "idempotency_key")
+    indexes = (
+        ("idx_jobs_idempotent_owner", (*scope, "owner_user_id"), "owner_user_id is not null"),
+        ("idx_jobs_idempotent_system", scope, "owner_user_id is null"),
+    )
+    for name, columns, owner_predicate in indexes:
+        predicate = f"{owner_predicate} and idempotency_key is not null"
+        conn.execute(
+            f"CREATE UNIQUE INDEX IF NOT EXISTS {name} ON jobs({', '.join(columns)}) WHERE {predicate}"
+        )
+        if not _sqlite_partial_index_matches(
+            conn, table="jobs", index_name=name, unique=True,
+            columns=tuple((column, False) for column in columns), predicate=predicate,
+        ):
+            raise RuntimeError(f"SQLite Jobs idempotency index has an unexpected definition: {name}")
+
+    if conn.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type='index' AND tbl_name='jobs' AND name='idx_jobs_idempotent'"
+    ).fetchone():
+        conn.execute("DROP INDEX idx_jobs_idempotent")
+
+
 def slides_archive_indexes_ready_sqlite(conn: sqlite3.Connection) -> bool:
     """Return whether both standalone archive indexes have their exact definitions."""
     return all(
-        _sqlite_archive_index_matches(
+        _sqlite_partial_index_matches(
             conn,
+            table="jobs_archive",
             index_name=index_name,
             unique=unique,
             columns=columns,
@@ -1140,8 +1159,9 @@ def _audit_and_index_slides_generation(conn: sqlite3.Connection) -> None:
         diagnostic_code = "ambiguous_generation_legacy_row"
         diagnostic_count = invalid_count + cross_table_count
     for index_name, (unique, columns, predicate) in _SLIDES_ARCHIVE_INDEXES.items():
-        if not _sqlite_archive_index_matches(
+        if not _sqlite_partial_index_matches(
             conn,
+            table="jobs_archive",
             index_name=index_name,
             unique=unique,
             columns=columns,
@@ -1406,13 +1426,15 @@ def ensure_jobs_tables(db_path: Path | None = None) -> Path:
             _ensure_sqlite_archive_locators(conn)
             if not conn.in_transaction:
                 conn.execute("BEGIN IMMEDIATE")
+            _ensure_sqlite_idempotency_indexes(conn)
             ensure_retry_admission_index(conn, backend="sqlite")
-            with contextlib.suppress(_JOBS_DB_EXCEPTIONS):
-                conn.execute("ALTER TABLE jobs ADD COLUMN batch_group TEXT")
             columns = {
                 str(row[1])
                 for row in conn.execute("PRAGMA table_info(jobs)").fetchall()
             }
+            if "batch_group" not in columns:
+                conn.execute("ALTER TABLE jobs ADD COLUMN batch_group TEXT")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_batch_group ON jobs(batch_group)")
             if "expired_lease_policy" not in columns:
                 conn.execute(
                     "ALTER TABLE jobs ADD COLUMN expired_lease_policy TEXT "
@@ -1471,7 +1493,7 @@ def ensure_jobs_tables(db_path: Path | None = None) -> Path:
                     "(LENGTH(no_attempt_recovery_fingerprint) = 64 AND "
                     "no_attempt_recovery_fingerprint NOT GLOB '*[^0-9a-f]*'))"
                 )
-            with contextlib.suppress(_JOBS_DB_EXCEPTIONS):
+            if "batch_group" not in archive_columns:
                 conn.execute("ALTER TABLE jobs_archive ADD COLUMN batch_group TEXT")
             with contextlib.suppress(_JOBS_DB_EXCEPTIONS):
                 conn.execute(

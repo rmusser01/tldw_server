@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import datetime
+import json
 import re
 import time
 import warnings
+from collections.abc import Awaitable, Callable
+from decimal import Decimal
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.routing import APIRoute
 from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
@@ -54,7 +58,47 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 import tldw_Server_API.app.api.v1.schemas.chat_dictionary_schemas as _chat_dictionary_schemas
 import tldw_Server_API.app.core.Character_Chat.chat_dictionary as _chat_dictionary
 
-router = APIRouter()
+class _DictionaryIdRequest(Request):
+    """Recover exact ID literals only when ordinary JSON decoding produces an integral float."""
+
+    def __init__(self, request: Request, *, json_import: bool) -> None:
+        super().__init__(request.scope, request.receive)
+        self.json_import = json_import
+
+    async def json(self) -> Any:
+        body = await super().json()
+        if not isinstance(body, dict):
+            return body
+        metadata = body.get("data") if self.json_import else body
+        if not isinstance(metadata, dict):
+            return body
+        fields = ("dictionary_id", "dictionary_ids", "included_dictionary_ids")
+        for name in fields:
+            value = metadata.get(name)
+            members = value if isinstance(value, list) else (value,)
+            if any(isinstance(item, float) and item.is_integer() for item in members):
+                exact = json.loads(await self.body(), parse_float=Decimal)
+                exact_metadata = exact["data"] if self.json_import else exact
+                metadata.update({key: exact_metadata[key] for key in fields if key in metadata})
+                break
+        return body
+
+
+class _DictionaryRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handler = super().get_route_handler()
+        id_models = (ChatDictionaryCreate, ChatDictionaryUpdate, ProcessTextRequest, ImportDictionaryJSONRequest)
+        if self.body_field is None or self.body_field.field_info.annotation not in id_models:
+            return handler
+        json_import = self.body_field.field_info.annotation is ImportDictionaryJSONRequest
+
+        async def handle(request: Request) -> Response:
+            return await handler(_DictionaryIdRequest(request, json_import=json_import))
+
+        return handle
+
+
+router = APIRouter(route_class=_DictionaryRoute)
 
 
 def _entry_dict_to_response(
@@ -681,8 +725,7 @@ async def add_dictionary_entry(
             case_sensitive=entry.case_sensitive,
         )
 
-        created_entries = service.get_entries(dictionary_id=dictionary_id, active_only=False)
-        entry_data = next((item for item in created_entries if item.get("id") == entry_id), None)
+        entry_data = service.get_entry(entry_id, active_only=False)
     except (InputError, CharactersRAGDBError) as e:
         if isinstance(e, CharactersRAGDBError) and not isinstance(e, InputError):
             logger.error("Error adding dictionary entry")
@@ -776,7 +819,6 @@ async def update_dictionary_entry(
     # Security: Validate regex pattern safety when updates could enable regex matching.
     # The Pydantic validator only validates when BOTH type and pattern are provided.
     # We need to check existing values when only one field changes.
-    existing_dict_id = None
     if (
         (update.pattern is not None and update.type is None)
         or (update.type == "regex" and update.pattern is None)
@@ -789,8 +831,7 @@ async def update_dictionary_entry(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="Entry not found for validation",
                 )
-            existing_dict_id = existing_entry.get("dictionary_id")
-            if existing_dict_id is None:
+            if existing_entry.get("dictionary_id") is None:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="Entry not found for validation",
@@ -842,20 +883,7 @@ async def update_dictionary_entry(
             case_sensitive=update.case_sensitive,
         )
 
-        if success:
-            dictionary_id_for_entry = (
-                existing_dict_id
-                if existing_dict_id is not None
-                else service.get_entry_dictionary_id(entry_id)
-            )
-        else:
-            dictionary_id_for_entry = None
-        refreshed_entries = (
-            service.get_entries(dictionary_id=dictionary_id_for_entry, active_only=False)
-            if dictionary_id_for_entry is not None
-            else []
-        )
-        updated_entry = next((item for item in refreshed_entries if item.get("id") == entry_id), None)
+        updated_entry = service.get_entry(entry_id, active_only=False) if success else None
     except (InputError, CharactersRAGDBError) as e:
         if isinstance(e, CharactersRAGDBError) and not isinstance(e, InputError):
             logger.error("Error updating dictionary entry")
@@ -867,10 +895,10 @@ async def update_dictionary_entry(
             detail="Failed to update dictionary entry",
         ) from e
 
-    if not success or dictionary_id_for_entry is None or not updated_entry:
+    if not updated_entry:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Entry not found")
 
-    return _entry_dict_to_response(updated_entry, fallback_dictionary_id=dictionary_id_for_entry)
+    return _entry_dict_to_response(updated_entry)
 
 
 @router.delete(
@@ -1052,8 +1080,9 @@ async def process_text_with_dictionaries(
             iterations = 0
             entries_used: list[int] = []
             token_budget_exceeded = False
-            remaining_token_budget = request.token_budget
-            token_budget_used = 0 if request.token_budget is not None else None
+            token_budget_used = request.token_budget
+            if not dictionary_ids and request.token_budget is not None:
+                token_budget_used = 0
 
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter("always")
@@ -1064,7 +1093,8 @@ async def process_text_with_dictionaries(
                         dictionary_id=dictionary_id,
                         group=request.group,
                         max_iterations=request.max_iterations,
-                        token_budget=remaining_token_budget,
+                        token_budget=request.token_budget,
+                        reject_over_budget=True,
                         return_stats=True,
                         chat_id=request.chat_id,
                     )
@@ -1072,18 +1102,9 @@ async def process_text_with_dictionaries(
                     replacements += stats.get("replacements", 0)
                     iterations += stats.get("iterations", 0)
                     step_budget_used = stats.get("token_budget_used")
-                    if isinstance(step_budget_used, (int, float)):
-                        normalized_step_budget_used = int(step_budget_used)
-                        token_budget_used = (
-                            normalized_step_budget_used
-                            if token_budget_used is None
-                            else token_budget_used + normalized_step_budget_used
-                        )
-                        if remaining_token_budget is not None:
-                            remaining_token_budget = max(
-                                remaining_token_budget - normalized_step_budget_used,
-                                0,
-                            )
+                    if request.token_budget is None and step_budget_used is not None:
+                        # Without a request override, preserve the sum of the applied defaults.
+                        token_budget_used = (token_budget_used or 0) + step_budget_used
                     for entry_id in stats.get("entries_used", []):
                         if entry_id not in entries_used:
                             entries_used.append(entry_id)
@@ -1172,20 +1193,10 @@ async def import_dictionary(
     try:
         service = _chat_dictionary.ChatDictionaryService(db)
 
-        dict_id = service.import_from_markdown(import_request.content, import_request.name)
-
-        entries = service.get_entries(dictionary_id=dict_id, active_only=False)
-        groups = list({e.get("group") for e in entries if e.get("group")})
-
-        if import_request.activate:
-            service.update_dictionary(dict_id, is_active=True)
-
-        return ImportDictionaryResponse(
-            dictionary_id=dict_id,
-            name=import_request.name,
-            entries_imported=len(entries),
-            groups_created=groups,
+        result = service.import_from_markdown(
+            import_request.content, import_request.name, activate=import_request.activate, with_summary=True,
         )
+        return ImportDictionaryResponse.model_validate(result)
     except (InputError, ConflictError, CharactersRAGDBError) as e:
         if isinstance(e, CharactersRAGDBError) and not isinstance(e, (ConflictError, InputError)):
             logger.error("Error importing dictionary")
@@ -1292,17 +1303,8 @@ async def import_dictionary_json(
     """Import a dictionary and entries from JSON."""
     try:
         service = _chat_dictionary.ChatDictionaryService(db)
-        dict_id = service.import_from_json(import_request.data)
-        entries = service.get_entries(dictionary_id=dict_id, active_only=False)
-        if import_request.activate:
-            service.update_dictionary(dict_id, is_active=True)
-        name = import_request.data.get("name") or service.get_dictionary(dict_id).get("name", "Imported")
-        return ImportDictionaryResponse(
-            dictionary_id=dict_id,
-            name=name,
-            entries_imported=len(entries),
-            groups_created=list({e.get("group") for e in entries if e.get("group")}),
-        )
+        result = service.import_from_json(import_request.data, activate=import_request.activate, with_summary=True)
+        return ImportDictionaryResponse.model_validate(result)
     except (InputError, ConflictError, CharactersRAGDBError) as e:
         if isinstance(e, CharactersRAGDBError) and not isinstance(e, (ConflictError, InputError)):
             logger.error("Error importing dictionary JSON")

@@ -195,18 +195,22 @@ async def update_highlight(
     current_user: User = Depends(get_request_user),
     db = Depends(get_collections_db_for_user),
 ) -> Highlight:
-    patch = payload.dict(exclude_unset=True)
+    patch = {
+        key: value
+        for key, value in payload.model_dump(exclude_unset=True).items()
+        if key != "state" or value is not None
+    }
     try:
-        row = db.update_highlight(highlight_id=highlight_id, patch=patch)
+        row, changed = db.update_highlight_with_change(highlight_id=highlight_id, patch=patch)
     except KeyError:
         raise HTTPException(status_code=404, detail="highlight_not_found") from None
-    item_title = _item_title_or_none(db, row.item_id)
-    record_reading_highlight_updated(
-        user_id=current_user.id,
-        highlight=row,
-        item_title=item_title,
-        patch=patch,
-    )
+    if changed:
+        record_reading_highlight_updated(
+            user_id=current_user.id,
+            highlight=row,
+            item_title=_item_title_or_none(db, row.item_id),
+            patch=patch,
+        )
     return Highlight(
         id=row.id,
         item_id=row.item_id,

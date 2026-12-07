@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
-  Alert,
   Button,
   Modal,
   Pagination,
@@ -12,8 +11,9 @@ import {
   message
 } from "antd"
 import type { ColumnsType } from "antd/es/table"
-import { Copy, Edit2, Eye, Play, Plus, RefreshCw, Trash2 } from "lucide-react"
+import { Copy, Edit2, ExternalLink, Eye, Play, Plus, RefreshCw, Trash2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { Alert } from "@/components/ui/primitives/Alert"
 import { useUndoNotification } from "@/hooks/useUndoNotification"
 import { useFetchWatchlistsQuery, useInvalidateWatchlists, useIsCurrentWatchlistsAccount, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { useWatchlistsStore } from "@/store/watchlists"
@@ -97,10 +97,13 @@ export const JobsTab: React.FC = () => {
   // Store actions
   const setJobsPage = useWatchlistsStore((s) => s.setJobsPage)
   const setJobsPageSize = useWatchlistsStore((s) => s.setJobsPageSize)
+  const setActiveTab = useWatchlistsStore((s) => s.setActiveTab)
   const openJobForm = useWatchlistsStore((s) => s.openJobForm)
   const closeJobForm = useWatchlistsStore((s) => s.closeJobForm)
 
   // Local state
+  const [jobsSearch, setJobsSearch] = useState("")
+  const [jobsStatusFilter, setJobsStatusFilter] = useState<"all" | "active" | "inactive">("all")
   const [triggeringJobId, setTriggeringJobId] = useState<number | null>(null)
   const cloningJobIdsRef = useRef<Set<number>>(new Set())
   const [cloningJobIds, setCloningJobIds] = useState<Set<number>>(() => new Set())
@@ -112,15 +115,37 @@ export const JobsTab: React.FC = () => {
   const invalidateWatchlists = useInvalidateWatchlists()
   const isCurrentAccount = useIsCurrentWatchlistsAccount()
   const fetchWatchlistsQuery = useFetchWatchlistsQuery()
+  const trimmedSearch = jobsSearch.trim()
   const jobsParams = {
     watchlist_id: selectedWatchlistId ?? undefined,
+    ...(trimmedSearch ? { q: trimmedSearch } : {}),
     page: jobsPage,
     size: jobsPageSize
   }
   const jobsQuery = useWatchlistsQuery("jobs", jobsParams, ({ signal }) => fetchWatchlistJobs(jobsParams, signal))
-  const jobs = jobsQuery.data?.items ?? EMPTY_JOBS
+  const fetchedJobs = jobsQuery.data?.items ?? EMPTY_JOBS
+  const jobs = useMemo(() => {
+    let list = fetchedJobs
+    if (jobsStatusFilter === "active") {
+      list = list.filter((job) => job.active)
+    } else if (jobsStatusFilter === "inactive") {
+      list = list.filter((job) => !job.active)
+    }
+    if (trimmedSearch) {
+      const needle = trimmedSearch.toLowerCase()
+      list = list.filter(
+        (job) =>
+          job.name.toLowerCase().includes(needle) ||
+          (job.description || "").toLowerCase().includes(needle)
+      )
+    }
+    return list
+  }, [fetchedJobs, jobsStatusFilter, trimmedSearch])
   const jobsLoading = jobsQuery.isFetching
-  const jobsTotal = jobsQuery.data?.total ?? 0
+  const jobsTotal =
+    jobsStatusFilter !== "all"
+      ? jobs.length
+      : (jobsQuery.data?.total ?? jobs.length)
   const jobsLoadError = jobsQuery.error
     ? mapWatchlistsError(jobsQuery.error, {
         t,
@@ -304,7 +329,21 @@ export const JobsTab: React.FC = () => {
     try {
       await triggerWatchlistRun(jobId)
       void invalidateWatchlists("jobs", "job-preview", "runs", "overview", "items", "outputs")
-      message.success(t("watchlists:jobs.runTriggered", "Run triggered"))
+      message.success({
+        content: (
+          <span>
+            {t("watchlists:jobs.runTriggered", "Run triggered")}{" "}
+            <Button
+              type="link"
+              size="small"
+              className="px-0"
+              onClick={() => setActiveTab?.("runs")}
+            >
+              View Activity
+            </Button>
+          </span>
+        )
+      })
     } catch (err) {
       console.error("Failed to trigger run:", err)
       message.error(t("watchlists:jobs.runError", "Failed to trigger run"))
@@ -734,6 +773,7 @@ export const JobsTab: React.FC = () => {
               <Button
                 type="text"
                 size="small"
+                className="min-h-11 min-w-11"
                 aria-label={runNowLabel}
                 icon={<Play className="h-4 w-4" />}
                 onClick={() => handleTriggerRun(job.id)}
@@ -743,6 +783,7 @@ export const JobsTab: React.FC = () => {
               <Button
                 type="text"
                 size="small"
+                className="min-h-11 min-w-11"
                 aria-label={t("watchlists:jobs.previewForMonitorAria", "Preview {{name}}", { name: job.name })}
                 icon={<Eye className="h-4 w-4" />}
                 onClick={() => {
@@ -752,6 +793,7 @@ export const JobsTab: React.FC = () => {
               <Button
                 type="text"
                 size="small"
+                className="min-h-11 min-w-11"
                 aria-label={t("watchlists:jobs.editMonitorAria", "Edit {{name}}", { name: job.name })}
                 icon={<Edit2 className="h-4 w-4" />}
                 onClick={() => openJobForm(job.id)}
@@ -759,6 +801,7 @@ export const JobsTab: React.FC = () => {
               <Button
                 type="text"
                 size="small"
+                className="min-h-11 min-w-11"
                 aria-label={t("watchlists:jobs.cloneMonitorAria", "Clone {{name}}", { name: job.name })}
                 icon={<Copy className="h-4 w-4" />}
                 onClick={() => handleCloneJob(job)}
@@ -767,6 +810,7 @@ export const JobsTab: React.FC = () => {
               <Button
                 type="text"
                 size="small"
+                className="min-h-11 min-w-11"
                 danger
                 aria-label={t("watchlists:jobs.deleteMonitorAria", "Delete {{name}}", { name: job.name })}
                 icon={<Trash2 className="h-4 w-4" />}
@@ -801,8 +845,18 @@ export const JobsTab: React.FC = () => {
     <div className="space-y-4">
       {/* Toolbar */}
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="text-sm text-text-muted">
-          {t("watchlists:jobs.description", "Create monitors that automatically fetch and process updates from your feeds.")}
+        <div className="space-y-1">
+          <div className="text-sm text-text-muted">
+            {t("watchlists:jobs.description", "Create monitors that automatically fetch and process updates from your feeds.")}
+          </div>
+          <a
+            href="/scheduled-tasks"
+            className="inline-flex items-center gap-1 text-xs text-text-muted hover:text-primary hover:underline"
+            data-testid="watchlists-jobs-scheduled-tasks-link"
+          >
+            <span>All scheduled tasks</span>
+            <ExternalLink className="h-3 w-3" aria-hidden />
+          </a>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button
@@ -832,41 +886,70 @@ export const JobsTab: React.FC = () => {
         </div>
       </div>
 
+      {/* Search & status filter bar */}
+      <div className="flex flex-wrap items-center gap-2" data-testid="watchlists-jobs-filter-bar">
+        <input
+          type="search"
+          value={jobsSearch}
+          onChange={(event) => {
+            setJobsSearch(event.target.value)
+            setJobsPage(1)
+          }}
+          placeholder="Search monitors..."
+          aria-label="Search monitors"
+          data-testid="watchlists-jobs-search"
+          className="h-8 w-60 max-w-full rounded-md border border-border bg-surface px-2.5 text-sm text-text placeholder:text-text-subtle focus:border-primary focus:outline-none"
+        />
+        <select
+          value={jobsStatusFilter}
+          onChange={(event) => {
+            setJobsStatusFilter(event.target.value as "all" | "active" | "inactive")
+            setJobsPage(1)
+          }}
+          aria-label="Filter monitors by status"
+          data-testid="watchlists-jobs-status-filter"
+          className="h-8 rounded-md border border-border bg-surface px-2.5 text-sm text-text focus:border-primary focus:outline-none"
+        >
+          <option value="all">All statuses</option>
+          <option value="active">Active</option>
+          <option value="inactive">Inactive</option>
+        </select>
+      </div>
+
       {jobsLoadError && (
         <Alert
-          type={jobsLoadError.severity}
-          showIcon
+          variant={jobsLoadError.severity === "error" ? "error" : "warning"}
           title={jobsLoadError.title}
-          description={jobsLoadError.description}
-          action={(
-            <Button
-              size="small"
-              onClick={() => void loadJobs()}
-              loading={jobsLoading}
-            >
-              {t("watchlists:errors.retry", "Retry")}
-            </Button>
-          )}
-        />
+          action={{
+            label: t("watchlists:errors.retry", "Retry"),
+            onClick: () => void loadJobs(),
+            loading: jobsLoading
+          }}
+        >
+          {jobsLoadError.description}
+        </Alert>
       )}
 
       {needsJobDetail && !editingJob && (
         <Alert
-          type={editLoadError?.severity ?? "info"}
-          showIcon
+          variant={editLoadError ? (editLoadError.severity === "error" ? "error" : "warning") : "info"}
           title={editLoadError?.title ?? t("common:loading.title", "Loading…")}
-          description={editLoadError?.description}
           action={
-            <Space>
-              {editLoadError && (
-                <Button size="small" onClick={() => void editingJobQuery.refetch()} loading={editingJobQuery.isFetching}>
-                  {t("watchlists:errors.retry", "Retry")}
-                </Button>
-              )}
-              <Button size="small" onClick={closeJobForm}>{t("common:cancel", "Cancel")}</Button>
-            </Space>
+            editLoadError
+              ? {
+                  label: t("watchlists:errors.retry", "Retry"),
+                  onClick: () => void editingJobQuery.refetch(),
+                  loading: editingJobQuery.isFetching
+                }
+              : undefined
           }
-        />
+          secondaryAction={{
+            label: t("common:cancel", "Cancel"),
+            onClick: closeJobForm
+          }}
+        >
+          {editLoadError?.description}
+        </Alert>
       )}
 
       {isConstrained ? (
@@ -893,7 +976,7 @@ export const JobsTab: React.FC = () => {
             }
           }}
           size="middle"
-          scroll={{ x: 900 }}
+          scroll={{ x: showAdvancedColumns ? 1150 : 900 }}
         />
       )}
 
@@ -913,6 +996,7 @@ export const JobsTab: React.FC = () => {
         job={previewJob}
         open={previewJob !== null}
         onClose={() => setPreviewJobId(null)}
+        sourceNamesById={sourceNamesById}
       />
     </div>
   )

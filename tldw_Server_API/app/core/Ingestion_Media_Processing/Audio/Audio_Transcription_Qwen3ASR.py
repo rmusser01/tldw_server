@@ -21,6 +21,7 @@ Models must be manually downloaded before use:
 from __future__ import annotations
 
 import contextlib
+import math
 import threading
 from pathlib import Path
 from typing import Any, Callable
@@ -38,22 +39,25 @@ from tldw_Server_API.app.core.exceptions import (
     STTExecutionPlanError,
     TranscriptionCancelled,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.audio_file_metadata import audio_duration_seconds
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.model_utils import resolve_qwen_vllm_model
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_execution_contract import (
     SttAudioEgress,
     SttBatchExecutionPlan,
     SttTranscriptionOutcome,
     _normalize_audio_endpoint,
+    _require_safe_label,
     actual_execution_from_route,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import resolve_safe_local_path
 from tldw_Server_API.app.core.testing import is_truthy
 
-# Global cache for loaded models
-_MODEL_CACHE: dict[str, tuple[Any, Any, str]] = {}
+# Each loader retains its latest successful configuration. Active requests keep their own references.
+_MODEL_CACHE: dict[tuple[str, str | None, str, str, bool], tuple[Any, Any, str]] = {}
 _MODEL_LOCK = threading.Lock()
 
 # Global cache for forced aligner
-_ALIGNER_CACHE: dict[str, tuple[Any, Any]] = {}
+_ALIGNER_CACHE: dict[tuple[str, str | None, bool], tuple[Any, Any]] = {}
 _ALIGNER_LOCK = threading.Lock()
 _QWEN3_ASR_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
@@ -148,6 +152,7 @@ def _resolve_settings() -> dict[str, Any]:
         "backend": _as_str(stt_cfg.get("qwen3_asr_backend"), "transformers"),
         "vllm_gpu_memory_utilization": _as_float(stt_cfg.get("qwen3_asr_vllm_gpu_memory_utilization"), 0.7),
         "vllm_base_url": _as_str(stt_cfg.get("qwen3_asr_vllm_base_url"), ""),
+        "request_model": _as_str(stt_cfg.get("qwen3_asr_vllm_model_id"), "qwen3-asr"),
     }
     return settings
 
@@ -268,10 +273,7 @@ def _load_qwen3_asr_model(settings: dict[str, Any]) -> tuple[Any, Any, str]:
             "Qwen3-ASR loaded device does not match the execution plan"
         )
 
-    cache_key = (
-        f"qwen3_asr|{model_path}|{model_revision}|{device}|"
-        f"{dtype_name}|{allow_download}"
-    )
+    cache_key = (model_path, model_revision, device, dtype_name, allow_download)
     with _MODEL_LOCK:
         cached = _MODEL_CACHE.get(cache_key)
         if cached is not None:
@@ -314,6 +316,7 @@ def _load_qwen3_asr_model(settings: dict[str, Any]) -> tuple[Any, Any, str]:
             model = model.to(device)
         model.eval()
 
+        _MODEL_CACHE.clear()
         _MODEL_CACHE[cache_key] = (processor, model, device)
         logger.info("Qwen3-ASR: successfully loaded model on device '{}'", device)
         return processor, model, device
@@ -325,7 +328,7 @@ def _load_forced_aligner(settings: dict[str, Any]) -> tuple[Any, Any]:
     allow_download = bool(settings["allow_download"])
     aligner_revision = str(settings.get("aligner_revision") or "").strip() or None
 
-    cache_key = f"qwen3_aligner|{aligner_path}"
+    cache_key = (aligner_path, aligner_revision, allow_download)
     with _ALIGNER_LOCK:
         cached = _ALIGNER_CACHE.get(cache_key)
         if cached is not None:
@@ -368,6 +371,7 @@ def _load_forced_aligner(settings: dict[str, Any]) -> tuple[Any, Any]:
         )  # nosec B615
         model.eval()
 
+        _ALIGNER_CACHE.clear()
         _ALIGNER_CACHE[cache_key] = (processor, model)
         logger.info("Qwen3-ASR: successfully loaded forced aligner")
         return processor, model
@@ -515,6 +519,7 @@ def _normalize_artifact(
     detected_language: str | None,
     model_path: str,
     words: list[dict[str, Any]] | None = None,
+    source: str = "local",
 ) -> dict[str, Any]:
     """Normalize transcription output to standard artifact format."""
     # Build segments from text
@@ -538,7 +543,7 @@ def _normalize_artifact(
         "metadata": {
             "provider": "qwen3-asr",
             "model": model_path,
-            "source": "local",
+            "source": source,
         },
     }
 
@@ -585,15 +590,10 @@ def _transcribe_vllm_http(
 
     _check_cancel(cancel_check, label="vllm http request")
 
-    # Get audio duration for metadata
     try:
-        audio_np, sample_rate, duration_seconds = _load_audio(
-            audio_path,
-            target_sample_rate=int(settings.get("sample_rate") or 16000),
-        )
-    except (BadRequestError, *_QWEN3_ASR_NONCRITICAL_EXCEPTIONS) as exc:
-        logger.warning(f"Could not read audio for duration metadata: {exc}")
-        duration_seconds = 0.0
+        served_model = _require_safe_label(settings.get("request_model") or "qwen3-asr", "model_label")
+    except ValueError:
+        raise BadRequestError("Qwen3-ASR vLLM requires a served model identifier") from None
 
     # Build multipart form data and send request
     planned_failure: str | None = None
@@ -611,12 +611,7 @@ def _transcribe_vllm_http(
             content_type = content_types.get(ext, "audio/wav")
 
             files = {"file": (audio_path.name, f, content_type)}
-            data: dict[str, Any] = {
-                "model": str(
-                    settings.get("request_model")
-                    or "qwen3-asr"
-                )
-            }
+            data: dict[str, Any] = {"model": served_model}
             if language:
                 data["language"] = language
 
@@ -692,17 +687,20 @@ def _transcribe_vllm_http(
     # Extract result fields with sensible defaults
     text = str(result.get("text", "")).strip()
     detected_language = result.get("language")
-    result_duration = result.get("duration")
-    if result_duration is not None:
-        with contextlib.suppress(ValueError, TypeError):
-            duration_seconds = float(result_duration)
+    try:
+        duration_seconds = float(result.get("duration"))
+    except (TypeError, ValueError, OverflowError):
+        duration_seconds = -1.0
+    if duration_seconds < 0 or not math.isfinite(duration_seconds * 1000.0):
+        duration_seconds = audio_duration_seconds(audio_path)
 
     return _normalize_artifact(
         text=text,
         duration_seconds=duration_seconds,
         language_hint=language,
         detected_language=detected_language,
-        model_path=f"vllm:{base_url}",
+        model_path=served_model,
+        source="vllm_http",
     )
 
 
@@ -770,13 +768,14 @@ def transcribe_with_qwen3_asr(
     base_dir: Path | None = None,
     cancel_check: Callable[[], bool] | None = None,
     execution_plan: SttBatchExecutionPlan | None = None,
+    canonicalize_local_input: bool = False,
 ) -> dict[str, Any] | SttTranscriptionOutcome:
     """
     Transcribe audio using Qwen3-ASR.
 
     Args:
         audio_path: Path to audio file
-        model_path: Override model path (optional)
+        model_path: Local model path or remote served model override
         language: Language hint (optional, auto-detected by default)
         word_timestamps: Enable word-level timestamps via forced alignment
         base_dir: Base directory for path validation
@@ -895,6 +894,7 @@ def transcribe_with_qwen3_asr(
     backend = str(settings.get("backend", "")).lower()
     vllm_base_url = str(settings.get("vllm_base_url", "")).strip()
     if backend == "vllm" and vllm_base_url:
+        settings["request_model"] = resolve_qwen_vllm_model(model_path, settings.get("request_model"))
         logger.info(f"Qwen3-ASR: using vLLM HTTP backend at {vllm_base_url}")
         return _transcribe_vllm_http(
             resolved_path,
@@ -905,6 +905,10 @@ def transcribe_with_qwen3_asr(
 
     # Use local transformers backend
     _check_cancel(cancel_check, label="audio loading")
+    if canonicalize_local_input:
+        from .stt_provider_adapter import _canonicalize_wav_for_soundfile_adapter
+
+        resolved_path = _canonicalize_wav_for_soundfile_adapter(str(resolved_path), base_dir)
     audio_np, sample_rate, duration_seconds = _load_audio(
         resolved_path,
         target_sample_rate=int(settings.get("sample_rate") or 16000),

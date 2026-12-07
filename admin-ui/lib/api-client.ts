@@ -8,6 +8,7 @@ import {
   requestText,
 } from './http';
 import type { JsonResponse } from './http';
+import type { DashboardActivityApiResponse } from './dashboard-activity';
 import { normalizeListResponse, normalizePagedResponse } from './normalize';
 import type {
   ApiKey,
@@ -638,12 +639,12 @@ export const api = {
       active_sessions: number;
       tokens_today: { prompt: number; completion: number; total: number };
     }>('/admin/stats/realtime'),
-  getDashboardActivity: (days = 7, params?: { granularity?: 'hour' | 'day' }) => {
+  getDashboardActivity: (days = 7, params?: { granularity?: 'hour' | 'day' | 'auto' }) => {
     const query = new URLSearchParams({ days: String(days) });
     if (params?.granularity) {
       query.set('granularity', params.granularity);
     }
-    return requestJson(`/admin/activity?${query.toString()}`);
+    return requestJson<DashboardActivityApiResponse>(`/admin/activity?${query.toString()}`);
   },
 
   // ============================================
@@ -716,6 +717,11 @@ export const api = {
     method: 'POST',
     body: JSON.stringify(data),
   }),
+  securityUnlockUser: (userId: string, data: { reason: string; admin_password?: string | null }) =>
+    requestJson<{ unlocked: boolean }>(`/admin/users/${userId}/security-unlock`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
   deleteUser: (userId: string, data: { reason: string; admin_password?: string | null }) => requestJson(`/admin/users/${userId}`, {
     method: 'DELETE',
     body: JSON.stringify(data),
