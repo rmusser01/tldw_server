@@ -108,11 +108,13 @@ vi.mock("antd", async () => {
       {children}
     </div>
   )
-  const Button = ({ children, icon, onClick, disabled, block: _block, ...rest }: any) => (
-    <button type="button" onClick={() => onClick?.()} disabled={Boolean(disabled)} {...rest}>
-      {icon}
-      {children}
-    </button>
+  const Button = React.forwardRef<HTMLButtonElement, any>(
+    ({ children, icon, onClick, disabled, block: _block, ...rest }, ref) => (
+      <button ref={ref} type="button" onClick={() => onClick?.()} disabled={Boolean(disabled)} {...rest}>
+        {icon}
+        {children}
+      </button>
+    )
   )
   const Drawer = ({ open, title, children, "data-testid": testId }: any) =>
     open ? (
@@ -135,7 +137,29 @@ vi.mock("antd", async () => {
         <div>{footer}</div>
       </div>
     ) : null
-  const Select = ({ value, options = [], onChange, "aria-label": ariaLabel, ...rest }: any) => (
+  const Popover = ({ open, onOpenChange, content, children }: any) => (
+    <div>
+      {React.isValidElement(children)
+        ? React.cloneElement(children as React.ReactElement<any>, {
+            onClick: (...args: any[]) => {
+              ;(children as any).props?.onClick?.(...args)
+              onOpenChange?.(!open)
+            }
+          })
+        : children}
+      {open ? <div>{content}</div> : null}
+    </div>
+  )
+  const Select = ({
+    value,
+    options = [],
+    onChange,
+    "aria-label": ariaLabel,
+    showSearch: _showSearch,
+    optionFilterProp: _optionFilterProp,
+    onOpenChange: _onOpenChange,
+    ...rest
+  }: any) => (
     <select
       aria-label={ariaLabel}
       value={value == null ? "" : String(value)}
@@ -177,7 +201,7 @@ vi.mock("antd", async () => {
   }
   const Tag = ({ children }: any) => <span>{children}</span>
   const Tooltip = ({ children }: any) => <>{children}</>
-  return { ...actual, Alert, Button, Drawer, Input, Modal, Select, Switch, Tabs, Tag, Tooltip }
+  return { ...actual, Alert, Button, Drawer, Input, Modal, Popover, Select, Switch, Tabs, Tag, Tooltip }
 })
 
 vi.mock("@/components/Common/WorkspaceConnectionGate", () => ({
@@ -303,22 +327,32 @@ describe("WatchlistsPlaygroundPage extension navigation", () => {
 
     const drawer = screen.getByTestId("watchlists-constrained-nav-drawer")
     for (const label of [
-      "Overview",
-      "Feeds",
-      "Monitors",
-      "Alerts",
+      "Briefing",
       "Updates",
-      "Activity",
+      "Alerts",
       "Reports",
       "Templates",
+      "Feeds",
+      "Monitors",
+      "Activity",
       "Settings"
     ]) {
-      expect(within(drawer).getByRole("button", { name: label })).toBeInTheDocument()
+      expect(within(drawer).getByRole("button", { name: new RegExp(`^${label}\\b`) })).toBeInTheDocument()
     }
 
     mocks.state.setActiveTab.mockClear()
-    fireEvent.click(within(drawer).getByRole("button", { name: "Monitors" }))
+    fireEvent.click(within(drawer).getByRole("button", { name: /^Monitors\b/ }))
     expect(mocks.state.setActiveTab).toHaveBeenLastCalledWith("jobs")
+  })
+
+  it("does not double-render settings in a drawer on mobile when settings tab is active", async () => {
+    setViewport(420)
+    mocks.state.activeTab = "settings"
+    render(<WatchlistsPlaygroundPage />)
+
+    expect(await screen.findByText("Settings tab")).toBeInTheDocument()
+    expect(screen.queryByTestId("watchlists-settings-drawer")).not.toBeInTheDocument()
+    expect(screen.getAllByText("Settings tab")).toHaveLength(1)
   })
 
   it("keeps the desktop tab layout above the constrained breakpoint", async () => {

@@ -532,7 +532,7 @@ async def _run_agentic_prefetch(
     payload: dict[str, Any],
     request_defaults: dict[str, Any],
     context_builder: Callable[..., tuple[dict[str, Any], Any]],
-) -> tuple[list[Any], list[RAGStreamEvent]]:
+) -> tuple[_PrefetchedEvidence, list[RAGStreamEvent]]:
     agentic_payload, agentic_cfg = context_builder(
         resolved_request=resolved_request,
         retrieval_plan=retrieval_plan,
@@ -577,7 +577,9 @@ async def _run_agentic_prefetch(
     if provenance:
         events.append({"type": "spans", "count": len(provenance), "provenance": provenance[:50]})
     docs = normalize_documents_for_generation(_documents_from_result(result))
-    return docs, events
+    return _PrefetchedEvidence(
+        documents=docs, source_status=_public_source_status(metadata.get("source_status")),
+    ), events
 
 
 def _context_events(
@@ -784,29 +786,21 @@ async def stream_rag_events(
         docs: list[Any] = []
         security_filter = None
         source_status = None
-        if str(resolved_request.strategy).strip().lower() == "agentic":
-            try:
-                docs, agentic_events = await _run_agentic_prefetch(
-                    resolved_request=resolved_request,
-                    retrieval_plan=retrieval_plan,
-                    agentic_pipeline=agentic_pipeline,
-                    pipeline_kwargs=pipeline_kwargs,
-                    payload=payload,
-                    request_defaults=request_defaults,
-                    context_builder=context_builder,
-                )
-                for event in agentic_events:
-                    yield event
-            except asyncio.CancelledError:
-                raise
-            except Exception as agentic_error:  # noqa: BLE001 - agentic streaming prefetch is best-effort
-                if classify_rag_provider_error(agentic_error) is not None:
-                    raise
-                logger.debug(
-                    "Agentic streaming prefetch failed; continuing with empty contexts",
-                    exc_info=agentic_error,
-                )
-                docs = []
+        agentic = str(resolved_request.strategy).strip().lower() == "agentic"
+        if agentic:
+            evidence, agentic_events = await _run_agentic_prefetch(
+                resolved_request=resolved_request,
+                retrieval_plan=retrieval_plan,
+                agentic_pipeline=agentic_pipeline,
+                pipeline_kwargs=pipeline_kwargs,
+                payload=payload,
+                request_defaults=request_defaults,
+                context_builder=context_builder,
+            )
+            docs = evidence.documents
+            source_status = evidence.source_status
+            for event in agentic_events:
+                yield event
         else:
             try:
                 async with aclosing(_prefetch_documents(
@@ -862,7 +856,7 @@ async def stream_rag_events(
         ):
             yield event
 
-        if not docs and security_filter and security_filter["excluded_count"] > 0:
+        if not docs and (agentic or (security_filter and security_filter["excluded_count"] > 0)):
             yield rag_complete_event(output_emitted=False)
             return
 

@@ -21,20 +21,22 @@ from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
-from apscheduler.triggers.date import DateTrigger
 from loguru import logger
 
 from tldw_Server_API.app.core.config import settings as core_settings
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, ReminderTaskRow
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.core.reminder_schedule import build_reminder_trigger
 from tldw_Server_API.app.core.testing import env_flag_enabled
+from tldw_Server_API.app.services.recurring_schedule_inventory import local_schedule_stores
 
 REMINDERS_DOMAIN = "notifications"
 REMINDER_JOB_TYPE = "reminder_due"
 _MIN_RESCAN_SECONDS = 30
 _NONCRITICAL_EXCEPTIONS = (
     AttributeError,
+    DatabaseError,
     LookupError,
     OSError,
     RuntimeError,
@@ -144,26 +146,15 @@ class _RemindersScheduler:
             self._db_cache[user_id] = CollectionsDatabase.for_user(user_id)
         return self._db_cache[user_id]
 
-    def _enumerate_user_ids(self) -> set[int]:
-        from tldw_Server_API.app.services._scheduler_common import enumerate_user_ids_cached
-
-        user_ids: set[int] = set()
-        try:
-            base = DatabasePaths.get_user_db_base_dir()
-            user_ids.update(enumerate_user_ids_cached(base))
-        except _NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug("Reminders scheduler: failed to enumerate user dirs: {}", exc)
-        with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
-            user_ids.add(int(core_settings.get("SINGLE_USER_FIXED_ID", 1)))
-        return user_ids
-
     async def _load_all(self) -> None:
         loaded = 0
-        for uid in sorted(self._enumerate_user_ids()):
+        inventory = local_schedule_stores(core_settings.get("SINGLE_USER_FIXED_ID", 1))
+        for uid in sorted(inventory.owners):
             try:
                 rows = self._get_db(uid).list_reminder_tasks(include_disabled=False)
-            except _NONCRITICAL_EXCEPTIONS:
-                rows = []
+            except _NONCRITICAL_EXCEPTIONS as exc:
+                logger.bind(error_type=type(exc).__name__).warning("Reminder store read failed for owner {}", uid)
+                continue
             for task in rows:
                 if task.enabled:
                     self._add_job(task, uid)
@@ -175,20 +166,25 @@ class _RemindersScheduler:
         if not self._aps:
             return
         desired: set[str] = set()
-        for uid in sorted(self._enumerate_user_ids()):
+        inventory = local_schedule_stores(core_settings.get("SINGLE_USER_FIXED_ID", 1))
+        for uid in sorted(inventory.owners):
             try:
                 rows = self._get_db(uid).list_reminder_tasks(include_disabled=True)
-            except _NONCRITICAL_EXCEPTIONS:
-                rows = []
+            except _NONCRITICAL_EXCEPTIONS as exc:
+                logger.bind(error_type=type(exc).__name__).warning("Reminder store read failed for owner {}", uid)
+                inventory.failed_reads.add(uid)
+                continue
             for task in rows:
                 if task.enabled:
                     desired.add(task.id)
                     self._add_job(task, uid)
         try:
-            current_ids = {job.id for job in (self._aps.get_jobs() or [])}
-            for stale_id in list(current_ids - desired):
+            for job in self._aps.get_jobs():
+                owner = job.args[1] if len(job.args) > 1 else None
+                if job.id in desired or not inventory.can_remove_missing(owner):
+                    continue
                 with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
-                    self._aps.remove_job(stale_id)
+                    self._aps.remove_job(job.id)
         except _NONCRITICAL_EXCEPTIONS:
             pass
 
@@ -222,52 +218,23 @@ class _RemindersScheduler:
         if not self._aps:
             return
         try:
-            with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
-                self._aps.remove_job(task.id)
             effective_uid = user_id if user_id is not None else int(task.user_id)
-            db = self._get_db(effective_uid)
-            scheduler_tz = os.getenv("REMINDERS_SCHEDULER_TZ", "UTC")
-            if task.schedule_kind == "one_time":
-                run_dt = _parse_iso_datetime(task.run_at, timezone_name=task.timezone or scheduler_tz)
-                if run_dt is None:
-                    logger.warning("Reminders scheduler invalid run_at for task {}", task.id)
-                    return
-                trigger = DateTrigger(run_date=run_dt)
-                self._aps.add_job(
-                    self._run_task_schedule,
-                    trigger=trigger,
-                    id=task.id,
-                    args=[task.id, effective_uid],
-                    max_instances=1,
-                    coalesce=True,
-                    misfire_grace_time=300,
-                )
-                with contextlib.suppress(_NONCRITICAL_EXCEPTIONS):
-                    db.update_reminder_task(task.id, {"next_run_at": run_dt.isoformat()})
-                return
-
-            tz_name = task.timezone or scheduler_tz
-            try:
-                trigger = CronTrigger.from_crontab(task.cron or "", timezone=tz_name)
-            except _NONCRITICAL_EXCEPTIONS as exc:
-                logger.warning("Reminders scheduler invalid cron for {}: {}", task.id, exc)
-                return
-
-            self._aps.add_job(
+            trigger = build_reminder_trigger(
+                task.schedule_kind, task.run_at, task.cron, task.timezone or os.getenv("REMINDERS_SCHEDULER_TZ", "UTC"),
+            )
+            job = self._aps.add_job(
                 self._run_task_schedule,
                 trigger=trigger,
                 id=task.id,
                 args=[task.id, effective_uid],
+                replace_existing=True,
                 max_instances=1,
                 coalesce=True,
                 misfire_grace_time=300,
             )
-            try:
-                now_local = datetime.now(trigger.timezone)
-                nxt = trigger.get_next_fire_time(None, now_local)
-                db.update_reminder_task(task.id, {"next_run_at": nxt.isoformat() if nxt else None})
-            except _NONCRITICAL_EXCEPTIONS:
-                pass
+            self._get_db(effective_uid).update_reminder_task(
+                task.id, {"next_run_at": job.next_run_time.isoformat() if job.next_run_time else None},
+            )
         except _NONCRITICAL_EXCEPTIONS as exc:
             logger.warning("Reminders scheduler failed to add task {}: {}", task.id, exc)
 

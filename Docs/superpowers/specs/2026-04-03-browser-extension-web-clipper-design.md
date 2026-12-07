@@ -525,7 +525,11 @@ V1 must therefore treat post-save enrichment as append-only and machine-managed:
 - if the canonical note version changed after save, structured enrichment metadata may still be stored, but the visible note body must not be rewritten automatically
 - when a version mismatch happens, the UI should surface that enrichment completed but inline refresh requires a non-destructive follow-up action
 
-This keeps asynchronous enrichment from clobbering user edits.
+A delivery to `POST /api/v1/web-clipper/{clip_id}/enrichments` returns `inline_applied` and the current note version. When OCR and VLM finish against the same revision, one can change the note. Both structured results remain available in their respective slots through `GET /api/v1/web-clipper/{clip_id}`. The other delivery receives `source_note_version_mismatch`. A delayed result for an older revision of the same kind is retained in that slot’s bounded `last_conflict` field.
+
+The note and the sidecar commit together. A ready Sync dataset records the canonical note change. A failed local projection can be retried with the same payload, including after a restart. An unchanged visible summary can update its structured evidence without adding a note revision.
+
+The clipper preserves bytes around its generated Markdown, including authored material before and after the Source block. It records the location and digest of the note it wrote to distinguish an owned section from a verbatim copy. Legacy summaries can be adopted when their rendered text identifies a single section outside fenced code. If multiple legacy sections match, the clipper preserves all existing text and appends a section for the new result.
 
 ## Content Model For Saved Notes
 

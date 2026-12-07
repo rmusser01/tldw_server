@@ -204,7 +204,6 @@
   "core/http_client.py": {"globals": 2, "reason": null},
   "services/admin_acp_sessions_service.py": {"globals": 1, "reason": null},
   "services/admin_backup_scheduler.py": {"globals": 1, "reason": null},
-  "services/admin_config_profiles_service.py": {"globals": 1, "reason": null},
   "services/admin_uptime_history_service.py": {"globals": 1, "reason": null},
   "services/admin_webhooks_service.py": {"globals": 1, "reason": null},
   "services/authnz_scheduler.py": {"globals": 3, "reason": "moved from core/AuthNZ/scheduler.py (TASK-13950.17)"},

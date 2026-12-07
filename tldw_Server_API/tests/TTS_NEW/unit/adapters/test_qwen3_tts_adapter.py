@@ -1,13 +1,14 @@
 import base64
 import sys
 import types
+from unittest.mock import patch
 
 import numpy as np
 import pytest
 
 from tldw_Server_API.app.core.TTS.adapters.base import AudioFormat, TTSRequest
 from tldw_Server_API.app.core.TTS.adapters.qwen3_tts_adapter import Qwen3TTSAdapter
-from tldw_Server_API.app.core.TTS.tts_exceptions import TTSValidationError, TTSInvalidVoiceReferenceError
+from tldw_Server_API.app.core.TTS.tts_exceptions import TTSInvalidVoiceReferenceError, TTSValidationError
 
 
 class _FakeBackend:
@@ -290,3 +291,20 @@ async def test_builder_discovers_qwen3_tts_model(fake_qwen_model_module):
     response = await adapter.generate(request)
     assert response.audio_content
     assert fake_qwen_model_module["last_model_id"] == adapter.MODEL_CUSTOMVOICE_06B
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("text", "expected"), [("日本語です" * 32, ["日本語です"] * 32), ("A. B. End.", ["A. B.", "End."])])
+@pytest.mark.parametrize("fade", [0, 1])
+async def test_upstream_bounded_segments_reach_qwen_in_order(fake_qwen_module, text, expected, fade):
+    adapter = Qwen3TTSAdapter({"runtime": "upstream", "device": "cpu", "model": "auto", "max_text_length": 5})
+    request = TTSRequest(
+        text=text, voice="Vivian", language="ja", format=AudioFormat.PCM, stream=False,
+        extra_params={"chunk_max_chars": 250, "chunk_crossfade_ms": fade, "audio_checks": False},
+    )
+    with patch.object(np, "concatenate", wraps=np.concatenate) as joins:
+        response = await adapter.generate(request)
+    copied = sum(array.size for call in joins.call_args_list for array in call.args[0])
+    assert copied <= 3 * len(expected) * 160
+    assert len(response.audio_content) == 2 * (160 * len(expected) - 24 * fade * (len(expected) - 1))
+    assert [call["text"] for call in fake_qwen_module["backend"].calls] == expected

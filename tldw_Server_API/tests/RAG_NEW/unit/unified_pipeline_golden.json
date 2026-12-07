@@ -1376,7 +1376,7 @@
         "query": "What is the observatory telescope in Q1 2024?",
         "expanded_queries": [
           "observatory telescope history",
-          "What is the observatory telescope in Q1 [time]24?"
+          "What is the observatory telescope in Q1 [time]?"
         ],
         "metadata": {
           "original_query": "What is the observatry telescope in Q1 2024?",
@@ -1694,7 +1694,7 @@
         "method": "retrieve",
         "args": [],
         "kwargs": {
-          "query": "What is the observatory telescope in Q1 [time]24?",
+          "query": "What is the observatory telescope in Q1 [time]?",
           "sources": [
             "media_db"
           ],
@@ -1707,7 +1707,7 @@
             "notes": "user_0_notes_embeddings"
           },
           "retrieval_plan": {
-            "query": "What is the observatory telescope in Q1 [time]24?",
+            "query": "What is the observatory telescope in Q1 [time]?",
             "sources": [
               "media_db"
             ],
@@ -6505,7 +6505,7 @@
         "args": [],
         "kwargs": {
           "config": {
-            "provider": "openai",
+            "provider": null,
             "model": null,
             "batch_size": 5,
             "timeout_seconds": 30.0,
@@ -6634,7 +6634,7 @@
         "args": [],
         "kwargs": {
           "config": {
-            "provider": "openai",
+            "provider": null,
             "model": null,
             "batch_size": 5,
             "timeout_seconds": 30.0,
@@ -6758,7 +6758,7 @@
         "args": [],
         "kwargs": {
           "config": {
-            "provider": "openai",
+            "provider": null,
             "model": null,
             "batch_size": 5,
             "timeout_seconds": 30.0,
