@@ -9,7 +9,17 @@ from fastapi import FastAPI
 from tldw_Server_API.app.api.v1.API_Deps import auth_deps
 from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 
-_AUTH_CALLS = {"get_auth_principal", "get_request_user"}
+# The dependencies that authenticate, by name: auth_deps' get_auth_principal, get_request_user, get_current_user and
+# get_current_active_user (the legacy dict shims), evaluations_auth.verify_api_key, and MCP's get_mcp_auth_context
+# (its _get_optional_auth_principal calls get_auth_principal directly; routes depend only on get_mcp_auth_context).
+_AUTH_CALLS = {
+    "get_auth_principal",
+    "get_request_user",
+    "get_current_user",
+    "get_current_active_user",
+    "verify_api_key",
+    "get_mcp_auth_context",
+}
 
 
 def _call_order(dependant: Any) -> list[Any]:
