@@ -373,7 +373,8 @@ async def test_permanently_delete_media_item_maps_db_errors(
         raising=True,
     )
 
-    def _raise_permanent_delete(_db, _media_id):
+    def _raise_permanent_delete(_db, _media_id, *, trash_only):
+        assert trash_only
         raise raised_exc
 
     monkeypatch.setattr(
@@ -600,7 +601,8 @@ async def test_permanently_delete_media_item_sanitizes_unexpected_error_log(
         raising=True,
     )
 
-    def _raise_permanent_delete(_db, _media_id):
+    def _raise_permanent_delete(_db, _media_id, *, trash_only):
+        assert trash_only
         raise _unexpected_failure("permanent delete")
 
     monkeypatch.setattr(
