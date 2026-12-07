@@ -33,8 +33,15 @@ SOURCES = [
 ]
 
 
-def _session_with(get):
-    return SimpleNamespace(headers={}, get=get)
+def _serve_downloads(monkeypatch, fetch):
+    async def preflight(**kwargs):
+        return SimpleNamespace(headers={"content-type": "application/pdf"}, aclose=lambda: asyncio.sleep(0))
+
+    async def download(*, url, dest, **kwargs):
+        dest.write_bytes(fetch(url, **kwargs))
+
+    monkeypatch.setattr(http_client, "afetch", preflight)
+    monkeypatch.setattr(http_client, "adownload", download)
 
 
 @pytest.fixture
@@ -54,13 +61,10 @@ def media_store(tmp_path, request, paper_search_app, monkeypatch):
 
 @pytest.fixture
 def mounted_store(media_store, monkeypatch):
-    def fetch(url, **kwargs):
-        return SimpleNamespace(content=url.encode(), headers={})
-
     async def process(*, file_bytes, **kwargs):
         return {"status": "Warning", "text": file_bytes.decode()}
 
-    monkeypatch.setattr(http_client, "create_client", lambda **kwargs: _session_with(fetch))
+    _serve_downloads(monkeypatch, lambda url, **kwargs: url.encode())
     monkeypatch.setattr(pdf, "process_pdf_task", process)
     return media_store
 
@@ -71,7 +75,6 @@ def shared_transport_store(media_store, monkeypatch):
         return {"status": "Success", "text": file_bytes.decode()}
 
     monkeypatch.setattr(pdf, "process_pdf_task", process)
-    monkeypatch.setattr(http_client, "create_client", lambda **kwargs: None)
     return media_store
 
 
@@ -127,9 +130,9 @@ async def test_download_and_resolution_errors_are_safe(paper_search_app, mounted
     def fetch(url, **kwargs):
         if url == PRIVATE_DETAIL:
             raise HTTPException(429, PRIVATE_DETAIL)
-        return SimpleNamespace(content=url.encode(), headers={})
+        return url.encode()
 
-    monkeypatch.setattr(http_client, "create_client", lambda **kwargs: _session_with(fetch))
+    _serve_downloads(monkeypatch, fetch)
     monkeypatch.setattr(Unpaywall, "resolve_oa_pdf", lambda _: (None, PRIVATE_DETAIL))
     monkeypatch.setattr(PMC_OA, "download_pmc_pdf", lambda _: (None, None, PRIVATE_DETAIL))
     assert_mixed(await post(paper_search_app, [FIRST, source, LAST]), mounted_store)
@@ -174,12 +177,12 @@ async def test_native_pdf_parser_commits_only_readable_papers(paper_search_app, 
 
     def fetch(url, **kwargs):
         if url == PRIVATE_DETAIL:
-            return SimpleNamespace(content=b"the upstream response was not a PDF", headers={})
+            return b"the upstream response was not a PDF"
         with pymupdf.open() as document:
             document.new_page().insert_text((50, 50), "PDF body for " + url.rsplit("/", 1)[-1])
-            return SimpleNamespace(content=document.tobytes(), headers={})
+            return document.tobytes()
 
-    monkeypatch.setattr(http_client, "create_client", lambda **kwargs: _session_with(fetch))
+    _serve_downloads(monkeypatch, fetch)
     items = [FIRST, {"pdf_url": PRIVATE_DETAIL, "title": "middle"}, LAST]
     assert_mixed(await post(paper_search_app, items, parser="pymupdf"), media_store)
     with closing(sqlite3.connect(media_store)) as conn:

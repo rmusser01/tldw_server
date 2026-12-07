@@ -72,7 +72,7 @@ Important behavior:
 
 ## Study Assistant Conflict Recovery
 
-The flashcard study assistant and quiz remediation assistant now recover cleanly if the same thread changes in another tab or client.
+The flashcard study assistant and quiz remediation assistant show the latest eight messages in conversation order. Each question and its generated reply are saved together. If saving fails, the thread keeps its previous messages and you can retry.
 
 What happens on a thread version conflict:
 
@@ -84,6 +84,14 @@ Retry labels:
 
 - Text questions use `Retry my message`.
 - Voice transcript fact-checks use `Retry transcript review`.
+
+## Review Session History
+
+Simultaneous first reviews in the same deck, all-decks or tag-filtered queue share one active session. A completed session stays in history. After 30 minutes of inactivity, the next review starts a new session.
+
+When upgrading older storage, the server combines reviews that were split across duplicate active sessions. The most recently active receipt holds the combined history and counts. Previously completed and abandoned sessions keep their own histories.
+
+For PostgreSQL installations with separate migration and runtime roles, drain old review writers, run the normal ChaCha schema initialization as the owner of the flashcard, review and session tables, then start the updated writers. Runtime roles can verify the installed index with read-only catalog access.
 
 ## Quiz Remediation Conversion State
 
@@ -307,14 +315,15 @@ The `flashcards.export` MCP tool returns CSV, TSV, or APKG as base64. Its defaul
 
 ### APKG Export
 
-APKG export is available from `Create & Import` and preserves scheduling metadata for Anki import.
+APKG export is available from `Create & Import`. New, learning, relearning, review and suspended cards retain their queue across transfers. Review dates use Anki’s day precision. Learning cards can retain a due time to the second. Import copies the primary card’s schedule for each note and preserves its interval, review count and lapses. It does not create review history.
 
 Image-backed cards:
 
 - Managed flashcard image references are converted into packaged Anki media on export.
-- APKG import rewrites packaged media back into managed flashcard asset references.
+- APKG import rewrites packaged media into managed flashcard asset references. When several cards use the same image, each card gets its own asset, and the importer reads the packaged image once.
 - `Notes` are included in `tldw` APKG round-trips even though that is not part of Anki's default basic/cloze field set.
-- Large media-heavy APKG imports or exports can be rejected if they exceed the configured total media cap.
+- The total media cap includes every mapped attachment in the archive. Import reads image contents only for references in accepted notes and applies the individual image size limit to each one.
+- The uploaded package can be up to 512 MiB, or twice the configured total media limit if that is larger. The expanded collection database can be up to 128 MiB.
 
 ## Troubleshooting
 

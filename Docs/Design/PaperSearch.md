@@ -21,7 +21,7 @@ This document outlines provider-specific paper search endpoints under `/api/v1/p
 - GET `/api/v1/paper-search/biorxiv`
   - Params: `q`, `server` (biorxiv|medrxiv), `from_date` (YYYY-MM-DD), `to_date` (YYYY-MM-DD), `category`, `page`, `results_per_page`
   - Response: `{ query_echo, items: BioRxivPaper[], total_results, page, results_per_page, total_pages }`
-  - Notes: The public API exposes date-window listing via `/details/{server}/{from}/{to}/{cursor}`; keyword and category filters are applied client-side over fetched batches (page fill guaranteed, but filtered totals are best-effort).
+  - Notes: The adapter reads `/details/{server}/{from}/{to}/{cursor}` and applies keyword and category filters across the bounded source window.
   - Optional intervals: `recent_days` (maps to `Nd`), `recent_count` (maps to `N`) via `/details/{server}/{interval}/{cursor}`.
   - Category query param is passed when provided and also enforced client-side for consistency.
 
@@ -84,6 +84,9 @@ This document outlines provider-specific paper search endpoints under `/api/v1/p
     - Analysis: `perform_analysis` (bool), `summarize_recursively` (bool), `api_name`, `custom_prompt`, `system_prompt`
     - Metadata: `enrich_metadata` (bool; defaults true) - fetches `oai_dc` from PMC OAI-PMH to enrich `title/author/ids/license`, embeds the JSON in analysis content, and stores a safe JSON payload in `DocumentVersions.safe_metadata`
 
+- `POST /api/v1/paper-search/ingest/by-doi` and DOI-only items in `POST /api/v1/paper-search/ingest/batch` store the extracted PDF text and a JSON object containing the DOI, provider and resolved PDF URL. When chunking is enabled, the Media DB stores the processor's excerpts separately with their verified character offsets. An extraction warning can still produce a document if it contains usable text.
+- Older PDF processor results can supply `transcript` or `text`. For results containing only chunks, contiguous character ranges reconstruct the document, including overlaps. Chunks with no position information retain the legacy paragraph separator. Inconsistent ranges or an empty extraction produce a failed item, or HTTP 422 for standalone DOI ingestion.
+
 ## Provider Adapters
 
 - `core/Third_Party/Arxiv.py` (existing)
@@ -91,8 +94,7 @@ This document outlines provider-specific paper search endpoints under `/api/v1/p
 
 - `core/Third_Party/BioRxiv.py` (new)
   - `search_biorxiv(q, server, from_date, to_date, category, offset, limit)` -> `(items, total, err)`
-  - Uses `/search/{server}/{q}/{from}/{to}/{cursor}` when `q` present, else `/details/{server}/{from}/{to}/{cursor}[/{category}]`.
-  - Batches in steps of 100; slices and optionally fetches the next batch once to fill the page.
+  - Uses `/details/{server}/{interval}/{cursor}` with an optional upstream `category` query parameter. Filtered pages count matches from cursor zero. Unfiltered pages start at the requested source offset.
 
 - `core/Third_Party/Semantic_Scholar.py` (existing)
   - `search_papers_semantic_scholar(...)` -> `({json}, err)`
@@ -123,6 +125,10 @@ Published metadata (bioRxiv/medRxiv)
   - Params: `server`, `from_date`/`to_date` or `recent_days`/`recent_count`, optional `q` (client-side filter), `include_abstracts` (default true), `page`, `results_per_page`
   - Response: `{ query_echo, items: BioRxivPublishedRecord[], total_results, page, results_per_page, total_pages }`
   - Uses `/pubs/{server}/{interval}/{cursor}`; 100 items per page from source.
+
+All normalized bioRxiv and medRxiv listings return `total_results` and `total_pages` as integers when known. An incomplete scan or an ambiguous upstream count yields `null` for both fields and their nested `pagination` equivalents. `pagination.has_more` uses the known total or an observed next match. An empty page beyond a known interval keeps the interval total.
+
+Keyword searches and the details category filter page through matching papers in source order. Each request examines up to five upstream batches and 500 raw records. Matches beyond that prefix are outside the searchable window. The details endpoint serves 30 records per call under the current provider contract. The published and funder listings serve 100. [bioRxiv API documentation](https://api.biorxiv.org/)
 
 - GET `/api/v1/paper-search/biorxiv-pubs/by-doi`
   - Params: `server`, `doi`, `include_abstracts` (default true)

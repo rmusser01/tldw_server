@@ -935,6 +935,10 @@ async def _close_unstarted_sync_stream_bounded(stream: Any) -> None:
             return
 
 
+# The provider gateway uses the same reserved cleanup path when its sync bridge has not started.
+close_unstarted_sync_stream_bounded = _close_unstarted_sync_stream_bounded
+
+
 # Settlement writes that may outlive the stream which started them. The set holds
 # strong references so the event loop cannot garbage-collect a pending write.
 _DETACHED_SETTLEMENTS: set[asyncio.Future[Any]] = set()
@@ -1511,6 +1515,23 @@ class StreamingResponseHandler:
                 break
             yield f": heartbeat {datetime.now(timezone.utc).isoformat()}\n\n"
 
+    def _build_done_payload(self) -> dict[str, Any]:
+        """Build the post-save completion chunk without duplicating an upstream finish_reason."""
+        done_payload = {
+            "id": f"chatcmpl-{datetime.now(timezone.utc).timestamp()}",
+            "object": "chat.completion.chunk",
+            "created": int(datetime.now(timezone.utc).timestamp()),
+            "model": self.model_name,
+            # Preserve the saved message ID without sending a second finish reason.
+            "choices": [{
+                "delta": {},
+                "finish_reason": None if self.valid_finish_received else "stop",
+                "index": 0,
+            }],
+        }
+        self._attach_stream_metadata(done_payload)
+        return done_payload
+
     async def safe_stream_generator(
         self,
         stream: Union[Iterator, AsyncIterator],
@@ -1735,7 +1756,6 @@ class StreamingResponseHandler:
                                             canonical_provider_error("provider_unavailable")
                                         )
                                         return outputs, True
-                                    self.valid_finish_received = True
                                     self.finish_reason = finish_reason
                                     if finish_reason == "content_filter":
                                         self.semantic_output_seen = True
@@ -1839,6 +1859,8 @@ class StreamingResponseHandler:
                                     if not self._append_response_content(text_piece):
                                         return [response_size_error()], True
                                     delta["content"] = text_piece
+                            # A transform can stop above without forwarding the choice.
+                            self.valid_finish_received = self.finish_reason is not None
                             self._attach_stream_metadata(data)
                             outputs.append(sse_data(data))
                             self.update_activity()
@@ -2237,15 +2259,7 @@ class StreamingResponseHandler:
 
                 # Send completion marker(s) after save so metadata includes IDs.
                 if not self.is_cancelled and not self.error_occurred:
-                    done_payload = {
-                        "id": f"chatcmpl-{datetime.now(timezone.utc).timestamp()}",
-                        "object": "chat.completion.chunk",
-                        "created": int(datetime.now(timezone.utc).timestamp()),
-                        "model": self.model_name,
-                        "choices": [{"delta": {}, "finish_reason": "stop", "index": 0}],
-                    }
-                    self._attach_stream_metadata(done_payload)
-                    yield sse_data(done_payload)
+                    yield sse_data(self._build_done_payload())
 
                 if not self.is_cancelled and finalize_callback and self.error_occurred:
                     try:

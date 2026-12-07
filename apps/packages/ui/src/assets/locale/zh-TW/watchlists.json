@@ -1092,7 +1092,8 @@
     "totalItems": "{{total}} 則提醒",
     "validation": {
       "required": "名稱和比對模式為必填",
-      "saveFailed": "儲存內容提醒規則失敗"
+      "saveFailed": "儲存內容提醒規則失敗",
+      "invalidRegex": "Invalid regular expression: {{reason}}"
     },
     "form": {
       "name": "規則名稱",
@@ -1101,7 +1102,13 @@
       "severity": "嚴重程度",
       "pattern": "比對模式",
       "sourceTags": "訂閱來源標籤",
-      "sourceTagsPlaceholder": "安全公告, cti"
+      "sourceTagsPlaceholder": "安全公告, cti",
+      "namePlaceholder": "e.g., Critical CVE Watcher",
+      "testSampleLabel": "Test pattern against sample text",
+      "testSamplePlaceholder": "Paste a sample headline or snippet to preview matches...",
+      "invalidRegexBadge": "Invalid regex",
+      "sampleMatched": "Matches: {{match}}",
+      "sampleNoMatch": "No match"
     },
     "filters": {
       "status": "提醒狀態",
@@ -1111,12 +1118,23 @@
       "allRules": "所有規則",
       "allSeverity": "所有嚴重程度",
       "feed": "訂閱來源",
-      "allFeeds": "所有訂閱來源"
+      "allFeeds": "所有訂閱來源",
+      "searchRules": "Search rules",
+      "ruleSeverity": "Filter rules by severity",
+      "ruleKind": "Filter rules by kind",
+      "allKinds": "All kinds",
+      "ruleState": "Filter rules by state",
+      "allStates": "All states"
     },
     "actions": {
       "markRead": "標為已讀",
       "markUnread": "標為未讀",
-      "dismiss": "略過"
+      "dismiss": "略過",
+      "markAllRead": "Mark all read",
+      "markSelectedRead": "Mark selected read",
+      "dismissSelected": "Dismiss selected",
+      "enableSelected": "Enable selected",
+      "disableSelected": "Disable selected"
     },
     "ids": {
       "item": "項目 #{{id}}",
@@ -1125,7 +1143,74 @@
     },
     "emptyInboxNoRules": "當有更新符合您的某項規則時，提醒會顯示在這裡。",
     "totalItems_one": "{{total}} 則提醒",
-    "totalItems_other": "{{total}} 則提醒"
+    "totalItems_other": "{{total}} 則提醒",
+    "ruleKinds": {
+      "keyword": "Keyword",
+      "descriptor": "Descriptor",
+      "classification": "Classification",
+      "entity": "Entity",
+      "ioc": "IOC",
+      "cve": "CVE",
+      "regex": "Regex"
+    },
+    "ruleGuidance": {
+      "keywordPlaceholder": "e.g., supply chain compromise",
+      "keywordHelper": "Matches plain text words or phrases in the update title, summary, or body.",
+      "descriptorPlaceholder": "e.g., active exploitation",
+      "descriptorHelper": "Matches descriptive threat or event phrases extracted from articles.",
+      "classificationPlaceholder": "e.g., ransomware, zero-day",
+      "classificationHelper": "Matches article classification or category labels.",
+      "entityPlaceholder": "e.g., OpenSSL, APT29",
+      "entityHelper": "Matches named organizations, products, threat actors, or people.",
+      "iocPlaceholder": "e.g., 198.51.100.42 or evil.example",
+      "iocHelper": "Matches indicators of compromise such as IPs, domains, hashes, or URLs.",
+      "cvePlaceholder": "e.g., CVE-2026-12345",
+      "cveHelper": "Matches CVE vulnerability identifiers (exact or prefix match).",
+      "regexPlaceholder": "e.g., CVE-202[56]-\\\\d{4,}",
+      "regexHelper": "Matches using a regular expression (always uses regex match mode)."
+    },
+    "matchModes": {
+      "contains": "Contains",
+      "exact": "Exact",
+      "regex": "Regex"
+    },
+    "severities": {
+      "info": "Info",
+      "low": "Low",
+      "medium": "Medium",
+      "high": "High",
+      "critical": "Critical"
+    },
+    "statuses": {
+      "unread": "Unread",
+      "read": "Read",
+      "dismissed": "Dismissed",
+      "all": "All"
+    },
+    "bulkEnableSuccess": "Enabled {{count}} rules.",
+    "bulkDisableSuccess": "Disabled {{count}} rules.",
+    "bulkDismissSuccess": "Dismissed {{count}} alerts.",
+    "bulkMarkReadSuccess": "Marked {{count}} alerts as read.",
+    "subViewAria": "Alerts views",
+    "subViews": {
+      "inbox": "Alert inbox",
+      "rules": "Alert rules ({{count}})",
+      "topics": "Tracked topics"
+    },
+    "filteredByItem": "Filtered by Item #{{id}}",
+    "clearItemFilter": "Clear item filter",
+    "filteredByRule": "Filtered by Rule #{{id}}",
+    "clearRuleFilter": "Clear rule filter",
+    "bulkSelectedCount": "{{count}} selected",
+    "selectPage": "Select page",
+    "selectAlertAria": "Select alert: {{title}}",
+    "enabled": "Enabled",
+    "selectAllRules": "Select rules",
+    "emptyFilteredRules": "No rules match these filters.",
+    "selectRuleAria": "Select rule {{name}}",
+    "toggleRuleAria": "Toggle rule {{name}}",
+    "editRuleAria": "Edit rule {{name}}",
+    "deleteRuleAria": "Delete rule {{name}}"
   },
   "healthBar": {
     "toggleLabel": "切換狀態列",
@@ -1204,6 +1289,9 @@
         "label": "說法追蹤",
         "title": "跨來源追蹤重複出現的說法",
         "description": "訂閱說法群集，不必手動加上標籤即可追蹤同一說法在各訂閱來源中的演變。"
+      },
+      "clusters": {
+        "description": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
       }
     }
   },
@@ -2226,13 +2314,17 @@
       "filtered": "已篩除",
       "error": "僅摘要",
       "label": "已收集的文字",
-      "summary": "摘要"
+      "summary": "摘要",
+      "duplicate": "Duplicate",
+      "ignored": "Ignored",
+      "duplicates": "Duplicates"
     },
     "sort": {
       "label": "排序",
       "newest": "最新優先",
       "oldest": "最舊優先",
-      "unreadFirst": "未讀優先"
+      "unreadFirst": "未讀優先",
+      "alertSeverity": "Alert severity"
     },
     "empty": "找不到更新",
     "unknownSource": "未知的訂閱來源",
@@ -2317,7 +2409,15 @@
       },
       "confirmDescriptionScoped_one": "範圍：{{scope}}。這會將 {{count}} 則更新標為已讀。",
       "chatSelected": "就所選內容聊天（{{count}}）",
-      "watchlistRequired": "請先選擇一個監視清單。"
+      "watchlistRequired": "請先選擇一個監視清單。",
+      "completedUnreadScoped": "Marked {{count}} {{scope}} as unread.",
+      "undone": "Action undone.",
+      "undoError": "Failed to undo batch update.",
+      "noSelectedUnread": "Select one or more read items to mark unread.",
+      "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
+      "queuedSelected": "Queued {{count}} selected updates for briefing.",
+      "markSelectedUnread": "Mark selected unread",
+      "queueSelected": "Queue for briefing"
     },
     "savedViews": {
       "label": "已儲存的檢視",
@@ -2364,7 +2464,14 @@
       "openOriginal": "在新分頁中開啟所選更新。",
       "refresh": "重新整理訂閱來源、更新和智慧計數。",
       "newFlow": "開啟「新增訂閱來源」，開始新增訂閱來源。",
-      "help": "開啟此快速鍵說明面板。"
+      "help": "開啟此快速鍵說明面板。",
+      "toggleQueue": "Star or toggle briefing queue for the selected update.",
+      "chat": "Open Chat about the selected update.",
+      "focusSearch": "Focus the updates search box.",
+      "toggleSelect": "Toggle checkbox selection for the selected update.",
+      "markPageRead": "Mark all visible updates on this page as read.",
+      "readerHelpHint": "Reader keyboard shortcuts",
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
     },
     "live": {
       "selectionChanged": "已選取來自 {{source}} 的 {{title}}（{{state}}）。",
@@ -2390,7 +2497,9 @@
       "group": "依新聞事件分組",
       "error": "無法依新聞事件分組。正在顯示所有更新。",
       "none": "本頁沒有被多個訂閱來源報導的新聞事件。",
-      "heading": "{{count}} 個訂閱來源報導了同一新聞事件"
+      "heading": "{{count}} 個訂閱來源報導了同一新聞事件",
+      "articleCount": "{{count}} articles",
+      "markStoryRead": "Mark story read"
     },
     "articleListAria": "更新清單",
     "articleListRegionAria": "更新清單和分類處理控制項",
@@ -2405,7 +2514,24 @@
     "feedFiltersRegionAria": "訂閱來源篩選器",
     "feedListAria": "訂閱來源清單",
     "readerRegionAria": "更新閱讀器",
-    "sourceCapHint": "僅顯示前 {{limit}} 個訂閱來源。請使用「訂閱來源」分頁的篩選器縮小訂閱來源清單。"
+    "sourceCapHint": "僅顯示前 {{limit}} 個訂閱來源。請使用「訂閱來源」分頁的篩選器縮小訂閱來源清單。",
+    "savedToReadingList": "Saved to Reading List.",
+    "openCollections": "Open Collections",
+    "saveToReadingListError": "Failed to save to Reading List.",
+    "unstarItem": "Remove star / briefing queue (s)",
+    "starItem": "Star / queue for briefing (s)",
+    "starred": "Starred",
+    "star": "Star",
+    "saveToReadingListHint": "Save to Reading List",
+    "savedToReadingListButton": "Saved",
+    "saveToReadingList": "Save to Reading List",
+    "operatorLinks": "Monitor, run & report links",
+    "groups": "Groups",
+    "allGroups": "All groups",
+    "showPipelineFilters": "Show pipeline filters",
+    "bulkToolsToggle": "Bulk actions",
+    "previousUpdate": "Previous update",
+    "nextUpdate": "Next update"
   },
   "reports": {
     "builder": {
@@ -2440,7 +2566,13 @@
       "sourceCount_one": "{{count}} 個來源",
       "sourceCount_other": "{{count}} 個來源",
       "excludedCount_one": "{{count}} 則未排入佇列的更新",
-      "excludedCount_other": "{{count}} 則未排入佇列的更新"
+      "excludedCount_other": "{{count}} 則未排入佇列的更新",
+      "queueLoadError": "Could not load queued updates for this run.",
+      "requireReviewed": "Require read updates",
+      "allowWeakEvidence": "Allow weak evidence",
+      "queueErrorTitle": "Failed to load queued updates",
+      "selectedOfTotal": "{{selected}} of {{total}} selected",
+      "queueUnavailable": "Queued updates unavailable"
     },
     "presets": {
       "cti": "威脅情資 / 開源情資",
@@ -2488,7 +2620,9 @@
         "alerts": "提醒證據",
         "state": "閱讀和佇列狀態",
         "link": "連結"
-      }
+      },
+      "errorFallback": "Evidence snapshot could not be loaded.",
+      "openInUpdates": "Open in Updates"
     }
   },
   "outputs": {
@@ -2532,7 +2666,8 @@
       "partial": "部分完成",
       "pending": "待處理",
       "sent": "已傳送",
-      "stored": "已儲存"
+      "stored": "已儲存",
+      "issues": "Issues"
     },
     "audioStatus": {
       "completed": "已完成",
@@ -2608,7 +2743,19 @@
     "totalItems_other": "{{total}} 份報告",
     "deliveryIssuesBannerTitle_one": "在 {{count}} 份報告中偵測到傳送問題。",
     "deliveryIssuesBannerTitle_other": "在 {{count}} 份報告中偵測到傳送問題。",
-    "chatAbout": "就此聊天"
+    "chatAbout": "就此聊天",
+    "chatLargeContentTitle": "Large report context",
+    "chatLargeContentDescription": "This report contains {{characters}} characters, which may exceed your model context window. Continue to Chat?",
+    "chatContinue": "Continue to Chat",
+    "stageRetryQueued": "Retry started for {{stage}}.",
+    "stageRetryError": "Failed to retry stage.",
+    "diagnosticsLabel": "Diagnostics",
+    "chatbookPath": "Chatbook",
+    "stageRecoveryLabel": "Stage recovery",
+    "retryDeliveryAdapter": "Retry {{adapter}} delivery",
+    "pageIndicator": "Page {{page}} of {{total}}",
+    "deliveryIssuesShowIssues": "Show issues",
+    "deliveryIssuesOpenActivity": "Open Activity"
   },
   "templates": {
     "title": "範本",
@@ -2678,7 +2825,8 @@
       "description": "說明",
       "format": "格式",
       "updated": "更新時間",
-      "actions": "動作"
+      "actions": "動作",
+      "usedBy": "Used by monitors"
     },
     "fields": {
       "name": "範本名稱",
@@ -2711,7 +2859,10 @@
       "renderWarningsTitle": "算繪警告",
       "renderErrorTitle": "即時預覽失敗",
       "renderErrorHint": "請檢查範本語法或選擇其他執行，然後再試一次即時預覽。",
-      "liveEmpty": "尚無預覽內容。範本將在片刻後算繪。"
+      "liveEmpty": "尚無預覽內容。範本將在片刻後算繪。",
+      "sampleDataOption": "Sample briefing data (built-in)",
+      "sampleNote": "Live preview is rendering locally with built-in sample briefing data.",
+      "useSampleData": "Preview with sample data"
     },
     "docs": {
       "tab": "變數",
@@ -2781,8 +2932,66 @@
     "versionLoaded": "已載入範本版本 {{version}}",
     "versionTools": "版本工具",
     "visual": {
-      "tab": "視覺化"
-    }
+      "tab": "視覺化",
+      "generateFailed": "Section generation failed",
+      "title": "Visual block composer",
+      "addBlock": "Add {{label}}",
+      "addRawCode": "Add Raw Code",
+      "sectionGeneration": "Manual section generation",
+      "selectRunPlaceholder": "Select run for section generation",
+      "emptyTitle": "No visual blocks yet",
+      "emptyDescription": "Add blocks above to start building this template.",
+      "generateSection": "Generate section",
+      "disabled": "Disabled",
+      "toggleBlock": "Enable {{label}} block",
+      "moveUp": "Move {{label}} up",
+      "moveDown": "Move {{label}} down",
+      "removeBlockAria": "Remove {{label}} block",
+      "promptPlaceholder": "Inline prompt for this section",
+      "stylePlaceholder": "Style hint",
+      "length": {
+        "short": "Short",
+        "medium": "Medium",
+        "long": "Long"
+      },
+      "sourcePlaceholder": "Block content/Jinja source",
+      "generateDisabledHint": "Select a completed run above to generate this section with AI."
+    },
+    "flowCheck": {
+      "title": "Final flow-check",
+      "suggestOnly": "Suggest only",
+      "autoApply": "Auto apply",
+      "issuesTitle": "Flow issues",
+      "diffAria": "Template flow-check diff",
+      "noDiffTitle": "No diff available yet",
+      "noDiffDescription": "Run flow-check to generate suggestions.",
+      "accept": "Accept",
+      "reject": "Reject",
+      "revert": "Revert",
+      "sampleEmptySections": "Add at least one section to run flow-check against sample data.",
+      "run": "Run flow-check"
+    },
+    "hideReferencePanel": "Hide variables & snippets",
+    "showReferencePanel": "Show variables & snippets",
+    "formatLockedHint": "Format is locked after creation to keep template keys consistent.",
+    "snippets": {
+      "searchPlaceholder": "Search snippets…",
+      "empty": "No matching snippets found."
+    },
+    "insert": "Insert",
+    "variables": {
+      "searchPlaceholder": "Search variables…",
+      "empty": "No matching variables found."
+    },
+    "assignedSuccess": "Assigned {{template}} to {{monitor}}.",
+    "assignError": "Failed to assign template to monitor.",
+    "unused": "Unused",
+    "usedByMore": "+{{count}} more",
+    "assignToMonitor": "Assign to monitor",
+    "assignModalTitle": "Assign template to monitor",
+    "assignAction": "Assign",
+    "assignModalDescription": "Choose a monitor to use \\",
+    "assignMonitorPlaceholder": "Select a monitor"
   },
   "settings": {
     "title": "設定",
@@ -2821,9 +3030,12 @@
         "cluster": "主題",
         "members": "陳述",
         "updated": "更新時間",
-        "subscribed": "已納入"
-      }
-    }
+        "subscribed": "已納入",
+        "topic": "Tracked topic"
+      },
+      "trackedTopicsTitle": "Tracked topics"
+    },
+    "notificationsLink": "Notification preferences"
   },
   "documentTitle": "{{name}} | 監視清單",
   "subViews": {

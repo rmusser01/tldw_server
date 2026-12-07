@@ -15,6 +15,12 @@ In-tree callers build a `RagRunConfig` and call `run_rag_pipeline(rcfg)`; `unifi
 - `unified_pipeline.py` - `simple_search(...)`
 - `unified_pipeline.py` - `advanced_search(...)`
 
+## Query classification
+
+When query classification is enabled, greeting-only requests and simple arithmetic bypass retrieval without calling the classifier provider. A punctuated salutation such as “Hi,” is removed before classifying the remaining question with its conversation history. Ambiguous prefixes such as “Hello Kitty” stay in the query.
+
+The classifier accepts JSON booleans and the text values `true` and `false` for each route. A skip decision disables every search route. A malformed provider decision sends the original query to local retrieval only, including when the conversation has history. If the provider is unavailable, the existing keyword heuristics select the routes.
+
 ## Service Module Map
 
 - `database_retrievers.py` - retrieval across media, notes, characters, chats, kanban, and SQL-backed sources

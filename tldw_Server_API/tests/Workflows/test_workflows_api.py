@@ -751,6 +751,37 @@ def test_step_types_includes_acp_stage(client_with_workflows_db: TestClient):
     assert "workspace_group_id" in properties
 
 
+@pytest.mark.parametrize("field", ["user_answers", "answers"])
+def test_catalog_quiz_answers_run_in_saved_workflow(client_with_workflows_db: TestClient, field: str):
+    import jsonschema
+
+    from tldw_Server_API.app.core.Workflows.adapters import registry
+
+    client = client_with_workflows_db
+    catalog = client.get("/api/v1/workflows/step-types").json()
+    schema = next(step["schema"] for step in catalog if step["name"] == "quiz_evaluate")
+    registration = next(step for step in registry.get_catalog()["evaluation"] if step["name"] == "quiz_evaluate")
+    assert schema["properties"] == registration["config_schema"]["properties"]  # nosec B101
+    assert set(schema["properties"]["scoring"]["enum"]) == {"binary", "partial", "weighted"}  # nosec B101
+    step = {
+        "id": "grade",
+        "type": "quiz_evaluate",
+        "config": {
+            "questions": [{"id": "first", "correct_answer": "A"}, {"id": "second", "correct_answer": "B"}],
+            field: "{{ inputs.choices }}",
+            "provide_feedback": True,
+        },
+    }
+    jsonschema.validate(step["config"], schema)
+    saved = client.post("/api/v1/workflows", json={"name": "Quiz", "version": 1, "steps": [step]})
+    assert saved.status_code == 201, saved.text  # nosec B101
+    run = client.post(f"/api/v1/workflows/{saved.json()['id']}/run", json={"inputs": {"choices": ["A", "B"]}})
+    assert run.status_code == 200, run.text  # nosec B101
+    record = _wait_for_run_terminal_data(client, run.json()["run_id"])
+    assert (record["status"], record["outputs"]["score"]) == ("succeeded", 100)  # nosec B101
+    assert [row["feedback"] for row in record["outputs"]["results"]] == ["Correct.", "Correct."]  # nosec B101
+
+
 def test_step_types_includes_deep_research_select_bundle_fields(client_with_workflows_db: TestClient):
     client = client_with_workflows_db
     response = client.get("/api/v1/workflows/step-types")
