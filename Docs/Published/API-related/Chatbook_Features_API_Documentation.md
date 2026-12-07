@@ -577,6 +577,8 @@ Creates structured documents from conversations. Supports multiple document type
 #### 1. Generate Document
 POST `/api/v1/chat/documents/generate`
 
+Both document generation endpoints accept a nonempty conversation ID string (including a UUID) or a positive JSON integer. Strings keep their spelling after surrounding whitespace is trimmed. Send numeric IDs as integers or quoted strings. Boolean and floating-point values, including `1.0`, return HTTP 422. Bulk generation validates every ID before creating any jobs.
+
 Request body (GenerateDocumentRequest):
 ```json
 {
@@ -606,6 +608,10 @@ Response (synchronous):
   "created_at": "2024-01-01T00:00:00Z"
 }
 ```
+
+With `"stream": true`, the response uses server-sent events. Each text event carries one assistant text fragment. Clients should join consecutive fragments in order. Leading spaces and trailing newlines are part of the document. Role, usage and provider completion frames do not contribute text.
+
+A nonblank document appears in conversation history after upstream completion and a successful save. Empty output, a disconnect before completion, and an unsuccessful generation leave history unchanged. A provider refusal emits `llm_policy_refused`. Hitting the output token limit emits `provider_output_limit`, and a finish that still requires a tool result emits `document_incomplete`. A failed save emits `storage_error`. Unified streaming closes with `[DONE]`, including after an error. Classic streaming forwards the explicit completion marker on success and otherwise closes at the end of the iterator or on error.
 
 Response (asynchronous):
 ```json

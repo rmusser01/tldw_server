@@ -1101,6 +1101,7 @@ class UnifiedAuditService:
         self.event_buffer: list[AuditEvent] = []
         self.buffer_lock = asyncio.Lock()
         self._flush_lock = asyncio.Lock()
+        self._accepting_events = True
 
         # Hash chain state for tamper-proofing
         self._last_chain_hash: str = ""
@@ -1116,10 +1117,8 @@ class UnifiedAuditService:
         self._pool_lock = asyncio.Lock()
         self._db_lock = asyncio.Lock()
 
-        # Ad-hoc flush tasks created for high-risk/buffer-full conditions
-        # Tracked so they can be awaited during graceful shutdown
-        self._flush_futures: set[asyncio.Task] = set()
-        self._flush_futures_lock = asyncio.Lock()  # Protects _flush_futures set
+        self._requested_flush_task: Optional[asyncio.Task] = None
+        self._flush_requested = False
 
         # Statistics
         self.stats = {
@@ -1138,7 +1137,16 @@ class UnifiedAuditService:
                 Set to False for one-off/ephemeral usage where the caller will
                 explicitly call `flush()` and `stop()`.
         """
-        self._owner_loop = asyncio.get_running_loop()
+        current_loop = asyncio.get_running_loop()
+        self._owner_loop = current_loop
+        worker = self._requested_flush_task
+        if worker is not None and (worker.done() or self._task_loop(worker) is not current_loop):
+            if not worker.done():
+                with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+                    worker.cancel()
+            self._requested_flush_task = None
+        if self._requested_flush_task is None:
+            self._flush_requested = False
         await self._init_database()
         self._last_chain_hash = await self._load_last_chain_hash()
         # With inline_io, avoid opening a persistent pooled connection to prevent
@@ -1151,6 +1159,7 @@ class UnifiedAuditService:
         # tight loops and starve the event loop.
         if start_background_tasks and not self._inline_io:
             await self.start_background_tasks()
+        self._accepting_events = True
 
     async def _load_last_chain_hash(self) -> str:
         """Resume the tamper-evident chain from the most recently inserted event."""
@@ -1177,9 +1186,10 @@ class UnifiedAuditService:
     @asynccontextmanager
     async def _immediate_write_transaction(self, db: aiosqlite.Connection) -> AsyncGenerator[None, None]:
         """Hold SQLite's writer lock from chain-head read through commit."""
-        await db.execute("BEGIN IMMEDIATE")
         committed = False
         try:
+            # aiosqlite may execute a queued BEGIN even if its awaiter is cancelled.
+            await db.execute("BEGIN IMMEDIATE")
             yield
             await db.commit()
             committed = True
@@ -2081,6 +2091,48 @@ class UnifiedAuditService:
         if not self._replay_task:
             self._replay_task = asyncio.create_task(self._replay_fallback_loop())
 
+    @staticmethod
+    def _task_loop(task: asyncio.Task) -> Optional[asyncio.AbstractEventLoop]:
+        try:
+            return task.get_loop()
+        except _AUDIT_NONCRITICAL_EXCEPTIONS:
+            return None
+
+    async def _drain_requested_flush_task(
+        self,
+        current_loop: Optional[asyncio.AbstractEventLoop] = None,
+        *,
+        cancel: bool = False,
+    ) -> None:
+        """Await or cancel any pending threshold flush worker and clear its state."""
+        if current_loop is None:
+            current_loop = asyncio.get_running_loop()
+        while True:
+            worker = self._requested_flush_task
+            if worker is None:
+                self._flush_requested = False
+                return
+            same_loop = self._task_loop(worker) is current_loop
+            if not worker.done():
+                if cancel or not same_loop:
+                    with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+                        worker.cancel()
+                if same_loop:
+                    try:
+                        await asyncio.gather(worker, return_exceptions=True)
+                    except asyncio.CancelledError:
+                        if cancel:
+                            if self._requested_flush_task is worker:
+                                self._requested_flush_task = None
+                            if self._requested_flush_task is None:
+                                self._flush_requested = False
+                        raise
+            if self._requested_flush_task is worker:
+                self._requested_flush_task = None
+            if self._requested_flush_task is None:
+                self._flush_requested = False
+                return
+
     async def stop(self):
         """Stop background tasks and flush remaining events"""
         current_loop = asyncio.get_running_loop()
@@ -2098,11 +2150,6 @@ class UnifiedAuditService:
         # Enforce same-loop shutdown only when the owner loop is still alive.
         if self._owner_loop and (not owner_closed) and current_loop is not self._owner_loop:
             raise RuntimeError("UnifiedAuditService.stop must run on the owner event loop")
-        def _task_loop(task: asyncio.Task) -> Optional[asyncio.AbstractEventLoop]:
-            try:
-                return task.get_loop()
-            except _AUDIT_NONCRITICAL_EXCEPTIONS:
-                return None
 
         async def _cancel_and_await(task: Optional[asyncio.Task]) -> None:
             if task is None:
@@ -2110,7 +2157,7 @@ class UnifiedAuditService:
             with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
                 task.cancel()
 
-            task_loop = _task_loop(task)
+            task_loop = self._task_loop(task)
             if task_loop is None or task_loop is current_loop:
                 with suppress(asyncio.CancelledError):
                     await task
@@ -2123,27 +2170,7 @@ class UnifiedAuditService:
         await _cancel_and_await(self._replay_task)
         self._replay_task = None
 
-        # Await any outstanding ad-hoc flushes first to avoid contention
-        futures_snapshot: list[asyncio.Task] = []
-        try:
-            async with self._flush_futures_lock:
-                futures_snapshot = list(self._flush_futures)
-                self._flush_futures.clear()
-        except _AUDIT_NONCRITICAL_EXCEPTIONS:
-            futures_snapshot = list(self._flush_futures)
-            self._flush_futures.clear()
-
-        if futures_snapshot:
-            same_loop_futures: list[asyncio.Task] = []
-            for fut in futures_snapshot:
-                fut_loop = _task_loop(fut)
-                if fut_loop is None or fut_loop is current_loop:
-                    same_loop_futures.append(fut)
-                else:
-                    with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
-                        fut.cancel()
-            if same_loop_futures:
-                await asyncio.gather(*same_loop_futures, return_exceptions=True)
+        await self._drain_requested_flush_task(current_loop)
 
         # If the owner loop has been closed, a pooled aiosqlite connection created
         # on that loop may not be usable here. Close and recreate on the current loop
@@ -2157,11 +2184,18 @@ class UnifiedAuditService:
                 self._db_pool = None
 
         try:
-            # Final flush of any remaining buffered events
+            # Finish existing work before sealing admission. Producers may already
+            # have received receipts for events submitted while this write ran.
+            await self.flush(raise_on_failure=True)
+            async with self.buffer_lock:
+                self._accepting_events = False
+            # Drain any late threshold/high-risk worker spawned before sealing.
+            await self._drain_requested_flush_task(current_loop)
             await self.flush(raise_on_failure=True)
         except asyncio.CancelledError:
             raise
         except _AUDIT_NONCRITICAL_EXCEPTIONS as exc:
+            await self._drain_requested_flush_task(current_loop)
             async with self.buffer_lock:
                 remaining = list(self.event_buffer)
             fb_path: Optional[Path] = None
@@ -2187,6 +2221,7 @@ class UnifiedAuditService:
                 detail = f"{detail}; fallback spill failed: {spill_exc}"
             raise AuditShutdownError(detail) from exc
         finally:
+            await self._drain_requested_flush_task(current_loop, cancel=True)
             # Close connection pool deterministically even when shutdown fails.
             if self._db_pool:
                 with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
@@ -2379,6 +2414,8 @@ class UnifiedAuditService:
         # Add to buffer
         should_flush = False
         async with self.buffer_lock:
+            if not self._accepting_events:
+                raise AuditShutdownError("Audit service has stopped accepting events")
             self.event_buffer.append(event)
             self.stats["events_logged"] += 1
             should_flush = len(self.event_buffer) >= self.buffer_size or event.risk_score >= HIGH_RISK_SCORE
@@ -2388,8 +2425,9 @@ class UnifiedAuditService:
             if should_flush:
                 await self.flush()
         elif should_flush:
-            # Task is tracked via _flush_futures in _tracked_flush() for graceful shutdown
-            asyncio.create_task(self._tracked_flush())
+            self._flush_requested = True
+            if self._requested_flush_task is None or self._requested_flush_task.done():
+                self._requested_flush_task = asyncio.create_task(self._drain_requested_flushes())
 
         return event.event_id
 
@@ -2417,22 +2455,11 @@ class UnifiedAuditService:
             metadata={"username": username},
         )
 
-    async def _tracked_flush(self) -> None:
-        """Flush with proper tracking in _flush_futures for graceful shutdown.
-
-        This wrapper ensures the task is added to and removed from the tracking
-        set under the appropriate lock to avoid race conditions.
-        """
-        task = asyncio.current_task()
-        async with self._flush_futures_lock:
-            if task is not None:
-                self._flush_futures.add(task)
-        try:
+    async def _drain_requested_flushes(self) -> None:
+        """Service triggers that arrive before or during a flush using one worker."""
+        while self._flush_requested:
+            self._flush_requested = False
             await self.flush()
-        finally:
-            async with self._flush_futures_lock:
-                if task is not None:
-                    self._flush_futures.discard(task)
 
     async def _fetch_existing_event_ids(
         self,
@@ -2595,37 +2622,25 @@ class UnifiedAuditService:
                 except _AUDIT_NONCRITICAL_EXCEPTIONS:
                     raise
         except asyncio.CancelledError:
-            # Preserve buffered events when cancellation interrupts a flush.
             async with self.buffer_lock:
-                max_buffer = self.buffer_size * 2
-                combined = events + self.event_buffer
-                self.event_buffer = combined[:max_buffer]
+                self.event_buffer[:0] = events
             raise
         except _AUDIT_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Failed to flush audit events: {e}")
             self.stats["flush_failures"] += 1
 
-            # Re-add events to buffer (with limit to prevent memory issues)
             async with self.buffer_lock:
+                self.event_buffer[:0] = events
                 max_buffer = self.buffer_size * 2
-                combined = events + self.event_buffer
-                dropped = max(0, len(combined) - max_buffer)
-                if dropped > 0:
-                    # Persist dropped events to a fallback JSONL queue for durability
+                overflow = self.event_buffer[max_buffer:]
+                if overflow:
                     try:
-                        fb_path = self._fallback_queue_path()
-                        async with _fallback_queue_lock(fb_path):
-                            await asyncio.to_thread(
-                                self._append_events_to_fallback, fb_path, combined[max_buffer:]
-                            )
-                        logger.warning(
-                            f"Audit flush failure: {dropped} events persisted to fallback queue at {fb_path}"
-                        )
-                    except _AUDIT_NONCRITICAL_EXCEPTIONS as _fe:
-                        logger.error(f"Failed to write dropped audit events to fallback queue: {_fe}")
-                else:
-                    logger.warning("Audit flush failure: events re-buffered (no drop)")
-                self.event_buffer = combined[:max_buffer]
+                        fb_path = await self._spill_events_to_fallback(overflow)
+                    except _AUDIT_NONCRITICAL_EXCEPTIONS as spill_error:
+                        logger.error("Audit fallback unavailable; keeping overflow in memory: {}", spill_error)
+                    else:
+                        del self.event_buffer[max_buffer:]
+                        logger.warning("Persisted {} audit events to fallback queue at {}", len(overflow), fb_path)
             if raise_on_failure:
                 raise
             return False
@@ -2641,8 +2656,20 @@ class UnifiedAuditService:
 
     async def _spill_events_to_fallback(self, events: list[AuditEvent]) -> Path:
         fb_path = self._fallback_queue_path()
-        async with _fallback_queue_lock(fb_path):
-            await asyncio.to_thread(self._append_events_to_fallback, fb_path, events)
+
+        async def append_under_lock() -> None:
+            async with _fallback_queue_lock(fb_path):
+                await asyncio.to_thread(self._append_events_to_fallback, fb_path, events)
+
+        # Cancelling the awaiter cannot stop the file-writing thread. Keep the
+        # lock until the append finishes so a replay cannot consume a partial file.
+        writer = asyncio.create_task(append_under_lock())
+        try:
+            await asyncio.shield(writer)
+        except asyncio.CancelledError:
+            with suppress(_AUDIT_NONCRITICAL_EXCEPTIONS):
+                await asyncio.shield(writer)
+            raise
         return fb_path
 
     def _fallback_queue_path(self) -> Path:

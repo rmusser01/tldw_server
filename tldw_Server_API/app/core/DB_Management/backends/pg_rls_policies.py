@@ -36,6 +36,21 @@ def build_quick_ingest_plan_rls_sql() -> list[str]:
     return statements
 
 
+OWNED_EPHEMERAL_COLLECTION_OWNER = "user_id = NULLIF(current_setting('app.current_user_id'::text, true), ''::text)"
+
+
+def build_owned_ephemeral_collections_rls_sql() -> list[str]:
+    """Bind shared PostgreSQL ephemeral collection ownership rows to their authenticated owner."""
+    return [
+        "ALTER TABLE owned_ephemeral_collections ENABLE ROW LEVEL SECURITY;",
+        "ALTER TABLE owned_ephemeral_collections FORCE ROW LEVEL SECURITY;",
+        "DROP POLICY IF EXISTS owned_ephemeral_collections_owner ON owned_ephemeral_collections;",
+        "CREATE POLICY owned_ephemeral_collections_owner ON owned_ephemeral_collections "
+        f"USING ({OWNED_EPHEMERAL_COLLECTION_OWNER}) "
+        f"WITH CHECK ({OWNED_EPHEMERAL_COLLECTION_OWNER});",
+    ]
+
+
 def build_prompt_studio_rls_sql() -> list[str]:
     stmts: list[str] = []
 

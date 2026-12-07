@@ -110,7 +110,7 @@ export const CollectionsPlaygroundPage: React.FC = () => {
           <p className="mt-1 text-sm text-text-muted">
             {t(
               "collections:description",
-              "Save articles, create highlights, manage templates, and import/export your reading list."
+              "Your personal reading library for saved articles, highlights, ad-hoc compilations, and shared output templates."
             )}
           </p>
         </div>

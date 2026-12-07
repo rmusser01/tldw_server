@@ -38,7 +38,8 @@ Related Services/DB
 
 ### Core Flow
 
-- Internal callers submit work through `Scheduler.submit()` or `submit_batch()`. The scheduler validates idempotency, dependency existence, payload shape, and auth context before adding tasks to the safe write buffer.
+- Internal callers submit work through `Scheduler.submit()` or `submit_batch()`. The scheduler validates dependencies, payload shape, and auth context. PostgreSQL commits keyed submissions before returning so concurrent retries receive the stored task ID. Single submissions without a key use the write buffer.
+- PostgreSQL writes each task and its external payload in one transaction. On upgrade it requeues legacy pending rows that have never started and have no worker or lease. Future tasks keep their original schedule.
 - The write buffer persists tasks to the configured backend, then the worker pool leases ready tasks, invokes the registered handler from `base/registry.py`, updates status, and releases or reclaims leases.
 - APScheduler-backed services such as Workflows recurring schedules and Watchlists enqueue task handlers (`workflow_run`, `watchlist_run`) into this core Scheduler; they do not execute workflow business logic themselves.
 - `TaskAuthorizer` and `AuthContext` are part of the task metadata path and guard cancellation or administrative operations.
@@ -56,6 +57,12 @@ Related Services/DB
 - Scheduler is for internal orchestration with dependency handling. Use Jobs for new user-facing background work that needs admin controls, quotas, or queue visibility.
 - Handlers must be idempotent because retries, lease expiry, or process restarts can re-run work after partial progress.
 - Batch submission is the safer path when tasks reference each other because dependency and idempotency validation are evaluated before enqueueing the group.
+
+### Shutdown and cancellation
+
+`Scheduler.stop()` waits for buffered submissions to finish before disconnecting. If a write loses its acknowledgment, the buffer looks up the original task IDs and retries only missing entries. This also applies to emergency backup recovery. A failed final drain keeps the existing three attempts and backup path, then reports the failure. The memory backend retains tasks only for the lifetime of its connection.
+
+`wait_for_task()` returns completed, failed, dead and cancelled tasks. Cancellation becomes visible on the next poll. Missing tasks and elapsed timeouts return `None`.
 
 ### Extension Checklist
 

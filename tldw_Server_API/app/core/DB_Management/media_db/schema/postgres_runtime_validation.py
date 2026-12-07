@@ -17,6 +17,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.schema.features.core_media 
 )
 from tldw_Server_API.app.core.DB_Management.media_db.schema.features.postgres_rls import (
     POSTGRES_CLAIMS_OWNER_TABLES,
+    PostgresPolicy,
     postgres_policy_sets,
 )
 
@@ -406,25 +407,29 @@ def validate_postgres_schema_catalog(db: Any, conn: Any) -> None:
         (list(policies),),
         connection=conn,
     ).rows
-    expected = {(table, name): predicate for table, definitions in policies.items() for name, predicate in definitions}
+    expected = {(table, policy.name): policy for table, definitions in policies.items() for policy in definitions}
     actual = {(row["tablename"], row["policyname"]) for row in rows}
     # Conversation storage shares sync_log and installs this additional owner-only policy.
     conversation_policy = ("sync_log", "sync_log_tenant_isolation")
     if conversation_policy in actual:
-        expected[conversation_policy] = "client_id = current_setting('app.current_user_id', true)"
+        expected[conversation_policy] = PostgresPolicy(
+            conversation_policy[1], "client_id = current_setting('app.current_user_id', true)"
+        )
     if actual != set(expected):
         raise SchemaError("PostgreSQL runtime RLS policy catalog drifted")
     for row in rows:
         table = row["tablename"]
-        predicate = canonical_policy_expression(expected[table, row["policyname"]], table)
+        policy = expected[table, row["policyname"]]
+        using = canonical_policy_expression(policy.using, table)
+        check = using if policy.with_check is None else canonical_policy_expression(policy.with_check, table)
         if (
             row["permissive"] != "PERMISSIVE"
             or row["roles"] != "{public}"
-            or row["cmd"] != "ALL"
+            or row["cmd"] != policy.command
             or not row["qual"]
             or not row["with_check"]
-            or canonical_policy_expression(row["qual"], table) != predicate
-            or canonical_policy_expression(row["with_check"], table) != predicate
+            or canonical_policy_expression(row["qual"], table) != using
+            or canonical_policy_expression(row["with_check"], table) != check
         ):
             raise SchemaError(f"PostgreSQL runtime RLS policy authority drifted for {table}/{row['policyname']}")
     from tldw_Server_API.app.core.DB_Management.media_db.schema.backends.postgres_helpers import (

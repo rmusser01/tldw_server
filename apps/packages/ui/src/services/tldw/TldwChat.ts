@@ -9,6 +9,8 @@ import {
   type ChatResearchContext
 } from "./TldwApiClient"
 import { extractTokenFromChunk } from "@/utils/extract-token-from-chunk"
+import { chatProviderFailureKind } from "@/utils/chat-model-readiness"
+import { extractStreamingChunkError } from "@/utils/streaming-chunks"
 import {
   captureChatRequestDebugSnapshot,
   getLastChatCompletionDebugSnapshot,
@@ -690,6 +692,15 @@ export class TldwChatService {
               await onChunk(chunk);
             }
 
+            // Error frames have no assistant token. Preserve their public code
+            // before text extraction can turn a refused reply into a success.
+            if (chunk?.error) {
+              const frame = extractStreamingChunkError(chunk)
+              if (frame?.code && chatProviderFailureKind({ code: frame.code })) {
+                throw Object.assign(new Error("Chat provider request failed."), { code: frame.code })
+              }
+            }
+
             if (includeReasoning && hasReasoningProgress(chunk)) {
               yield chunk
             } else {
@@ -729,7 +740,7 @@ export class TldwChatService {
         clearStartupTimer()
       }
     } catch (error) {
-      console.warn('Stream completion failed:', readErrorMessage(error))
+      console.warn('Stream completion failed:', chatProviderFailureKind(error, options.apiProvider) || readErrorMessage(error))
       if (isRequestConfigScopeChangedError(error)) throw error
       if (error instanceof ChatStreamTimeoutError) throw error
       if (isAbortLikeError(error)) {

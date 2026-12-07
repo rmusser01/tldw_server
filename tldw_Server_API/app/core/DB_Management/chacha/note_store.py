@@ -905,6 +905,7 @@ class NoteStore:
         note_id: str,
         *,
         conn: sqlite3.Connection | BackendConnectionWrapper | None = None,
+        for_update: bool = False,
     ) -> dict[str, Any] | None:
         params: tuple[Any, ...] = (note_id,)
         query = "SELECT * FROM note_studio_documents WHERE note_id = ?"
@@ -916,6 +917,8 @@ class NoteStore:
             )
             query += " AND owner_user_id=? AND dataset_id=?"
             params = (note_id, owner, dataset)
+        if for_update and self._ctx.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
         if conn is None:
             cursor = self._ctx.execute_query(query, params)
         else:
@@ -928,6 +931,45 @@ class NoteStore:
 
     def get_note_studio_document(self, note_id: str) -> dict[str, Any] | None:
         return self._fetch_note_studio_document_row(note_id)
+
+    def lock_note_studio_document(
+        self,
+        note_id: str,
+        *,
+        conn: sqlite3.Connection | BackendConnectionWrapper,
+        expected_note_version: int | None,
+        expected_content_hash: str | None,
+    ) -> dict[str, Any]:
+        """Lock the companion, then its sidecar, for publication against a live note."""
+        query = "SELECT content, version, deleted FROM notes WHERE id=?"
+        if self._ctx.db.supports_notes_moodboard_studio_v61():
+            owner_clause, owner_params = " AND client_id=?", (str(self._ctx.client_id),)
+        else:
+            owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        query += owner_clause
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
+        note = conn.execute(query, (note_id, *owner_params)).fetchone()
+        if (
+            note is None
+            or note["deleted"]
+            or (expected_note_version is not None and int(note["version"]) != expected_note_version)
+            or (
+                expected_content_hash is not None
+                and self._normalized_text_hash(note["content"]) != expected_content_hash
+            )
+        ):
+            raise ConflictError("Studio companion changed concurrently.", entity="notes", entity_id=note_id)  # noqa: TRY003
+        document = self._fetch_note_studio_document_row(note_id, conn=conn, for_update=True)
+        if document is None or document.get("deleted"):
+            raise ConflictError("Studio document is no longer live.", entity="note_studio_documents", entity_id=note_id)  # noqa: TRY003
+        if document.get("source_diagnostic_code") is not None:
+            raise ConflictError(
+                "Studio legacy data needs repair before generation.",
+                entity="note_studio_documents",
+                entity_id=note_id,
+            )  # noqa: TRY003
+        return document
 
     @staticmethod
     def _notes_note_head(note: dict[str, Any]) -> tuple[int, str]:
@@ -1890,6 +1932,8 @@ class NoteStore:
         diagram_manifest_json: dict[str, Any] | None,
         expected_companion_content_hash: str | None,
         expected_render_version: int | None = None,
+        expected_note_version: int | None = None,
+        expected_sidecar: dict[str, Any] | None = None,
         expected_last_modified: Any | None = None,
         provenance_kind: str = "manual",
         provenance_provider: str | None = None,
@@ -1908,81 +1952,38 @@ class NoteStore:
         )
         now = self._ctx.utc_now_iso()
 
-        query = (
-            "UPDATE note_studio_documents "
-            "SET diagram_manifest_json = ?, last_modified = ? "
-            "WHERE note_id = ? "
-            "AND ((? IS NULL AND companion_content_hash IS NULL) OR companion_content_hash = ?) "
-            "AND (? IS NULL OR render_version = ?) "
-            "AND (? IS NULL OR last_modified = ?)"
-        )
-        params: list[Any] = [
-            diagram_manifest_json_str,
-            now,
-            normalized_note_id,
-            expected_companion_content_hash,
-            expected_companion_content_hash,
-            expected_render_version,
-            expected_render_version,
-            expected_last_modified,
-            expected_last_modified,
-        ]
-
         def _execute(inner_conn: sqlite3.Connection | BackendConnectionWrapper) -> dict[str, Any]:
-            if self._ctx.db.supports_notes_moodboard_studio_v61():
-                owner = str(self._ctx.client_id)
-                dataset = self._ctx.db.resolve_studio_compatibility_dataset_id(
-                    owner_user_id=owner,
-                    conn=inner_conn,
+            current_document = self.lock_note_studio_document(
+                normalized_note_id,
+                conn=inner_conn,
+                expected_note_version=expected_note_version,
+                expected_content_hash=expected_companion_content_hash if expected_note_version is not None else None,
+            )
+            # Versionless historical rows use the exact prior payload and diagram as well.
+            if (
+                current_document.get("companion_content_hash") != expected_companion_content_hash
+                or (
+                    expected_render_version is not None
+                    and current_document["render_version"] != expected_render_version
                 )
-                guard_query = (
-                    "SELECT 1 FROM note_studio_documents "
-                    "WHERE note_id=? AND owner_user_id=? AND dataset_id=?"
+                or (
+                    expected_last_modified is not None
+                    and not self._timestamps_equal(current_document["last_modified"], str(expected_last_modified))
                 )
-                guard_params: list[Any] = [normalized_note_id, owner, dataset]
-                if expected_companion_content_hash is None:
-                    guard_query += " AND companion_content_hash IS NULL"
-                else:
-                    guard_query += " AND companion_content_hash=?"
-                    guard_params.append(expected_companion_content_hash)
-                if expected_render_version is not None:
-                    guard_query += " AND render_version=?"
-                    guard_params.append(expected_render_version)
-                if expected_last_modified is not None:
-                    guard_query += " AND last_modified=?"
-                    guard_params.append(expected_last_modified)
-                if self._ctx.backend_type == BackendType.POSTGRESQL:
-                    guard_query += " FOR UPDATE"
-                prepared_guard, prepared_guard_params = self._ctx.prepare_statement(
-                    guard_query,
-                    tuple(guard_params),
-                )
-                if inner_conn.execute(prepared_guard, prepared_guard_params or ()).fetchone() is None:
-                    current_document = self._fetch_note_studio_document_row(
-                        normalized_note_id,
-                        conn=inner_conn,
+                or (
+                    expected_sidecar is not None
+                    and any(
+                        current_document.get(field) != expected_sidecar.get(field)
+                        for field in ("version", "payload_json", "diagram_manifest_json")
                     )
-                    if not current_document:
-                        raise ConflictError(
-                            "Note studio document not found.",
-                            entity="note_studio_documents",
-                            entity_id=normalized_note_id,
-                        )  # noqa: TRY003
-                    raise ConflictError(
-                        f"Note studio document for note ID '{normalized_note_id}' changed concurrently.",
-                        entity="note_studio_documents",
-                        entity_id=normalized_note_id,
-                    )  # noqa: TRY003
-                current_document = self._fetch_note_studio_document_row(
-                    normalized_note_id,
-                    conn=inner_conn,
                 )
-                if not current_document:
-                    raise ConflictError(
-                        "Note studio document not found.",
-                        entity="note_studio_documents",
-                        entity_id=normalized_note_id,
-                    )  # noqa: TRY003
+            ):
+                raise ConflictError(
+                    "Studio document changed concurrently.",
+                    entity="note_studio_documents",
+                    entity_id=normalized_note_id,
+                )  # noqa: TRY003
+            if self._ctx.db.supports_notes_moodboard_studio_v61():
                 return self._write_note_studio_document(
                     note_id=normalized_note_id,
                     payload_json=current_document["payload_json"],
@@ -2001,22 +2002,16 @@ class NoteStore:
                     upsert=True,
                 )
 
-            prepared_query, prepared_params = self._ctx.prepare_statement(query, tuple(params))
-            cursor = inner_conn.execute(prepared_query, prepared_params or ())
-            if cursor.rowcount == 0:
-                current_document = self._fetch_note_studio_document_row(normalized_note_id, conn=inner_conn)
-                if not current_document:
-                    raise ConflictError(
-                        "Note studio document not found.",
-                        entity="note_studio_documents",
-                        entity_id=normalized_note_id,
-                    )  # noqa: TRY003
+            cursor = inner_conn.execute(
+                "UPDATE note_studio_documents SET diagram_manifest_json=?, last_modified=? WHERE note_id=?",
+                (diagram_manifest_json_str, now, normalized_note_id),
+            )
+            if cursor.rowcount != 1:
                 raise ConflictError(
-                    f"Note studio document for note ID '{normalized_note_id}' changed concurrently.",
+                    "Studio diagram was not updated.",
                     entity="note_studio_documents",
                     entity_id=normalized_note_id,
                 )  # noqa: TRY003
-
             updated_document = self._fetch_note_studio_document_row(normalized_note_id, conn=inner_conn)
             if not updated_document:
                 raise CharactersRAGDBError(

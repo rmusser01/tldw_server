@@ -377,7 +377,7 @@ class _InMemoryRedisCore:
         self._sorted_sets: dict[str, dict[str, float]] = {}
         self._hashes: dict[str, dict[str, str]] = {}
         self._streams: dict[str, list[tuple[str, dict[str, str]]]] = {}
-        self._stream_counters: dict[str, int] = {}
+        self._stream_last_ids: dict[str, tuple[int, int]] = {}
         self._groups: dict[str, set] = {}
         self._group_last_ids: dict[tuple[str, str], str] = {}
         self._expiry: dict[str, float] = {}
@@ -402,7 +402,7 @@ class _InMemoryRedisCore:
         self._sorted_sets.pop(key, None)
         self._hashes.pop(key, None)
         self._streams.pop(key, None)
-        self._stream_counters.pop(key, None)
+        self._stream_last_ids.pop(key, None)
         self._groups.pop(key, None)
         self._expiry.pop(key, None)
 
@@ -416,26 +416,14 @@ class _InMemoryRedisCore:
         for key in [k for k, expires_at in self._expiry.items() if expires_at <= now]:
             self._delete_internal(key)
 
-    def _stream_id_tuple(self, entry_id: str) -> tuple[int, int]:
-        if entry_id in ("-", None):
+    @staticmethod
+    def _stream_id_tuple(entry_id: str, default_seq: int = 0) -> tuple[int, int]:
+        if entry_id == "-":
             return (0, 0)
         if entry_id == "+":
-            return (2**63 - 1, 2**63 - 1)
-        text = str(entry_id)
-        if text == "0":
-            return (0, 0)
-        parts = text.split("-", 1)
-        try:
-            ts = int(parts[0])
-        except (TypeError, ValueError):
-            ts = 0
-        seq = 0
-        if len(parts) > 1:
-            try:
-                seq = int(parts[1])
-            except (TypeError, ValueError):
-                seq = 0
-        return (ts, seq)
+            return (2**64 - 1, 2**64 - 1)
+        milliseconds, sep, sequence = str(entry_id).partition("-")
+        return int(milliseconds), int(sequence) if sep else default_seq
 
     def _stream_id_gt(self, entry_id: str, other_id: str) -> bool:
         return self._stream_id_tuple(entry_id) > self._stream_id_tuple(other_id)
@@ -448,11 +436,35 @@ class _InMemoryRedisCore:
 
     def xadd(self, name: str, fields: dict[str, Any]) -> str:
         stream = self._streams.setdefault(name, [])
-        counter = self._stream_counters.get(name, 0) + 1
-        self._stream_counters[name] = counter
-        entry_id = f"{int(self._now() * 1000)}-{counter}"
+        last_ms, last_seq = self._stream_last_ids.get(name, (0, 0))
+        now_ms = int(self._now() * 1000)
+        ms, seq = (now_ms, 0) if now_ms > last_ms else (last_ms, last_seq + 1)
+        self._stream_last_ids[name] = (ms, seq)
+        entry_id = f"{ms}-{seq}"
         stream.append((entry_id, {str(k): str(v) for k, v in fields.items()}))
         return entry_id
+
+    def _stream_range(
+        self, name: str, minimum: str | None, maximum: str | None, count: int | None, reverse: bool
+    ) -> list[tuple[str, dict[str, str]]]:
+        lower = "-" if minimum is None else str(minimum)
+        upper = "+" if maximum is None else str(maximum)
+        lower_id = self._stream_id_tuple(lower.removeprefix("("))
+        upper_id = self._stream_id_tuple(upper.removeprefix("("), default_seq=2**64 - 1)
+        entries = self._streams.get(name, [])
+        result = []
+        for entry_id, data in reversed(entries) if reverse else entries:
+            if count is not None and len(result) >= count:
+                break
+            numeric_id = self._stream_id_tuple(entry_id)
+            if not lower_id <= numeric_id <= upper_id:
+                continue
+            if (numeric_id == lower_id and lower.startswith("(")) or (
+                numeric_id == upper_id and upper.startswith("(")
+            ):
+                continue
+            result.append((entry_id, dict(data)))
+        return result
 
     def xrange(
         self,
@@ -464,17 +476,7 @@ class _InMemoryRedisCore:
     ) -> list[tuple[str, dict[str, str]]]:
         minimum = kwargs.get("minimum", min)
         maximum = kwargs.get("maximum", max)
-        stream = list(self._streams.get(name, []))
-        if minimum not in ("-", None) or maximum not in ("+", None):
-            def _within(entry_id: str) -> bool:
-                ts = entry_id.split("-", 1)[0]
-                if minimum not in ("-", None) and ts < str(minimum):
-                    return False
-                return not (maximum not in ("+", None) and ts > str(maximum))
-            stream = [item for item in stream if _within(item[0])]
-        if count is not None and count >= 0:
-            stream = stream[:count]
-        return [(entry_id, dict(data)) for entry_id, data in stream]
+        return self._stream_range(name, minimum, maximum, count, reverse=False)
 
     def xrevrange(
         self,
@@ -486,18 +488,7 @@ class _InMemoryRedisCore:
     ) -> list[tuple[str, dict[str, str]]]:
         maximum = kwargs.get("maximum", max)
         minimum = kwargs.get("minimum", min)
-        stream = list(self._streams.get(name, []))
-        stream.reverse()
-        if minimum not in ("-", None) or maximum not in ("+", None):
-            def _within(entry_id: str) -> bool:
-                ts = entry_id.split("-", 1)[0]
-                if maximum not in ("+", None) and ts > str(maximum):
-                    return False
-                return not (minimum not in ("-", None) and ts < str(minimum))
-            stream = [item for item in stream if _within(item[0])]
-        if count is not None and count >= 0:
-            stream = stream[:count]
-        return [(entry_id, dict(data)) for entry_id, data in stream]
+        return self._stream_range(name, minimum, maximum, count, reverse=True)
 
     def xdel(self, name: str, entry_id: str) -> int:
         stream = self._streams.get(name, [])
@@ -734,13 +725,10 @@ class _InMemoryRedisCore:
     def scan(self, cursor: int, match: str | None, count: int | None) -> tuple[int, list[str]]:
         self._purge_expired()
         keys = set(self._strings.keys()) | set(self._sets.keys()) | set(self._sorted_sets.keys()) | set(self._hashes.keys()) | set(self._streams.keys())
-        if match:
-            pattern = match
-            keys = {k for k in keys if fnmatch.fnmatch(k, pattern)}
-        result = sorted(keys)
-        if count is not None and count >= 0:
-            result = result[:count]
-        return 0, result
+        if match is not None:
+            keys = {k for k in keys if fnmatch.fnmatchcase(k, match)}
+        # COUNT is a hint. A complete snapshot allows callers to delete keys as they scan.
+        return 0, sorted(keys)
 
     def keys(self, pattern: str) -> list[str]:
         _, result = self.scan(0, match=pattern, count=None)
@@ -808,7 +796,10 @@ class InMemoryAsyncRedis:
 
     def __init__(self, decode_responses: bool = True):
         self._core = _InMemoryRedisCore(decode_responses=decode_responses)
-        self._lock = asyncio.Lock()
+        # The cached client can serve multiple event loops. Each core operation is
+        # synchronous, and a blocked group read releases the lock before it awaits.
+        self._lock = threading.Lock()
+        self._stream_waiters: dict[asyncio.Event, tuple[asyncio.AbstractEventLoop, set[str]]] = {}
 
     async def ping(self):
         return self._core.ping()
@@ -817,27 +808,33 @@ class InMemoryAsyncRedis:
         self._core.close()
 
     async def xlen(self, name: str) -> int:
-        async with self._lock:
+        with self._lock:
             return self._core.xlen(name)
 
     async def xadd(self, name: str, fields: dict[str, Any]):
-        async with self._lock:
-            return self._core.xadd(name, fields)
+        with self._lock:
+            entry_id = self._core.xadd(name, fields)
+            for event, (loop, streams) in list(self._stream_waiters.items()):
+                if name in streams:
+                    del self._stream_waiters[event]
+                    with contextlib.suppress(RuntimeError):
+                        loop.call_soon_threadsafe(event.set)
+            return entry_id
 
     async def xrange(self, name: str, *args, **kwargs):
-        async with self._lock:
+        with self._lock:
             return self._core.xrange(name, *args, **kwargs)
 
     async def xrevrange(self, name: str, *args, **kwargs):
-        async with self._lock:
+        with self._lock:
             return self._core.xrevrange(name, *args, **kwargs)
 
     async def xdel(self, name: str, entry_id: str) -> int:
-        async with self._lock:
+        with self._lock:
             return self._core.xdel(name, entry_id)
 
     async def xgroup_create(self, name: str, group: str, id: str = "0") -> None:
-        async with self._lock:
+        with self._lock:
             self._core.xgroup_create(name, group, id)
 
     async def xreadgroup(
@@ -849,130 +846,141 @@ class InMemoryAsyncRedis:
         block: int | None = None,
         noack: bool = False,
     ):
-        async with self._lock:
-            return self._core.xreadgroup(
-                groupname,
-                consumername,
-                streams,
-                count=count,
-                block=block,
-                noack=noack,
-            )
+        watched = {name for name, start_id in streams.items() if start_id == ">"}
+        if block is not None and block < 0:
+            raise ValueError("BLOCK requires a nonnegative timeout")
+        loop = asyncio.get_running_loop()
+        event = asyncio.Event()
+        try:
+            async with asyncio.timeout(block / 1000 if block else None):
+                while True:
+                    with self._lock:
+                        result = self._core.xreadgroup(groupname, consumername, streams, count=count, noack=noack)
+                        if result or block is None or not watched:
+                            return result
+                        event.clear()
+                        self._stream_waiters[event] = (loop, watched)
+                    await event.wait()
+        except TimeoutError:
+            return []
+        finally:
+            with self._lock:
+                self._stream_waiters.pop(event, None)
 
     async def sadd(self, key: str, member: str) -> int:
-        async with self._lock:
+        with self._lock:
             return self._core.sadd(key, member)
 
     async def srem(self, key: str, member: str) -> int:
-        async with self._lock:
+        with self._lock:
             return self._core.srem(key, member)
 
     async def smembers(self, key: str):
-        async with self._lock:
+        with self._lock:
             return self._core.smembers(key)
 
     async def zadd(self, key: str, mapping: dict[str, float]) -> None:
-        async with self._lock:
+        with self._lock:
             self._core.zadd(key, mapping)
 
     async def zrem(self, key: str, member: str) -> int:
-        async with self._lock:
+        with self._lock:
             return self._core.zrem(key, member)
 
     async def zremrangebyscore(self, key: str, minimum: float, maximum: float) -> int:
-        async with self._lock:
+        with self._lock:
             return self._core.zremrangebyscore(key, float(minimum), float(maximum))
 
     async def zcard(self, key: str) -> int:
-        async with self._lock:
+        with self._lock:
             return self._core.zcard(key)
 
     async def zrange(self, key: str, start: int, stop: int) -> list[str]:
-        async with self._lock:
+        with self._lock:
             return self._core.zrange(key, start, stop)
 
     async def zscore(self, key: str, member: str) -> float | None:
-        async with self._lock:
+        with self._lock:
             return self._core.zscore(key, member)
 
     async def zincrby(self, key: str, amount: float, member: str) -> float:
-        async with self._lock:
+        with self._lock:
             return self._core.zincrby(key, amount, member)
 
     async def hset(self, key: str, mapping: dict[str, Any]) -> int:
-        async with self._lock:
+        with self._lock:
             return self._core.hset(key, mapping)
 
     async def hgetall(self, key: str) -> dict[str, str]:
-        async with self._lock:
+        with self._lock:
             return self._core.hgetall(key)
 
     async def hget(self, key: str, field: str) -> str | None:
-        async with self._lock:
+        with self._lock:
             return self._core.hget(key, field)
 
     async def hincrby(self, key: str, field: str, amount: int = 1) -> int:
-        async with self._lock:
+        with self._lock:
             return self._core.hincrby(key, field, amount)
 
     async def set(self, key: str, value: Any, ex: int | None = None) -> None:
-        async with self._lock:
+        with self._lock:
             self._core.set(key, value, ex=ex)
 
     async def setex(self, key: str, seconds: int, value: Any) -> None:
-        async with self._lock:
+        with self._lock:
             self._core.setex(key, seconds, value)
 
     async def get(self, key: str) -> str | None:
-        async with self._lock:
+        with self._lock:
             return self._core.get(key)
 
     async def delete(self, *keys: str) -> int:
-        async with self._lock:
+        with self._lock:
             return self._core.delete(*keys)
 
     async def expire(self, key: str, seconds: int) -> None:
-        async with self._lock:
+        with self._lock:
             self._core.expire(key, seconds)
 
     async def ttl(self, key: str) -> int:
-        async with self._lock:
+        with self._lock:
             return self._core.ttl(key)
 
     async def incr(self, key: str) -> int:
-        async with self._lock:
+        with self._lock:
             return self._core.incr(key)
 
     async def incrby(self, key: str, amount: int) -> int:
-        async with self._lock:
+        with self._lock:
             return self._core.incrby(key, amount)
 
     async def scan(self, cursor: int = 0, match: str | None = None, count: int | None = None):
-        async with self._lock:
+        with self._lock:
             return self._core.scan(cursor, match, count)
 
     async def keys(self, pattern: str) -> list[str]:
-        async with self._lock:
+        with self._lock:
             return self._core.keys(pattern)
 
     async def dbsize(self) -> int:
-        async with self._lock:
+        with self._lock:
             return self._core.dbsize()
 
     async def info(self, section: str | None = None) -> dict[str, Any]:
-        async with self._lock:
+        with self._lock:
             return self._core.info(section)
 
     async def script_load(self, script: str) -> str:
-        async with self._lock:
+        with self._lock:
             return self._core.script_load(script)
 
     async def evalsha(self, sha: str, num_keys: int, *args) -> list[Any]:
-        async with self._lock:
+        with self._lock:
             return self._core.evalsha(sha, num_keys, *args)
 
     async def eval(self, script: str, num_keys: int, *args) -> list[Any]:
-        async with self._lock:
+        with self._lock:
             return self._core.eval(script, num_keys, *args)
 
     def pipeline(self):

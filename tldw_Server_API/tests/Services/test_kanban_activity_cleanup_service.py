@@ -40,7 +40,7 @@ def test_enumerate_user_ids_base_dir_failure_log_is_sanitized(
     monkeypatch.setattr(service, "logger", logger)
     monkeypatch.setattr(
         service.DatabasePaths,
-        "get_user_db_base_dir",
+        "resolve_user_db_base_dir",
         lambda: (_ for _ in ()).throw(RuntimeError("secret /tmp/kanban-base sk-live-base")),
     )
 
