@@ -155,9 +155,12 @@ def _validate_optional_str(
     field: str,
     *,
     max_len: int | None = None,
+    allow_none: bool = True,
 ) -> str | None:
     if value is None:
-        return None
+        if allow_none:
+            return None
+        raise ValueError(f"{field} must be a string")
     if not isinstance(value, str):
         raise ValueError(f"{field} must be a string")
     if max_len is not None and len(value) > max_len:
@@ -357,7 +360,7 @@ class WatchlistsModule(BaseModule):
                 properties={
                     "group_id": {"type": "integer", "minimum": 1},
                     "name": {"type": "string", "minLength": 1, "maxLength": 200},
-                    "description": {"type": ["string", "null"]},
+                    "description": {"type": "string", "maxLength": 5000},
                     "parent_group_id": {"type": ["integer", "null"], "minimum": 1},
                 },
                 required=["group_id"],
@@ -508,7 +511,12 @@ class WatchlistsModule(BaseModule):
         if "name" in arguments:
             _validate_non_empty_str(arguments["name"], "name", max_len=200)
         if "description" in arguments:
-            _validate_optional_str(arguments["description"], "description")
+            _validate_optional_str(
+                arguments["description"],
+                "description",
+                max_len=5000,
+                allow_none=False,
+            )
         if arguments.get("parent_group_id") is not None:
             _validate_positive_int(arguments["parent_group_id"], "parent_group_id")
 
@@ -724,8 +732,14 @@ class WatchlistsModule(BaseModule):
         context: Any,
         operation: Callable[[WatchlistsDatabase], T],
     ) -> T:
-        db, owns_backend = self._open_db(context)
+        db: WatchlistsDatabase | None = None
+        owns_backend = False
         try:
+            try:
+                db, owns_backend = self._open_db(context)
+            except (_DatabaseError, RuntimeError) as exc:
+                logger.debug("Failed to open Watchlists DB: {}", type(exc).__name__)
+                raise ValueError("watchlists_storage_unavailable") from None
             return operation(db)
         except SourceValidationError as exc:
             raise ValueError(str(exc)) from None
@@ -737,7 +751,8 @@ class WatchlistsModule(BaseModule):
             logger.debug("Watchlists database error: {}", type(exc).__name__)
             raise ValueError("watchlists_database_error") from None
         finally:
-            self._close_db(db, owns_backend)
+            if db is not None:
+                self._close_db(db, owns_backend)
 
     # ------------------------------------------------------------------
     # Serialization & pagination helpers

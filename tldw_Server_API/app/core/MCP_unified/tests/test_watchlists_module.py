@@ -75,6 +75,10 @@ async def test_watchlists_module_lifecycle_health_and_tool_metadata() -> None:
 
     assert by_name["watchlists.groups.delete"]["metadata"].get("destructiveHint") is True
     assert by_name["watchlists.delete"]["metadata"].get("destructiveHint") is not True
+    assert by_name["watchlists.groups.update"]["inputSchema"]["properties"]["description"] == {
+        "type": "string",
+        "maxLength": 5000,
+    }
 
     await mod.on_shutdown()
 
@@ -452,6 +456,8 @@ def test_watchlists_validate_tool_arguments_rejects_invalid_inputs() -> None:
 
     # Explicit clearing of parent_group_id=None is valid on groups.update; bad values rejected
     mod.validate_tool_arguments("watchlists.groups.update", {"group_id": 1, "parent_group_id": None})
+    with pytest.raises(ValueError, match="description"):
+        mod.validate_tool_arguments("watchlists.groups.update", {"group_id": 1, "description": None})
     for bad_pid in (0, -2, True, "1"):
         with pytest.raises(ValueError, match="parent_group_id"):
             mod.validate_tool_arguments("watchlists.groups.create", {"name": "G", "parent_group_id": bad_pid})
@@ -547,3 +553,41 @@ def test_open_and_close_db_sqlite_and_postgres_lifecycle(
     assert pg_db2 is fake_pg_db
     assert pg_owns2 is False
     fake_pg_db.ensure_schema_once.assert_called_once_with()
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_open_db_errors_are_sanitized_without_leaking_backend_details(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+
+    mod = WatchlistsModule(ModuleConfig(name="watchlists"))
+    ctx = _ctx(tmp_path, "1")
+    close_calls: list[tuple[object, bool]] = []
+    monkeypatch.setattr(mod, "_close_db", lambda db, owns: close_calls.append((db, owns)))
+
+    def _raise_db_error(*_args, **_kwargs):
+        raise DatabaseError("unable to open sqlite file at /secret/internal/path.db")
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.MCP_unified.modules.implementations.watchlists_module.WatchlistsDatabase",
+        _raise_db_error,
+    )
+    with pytest.raises(ValueError, match="^watchlists_storage_unavailable$") as db_exc:
+        await mod.execute_tool("watchlists.list", {}, ctx)
+    assert "/secret/internal/path.db" not in str(db_exc.value)
+    assert close_calls == []
+
+    def _raise_runtime_error(_uid):
+        raise RuntimeError("PostgreSQL content backend DSN postgres://user:pass@host/db not initialized")
+
+    monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "postgresql")
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.MCP_unified.modules.implementations.watchlists_module.WatchlistsDatabase",
+        SimpleNamespace(for_user=_raise_runtime_error),
+    )
+    with pytest.raises(ValueError, match="^watchlists_storage_unavailable$") as rt_exc:
+        await mod.execute_tool("watchlists.list", {}, ctx)
+    assert "postgres://" not in str(rt_exc.value)
+    assert close_calls == []
