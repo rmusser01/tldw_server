@@ -92,7 +92,6 @@ from tldw_Server_API.app.core.Prompt_Management.structured_prompts.single_text_r
     render_single_text_recipe_template,
 )
 from tldw_Server_API.app.core.testing import env_flag_enabled
-from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 
 from .llm_providers import get_configured_providers
 import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
@@ -1554,27 +1553,11 @@ async def bulk_update_prompt_keywords(
     updated = 0
     failed_ids: list[int] = []
 
-    def _normalize_for_compare(value: str) -> str:
-        try:
-            return normalize_keyword_identity(db._normalize_keyword(value))
-        except (AttributeError, TypeError, ValueError):
-            return normalize_keyword_identity(str(value))
-
-    remove_set = {
-        _normalize_for_compare(k)
-        for k in payload.remove_keywords
-        if isinstance(k, str) and k.strip()
-    }
-
     # Batched existence check: one IN query over ids (no full prompt fetches),
     # resolved in the DB layer so a soft-deleted prompt counts as absent.
     prompt_ids = [int(pid) for pid in payload.prompt_ids]
     try:
         existing_ids = db.fetch_existing_prompt_ids(prompt_ids)
-        keywords_map = db.fetch_keywords_for_prompts(
-            [pid for pid in prompt_ids if pid in existing_ids],
-            include_deleted=False,
-        )
     except (InputError, DatabaseError) as e:
         logger.warning(f"Bulk keyword update existence check failed: {e}")
         return schemas.PromptBulkKeywordsResponse(
@@ -1588,21 +1571,7 @@ async def bulk_update_prompt_keywords(
             if prompt_id not in existing_ids:
                 failed_ids.append(prompt_id)
                 continue
-            current_keywords = keywords_map.get(prompt_id, [])
-            filtered = [
-                k for k in current_keywords
-                if _normalize_for_compare(k) not in remove_set
-            ]
-            existing_norms = {_normalize_for_compare(k) for k in filtered}
-            for kw in payload.add_keywords:
-                if not isinstance(kw, str) or not kw.strip():
-                    continue
-                normalized_kw = db._normalize_keyword(kw)
-                norm_key = _normalize_for_compare(normalized_kw)
-                if norm_key not in existing_norms:
-                    filtered.append(normalized_kw)
-                    existing_norms.add(norm_key)
-            db.update_keywords_for_prompt(prompt_id, filtered)
+            db.update_keywords_for_prompt(prompt_id, payload.add_keywords, remove_keywords=payload.remove_keywords)
             updated += 1
         except (InputError, DatabaseError) as e:
             logger.warning(f"Bulk keyword update failed for prompt {prompt_id}: {e}")

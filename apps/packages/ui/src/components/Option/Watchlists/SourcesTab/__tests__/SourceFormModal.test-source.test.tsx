@@ -96,6 +96,14 @@ vi.mock("antd", () => {
         {children}
       </button>
     ),
+    Switch: ({ checked, onChange, ...rest }: any) => (
+      <input
+        type="checkbox"
+        checked={Boolean(checked)}
+        onChange={(e) => onChange?.(e.target.checked)}
+        {...rest}
+      />
+    ),
     Alert: ({ title, message, description, action }: any) => (
       <div>
         <span>{title ?? message}</span>
@@ -113,6 +121,7 @@ vi.mock("antd", () => {
 })
 
 vi.mock("@/services/watchlists", () => ({
+  fetchWatchlistGroups: vi.fn().mockResolvedValue({ items: [], total: 0 }),
   testWatchlistSource: (...args: unknown[]) => mocks.testWatchlistSource(...args),
   testWatchlistSourceDraft: (...args: unknown[]) => mocks.testWatchlistSourceDraft(...args)
 }))

@@ -61,6 +61,42 @@ def client_with_overrides(monkeypatch, auth_headers):
         fastapi_app.dependency_overrides.clear()
 
 
+def test_ieee_references_number_sources_while_inline_markers_identify_chunks(client_with_overrides, monkeypatch):
+    from tldw_Server_API.app.api.v1.endpoints import rag_unified
+    from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline
+    from tldw_Server_API.app.core.RAG.rag_service.types import Document
+
+    documents = [
+        Document(id=chunk, source_document_id=source, content=f"Evidence from {chunk}.",
+                 score=1 - i / 10, metadata={"title": source.title()})
+        for i, (chunk, source) in enumerate([
+            ("map-2", "atlas"), ("book-1", "handbook"), ("map-7", "atlas"), ("letter-3", "archive")
+        ])
+    ]
+
+    class Retriever:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def retrieve(self, *args, **kwargs):
+            return documents
+
+    monkeypatch.setattr(rag_unified, "MultiDatabaseRetriever", Retriever)
+    monkeypatch.setattr(unified_pipeline, "MultiDatabaseRetriever", Retriever)
+    response = client_with_overrides.post("/api/v1/rag/search", json={
+        "query": "evidence", "sources": ["media_db"], "search_mode": "fts", "top_k": 4,
+        "enable_cache": False, "enable_citations": True, "citation_style": "ieee",
+        "enable_chunk_citations": True, "enable_evidence_chains": False,
+        "enable_generation": False, "enable_query_classification": False,
+        "enable_pre_retrieval_clarification": False, "enable_reranking": False,
+    })
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["academic_citations"] == ['[1] "Atlas".', '[2] "Handbook".', '[3] "Archive".']
+    assert result["metadata"]["citation_map"] == {"atlas": ["map-2", "map-7"], "handbook": ["book-1"], "archive": ["letter-3"]}
+    assert result["metadata"]["inline_citations"] == {"[1]": "map-2", "[2]": "book-1", "[3]": "map-7", "[4]": "letter-3"}
+
+
 def test_rag_search_doc_researcher_flags(client_with_overrides, monkeypatch):
     import tldw_Server_API.app.api.v1.endpoints.rag_unified as rag_ep
     from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import UnifiedSearchResult

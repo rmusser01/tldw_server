@@ -45,7 +45,7 @@ class _ExplodingPipelineDB:
     def delete_pipeline_preset(self, *_args: object, **_kwargs: object) -> None:
         self._raise()
 
-    def list_expired_ephemeral_collections(self) -> None:
+    def list_expired_ephemeral_collections(self, *, user_id) -> None:
         self._raise()
 
 
@@ -55,10 +55,10 @@ class _ExplodingPipelineService:
 
 
 class _CleanupItemDB:
-    def list_expired_ephemeral_collections(self) -> list[str]:
+    def list_expired_ephemeral_collections(self, *, user_id) -> list[str]:
         return ["expired_collection_secret"]
 
-    def mark_ephemeral_deleted(self, _name: str) -> None:
+    def mark_ephemeral_deleted(self, _name: str, *, user_id) -> None:
         raise AssertionError("failed delete should not be marked")
 
 

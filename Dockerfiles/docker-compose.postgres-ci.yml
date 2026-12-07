@@ -14,7 +14,7 @@ services:
       timeout: 5s
       retries: 5
     volumes:
-      - postgres_data_ci:/var/lib/postgresql/data
+      - postgres_data_ci:/var/lib/postgresql
 
 volumes:
   postgres_data_ci:

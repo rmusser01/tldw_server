@@ -11,6 +11,7 @@ from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError, ConflictError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 
+from .actions import remap_unicode_snapshot_selection
 from .flashcard_adapter import build_flashcard_suggestion_context, extract_flashcard_suggestion_evidence
 from .jobs import (
     STUDY_SUGGESTIONS_DOMAIN,
@@ -549,6 +550,11 @@ def refresh_snapshot_for_anchor(
 
     _ = principal
     service, activity_type, payload = _build_snapshot_payload(note_db, anchor_type, int(anchor_id))
+    selection = None
+    if refreshed_from_snapshot_id is not None:
+        parent = note_db.flashcard_store.get_suggestion_snapshot(refreshed_from_snapshot_id)
+        if parent is not None:
+            selection = remap_unicode_snapshot_selection(parent, {"payload_json": payload})
     return note_db.flashcard_store.create_suggestion_snapshot(
         service=service,
         activity_type=activity_type,
@@ -556,6 +562,7 @@ def refresh_snapshot_for_anchor(
         anchor_id=int(anchor_id),
         suggestion_type="study_suggestions",
         payload_json=payload,
+        user_selection_json=selection,
         refreshed_from_snapshot_id=refreshed_from_snapshot_id,
     )
 
