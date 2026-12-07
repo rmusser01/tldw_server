@@ -164,3 +164,135 @@ async def test_connector_provider_calls_run_without_the_write_lock(connectors_ct
         (added.status_code, webhook),
     ]
     assert (steps, held) == ([(200, 1), (200, []), (200, "pending")], [False, False, False])
+
+
+async def test_connector_webhook_queues_once_and_deduplicates_replay(connectors_ctx) -> None:
+    """POST /connectors/providers/drive/webhook records the receipt, queues one job, and deduplicates replay."""
+    from tldw_Server_API.app.core.External_Sources import connectors_service
+
+    c = connectors_ctx
+    client = c.ctx.client
+    pool = await get_db_pool()
+    async with pool.transaction() as db:
+        await connectors_service.upsert_source_sync_state(
+            db,
+            source_id=c.drive_src,
+            sync_mode="hybrid",
+            webhook_status="active",
+            webhook_subscription_id="drive-chan-1",
+            webhook_metadata={"token": "drive-webhook-secret"},
+        )
+
+    webhook_headers = {
+        "X-Goog-Channel-Id": "drive-chan-1",
+        "X-Goog-Channel-Token": "drive-webhook-secret",
+        "X-Goog-Message-Number": "1",
+        "X-Goog-Resource-State": "change",
+        "X-Goog-Resource-Id": "res-1",
+    }
+
+    first = client.post("/api/v1/connectors/providers/drive/webhook", headers=webhook_headers)
+    first_body = first.json()
+    first_job_id = await _active_job_id(c.drive_src)
+    receipts_after_first = await _stored(
+        "SELECT COUNT(*) FROM external_webhook_receipts WHERE provider = ? AND source_id = ?",
+        "drive",
+        c.drive_src,
+    )
+    jobs_after_first = JobManager().count_jobs(domain="connectors", owner_user_id=str(c.ctx.alice_id))
+
+    replay = client.post("/api/v1/connectors/providers/drive/webhook", headers=webhook_headers)
+    replay_body = replay.json()
+    receipts_after_replay = await _stored(
+        "SELECT COUNT(*) FROM external_webhook_receipts WHERE provider = ? AND source_id = ?",
+        "drive",
+        c.drive_src,
+    )
+    jobs_after_replay = JobManager().count_jobs(domain="connectors", owner_user_id=str(c.ctx.alice_id))
+
+    assert first.status_code == 202
+    assert first_body["status"] == "queued"
+    assert first_body["queued_jobs"] == 1
+    assert first_body["source_ids"] == [c.drive_src]
+    assert first_job_id is not None
+    assert (receipts_after_first, jobs_after_first) == (1, 1)
+
+    assert replay.status_code == 202
+    assert replay_body["status"] == "duplicate"
+    assert replay_body["queued_jobs"] == 0
+    assert replay_body["duplicate_notifications"] == 1
+    assert await _active_job_id(c.drive_src) == first_job_id
+    assert (receipts_after_replay, jobs_after_replay) == (1, 1)
+
+
+async def test_connector_oauth_callback_runs_without_the_write_lock(connectors_ctx, monkeypatch) -> None:
+    """GET /connectors/providers/drive/callback exchanges the code with no write lock held, consumes state, and saves the account."""
+    from tldw_Server_API.app.api.v1.endpoints import connectors as connectors_ep
+
+    c = connectors_ctx
+    client = c.ctx.client
+    headers = bearer(c.tokens)
+    held: list[bool] = []
+    monkeypatch.setenv("ORG_CONNECTORS_ACCOUNT_LINKING_ROLE", "member")
+
+    class _FakeDriveConn:
+        name = "drive"
+        redirect_base = "https://app.example.com"
+
+        def authorize_url(self, state=None, scopes=None, redirect_path=None):
+            return "https://provider.example/authorize"
+
+        async def exchange_code(self, code, redirect_uri):
+            held.append(holds_write_transaction())
+            return {
+                "access_token": "cb-access",
+                "refresh_token": "cb-refresh",
+                "display_name": "Linked Drive",
+            }
+
+    class _FakeUserInfoResp:
+        status_code = 200
+
+        def json(self) -> dict[str, Any]:
+            return {"email": "linked-alice@example.com"}
+
+        async def aclose(self) -> None:
+            return None
+
+    async def _fake_afetch(*args, **kwargs):
+        held.append(holds_write_transaction())
+        return _FakeUserInfoResp()
+
+    monkeypatch.setattr("tldw_Server_API.app.core.External_Sources.get_connector_by_name", lambda provider: _FakeDriveConn())
+    monkeypatch.setattr(connectors_ep._http_client, "afetch", _fake_afetch)
+
+    authorize = client.post("/api/v1/connectors/providers/drive/authorize", headers=headers)
+    assert authorize.status_code == 200
+    state = authorize.json()["state"]
+
+    callback = client.get(
+        "/api/v1/connectors/providers/drive/callback",
+        params={"code": "auth-code-1", "state": state},
+        headers=headers,
+    )
+    assert callback.status_code == 200
+    body = callback.json()
+    remaining_states = await _stored(
+        "SELECT COUNT(*) FROM external_oauth_state WHERE user_id = ? AND provider = ? AND state = ?",
+        c.ctx.alice_id,
+        "drive",
+        state,
+    )
+    saved_email = await _stored(
+        "SELECT email FROM external_accounts WHERE id = ? AND user_id = ?",
+        body["id"],
+        c.ctx.alice_id,
+    )
+
+    assert held == [False, False]
+    assert remaining_states == 0
+    assert body["provider"] == "drive"
+    assert body["display_name"] == "Linked Drive"
+    assert body["email"] == "linked-alice@example.com"
+    assert body["connected"] is True
+    assert saved_email == "linked-alice@example.com"

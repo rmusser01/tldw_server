@@ -22,7 +22,9 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_auth_mail_write_lock_sqlite import
 from tldw_Server_API.tests.AuthNZ_SQLite.test_connector_routes_write_lock_sqlite import (  # noqa: F401 - collected here
     connectors_ctx,
     test_connector_jobs_are_queued_and_the_key_use_recorded,
+    test_connector_oauth_callback_runs_without_the_write_lock,
     test_connector_provider_calls_run_without_the_write_lock,
+    test_connector_webhook_queues_once_and_deduplicates_replay,
 )
 from tldw_Server_API.tests.AuthNZ_SQLite.test_invite_redeem_sqlite import (  # noqa: F401 - collected here
     test_invite_redeem_adds_the_member_once,

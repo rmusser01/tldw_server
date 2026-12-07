@@ -1,5 +1,5 @@
 ---
-id: TASK-16075
+id: TASK-16127
 title: A Resource Governor daily cap on the auth routes is not enforced on SQLite
 status: To Do
 labels:
@@ -22,6 +22,7 @@ Found by the 2b dry run of TASK-15682 (outcome A, Ruling 10). No shipped policy 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Renumbered from TASK-16075 to avoid collision with open PR #4395.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

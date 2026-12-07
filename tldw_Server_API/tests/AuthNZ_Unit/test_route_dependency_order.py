@@ -66,19 +66,20 @@ def test_no_route_opens_the_request_transaction_before_it_authenticates() -> Non
     changed = FastAPI()
     changed.include_router(connectors.router, prefix="/api/v1")
     changed.include_router(audio_router, prefix="/api/v1/audio")
+    changed.include_router(email.router, prefix="/api/v1/email")
 
     offenders: set[str] = set()
     ordered: set[str] = set()
-    for routes in (app.routes, email.router.routes, changed.routes):
+    for routes in (app.routes, changed.routes):
         for route in iter_served_routes(routes):
             if route.dependant is None or route.endpoint is None:
                 continue
             calls = _call_order(route.dependant)
             db_at = next((i for i, f in enumerate(calls) if f is auth_deps.get_db_transaction), None)
-            auth_at = next((i for i, f in enumerate(calls) if getattr(f, "__name__", "") in _AUTH_CALLS), None)
-            if db_at is None or auth_at is None:
+            auth_indices = [i for i, f in enumerate(calls) if getattr(f, "__name__", "") in _AUTH_CALLS]
+            if db_at is None or not auth_indices:
                 continue
             name = f"{route.endpoint.__module__}.{route.endpoint.__qualname__}"
-            (offenders if db_at < auth_at else ordered).add(name)
+            (offenders if db_at < max(auth_indices) else ordered).add(name)
     assert offenders == set()
     assert _KNOWN_ORDERED_ROUTE in ordered

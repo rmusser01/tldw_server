@@ -106,11 +106,12 @@ _AUTHNZ_TRANSACTION_BOUNDARY_EXCEPTIONS = (DatabaseConcurrencyConflict, Transact
 
 @dataclass(slots=True)
 class _SQLiteWriteHolder:
-    """The SQLite write transaction the current task holds (TASK-15682). ``live`` ends with it."""
+    """A SQLite write transaction the current task holds (TASK-15682). ``live`` ends with it."""
 
     task: asyncio.Task | None
     connection: aiosqlite.Connection
     db_path: str | None
+    parent: _SQLiteWriteHolder | None = None
     live: bool = True
 
 
@@ -1459,23 +1460,27 @@ class DatabasePool:
                 raise TransactionError("PostgreSQL transaction", reason) from None
             raise primary_failure from None
 
+        is_private_memory = self.db_path == ":memory:" and not self._sqlite_uri
         outer = _HOLDER.get()
-        if (
-            not read_only
-            and outer is not None
-            and outer.live
-            and outer.task is asyncio.current_task()
-            and outer.db_path == self.db_path
-            and outer.connection.in_transaction
-        ):
-            # This task holds the file's write lock and would wait on itself until the busy timeout: fail at once
-            # (TASK-15682). Before the try: no connection is open yet.
-            logger.error(
-                "SQLite second write transaction refused: this task already holds one on the same database; "
-                "caller={}",
-                _pool_transaction_caller(),
-            )
-            raise DatabaseLockError()
+        if not read_only and not is_private_memory:
+            current_task = asyncio.current_task()
+            ancestor = outer
+            while ancestor is not None:
+                if (
+                    ancestor.live
+                    and ancestor.task is current_task
+                    and ancestor.db_path == self.db_path
+                    and ancestor.connection.in_transaction
+                ):
+                    # This task holds the file's write lock and would wait on itself until the busy timeout: fail at
+                    # once (TASK-15682). Before the try: no connection is open yet.
+                    logger.error(
+                        "SQLite second write transaction refused: this task already holds one on the same database; "
+                        "caller={}",
+                        _pool_transaction_caller(),
+                    )
+                    raise DatabaseLockError()
+                ancestor = ancestor.parent
         conn = None
         failure: BaseException | None = None
         failure_operation = "transaction"
@@ -1490,8 +1495,9 @@ class DatabasePool:
                 await conn.execute("BEGIN")
             else:
                 await conn.execute("BEGIN IMMEDIATE")
-                holder = _SQLiteWriteHolder(asyncio.current_task(), conn, self.db_path)
-                token = _HOLDER.set(holder)
+                if not is_private_memory:
+                    holder = _SQLiteWriteHolder(asyncio.current_task(), conn, self.db_path, parent=outer)
+                    token = _HOLDER.set(holder)
             transaction_started = True
 
             yield _GuardedSQLiteConnection(conn)

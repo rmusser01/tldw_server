@@ -1,5 +1,5 @@
 ---
-id: TASK-16074
+id: TASK-16126
 title: The connectors table check writes on every call, reads included
 status: To Do
 labels:
@@ -22,6 +22,7 @@ Found by reading for TASK-15682 (2b, Ruling 2). ensure_connectors_tables runs _m
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Renumbered from TASK-16074 to avoid collision with open PR #4390.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

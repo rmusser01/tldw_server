@@ -162,7 +162,7 @@ On SQLite a pool transaction is `BEGIN IMMEDIATE` on its own connection, the dat
   - forgot-password keeps its transaction for the reset-token row. It sends the reset mail, or for a locked account the unlock mail, after the commit. A failed send is logged, and the answer is the same whatever happens.
     - The mail now leaves after the answer on both backends, and on PostgreSQL no mail goes out for a token that was rolled back.
     - An exception the hook does not catch is raised after the answer has gone out: the ASGI server logs it, and the token stays.
-  - The magic-link request, resend-verification and the admin re-authentication request read one row and take `get_login_db_connection`. Their 500 on a failed send stays.
+  - The magic-link request, resend-verification and the admin re-authentication request read one row and take `get_login_db_connection`. `magic-link/request` and `admin/reauth/request` keep their 500 on a failed send, while `resend-verification` keeps its generic 200.
   - Eleven connectors routes, the two email source routes and `get_org_policy_from_principal` take `get_login_db_connection`. The manual import takes no connection. The two admin policy routes keep the request transaction, which they open after authentication.
     - On SQLite these routes already committed after each write. What changes there is that the lock is no longer held across a provider call (browse, authorize, the webhook subscription) or while `create_import_job` opens its own transactions. Before, by reading, no manual import, sync or email sync could be queued on SQLite.
     - On PostgreSQL they lose the request's atomicity, as on SQLite already. An OAuth state is used up once the callback has checked it, even when the callback then fails: the provider exchange, a role or policy refusal, or account creation. A source stays created when its sync-state write fails. A webhook whose job creation fails keeps its receipt, so the provider's retry is answered `duplicate`.
@@ -174,8 +174,8 @@ On SQLite a pool transaction is `BEGIN IMMEDIATE` on its own connection, the dat
 - **What remains.**
   - Row A9: `revoke_all_user_tokens` adds the revocation columns with `ALTER TABLE` on its own connection. This happens only on a `sessions` table from before those columns; a migrated database only reads there.
   - `list_secrets_for_manager` keeps its write transaction on purpose. On PostgreSQL it locks the parent scope `FOR UPDATE`, which a read-only transaction refuses. It is not a second-connection case.
-  - The Resource Governor's daily cap (TASK-16075). No shipped policy sets a `daily_cap`. With one on `authnz.forgot_password`, the cap check creates the daily ledger's table in a second `pool.transaction()` while the route holds its own. The failure is swallowed, so on SQLite the cap is not enforced. After this pull request, forgot-password and reset-password are the only routes that reserve while holding the request transaction.
-  - The connectors table check writes on every call, reads included (TASK-16074).
+  - The Resource Governor's daily cap (TASK-16127). No shipped policy sets a `daily_cap`. With one on `authnz.forgot_password`, the cap check creates the daily ledger's table in a second `pool.transaction()` while the route holds its own. The failure is swallowed, so on SQLite the cap is not enforced. After this pull request, forgot-password and reset-password are the only routes that reserve while holding the request transaction.
+  - The connectors table check writes on every call, reads included (TASK-16126).
   - A write through `pool.execute()`, or through a connection from `acquire()`, made while the task holds a write transaction still waits out the busy timeout. Only a second `pool.transaction()` fails at once, and the test guard is what finds the others.
   - The PostgreSQL deadlock between two administrators acting on each other's accounts (above) is TASK-16076.
 

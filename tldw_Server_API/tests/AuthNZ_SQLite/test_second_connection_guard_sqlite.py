@@ -167,6 +167,40 @@ async def test_a_second_write_transaction_in_the_holding_task_fails_at_once(
     assert [hit.statement for hit in second_connection_writes] == ["BEGIN IMMEDIATE (a second pool.transaction)"] * 4
 
 
+@pytest.mark.asyncio
+async def test_nested_cross_file_holder_chain_and_private_memory_skip(
+    sqlite_pool, tmp_path, second_connection_writes
+) -> None:
+    """Re-entering an outer file through a nested transaction on another file still fails at once; plain ``:memory:``
+    (``_sqlite_uri=False``) connections are independent databases and are not refused."""
+    pool = sqlite_pool
+    other = DatabasePool(
+        Settings(AUTH_MODE="multi_user", DATABASE_URL=f"sqlite:///{tmp_path / 'other_chain.db'}", JWT_SECRET_KEY="x" * 32)
+    )
+    private_mem = DatabasePool(
+        Settings(AUTH_MODE="multi_user", DATABASE_URL="sqlite:///:memory:", JWT_SECRET_KEY="x" * 32)
+    )
+    await other.initialize()
+    private_mem._initialized = True
+    private_mem.db_path = ":memory:"
+    private_mem._sqlite_uri = False
+    try:
+        async with pool.transaction():
+            async with other.transaction():
+                with pytest.raises(DatabaseLockError):
+                    async with pool.transaction():
+                        pass
+        async with private_mem.transaction() as outer_mem:
+            assert database._HOLDER.get() is None
+            await outer_mem.execute("SELECT 1")
+            async with private_mem.transaction() as inner_mem:
+                await inner_mem.execute("SELECT 1")
+        assert database._HOLDER.get() is None
+    finally:
+        await other.close()
+        await private_mem.close()
+
+
 _INNER_CONFTEST = """
 from tldw_Server_API.tests.AuthNZ_SQLite._second_connection_guard import (  # noqa: F401
     _second_connection_recording,
