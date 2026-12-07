@@ -33,6 +33,12 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     InputError as MediaInputError,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_repository import MediaRepository
+from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
+    LEGACY_ATTACHMENT_META_SUFFIX,
+    legacy_attachment_has_ambiguous_sidecar,
+    legacy_attachment_is_payload_name,
+    legacy_attachment_metadata_path,
+)
 from tldw_Server_API.app.core.Notes.organization_capture import (
     active_coordinator,
     capture_note_upsert,
@@ -68,7 +74,6 @@ from tldw_Server_API.app.core.WebClipper.schemas import (
 )
 
 _NOTES_ATTACHMENTS_DIRNAME = "notes_attachments"
-_NOTES_ATTACHMENT_META_SUFFIX = ".meta.json"
 _MAX_VISIBLE_BODY_INLINE = 12_000
 _MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 _ALLOWED_ATTACHMENT_MEDIA_TYPES: frozenset[str] = frozenset(
@@ -958,6 +963,16 @@ class WebClipperService:
         except ValueError as exc:
             raise InputError("Invalid attachment path.") from exc  # noqa: TRY003
 
+        if legacy_attachment_has_ambiguous_sidecar(target_path):
+            raise InputError("Existing historical attachment metadata prevents updating this slot.")  # noqa: TRY003
+        if safe_file_name.casefold().endswith(LEGACY_ATTACHMENT_META_SUFFIX):
+            if not (
+                target_path.is_file()
+                and legacy_attachment_is_payload_name(target_path)
+                and self._read_attachment_metadata(target_path).get("slot") == attachment.slot
+            ):
+                raise InputError("Attachment names ending in .meta.json are reserved for metadata.")  # noqa: TRY003
+
         resolved_media_type = attachment.media_type or mimetypes.guess_type(safe_file_name)[0]
         if any(suffix.lower() in _BLOCKED_ATTACHMENT_SUFFIXES for suffix in Path(safe_file_name).suffixes):
             raise InputError("Attachment file type is not allowed.")  # noqa: TRY003
@@ -992,7 +1007,7 @@ class WebClipperService:
                 "uploaded_at": uploaded_at.isoformat(),
                 "source_url": attachment.source_url,
             }
-            self._attachment_metadata_path(target_path).write_text(
+            legacy_attachment_metadata_path(target_path).write_text(
                 json.dumps(metadata, ensure_ascii=False),
                 encoding="utf-8",
             )
@@ -1223,28 +1238,29 @@ class WebClipperService:
             safe_slot = "attachment"
         return f"{safe_slot}{suffix.lower()}"
 
-    def _attachment_metadata_path(self, file_path: Path) -> Path:
-        return file_path.with_name(f"{file_path.name}{_NOTES_ATTACHMENT_META_SUFFIX}")
-
     def _list_attachments(self, *, note_id: str) -> list[WebClipperAttachmentRecord]:
         attachment_dir = self._get_note_attachments_dir(note_id, create=False)
         if not attachment_dir.exists():
             return []
         attachments: list[WebClipperAttachmentRecord] = []
         for item in sorted(attachment_dir.iterdir(), key=lambda path: path.name.lower()):
-            if not item.is_file() or item.name.endswith(_NOTES_ATTACHMENT_META_SUFFIX):
+            if not item.is_file() or not legacy_attachment_is_payload_name(item):
                 continue
             attachments.append(self._attachment_response(note_id=note_id, file_path=item))
         return attachments
 
+    @staticmethod
+    def _read_attachment_metadata(file_path: Path) -> dict[str, Any]:
+        if legacy_attachment_has_ambiguous_sidecar(file_path):
+            return {}
+        try:
+            metadata = json.loads(legacy_attachment_metadata_path(file_path).read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            return {}
+        return metadata if isinstance(metadata, dict) else {}
+
     def _attachment_response(self, *, note_id: str, file_path: Path) -> WebClipperAttachmentRecord:
-        metadata = {}
-        metadata_path = self._attachment_metadata_path(file_path)
-        if metadata_path.exists():
-            try:
-                metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-            except (TypeError, ValueError, OSError):
-                metadata = {}
+        metadata = self._read_attachment_metadata(file_path)
         file_stat = file_path.stat()
         uploaded_at_raw = metadata.get("uploaded_at")
         uploaded_at = self._parse_uploaded_at(uploaded_at_raw, file_stat.st_mtime)
