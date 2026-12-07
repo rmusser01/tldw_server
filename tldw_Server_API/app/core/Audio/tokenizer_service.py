@@ -276,11 +276,20 @@ def _load_qwen3_tokenizer(model_id: str, allow_download: bool) -> Any:
     )
 
 
+def _first_adapter_value(result: dict[str, Any], *keys: str) -> Any:
+    """Return the first supplied value, including empty arrays and numeric zero."""
+    for key in keys:
+        value = result.get(key)
+        if value is not None:
+            return value
+    return None
+
+
 def _normalize_tokens(tokens: Any) -> tuple[list[int], Optional[float]]:
     frame_rate = None
     if isinstance(tokens, dict):
-        frame_rate = tokens.get("frame_rate") or tokens.get("tps")
-        tokens = tokens.get("tokens") or tokens.get("codes") or tokens.get("ids")
+        frame_rate = _first_adapter_value(tokens, "frame_rate", "tps")
+        tokens = _first_adapter_value(tokens, "tokens", "codes", "ids")
     if isinstance(tokens, tuple) and len(tokens) == 2:
         tokens, frame_rate = tokens
     if isinstance(tokens, np.ndarray):
@@ -315,11 +324,12 @@ def _serialize_audio_output(audio: Any, sample_rate: int, response_format: str) 
         return bytes(audio)
 
     audio_np = np.asarray(audio)
+    is_pcm16 = audio_np.dtype == np.int16
     if audio_np.ndim > 1:
         audio_np = np.mean(audio_np, axis=1)
-    if audio_np.dtype != np.int16:
-        audio_np = np.clip(audio_np, -1.0, 1.0)
-        audio_np = (audio_np * 32767.0).astype(np.int16)
+    if not is_pcm16:
+        audio_np = np.clip(audio_np, -1.0, 1.0) * 32767.0
+    audio_np = audio_np.astype(np.int16, copy=False)
     if response_format == "pcm":
         return audio_np.tobytes()
     buffer = io.BytesIO()

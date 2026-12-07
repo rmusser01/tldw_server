@@ -758,9 +758,8 @@ class WebClipperService:
             request.content.selected_text,
             request.content.full_extract,
         ):
-            text = str(candidate or "").strip()
-            if text:
-                return text
+            if candidate and candidate.strip():
+                return candidate
         return ""
 
     def _select_media_body(self, request: WebClipperSaveRequest) -> str:
@@ -780,12 +779,14 @@ class WebClipperService:
         body: str,
         fallback_full_extract: str | None,
     ) -> tuple[str, dict[str, Any], list[WebClipperSaveRequest.AttachmentPayload]]:
-        normalized_body = str(body or "")
-        full_extract = str(fallback_full_extract or normalized_body or "")
+        normalized_body = body.strip()
         truncated = len(normalized_body) > _MAX_VISIBLE_BODY_INLINE
+        full_extract = fallback_full_extract or (body if truncated else normalized_body)
+        separate_body = truncated and body != full_extract
         visible_body = normalized_body
         if truncated:
-            visible_body = f"{self._truncate_on_paragraph_boundary(normalized_body)}\n{_TRUNCATION_MARKER}"
+            marker = "Truncated. Full visible body preserved in clip metadata." if separate_body else _TRUNCATION_MARKER
+            visible_body = f"{self._truncate_on_paragraph_boundary(normalized_body)}\n{marker}"
         content_budget = {
             "visible_body": visible_body,
             "visible_body_length": len(normalized_body),
@@ -798,6 +799,9 @@ class WebClipperService:
             "machine_inline_limit": MACHINE_LIMIT,
             "generated_attachment_slots": [],
         }
+        if truncated:
+            body_slot = "visible_body_spillover" if separate_body else "full_extract_spillover"
+            content_budget[body_slot] = body
         return visible_body, content_budget, []
 
     def _truncate_on_paragraph_boundary(self, text: str) -> str:
