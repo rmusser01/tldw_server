@@ -17,11 +17,11 @@ import json
 import sqlite3
 import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from loguru import logger
 
@@ -991,6 +991,33 @@ class PersonalizationDB:
             finally:
                 conn.close()
 
+    @staticmethod
+    def _usage_event_row(row: sqlite3.Row) -> dict[str, Any]:
+        event = dict(row)
+        try:
+            event["tags"] = (json.loads(row["tags"]) if row["tags"] else None) or []
+        except (TypeError, ValueError, RecursionError):
+            event["tags"] = []
+        return event
+
+    def list_persona_backfill_page(
+        self, user_id: str, stream: Literal["semantic", "events"], *, after: tuple[str, str], limit: int
+    ) -> list[dict[str, Any]]:
+        """Seek by the stored timestamp and immutable ID, including hidden memories for cutover."""
+        if stream == "semantic":
+            sql = """SELECT id, created_at AS timestamp, content, pinned, hidden FROM semantic_memories
+                     WHERE user_id = ? AND (created_at, id) > (?, ?) ORDER BY created_at, id LIMIT ?"""
+        elif stream == "events":
+            sql = """SELECT id, timestamp, type, resource_id, tags FROM usage_events
+                     WHERE user_id = ? AND (timestamp, id) > (?, ?) ORDER BY timestamp, id LIMIT ?"""
+        else:
+            raise ValueError("Unknown Persona backfill stream")
+        with self._lock, closing(self._connect()) as conn:
+            rows = conn.execute(sql, (str(user_id), *after, int(limit))).fetchall()
+        if stream == "events":
+            return [self._usage_event_row(row) for row in rows]
+        return [dict(row) for row in rows]
+
     def list_recent_events(self, user_id: str, limit: int = 500, offset: int = 0) -> list[dict[str, Any]]:
         """Return recent usage events, thread-safe."""
         with self._lock:
@@ -1004,24 +1031,7 @@ class PersonalizationDB:
                     ),
                     (str(user_id), int(limit), int(offset)),
                 )
-                rows = cur.fetchall()
-                out: list[dict[str, Any]] = []
-                for r in rows:
-                    tags = None
-                    try:
-                        tags = json.loads(r["tags"]) if r["tags"] else None
-                    except Exception:
-                        tags = None
-                    out.append(
-                        {
-                            "id": r["id"],
-                            "timestamp": r["timestamp"],
-                            "type": r["type"],
-                            "resource_id": r["resource_id"],
-                            "tags": tags or [],
-                        }
-                    )
-                return out
+                return [self._usage_event_row(row) for row in cur]
             finally:
                 conn.close()
 

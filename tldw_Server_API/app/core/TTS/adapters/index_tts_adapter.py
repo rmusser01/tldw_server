@@ -137,14 +137,13 @@ class IndexTTS2Adapter(TTSAdapter):
             try:
                 from ..tts_resource_manager import get_resource_manager
                 resource_manager = await get_resource_manager()
-                register_result = resource_manager.register_model(
+                await self._register_managed_model(
+                    resource_manager,
                     provider=self.provider_name.lower(),
                     model_instance=engine,
-                    cleanup_callback=lambda: setattr(self, "_engine", None),
+                    cleanup_callback=self._model_slot_cleanup("_engine", self._release_evicted_model),
                     model_key=str(self.model_dir),
                 )
-                if asyncio.iscoroutine(register_result):
-                    await register_result
             except Exception as registration_error:
                 logger.debug(
                     "IndexTTS provider registration failed; continuing; exception_type={}",
@@ -175,6 +174,9 @@ class IndexTTS2Adapter(TTSAdapter):
                 provider=self.provider_name,
                 details={"error": str(exc)},
             ) from exc
+
+    async def _cleanup_resources(self) -> None:
+        self._engine = None
 
     def _create_engine(self):
         """Instantiate the IndexTTS2 engine (runs in executor)."""

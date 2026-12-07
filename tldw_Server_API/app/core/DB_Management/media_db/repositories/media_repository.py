@@ -25,6 +25,10 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.collections import 
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.noncritical import (
     MEDIA_NONCRITICAL_EXCEPTIONS,
 )
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_write_ops import (
+    version_write_savepoint,
+    write_version_identifiers,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Email.email_ingestion_metrics import (
     record_email_dedupe,
@@ -66,6 +70,86 @@ def _existing_media_url_query(
         " ORDER BY last_modified DESC, id DESC LIMIT 1",
         (*dedupe_url_candidates, *owner_params),
     )
+
+
+def _update_latest_document_version_metadata(
+    db: MediaDbLike,
+    conn: Any,
+    *,
+    media_id: int,
+    now: str,
+    client_id: str,
+    prompt: str | None,
+    analysis_content: str | None,
+    safe_metadata: str | None,
+) -> bool:
+    latest_version = db._fetchone_with_connection(
+        conn,
+        "SELECT id, uuid, version FROM DocumentVersions "
+        "WHERE media_id = ? AND deleted = 0 "
+        "ORDER BY version_number DESC LIMIT 1",
+        (media_id,),
+    )
+    if not latest_version:
+        return False
+
+    update_fields: list[str] = []
+    update_params: list[Any] = []
+    payload_updates: dict[str, Any] = {"last_modified": now}
+
+    if prompt is not None:
+        update_fields.append("prompt = ?")
+        update_params.append(prompt)
+        payload_updates["prompt"] = prompt
+    if analysis_content is not None:
+        update_fields.append("analysis_content = ?")
+        update_params.append(analysis_content)
+        payload_updates["analysis_content"] = analysis_content
+    if safe_metadata is not None:
+        update_fields.append("safe_metadata = ?")
+        update_params.append(safe_metadata)
+        payload_updates["safe_metadata"] = safe_metadata
+
+    if not update_fields:
+        return False
+
+    current_doc_version = int(latest_version.get("version") or 0)
+    new_doc_version = current_doc_version + 1
+    update_fields.extend(["last_modified = ?", "version = ?", "client_id = ?"])
+    update_params.extend([now, new_doc_version, client_id])
+    update_sql = (
+        f"UPDATE DocumentVersions SET {', '.join(update_fields)} "  # nosec B608
+        "WHERE id = ? AND version = ? "
+        "AND EXISTS (SELECT 1 FROM Media m "
+        "WHERE m.id = DocumentVersions.media_id "
+        "AND m.system_operation_id IS NULL)"
+    )
+    update_params.extend([latest_version["id"], current_doc_version])
+    update_cursor = db._execute_with_connection(conn, update_sql, tuple(update_params))
+    if update_cursor.rowcount == 0:
+        raise ConflictError(  # noqa: TRY003, TRY301
+            f"DocumentVersions (identical content metadata update for media id={media_id})",
+            media_id,
+        )
+
+    if safe_metadata is not None:
+        try:
+            metadata = json.loads(safe_metadata)
+        except (ValueError, RecursionError):
+            metadata = None
+        write_version_identifiers(
+            db, latest_version["id"], metadata if isinstance(metadata, dict) else {}, conn
+        )
+
+    db._log_sync_event(
+        conn,
+        "DocumentVersions",
+        latest_version["uuid"],
+        "update",
+        new_doc_version,
+        payload_updates,
+    )
+    return True
 
 
 class MediaRepository:
@@ -323,7 +407,7 @@ class MediaRepository:
                 )
 
         try:
-            with db.transaction() as conn:
+            with db.transaction() as conn, version_write_savepoint(db, conn):
                 def _exec(query: str, params: tuple | list | dict | None = None):
                     return db._execute_with_connection(conn, query, params)
 
@@ -479,68 +563,16 @@ class MediaRepository:
                                 f"Media content for ID {media_id} is identical. Updating metadata/chunks only."
                             )
 
-                            def _update_latest_document_version_metadata() -> bool:
-                                latest_version = _fetchone(
-                                    "SELECT id, uuid, version FROM DocumentVersions "
-                                    "WHERE media_id = ? AND deleted = 0 "
-                                    "ORDER BY version_number DESC LIMIT 1",
-                                    (media_id,),
-                                )
-                                if not latest_version:
-                                    return False
-
-                                update_fields: list[str] = []
-                                update_params: list[Any] = []
-                                payload_updates: dict[str, Any] = {"last_modified": now}
-
-                                if prompt is not None:
-                                    update_fields.append("prompt = ?")
-                                    update_params.append(prompt)
-                                    payload_updates["prompt"] = prompt
-                                if analysis_content is not None:
-                                    update_fields.append("analysis_content = ?")
-                                    update_params.append(analysis_content)
-                                    payload_updates["analysis_content"] = analysis_content
-                                if safe_metadata is not None:
-                                    update_fields.append("safe_metadata = ?")
-                                    update_params.append(safe_metadata)
-                                    payload_updates["safe_metadata"] = safe_metadata
-
-                                if not update_fields:
-                                    return False
-
-                                current_doc_version = int(latest_version.get("version") or 0)
-                                new_doc_version = current_doc_version + 1
-                                update_fields.extend(
-                                    ["last_modified = ?", "version = ?", "client_id = ?"]
-                                )
-                                update_params.extend([now, new_doc_version, client_id])
-                                update_sql = (
-                                    f"UPDATE DocumentVersions SET {', '.join(update_fields)} "  # nosec B608
-                                    "WHERE id = ? AND version = ? "
-                                    "AND EXISTS (SELECT 1 FROM Media m "
-                                    "WHERE m.id = DocumentVersions.media_id "
-                                    "AND m.system_operation_id IS NULL)"
-                                )
-                                update_params.extend([latest_version["id"], current_doc_version])
-                                update_cursor = _exec(update_sql, tuple(update_params))
-                                if update_cursor.rowcount == 0:
-                                    raise ConflictError(  # noqa: TRY003, TRY301
-                                        f"DocumentVersions (identical content metadata update for media id={media_id})",
-                                        media_id,
-                                    )
-
-                                db._log_sync_event(
-                                    conn,
-                                    "DocumentVersions",
-                                    latest_version["uuid"],
-                                    "update",
-                                    new_doc_version,
-                                    payload_updates,
-                                )
-                                return True
-
-                            _update_latest_document_version_metadata()
+                            _update_latest_document_version_metadata(
+                                db,
+                                conn,
+                                media_id=media_id,
+                                now=now,
+                                client_id=client_id,
+                                prompt=prompt,
+                                analysis_content=analysis_content,
+                                safe_metadata=safe_metadata,
+                            )
                             db.update_keywords_for_media(media_id, keywords_norm, conn=conn)
                             _persist_chunks(conn, media_id)
 

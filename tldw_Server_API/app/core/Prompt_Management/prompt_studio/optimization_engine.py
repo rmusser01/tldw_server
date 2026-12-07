@@ -791,6 +791,7 @@ class OptimizationEngine:
         on_scorer_provider_success: Callable[[], Awaitable[None]] | None = None,
         before_finalize: Callable[[], Awaitable[bool]] | None = None,
         before_completion: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+        on_completion_applied: Callable[[], None] | None = None,
         manage_failure_status: bool = True,
         emit_completion_event: bool = True,
     ) -> dict[str, Any]:
@@ -967,6 +968,8 @@ class OptimizationEngine:
                     optimization_id,
                     results,
                 )
+                if completion_applied and on_completion_applied is not None:
+                    on_completion_applied()
                 if (
                     strategy == "mcts"
                     and emit_completion_event
