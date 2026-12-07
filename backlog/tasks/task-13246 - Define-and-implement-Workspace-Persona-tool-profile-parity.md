@@ -1,21 +1,23 @@
 ---
 id: TASK-13246
 title: Define and implement Workspace Persona tool-profile parity
-status: To Do
+status: In Progress
 assignee: []
-created_date: '2026-09-13 18:15'
-updated_date: '2026-09-13 18:22'
+created_date: 2026-09-13 18:15
+updated_date: 2026-09-13 18:22
 labels:
-  - persona
-  - workspaces
-  - parity
+- persona
+- workspaces
+- parity
 dependencies:
-  - TASK-13245
+- TASK-13245.8
+- TASK-13245.10
 references:
-  - 'https://github.com/rmusser01/tldw_server/issues/1922'
+- https://github.com/rmusser01/tldw_server/issues/1922
+- Docs/Design/2026-12-01-workspace-tool-profile-binding.md
+- Docs/ADR/121-workspace-tool-profile-admission.md
 documentation:
-  - >-
-    Docs/superpowers/plans/2026-09-13-persona-workspace-parity-implementation-plan.md
+- Docs/superpowers/plans/2026-09-13-persona-workspace-parity-implementation-plan.md
 priority: high
 ---
 
@@ -40,3 +42,13 @@ Reconcile Chatbook string/local permission profiles with MCP Hub-owned server pr
 - [ ] #5 Final summary added
 - [ ] #6 Known skips or blockers documented
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+## Binding contract draft (2026-12-01)
+
+Compared Chatbook dev b6af34c6f14b47b3b315a9c203ad9334fbcd57a8 with server dev 2c2b659ce8fb06acff592fcd2d7da918c6dc50d9. Console ships local binding and provisioning. Server chat has owned conversation scope but does not yet enforce a Workspace-bound Hub profile at dispatch. The design proposes same-owner Hub profiles, an independent Workspace restriction, and current-policy revalidation. Approval and runtime verification are open. The delivered Stage 2 subtasks replace dependency on closing the parent, which needs Stage 4 provisioning acceptance.
+
+ADR required: yes. Proposed ADR path: Docs/ADR/121-workspace-tool-profile-admission.md. The binding creates a durable persistence and admission rule.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
