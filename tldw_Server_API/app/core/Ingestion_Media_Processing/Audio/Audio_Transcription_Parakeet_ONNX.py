@@ -61,7 +61,7 @@ except ImportError:
 # Global cache for model and tokenizer. Loads run under the lock so concurrent
 # misses on one key load once; cached hits skip the lock.
 # ponytail: one module lock serialises loads of different models too; per-key locks if that matters.
-_onnx_model_cache: dict[str, Any] = {}
+_onnx_model_cache: dict[tuple[str, str | None, str], Any] = {}
 _onnx_model_cache_lock = threading.Lock()
 _PARAKEET_ONNX_ALLOW_PATTERNS = [
     "*.onnx",
@@ -69,6 +69,8 @@ _PARAKEET_ONNX_ALLOW_PATTERNS = [
     "*.onnx.data",
     "**/*.onnx.data",
     "vocab.txt",
+    "vocab.json",
+    "tokenizer.json",
     "config.json",
 ]
 _PARAKEET_ONNX_REQUIRED_SIDECARS = ("vocab.txt", "config.json")
@@ -77,153 +79,100 @@ _PARAKEET_ONNX_SILENCE_ABS_THRESHOLD = 1e-6
 logger = logger
 
 
+_imported_snapshot_download = snapshot_download
+
+
 def _resolve_snapshot_download() -> Any:
-    """Resolve snapshot_download with patch-friendly precedence.
-
-    Why:
-    - Some tests patch ``huggingface_hub.snapshot_download``.
-    - Others patch this module's ``snapshot_download`` symbol directly.
-    - Import order can otherwise leave a stale function bound here.
-    """
-    global snapshot_download
-
-    local_fn = snapshot_download
-    runtime_fn = None
+    """Read the active Hub downloader without retaining temporary overrides."""
+    if snapshot_download is not _imported_snapshot_download:
+        return snapshot_download
     try:
-        import importlib as _importlib
-        hub_mod = _importlib.import_module("huggingface_hub")
-        runtime_fn = getattr(hub_mod, "snapshot_download", None)
-    except (ImportError, ModuleNotFoundError, RuntimeError):
-        runtime_fn = None
+        from huggingface_hub import snapshot_download as current_download
+    except ImportError:
+        return snapshot_download
+    return current_download
 
-    if runtime_fn is None:
-        return local_fn
-    if local_fn is None:
-        snapshot_download = runtime_fn
-        return runtime_fn
-    if local_fn is runtime_fn:
-        return local_fn
 
-    # Respect explicit direct patches against this module-level symbol.
-    local_mod = str(getattr(local_fn, "__module__", ""))
-    local_cls_mod = str(getattr(getattr(local_fn, "__class__", object), "__module__", ""))
-    if local_mod.startswith("unittest.mock") or local_cls_mod.startswith("unittest.mock"):
-        return local_fn
+class _ArtifactError(ValueError):
+    """An incomplete or incompatible export that the operator can replace."""
 
-    # Otherwise prefer runtime symbol so patched huggingface_hub lookups are honored.
-    snapshot_download = runtime_fn
-    return runtime_fn
+
+def _unique_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    values = dict(pairs)
+    if len(values) != len(pairs):
+        raise _ArtifactError("Parakeet vocabulary contains duplicate keys")
+    return values
 
 
 class ParakeetONNXTokenizer:
-    """Simple tokenizer for Parakeet ONNX models."""
+    """Decode only token IDs declared by the installed Parakeet export."""
 
-    def __init__(self, vocab_path: Union[Path, dict[str, int]]):
-        """Load vocabulary from file or use provided mapping."""
-        self.vocab: dict[str, int] = {}
-        self.inv_vocab: dict[int, str] = {}
-
-        # If a dict is provided directly, use it
+    def __init__(self, vocab_path: Union[Path, dict[str, int]], *, tdt: bool = False):
+        self._exported = None
         if isinstance(vocab_path, dict):
-            try:
-                self.vocab = {str(k): int(v) for k, v in vocab_path.items()}
-                self.inv_vocab = {v: k for k, v in self.vocab.items()}
-                return
-            except (AttributeError, TypeError, ValueError) as e:
-                logger.warning(f"Invalid vocab dict provided to tokenizer: {e}; falling back to default vocab")
-                self._create_default_vocab()
-                return
-
-        # Try to load vocabulary from a file path
-        if vocab_path.exists():
-            try:
-                with open(vocab_path, encoding='utf-8') as f:
-                    # Try JSON first, but tolerate simple line-based formats from tests
-                    try:
-                        vocab_data = json.load(f)
-                    except (TypeError, ValueError, json.JSONDecodeError):
-                        f.seek(0)
-                        lines = [ln.strip() for ln in f.readlines() if ln.strip()]
-                        # Accept formats like "token idx" or pure token per line
-                        parsed = {}
-                        for i, line in enumerate(lines):
-                            parts = line.split()
-                            if len(parts) == 2 and parts[1].isdigit():
-                                parsed[parts[0]] = int(parts[1])
-                            else:
-                                parsed[line] = i
-                        vocab_data = parsed
-                    if isinstance(vocab_data, dict):
-                        self.vocab = vocab_data
-                    elif isinstance(vocab_data, list):
-                        # List format - create dict
-                        self.vocab = {token: idx for idx, token in enumerate(vocab_data)}
-                    # Create inverse vocabulary
-                    self.inv_vocab = {v: k for k, v in self.vocab.items()}
-            except (OSError, TypeError, ValueError, json.JSONDecodeError) as e:
-                logger.warning(f"Failed to load tokenizer vocab from {vocab_path}: {e}; using default vocab")
-                self._create_default_vocab()
+            vocab = vocab_path
+        elif vocab_path.suffix == ".txt":
+            vocab = {}
+            for index, line in enumerate(vocab_path.read_text(encoding="utf-8").splitlines()):
+                if not line:
+                    continue
+                parts = line.rsplit(" ", 1)
+                if tdt and len(parts) != 2:
+                    raise _ArtifactError("Parakeet TDT vocabulary requires explicit token IDs")
+                try:
+                    token, token_id = (parts[0], int(parts[1])) if len(parts) == 2 else (line, index)
+                except ValueError as exc:
+                    raise _ArtifactError("Parakeet vocabulary contains an invalid token ID") from exc
+                if token in vocab:
+                    raise _ArtifactError("Parakeet vocabulary contains a duplicate token")
+                vocab[token] = token_id
         else:
-            # Use default SentencePiece vocabulary
-            self._create_default_vocab()
+            try:
+                content = vocab_path.read_text(encoding="utf-8")
+                vocab = json.loads(content, object_pairs_hook=_unique_json_keys)
+            except _ArtifactError:
+                raise
+            except (OSError, ValueError) as exc:
+                raise _ArtifactError("Parakeet vocabulary is missing or invalid JSON") from exc
+            if isinstance(vocab, dict) and isinstance(vocab.get("model"), dict):
+                try:
+                    from tokenizers import Tokenizer
+                    self._exported = Tokenizer.from_str(content)
+                except ImportError as exc:
+                    raise _ArtifactError("An exported tokenizer.json requires the tokenizers package") from exc
+                except Exception as exc:
+                    raise _ArtifactError("Parakeet tokenizer.json contains an invalid tokenizer") from exc
+                vocab = self._exported.get_vocab()
+            elif isinstance(vocab, list) and all(isinstance(token, str) for token in vocab):
+                if len(vocab) != len(set(vocab)):
+                    raise _ArtifactError("Parakeet vocabulary contains duplicate tokens")
+                vocab = {token: index for index, token in enumerate(vocab)}
 
-    def _create_default_vocab(self):
-        """Create a default vocabulary for Parakeet."""
-        # Common tokens for Parakeet/RNNT models
-        special_tokens = ['<pad>', '<s>', '</s>', '<unk>', '<blank>']
-
-        # Add special tokens
-        for idx, token in enumerate(special_tokens):
-            self.vocab[token] = idx
-
-        # Add space
-        self.vocab['▁'] = len(self.vocab)  # SentencePiece space token
-
-        # Add ASCII printable characters
-        for i in range(32, 127):
-            char = chr(i)
-            if char not in self.vocab:
-                self.vocab[char] = len(self.vocab)
-
-        # Add common subword units (simplified)
-        common_subwords = [
-            '▁the', '▁a', '▁to', '▁of', '▁and', '▁in', '▁is', '▁it',
-            '▁that', '▁for', '▁was', '▁with', '▁as', '▁on', '▁be',
-            '▁have', '▁but', '▁not', '▁you', '▁he', '▁at', '▁this',
-            '▁from', '▁by', '▁are', '▁we', '▁an', '▁or', '▁will',
-            '▁one', '▁would', '▁there', '▁their', '▁what', '▁so',
-            '▁up', '▁out', '▁if', '▁about', '▁who', '▁get', '▁which',
-            '▁go', '▁me', '▁when', '▁make', '▁can', '▁like', '▁time',
-            'ing', 'ed', 'er', 'ly', 'al', 'es', 'ion', 'en', 'ation'
-        ]
-
-        for subword in common_subwords:
-            if subword not in self.vocab:
-                self.vocab[subword] = len(self.vocab)
-
-        self.inv_vocab = {v: k for k, v in self.vocab.items()}
-        logger.info(f"Created default vocabulary with {len(self.vocab)} tokens")
+        if not isinstance(vocab, dict) or not vocab or any(
+            not isinstance(token, str) or type(token_id) is not int or token_id < 0
+            for token, token_id in vocab.items()
+        ):
+            raise _ArtifactError("Parakeet vocabulary must map tokens to nonnegative integer IDs")
+        self.vocab = vocab
+        self.inv_vocab = {token_id: token for token, token_id in vocab.items()}
+        if len(self.inv_vocab) != len(vocab):
+            raise _ArtifactError("Parakeet vocabulary contains duplicate token IDs")
+        if tdt and ("<blk>" not in vocab or max(self.inv_vocab) != len(vocab) - 1):
+            raise _ArtifactError("Parakeet TDT vocabulary requires consecutive IDs and a <blk> token")
 
     def decode(self, token_ids: list[int]) -> str:
-        """Decode token IDs to text."""
-        tokens = []
-        for token_id in token_ids:
-            if token_id in self.inv_vocab:
-                token = self.inv_vocab[token_id]
-                # Skip special tokens
-                if (
-                    token not in ['<pad>', '<s>', '</s>', '<blank>', '<blk>', '<unk>']
-                    and not token.startswith("<|")
-                ):
-                    tokens.append(token)
-
-        # Join tokens and clean up
-        text = ''.join(tokens)
-        # Replace SentencePiece space token with actual space
-        text = text.replace('▁', ' ')
-        # Clean up multiple spaces
-        text = ' '.join(text.split())
-        return text.strip()
+        """Decode a sequence using its exported tokenizer or SentencePiece vocabulary."""
+        if any(token_id not in self.inv_vocab for token_id in token_ids):
+            raise _ArtifactError("Parakeet graph emitted a token ID missing from its vocabulary")
+        ids = [
+            token_id for token_id in token_ids
+            if self.inv_vocab[token_id] not in {"<pad>", "<s>", "</s>", "<blank>", "<blk>", "<unk>"}
+            and not self.inv_vocab[token_id].startswith("<|")
+        ]
+        if self._exported is not None:
+            return self._exported.decode(ids).strip()
+        text = "".join(self.inv_vocab[token_id] for token_id in ids).replace("▁", " ")
+        return " ".join(text.split())
 
 
 class ParakeetOnnxAsrRuntime:
@@ -491,7 +440,7 @@ def _prepare_onnx_inputs(
 
 def _existing_path(path: Path) -> Path | None:
     """Return a path only when it exists."""
-    return path if path.exists() else None
+    return path if path.is_file() else None
 
 
 def _select_graph_path(model_dir: Path, candidates: list[str]) -> Path | None:
@@ -557,25 +506,71 @@ def _has_parakeet_tdt_graphs(model_dir: Path) -> bool:
     )
 
 
-def _remote_parakeet_cache_needs_refresh(model_dir: Path) -> bool:
-    """Return whether a remote cache lacks required metadata or TDT graphs."""
-    if any(
-        not (model_dir / sidecar).exists()
-        for sidecar in _PARAKEET_ONNX_REQUIRED_SIDECARS
+def _single_graph_artifact(model_dir: Path) -> tuple[Path, ParakeetONNXTokenizer]:
+    """Resolve one standalone graph and its own exported vocabulary."""
+    graphs = sorted(path for path in model_dir.glob("*.onnx") if path.is_file())
+    if _config_declares_parakeet_tdt(model_dir) or any(
+        path.name.startswith(("encoder-model.", "decoder_joint-model.", "nemo80.", "nemo128."))
+        for path in graphs
     ):
-        return True
+        raise _ArtifactError("Parakeet TDT graph bundle is incomplete")
+    if len(graphs) != 1:
+        raise _ArtifactError("Parakeet requires exactly one standalone ONNX graph or a complete TDT bundle")
+    vocabularies = [
+        ParakeetONNXTokenizer(model_dir / name)
+        for name in ("tokenizer.json", "vocab.json", "vocab.txt") if (model_dir / name).is_file()
+    ]
+    if not vocabularies:
+        raise _ArtifactError("Parakeet graph requires a complete exported tokenizer or vocabulary")
+    tokenizer = vocabularies[0]
+    for alternate in vocabularies[1:]:
+        if any(tokenizer.vocab.get(token) != token_id for token, token_id in alternate.vocab.items()):
+            raise _ArtifactError("Parakeet tokenizer and vocabulary files disagree on token IDs")
+    return graphs[0], tokenizer
 
+
+def _remote_parakeet_cache_needs_refresh(model_dir: Path) -> bool:
+    """Both single-graph and TDT caches must contain their matching sidecars."""
     try:
-        with (model_dir / "config.json").open("rt", encoding="utf-8") as config_file:
-            config = json.load(config_file)
-    except (OSError, TypeError, ValueError):
+        _validate_artifact_files(model_dir)
+    except (OSError, ValueError):
         return True
+    return False
 
-    if not isinstance(config, dict) or config.get("model_type") != "nemo-conformer-tdt":
-        return False
 
-    quantization = _resolve_parakeet_tdt_quantization(model_dir)
-    return _resolve_parakeet_tdt_bundle_paths(model_dir, quantization) is None
+def _validate_single_graph(session: Any, tokenizer: ParakeetONNXTokenizer) -> None:
+    """Check the input and primary output that the standalone execution path consumes."""
+    signals = [
+        item for item in session.get_inputs()
+        if not _is_length_input_name(item.name) and "batch" not in item.name.lower()
+    ]
+    if (
+        len(signals) != 1 or signals[0].type != "tensor(float)"
+        or not (_is_raw_waveform_input(signals[0]) or _is_feature_input(signals[0]))
+    ):
+        raise _ArtifactError("Unsupported Parakeet graph inputs: expected a waveform or feature tensor")
+    outputs = session.get_outputs()
+    if not outputs or _is_length_input_name(outputs[0].name):
+        raise _ArtifactError("Parakeet requires a primary token or logits output")
+    output = outputs[0]
+    shape = output.shape or []
+    if output.type in {"tensor(int32)", "tensor(int64)"} and len(shape) in (1, 2):
+        return
+    if output.type in {"tensor(float)", "tensor(float16)", "tensor(double)"} and len(shape) == 3:
+        width = shape[-1]
+        if isinstance(width, int) and (
+            len(tokenizer.inv_vocab) != width or max(tokenizer.inv_vocab) != width - 1
+        ):
+            raise _ArtifactError("Parakeet graph logits do not match the exported vocabulary")
+        return
+    raise _ArtifactError("Unsupported Parakeet graph output: expected token IDs or batched vocabulary logits")
+
+
+def _open_single_graph(model_dir: Path, runtime: Any, options: Any, providers: list[str]) -> tuple[Any, ParakeetONNXTokenizer]:
+    graph, tokenizer = _single_graph_artifact(model_dir)
+    session = runtime.InferenceSession(str(graph), sess_options=options, providers=providers)
+    _validate_single_graph(session, tokenizer)
+    return session, tokenizer
 
 
 def _config_declares_parakeet_tdt(model_dir: Path) -> bool:
@@ -602,6 +597,10 @@ def _load_parakeet_features_size(config_path: Path, model_dir: Path) -> int | No
 
     if not isinstance(config, dict):
         logger.error("Invalid Parakeet ONNX config in {}: expected a JSON object", model_dir)
+        return None
+
+    if config.get("model_type", "nemo-conformer-tdt") != "nemo-conformer-tdt":
+        logger.error("Parakeet ONNX config does not declare a TDT model")
         return None
 
     features_size = config.get("features_size")
@@ -727,6 +726,16 @@ def _onnx_loaded_runtime(
     )
 
 
+def _validate_artifact_files(model_dir: Path) -> None:
+    bundle = _resolve_parakeet_tdt_bundle_paths(model_dir, _resolve_parakeet_tdt_quantization(model_dir))
+    if bundle is None:
+        _single_graph_artifact(model_dir)
+        return
+    if _load_parakeet_features_size(bundle["config"], model_dir) is None:
+        raise _ArtifactError("Parakeet TDT requires a compatible config.json")
+    ParakeetONNXTokenizer(bundle["vocab"], tdt=True)
+
+
 def validate_local_onnx_artifact(model_path: str | Path) -> Path:
     """Require a complete local ONNX graph and tokenizer artifact."""
     path = Path(model_path)
@@ -735,18 +744,12 @@ def validate_local_onnx_artifact(model_path: str | Path) -> Path:
             "Planned Parakeet ONNX requires a complete local artifact"
         )
     resolved = path.resolve()
-    quantization = _resolve_parakeet_tdt_quantization(resolved)
-    if _resolve_parakeet_tdt_bundle_paths(resolved, quantization) is not None:
-        return resolved
-    has_graph = any(resolved.glob("*.onnx"))
-    has_tokenizer = any(
-        (resolved / name).is_file()
-        for name in ("vocab.json", "tokenizer.json")
-    )
-    if not has_graph or not has_tokenizer:
-        raise STTExecutionUnsupportedError(
-            "Planned Parakeet ONNX requires a complete local artifact"
-        )
+    try:
+        _validate_artifact_files(resolved)
+    except _ArtifactError as exc:
+        raise STTExecutionUnsupportedError(str(exc)) from None
+    except (OSError, ValueError):
+        raise STTExecutionUnsupportedError("Parakeet model metadata could not be read") from None
     return resolved
 
 
@@ -765,7 +768,8 @@ def load_parakeet_onnx_model(
         device: Device to run on ('cpu' or 'cuda')
 
     Returns:
-        Tuple of (ONNX session, tokenizer) or (None, None) if loading fails
+        An ONNX session and its exported tokenizer, or (None, None) for a runtime
+        load failure. Incompatible standalone exports raise a descriptive ValueError.
     """
     global ort
     planned = execution_route is not None
@@ -829,10 +833,12 @@ def load_parakeet_onnx_model(
         else configured_revision or os.getenv("PARAKEET_ONNX_REVISION")
     )
 
-    cache_key = f"{model_path}_{revision or ''}_{device}"
-    if cache_key not in _onnx_model_cache:
+    cache_key = (model_path, revision, device)
+    cached = _onnx_model_cache.get(cache_key)
+    if cached is None:
         with _onnx_model_cache_lock:
-            if cache_key not in _onnx_model_cache:
+            cached = _onnx_model_cache.get(cache_key)
+            if cached is None:
                 return _load_parakeet_onnx_uncached(
                     model_path,
                     device,
@@ -847,7 +853,7 @@ def load_parakeet_onnx_model(
         if planned
         else f"Using cached ONNX model: {model_path}"
     )
-    cached_session, cached_tokenizer = _onnx_model_cache[cache_key]
+    cached_session, cached_tokenizer = cached
     if execution_route is None:
         return cached_session, cached_tokenizer
     return _onnx_loaded_runtime(
@@ -861,7 +867,7 @@ def _load_parakeet_onnx_uncached(
     model_path: str,
     device: str,
     *,
-    cache_key: str,
+    cache_key: tuple[str, str | None, str],
     revision: Optional[str],
     allow_download: bool,
     planned: bool,
@@ -872,8 +878,6 @@ def _load_parakeet_onnx_uncached(
         # Check if it's a local path or HuggingFace repo
         model_dir = Path(model_path).expanduser()
 
-        download_fn = _resolve_snapshot_download() if allow_download else None
-
         is_existing_local_dir = model_dir.exists() and model_dir.is_dir()
         is_explicit_local_path = _is_explicit_local_model_path(model_path)
         is_local_model = is_existing_local_dir or is_explicit_local_path
@@ -881,34 +885,41 @@ def _load_parakeet_onnx_uncached(
             logger.error("Local Parakeet ONNX model directory does not exist: {}", model_dir)
             return None, None
 
-        remote_model_id = None if is_local_model or not download_fn else model_path
-        repair_attempted = False
-        if not is_local_model and download_fn:
-            # Download from HuggingFace
-            logger.info(f"Downloading ONNX model from HuggingFace: {model_path}")
-            cache_dir = Path.home() / '.cache' / 'parakeet_onnx'
-            revision_token = (
-                str(revision).replace("/", "_").replace(":", "_")
-                if revision
-                else "default"
-            )
-            model_dir = cache_dir / f"{model_path.replace('/', '_')}_{revision_token}"
+        download_fn = _resolve_snapshot_download() if allow_download and not is_local_model else None
 
-            # Existing caches may contain only part of a TDT graph bundle from an
-            # interrupted or older download, so refresh any incomplete bundle.
-            if not model_dir.exists() or _remote_parakeet_cache_needs_refresh(model_dir):
-                download_fn(
-                    repo_id=model_path,
-                    local_dir=str(model_dir),
-                    revision=revision,
-                    allow_patterns=_PARAKEET_ONNX_ALLOW_PATTERNS,
-                )  # nosec B615
+        def snapshot(*, offline: bool = False, repair: bool = False) -> Path:
+            return Path(download_fn(
+                repo_id=model_path, revision=revision, allow_patterns=_PARAKEET_ONNX_ALLOW_PATTERNS,
+                local_files_only=offline, force_download=repair,
+            ))
+
+        repair_attempted = False
+        if not is_local_model:
+            # Older releases installed into a flattened cache name. Read unambiguous
+            # entries offline; new downloads use the Hub's immutable commit directory.
+            legacy_dir = Path.home() / ".cache" / "parakeet_onnx" / (
+                f"{model_path.replace('/', '_')}_{revision or 'default'}"
+            )
+            legacy_key_safe = "_" not in model_path and (
+                revision is None or (revision != "default" and all(c.isalnum() or c in ".-" for c in revision))
+            )
+            model_dir = None
+            if download_fn is not None:
+                try:
+                    model_dir = snapshot(offline=True)
+                except FileNotFoundError:
+                    model_dir = None
+            hub_cached = model_dir is not None
+            if model_dir is None and legacy_key_safe and legacy_dir.is_dir():
+                model_dir = legacy_dir
+
+            if model_dir is None or _remote_parakeet_cache_needs_refresh(model_dir):
+                if download_fn is None:
+                    raise _ArtifactError("Incomplete Parakeet cache; install the complete model locally")
+                model_dir = snapshot(repair=hub_cached)
                 repair_attempted = True
                 if _remote_parakeet_cache_needs_refresh(model_dir):
-                    logger.error(
-                        "Remote Parakeet ONNX cache remains incomplete after refresh: {}",
-                        model_dir,
-                    )
+                    logger.error("Remote Parakeet ONNX cache remains incomplete after refresh")
                     return None, None
 
         # Set up providers
@@ -962,14 +973,9 @@ def _load_parakeet_onnx_uncached(
                 model_dir,
             )
             if not encoder_matches:
-                if remote_model_id is not None and not repair_attempted:
+                if not is_local_model and download_fn is not None and not repair_attempted:
                     logger.warning("Refreshing remote Parakeet ONNX cache after validation failure")
-                    download_fn(
-                        repo_id=remote_model_id,
-                        local_dir=str(model_dir),
-                        revision=revision,
-                        allow_patterns=_PARAKEET_ONNX_ALLOW_PATTERNS,
-                    )  # nosec B615
+                    model_dir = snapshot(repair=True)
                     repair_attempted = True
                     continue
                 return None, None
@@ -1004,18 +1010,13 @@ def _load_parakeet_onnx_uncached(
                     preprocessor_config={"use_numpy_preprocessors": True},
                 )
             except Exception:
-                if remote_model_id is not None and not repair_attempted:
+                if not is_local_model and download_fn is not None and not repair_attempted:
                     logger.warning("Refreshing remote Parakeet ONNX cache after model load failure")
-                    download_fn(
-                        repo_id=remote_model_id,
-                        local_dir=str(model_dir),
-                        revision=revision,
-                        allow_patterns=_PARAKEET_ONNX_ALLOW_PATTERNS,
-                    )  # nosec B615
+                    model_dir = snapshot(repair=True)
                     repair_attempted = True
                     continue
                 raise
-            tokenizer = ParakeetONNXTokenizer(bundle_paths["vocab"])
+            tokenizer = ParakeetONNXTokenizer(bundle_paths["vocab"], tdt=True)
             session = ParakeetOnnxAsrRuntime(upstream_model)
             _onnx_model_cache[cache_key] = (session, tokenizer)
             logger.info("Successfully loaded Parakeet TDT ONNX graph bundle through onnx-asr")
@@ -1057,35 +1058,13 @@ def _load_parakeet_onnx_uncached(
                 )
             return None, None
 
-        # Find ONNX files
-        onnx_files = list(model_dir.glob("*.onnx"))
-        if not onnx_files:
-            # Legacy mode preserves its historical mocked-session fallback.
-            logger.warning(
-                f"No ONNX files found in {model_dir}; proceeding with placeholder path for session initialization"
-            )
-            onnx_path = model_dir / "model.onnx"
-        else:
-            # Use the first ONNX file (usually encoder.onnx or model.onnx)
-            onnx_path = onnx_files[0]
-        logger.info(
-            "Loading planned local ONNX model"
-            if planned
-            else f"Loading ONNX model from: {onnx_path}"
-        )
-
-        session = _runtime.InferenceSession(
-            str(onnx_path),
-            sess_options=session_options,
-            providers=providers
-        )
-
-        # Load tokenizer
-        vocab_path = model_dir / "vocab.json"
-        if not vocab_path.exists():
-            vocab_path = model_dir / "tokenizer.json"
-
-        tokenizer = ParakeetONNXTokenizer(vocab_path)
+        try:
+            session, tokenizer = _open_single_graph(model_dir, _runtime, session_options, providers)
+        except Exception:
+            if is_local_model or download_fn is None or repair_attempted:
+                raise
+            logger.warning("Refreshing remote Parakeet ONNX snapshot after standalone model load failure")
+            session, tokenizer = _open_single_graph(snapshot(repair=True), _runtime, session_options, providers)
 
         # Cache the model
         _onnx_model_cache[cache_key] = (session, tokenizer)
@@ -1095,6 +1074,10 @@ def _load_parakeet_onnx_uncached(
             return session, tokenizer
         return _onnx_loaded_runtime(execution_route, session, tokenizer)
 
+    except _ArtifactError as exc:
+        if planned:
+            raise STTExecutionUnsupportedError(str(exc)) from None
+        raise
     except (STTExecutionPlanError, STTExecutionUnsupportedError):
         raise
     except Exception as e:
@@ -1104,6 +1087,15 @@ def _load_parakeet_onnx_uncached(
             ) from None
         logger.exception(f"Failed to load ONNX model: {e}")
         return None, None
+
+
+def _invalid_token_output(session: Any, error: _ArtifactError) -> str:
+    """Release an incompatible pair so a corrected local vocabulary can be retried."""
+    with _onnx_model_cache_lock:
+        for key, (cached, _) in list(_onnx_model_cache.items()):
+            if cached is session:
+                del _onnx_model_cache[key]
+    return f"[Error: {error}]"
 
 
 def transcribe_with_parakeet_onnx(
@@ -1174,6 +1166,8 @@ def transcribe_with_parakeet_onnx(
             session, tokenizer = loaded.components
         else:
             session, tokenizer = loaded
+    except _ArtifactError as exc:
+        return _finish(f"[Error: {exc}]")
     except (STTExecutionPlanError, STTExecutionUnsupportedError):
         raise
     except Exception as e:
@@ -1306,15 +1300,14 @@ def transcribe_with_parakeet_onnx(
             else:
                 token_ids = output.flatten()
 
-            # Remove padding and blank tokens
-            token_ids = token_ids[token_ids > 0]
-
             # Decode to text
             text = tokenizer.decode(token_ids.tolist())
             return _finish(text if text else "[No speech detected]")
 
         return _finish("[Error: No output from model]")
 
+    except _ArtifactError as exc:
+        return _finish(_invalid_token_output(session, exc))
     except (STTExecutionPlanError, STTExecutionUnsupportedError, STTTranscriptionError):
         raise
     except Exception as e:
@@ -1398,9 +1391,6 @@ def transcribe_chunked_onnx(
                 else:
                     token_ids = output.flatten()
 
-                # Remove padding
-                token_ids = token_ids[token_ids > 0]
-
                 # Decode
                 text = tokenizer.decode(token_ids.tolist())
 
@@ -1414,6 +1404,8 @@ def transcribe_chunked_onnx(
 
                     transcripts.append(text)
 
+        except _ArtifactError as exc:
+            return _invalid_token_output(session, exc)
         except Exception as e:
             logger.exception(f"Error processing chunk {i+1}/{num_chunks}: {e}")
 
@@ -1437,7 +1429,10 @@ def transcribe_chunked_onnx(
 
 def merge_with_overlap_removal(transcripts: list[str]) -> str:
     """
-    Merge transcripts by removing duplicate words at boundaries.
+    Merge the longest case-sensitive boundary overlap of up to five words.
+
+    Each match normalizes accumulated whitespace. Later disjoint fragments
+    retain their original spacing and are separated by a single space.
 
     Args:
         transcripts: List of transcript segments
@@ -1451,40 +1446,35 @@ def merge_with_overlap_removal(transcripts: list[str]) -> str:
     if len(transcripts) == 1:
         return transcripts[0]
 
-    result = transcripts[0]
-
-    for i in range(1, len(transcripts)):
-        current = transcripts[i]
+    words = transcripts[0].split()
+    raw_tail = [transcripts[0]]
+    normalized_until = 0
+    for current in transcripts[1:]:
         if not current:
             continue
-
-        # Find overlapping words
-        prev_words = result.split()
         curr_words = current.split()
+        overlap = min(5, len(words), len(curr_words))
+        while overlap and words[-overlap:] != curr_words[:overlap]:
+            overlap -= 1
+        words.extend(curr_words[overlap:])
+        if overlap:
+            # A match normalizes all text so far; later disjoint fragments keep their spacing.
+            normalized_until = len(words)
+            raw_tail.clear()
+        else:
+            raw_tail.append(current)
 
-        if not prev_words or not curr_words:
-            result = result + " " + current
-            continue
-
-        # Look for overlap (simplified - check last few words)
-        overlap_found = False
-        for overlap_size in range(min(5, len(prev_words), len(curr_words)), 0, -1):
-            if prev_words[-overlap_size:] == curr_words[:overlap_size]:
-                # Found overlap, merge without duplicates
-                result = ' '.join(prev_words + curr_words[overlap_size:])
-                overlap_found = True
-                break
-
-        if not overlap_found:
-            result = result + " " + current
-
-    return result
+    if normalized_until:
+        del words[normalized_until:]
+        words.extend(raw_tail)
+        return " ".join(words)
+    return " ".join(raw_tail)
 
 
 def unload_onnx_models():
     """Unload all cached ONNX models to free memory."""
-    global _onnx_model_cache
-    _onnx_model_cache.clear()
+    with _onnx_model_cache_lock:
+        _onnx_model_cache.clear()
     logger.info("Unloaded all ONNX models from cache")
 
 

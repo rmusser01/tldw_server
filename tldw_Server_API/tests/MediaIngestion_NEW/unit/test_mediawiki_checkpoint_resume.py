@@ -331,7 +331,7 @@ def test_native_media_database_works_directly_as_media_writer(tmp_path, monkeypa
             if event["type"] == "item_result"
         )  # nosec B101
         assert resumed[-1]["type"] == "summary"  # nosec B101
-        assert resumed[-1]["total_pages"] == 3  # nosec B101
+        assert resumed[-1]["total_pages"] == 2  # nosec B101
 
         with closing(sqlite3.connect(db_path)) as connection:
             rows = connection.execute("SELECT id, title, content, version FROM Media ORDER BY id").fetchall()

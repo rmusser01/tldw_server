@@ -13,7 +13,7 @@ import re
 import sys
 import tempfile
 import traceback
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime, timezone  # Added for default ingestion_date
 from pathlib import Path
 from typing import Any, Optional, Union
@@ -392,6 +392,16 @@ def _open_dump_file_text(safe_path: Path):
     return open(safe_path, encoding='utf-8', errors='ignore')
 
 
+def _revisions_with_page_end(page: mwxml.Page) -> Iterator[tuple[Any, bool]]:
+    """Look ahead one raw revision to identify completion, including pages with no revisions."""
+    revisions = iter(page)
+    current = next(revisions, None)
+    for following in revisions:
+        yield current, False
+        current = following
+    yield current, True
+
+
 def parse_mediawiki_dump(
     file_path: Union[str, Path],
     namespaces: Optional[list[int]] = None,
@@ -399,6 +409,8 @@ def parse_mediawiki_dump(
     allowed_dir: Optional[Path] = None,
     *,
     prevalidated_path: Optional[Path] = None,
+    _include_page_boundaries: bool = False,
+    stop_requested: Callable[[], bool] | None = None,
 ) -> Iterator[dict[str, Any]]:
     # Validate file path
     safe_path = prevalidated_path if prevalidated_path is not None else validate_file_path(
@@ -409,12 +421,21 @@ def parse_mediawiki_dump(
     with _open_dump_file_text(safe_path) as f:
         dump = mwxml.Dump.from_file(f)
         for page in dump.pages:
+            if stop_requested and stop_requested():
+                return
             if skip_redirects and page.redirect:
                 continue
             if namespaces and page.namespace not in namespaces:
                 continue
 
-            for revision in page:  # mwxml revisions are an iterator
+            revisions = _revisions_with_page_end(page) if _include_page_boundaries else ((rev, False) for rev in page)
+            for revision, last_in_page in revisions:
+                if stop_requested and stop_requested():
+                    return
+                if revision is None:
+                    if _include_page_boundaries:
+                        yield {"_empty_page": True}
+                    continue
                 wikicode = mwparserfromhell.parse(revision.text or "")  # Ensure text is not None
                 plain_text = wikicode.strip_code()
                 # Normalize timestamp to a timezone-aware datetime when possible
@@ -435,7 +456,7 @@ def parse_mediawiki_dump(
                     # Fallback timestamp if revision has none
                     timestamp_obj = datetime.now(timezone.utc)
 
-                yield {
+                item = {
                     "title": page.title,
                     "content": plain_text,
                     "namespace": page.namespace,
@@ -443,6 +464,9 @@ def parse_mediawiki_dump(
                     "revision_id": revision.id,
                     "timestamp": timestamp_obj  # Store as datetime object
                 }
+                if _include_page_boundaries:
+                    item["_last_in_page"] = last_in_page
+                yield item
             logging.debug(f"Yielded page: {page.title}")
 
 
@@ -736,6 +760,7 @@ def process_single_item(
         media_writer: Any | None = None,
         vector_user_id: Optional[str] = None,
         chroma_manager: Any | None = None,
+        stop_requested: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     try:
         logging.debug(
@@ -769,6 +794,8 @@ def process_single_item(
         chunks = optimized_chunking(content, chunk_options)
         processed_data["chunks"] = chunks
 
+        if stop_requested and stop_requested():
+            return processed_data
         media_id = None
         if store_to_db:
             # Use URL-safe encoding to prevent injection attacks
@@ -825,6 +852,8 @@ def process_single_item(
             processed_data["message"] = message
             logging.info(f"Media item DB result for '{title}': ID={media_id}, Msg='{message}'")
 
+        if stop_requested and stop_requested():
+            return processed_data
         vector_store_error = None
         if store_to_vector_db and media_id:
             has_vector_text = any(
@@ -1011,6 +1040,7 @@ def import_mediawiki_dump(
         vector_user_id: Optional[str] = None,
         checkpoint_identity_scope: Optional[str] = None,
         staged_dump_sha256: Optional[str] = None,
+        stop_requested: Callable[[], bool] | None = None,
 ) -> Iterator[dict[str, Any]]:
     try:
         # Sanitize wiki_name and validate file_path
@@ -1024,8 +1054,12 @@ def import_mediawiki_dump(
         cfg = get_mediawiki_import_config()
         final_chunk_options = chunk_options_override if chunk_options_override else cfg.get('chunking', {})
 
-        # Single-pass import: stream without a pre-count pass, emit indeterminate
-        # progress while streaming, and finalize total_pages once the pass completes.
+        # Single-pass import: the pre-count decompressed+parsed the ENTIRE
+        # dump (up to 10GB) just to produce a progress denominator. Emit
+        # indeterminate progress (None) while streaming and finalize
+        # total_pages once the pass completes.
+        if stop_requested and stop_requested():
+            return
         processed_pages_count = 0
         announced_total = False
         failed_revisions = 0
@@ -1110,16 +1144,28 @@ def import_mediawiki_dump(
                         )
                         shared_chroma_manager = None
 
-            revisions = parse_mediawiki_dump(
+            items = parse_mediawiki_dump(
                 safe_file_path,
                 namespaces,
                 skip_redirects,
                 allowed_dir=resolved_allowed_dir,
                 prevalidated_path=safe_file_path,
+                _include_page_boundaries=True,
+                stop_requested=stop_requested,
             )
-            for position, item_dict in enumerate(revisions, start=1):
-                current_page_id = item_dict.get('page_id', 0)
-                processed_pages_count += 1
+            close_items = getattr(items, "close", None)
+            if callable(close_items):
+                stack.callback(close_items)
+            for item_dict in items:
+                if stop_requested and stop_requested():
+                    return
+                if item_dict.pop("_empty_page", False):
+                    processed_pages_count += 1
+                    continue
+                last_in_page = item_dict.pop("_last_in_page", True)
+                if last_in_page:
+                    processed_pages_count += 1
+                position += 1
                 if not announced_total:
                     announced_total = True
                     yield {
@@ -1127,6 +1173,7 @@ def import_mediawiki_dump(
                         "total_pages": None,
                         "message": f"Streaming import started for '{wiki_name}'.",
                     }
+                current_page_id = item_dict.get('page_id', 0)
                 current_title = item_dict.get('title', 'Unknown Title')
 
                 if position <= completed_revisions:
@@ -1154,7 +1201,10 @@ def import_mediawiki_dump(
                     media_writer=shared_media_writer,
                     vector_user_id=vector_user_id,
                     chroma_manager=shared_chroma_manager,
+                    stop_requested=stop_requested,
                 )
+                if stop_requested and stop_requested():
+                    return
 
                 if processed_item_details.get("status") != "Success" or (
                     store_to_db and processed_item_details.get("media_id") is None
@@ -1173,15 +1223,25 @@ def import_mediawiki_dump(
                     "progress_percent": None,
                 }
 
+            if stop_requested and stop_requested():
+                return
             if checkpoint_file is not None and not failed_revisions:
                 checkpoint_file.unlink(missing_ok=True)
 
         total_pages = processed_pages_count
         if not announced_total:
-            # Zero-page dump (empty/filtered): preserve the contract of an
-            # integer announcement rather than no progress_total at all.
-            yield {"type": "progress_total", "total_pages": 0,
-                   "message": f"No pages matched for '{wiki_name}'."}
+            # Zero-item dump (empty, filtered, or pages with no revisions):
+            # preserve the contract of an integer announcement rather than no
+            # progress_total at all.
+            yield {
+                "type": "progress_total",
+                "total_pages": total_pages,
+                "message": (
+                    f"No pages matched for '{wiki_name}'."
+                    if total_pages == 0
+                    else f"Found {total_pages} pages to process for '{wiki_name}'."
+                ),
+            }
 
         if failed_revisions:
             yield {
@@ -1234,6 +1294,7 @@ def count_pages(
     allowed_dir: Optional[Path] = None,
     *,
     prevalidated_path: Optional[Path] = None,
+    stop_requested: Callable[[], bool] | None = None,
 ) -> int:
     count = 0
     try:
@@ -1246,6 +1307,8 @@ def count_pages(
         with _open_dump_file_text(safe_path) as f:
             dump = mwxml.Dump.from_file(f)
             for page in dump.pages:
+                if stop_requested and stop_requested():
+                    break
                 if skip_redirects and page.redirect:
                     continue
                 if namespaces and page.namespace not in namespaces:

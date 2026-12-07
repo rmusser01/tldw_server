@@ -179,7 +179,7 @@ describe("ItemsTab chat handoff without router context", () => {
       expect(settingsMocks.setSetting).toHaveBeenCalled()
     })
 
-    expect(window.location.hash).toBe("#/")
+    expect(window.location.hash).toBe("#/chat")
     expect(
       dispatchSpy.mock.calls.some(
         ([event]) => event instanceof CustomEvent && event.type === "tldw:discuss-watchlist"

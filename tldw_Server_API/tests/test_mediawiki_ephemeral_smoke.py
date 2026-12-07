@@ -167,7 +167,8 @@ def test_mediawiki_process_dump_ephemeral_stream(monkeypatch, tmp_path: Path):
             obj = json.loads(raw)
             # Typed events
             if isinstance(obj, dict) and obj.get("type") == "progress_total":
-                assert obj.get("total_pages") is None
+                # A streaming import does not know its page count up front (TASK-15181).
+                assert obj["total_pages"] is None
                 progress_seen = True
                 continue
             if isinstance(obj, dict) and obj.get("type") == "summary":

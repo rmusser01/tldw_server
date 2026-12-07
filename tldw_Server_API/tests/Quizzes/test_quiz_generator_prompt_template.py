@@ -167,10 +167,11 @@ def test_assertion_reasoning_profile_exposes_mcq_prompt_contract():
     assert assertion_reasoning["status"] == "available"
     assert assertion_reasoning["default_question_types"] == ["multiple_choice"]
     assert _coerce_question_types(None, generation_profile="assertion_reasoning") == ["multiple_choice"]
-    assert _coerce_question_types(
-        ["true_false", "fill_blank"],
-        generation_profile="assertion_reasoning",
-    ) == ["multiple_choice"]
+    with pytest.raises(ValueError, match="requested question types"):
+        _coerce_question_types(
+            ["true_false", "fill_blank"],
+            generation_profile="assertion_reasoning",
+        )
 
     instruction = _build_generation_profile_instruction("assertion_reasoning")
     assert "separate assertion and reason fields" in instruction

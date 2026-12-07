@@ -628,13 +628,28 @@ async def test_streaming_autoexec_enabled_persists_tool_messages_and_emits_tool_
     assert save_payloads[1]["tool_call_id"] == "c1"
 
     payload_chunks = _json_payload_chunks(chunks)
+    finish_frames = [
+        (i, item)
+        for i, item in payload_chunks
+        if item.get("choices") and item["choices"][0].get("finish_reason") is not None
+    ]
+    assert len(finish_frames) == 1
+    upstream_finish_idx, upstream_finish_payload = finish_frames[0]
+    assert upstream_finish_payload["choices"][0]["finish_reason"] == "tool_calls"
+
     tool_event_idx, payload = next(
-        (i, payload) for i, payload in payload_chunks if "tool_results" in payload
+        (i, item) for i, item in payload_chunks if "tool_results" in item
     )
-    finish_idx = next(i for i, msg in enumerate(chunks) if '"finish_reason": "stop"' in msg)
-    end_idx = next(i for i, payload in payload_chunks if payload.get("success") is True)
+    post_save_idx, post_save_payload = next(
+        (i, item)
+        for i, item in payload_chunks
+        if item.get("object") == "chat.completion.chunk"
+        and item.get("tldw_message_id") == "m-1"
+    )
+    assert post_save_payload["choices"][0]["finish_reason"] is None
+    end_idx = next(i for i, item in payload_chunks if item.get("success") is True)
     done_idx = next(i for i, msg in enumerate(chunks) if "data: [DONE]" in msg)
-    assert tool_event_idx < finish_idx < end_idx < done_idx
+    assert upstream_finish_idx < tool_event_idx < post_save_idx < end_idx < done_idx
 
     assert payload["tool_results"][0]["tool_call_id"] == "c1"
     assert payload["tldw_conversation_id"] == "conv-stream-1"

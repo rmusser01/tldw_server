@@ -48,6 +48,9 @@ class AudioConversionError(TTSError):
     pass
 
 
+_FFMETADATA_ESCAPES = str.maketrans({char: "\\" + char for char in "=;#\\\r\n"})
+
+
 class AudioConverter:
     """Audio conversion and processing utilities"""
 
@@ -175,7 +178,10 @@ class AudioConverter:
                 duration = await AudioConverter.get_duration(path)
                 durations_ms.append(max(1, int(round(duration * 1000))))
 
-            meta_text = AudioConverter._build_ffmetadata(chapter_titles, durations_ms, metadata)
+            metadata_options: list[str] = []
+            meta_text = AudioConverter._build_ffmetadata(
+                chapter_titles, durations_ms, metadata, metadata_options=metadata_options,
+            )
             with meta_file:
                 meta_file.write(meta_text.encode())
 
@@ -185,6 +191,7 @@ class AudioConverter:
                 '-i', meta_file.name,
                 '-map_metadata', '1',
                 '-map_chapters', '1',
+                *metadata_options,
                 '-c:a', 'aac',
                 str(output_path),
             ]
@@ -208,15 +215,23 @@ class AudioConverter:
         chapter_titles: list[str],
         chapter_durations_ms: list[int],
         metadata: Optional[dict[str, str]] = None,
+        *,
+        metadata_options: Optional[list[str]] = None,
     ) -> str:
+        """Serialize chapter timings and tags, optionally collecting FFmpeg output options."""
         lines = [";FFMETADATA1"]
+
+        def add_tag(key: str, value: str, scope: str = "") -> None:
+            # FFmpeg 8 treats even a doubled terminal backslash as a line continuation.
+            if metadata_options is not None and value.endswith("\\"):
+                metadata_options.extend([f"-metadata{scope}", f"{key}={value}"])
+            else:
+                lines.append(f"{key}={value.translate(_FFMETADATA_ESCAPES)}")
+
         if metadata:
-            title = metadata.get("title")
-            artist = metadata.get("artist")
-            if title:
-                lines.append(f"title={title}")
-            if artist:
-                lines.append(f"artist={artist}")
+            for key in ("title", "artist"):
+                if value := metadata.get(key):
+                    add_tag(key, str(value))
 
         current_ms = 0
         for idx, duration_ms in enumerate(chapter_durations_ms):
@@ -231,9 +246,9 @@ class AudioConverter:
                     "TIMEBASE=1/1000",
                     f"START={start}",
                     f"END={end}",
-                    f"title={chapter_title}",
                 ]
             )
+            add_tag("title", str(chapter_title), f":c:{idx}")
 
         return "\n".join(lines) + "\n"
 
@@ -265,13 +280,11 @@ class AudioConverter:
             # Ensure output directory exists
             output_path.parent.mkdir(parents=True, exist_ok=True)
 
-            # Determine codec/sample format based on requested bit depth
+            # The packed PCM codec selects its supported internal sample format.
             if bit_depth == 16:
                 codec = 'pcm_s16le'
-                sample_fmt = 's16'
             elif bit_depth == 24:
                 codec = 'pcm_s24le'
-                sample_fmt = 's24'
             else:
                 raise AudioConversionError(f"Unsupported bit depth: {bit_depth}. Supported values: 16, 24.")
 
@@ -281,7 +294,6 @@ class AudioConverter:
                 '-i', str(input_path),  # Input file
                 '-ar', str(sample_rate),  # Sample rate
                 '-ac', str(channels),  # Audio channels
-                '-sample_fmt', sample_fmt,  # Bit depth
                 '-c:a', codec,  # PCM codec for WAV
                 str(output_path)  # Output file
             ]
