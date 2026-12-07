@@ -34,6 +34,7 @@ import {
 import { READY_STATE_LABEL, getDesignSystemState } from "@/design-system"
 import { isAbsoluteHttpUrl } from "@/utils/absolute-url-guard"
 import { safeExternalUrl } from "@/utils/safe-external-url"
+import { smoothScrollBehavior } from "@/utils/reduced-motion"
 import {
   isWorkspaceSourcePartiallyQueryable,
   isWorkspaceSourceSelectable
@@ -1541,7 +1542,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
     const revealTimer = window.setTimeout(() => {
       const element = sourceItemRefs.current[targetSourceId]
       if (element) {
-        element.scrollIntoView({ behavior: "smooth", block: "nearest" })
+        element.scrollIntoView({ behavior: smoothScrollBehavior(), block: "nearest" })
       }
       setHighlightedSourceId(targetSourceId)
     }, 0)

@@ -23,8 +23,8 @@ const timeFormat = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
   timeStyle: "short"
 })
-// The server sends some times without a zone designator (the sessions' created_at and
-// last_activity, the keys' created_at); they are UTC, not the browser's local time.
+// Servers before TASK-15700 sent some times without a zone designator (the sessions' created_at
+// and last_activity, the keys' created_at); they are UTC, not the browser's local time.
 const ZONE_DESIGNATOR = /(?:Z|[+-]\d{2}:?\d{2})$/i
 const formatTime = (iso: string) => {
   const date = new Date(ZONE_DESIGNATOR.test(iso) ? iso : `${iso}Z`)
@@ -249,12 +249,12 @@ export const ActiveSessionsSettings = () => {
 
   return (
     <div className="mx-auto max-w-4xl px-4 py-6">
-      <h1
+      <h2
         ref={headingRef}
         tabIndex={-1}
         className="text-xl font-semibold text-text outline-none">
         {t("settings:activeSessions.title", "Active sessions")}
-      </h1>
+      </h2>
       <p className="mt-1 text-sm text-text-muted">
         {t(
           "settings:activeSessions.intro",

@@ -18,6 +18,7 @@ import time
 from collections import OrderedDict, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Any, Optional, cast
 
 import numpy as np
@@ -79,7 +80,8 @@ class QueryResultCache:
         self.hits = 0
         self.misses = 0
 
-    def _make_key(self, query: str, collection: str, kwargs: dict) -> str:
+    @staticmethod
+    def _make_key(query: Optional[str], collection: str, kwargs: dict) -> str:
         """Create cache key from query parameters"""
         key_data = {
             "query": query,
@@ -87,12 +89,35 @@ class QueryResultCache:
             "kwargs": kwargs
         }
         key_str = json.dumps(key_data, sort_keys=True)
-        return hashlib.md5(key_str.encode(), usedforsecurity=False).hexdigest()
+        return hashlib.sha256(key_str.encode()).hexdigest()
 
-    async def get(self, query: str, collection: str, **kwargs) -> Optional[Any]:
+    def search_key(
+        self, collection: Any, query_text: Optional[str], vector: Any, **options: Any
+    ) -> Optional[str]:
+        """Identify the physical collection, selected query and effective response options."""
+        collection_id = getattr(collection, "id", None)
+        if collection_id is None:
+            return None
+        if isinstance(vector, np.ndarray):
+            vector = {"dtype": vector.dtype.str, "values": vector.tolist()}
+        options.update(
+            tenant=getattr(collection, "tenant", None),
+            database=getattr(collection, "database", None),
+            vector=vector,
+        )
+        try:
+            # The underlying query gives a supplied vector precedence over text.
+            return self._make_key(query_text if vector is None else None, str(collection_id), options)
+        except (ValueError, TypeError):
+            # Let Chroma handle inputs outside the JSON cache-key representation.
+            return None
+
+    async def get(self, query: Optional[str], collection: str, **kwargs) -> Optional[Any]:
         """Get cached results"""
-        key = self._make_key(query, collection, kwargs)
+        return await self.get_by_key(self._make_key(query, collection, kwargs))
 
+    async def get_by_key(self, key: str) -> Optional[Any]:
+        """Look up an already fingerprinted request."""
         async with self._lock:
             if key not in self._cache:
                 self.misses += 1
@@ -111,10 +136,12 @@ class QueryResultCache:
             self.hits += 1
             return result
 
-    async def set(self, query: str, collection: str, result: Any, **kwargs):
+    async def set(self, query: Optional[str], collection: str, result: Any, **kwargs) -> None:
         """Cache query results"""
-        key = self._make_key(query, collection, kwargs)
+        await self.set_by_key(self._make_key(query, collection, kwargs), result)
 
+    async def set_by_key(self, key: str, result: Any) -> None:
+        """Publish a result for the same key that was looked up."""
         async with self._lock:
             # Evict oldest if at capacity
             if len(self._cache) >= self.max_size and key not in self._cache:
@@ -181,33 +208,21 @@ class ChromaDBOptimizer:
         if not CHROMADB_AVAILABLE:
             return {"ids": [[]], "distances": [[]], "documents": [[]], "metadatas": [[]]}
 
-        # Build cache key
-        collection_name = collection.name if hasattr(collection, 'name') else str(collection)
-        cache_key_data = {
-            "collection": collection_name,
-            "query_text": query_text,
-            "has_embeddings": query_embeddings is not None,
-            "n_results": n_results,
-            "where": where
-        }
-
-        # Check cache first
-        if self.result_cache and self.config.enable_result_cache:
-            cached = await self.result_cache.get(
-                query_text or "embedding_query",
-                collection_name,
-                n_results=n_results,
-                where=where,
-                **kwargs
-            )
-            if cached is not None:
-                logger.debug(f"Cache hit for query in {cache_key_data['collection']}")
-                return cast(dict[str, Any], cached)
-
-        # Optimize query for large collections
         if self.config.enable_query_optimization and n_results > 100:
-            # For large result sets, fetch in batches
             n_results = min(n_results, self.config.prefetch_size)
+        include = include or ["metadatas", "documents", "distances"]
+
+        cache = self.result_cache if self.config.enable_result_cache else None
+        key = None
+        if cache is not None:
+            key = cache.search_key(
+                collection, query_text, query_embeddings,
+                n_results=n_results, where=where, include=include, options=kwargs,
+            )
+            if key is not None:
+                cached = await cache.get_by_key(key)
+                if cached is not None:
+                    return cast(dict[str, Any], cached)
 
         # Perform actual search
         try:
@@ -224,18 +239,10 @@ class ChromaDBOptimizer:
             ))
         except Exception:
             logger.error("ChromaDB search failed")
-            result = {"ids": [[]], "distances": [[]], "documents": [[]], "metadatas": [[]]}
+            return {"ids": [[]], "distances": [[]], "documents": [[]], "metadatas": [[]]}
 
-        # Cache result
-        if self.result_cache and self.config.enable_result_cache:
-            await self.result_cache.set(
-                query_text or "embedding_query",
-                collection_name,
-                result,
-                n_results=n_results,
-                where=where,
-                **kwargs
-            )
+        if cache is not None and key is not None:
+            await cache.set_by_key(key, result)
 
         return result
 
@@ -249,14 +256,14 @@ class ChromaDBOptimizer:
                 query_embeddings=[query_embeddings],
                 n_results=n_results,
                 where=where,
-                include=include or ["metadatas", "documents", "distances"]
+                include=include
             ))
         elif query_text is not None:
             return cast(dict[str, Any], collection.query(
                 query_texts=[query_text],
                 n_results=n_results,
                 where=where,
-                include=include or ["metadatas", "documents", "distances"]
+                include=include
             ))
         else:
             raise ValueError("Either query_text or query_embeddings must be provided")
@@ -501,11 +508,9 @@ class ChromaDBOptimizer:
             # Run in executor to avoid blocking
             await asyncio.get_event_loop().run_in_executor(
                 self.executor,
-                collection.add,
-                embeddings,
-                metadatas,
-                documents,
-                ids
+                partial(
+                    collection.add, ids=ids, embeddings=embeddings, metadatas=metadatas, documents=documents
+                ),
             )
 
             if batch_num % 10 == 0:  # Log every 10th batch

@@ -84,12 +84,17 @@ async def lock_db(isolated_test_environment):
     from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
     from tldw_Server_API.app.core.AuthNZ.password_service import hash_password
     from tldw_Server_API.app.core.AuthNZ.pg_migrations_extra import ensure_authnz_core_tables_pg
+    from tldw_Server_API.app.core.Utils.app_services import app_services
     from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_test_user
     from tldw_Server_API.tests.helpers.pg_env import get_pg_env
 
     _client, db_name = isolated_test_environment
     pool = await get_db_pool()
-    assert await ensure_authnz_core_tables_pg(pool)
+    # registered=False: another caller replaced the process pool while this fixture held it (TASK-15684).
+    assert await ensure_authnz_core_tables_pg(pool), (
+        f"core tables not ensured: pool.pool={pool.pool!r} pool._loop={getattr(pool, '_loop', None)!r} "
+        f"running loop={asyncio.get_running_loop()!r} registered={app_services().db_pool is pool}"
+    )
     user_id = await create_authnz_test_user(
         pool, username="owner", email=OLD, password_hash=hash_password(OWNER_PASSWORD)
     )
@@ -379,9 +384,10 @@ async def test_take_back_waits_for_an_in_flight_mfa_enrolment_and_then_clears_it
 async def test_identity_write_guard_lets_a_session_revoke_on_another_connection_through_pg(
     isolated_test_environment, lock_db
 ) -> None:
-    """A password reset on PostgreSQL revokes sessions on another connection while it holds the guard's row
-    lock. The blacklist rows' foreign key takes KEY SHARE on the users row, which FOR UPDATE would block until
-    the request commits: the request would wait on itself."""
+    """A session revoke on another connection while a request holds the guard's row lock. The blacklist rows'
+    foreign key takes KEY SHARE on the users row, which FOR UPDATE would block until the request commits: the
+    request would wait on itself. The password reset revoked this way until TASK-15682 moved it onto the
+    request's connection; the guard must still let such a writer through."""
     from tldw_Server_API.app.core.AuthNZ.account_lock import assert_identity_write_allowed
     from tldw_Server_API.app.core.AuthNZ.token_blacklist import get_token_blacklist
     from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import _live_session_count, _session
@@ -729,23 +735,42 @@ async def _until_blocked_by(watcher: asyncpg.Connection, blocker_pid: int) -> No
 async def test_reset_password_revokes_inside_the_request_so_a_failed_revoke_rolls_it_back_pg(
     isolated_test_environment, monkeypatch
 ) -> None:
-    """Deferred until after the commit, as on SQLite, the revoke would fail with the new password and the spent
-    token already stored. (A count of sessions cannot tell: TestClient returns after the after-commit hooks.)"""
+    """A token of the user's session that cannot be listed fails the sign-out, which rolls the reset back: the old
+    password stays and the reset token is unspent, so it works once the blacklist does (TASK-15682)."""
     from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
-    from tldw_Server_API.app.core.AuthNZ.token_blacklist import TokenBlacklist
+    from tldw_Server_API.app.core.AuthNZ.repos.token_blacklist_repo import AuthnzTokenBlacklistRepo
+    from tldw_Server_API.app.core.AuthNZ.token_blacklist import get_token_blacklist
 
     client, _db_name = isolated_test_environment
     user_id = client.portal.call(_app_owner, "reset-owner", "reset-owner@example.com")
+    signed_in = login(client, "reset-owner", OWNER_PASSWORD)
     token = client.portal.call(_stored_reset_token, user_id, "reset-owner@example.com")
 
-    async def _revoke_fails(self, *args, **kwargs):
-        raise DatabaseError("revoke failed (test)")
+    async def _insert_fails(self, *args, **kwargs):
+        raise DatabaseError("insert failed (test)")
 
-    monkeypatch.setattr(TokenBlacklist, "revoke_all_user_tokens", _revoke_fails)
-    response = client.post(RESET, json={"token": token, "new_password": NEW_PASSWORD})
+    with monkeypatch.context() as patched:
+        patched.setattr(AuthnzTokenBlacklistRepo, "insert_blacklisted_token", _insert_fails)
+        response = client.post(RESET, json={"token": token, "new_password": NEW_PASSWORD})
     assert response.status_code == 500 and response.json() == {"detail": "Failed to reset password"}
     assert client.portal.call(_reset_token_used_at, user_id) is None
     assert _verifies(OWNER_PASSWORD, client.portal.call(_stored_identity, user_id)[1])
+    # The rows, not an HTTP check: the failed attempt already listed the tokens in the cache (and Redis, if running).
+    assert client.portal.call(_sessions_revoked, user_id) == [False]
+    reset = client.post(RESET, json={"token": token, "new_password": NEW_PASSWORD})
+    assert reset.status_code == 200, reset.text
+    assert client.portal.call(_sessions_revoked, user_id) == [True]
+    get_token_blacklist()._local_cache.clear()
+    assert client.get("/api/v1/auth/sessions", headers=bearer(signed_in)).status_code == 401
+
+
+async def _sessions_revoked(user_id: int) -> list[bool]:
+    from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
+
+    rows = await (await get_db_pool()).fetch(
+        "SELECT COALESCE(is_revoked, FALSE) AS revoked FROM sessions WHERE user_id = $1 ORDER BY id", user_id
+    )
+    return [row["revoked"] for row in rows]
 
 
 @pytest.mark.parametrize("route", ["change-password", "reset-password", "email-change"])

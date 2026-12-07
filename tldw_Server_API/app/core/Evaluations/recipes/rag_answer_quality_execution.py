@@ -1,4 +1,8 @@
-"""Fixed-context execution helpers for the RAG answer-quality recipe."""
+"""Execute fixed- and live-context RAG answer-quality comparisons.
+
+A live worker attempt retrieves once per owner-scoped dataset row. Each model
+generates and scores independently against the evidence saved for that row.
+"""
 
 from __future__ import annotations
 
@@ -9,14 +13,20 @@ import math
 import re
 import statistics
 import time
+import unicodedata
 from collections.abc import Mapping
+from contextlib import nullcontext
+from copy import deepcopy
 from typing import Any
+
+import regex
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     get_user_chacha_db_path,
     get_user_media_db_path,
 )
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
+from tldw_Server_API.app.core.Evaluations.recipes import rag_answer_quality_dataset as dataset_fields
 from tldw_Server_API.app.core.Evaluations.scoring import normalize_geval_metric
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.RAG.rag_service.unified_pipeline import RagRunConfig, run_rag_pipeline
@@ -166,12 +176,10 @@ def _execute_rag_answer_quality_recipe_run(
     evaluation_mode: str,
     service: Any = None,
 ) -> dict[str, Any]:
+    from .rag_answer_candidates import normalize_rag_answer_candidates
+
     dataset = _resolve_inline_or_persisted_dataset(record, db=db, user_id=user_id)
-    candidates = _normalize_candidates(run_config.get("candidates"))
-    if not candidates:
-        raise ValueError(
-            "rag_answer_quality runs require run_config.candidates to be populated."
-        )
+    candidates = normalize_rag_answer_candidates(run_config.get("candidates"), stored=True)
 
     supervision_mode = str(run_config.get("supervision_mode") or "rubric").strip().lower()
     if supervision_mode not in _SUPPORTED_SUPERVISION_MODES:
@@ -194,22 +202,27 @@ def _execute_rag_answer_quality_recipe_run(
             {key: value for key, value in live_retrieval_request.items() if key != "query"}
         )
 
-    for candidate in candidates:
-        candidate_results.append(
-            _execute_candidate(
-                candidate=candidate,
-                dataset=dataset,
-                run_config=run_config,
-                evaluation_mode=evaluation_mode,
-                supervision_mode=supervision_mode,
-                grounding_threshold=grounding_threshold,
-                weights=normalized_weights,
-                user_id=user_id,
-                retrieval_baseline_ref=run_config.get("retrieval_baseline_ref"),
-                live_retrieval_request=live_retrieval_request,
-                run_retrieval_preset_hash=retrieval_preset_hash,
+    with asyncio.Runner() if evaluation_mode == "live_end_to_end" else nullcontext() as retrieval_runner:
+        for candidate in candidates:
+            # The first candidate's retained report already owns the ordered evidence.
+            # Reuse it by sample position without building a second dataset-sized cache.
+            frozen_samples = candidate_results[0]["sample_results"] if retrieval_runner and candidate_results else None
+            candidate_results.append(
+                _execute_candidate(
+                    candidate=candidate,
+                    dataset=dataset,
+                    run_config=run_config,
+                    retrieval_runner=retrieval_runner,
+                    frozen_samples=frozen_samples,
+                    supervision_mode=supervision_mode,
+                    grounding_threshold=grounding_threshold,
+                    weights=normalized_weights,
+                    user_id=user_id,
+                    retrieval_baseline_ref=run_config.get("retrieval_baseline_ref"),
+                    live_retrieval_request=live_retrieval_request,
+                    run_retrieval_preset_hash=retrieval_preset_hash,
+                )
             )
-        )
 
     recipe_report_inputs = {
         "dataset_mode": record.metadata.get("dataset_mode"),
@@ -224,13 +237,15 @@ def _execute_rag_answer_quality_recipe_run(
         "weights": normalized_weights,
         "candidate_results": candidate_results,
     }
-    return {
-        "child_run_ids": [],
-        "metadata": {
-            "candidate_results": candidate_results,
-            "recipe_report_inputs": recipe_report_inputs,
-        },
-    }
+    metadata = {"candidate_results": candidate_results, "recipe_report_inputs": recipe_report_inputs}
+    public_config = record.metadata.get("run_config") or {}
+    if public_config.get("candidates") and public_config["candidates"] != candidates:
+        # Update older partial identities using only the public copy of the run config.
+        metadata["run_config"] = {
+            **public_config,
+            "candidates": normalize_rag_answer_candidates(public_config["candidates"], stored=True),
+        }
+    return {"child_run_ids": [], "metadata": metadata}
 
 
 def _execute_candidate(
@@ -238,7 +253,8 @@ def _execute_candidate(
     candidate: dict[str, Any],
     dataset: list[dict[str, Any]],
     run_config: dict[str, Any],
-    evaluation_mode: str,
+    retrieval_runner: asyncio.Runner | None,
+    frozen_samples: list[dict[str, Any]] | None,
     supervision_mode: str,
     grounding_threshold: float,
     weights: dict[str, float],
@@ -247,8 +263,8 @@ def _execute_candidate(
     live_retrieval_request: dict[str, Any] | None,
     run_retrieval_preset_hash: str | None,
 ) -> dict[str, Any]:
-    provider, model = _resolve_provider_model(candidate)
-    candidate_id = _resolve_candidate_id(candidate, provider=provider, model=model)
+    provider, model = candidate["provider"], candidate["model"]
+    candidate_id = candidate["candidate_id"]
     sample_results: list[dict[str, Any]] = []
     latency_values: list[float] = []
 
@@ -256,13 +272,14 @@ def _execute_candidate(
         query = _extract_query(sample)
         if not query:
             raise ValueError(f"Dataset sample {index} is missing a query.")
-        retrieval_preset_hash = None
-        if evaluation_mode == "live_end_to_end":
-            contexts, retrieval_preset_hash = _resolve_live_contexts(
+        if frozen_samples is not None:
+            contexts = deepcopy(frozen_samples[index]["retrieved_contexts"])
+        elif retrieval_runner is not None:
+            contexts = _resolve_live_contexts(
+                runner=retrieval_runner,
                 query=query,
                 user_id=user_id,
                 retrieval_request=live_retrieval_request,
-                retrieval_preset_hash=run_retrieval_preset_hash,
             )
         else:
             contexts = _resolve_fixed_contexts(sample=sample, run_config=run_config)
@@ -274,12 +291,13 @@ def _execute_candidate(
         expected_behavior = _extract_expected_behavior(sample)
         sample_id = _extract_sample_id(sample, index)
 
+        generation_contexts = deepcopy(contexts)
         started = time.perf_counter()
         answer = _generate_answer_for_candidate(
             provider=provider,
             model=model,
             query=query,
-            contexts=contexts,
+            contexts=generation_contexts,
             run_config=run_config,
             candidate=candidate,
         )
@@ -288,7 +306,7 @@ def _execute_candidate(
 
         score_bundle = _score_sample(
             query=query,
-            contexts=contexts,
+            contexts=deepcopy(contexts),
             answer=answer,
             reference_answer=reference_answer,
             expected_behavior=expected_behavior,
@@ -307,7 +325,7 @@ def _execute_candidate(
                 or run_config.get("context_snapshot_ref"),
                 "retrieved_contexts": contexts,
                 "retrieval_baseline_ref": retrieval_baseline_ref,
-                "retrieval_preset_hash": retrieval_preset_hash,
+                "retrieval_preset_hash": run_retrieval_preset_hash,
                 "reference_answer": reference_answer,
                 "answer": answer,
                 "latency_ms": latency_ms,
@@ -321,15 +339,8 @@ def _execute_candidate(
 
     aggregate_metrics = _aggregate_candidate_metrics(sample_results, weights, grounding_threshold)
     return {
-        "candidate_id": candidate_id,
+        **candidate,
         "candidate_run_id": candidate_id,
-        "provider": provider,
-        "model": model,
-        "generation_model": candidate.get("generation_model") or candidate.get("model"),
-        "prompt_variant": candidate.get("prompt_variant"),
-        "formatting_citation_mode": candidate.get("formatting_citation_mode"),
-        "is_local": bool(candidate.get("is_local")),
-        "cost_usd": candidate.get("cost_usd"),
         "retrieval_baseline_ref": retrieval_baseline_ref,
         "retrieval_preset_hash": (
             sample_results[0].get("retrieval_preset_hash") if sample_results else None
@@ -385,7 +396,9 @@ def _generate_answer_for_candidate(
         user_prompt,
         api_key=(run_config.get("candidate_api_keys") or {}).get(provider),
         system_message=system_message,
-        temp=(run_config.get("execution_policy") or {}).get("temperature"),
+        temp=(candidate.get("generation_config") or {}).get(
+            "temperature", (run_config.get("execution_policy") or {}).get("temperature")
+        ),
         model_override=model,
         llm_surface="evaluations",  # the evaluated candidate's output, not a judge
     )
@@ -398,17 +411,17 @@ def _generate_answer_for_candidate(
 
 def _resolve_live_contexts(
     *,
+    runner: asyncio.Runner,
     query: str,
     user_id: str | None,
     retrieval_request: dict[str, Any] | None,
-    retrieval_preset_hash: str | None,
-) -> tuple[list[dict[str, Any]], str]:
+) -> list[dict[str, Any]]:
     if not retrieval_request:
         raise ValueError("rag_answer_quality live_end_to_end runs require a resolved retrieval request.")
-    request_payload = dict(retrieval_request)
+    request_payload = deepcopy(retrieval_request)
     request_payload["query"] = query
-    response = asyncio.run(
-        _run_live_retrieval_request(
+    response = runner.run(
+        run_live_retrieval_request(
             request_payload=request_payload,
             user_id=user_id,
         )
@@ -416,19 +429,25 @@ def _resolve_live_contexts(
     contexts = _extract_live_contexts(response)
     if not contexts:
         raise ValueError("rag_answer_quality live_end_to_end retrieval returned no contexts.")
-    return contexts, str(retrieval_preset_hash or "")
+    return contexts
 
 
-async def _run_live_retrieval_request(
+async def run_live_retrieval_request(
     *,
     request_payload: dict[str, Any],
     user_id: str | None,
 ) -> dict[str, Any]:
-    response = await run_rag_pipeline(RagRunConfig.from_kwargs(
-        media_db_path=get_user_media_db_path(user_id) if user_id else None,
-        notes_db_path=get_user_chacha_db_path(user_id) if user_id else None,
-        **request_payload,
-    ))
+    """Run a frozen recipe against the same owner for SQL, vectors and cache."""
+    owner = str(user_id or "").strip()
+    if not owner:
+        raise ValueError("Live recipe retrieval requires an owner")
+    options = dict(request_payload)
+    options.update(
+        user_id=owner,
+        media_db_path=get_user_media_db_path(owner),
+        notes_db_path=get_user_chacha_db_path(owner),
+    )
+    response = await run_rag_pipeline(RagRunConfig.from_kwargs(**options))
     if hasattr(response, "model_dump"):
         return dict(response.model_dump(mode="json"))
     return dict(response)
@@ -838,110 +857,12 @@ def _resolve_inline_or_persisted_dataset(
     raise ValueError("rag_answer_quality fixed-context runs require inline or persisted datasets.")
 
 
-def _normalize_candidates(value: Any) -> list[dict[str, Any]]:
-    if not isinstance(value, list):
-        return []
-    normalized: list[dict[str, Any]] = []
-    for index, candidate in enumerate(value, start=1):
-        if not isinstance(candidate, Mapping):
-            continue
-        provider, model = _resolve_provider_model(candidate)
-        candidate_id = _resolve_candidate_id(candidate, provider=provider, model=model, index=index)
-        normalized.append(
-            {
-                "candidate_id": candidate_id,
-                "provider": provider,
-                "model": model,
-                "generation_model": candidate.get("generation_model") or candidate.get("model"),
-                "prompt_variant": _normalize_text(candidate.get("prompt_variant"), default="default"),
-                "formatting_citation_mode": _normalize_text(
-                    candidate.get("formatting_citation_mode"),
-                    default="plain",
-                ),
-                "is_local": bool(candidate.get("is_local")),
-                "cost_usd": candidate.get("cost_usd"),
-                "generation_config": dict(candidate.get("generation_config") or {}),
-            }
-        )
-    return normalized
-
-
-def _resolve_provider_model(candidate: Mapping[str, Any]) -> tuple[str, str]:
-    provider = _normalize_text(candidate.get("provider"))
-    model = _normalize_text(candidate.get("model"))
-    generation_model = _normalize_text(candidate.get("generation_model"))
-    if not provider or not model:
-        if generation_model and ":" in generation_model:
-            provider, model = generation_model.split(":", 1)
-            provider = provider.strip()
-            model = model.strip()
-        elif model and ":" in model:
-            provider, model = model.split(":", 1)
-            provider = provider.strip()
-            model = model.strip()
-    if not provider or not model:
-        raise ValueError("Each candidate must include provider/model or generation_model.")
-    return provider, model
-
-
-def _resolve_candidate_id(
-    candidate: Mapping[str, Any],
-    *,
-    provider: str,
-    model: str,
-    index: int | None = None,
-) -> str:
-    candidate_id = _normalize_text(candidate.get("candidate_id"))
-    if candidate_id:
-        return candidate_id
-    prompt_variant = _normalize_text(candidate.get("prompt_variant"), default="default")
-    formatting_mode = _normalize_text(
-        candidate.get("formatting_citation_mode"),
-        default="plain",
-    )
-    base = f"{provider}:{model}"
-    if index is not None:
-        return f"{base}::{prompt_variant}::{formatting_mode}::{index}"
-    return f"{base}::{prompt_variant}::{formatting_mode}"
-
-
 def _extract_query(sample: Mapping[str, Any]) -> str:
-    for field_name in ("query", "input", "question", "prompt"):
-        value = sample.get(field_name)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return ""
+    return dataset_fields.sample_prompt(sample)
 
 
-def _extract_contexts(sample: Mapping[str, Any]) -> list[dict[str, Any]]:
-    raw_contexts = None
-    for field_name in ("retrieved_contexts", "inline_contexts", "contexts", "source_contexts"):
-        value = sample.get(field_name)
-        if value:
-            raw_contexts = value
-            break
-    if raw_contexts is None and isinstance(sample.get("context"), Mapping):
-        raw_contexts = [sample.get("context")]
-    if raw_contexts is None:
-        return []
-    if isinstance(raw_contexts, Mapping):
-        raw_contexts = [raw_contexts]
-    elif isinstance(raw_contexts, str):
-        raw_contexts = [raw_contexts]
-    elif not isinstance(raw_contexts, list):
-        return []
-    contexts: list[dict[str, Any]] = []
-    for item in raw_contexts:
-        if isinstance(item, Mapping):
-            contexts.append(
-                {
-                    "source": str(item.get("source") or item.get("origin") or "").strip(),
-                    "text": str(item.get("text") or item.get("content") or item.get("body") or "").strip(),
-                }
-            )
-        elif isinstance(item, str) and item.strip():
-            contexts.append({"source": "inline", "text": item.strip()})
-    return [context for context in contexts if context["text"]]
+def _extract_contexts(sample: Mapping[str, Any]) -> list[dict[str, str]]:
+    return dataset_fields.sample_contexts(sample)
 
 
 def _resolve_fixed_contexts(
@@ -1143,8 +1064,17 @@ def _abstention_score(answer: str, expected_behavior: str | None) -> float:
     return 0.5 if not abstains else 0.3
 
 
+# Use Unicode word boundaries within letter/number runs. In unspaced Japanese,
+# Han characters are individual units. Combining marks stay with their base.
+_LEXICAL_TOKEN = regex.compile(r"[\p{L}\p{N}](?:(?!\b)[\p{L}\p{M}\p{N}])*", regex.WORD)
+
+
 def _tokenize(value: str) -> set[str]:
-    return {token for token in re.findall(r"[a-z0-9]+", value.lower()) if token}
+    if value.isascii():
+        return set(re.findall(r"[a-z0-9]+", value.lower()))
+    # Folding can change combining classes, so canonicalize on both sides of it.
+    normalized = unicodedata.normalize("NFC", unicodedata.normalize("NFC", value).casefold())
+    return set(_LEXICAL_TOKEN.findall(normalized))
 
 
 def _overlap_ratio(answer_tokens: set[str], other_tokens: set[str]) -> float:

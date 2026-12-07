@@ -27,6 +27,24 @@ persisting them. Use `POST /api/v1/media/add` with `media_type=email` to save ma
 `GET /api/v1/email/search` and `GET /api/v1/email/messages/{id}`. The existing media
 search compatibility surface is `POST /api/v1/media/search`.
 
+The first open of an older SQLite Media database rebuilds its email search index
+from the saved messages. Other writers wait during this transaction, so allow
+extra time for large mailboxes. An interrupted rebuild rolls back and the next
+open retries it. Subsequent edits, label changes and permanent deletions update
+the index in the same transaction as the message.
+
+Stop older API and connector worker processes before opening the mailbox with
+the upgraded server. Older writers manually add search entries and can duplicate
+index accounting if they write after the triggers are installed. If that has
+happened, stop the old writers and run the following on the affected Media
+database. The first statement rebuilds the derived index from the stored mail.
+The second checks it against the message rows.
+
+```sql
+INSERT INTO email_fts(email_fts) VALUES ('rebuild');
+INSERT INTO email_fts(email_fts, rank) VALUES ('integrity-check', 1);
+```
+
 Use these explicit request options for the tested path:
 
 ```text
