@@ -123,10 +123,6 @@
     "calls": 13,
     "reason": null
   },
-  "core/Chat/document_generator.py": {
-    "calls": 1,
-    "reason": null
-  },
   "core/Chat/history_context.py": {
     "calls": 12,
     "reason": "moved from core/Chat/chat_service.py (TASK-13950.25 PR J)"

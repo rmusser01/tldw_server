@@ -1427,8 +1427,8 @@ a[href]:focus-visible:not([class*="focus:"]):not([class*="focus-visible:"]) {
    effectively instant and turn off CSS smooth scrolling. This overrides the
    app's own animation setting too, including "subtle". A behaviour passed
    from script still wins over CSS, so scripted scrolls must use
-   smoothScrollBehavior() from utils/reduced-motion; the files that do not
-   yet are listed in utils/__tests__/smooth-scroll.guard.test.ts. */
+   smoothScrollBehavior() from utils/reduced-motion, as
+   utils/__tests__/smooth-scroll.guard.test.ts enforces. */
 @media (prefers-reduced-motion: reduce) {
   :root {
     --duration-base: 0ms;

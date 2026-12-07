@@ -29,6 +29,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_da
 from tldw_Server_API.app.core.exceptions import StoragePathValidationError
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 from tldw_Server_API.app.core.testing import env_flag_enabled
+from tldw_Server_API.app.core.Utils.iso_datetime import utc_now_iso
 from tldw_Server_API.app.services.outputs_service import normalize_output_storage_path
 
 _OUTPUTS_PURGE_NONCRITICAL_EXCEPTIONS = (
@@ -101,22 +102,15 @@ def _enumerate_user_ids() -> list[int]:
 
 async def _purge_for_user(user_id: int, delete_files: bool, grace_days: int) -> tuple[int, int]:
     """Return (removed, files_deleted)."""
-    cdb = CollectionsDatabase.for_user(user_id)
-    media_db = None
-    # Build candidate set similar to /outputs/purge endpoint
-    from datetime import datetime, timezone
-    now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
-    ids: set[int] = set()
+    with CollectionsDatabase.for_user(user_id) as cdb:
+        return _purge_outputs(cdb, user_id, delete_files, grace_days)
+
+
+def _purge_outputs(cdb: CollectionsDatabase, user_id: int, delete_files: bool, grace_days: int) -> tuple[int, int]:
+    now = utc_now_iso()
     paths: dict[int, str] = {}
     try:
-        cur = cdb.backend.execute(
-            "SELECT id, storage_path FROM outputs WHERE user_id = ? AND retention_until IS NOT NULL AND retention_until <= ?",
-            (str(user_id), now),
-        )
-        for row in cur.rows:
-            rid = int(row["id"]) if isinstance(row, dict) else int(row[0])
-            ids.add(rid)
-            paths[rid] = row["storage_path"] if isinstance(row, dict) else row[1]
+        paths.update(cdb.list_due_output_paths(now_iso=now))
     except _OUTPUTS_PURGE_NONCRITICAL_EXCEPTIONS as e:
         logger.bind(error_type=type(e).__name__).warning(
             f"outputs_purge: error selecting retention candidates for user {user_id}"
@@ -129,14 +123,7 @@ async def _purge_for_user(user_id: int, delete_files: bool, grace_days: int) -> 
         except _OUTPUTS_PURGE_NONCRITICAL_EXCEPTIONS:
             logger.debug("metrics increment failed for select_retention_candidates_failed")
     try:
-        cur2 = cdb.backend.execute(
-            "SELECT id, storage_path FROM outputs WHERE user_id = ? AND deleted = 1 AND deleted_at IS NOT NULL AND julianday(?) - julianday(deleted_at) >= ?",
-            (str(user_id), now, grace_days),
-        )
-        for row in cur2.rows:
-            rid = int(row["id"]) if isinstance(row, dict) else int(row[0])
-            ids.add(rid)
-            paths[rid] = row["storage_path"] if isinstance(row, dict) else row[1]
+        paths.update(cdb.list_due_output_paths(now_iso=now, soft_deleted_grace_days=grace_days))
     except _OUTPUTS_PURGE_NONCRITICAL_EXCEPTIONS as e:
         logger.bind(error_type=type(e).__name__).warning(
             f"outputs_purge: error selecting deleted candidates for user {user_id}"
@@ -148,6 +135,7 @@ async def _purge_for_user(user_id: int, delete_files: bool, grace_days: int) -> 
             )
         except _OUTPUTS_PURGE_NONCRITICAL_EXCEPTIONS:
             logger.debug("metrics increment failed for select_deleted_candidates_failed")
+    ids = set(paths)
     files_deleted = 0
     if delete_files and ids:
         for rid, pth in list(paths.items()):

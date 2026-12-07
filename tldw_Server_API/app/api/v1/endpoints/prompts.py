@@ -61,6 +61,7 @@ from tldw_Server_API.app.core.DB_Management.prompts_db_helpers import (
     validate_prompt_text_fields,
 )
 from tldw_Server_API.app.core.LLM_Calls.routing import InMemoryRoutingDecisionStore
+from tldw_Server_API.app.core.Prompt_Management.prompt_export_files import remove_prompt_export
 from tldw_Server_API.app.core.Prompt_Management.prompt_improvement import (
     PROMPT_IMPROVEMENT_LIMITS,
     PromptImprovementError,
@@ -91,7 +92,6 @@ from tldw_Server_API.app.core.Prompt_Management.structured_prompts.single_text_r
     render_single_text_recipe_template,
 )
 from tldw_Server_API.app.core.testing import env_flag_enabled
-from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 
 from .llm_providers import get_configured_providers
 import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
@@ -1129,6 +1129,19 @@ async def delete_keyword(
 
 # === Export Endpoints ===
 
+def _read_prompt_export(path: str) -> str | None:
+    """Encode a completed export and release its file on every response path."""
+    if path == "None":
+        return None
+    try:
+        if not os.path.exists(path):
+            return None
+        with open(path, "rb") as output:
+            return base64.b64encode(output.read()).decode("utf-8")
+    finally:
+        remove_prompt_export(path)
+
+
 @router.get(
     "/export",
     response_model=schemas.ExportResponse, # Returns message and base64 content
@@ -1149,7 +1162,7 @@ async def export_prompts_api(
     try:
         # Use the standalone function from prompts_interop (or Prompts_DB_v2)
         # It needs the db_instance.
-        status_msg, file_path_or_content = _Prompts_Interop.db_export_prompts_formatted(
+        status_msg, file_path = _Prompts_Interop.db_export_prompts_formatted(
             db_instance=db, # Pass the user-specific DB instance
             export_format=export_format,
             filter_keywords=filter_keywords,
@@ -1161,23 +1174,11 @@ async def export_prompts_api(
             markdown_template_name=markdown_template_name
         )
 
-        if file_path_or_content == "None" or not os.path.exists(file_path_or_content):
+        file_b64 = await run_in_threadpool(_read_prompt_export, file_path)
+        if file_b64 is None:
             if "No prompts found" in status_msg:
                  return schemas.ExportResponse(message=status_msg, file_content_b64=None)
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Export failed")
-
-        def _read_and_encode() -> str:
-            with open(file_path_or_content, "rb") as f:
-                file_bytes = f.read()
-            return base64.b64encode(file_bytes).decode('utf-8')
-
-        file_b64 = await run_in_threadpool(_read_and_encode)
-
-        # Clean up the temporary file
-        try:
-            os.remove(file_path_or_content)
-        except OSError as e_remove:
-            logger.warning(f"Could not remove temporary export file {file_path_or_content}: {e_remove}")
 
         return schemas.ExportResponse(message=status_msg, file_content_b64=file_b64)
 
@@ -1202,21 +1203,12 @@ async def export_keywords_api(
 ):
     try:
         status_msg, file_path = _Prompts_Interop.db_export_prompt_keywords_to_csv(db_instance=db)
-        if file_path == "None" or not os.path.exists(file_path):
+        file_b64 = await run_in_threadpool(_read_prompt_export, file_path)
+        if file_b64 is None:
             if "Successfully exported 0 active prompt keywords" in status_msg or "No active keywords found" in status_msg : # Adjusted condition for empty export
                  return schemas.ExportResponse(message=status_msg, file_content_b64=None)
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Keyword export failed")
 
-        def _read_and_encode() -> str:
-            with open(file_path, "rb") as f:
-                file_bytes = f.read()
-            return base64.b64encode(file_bytes).decode('utf-8')
-
-        file_b64 = await run_in_threadpool(_read_and_encode)
-        try:
-            os.remove(file_path)
-        except OSError as e:
-            logger.debug(f"Failed to remove temporary export file {file_path}: {e}")
         return schemas.ExportResponse(message=status_msg, file_content_b64=file_b64)
     except DatabaseError as e:
         raise map_db_error_to_http(e, default_detail="Database error during keyword export.") from e
@@ -1325,6 +1317,18 @@ async def import_prompts_api(
     payload: schemas.PromptImportRequest = Body(...),
     db: PromptsDatabase = Depends(get_prompts_db_for_user)
 ):
+    for prompt in payload.prompts:
+        if not prompt.name.strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Each imported prompt must include a nonblank name.",
+            )
+        if prompt.details is None and prompt.content is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Each imported prompt must include content or details.",
+            )
+
     try:
         try:
             used_names = set(db.fetch_all_prompt_names(include_deleted=True))
@@ -1339,13 +1343,8 @@ async def import_prompts_api(
         prompt_ids: list[int] = []
 
         for prompt in payload.prompts:
-            base_name = (prompt.name or "").strip()
+            base_name = prompt.name.strip()
             details = prompt.details if prompt.details is not None else prompt.content
-            if not details and details != "":
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Each imported prompt must include content or details.",
-                )
 
             if base_name in used_names:
                 if payload.skip_duplicates:
@@ -1554,27 +1553,11 @@ async def bulk_update_prompt_keywords(
     updated = 0
     failed_ids: list[int] = []
 
-    def _normalize_for_compare(value: str) -> str:
-        try:
-            return normalize_keyword_identity(db._normalize_keyword(value))
-        except (AttributeError, TypeError, ValueError):
-            return normalize_keyword_identity(str(value))
-
-    remove_set = {
-        _normalize_for_compare(k)
-        for k in payload.remove_keywords
-        if isinstance(k, str) and k.strip()
-    }
-
     # Batched existence check: one IN query over ids (no full prompt fetches),
     # resolved in the DB layer so a soft-deleted prompt counts as absent.
     prompt_ids = [int(pid) for pid in payload.prompt_ids]
     try:
         existing_ids = db.fetch_existing_prompt_ids(prompt_ids)
-        keywords_map = db.fetch_keywords_for_prompts(
-            [pid for pid in prompt_ids if pid in existing_ids],
-            include_deleted=False,
-        )
     except (InputError, DatabaseError) as e:
         logger.warning(f"Bulk keyword update existence check failed: {e}")
         return schemas.PromptBulkKeywordsResponse(
@@ -1588,21 +1571,7 @@ async def bulk_update_prompt_keywords(
             if prompt_id not in existing_ids:
                 failed_ids.append(prompt_id)
                 continue
-            current_keywords = keywords_map.get(prompt_id, [])
-            filtered = [
-                k for k in current_keywords
-                if _normalize_for_compare(k) not in remove_set
-            ]
-            existing_norms = {_normalize_for_compare(k) for k in filtered}
-            for kw in payload.add_keywords:
-                if not isinstance(kw, str) or not kw.strip():
-                    continue
-                normalized_kw = db._normalize_keyword(kw)
-                norm_key = _normalize_for_compare(normalized_kw)
-                if norm_key not in existing_norms:
-                    filtered.append(normalized_kw)
-                    existing_norms.add(norm_key)
-            db.update_keywords_for_prompt(prompt_id, filtered)
+            db.update_keywords_for_prompt(prompt_id, payload.add_keywords, remove_keywords=payload.remove_keywords)
             updated += 1
         except (InputError, DatabaseError) as e:
             logger.warning(f"Bulk keyword update failed for prompt {prompt_id}: {e}")

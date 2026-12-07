@@ -19,7 +19,9 @@ from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     RecipeManifest,
     RecipeRunRecord,
     RecommendationSlot,
+    ReviewState,
 )
+from tldw_Server_API.app.core.Evaluations.recipe_evidence import recover_recipe_evidence
 from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import (
     build_dataset_content_hash,
     build_dataset_snapshot_ref,
@@ -119,6 +121,13 @@ class RecipeRunsService:
         self.user_id = (user_id or "").strip()
         self.recipe_registry = recipe_registry or get_builtin_recipe_registry()
 
+    def record_embedding_apply_audit(self, run_id: str, audit: dict[str, Any]) -> None:
+        """Persist a recommendation apply transition for the authenticated run owner."""
+        if not self.db.record_embedding_apply_audit(
+            run_id, audit, owner_user_id=self.user_id, allow_legacy_unowned=is_single_user_mode()
+        ):
+            raise RecipeRunNotFoundError(run_id)
+
     def list_manifests(self) -> list[RecipeManifest]:
         """Return all manifests in stable recipe-id order."""
         manifests = self.recipe_registry.list_manifests().values()
@@ -191,6 +200,14 @@ class RecipeRunsService:
                 if isinstance(input_value, str) and not input_value.strip():
                     errors.append(f"Dataset sample {index} input must not be empty.")
 
+        if recipe_id == "rag_retrieval_tuning" and dataset_mode == "unlabeled" and not errors:
+            review_payload["review_sample"] = recipe.resolve_review_sample(
+                resolved["samples"], review_payload, normalized_run_config or {},
+                lambda action_id, sample_id: self.db.get_approved_retrieval_review(
+                    action_id, sample_id, self.user_id or ""
+                ),
+            )
+
         result = {
             "valid": not errors,
             "errors": errors,
@@ -232,6 +249,14 @@ class RecipeRunsService:
             "dataset_content_hash": validation["dataset_content_hash"],
             "run_config": normalized_run_config,
         }
+        if recipe_id == "rag_answer_quality" and any(
+            candidate["generation_config"] for candidate in normalized_run_config["candidates"]
+        ):
+            # Earlier workers ignored candidate settings, even when they were hashed.
+            payload["candidate_generation_version"] = 1
+        review_sample = validation.get("review_sample") or {}
+        if "judgments" in review_sample:
+            payload["review_sample"] = review_sample
         serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
         return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
@@ -267,7 +292,8 @@ class RecipeRunsService:
             ]
             if launch_errors:
                 joined = "; ".join(launch_errors)
-                raise ValueError(f"Run config validation failed: {joined}")
+                error_type = getattr(recipe, "launch_validation_error_type", ValueError)
+                raise error_type(f"Run config validation failed: {joined}")
         validation_metadata = {
             key: value
             for key, value in validation.items()
@@ -292,6 +318,19 @@ class RecipeRunsService:
 
         if not force_rerun:
             reusable = self._get_reusable_completed_run(reuse_hash)
+            if reusable is None and recipe_id == "rag_answer_quality" and not any(
+                candidate["generation_config"] for candidate in normalized_run_config["candidates"]
+            ):
+                # Before candidate identities were canonical, reuse keys hashed the submitted shape.
+                historical = {
+                    **normalized_run_config,
+                    "candidates": self._legacy_rag_candidates(run_config["candidates"]),
+                }
+                legacy_hash = self.build_reuse_hash(
+                    recipe_id, run_config=run_config, normalized_run_config=historical, validation=validation,
+                )
+                if legacy_hash != reuse_hash:
+                    reusable = self._get_reusable_completed_run(legacy_hash)
             if reusable is not None:
                 self._record_reuse_mapping(reusable.run_id, reuse_hash)
                 return self.get_run(reusable.run_id)
@@ -315,10 +354,21 @@ class RecipeRunsService:
                 normalized_run_config
             )
 
+        review = validation_metadata.get("review_sample") or {}
+        review_state = ReviewState.NOT_REQUIRED
+        if "judgments" in review:
+            if review["status"] == "reviewed":
+                review_state = ReviewState.APPROVED
+            elif review["judgments"]:
+                review_state = ReviewState.IN_REVIEW
+            else:
+                review_state = ReviewState.NEEDS_REVIEW
+
         run_id = self.db.create_recipe_run(
             recipe_id=manifest.recipe_id,
             recipe_version=manifest.recipe_version,
             status=RunStatus.PENDING,
+            review_state=review_state,
             dataset_snapshot_ref=validation["dataset_snapshot_ref"],
             dataset_content_hash=validation["dataset_content_hash"],
             metadata=run_metadata,
@@ -522,12 +572,7 @@ class RecipeRunsService:
         recipe = self.recipe_registry.get_recipe(recipe_id)
         normalizer = getattr(recipe, "normalize_run_config", None)
         if callable(normalizer):
-            normalized = dict(normalizer(run_config))
-            if recipe_id == "rag_answer_quality":
-                normalized["candidates"] = self._normalize_rag_answer_quality_candidates(
-                    run_config.get("candidates")
-                )
-            return normalized
+            return dict(normalizer(run_config))
 
         candidate_model_ids = run_config.get("candidate_model_ids") or []
         if not isinstance(candidate_model_ids, list) or not candidate_model_ids:
@@ -575,27 +620,16 @@ class RecipeRunsService:
             "execution_policy": self._normalize_mapping(run_config.get("execution_policy")),
         }
 
-    def _normalize_rag_answer_quality_candidates(self, value: Any) -> list[dict[str, Any]]:
-        if not isinstance(value, list):
-            return []
-        normalized_candidates: list[dict[str, Any]] = []
-        for candidate in value:
-            if not isinstance(candidate, dict):
-                continue
-            normalized_candidates.append(
-                {
-                    "candidate_id": candidate.get("candidate_id"),
-                    "provider": candidate.get("provider"),
-                    "model": candidate.get("model"),
-                    "generation_model": candidate.get("generation_model"),
-                    "prompt_variant": candidate.get("prompt_variant"),
-                    "formatting_citation_mode": candidate.get("formatting_citation_mode"),
-                    "is_local": candidate.get("is_local"),
-                    "cost_usd": candidate.get("cost_usd"),
-                    "generation_config": self._normalize_mapping(candidate.get("generation_config")),
-                }
-            )
-        return normalized_candidates
+    def _legacy_rag_candidates(self, value: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Reconstruct the pre-canonicalization reuse key for a validated request."""
+        fields = (
+            "candidate_id", "provider", "model", "generation_model", "prompt_variant",
+            "formatting_citation_mode", "is_local", "cost_usd",
+        )
+        return [
+            {**{field: candidate.get(field) for field in fields}, "generation_config": {}}
+            for candidate in value
+        ]
 
     def _normalize_mapping(self, value: Any) -> dict[str, Any]:
         if value is None:
@@ -670,7 +704,7 @@ class RecipeRunsService:
         return "[REDACTED]"
 
     def _extract_recipe_report_inputs(self, record: RecipeRunRecord) -> dict[str, Any] | None:
-        explicit_inputs = record.metadata.get("recipe_report_inputs")
+        explicit_inputs = recover_recipe_evidence(record.recipe_id, record.metadata).get("recipe_report_inputs")
         if isinstance(explicit_inputs, dict):
             return dict(explicit_inputs)
 

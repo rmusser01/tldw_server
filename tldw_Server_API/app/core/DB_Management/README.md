@@ -38,7 +38,7 @@ Central data stores and database abstractions for content, prompts, notes, evalu
 
 - Architecture & Data Flow:
   - Backend abstraction: `backends.base` defines `DatabaseBackend`, `ConnectionPool`, `QueryResult`, `FTSQuery`, and `BackendFeatures` implemented by `backends.sqlite_backend` and `backends.postgresql_backend`.
-  - Content backend config: `content_backend.py` resolves `sqlite` vs `postgresql` via env/config and returns a shared backend for Postgres content mode; SQLite uses per-user file paths instead of a shared pool.
+  - Content backend config: `content_backend.py` resolves `sqlite` vs `postgresql` via env/config and returns a shared backend for Postgres content mode; SQLite uses per-user file paths instead of a shared pool. A PostgreSQL backend opens one pool on first use. After a cache rotation, callers holding the old backend or pool can finish their work. Explicit shutdown or collection of the old pool wrapper closes its native pool.
   - Factories: `DB_Manager.py` creates `MediaDatabase`, `CharactersRAGDB` (ChaCha), `PromptStudioDatabase`, `EvaluationsDatabase`, `WorkflowsDatabase`, wiring the right backend.
   - Scope: `scope_context.py` records per-request user/org/team scope for row-level filtering and Postgres RLS policies.
   - Path management: `db_path_utils.py` centralizes per-user DB locations under `<USER_DB_BASE_DIR>/<user_id>/...` (defaults to `Databases/user_databases` under repo root; `USER_DB_BASE` is a deprecated alias for rewrite cache resolution).
@@ -51,6 +51,8 @@ Central data stores and database abstractions for content, prompts, notes, evalu
   - Backends: `backends.sqlite_backend`, `backends.postgresql_backend`, helpers `tldw_Server_API/app/core/DB_Management/backends/fts_translator.py`, `tldw_Server_API/app/core/DB_Management/backends/query_utils.py`, and `tldw_Server_API/app/core/DB_Management/backends/pg_rls_policies.py`.
 - Data Models & DB:
   - Media v2 tables include `Media`, `Keywords`, `MediaKeywords`, `Transcripts`, `MediaChunks`, `UnvectorizedMediaChunks`, `DocumentVersions`, `DocumentStructureIndex`, `ChunkingTemplates`, `sync_log`, `Claims`, plus indices and FTS tables.
+  - With `RAG_ENABLE_STRUCTURE_INDEX` enabled, ingesting or replacing a document’s complete chunk list publishes its sections and paragraphs in the same transaction. Omitting chunks preserves the existing navigation. An explicit empty list clears it. The Media reprocess endpoint also replaces the complete list. Paragraphs belong to the deepest section covering their start offset, with later section starts and then earlier row IDs breaking ties. Section ends are exclusive.
+  - Structured heading lists preserve literal punctuation in titles. Stored parent IDs identify the hierarchy even when two display paths look alike. Positioned plain text, quotations, lists and code can each supply paragraph navigation.
   - Prompt Studio migrations under `app/core/DB_Management/migrations/` (schema, indices, FTS, templates, watchlists, scope columns).
   - For Postgres content mode, RLS policies are expected (see `tldw_Server_API/app/core/DB_Management/backends/pg_rls_policies.py`) and validated by `validate_postgres_content_backend()`.
 - Configuration:
@@ -82,6 +84,7 @@ Central data stores and database abstractions for content, prompts, notes, evalu
   - Postgres content mode: ensure `tldw_Server_API/app/core/DB_Management/backends/pg_rls_policies.py` and `validate_postgres_content_backend()` cover new tables and policies.
 - Coding Patterns:
   - Use context managers for transactions; rely on `DatabaseBackend.transaction()` or module-provided helpers.
+  - Use `MediaDatabase.read_transaction()` for related reads such as a count and its page. On SQLite these share a deferred snapshot while other connections can write in WAL mode. Keep read-modify-write operations in `MediaDatabase.transaction()` so they reserve the writer slot before reading. A nested read uses the outer transaction.
   - Prefer backend-agnostic helpers (`tldw_Server_API/app/core/DB_Management/backends/query_utils.py`, `tldw_Server_API/app/core/DB_Management/backends/fts_translator.py`) and avoid dialect-specific SQL unless guarded.
   - Do not store secrets or PII; never build SQL from untrusted strings.
 - Tests:

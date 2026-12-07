@@ -305,7 +305,7 @@ class WebhookManager:
         start_time = asyncio.get_event_loop().time()
 
         try:
-            # Check permissions first
+            # Decline known denials before making a connectivity request.
             has_permission, permission_error = await self.permission_manager.check_webhook_permissions(
                 user_id=user_id,
                 url=url,
@@ -337,18 +337,33 @@ class WebhookManager:
             effective_retries = self.max_retries if retry_count is None else max(0, int(retry_count))
             effective_timeout = self.timeout if timeout_seconds is None else max(1, int(timeout_seconds))
 
-            with self.db_adapter.transaction():
-                # Check if webhook already exists
+            with self.db_adapter.transaction(write=True):
+                if self._is_postgres_backend():
+                    # Always lock owner before URL. Both quota scopes can be empty.
+                    self.db_adapter.execute(
+                        "SELECT pg_advisory_xact_lock(hashtext('evaluation_webhook_owner'), hashtext(?))",
+                        (user_id,),
+                    )
+                    self.db_adapter.execute(
+                        "SELECT pg_advisory_xact_lock(hashtext('evaluation_webhook_url'), hashtext(?))",
+                        (url,),
+                    )
                 existing = self.db_adapter.fetch_one("""
-                    SELECT id, secret, events FROM webhook_registrations
+                    SELECT id, secret, active FROM webhook_registrations
                     WHERE user_id = ? AND url = ?
                 """, (user_id, url))
-                webhook_id = None
+                if not existing or not existing["active"]:
+                    error = self.permission_manager.registration_limit_error(user_id, url)
+                    if error:
+                        log_webhook_registration(
+                            user_id=user_id, webhook_id=None, url=url, events=[e.value for e in events],
+                            success=False, error=error,
+                        )
+                        raise ValueError(f"Registration denied: {error}")
 
                 if existing:
                     webhook_id = existing['id']
                     existing_secret = existing['secret']
-                    existing['events']
 
                     # Preserve secret unless explicitly rotated
                     secret_to_store = secret or existing_secret

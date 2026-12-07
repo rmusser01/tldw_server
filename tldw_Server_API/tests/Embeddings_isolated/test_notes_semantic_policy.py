@@ -965,8 +965,6 @@ async def test_notes_fails_closed_when_the_override_store_is_unreadable() -> Non
 
     assert exc_info.value.code == "credential_store_unavailable"
     assert adapter.requests == []
-
-
 _DENIED_HOST_CASES = {
     "google": ("text-embedding-004", "https://embeddings.example/v1", "https://embeddings.example/v1/models/text-embedding-004:batchEmbedContents"),
     "huggingface": ("org/hf-model", "https://embeddings.example/hf", "https://embeddings.example/hf/org/hf-model"),

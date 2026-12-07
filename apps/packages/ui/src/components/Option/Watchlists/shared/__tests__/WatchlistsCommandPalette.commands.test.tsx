@@ -118,4 +118,54 @@ describe("WatchlistsCommandPalette command coverage", () => {
     expect(screen.getByText("No matching commands")).toBeInTheDocument()
     expect(onClose).not.toHaveBeenCalled()
   })
+
+  it("exposes aria-autocomplete and dynamic watchlist switch, flat-tab, and setup commands", () => {
+    const onSelectWatchlist = vi.fn()
+    const toggleShowAllViews = vi.fn()
+    const setupBriefing = vi.fn()
+    let commands: CommandPaletteCommand[] = []
+    const DynamicProbe = () => {
+      const value = useWatchlistsCommands({
+        setActiveTab: vi.fn(),
+        openSourceForm: vi.fn(),
+        openJobForm: vi.fn(),
+        openSettings: vi.fn(),
+        refreshCurrentView: vi.fn(),
+        startTour: vi.fn(),
+        createWatchlist: vi.fn(),
+        exportSources: vi.fn(),
+        exportRuns: vi.fn(),
+        watchlists: [
+          {
+            id: 10,
+            name: "AI Research",
+            domain: "general",
+            status: "active",
+            priority: "medium",
+            tags: [],
+            created_at: "2026-01-01T00:00:00Z"
+          }
+        ],
+        onSelectWatchlist,
+        toggleShowAllViews,
+        openBriefingSetup: setupBriefing
+      })
+      React.useEffect(() => {
+        commands = value
+      }, [value])
+      return null
+    }
+    render(<DynamicProbe />)
+
+    expect(commands.find((c) => c.id === "nav-all-watchlists")).toBeDefined()
+    expect(commands.find((c) => c.id === "switch-watchlist-10")?.label).toBe("Switch Watchlist: AI Research")
+    expect(commands.find((c) => c.id === "action-toggle-flat-tabs")).toBeDefined()
+    expect(commands.find((c) => c.id === "create-briefing")).toBeDefined()
+
+    commands.find((c) => c.id === "switch-watchlist-10")?.onExecute()
+    expect(onSelectWatchlist).toHaveBeenCalledWith(10)
+
+    render(<WatchlistsCommandPalette open onClose={vi.fn()} commands={commands} />)
+    expect(screen.getByRole("combobox")).toHaveAttribute("aria-autocomplete", "list")
+  })
 })

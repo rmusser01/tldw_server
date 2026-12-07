@@ -15,8 +15,18 @@ import aiosqlite
 from loguru import logger
 
 from ...DB_Management.sqlite_policy import configure_sqlite_connection_async
+from ...Utils.iso_datetime import parse_iso_utc
 from ..base import ConnectionError, QueueBackend, Task, TaskStatus, TransactionError
 from ..config import SchedulerConfig
+
+
+def _utc_timestamp(value: str) -> Optional[str]:
+    """Return a sortable UTC instant at the precision of persisted Python datetimes."""
+    try:
+        instant = parse_iso_utc(value)
+    except OverflowError:
+        return None
+    return instant.isoformat(timespec="microseconds") if instant is not None else None
 
 
 class SQLiteBackend(QueueBackend):
@@ -114,6 +124,8 @@ class SQLiteBackend(QueueBackend):
             # Apply optimizations to all connections
             all_conns = [self._connection, self._write_conn] + self._read_pool
             for conn in all_conns:
+                # Keep this function out of persisted indexes so other SQLite clients can write the file.
+                await conn.create_function("scheduler_utc", 1, _utc_timestamp, deterministic=True)
                 await configure_sqlite_connection_async(
                     conn,
                     busy_timeout_ms=5000,
@@ -203,8 +215,8 @@ class SQLiteBackend(QueueBackend):
             ON tasks(queue_name, status, priority DESC, created_at)
             WHERE status = 'queued';
 
-        CREATE INDEX IF NOT EXISTS idx_scheduled
-            ON tasks(scheduled_at)
+        CREATE INDEX IF NOT EXISTS idx_scheduler_scheduled_instant
+            ON tasks(julianday(scheduled_at))
             WHERE scheduled_at IS NOT NULL AND status = 'queued';
 
         -- CRITICAL: Unique index for idempotency with INSERT OR IGNORE
@@ -231,8 +243,15 @@ class SQLiteBackend(QueueBackend):
             FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
         );
 
-        CREATE INDEX IF NOT EXISTS idx_lease_expiry
-            ON task_leases(expires_at);
+        CREATE INDEX IF NOT EXISTS idx_scheduler_lease_expiry_instant
+            ON task_leases(julianday(expires_at));
+
+        -- Older create_lease callers stored the owner only in task_leases.
+        CREATE VIEW IF NOT EXISTS scheduler_running_leases AS
+            SELECT l.* FROM task_leases l JOIN tasks t ON t.id = l.task_id
+            WHERE t.status = 'running'
+              AND (t.lease_id IS NULL OR t.lease_id = l.lease_id)
+              AND (t.worker_id IS NULL OR t.worker_id = l.worker_id);
 
         -- Service leaders with TTL support
         CREATE TABLE IF NOT EXISTS service_leaders (
@@ -386,12 +405,16 @@ class SQLiteBackend(QueueBackend):
 
             try:
                 # Find next available task
+                cutoff = datetime.now(timezone.utc).isoformat(timespec="microseconds")
                 cursor = await self._connection.execute("""
                     SELECT * FROM tasks
-                    WHERE queue_name = ?
+                    WHERE queue_name = ?2
                       AND status = 'queued'
-                      AND (scheduled_at IS NULL OR scheduled_at <= replace(datetime('now'), ' ', 'T'))
-                      AND (expires_at IS NULL OR expires_at > replace(datetime('now'), ' ', 'T'))
+                      AND (scheduled_at IS NULL OR (
+                          (julianday(scheduled_at) <= julianday(?1) OR julianday(scheduled_at) IS NULL)
+                          AND scheduler_utc(scheduled_at) <= ?1
+                      ))
+                      AND (expires_at IS NULL OR scheduler_utc(expires_at) > ?1)
                       AND NOT EXISTS (
                           SELECT 1
                           FROM json_each(COALESCE(depends_on, '[]')) AS deps
@@ -400,7 +423,7 @@ class SQLiteBackend(QueueBackend):
                       )
                     ORDER BY priority ASC, created_at ASC
                     LIMIT 1
-                """, (queue_name,))
+                """, (cutoff, queue_name))
                 row = await cursor.fetchone()
 
                 if not row:
@@ -450,13 +473,16 @@ class SQLiteBackend(QueueBackend):
         Avoids N+1 query pattern.
         """
         # Step 1: Get all queued tasks in a single query
-        query = (
-            "SELECT id, depends_on FROM tasks "
-            "WHERE status = 'queued' "
-            "AND (scheduled_at IS NULL OR scheduled_at <= replace(datetime('now'), ' ', 'T')) "
-            "AND (expires_at IS NULL OR expires_at > replace(datetime('now'), ' ', 'T'))"
-        )
-        params = []
+        query = """
+            SELECT id, depends_on FROM tasks
+            WHERE status = 'queued'
+              AND (scheduled_at IS NULL OR (
+                  (julianday(scheduled_at) <= julianday(?1) OR julianday(scheduled_at) IS NULL)
+                  AND scheduler_utc(scheduled_at) <= ?1
+              ))
+              AND (expires_at IS NULL OR scheduler_utc(expires_at) > ?1)
+        """
+        params = [datetime.now(timezone.utc).isoformat(timespec="microseconds")]
         if queue_name:
             query += " AND queue_name = ?"
             params.append(queue_name)
@@ -506,6 +532,26 @@ class SQLiteBackend(QueueBackend):
 
         return ready
 
+    async def _settle_attempt(
+        self, task_id: str, lease_id: Optional[str], worker_id: Optional[str],
+        update: str, *values: Any,
+    ) -> bool:
+        """Consume the acquired lease and persist its outcome in one write transaction."""
+        if lease_id is None:
+            return False
+        async with self.transaction():
+            consumed = await self._connection.execute("""
+                DELETE FROM task_leases
+                WHERE lease_id IN (
+                    SELECT lease_id FROM scheduler_running_leases
+                    WHERE task_id = ? AND lease_id = ? AND (? IS NULL OR worker_id = ?)
+                )
+            """, (task_id, lease_id, worker_id, worker_id))
+            if not consumed.rowcount:
+                return False
+            await self._connection.execute(update, (*values, task_id))
+            return True
+
     async def ack(
         self,
         task_id: str,
@@ -514,35 +560,18 @@ class SQLiteBackend(QueueBackend):
         lease_id: Optional[str] = None,
         worker_id: Optional[str] = None,
     ) -> bool:
-        """Acknowledge task completion"""
-        result_json = json.dumps(result) if result is not None else None
-
-        affected = await self.execute(
+        """Acknowledge task completion for the acquired attempt."""
+        return await self._settle_attempt(
+            task_id, lease_id, worker_id,
             """
             UPDATE tasks
-            SET status = 'completed',
-                completed_at = datetime('now'),
-                result = ?,
+            SET status = 'completed', completed_at = datetime('now'), result = ?,
                 execution_time = (julianday('now') - julianday(started_at)) * 86400,
-                worker_id = NULL,
-                lease_id = NULL
-            WHERE id = ? AND status = 'running'
-              AND (? IS NULL OR lease_id = ?)
-              AND (? IS NULL OR worker_id = ?)
+                worker_id = NULL, lease_id = NULL
+            WHERE id = ?
             """,
-            result_json,
-            task_id,
-            lease_id,
-            lease_id,
-            worker_id,
-            worker_id,
+            json.dumps(result) if result is not None else None,
         )
-
-        if affected:
-            # Delete lease
-            await self.execute("DELETE FROM task_leases WHERE task_id = ?", task_id)
-
-        return affected > 0
 
     async def nack(
         self,
@@ -553,66 +582,34 @@ class SQLiteBackend(QueueBackend):
         lease_id: Optional[str] = None,
         worker_id: Optional[str] = None,
     ) -> bool:
-        """Handle task failure"""
+        """Handle failure or retry for the acquired attempt."""
         task = await self.get_task(task_id)
-        if not task:
+        if not task or lease_id is None:
             return False
 
         if retry and task.retry_count < task.max_retries:
-            # Schedule retry
-            retry_delay = task.calculate_retry_delay()
-            scheduled_at = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(seconds=retry_delay)
-
-            affected = await self.execute(
+            scheduled_at = datetime.now(timezone.utc) + timedelta(seconds=task.calculate_retry_delay())
+            return await self._settle_attempt(
+                task_id, lease_id, worker_id,
                 """
                 UPDATE tasks
-                SET status = 'queued',
-                    retry_count = retry_count + 1,
-                    scheduled_at = ?,
-                    error = ?,
-                    worker_id = NULL,
-                    lease_id = NULL
-                WHERE id = ? AND status = 'running'
-                  AND (? IS NULL OR lease_id = ?)
-                  AND (? IS NULL OR worker_id = ?)
+                SET status = 'queued', retry_count = retry_count + 1, scheduled_at = ?,
+                    error = ?, worker_id = NULL, lease_id = NULL
+                WHERE id = ?
                 """,
-                scheduled_at.isoformat(),
-                error,
-                task_id,
-                lease_id,
-                lease_id,
-                worker_id,
-                worker_id,
-            )
-        else:
-            # Move to failed or DLQ
-            affected = await self.execute(
-                """
-                UPDATE tasks
-                SET status = 'failed',
-                    completed_at = datetime('now'),
-                    error = ?,
-                    worker_id = NULL,
-                    lease_id = NULL
-                WHERE id = ? AND status = 'running'
-                  AND (? IS NULL OR lease_id = ?)
-                  AND (? IS NULL OR worker_id = ?)
-                """,
-                error,
-                task_id,
-                lease_id,
-                lease_id,
-                worker_id,
-                worker_id,
+                scheduled_at.replace(tzinfo=None).isoformat(), error,
             )
 
-        if affected <= 0:
-            return False
-
-        # Delete lease
-        await self.execute("DELETE FROM task_leases WHERE task_id = ?", task_id)
-
-        return True
+        return await self._settle_attempt(
+            task_id, lease_id, worker_id,
+            """
+            UPDATE tasks
+            SET status = 'failed', completed_at = datetime('now'), error = ?,
+                worker_id = NULL, lease_id = NULL
+            WHERE id = ?
+            """,
+            error,
+        )
 
     async def _row_to_task(self, row: dict[str, Any]) -> Task:
         """Convert database row dict to Task object"""
@@ -634,6 +631,14 @@ class SQLiteBackend(QueueBackend):
 
     # Implement remaining abstract methods...
 
+    async def existing_task_ids(self, task_ids: list[str]) -> set[str]:
+        """Fetch the batch's persisted IDs without loading payloads during recovery."""
+        async with self._get_read_connection() as conn:
+            async with conn.execute(
+                "SELECT id FROM tasks WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(task_ids),)
+            ) as cursor:
+                return {row[0] for row in await cursor.fetchall()}
+
     async def get_task(self, task_id: str) -> Optional[Task]:
         """Get task by ID"""
         row = await self.fetchrow("SELECT * FROM tasks WHERE id = ?", task_id)
@@ -652,7 +657,8 @@ class SQLiteBackend(QueueBackend):
         """Update task"""
         affected = await self.execute("""
             UPDATE tasks
-            SET status = ?, error = ?, result = ?, worker_id = ?, lease_id = ?
+            SET status = ?, error = ?, result = ?, worker_id = ?, lease_id = ?,
+                completed_at = COALESCE(?, completed_at)
             WHERE id = ?
         """,
             task.status.value,
@@ -660,6 +666,7 @@ class SQLiteBackend(QueueBackend):
             json.dumps(task.result) if task.result else None,
             task.worker_id,
             task.lease_id,
+            task.completed_at.isoformat() if task.completed_at else None,
             task.id
         )
         return affected > 0
@@ -745,7 +752,9 @@ class SQLiteBackend(QueueBackend):
         affected = await self.execute("""
             UPDATE task_leases
             SET expires_at = ?, renewal_count = renewal_count + 1
-            WHERE lease_id = ? AND task_id = ?
+            WHERE lease_id IN (
+                SELECT lease_id FROM scheduler_running_leases WHERE lease_id = ? AND task_id = ?
+            )
         """, new_expires.isoformat(), lease_id, task_id)
         return affected > 0
 
@@ -760,7 +769,12 @@ class SQLiteBackend(QueueBackend):
     async def get_expired_leases(self) -> list[dict[str, Any]]:
         """Get expired leases"""
         return await self.fetch(
-            "SELECT * FROM task_leases WHERE expires_at < replace(datetime('now'), ' ', 'T')"
+            """
+            SELECT * FROM task_leases
+            WHERE (julianday(expires_at) <= julianday(?1) OR julianday(expires_at) IS NULL)
+              AND scheduler_utc(expires_at) <= ?1
+            """,
+            datetime.now(timezone.utc).isoformat(timespec="microseconds"),
         )
 
     # Transaction support
@@ -769,11 +783,11 @@ class SQLiteBackend(QueueBackend):
     async def transaction(self):
         """Transaction context manager"""
         async with self._lock:
-            await self._connection.execute("BEGIN IMMEDIATE")
             try:
+                await self._connection.execute("BEGIN IMMEDIATE")
                 yield self
                 await self._connection.commit()
-            except Exception:
+            except BaseException:
                 await self._connection.rollback()
                 raise
 
@@ -815,66 +829,29 @@ class SQLiteBackend(QueueBackend):
             return None
 
     async def reclaim_expired_leases(self) -> int:
-        """
-        Reclaim tasks with expired leases back to queued status.
-
-        Returns:
-            Number of tasks reclaimed
-        """
-        async with self._lock:
-            # Begin transaction
-            await self._connection.execute("BEGIN IMMEDIATE")
-
-            try:
-                # Find all expired leases
-                cursor = await self._connection.execute("""
-                    SELECT task_id FROM task_leases
-                    WHERE expires_at < replace(datetime('now'), ' ', 'T')
-                """)
-                expired_rows = await cursor.fetchall()
-
-                if not expired_rows:
-                    await self._connection.rollback()
-                    return 0
-
-                task_ids = [row[0] for row in expired_rows]
-
-                # Reset tasks to queued status
-                placeholders = ','.join(['?' for _ in task_ids])
-                task_ids_clause = f"({placeholders})"
-                reclaim_tasks_sql_template = """
+        """Requeue only the running attempts whose own leases have expired."""
+        try:
+            async with self.transaction():
+                # Both statements must use the same cutoff. A live lease may expire between them.
+                cutoff = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+                reclaimed = await self._connection.execute("""
                     UPDATE tasks
-                    SET status = 'queued',
-                        worker_id = NULL,
-                        lease_id = NULL,
-                        started_at = NULL,
+                    SET status = 'queued', worker_id = NULL, lease_id = NULL, started_at = NULL,
                         retry_count = retry_count + 1
-                    WHERE id IN {task_ids_clause}
-                    AND status = 'running'
-                """
-                reclaim_tasks_sql = reclaim_tasks_sql_template.format_map(locals())  # nosec B608
-                await self._connection.execute(reclaim_tasks_sql, task_ids)
-
-                # Delete expired leases
-                delete_leases_sql_template = """
+                    WHERE id IN (
+                        SELECT task_id FROM scheduler_running_leases
+                        WHERE (julianday(expires_at) <= julianday(?1) OR julianday(expires_at) IS NULL)
+                          AND scheduler_utc(expires_at) <= ?1
+                    )
+                """, (cutoff,))
+                await self._connection.execute("""
                     DELETE FROM task_leases
-                    WHERE task_id IN {task_ids_clause}
-                """
-                delete_leases_sql = delete_leases_sql_template.format_map(locals())  # nosec B608
-                await self._connection.execute(delete_leases_sql, task_ids)
-
-                await self._connection.commit()
-
-                reclaimed_count = len(task_ids)
-                if reclaimed_count > 0:
-                    logger.info(f"Reclaimed {reclaimed_count} tasks with expired leases")
-
-                return reclaimed_count
-
-            except Exception as e:
-                await self._connection.rollback()
-                logger.error(f"Failed to reclaim expired leases: {e}")
-                raise TransactionError(f"Lease reclamation failed: {e}") from e
+                    WHERE (julianday(expires_at) <= julianday(?1) OR julianday(expires_at) IS NULL)
+                      AND scheduler_utc(expires_at) <= ?1
+                """, (cutoff,))
+                return reclaimed.rowcount
+        except Exception as e:
+            raise TransactionError(f"Lease reclamation failed: {e}") from e
 
     # Leader election (TTL-based) using service_leaders table
 

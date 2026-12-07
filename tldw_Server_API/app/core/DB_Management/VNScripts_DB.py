@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -11,10 +10,7 @@ from typing import Any
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.VNPolicy_DB import ensure_vn_profile_snapshot_tables
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-
-_GENERATION_PROFILE_KEY_RE = re.compile(r"^[a-z0-9_.-]{1,64}$")
-_MAX_GENERATION_PROFILE_MAP_SIZE = 16
-_MAX_GENERATION_PROFILE_ID_LENGTH = 80
+from tldw_Server_API.app.core.VN_Platform.generation_profiles import normalize_generation_profile_ids
 
 
 VN_SCRIPTS_SCHEMA_SQL = """
@@ -154,6 +150,7 @@ class VNScriptsRepository:
         draft_revision = 1 if initial_draft is not None else 0
         draft_payload = dict(initial_draft or {})
         diagnostics_payload = dict(initial_diagnostics or {"valid": True, "errors": [], "warnings": []})
+        profile_ids = normalize_generation_profile_ids(generation_profiles, stored_default_id=str(generation_profile_id))
         with self.db.transaction() as conn:
             cursor = conn.execute(
                 """
@@ -178,7 +175,7 @@ class VNScriptsRepository:
                     primary_asset_pack_id,
                     policy_profile_id,
                     generation_profile_id,
-                    _json_dump(_normalize_generation_profile_ids(generation_profile_id, generation_profiles)),
+                    _json_dump(profile_ids),
                     content_rating,
                 ),
             )
@@ -216,19 +213,34 @@ class VNScriptsRepository:
         include_deleted: bool = False,
     ) -> dict[str, Any] | None:
         self._ensure_schema_initialized()
-        conditions = ["id = ?"]
+        conditions = ["script.id = ?"]
         params: list[Any] = [script_id]
         if owner_user_id is not None:
-            conditions.append("owner_user_id = ?")
+            conditions.append("script.owner_user_id = ?")
             params.append(owner_user_id)
         if not include_deleted:
-            conditions.append("deleted = 0")
+            conditions.append("script.deleted = 0")
         cursor = self.db.execute_query(
-            f"SELECT * FROM vn_scripts WHERE {' AND '.join(conditions)}",  # nosec B608
+            f"""
+            SELECT script.*, draft.script_id, draft.revision, draft.draft_json,
+                   draft.diagnostics_json, draft.updated_at AS draft_updated_at
+            FROM vn_scripts AS script
+            LEFT JOIN vn_script_drafts AS draft
+              ON draft.script_id = script.id
+             AND draft.owner_user_id = script.owner_user_id
+             AND script.deleted = 0
+            WHERE {" AND ".join(conditions)}
+            """,  # nosec B608
             tuple(params),
         )
         row = cursor.fetchone()
-        return self._script_with_draft(row) if row is not None else None
+        if row is None:
+            return None
+        script = _decode_script(row)
+        script["draft"] = (
+            _decode_draft(row, updated_at_key="draft_updated_at") if row["script_id"] is not None else None
+        )
+        return script
 
     def list_scripts(
         self,
@@ -237,7 +249,9 @@ class VNScriptsRepository:
         limit: int = 50,
         offset: int = 0,
         include_deleted: bool = False,
+        include_drafts: bool = True,
     ) -> tuple[list[dict[str, Any]], int]:
+        """Return an owned metadata page, with complete drafts when requested by the caller."""
         self._ensure_schema_initialized()
         where_clause = "owner_user_id = ?" if include_deleted else "owner_user_id = ? AND deleted = 0"
         total_cursor = self.db.execute_query(
@@ -256,7 +270,8 @@ class VNScriptsRepository:
             """,  # nosec B608
             (owner_user_id, max(1, min(int(limit), 100)), max(0, int(offset))),
         )
-        return [self._script_with_draft(row) for row in cursor.fetchall()], total
+        decode = self._script_with_draft if include_drafts else _decode_script
+        return [decode(row) for row in cursor.fetchall()], total
 
     def update_script(
         self,
@@ -292,7 +307,7 @@ class VNScriptsRepository:
             )
             normalized_fields["generation_profile_id"] = default_profile_id
             normalized_fields["generation_profile_ids_json"] = _json_dump(
-                _normalize_generation_profile_ids(default_profile_id, raw_profiles)
+                normalize_generation_profile_ids(raw_profiles, stored_default_id=default_profile_id)
             )
             normalized_fields.pop("generation_profiles", None)
         allowed.add("generation_profile_ids_json")
@@ -402,24 +417,41 @@ class VNScriptsRepository:
         script_id: int,
         *,
         owner_user_id: int,
+        if_revision: int,
+        validated_script: Mapping[str, Any],
         diagnostics: Mapping[str, Any],
     ) -> dict[str, Any]:
+        """Store diagnostics only while the draft and its script validation inputs still match."""
         self._ensure_schema_initialized()
         with self.db.transaction() as conn:
-            cursor = conn.execute(
+            # The SQLite write transaction keeps the parent and draft stable through the update.
+            script_row = conn.execute(
+                "SELECT * FROM vn_scripts WHERE id = ? AND owner_user_id = ? AND deleted = 0",
+                (script_id, owner_user_id),
+            ).fetchone()
+            if script_row is None:
+                raise ValueError("script_not_found")
+            current = _decode_script(script_row)
+            context_fields = (
+                "primary_asset_pack_id", "policy_profile_id", "generation_profile_id",
+                "generation_profiles", "content_rating",
+            )
+            if any(current[field] != validated_script[field] for field in context_fields):
+                raise ValueError("draft_validation_context_changed")
+            row = conn.execute(
                 """
                 UPDATE vn_script_drafts
                 SET diagnostics_json = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE script_id = ? AND owner_user_id = ?
+                WHERE script_id = ? AND owner_user_id = ? AND revision = ?
+                RETURNING *
                 """,
-                (_json_dump(dict(diagnostics)), script_id, owner_user_id),
-            )
-            if cursor.rowcount != 1:
-                raise ValueError("script_not_found")
-        draft = self.get_draft(script_id, owner_user_id=owner_user_id)
-        if draft is None:
-            raise RuntimeError("updated_diagnostics_not_found")
-        return draft
+                (_json_dump(dict(diagnostics)), script_id, owner_user_id, if_revision),
+            ).fetchone()
+            if row is None:
+                if self.get_draft(script_id, owner_user_id=owner_user_id) is None:
+                    raise ValueError("script_not_found")
+                raise ValueError("draft_revision_conflict")
+            return _decode_draft(row)
 
     def create_manifest_snapshot(
         self,
@@ -1098,33 +1130,6 @@ def _insert_profile_snapshot(
     return int(cursor.lastrowid)
 
 
-def _normalize_generation_profile_ids(
-    default_profile_id: str,
-    generation_profiles: Mapping[str, Any] | None,
-) -> dict[str, str]:
-    normalized_default_profile_id = str(default_profile_id)
-    if not normalized_default_profile_id or len(normalized_default_profile_id) > _MAX_GENERATION_PROFILE_ID_LENGTH:
-        raise ValueError("generation_profile_id_invalid")
-    profile_ids: dict[str, str] = {"default": normalized_default_profile_id}
-    if isinstance(generation_profiles, Mapping):
-        if len(generation_profiles) > _MAX_GENERATION_PROFILE_MAP_SIZE:
-            raise ValueError("generation_profile_map_too_large")
-        for key, value in generation_profiles.items():
-            profile_key = str(key)
-            if profile_key == "default":
-                if str(value) != normalized_default_profile_id:
-                    raise ValueError("generation_profile_default_reserved")
-                continue
-            if not _GENERATION_PROFILE_KEY_RE.fullmatch(profile_key):
-                raise ValueError("generation_profile_key_invalid")
-            profile_id = str(value)
-            if not profile_id or len(profile_id) > _MAX_GENERATION_PROFILE_ID_LENGTH:
-                raise ValueError("generation_profile_id_invalid")
-            profile_ids[profile_key] = profile_id
-    profile_ids["default"] = normalized_default_profile_id
-    return profile_ids
-
-
 def _normalize_generation_profile_snapshots(
     default_snapshot_id: int,
     generation_profile_snapshots: Mapping[str, Any] | None,
@@ -1163,9 +1168,9 @@ def _decode_script(row: Any) -> dict[str, Any]:
         "primary_asset_pack_id": int(row["primary_asset_pack_id"]),
         "policy_profile_id": row["policy_profile_id"],
         "generation_profile_id": row["generation_profile_id"],
-        "generation_profiles": _normalize_generation_profile_ids(
-            str(row["generation_profile_id"]),
+        "generation_profiles": normalize_generation_profile_ids(
             _json_load(row["generation_profile_ids_json"], {}),
+            stored_default_id=str(row["generation_profile_id"]),
         ),
         "content_rating": row["content_rating"],
         "created_at": row["created_at"],
@@ -1174,14 +1179,14 @@ def _decode_script(row: Any) -> dict[str, Any]:
     }
 
 
-def _decode_draft(row: Any) -> dict[str, Any]:
+def _decode_draft(row: Any, *, updated_at_key: str = "updated_at") -> dict[str, Any]:
     return {
         "script_id": int(row["script_id"]),
         "owner_user_id": int(row["owner_user_id"]),
         "revision": int(row["revision"]),
         "draft": _json_load(row["draft_json"], {}),
         "diagnostics": _json_load(row["diagnostics_json"], {"valid": True, "errors": [], "warnings": []}),
-        "updated_at": row["updated_at"],
+        "updated_at": row[updated_at_key],
     }
 
 

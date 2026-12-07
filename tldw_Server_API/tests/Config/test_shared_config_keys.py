@@ -272,8 +272,8 @@ def apply_id_case(monkeypatch, tmp_path):
         parser = _id_parser(cfg_id)
         monkeypatch.setattr(config, "load_comprehensive_config", lambda: parser)
         monkeypatch.setattr(authnz_settings, "load_comprehensive_config", lambda: parser)
-        # websub's directory scan calls DatabasePaths.get_base_directory, which does not exist, so it
-        # always takes the single-user fallback (a latent dead scan, left alone here).
+        # Exercise WebSub's single-user fallback with no readable owner directory.
+        monkeypatch.setattr(db_path_utils.DatabasePaths, "resolve_user_db_base_dir", lambda **kw: tmp_path / "missing")
         authnz_settings.reset_settings()
         return parser
 

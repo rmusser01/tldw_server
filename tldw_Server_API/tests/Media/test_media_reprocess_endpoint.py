@@ -232,6 +232,8 @@ def test_reprocess_chunking_returns_400_for_input_error(monkeypatch):
         def get_media_by_id(self, media_id: int) -> dict:
             return {
                 "id": media_id,
+                "uuid": f"test-{media_id}",
+                "version": 1,
                 "content": "Chunk me.",
                 "type": "document",
                 "title": "Doc",
@@ -239,7 +241,7 @@ def test_reprocess_chunking_returns_400_for_input_error(monkeypatch):
                 "filename": None,
             }
 
-        def clear_unvectorized_chunks(self, media_id: int) -> int:
+        def update_media_reprocess_state(self, media_id: int, **_kwargs) -> None:
             raise InputError(f"invalid reprocess target for media {media_id}")
 
     async def _override_user() -> User:
@@ -286,6 +288,8 @@ def test_reprocess_chunking_database_error_is_sanitized(monkeypatch):
         def get_media_by_id(self, media_id: int) -> dict:
             return {
                 "id": media_id,
+                "uuid": f"test-{media_id}",
+                "version": 1,
                 "content": "Chunk me.",
                 "type": "document",
                 "title": "Doc",
@@ -293,7 +297,7 @@ def test_reprocess_chunking_database_error_is_sanitized(monkeypatch):
                 "filename": None,
             }
 
-        def clear_unvectorized_chunks(self, media_id: int) -> int:
+        def update_media_reprocess_state(self, media_id: int, **_kwargs) -> None:
             _ = media_id
             raise DatabaseError("sqlite driver leaked while clearing chunks")
 
@@ -396,6 +400,8 @@ def test_reprocess_embeddings_only_returns_400_for_input_error():
         def get_media_by_id(self, media_id: int) -> dict:
             return {
                 "id": media_id,
+                "uuid": f"test-{media_id}",
+                "version": 1,
                 "content": "Embed me.",
                 "type": "document",
                 "title": "Doc",
@@ -442,6 +448,8 @@ def test_reprocess_embeddings_state_database_error_is_sanitized():
         def get_media_by_id(self, media_id: int) -> dict:
             return {
                 "id": media_id,
+                "uuid": f"test-{media_id}",
+                "version": 1,
                 "content": "Embed me.",
                 "type": "document",
                 "title": "Doc",
@@ -894,7 +902,12 @@ def _reprocess_recording_writes(tmp_path, monkeypatch, *, provider: str, model: 
         writes.append("write")
 
     monkeypatch.setattr("tldw_Server_API.app.core.Embeddings.ChromaDB_Library.ChromaDBManager", _must_not_run)
-    for name in ("clear_unvectorized_chunks", "process_unvectorized_chunks", "update_media_reprocess_state"):
+    for name in (
+        "clear_unvectorized_chunks",
+        "process_unvectorized_chunks",
+        "replace_unvectorized_chunk_snapshot",
+        "update_media_reprocess_state",
+    ):
         monkeypatch.setattr(MediaDatabase, name, _must_not_run)
     monkeypatch.setattr("fastapi.BackgroundTasks.add_task", _must_not_run)
 

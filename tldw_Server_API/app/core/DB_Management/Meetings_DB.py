@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import threading
 import uuid
 from collections.abc import Iterable
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -48,7 +49,9 @@ class InputError(ValueError):
 class MeetingsDatabase:
     """Lightweight per-user meetings persistence over SQLite."""
 
-    _schema_init_paths: ClassVar[set[str]] = set()
+    # Readiness belongs to the Meetings catalog; stores with the same definitions
+    # share one entry regardless of how many user paths are opened or replaced.
+    _schema_init_paths: ClassVar[set[bytes]] = set()
 
     def __init__(self, db_path: str | Path, client_id: str, user_id: int | str) -> None:
         if not client_id:
@@ -96,7 +99,12 @@ class MeetingsDatabase:
         if conn is None:
             conn = sqlite3.connect(self._db_path_str, check_same_thread=False)
             conn.row_factory = sqlite3.Row
-            configure_sqlite_connection(conn)
+            try:
+                configure_sqlite_connection(conn)
+                self._initialize_schema(conn)
+            except BaseException:
+                conn.close()
+                raise
             self._local.connection = conn
         return conn
 
@@ -120,12 +128,27 @@ class MeetingsDatabase:
             raise
 
     def ensure_schema(self) -> None:
-        if self._db_path_str in self._schema_init_paths:
-            return
-        conn = self.get_connection()
+        """Open an initialized connection to the current thread's Meetings store."""
+        self.get_connection()
+
+    @staticmethod
+    def _schema_fingerprint(conn: sqlite3.Connection) -> bytes:
+        """Identify the actual Meetings definitions, independent of other Media tables."""
+        rows = conn.execute(
+            """SELECT sql FROM sqlite_schema
+               WHERE tbl_name GLOB 'meeting_*' AND sql IS NOT NULL ORDER BY type, name"""
+        )
+        definitions = "\0".join(row[0] for row in rows)
+        return hashlib.sha256(definitions.encode()).digest()
+
+    def _initialize_schema(self, conn: sqlite3.Connection) -> None:
+        """Bootstrap this new connection atomically when its Meetings catalog has changed."""
         try:
+            if self._schema_fingerprint(conn) in self._schema_init_paths:
+                return
             conn.executescript(
                 """
+                BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS meeting_sessions (
                     id TEXT PRIMARY KEY,
                     user_id TEXT NOT NULL,
@@ -173,6 +196,13 @@ class MeetingsDatabase:
                 CREATE INDEX IF NOT EXISTS idx_meeting_artifacts_session
                     ON meeting_artifacts(user_id, session_id, created_at DESC);
 
+                CREATE TABLE IF NOT EXISTS meeting_finalizations (
+                    session_id TEXT PRIMARY KEY REFERENCES meeting_sessions(id) ON DELETE CASCADE,
+                    user_id TEXT NOT NULL,
+                    request_digest TEXT NOT NULL,
+                    artifact_ids_json TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS meeting_integration_dispatch (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     user_id TEXT NOT NULL,
@@ -190,8 +220,6 @@ class MeetingsDatabase:
                 );
                 CREATE INDEX IF NOT EXISTS idx_meeting_dispatch_user_session
                     ON meeting_integration_dispatch(user_id, session_id, created_at DESC);
-                CREATE INDEX IF NOT EXISTS idx_meeting_dispatch_due
-                    ON meeting_integration_dispatch(user_id, status, next_attempt_at, updated_at);
 
                 CREATE TABLE IF NOT EXISTS meeting_event_log (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -207,8 +235,9 @@ class MeetingsDatabase:
                 """
             )
             self._run_schema_migrations(conn)
+            fingerprint = self._schema_fingerprint(conn)
             conn.commit()
-            self._schema_init_paths.add(self._db_path_str)
+            self._schema_init_paths.add(fingerprint)
         except sqlite3.Error as exc:
             conn.rollback()
             raise SchemaError(f"Failed to initialize Meetings DB schema: {exc}") from exc
@@ -220,14 +249,17 @@ class MeetingsDatabase:
         }
         if "next_attempt_at" not in cols:
             conn.execute("ALTER TABLE meeting_integration_dispatch ADD COLUMN next_attempt_at TEXT")
+        if not self._has_session_cascade_fk(conn, "meeting_integration_dispatch", "session_id"):
+            self._rebuild_integration_dispatch_with_session_fk(conn)
+        due_columns = tuple(row["name"] for row in conn.execute("PRAGMA index_info(idx_meeting_dispatch_due)"))
+        if due_columns and due_columns != ("user_id", "status", "next_attempt_at", "updated_at"):
+            conn.execute("DROP INDEX idx_meeting_dispatch_due")
         conn.execute(
             """
             CREATE INDEX IF NOT EXISTS idx_meeting_dispatch_due
             ON meeting_integration_dispatch(user_id, status, next_attempt_at, updated_at)
             """
         )
-        if not self._has_session_cascade_fk(conn, "meeting_integration_dispatch", "session_id"):
-            self._rebuild_integration_dispatch_with_session_fk(conn)
         if not self._has_session_cascade_fk(conn, "meeting_event_log", "session_id"):
             self._rebuild_event_log_with_session_fk(conn)
 
@@ -290,12 +322,6 @@ class MeetingsDatabase:
             """
             CREATE INDEX IF NOT EXISTS idx_meeting_dispatch_user_session
             ON meeting_integration_dispatch(user_id, session_id, created_at DESC)
-            """
-        )
-        conn.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_meeting_dispatch_due
-            ON meeting_integration_dispatch(user_id, status, next_attempt_at, updated_at)
             """
         )
 
@@ -768,6 +794,49 @@ class MeetingsDatabase:
             return None
         return self._row_to_dict(row)
 
+    def commit_final_artifacts(
+        self, *, session_id: str, request_digest: str, artifacts: list[dict[str, Any]], replace_kinds: list[str]
+    ) -> list[dict[str, Any]]:
+        """Publish the final artifacts and their history together, or replay the latest identical commit."""
+        with self.transaction() as conn:
+            session = self.get_session(session_id)
+            if session is None:
+                raise KeyError(f"meeting session not found: {session_id}")
+            receipt = conn.execute(
+                "SELECT artifact_ids_json FROM meeting_finalizations "
+                "WHERE session_id = ? AND user_id = ? AND request_digest = ?",
+                (session_id, self.user_id, request_digest),
+            ).fetchone()
+            if receipt is not None and session["status"] == "completed":
+                ids = json.loads(receipt["artifact_ids_json"])
+                rows = [row for artifact_id in ids if (row := self.get_artifact(artifact_id)) is not None]
+                if len(rows) == len(ids):
+                    return rows
+
+            ids = self.replace_artifacts(session_id=session_id, artifacts=artifacts, replace_kinds=replace_kinds)
+            self.update_session_status(session_id=session_id, status="completed")
+            self.append_event(session_id=session_id, event_type="session.status", payload_json={"status": "completed"})
+            rows = []
+            for artifact_id in ids:
+                row = self.get_artifact(artifact_id)
+                if row is None:
+                    raise RuntimeError("Final meeting artifact disappeared during commit")
+                rows.append(row)
+                self.append_event(
+                    session_id=session_id, event_type="artifact.ready",
+                    payload_json={"artifact_id": artifact_id, "kind": row["kind"]},
+                )
+            conn.execute(
+                """
+                INSERT INTO meeting_finalizations (session_id, user_id, request_digest, artifact_ids_json)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET request_digest = excluded.request_digest,
+                    artifact_ids_json = excluded.artifact_ids_json
+                """,
+                (session_id, self.user_id, request_digest, json.dumps(ids)),
+            )
+            return rows
+
     def list_artifacts(self, *, session_id: str, user_id: int | str | None = None) -> list[dict[str, Any]]:
         resolved_user_id = self._resolve_user_id(user_id)
         rows = self.get_connection().execute(
@@ -930,53 +999,66 @@ class MeetingsDatabase:
         *,
         limit: int = 25,
         max_attempts: int = 8,
+        lease_seconds: int = 60,
         user_id: int | str | None = None,
     ) -> list[dict[str, Any]]:
+        """Reserve each attempt until its next eligible time, including abandoned deliveries."""
         resolved_user_id = self._resolve_user_id(user_id)
-        now = self._utcnow_iso()
         safe_limit = self._clamp_limit(limit)
         safe_max_attempts = max(1, int(max_attempts))
-        claimable_states = ("queued", "retrying")
 
         with self.transaction() as conn:
+            now = self._utcnow_iso()
+            deadline = datetime.fromisoformat(now) + timedelta(seconds=max(1, int(lease_seconds)))
+            exhausted_error = "Meeting webhook delivery attempt limit reached"
+            exhausted = conn.execute(
+                """
+                UPDATE meeting_integration_dispatch
+                SET status = 'failed', next_attempt_at = NULL, last_error = ?, response_json = NULL, updated_at = ?
+                WHERE id IN (
+                    SELECT id FROM meeting_integration_dispatch
+                    WHERE user_id = ? AND status IN ('queued', 'retrying', 'processing') AND attempts >= ?
+                      AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+                    ORDER BY id LIMIT ?
+                )
+                RETURNING id, session_id, integration_type, attempts
+                """,
+                (exhausted_error, now, resolved_user_id, safe_max_attempts, now, safe_limit),
+            ).fetchall()
+            for row in exhausted:
+                self.append_event(
+                    user_id=resolved_user_id,
+                    session_id=row["session_id"],
+                    event_type="integration.failed",
+                    payload_json={
+                        "dispatch_id": row["id"],
+                        "integration_type": row["integration_type"],
+                        "attempts": row["attempts"],
+                        "next_attempt_at": None,
+                        "error": exhausted_error,
+                    },
+                )
+
             rows = conn.execute(
                 """
-                SELECT id, user_id, session_id, integration_type, status, payload_json, response_json,
-                       attempts, next_attempt_at, last_error, created_at, updated_at
-                FROM meeting_integration_dispatch
-                WHERE user_id = ?
-                  AND status IN (?, ?)
-                  AND attempts < ?
-                  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-                ORDER BY id ASC
-                LIMIT ?
-                """,
-                (
-                    resolved_user_id,
-                    claimable_states[0],
-                    claimable_states[1],
-                    safe_max_attempts,
-                    now,
-                    safe_limit,
-                ),
-            ).fetchall()
-
-            claimed: list[dict[str, Any]] = []
-            for row in rows:
-                dispatch_id = int(row["id"])
-                cursor = conn.execute(
-                    """
-                    UPDATE meeting_integration_dispatch
-                    SET status = 'processing', updated_at = ?
-                    WHERE id = ? AND user_id = ? AND status IN (?, ?)
-                    """,
-                    (now, dispatch_id, resolved_user_id, claimable_states[0], claimable_states[1]),
+                UPDATE meeting_integration_dispatch
+                SET status = 'processing', attempts = attempts + 1, next_attempt_at = ?, updated_at = ?
+                WHERE id IN (
+                    SELECT id FROM meeting_integration_dispatch
+                    WHERE user_id = ? AND status IN ('queued', 'retrying', 'processing') AND attempts < ?
+                      AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+                    ORDER BY id LIMIT ?
                 )
-                if int(cursor.rowcount or 0) <= 0:
-                    continue
+                RETURNING id, user_id, session_id, integration_type, status, payload_json, response_json,
+                          attempts, next_attempt_at, last_error, created_at, updated_at
+                """,
+                (deadline.isoformat(), now, resolved_user_id, safe_max_attempts, now, safe_limit),
+            ).fetchall()
+            claimed: list[dict[str, Any]] = []
+            for row in sorted(rows, key=lambda dispatch: dispatch["id"]):
                 as_dict = self._row_to_dict(row)
-                as_dict["status"] = "processing"
-                as_dict["updated_at"] = now
+                identity = json.dumps(["tldw.meeting.dispatch", resolved_user_id, row["session_id"], row["id"]])
+                as_dict["delivery_id"] = str(uuid.uuid5(uuid.NAMESPACE_URL, identity))
                 claimed.append(as_dict)
             return claimed
 
@@ -991,26 +1073,28 @@ class MeetingsDatabase:
         response_json: dict[str, Any] | None = None,
         user_id: int | str | None = None,
     ) -> bool:
+        """Settle the currently leased attempt, ignoring late or duplicate results."""
         resolved_user_id = self._resolve_user_id(user_id)
         clean_status = self._validate_dispatch_status(status)
-        now = self._utcnow_iso()
 
         with self.transaction() as conn:
+            now = self._utcnow_iso()
             cursor = conn.execute(
                 """
                 UPDATE meeting_integration_dispatch
-                SET status = ?, attempts = ?, next_attempt_at = ?, last_error = ?, response_json = ?, updated_at = ?
-                WHERE id = ? AND user_id = ?
+                SET status = ?, next_attempt_at = ?, last_error = ?, response_json = ?, updated_at = ?
+                WHERE id = ? AND user_id = ? AND status = 'processing' AND attempts = ? AND next_attempt_at > ?
                 """,
                 (
                     clean_status,
-                    max(0, int(attempts)),
                     str(next_attempt_at).strip() if next_attempt_at else None,
                     last_error,
                     json.dumps(response_json) if response_json is not None else None,
                     now,
                     int(dispatch_id),
                     resolved_user_id,
+                    int(attempts),
+                    now,
                 ),
             )
             return int(cursor.rowcount or 0) > 0
