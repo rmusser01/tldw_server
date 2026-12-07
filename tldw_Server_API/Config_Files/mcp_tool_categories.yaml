@@ -18,6 +18,32 @@ notes.search: read
 chats.search: read
 prompts.search: read
 
+# Watchlists read tools
+watchlists.list: read
+watchlists.get: read
+watchlists.sources.list: read
+watchlists.sources.get: read
+watchlists.groups.list: read
+watchlists.tags.list: read
+watchlists.items.list: read
+watchlists.items.get: read
+
+# Watchlists write & network-preview tools
+watchlists.create: ingestion
+watchlists.update: ingestion
+watchlists.delete: ingestion
+watchlists.restore: ingestion
+watchlists.sources.create: ingestion
+watchlists.sources.create_bulk: ingestion
+watchlists.sources.update: ingestion
+watchlists.sources.delete: ingestion
+watchlists.sources.restore: ingestion
+watchlists.sources.test: ingestion
+watchlists.groups.create: ingestion
+watchlists.groups.update: ingestion
+watchlists.groups.delete: ingestion
+watchlists.items.update: ingestion
+
 # Example of custom tool names (if your modules define them):
 # mock_ingest: ingestion
 # mock_read: read
