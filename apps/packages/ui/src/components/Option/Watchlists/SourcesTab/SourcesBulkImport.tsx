@@ -5,7 +5,12 @@ import { UploadCloud } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Alert } from "@/components/ui/primitives"
 import { useIsCurrentWatchlistsAccount, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
-import { fetchWatchlistSources, importOpml } from "@/services/watchlists"
+import {
+  createWatchlistGroup,
+  fetchWatchlistSources,
+  importOpml,
+  updateWatchlistSource
+} from "@/services/watchlists"
 import type { SourcesImportResponse, WatchlistGroup, WatchlistTag } from "@/types/watchlists"
 import {
   buildWatchlistsModalChrome,
@@ -134,6 +139,7 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
   const [active, setActive] = useState(true)
   const [selectedTags, setSelectedTags] = useState<string[]>([])
   const [selectedGroupId, setSelectedGroupId] = useState<number | null>(defaultGroupId ?? null)
+  const [createGroupsFromFolders, setCreateGroupsFromFolders] = useState(false)
   const [importing, setImporting] = useState(false)
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [preflight, setPreflight] = useState<ReturnType<typeof buildOpmlPreflightSummary> | null>(null)
@@ -148,6 +154,7 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
     setActive(true)
     setSelectedTags([])
     setSelectedGroupId(defaultGroupId ?? null)
+    setCreateGroupsFromFolders(false)
     setImporting(false)
     setSelectedFile(null)
     setPreflight(null)
@@ -168,7 +175,7 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
           watchlist_id: urlLookup.watchlist_id,
           page,
           size: urlLookup.size
-        })
+        }, signal)
         const pageItems = Array.isArray(response.items) ? response.items : []
         urls.push(...pageItems.map((item) => item.url).filter(Boolean))
         if (pageItems.length < urlLookup.size || urls.length >= Number(response.total || 0)) {
@@ -254,6 +261,53 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
         group_id: selectedGroupId ?? undefined,
         watchlist_id: watchlistId ?? undefined
       })
+      if (
+        createGroupsFromFolders &&
+        preflight.folders.length > 0 &&
+        typeof createWatchlistGroup === "function" &&
+        typeof updateWatchlistSource === "function"
+      ) {
+        const groupIdByLowerName = new Map<string, number>()
+        groups.forEach((group) => {
+          groupIdByLowerName.set(group.name.trim().toLowerCase(), group.id)
+        })
+        for (const folderName of preflight.folders) {
+          const key = folderName.trim().toLowerCase()
+          if (!key || groupIdByLowerName.has(key)) continue
+          try {
+            const created = await createWatchlistGroup({ name: folderName.trim() })
+            if (created?.id != null) {
+              groupIdByLowerName.set(key, created.id)
+            }
+          } catch (groupErr) {
+            console.error(`Failed to create OPML folder group "${folderName}":`, groupErr)
+          }
+        }
+        const folderByUrl = new Map<string, string>()
+        preflight.items.forEach((item) => {
+          if (item.url && item.folder) {
+            folderByUrl.set(item.url.trim(), item.folder)
+          }
+        })
+        const createdWithIds = (response.items || []).filter(
+          (item) => item.status === "created" && typeof item.id === "number" && item.url
+        )
+        await Promise.allSettled(
+          createdWithIds.map(async (item) => {
+            const folderName = folderByUrl.get(item.url.trim())
+            if (!folderName) return
+            const folderGroupId = groupIdByLowerName.get(folderName.trim().toLowerCase())
+            if (folderGroupId == null) return
+            const targetGroupIds = Array.from(
+              new Set([
+                ...(selectedGroupId != null ? [selectedGroupId] : []),
+                folderGroupId
+              ])
+            )
+            await updateWatchlistSource(item.id as number, { group_ids: targetGroupIds })
+          })
+        )
+      }
       setResult(response)
       onImported()
       message.success(t("watchlists:sources.imported", "OPML imported"))
@@ -438,6 +492,7 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
         rowKey={(item, idx) => `${item.url}-${idx}`}
         pagination={false}
         size="small"
+        scroll={{ x: "max-content" }}
         columns={[
           {
             title: t("watchlists:sources.columns.name", "Name"),
@@ -445,6 +500,17 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
             key: "name",
             render: (name: string, record) => name || record.url || "-"
           },
+          ...(preflight.folderCount > 0
+            ? [
+                {
+                  title: "Folder",
+                  dataIndex: "folder",
+                  key: "folder",
+                  width: 140,
+                  render: (folder: string | null | undefined) => folder || "-"
+                }
+              ]
+            : []),
           {
             title: t("watchlists:sources.columns.url", "URL"),
             dataIndex: "url",
@@ -532,6 +598,7 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
             rowKey={(item, idx) => `${item.url}-${idx}`}
             pagination={false}
             size="small"
+            scroll={{ x: "max-content" }}
             columns={[
               {
                 title: t("watchlists:sources.columns.name", "Name"),
@@ -682,23 +749,49 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
             variant={preflight.parseError ? "error" : preflight.ready > 0 ? "info" : "warning"}
             title={t("watchlists:sources.importPreviewSummaryTitle", "Preflight Summary")}
           >
-            {preflight.parseError
-              ? t(
-                  "watchlists:sources.importPreviewParseError",
-                  "Could not parse this OPML file. Verify it contains outline nodes with xmlUrl attributes."
-                )
-              : t(
-                  "watchlists:sources.importPreviewSummary",
-                  "{{ready}} ready, {{duplicateExisting}} existing duplicates, {{duplicateFile}} file duplicates, {{invalidUrl}} invalid URLs, {{missingUrl}} missing URLs.",
-                  {
-                    ready: preflight.ready,
-                    duplicateExisting: preflight.duplicateExisting,
-                    duplicateFile: preflight.duplicateFile,
-                    invalidUrl: preflight.invalidUrl,
-                    missingUrl: preflight.missingUrl
-                  }
-                )}
+            <div className="space-y-1">
+              <div>
+                {preflight.parseError
+                  ? t(
+                      "watchlists:sources.importPreviewParseError",
+                      "Could not parse this OPML file. Verify it contains outline nodes with xmlUrl attributes."
+                    )
+                  : t(
+                      "watchlists:sources.importPreviewSummary",
+                      "{{ready}} ready, {{duplicateExisting}} existing duplicates, {{duplicateFile}} file duplicates, {{invalidUrl}} invalid URLs, {{missingUrl}} missing URLs.",
+                      {
+                        ready: preflight.ready,
+                        duplicateExisting: preflight.duplicateExisting,
+                        duplicateFile: preflight.duplicateFile,
+                        invalidUrl: preflight.invalidUrl,
+                        missingUrl: preflight.missingUrl
+                      }
+                    )}
+              </div>
+              {!preflight.parseError && preflight.folderCount > 0 && (
+                <div className="text-xs" data-testid="opml-preflight-folder-count">
+                  {`${preflight.folderCount} ${preflight.folderCount === 1 ? "folder" : "folders"} detected (${preflight.folders.slice(0, 5).join(", ")}${preflight.folders.length > 5 ? ", ..." : ""}).`}
+                </div>
+              )}
+            </div>
           </Alert>
+        )}
+
+        {preflight && !preflight.parseError && preflight.folderCount > 0 && (
+          <div className="flex items-center justify-between gap-3 rounded-md border border-border bg-surface px-3 py-2">
+            <div>
+              <div className="text-sm font-medium">Create Watchlist groups from OPML folders</div>
+              <div className="text-xs text-text-muted">
+                Create missing groups matching OPML folder names and assign imported feeds automatically.
+              </div>
+            </div>
+            <Switch
+              checked={createGroupsFromFolders}
+              onChange={setCreateGroupsFromFolders}
+              aria-label="Create Watchlist groups from OPML folders"
+              data-testid="opml-create-folder-groups-switch"
+            />
+          </div>
         )}
 
         {renderPreflightPreview()}

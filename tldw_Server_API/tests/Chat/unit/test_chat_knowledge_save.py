@@ -22,8 +22,6 @@ def _build_app(db: CharactersRAGDB) -> TestClient:
 
 
 def test_knowledge_save_creates_note_with_backlinks(tmp_path):
-
-
     db_path = tmp_path / "chacha.db"
     db = CharactersRAGDB(db_path=str(db_path), client_id="user-1")
     app = _build_app(db)
@@ -45,6 +43,7 @@ def test_knowledge_save_creates_note_with_backlinks(tmp_path):
     resp = app.post("/api/v1/chat/knowledge/save", json=payload)
     assert resp.status_code == 201, resp.text
     data = resp.json()
+    assert data["export_status"] == "not_requested" and data["export_job_id"] is None
     note_id = data["note_id"]
     note = db.get_note_by_id(note_id)
     assert note is not None
@@ -55,9 +54,9 @@ def test_knowledge_save_creates_note_with_backlinks(tmp_path):
     assert keyword_texts == ["alpha", "beta"]
 
 
-def test_knowledge_save_export_guard(tmp_path, monkeypatch):
-
-
+@pytest.mark.parametrize("target", ["notion", "wiki"])
+@pytest.mark.parametrize(("enabled", "expected"), [(False, "skipped_disabled"), (True, "unavailable")])
+def test_knowledge_save_export_guard(tmp_path, monkeypatch, target, enabled, expected):
     db_path = tmp_path / "chacha.db"
     db = CharactersRAGDB(db_path=str(db_path), client_id="user-1")
     app = _build_app(db)
@@ -71,19 +70,44 @@ def test_knowledge_save_export_guard(tmp_path, monkeypatch):
         "snippet": "another snippet",
         "tags": None,
         "make_flashcard": False,
-        "export_to": "notion",
+        "export_to": target,
     }
 
-    # Ensure flag is off
-    monkeypatch.delenv("CHAT_CONNECTORS_V2_ENABLED", raising=False)
+    monkeypatch.setenv("CHAT_CONNECTORS_V2_ENABLED", str(enabled).lower())
     resp = app.post("/api/v1/chat/knowledge/save", json=payload)
     assert resp.status_code == 201
-    assert resp.json().get("export_status") == "skipped_disabled"
+    data = resp.json()
+    assert (data["export_status"], data["export_job_id"]) == (expected, None)
+    assert db.get_note_by_id(data["note_id"])["content"] == payload["snippet"]
 
-    # Enable and ensure it passes
-    monkeypatch.setenv("CHAT_CONNECTORS_V2_ENABLED", "true")
-    resp_ok = app.post("/api/v1/chat/knowledge/save", json=payload)
-    assert resp_ok.status_code == 201
+
+def test_knowledge_save_keeps_valid_tags_and_bounds_attach_warnings(tmp_path, monkeypatch):
+    db = CharactersRAGDB(db_path=str(tmp_path / "chacha.db"), client_id="user-1")
+    get_keyword = db.get_keyword_by_text
+
+    def find_keyword(tag):
+        if tag.startswith("private"):
+            raise InputError(tag)
+        return get_keyword(tag)
+
+    monkeypatch.setattr(db, "get_keyword_by_text", find_keyword)
+    warnings = []
+    sink = chat_router.logger.add(
+        warnings.append, level="WARNING", format="{message}", filter=lambda record: record["name"] == chat_router.__name__
+    )
+    try:
+        conversation = db.add_conversation({"title": "Tag example", "character_id": 1})
+        with _build_app(db) as client:
+            response = client.post("/api/v1/chat/knowledge/save", json={
+                "conversation_id": conversation, "snippet": "Example", "tags": ["private-one", "valid", "private-two"]
+            })
+        assert response.status_code == 201, response.text
+        note_id = response.json()["note_id"]
+        assert [row["keyword"] for row in db.get_keywords_for_note(note_id)] == ["valid"]
+        assert len(warnings) == 1 and "private" not in warnings[0]
+    finally:
+        chat_router.logger.remove(sink)
+        db.close_all_connections()
 
 
 def test_knowledge_save_requires_exact_scope_match_for_workspace_conversations(tmp_path):

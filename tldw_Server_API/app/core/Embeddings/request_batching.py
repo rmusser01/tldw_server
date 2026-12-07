@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from tldw_Server_API.app.core.Embeddings.metrics_integration import get_metrics
 from tldw_Server_API.app.core.Embeddings.rate_limiter import get_async_rate_limiter
 from tldw_Server_API.app.core.Embeddings.simplified_config import ProviderConfig, get_config
+from tldw_Server_API.app.core.Embeddings.vector_validation import validated_embedding_vectors
 from tldw_Server_API.app.core.Utils.tokenizer import count_tokens as _count_tokens
 
 _BATCHER_TOKEN_PARSE_EXCEPTIONS = (RuntimeError, TypeError, ValueError)
@@ -33,7 +34,10 @@ _BATCHER_NONCRITICAL_EXCEPTIONS = (
     ValueError,
 )
 _BATCHER_FINGERPRINT_EXCEPTIONS = (RuntimeError, TypeError, ValueError)
-_BATCHER_SHUTDOWN_EXCEPTIONS = (RuntimeError, TypeError, ValueError)
+
+
+class BatcherClosedError(RuntimeError):
+    """Raised when a caller submits work after batcher shutdown has started."""
 
 
 class EmbeddingsRateLimitError(RuntimeError):
@@ -111,6 +115,7 @@ class RequestBatcher:
         # Request queues per model
         self.queues: dict[tuple[str, str, str], deque] = {}
         self.processing_tasks: dict[tuple[str, str, str], asyncio.Task] = {}
+        self._direct_requests: set[asyncio.Future[None]] = set()
 
         # Statistics
         self.stats = {
@@ -127,6 +132,7 @@ class RequestBatcher:
             'throughput_history': deque(maxlen=10)
         }
         self._shutdown_requested = False
+        self._active_flushes = 0
 
         try:
             self._loop = asyncio.get_running_loop()
@@ -140,11 +146,8 @@ class RequestBatcher:
             f"timeout={self.batch_timeout_ms}ms"
         )
 
-    def _start_processing_task(self, queue_key: tuple[str, str, str]) -> Optional[asyncio.Task]:
-        """Start a processing task for the queue if we're not shutting down."""
-        if self._shutdown_requested:
-            return None
-
+    def _start_processing_task(self, queue_key: tuple[str, str, str]) -> asyncio.Task:
+        """Start a worker for an admitted queue on its owning loop."""
         new_task = asyncio.create_task(self._process_queue(queue_key))
         self.processing_tasks[queue_key] = new_task
         new_task.add_done_callback(
@@ -154,11 +157,9 @@ class RequestBatcher:
 
     def _handle_task_done(self, queue_key: tuple[str, str, str], completed: asyncio.Task) -> None:
         """Cleanup task tracking and restart processing if work arrived during idle exit."""
-        if self.processing_tasks.get(queue_key) is completed:
-            self.processing_tasks.pop(queue_key, None)
-
-        if self._shutdown_requested:
+        if self.processing_tasks.get(queue_key) is not completed:
             return
+        self.processing_tasks.pop(queue_key)
 
         queue = self.queues.get(queue_key)
         if queue:
@@ -193,6 +194,8 @@ class RequestBatcher:
                 "call get_batcher() inside each loop."
             )
 
+        if self._shutdown_requested:
+            raise BatcherClosedError("Embedding request batcher is shut down")
         metadata = metadata or {}
         user_id = metadata.get("user_id")
 
@@ -210,6 +213,8 @@ class RequestBatcher:
                 cost=1,
                 tokens_units=tokens_units,
             )
+            if self._shutdown_requested:
+                raise BatcherClosedError("Embedding request batcher is shut down")
             if not allowed:
                 tier = "free"
                 limiter = getattr(self.rate_limiter, "rate_limiter", None)
@@ -225,15 +230,21 @@ class RequestBatcher:
             rate_limit_applied = True
 
         if not self.enabled:
-            # Batching disabled, process immediately
-            return await self._process_single(
-                text,
-                model,
-                self._resolve_provider_name(provider, model, config_override),
-                metadata,
-                config_override=config_override,
-                rate_limit_applied=rate_limit_applied,
-            )
+            # Direct calls run in the submitter's task but still own provider resources until they finish.
+            finished = loop.create_future()
+            self._direct_requests.add(finished)
+            try:
+                return await self._process_single(
+                    text,
+                    model,
+                    self._resolve_provider_name(provider, model, config_override),
+                    metadata,
+                    config_override=config_override,
+                    rate_limit_applied=rate_limit_applied,
+                )
+            finally:
+                self._direct_requests.remove(finished)
+                finished.set_result(None)
 
         provider = self._resolve_provider_name(provider, model, config_override)
 
@@ -283,12 +294,14 @@ class RequestBatcher:
         idle_timeout_s = max(5.0, self.batch_timeout_ms / 1000.0 * 10.0)
         idle_start: Optional[float] = None
 
-        while True:
+        while queue or not self._shutdown_requested:
             try:
                 # Collect batch
                 batch = await self._collect_batch(queue)
 
                 if not batch:
+                    if self._shutdown_requested:
+                        break
                     # No requests, wait a bit
                     if idle_start is None:
                         idle_start = time.time()
@@ -325,8 +338,8 @@ class RequestBatcher:
         Returns:
             List of requests to process
         """
-        batch = []
-        start_time = time.time()
+        loop = asyncio.get_running_loop()
+        start_time = loop.time()
 
         # Determine batch parameters
         if self.adaptive_batching:
@@ -338,33 +351,15 @@ class RequestBatcher:
 
         timeout_seconds = timeout_ms / 1000.0
 
-        # Collect requests until batch is full or timeout
-        while len(batch) < max_size:
-            if queue:
-                batch.append(queue.popleft())
-            else:
-                # Queue empty, wait for more or timeout
-                elapsed = time.time() - start_time
-
-                if batch and elapsed >= timeout_seconds:
-                    # Timeout reached with partial batch
-                    break
-                elif not batch:
-                    # No requests yet, wait longer
-                    await asyncio.sleep(0.001)
-
-                    # Check timeout even for first request
-                    if time.time() - start_time > timeout_seconds * 10:
-                        break
-                else:
-                    # Have some requests, wait a bit more
-                    remaining = timeout_seconds - elapsed
-                    if remaining > 0:
-                        await asyncio.sleep(min(0.001, remaining))
-                    else:
-                        break
-
-        return batch
+        # Keep requests in the queue until the worker can take ownership without yielding.
+        max_size = max(1, max_size)
+        while len(queue) < max_size and not (self._shutdown_requested or self._active_flushes):
+            deadline = start_time + (timeout_seconds if queue else timeout_seconds * 10)
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
+            await asyncio.sleep(min(0.001, remaining))
+        return [queue.popleft() for _ in range(min(max_size, len(queue)))]
 
     async def _process_batch(
         self,
@@ -415,18 +410,24 @@ class RequestBatcher:
                     model_id_override=f"{provider}:{model}"
                 )
 
-            # Distribute results
-            for i, req in enumerate(batch):
-                if req.future.done():
-                    continue
-                if i < len(embeddings):
-                    req.future.set_result(embeddings[i])
-                else:
-                    req.future.set_exception(
-                        ValueError(f"No embedding returned for request {i}")
-                    )
+            vectors = validated_embedding_vectors(embeddings, expected=len(batch))
+            if vectors is None:
+                raise ValueError("Embedding provider returned an invalid vector batch")
+            for req, vector in zip(batch, vectors, strict=True):
+                if not req.future.done():
+                    req.future.set_result(vector)
+        except asyncio.CancelledError:
+            for req in batch:
+                req.future.cancel()
+            raise
+        except Exception as exc:  # noqa: BLE001 - forward provider exceptions to every caller in the batch.
+            logger.error("Embedding batch failed with {}", type(exc).__name__)
+            for req in batch:
+                if not req.future.done():
+                    req.future.set_exception(exc)
+            return
 
-            # Update statistics
+        try:
             batch_time = time.time() - batch_start
             wait_times = [batch_start - req.timestamp for req in batch]
             avg_wait = sum(wait_times) / len(wait_times) if wait_times else 0
@@ -459,11 +460,6 @@ class RequestBatcher:
                 len(batch),
                 type(e).__name__,
             )
-
-            # Set error for all requests
-            for req in batch:
-                if not req.future.done():
-                    req.future.set_exception(e)
 
     async def _process_single(
         self,
@@ -851,44 +847,30 @@ class RequestBatcher:
         }
 
     async def flush_all_queues(self):
-        """Force process all pending requests in queues"""
-        for queue_key, queue in self.queues.items():
-            if queue:
-                provider, model, _ = queue_key
-                batch = list(queue)
-                queue.clear()
-                await self._process_batch(batch, provider, model)
+        """Wake collectors to finish the currently queued requests in bounded batches."""
+        pending = [request.future for queue in self.queues.values() for request in queue]
+        if pending:
+            self._active_flushes += 1
+            try:
+                await asyncio.shield(asyncio.gather(*pending, return_exceptions=True))
+            finally:
+                self._active_flushes -= 1
 
     async def shutdown(self):
-        """Gracefully shutdown the batcher"""
+        """Close admission and wait for accepted requests on their owning loop."""
+        if self._loop is not None and self._loop is not asyncio.get_running_loop():
+            if self._loop.is_running():
+                drain = asyncio.run_coroutine_threadsafe(self.shutdown(), self._loop)
+                await asyncio.wrap_future(drain)
+                return
+            if self.processing_tasks or self._direct_requests:
+                raise RuntimeError("Cannot drain the embedding batcher while its event loop is stopped")
         self._shutdown_requested = True
-        # Process remaining requests
-        await self.flush_all_queues()
-
-        # Cancel processing tasks
-        current_loop = asyncio.get_running_loop()
-        tasks_to_await: list[asyncio.Task] = []
-        for task in list(self.processing_tasks.values()):
-            task_loop = task.get_loop()
-            if task_loop is current_loop:
-                task.cancel()
-                tasks_to_await.append(task)
-            else:
-                try:
-                    if not task.done():
-                        task_loop.call_soon_threadsafe(task.cancel)
-                except _BATCHER_SHUTDOWN_EXCEPTIONS:
-                    # Loop may already be closed; best effort cancellation
-                    pass
-
-        # Wait for tasks to complete
-        if tasks_to_await:
-            await asyncio.gather(*tasks_to_await, return_exceptions=True)
-        self.processing_tasks.clear()
-
-        # Clean up empty queues
+        # A cancelled worker may hand queued requests to its successor as it exits.
+        while self.processing_tasks or self._direct_requests:
+            pending = asyncio.gather(*self.processing_tasks.values(), *self._direct_requests, return_exceptions=True)
+            await asyncio.shield(pending)
         self.cleanup_empty_queues()
-        self.queues.clear()
 
         logger.info("Request batcher shutdown complete")
 
