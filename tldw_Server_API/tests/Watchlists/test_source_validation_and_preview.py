@@ -406,3 +406,43 @@ async def test_build_source_preview_rss_discovery_clamp_timeout_and_sanitize(
             limit=5,
         )
 
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_build_source_preview_normalizes_uppercase_source_type_and_sanitizes_html(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core.Watchlists import source_preview
+
+    # Entity-escaped HTML, script/style blocks, HTML comments, and plain-text comparisons
+    assert source_preview.strip_html_to_text("&lt;p&gt;Hello &lt;b&gt;world&lt;/b&gt;&lt;/p&gt;") == "Hello world"
+    assert (
+        source_preview.strip_html_to_text(
+            "<style>.x{color:red}</style><!-- hidden comment --><p>Keep me</p>"
+            "<script>alert('xss')</script>&lt;script&gt;alert(2)&lt;/script&gt;"
+        )
+        == "Keep me"
+    )
+    assert source_preview.strip_html_to_text("<p>Check: 2 &lt; 3 and 4 &gt; 1</p>") == "Check: 2 < 3 and 4 > 1"
+    assert source_preview.strip_html_to_text("Math 2 < 3 and x < y stays intact") == "Math 2 < 3 and x < y stays intact"
+
+    async def _fake_fetch_rss(url: str, **kwargs):
+        return {
+            "status": 200,
+            "feed_title": "Upper Case Feed",
+            "items": [{"title": "Story", "url": "https://sec.example.com/1", "summary": "Body"}],
+            "feed_links": [],
+        }
+
+    monkeypatch.setattr(source_preview, "fetch_rss_feed", _fake_fetch_rss)
+    preview = await source_preview.build_source_preview(
+        source_id=0,
+        source_url="https://sec.example.com/rss.xml",
+        source_type="RSS",
+        settings={},
+        limit=5,
+    )
+    assert preview.total == 1
+    assert preview.items[0].source_type == "rss"
+
+

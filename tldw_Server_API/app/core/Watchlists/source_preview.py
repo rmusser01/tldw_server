@@ -7,7 +7,7 @@ import html
 import inspect
 import json
 import re
-from typing import Any
+from typing import Any, cast
 
 from loguru import logger
 
@@ -15,6 +15,7 @@ from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import (
     PreviewItem,
     PreviewResponse,
     SourcePreviewDiagnostics,
+    SourceType,
 )
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.testing import is_test_mode as _is_test_mode
@@ -67,7 +68,9 @@ _PREVIEW_NONCRITICAL_EXCEPTIONS = (
     re.error,
 )
 
-_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_SCRIPT_STYLE_RE = re.compile(r"<(script|style)\b[^>]*>.*?(?:</\1\s*>|$)", re.IGNORECASE | re.DOTALL)
+_HTML_TAG_RE = re.compile(r"<[a-zA-Z/!?][^>]*>")
 _WHITESPACE_RE = re.compile(r"\s+")
 
 
@@ -76,14 +79,19 @@ class SourcePreviewError(RuntimeError):
 
 
 def strip_html_to_text(value: str | None, *, max_chars: int = 400) -> str:
-    """Strip HTML tags, unescape entities, collapse whitespace, and cap length."""
+    """Strip HTML tags, comments, script/style blocks, unescape entities, and cap length."""
     if value is None:
         return ""
     if max_chars <= 0:
         return ""
-    stripped = _HTML_TAG_RE.sub(" ", str(value))
-    unescaped = html.unescape(stripped)
-    collapsed = _WHITESPACE_RE.sub(" ", unescaped).strip()
+    raw = str(value)
+    # Strip raw script/style/comments before unescaping so escaped </script> inside scripts cannot break pairing.
+    pre_cleaned = _HTML_COMMENT_RE.sub(" ", _SCRIPT_STYLE_RE.sub(" ", raw))
+    unescaped = html.unescape(pre_cleaned)
+    # Strip entity-decoded script/style/comments and tag-like sequences while keeping math such as "2 < 3".
+    post_cleaned = _HTML_COMMENT_RE.sub(" ", _SCRIPT_STYLE_RE.sub(" ", unescaped))
+    stripped = _HTML_TAG_RE.sub(" ", post_cleaned)
+    collapsed = _WHITESPACE_RE.sub(" ", stripped).strip()
     if len(collapsed) > max_chars:
         return collapsed[:max_chars].rstrip()
     return collapsed
@@ -408,7 +416,7 @@ async def build_source_preview(
         preview_items.append(
             PreviewItem(
                 source_id=int(source_id),
-                source_type=source_type,  # type: ignore[arg-type]
+                source_type=cast(SourceType, st),
                 url=entry.get("url"),
                 title=entry.get("title"),
                 summary=entry.get("summary"),
