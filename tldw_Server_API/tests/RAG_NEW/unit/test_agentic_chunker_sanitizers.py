@@ -478,7 +478,7 @@ async def test_agentic_hosted_embedding_failure_uses_hash_fallback_and_bounded_m
         Embeddings_Create,
         "get_embedding_config",
         lambda: {
-            "EMBEDDING_CONFIG": {
+            "embedding_config": {
                 "default_model_id": "openai:text-embedding-3-small",
                 "models": {
                     "openai:text-embedding-3-small": {"provider": "openai"},
@@ -552,7 +552,7 @@ async def test_agentic_outer_cache_cannot_hide_later_runtime_resolution_failure(
     monkeypatch.setattr(
         Embeddings_Create,
         "get_embedding_config",
-        lambda: {"EMBEDDING_CONFIG": embedding_settings},
+        lambda: {"embedding_config": embedding_settings},
     )
     monkeypatch.setattr(
         Embeddings_Create,

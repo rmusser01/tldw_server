@@ -47,3 +47,9 @@ def parse_iso_utc(value: Any) -> datetime | None:
 # A response field that always leaves as aware UTC, so JSON carries the zone ("...Z"). A stored time without a
 # zone is taken as UTC, as parse_iso_utc documents.
 UtcDatetime = Annotated[datetime, AfterValidator(parse_iso_utc)]
+
+
+def utc_iso_sort_key(value: Any) -> str | None:
+    """Return a sortable UTC instant retaining all six fractional-second digits."""
+    parsed = parse_iso_utc(value)
+    return parsed.isoformat(timespec="microseconds") if parsed is not None else None
