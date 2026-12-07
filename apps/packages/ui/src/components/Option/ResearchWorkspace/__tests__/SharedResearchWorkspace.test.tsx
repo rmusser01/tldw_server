@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { MemoryRouter } from "react-router-dom"
 import { I18nextProvider } from "react-i18next"
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
@@ -14,7 +14,7 @@ import {
 
 let testI18n: Awaited<ReturnType<typeof createSharedWorkspaceTestI18n>>
 
-const { api, fetchChatModels } = vi.hoisted(() => ({
+const { api, fetchChatModels, registryReadyLabel } = vi.hoisted(() => ({
   api: {
     bootstrap: vi.fn(),
     listSources: vi.fn(),
@@ -22,7 +22,13 @@ const { api, fetchChatModels } = vi.hoisted(() => ({
     listMessages: vi.fn(),
     ask: vi.fn()
   },
-  fetchChatModels: vi.fn()
+  fetchChatModels: vi.fn(),
+  registryReadyLabel: "Registry Ready"
+}))
+
+vi.mock("@/design-system/states", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/design-system/states")>(),
+  READY_STATE_LABEL: registryReadyLabel
 }))
 
 vi.mock(
@@ -38,10 +44,10 @@ vi.mock(
 
 vi.mock("@/services/tldw-server", () => ({ fetchChatModels }))
 
-const renderWorkspace = () =>
+const renderWorkspace = (i18n = testI18n) =>
   render(
     <MemoryRouter>
-      <I18nextProvider i18n={testI18n}>
+      <I18nextProvider i18n={i18n}>
         <SharedResearchWorkspace shareId={42} />
       </I18nextProvider>
     </MemoryRouter>
@@ -116,6 +122,26 @@ describe("SharedResearchWorkspace recipient surface", () => {
     ).toBeDisabled()
     expect(screen.getByText("Transcription pending")).toBeInTheDocument()
     expect(screen.getByText("1 of 1 queryable sources selected")).toBeInTheDocument()
+  })
+
+  it.each([
+    { hasTranslations: true, label: "Ready" },
+    { hasTranslations: false, label: registryReadyLabel }
+  ])("shows $label in the source summary and filter", async ({ hasTranslations, label }) => {
+    const i18n = await createSharedWorkspaceTestI18n()
+    if (!hasTranslations) i18n.removeResourceBundle("en", "playground")
+    api.bootstrap.mockResolvedValue(buildBootstrap({
+      source_summary: { total: 1, queryable: 1, processing: 0, failed: 0 },
+      sources: {
+        items: [sourcePage.items[0]],
+        pagination: { ...sourcePage.pagination, total: 1 }
+      }
+    }))
+    renderWorkspace(i18n)
+
+    const sources = within(await screen.findByTestId("shared-workspace-sources-pane"))
+    expect(sources.getAllByText(label, { exact: true })).toHaveLength(2)
+    expect(sources.getByRole("option", { name: label })).toHaveValue("ready")
   })
 
   it("keeps bulk scope explicit and sends no question with an empty subset", async () => {

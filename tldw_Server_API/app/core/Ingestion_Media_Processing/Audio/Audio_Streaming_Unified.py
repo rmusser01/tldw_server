@@ -26,7 +26,7 @@ import tempfile
 import time
 from abc import ABC, abstractmethod
 from collections import deque
-from collections.abc import Awaitable
+from collections.abc import AsyncIterator, Awaitable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -52,6 +52,7 @@ from .audio_stream_protocol import (
 from .ws_control_protocol import WSControlProtocolConfig, WSControlSession
 
 # Import existing implementations
+from .stt_execution_contract import is_transcription_error_message as _canonical_stt_error
 from .Audio_Transcription_Nemo import (
     load_canary_model,
     load_parakeet_model,
@@ -400,11 +401,9 @@ def _is_transcription_error_message(text: str) -> bool:
     lib_mod = sys.modules.get(
         "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib"
     )
-    if lib_mod is None:
-        return False
     _impl = getattr(lib_mod, "is_transcription_error_message", None)
     if not callable(_impl):
-        return False
+        return _canonical_stt_error(text)
     try:
         return bool(_impl(text))
     except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
@@ -503,6 +502,12 @@ try:  # pragma: no cover - optional integration path
                 dict: A transcription result object (partial or final) when available, or `None` if no transcription is produced.
             """
             return await self._core.process_audio_chunk(audio_data)  # type: ignore
+
+        def iter_audio_frames(self, audio_data: bytes) -> AsyncIterator[dict[str, Any]]:
+            return self._core.iter_audio_frames(audio_data)
+
+        async def flush(self) -> Optional[dict[str, Any]]:
+            return await self._core.flush()
 
         def get_full_transcript(self) -> str:
             """
@@ -2565,6 +2570,18 @@ class Qwen3ASRStreamingTranscriber(BaseStreamingTranscriber):
             return ""
 
 
+async def _iter_audio_frames(transcriber, audio: bytes) -> AsyncIterator[dict[str, Any]]:
+    """Publish multiple ready windows when the backend supports them."""
+    frames = getattr(transcriber, "iter_audio_frames", None)
+    if frames is None:
+        result = await transcriber.process_audio_chunk(audio)
+        if result:
+            yield result
+    else:
+        async for result in frames(audio):
+            yield result
+
+
 class UnifiedStreamingTranscriber:
     """
     Factory and unified interface for streaming transcribers.
@@ -2606,6 +2623,16 @@ class UnifiedStreamingTranscriber:
         if not self.transcriber:
             raise RuntimeError("Transcriber not initialized")
         return await self.transcriber.process_audio_chunk(audio_data)
+
+    def iter_audio_frames(self, audio: bytes) -> AsyncIterator[dict[str, Any]]:
+        if not self.transcriber:
+            raise RuntimeError("Transcriber not initialized")
+        return _iter_audio_frames(self.transcriber, audio)
+
+    async def flush(self) -> Optional[dict[str, Any]]:
+        """Finalize pending audio for backends that provide a commit hook."""
+        flush = getattr(self.transcriber, "flush", None)
+        return await flush() if flush else None
 
     def get_full_transcript(self) -> str:
         """Get complete transcript."""
@@ -2674,6 +2701,80 @@ def _audio_protocol_frame_for_config(
     protocol_frame.setdefault("sample_rate", sample_rate or 16000)
     protocol_frame.setdefault("channels", 1)
     return protocol_frame
+
+
+async def _finalize_diarization_frames(
+    diarizer: Any,
+    config: Any,
+    status: Any,
+    details: Any,
+    frames: list[dict[str, Any]],
+) -> tuple[Any, Any]:
+    """Finalize diarization; append follow-up frames and return the transcript (status, details)."""
+    transcript_diarization_status = status
+    transcript_diarization_details = details
+    try:
+        mapping, audio_path, speakers = await diarizer.finalize()
+        if mapping or audio_path or speakers:
+            speaker_map = [
+                {
+                    "segment_id": seg_id,
+                    "speaker_id": info.get("speaker_id"),
+                    "speaker_label": info.get("speaker_label"),
+                }
+                for seg_id, info in sorted(mapping.items())
+            ]
+            frames.append({
+                "type": "diarization_summary",
+                "speaker_map": speaker_map,
+                "audio_path": audio_path,
+                "speakers": speakers,
+                "persistence_method": getattr(diarizer, "persistence_method", None),
+            })
+        # Emit structured warning when persistence requested but unavailable
+        try:
+            if (
+                config.diarization_store_audio
+                and (audio_path is None or not audio_path)
+            ):
+                frames.append({
+                    "type": "warning",
+                    "warning_type": "audio_persistence_unavailable",
+                    "message": "Audio persistence was requested but is unavailable; continuing without persisted WAV",
+                })
+            # Emit detailed status for persistence state
+            if config.diarization_store_audio:
+                _method = getattr(diarizer, "persistence_method", None)
+                if audio_path and _method and _method != "soundfile":
+                    transcript_diarization_details = {
+                        "code": "persist_degraded",
+                        "summary": "Audio persisted using degraded fallback method",
+                    }
+                    frames.append({
+                        "type": "status",
+                        "state": "diarization_persist_degraded",
+                        "persistence_method": _method,
+                    })
+                elif (not audio_path) or (_method is None):
+                    transcript_diarization_details = {
+                        "code": "persist_disabled",
+                        "summary": "Audio persistence unavailable for this session",
+                    }
+                    frames.append({
+                        "type": "status",
+                        "state": "diarization_persist_disabled",
+                        "persistence_method": _method,
+                    })
+        except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
+            pass
+    except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as diar_err:
+        transcript_diarization_status = "unavailable"
+        transcript_diarization_details = {
+            "code": "finalize_failed",
+            "summary": "Diarization finalize failed",
+        }
+        logger.exception("Diarization finalize failed: {}", diar_err)
+    return transcript_diarization_status, transcript_diarization_details
 
 
 async def handle_unified_websocket(
@@ -3150,7 +3251,7 @@ async def handle_unified_websocket(
 
         # Do not send a ready status frame to minimize protocol chatter
 
-        async def _emit_full_transcript(commit_received_at: Optional[float], *, auto_commit: bool = False) -> None:
+        async def _emit_full_transcript(commit_received_at: Optional[float], *, auto_commit: bool = False) -> bool:
             """
             Emit the full transcript and related artifacts, mirroring the manual commit path.
 
@@ -3160,7 +3261,12 @@ async def handle_unified_websocket(
             """
             nonlocal transcript_dirty, full_transcript_emitted
             if transcriber is None:
-                return
+                return True
+            flush = getattr(transcriber, "flush", None)
+            if flush:
+                final = await flush()
+                if final and not await _publish_transcription(final):
+                    return False
             full_transcript = transcriber.get_full_transcript()
             _final_emit_at = time.time()
             _eos_detected_at = _final_emit_at
@@ -3193,67 +3299,13 @@ async def handle_unified_websocket(
                 except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as insight_err:
                     logger.exception("Live insights final summary failed: {}", insight_err)
             if diarizer:
-                try:
-                    mapping, audio_path, speakers = await diarizer.finalize()
-                    if mapping or audio_path or speakers:
-                        speaker_map = [
-                            {
-                                "segment_id": seg_id,
-                                "speaker_id": info.get("speaker_id"),
-                                "speaker_label": info.get("speaker_label"),
-                            }
-                            for seg_id, info in sorted(mapping.items())
-                        ]
-                        diarization_followup_frames.append({
-                            "type": "diarization_summary",
-                            "speaker_map": speaker_map,
-                            "audio_path": audio_path,
-                            "speakers": speakers,
-                            "persistence_method": getattr(diarizer, "persistence_method", None),
-                        })
-                    # Emit structured warning when persistence requested but unavailable
-                    try:
-                        if (
-                            config.diarization_store_audio
-                            and (audio_path is None or not audio_path)
-                        ):
-                            diarization_followup_frames.append({
-                                "type": "warning",
-                                "warning_type": "audio_persistence_unavailable",
-                                "message": "Audio persistence was requested but is unavailable; continuing without persisted WAV",
-                            })
-                        # Emit detailed status for persistence state
-                        if config.diarization_store_audio:
-                            _method = getattr(diarizer, "persistence_method", None)
-                            if audio_path and _method and _method != "soundfile":
-                                transcript_diarization_details = {
-                                    "code": "persist_degraded",
-                                    "summary": "Audio persisted using degraded fallback method",
-                                }
-                                diarization_followup_frames.append({
-                                    "type": "status",
-                                    "state": "diarization_persist_degraded",
-                                    "persistence_method": _method,
-                                })
-                            elif (not audio_path) or (_method is None):
-                                transcript_diarization_details = {
-                                    "code": "persist_disabled",
-                                    "summary": "Audio persistence unavailable for this session",
-                                }
-                                diarization_followup_frames.append({
-                                    "type": "status",
-                                    "state": "diarization_persist_disabled",
-                                    "persistence_method": _method,
-                                })
-                    except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
-                        pass
-                except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as diar_err:
-                    transcript_diarization_status = "unavailable"
-                    transcript_diarization_details = {
-                        "code": "finalize_failed",
-                        "summary": "Diarization finalize failed",
-                    }
-                    logger.exception("Diarization finalize failed: {}", diar_err)
+                transcript_diarization_status, transcript_diarization_details = await _finalize_diarization_frames(
+                    diarizer,
+                    config,
+                    transcript_diarization_status,
+                    transcript_diarization_details,
+                    diarization_followup_frames,
+                )
 
             payload = {
                 "type": "full_transcript",
@@ -3280,17 +3332,21 @@ async def handle_unified_websocket(
             transcript_dirty = False
             for frame in diarization_followup_frames:
                 await stream.send_json(frame)
+            return True
 
         async def _process_audio_chunk(audio_bytes: bytes) -> bool:
             nonlocal transcript_dirty
             if transcriber is None:
                 return True
 
-            result = await transcriber.process_audio_chunk(audio_bytes)
             transcript_dirty = True
-            if not result:
-                return True
+            async for result in _iter_audio_frames(transcriber, audio_bytes):
+                if not await _publish_transcription(result):
+                    return False
+            return True
 
+        async def _publish_transcription(result: dict[str, Any]) -> bool:
+            """Send one decoded segment through the shared persistence and WebSocket path."""
             # Detect STT error sentinels so they do not leak as user text.
             text_field = result.get("text")
             if isinstance(text_field, str) and _is_transcription_error_message(text_field):
@@ -3400,11 +3456,11 @@ async def handle_unified_websocket(
                             turn_detector = None
                     if not await _process_audio_chunk(audio_bytes):
                         return
-                    if auto_commit_triggered:
-                        await _emit_full_transcript(
-                            commit_received_at=getattr(turn_detector, "last_trigger_at", None),
-                            auto_commit=True,
-                        )
+                    if auto_commit_triggered and not await _emit_full_transcript(
+                        commit_received_at=getattr(turn_detector, "last_trigger_at", None),
+                        auto_commit=True,
+                    ):
+                        return
 
                 elif data.get("type") in {"control", "commit", "reset", "stop"}:
                     decision = control_session.handle_frame(data)
@@ -3441,7 +3497,8 @@ async def handle_unified_websocket(
 
                     if decision.should_emit_full_transcript:
                         if transcript_dirty or not full_transcript_emitted:
-                            await _emit_full_transcript(time.time(), auto_commit=False)
+                            if not await _emit_full_transcript(time.time(), auto_commit=False):
+                                return
 
                     if decision.should_close:
                         paused_audio_chunks.clear()

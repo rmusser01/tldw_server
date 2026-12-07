@@ -12,6 +12,7 @@ import copy
 import json
 import re
 import sqlite3
+import threading
 import time
 import urllib.parse as _urlparse
 from abc import ABC, abstractmethod
@@ -22,6 +23,7 @@ from difflib import SequenceMatcher
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Optional
+from collections import OrderedDict
 
 from loguru import logger
 
@@ -56,6 +58,7 @@ from tldw_Server_API.app.core.testing import is_production_like_env
 
 from .hyde import (
     _embedding_model_from_config,
+    _embedding_model_spec_from_config,
     _embedding_provider_from_config,
     _mark_runtime_used_for_embeddings,
     _resolve_runtime_embedding_call,
@@ -72,6 +75,192 @@ from .vector_stores import (
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+
+# Late-chunking: one shared lazy Chunker (strategy registration is
+# construction work) and an env-capped document budget — re-chunking is CPU
+# work on the event loop otherwise.
+_LATE_CHUNKER: Any = None
+_LATE_CHUNKER_LOCK = __import__("threading").Lock()
+
+
+def _get_late_chunker():
+    global _LATE_CHUNKER
+    with _LATE_CHUNKER_LOCK:
+        if _LATE_CHUNKER is None:
+            from tldw_Server_API.app.core.Chunking.chunker import Chunker  # type: ignore
+
+            _LATE_CHUNKER = Chunker()
+        return _LATE_CHUNKER
+
+
+def reset_late_chunker() -> None:
+    """Test hook."""
+    global _LATE_CHUNKER
+    with _LATE_CHUNKER_LOCK:
+        _LATE_CHUNKER = None
+
+
+# Query-embedding memoization: the same query text is embedded up to 4x per
+# pipeline run (main pass + expansion variants + follow-ups + HyDE) and repeats
+# across requests. Bounded, lock-guarded process LRU keyed on
+# (provider, model_id, base_url, dimension, text digest).
+_QUERY_EMBEDDING_CACHE: "OrderedDict[tuple[str, str, str, str, str], Any]" = OrderedDict()
+_QUERY_EMBEDDING_CACHE_LOCK = threading.Lock()
+_QUERY_EMBEDDING_CACHE_MAX = 128
+
+
+def _copy_query_embedding(vector: Any) -> Any:
+    """Return a defensive copy of a cached embedding vector."""
+    if hasattr(vector, "copy") and callable(vector.copy):
+        return vector.copy()
+    if isinstance(vector, tuple):
+        return tuple(vector)
+    try:
+        return list(vector)
+    except TypeError:
+        return vector
+
+
+def _query_embedding_cache_key(
+    text: str,
+    model_id: Any,
+    *,
+    provider: Any = None,
+    base_url: Any = None,
+    dimension: Any = None,
+) -> tuple[str, str, str, str, str]:
+    import hashlib
+
+    return (
+        str(provider or "").strip().lower(),
+        str(model_id or "").strip(),
+        str(base_url or "").strip(),
+        str(dimension if dimension is not None else "").strip(),
+        hashlib.sha256(text.encode("utf-8")).hexdigest(),
+    )
+
+
+def get_cached_query_embedding(
+    text: str,
+    model_id: Any,
+    *,
+    provider: Any = None,
+    base_url: Any = None,
+    dimension: Any = None,
+) -> Any | None:
+    key = _query_embedding_cache_key(
+        text,
+        model_id,
+        provider=provider,
+        base_url=base_url,
+        dimension=dimension,
+    )
+    with _QUERY_EMBEDDING_CACHE_LOCK:
+        if key in _QUERY_EMBEDDING_CACHE:
+            _QUERY_EMBEDDING_CACHE.move_to_end(key)
+            return _copy_query_embedding(_QUERY_EMBEDDING_CACHE[key])
+    return None
+
+
+def put_cached_query_embedding(
+    text: str,
+    model_id: Any,
+    vector: Any,
+    *,
+    provider: Any = None,
+    base_url: Any = None,
+    dimension: Any = None,
+) -> None:
+    key = _query_embedding_cache_key(
+        text,
+        model_id,
+        provider=provider,
+        base_url=base_url,
+        dimension=dimension,
+    )
+    stored = _copy_query_embedding(vector)
+    with _QUERY_EMBEDDING_CACHE_LOCK:
+        _QUERY_EMBEDDING_CACHE[key] = stored
+        _QUERY_EMBEDDING_CACHE.move_to_end(key)
+        while len(_QUERY_EMBEDDING_CACHE) > _QUERY_EMBEDDING_CACHE_MAX:
+            _QUERY_EMBEDDING_CACHE.popitem(last=False)
+
+
+def _effective_query_embedding_model(embedding_config: Any, model_id_override: Any) -> Any:
+    """Resolve the model identity that dimensions the query-embedding cache key.
+
+    ``get_embedding_config()`` returns ``{"embedding_config": {"default_model_id": ...}}``
+    (a dict-of-dict) — attribute access is always None, and a None override must
+    not collapse the key dimension or a global provider/model rotation would
+    serve stale-dimension vectors for repeated queries.
+    """
+    if model_id_override:
+        return model_id_override
+    if isinstance(embedding_config, dict):
+        inner = embedding_config.get("embedding_config")
+        if isinstance(inner, dict):
+            return inner.get("default_model_id") or inner.get("embedding_model")
+        return embedding_config.get("default_model_id")
+    return getattr(embedding_config, "default_model_id", None)
+
+
+def _resolve_query_embedding_cache_scope(
+    embedding_config: Any,
+    model_id_override: Any,
+    call_kwargs: Optional[dict[str, Any]] = None,
+) -> tuple[Optional[str], Any, Optional[str], Any]:
+    """Resolve (provider, model_id, base_url, dimension) for query-embedding cache scoping."""
+    model_id = _effective_query_embedding_model(embedding_config, model_id_override)
+    kwargs = call_kwargs if isinstance(call_kwargs, dict) else {}
+    provider: Optional[str] = None
+    model_spec: Any = None
+    inner: dict[str, Any] = {}
+    if isinstance(embedding_config, dict):
+        raw_inner = embedding_config.get("embedding_config") or embedding_config.get("EMBEDDING_CONFIG")
+        if isinstance(raw_inner, dict):
+            inner = raw_inner
+        provider = _embedding_provider_from_config(embedding_config, model_id_override)
+        model_spec = _embedding_model_spec_from_config(embedding_config, model_id_override)
+    else:
+        provider = getattr(embedding_config, "provider", None)
+
+    def _spec_field(spec: Any, *names: str) -> Any:
+        for name in names:
+            val = spec.get(name) if isinstance(spec, dict) else getattr(spec, name, None)
+            if val is not None and val != "":
+                return val
+        return None
+
+    base_url = (
+        kwargs.get("base_url_override")
+        or kwargs.get("api_url")
+        or _spec_field(model_spec, "api_url", "base_url")
+        or inner.get("api_url")
+        or inner.get("base_url")
+    )
+    dimension = (
+        kwargs.get("dimensions")
+        if kwargs.get("dimensions") is not None
+        else kwargs.get("dimension")
+    )
+    if dimension is None:
+        dimension = _spec_field(model_spec, "dimension", "dimensions", "embedding_dim")
+    if dimension is None:
+        dimension = inner.get("dimension") if inner.get("dimension") is not None else inner.get("embedding_dim")
+
+    return (
+        str(provider).strip().lower() if provider else None,
+        model_id,
+        str(base_url).strip() if base_url else None,
+        dimension,
+    )
+
+
+def clear_query_embedding_cache() -> None:
+    """Test/config-rotation hook."""
+    with _QUERY_EMBEDDING_CACHE_LOCK:
+        _QUERY_EMBEDDING_CACHE.clear()
 
 
 class DatabasePathError(ValueError):
@@ -493,6 +682,8 @@ class RetrievalConfig:
     chunk_size: Optional[int] = None
     chunk_overlap: Optional[int] = None
     chunk_language: Optional[str] = None
+    require_existing_index: bool = False
+    hybrid_alpha: float = 0.7
 
 
 _SLIDES_SOURCE_TRUNCATED = "_standalone_source_projection_truncated"
@@ -1285,7 +1476,7 @@ class MediaDBRetriever(BaseRetriever):
                             apply_min_score=False,
                             **kwargs,
                         )
-                        late_chunk_documents = self._late_chunk_media_documents(
+                        late_chunk_documents = await self._late_chunk_media_documents(
                             query,
                             media_documents,
                             **kwargs,
@@ -1302,7 +1493,7 @@ class MediaDBRetriever(BaseRetriever):
                         apply_min_score=False,
                         **kwargs,
                     )
-                    late_chunk_documents = self._late_chunk_media_documents(
+                    late_chunk_documents = await self._late_chunk_media_documents(
                         query,
                         media_documents,
                         **kwargs,
@@ -1433,7 +1624,7 @@ class MediaDBRetriever(BaseRetriever):
         documents, _raw_count = self._retrieve_chunk_fts_with_stats(query, media_type, **kwargs)
         return documents
 
-    def _late_chunk_media_documents(
+    async def _late_chunk_media_documents(
         self,
         query: str,
         media_documents: list[Document],
@@ -1461,19 +1652,28 @@ class MediaDBRetriever(BaseRetriever):
         query_terms = _extract_media_query_terms(query)
 
         try:
-            chunker = Chunker()
+            chunker = _get_late_chunker()
         except (AttributeError, RuntimeError, ValueError) as exc:
             logger.debug(f"Late chunk media retrieval skipped because Chunker could not initialize: {exc}")
             return []
 
+        try:
+            import os as _os
+
+            late_chunk_doc_cap = max(1, int(_os.getenv("RAG_LATE_CHUNK_MAX_DOCS", "5") or 5))
+        except (TypeError, ValueError):
+            late_chunk_doc_cap = 5
         late_chunk_docs: list[Document] = []
-        for parent_rank, media_doc in enumerate(media_documents[: max(1, self.config.max_results)]):
+        for parent_rank, media_doc in enumerate(
+            media_documents[: max(1, min(self.config.max_results, late_chunk_doc_cap))]
+        ):
             parent_text = str(media_doc.content or "").strip()
             if not parent_text:
                 continue
 
             try:
-                flat_chunks = chunker.chunk_text_hierarchical_flat(
+                flat_chunks = await asyncio.to_thread(
+                    chunker.chunk_text_hierarchical_flat,
                     parent_text,
                     method=chunk_method,
                     max_size=chunk_size,
@@ -2070,7 +2270,9 @@ class MediaDBRetriever(BaseRetriever):
             return None
 
         get_collection = getattr(manager, "get_collection", None)
-        get_or_create_collection = getattr(manager, "get_or_create_collection", None)
+        get_or_create_collection = (
+            None if self.config.require_existing_index else getattr(manager, "get_or_create_collection", None)
+        )
         if not callable(get_collection) and not callable(get_or_create_collection):
             return None
 
@@ -2154,6 +2356,74 @@ class MediaDBRetriever(BaseRetriever):
                 sorted(model_overrides),
             )
         return None
+
+    async def _memoized_query_embedding(
+        self,
+        query: str,
+        *,
+        create_embeddings_batch: Any,
+        user_app_config: Any,
+        model_id_override: Any,
+        call_kwargs: dict[str, Any],
+        credential_runtime: Any = None,
+        handle: Any = None,
+    ) -> list[Any]:
+        """The query's embedding, served from the process-wide memo when it has one.
+
+        Only a miss calls the embedding provider; the vector it returns is then
+        recorded under the effective model, so a repeated query skips the provider.
+        A call made with the caller's own credentials bypasses the memo both
+        ways: the vector then depends on who is asking, and the provider call is
+        where those credentials are checked.
+        """
+
+        async def embed() -> list[Any]:
+            return await _run_sync_embedding_call(
+                partial(
+                    create_embeddings_batch,
+                    [query],
+                    user_app_config,
+                    model_id_override,
+                    **call_kwargs,
+                ),
+                on_success=(
+                    partial(
+                        _mark_runtime_used_for_embeddings,
+                        credential_runtime=credential_runtime,
+                        handle=handle,
+                    )
+                    if handle is not None
+                    else None
+                ),
+            )
+
+        if credential_runtime is not None:
+            return await embed()
+        provider, effective_model_id, base_url, dimension = _resolve_query_embedding_cache_scope(
+            user_app_config,
+            model_id_override,
+            call_kwargs,
+        )
+        cached_vector = get_cached_query_embedding(
+            query,
+            effective_model_id,
+            provider=provider,
+            base_url=base_url,
+            dimension=dimension,
+        )
+        if cached_vector is not None:
+            return [cached_vector]
+        embeddings = await embed()
+        if embeddings and embeddings[0]:
+            put_cached_query_embedding(
+                query,
+                effective_model_id,
+                embeddings[0],
+                provider=provider,
+                base_url=base_url,
+                dimension=dimension,
+            )
+        return embeddings
 
     async def _retrieve_vector(self, query: str, media_type: Optional[str] = None, **kwargs) -> list[Document]:
         """
@@ -2242,26 +2512,19 @@ class MediaDBRetriever(BaseRetriever):
                                 provider,
                                 model_id_override,
                             )
-                    embeddings = await _run_sync_embedding_call(
-                        partial(
-                            create_embeddings_batch,
-                            [query],
-                            user_app_config,
-                            model_id_override,
-                            **call_kwargs,
-                        ),
-                        on_success=(
-                            partial(
-                                _mark_runtime_used_for_embeddings,
-                                credential_runtime=credential_runtime,
-                                handle=handle,
-                            )
-                            if handle is not None
-                            else None
-                        ),
+                    embeddings = await self._memoized_query_embedding(
+                        query,
+                        create_embeddings_batch=create_embeddings_batch,
+                        user_app_config=user_app_config,
+                        model_id_override=model_id_override,
+                        call_kwargs=call_kwargs,
+                        credential_runtime=credential_runtime,
+                        handle=handle,
                     )
 
                     if not embeddings or not embeddings[0]:
+                        if self.config.require_existing_index:
+                            raise ValueError("Fixed vector retrieval received no query embedding")
                         if handle is not None:
                             raise ChatProviderError(
                                 "Embedding provider returned no query vector.",
@@ -2274,7 +2537,7 @@ class MediaDBRetriever(BaseRetriever):
                     if hasattr(query_vector, "tolist"):
                         query_vector = query_vector.tolist()
                 except (ByokResolutionError, ChatAPIError):
-                    if getattr(self, "credential_runtime", None) is not None:
+                    if self.config.require_existing_index or getattr(self, "credential_runtime", None) is not None:
                         raise
                     logger.error("Failed to generate query embedding")
                     return []
@@ -2288,6 +2551,8 @@ class MediaDBRetriever(BaseRetriever):
                     TypeError,
                     ValueError,
                 ) as exc:
+                    if self.config.require_existing_index:
+                        raise
                     from tldw_Server_API.app.core.Embeddings.async_embeddings import (
                         EmbeddingCredentialError,
                         EmbeddingEndpointError,
@@ -2407,6 +2672,8 @@ class MediaDBRetriever(BaseRetriever):
                         include_metadata=True,
                     )
                 except (AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError) as exc:
+                    if self.config.require_existing_index:
+                        raise
                     logger.debug(f"Vector search with filter {f} failed, reason={exc}")
                     return []
 
@@ -2573,11 +2840,13 @@ class MediaDBRetriever(BaseRetriever):
             return _finalize_docs(documents)
 
         except (ByokResolutionError, ChatAPIError):
-            if getattr(self, "credential_runtime", None) is not None:
+            if self.config.require_existing_index or getattr(self, "credential_runtime", None) is not None:
                 raise
             logger.error("Vector search failed")
             return await self._retrieve_fts(query, media_type, **kwargs)
         except (AttributeError, ConnectionError, OSError, RuntimeError, TypeError, ValueError) as e:
+            if self.config.require_existing_index:
+                raise
             logger.error(f"Vector search failed: {e}")
             # Fallback to FTS
             return await self._retrieve_fts(query, media_type, **kwargs)
@@ -2602,6 +2871,8 @@ class MediaDBRetriever(BaseRetriever):
             try:
                 return await search
             except RAGDatabaseError as error:
+                if self.config.require_existing_index:
+                    raise
                 return error
 
         # Retain usable documents across database failures. Provider/credential
@@ -4779,9 +5050,9 @@ class MultiDatabaseRetriever:
                 credential_runtime=credential_runtime,
             )
 
-        if "notes_db" in db_paths:
+        if "notes_db" in db_paths or chacha_db is not None:
             self.retrievers[DataSource.NOTES] = NotesDBRetriever(
-                db_paths["notes_db"],
+                db_paths.get("notes_db"),
                 chacha_db=chacha_db,
             )
 
@@ -4792,7 +5063,7 @@ class MultiDatabaseRetriever:
             )
 
         character_db_path = db_paths.get("character_cards_db") or db_paths.get("notes_db")
-        if character_db_path:
+        if character_db_path or chacha_db is not None:
             self.retrievers[DataSource.CHARACTER_CARDS] = CharacterCardsRetriever(
                 character_db_path,
                 chacha_db=chacha_db,
@@ -4948,6 +5219,7 @@ class MultiDatabaseRetriever:
                         retr,
                         retr.retrieve_hybrid,
                         query=query,
+                        **({"alpha": config.hybrid_alpha} if config.require_existing_index else {}),
                         index_namespace=index_namespace,
                         allowed_media_ids=allowed_media_ids,
                     )
@@ -5042,6 +5314,8 @@ class MultiDatabaseRetriever:
             ):
                 raise res
             if isinstance(res, Exception):
+                if config is not None and config.require_existing_index:
+                    raise res
                 # Keep diagnostics useful without logging SQL, credentials, or queries
                 # carried in exception messages or traceback locals.
                 logger.bind(

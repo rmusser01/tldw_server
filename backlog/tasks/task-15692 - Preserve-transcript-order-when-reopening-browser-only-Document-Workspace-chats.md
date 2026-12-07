@@ -1,7 +1,7 @@
 ---
 id: TASK-15692
 title: Preserve transcript order when reopening browser-only Document Workspace chats
-status: In Progress
+status: Done
 labels:
 - document-workspace
 - chat
@@ -29,19 +29,20 @@ Observed during same-account PDF and EPUB verification for Hosted PR #336 (https
 ADR required: no. The fix restores browser-only message order and preserves the native document-chat association described in Docs/ADR/100-document-workspace-chat-association.md.
 IndexedDB returned local rows in message-ID order. Document Workspace now sorts deduplicated rows by saved timestamps before projecting both the display and model context. The Vitest regression and both real-document Playwright cases reproduced the inversion before the fix. With the fix, 37 focused Vitest checks and all six Document Workspace chat Playwright checks passed, including PDF and EPUB tab switches and reloads, cross-device sync, and Save to server. Bandit does not apply to TypeScript and Markdown changes.
 Public Dev PR: https://github.com/rmusser01/tldw_server/pull/3678. Shared UI and WebUI TypeScript checks and targeted ESLint passed.
+Verified on 2026-12-02 that PR #3678 merged into dev at 7e3b93319255. On dev c67eebfaaf, 21 shared ownership tests and 3 WebUI hook tests passed. Chromium passed the PDF and EPUB browser-only regressions against an isolated multi-user API with real document uploads and the fixtures’ deterministic model reply. Both chats retained the original question followed by the answer after switching conversations and reloading. The standalone WebUI was built from 4c9802889c90. The ordering hook, storage logic and browser spec match the verified dev sources. ADR-100 continues to govern the document-to-chat association. This closeout changes the Backlog record.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Restored the original order when reopening existing browser-only Document Workspace chats. Verified PDF and EPUB conversations after switching chat tabs and reloading. Pending Dev review.
+Closed after verifying the merged ordering fix on dev. Both real document formats preserved question-then-answer order across chat switches and reloads.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
 - [x] #1 Acceptance criteria completed
 - [x] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
+- [x] #3 Documentation updated when relevant
 - [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
 - [x] #5 Final summary added
 - [x] #6 Known skips or blockers documented

@@ -22,7 +22,7 @@ from tldw_Server_API.app.core.AuthNZ.byok_runtime import (
 from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
     ProviderCredentialRuntime,
 )
-from tldw_Server_API.app.core.Chat import chat_service
+from tldw_Server_API.app.core.Chat import call_state, chat_service
 from tldw_Server_API.app.core.Chat import request_queue as request_queue_module
 from tldw_Server_API.app.core.Chat.bounded_daemon import BoundedDaemonPool
 from tldw_Server_API.app.core.Chat.Chat_Deps import (
@@ -41,7 +41,7 @@ from tldw_Server_API.app.core.Chat.chat_service import (
 )
 from tldw_Server_API.app.core.Chat.request_queue import RateLimitedQueue, RequestQueue
 from tldw_Server_API.app.core.LLM_Calls import bounded_daemon as bounded_daemon_module
-from tldw_Server_API.app.core.LLM_Calls import gateway
+from tldw_Server_API.app.core.LLM_Calls import gateway, structured_generation
 from tldw_Server_API.app.core.LLM_Calls.usage_accounting import _StreamUsage
 from tldw_Server_API.app.core.Usage.llm_accounting import drain_accounting
 from tldw_Server_API.tests.provider_credential_test_helpers import (
@@ -243,6 +243,90 @@ def _certified_pre_dispatch(error):
     return error
 
 
+@pytest.mark.parametrize(
+    ("enabled", "error", "expected"),
+    [
+        pytest.param(True, _certified_pre_dispatch(ChatProviderError()), "openai", id="certified"),
+        pytest.param(False, _certified_pre_dispatch(ChatProviderError()), None, id="disabled"),
+        pytest.param(True, ChatProviderError(), None, id="uncertified"),
+        pytest.param(
+            True, _certified_pre_dispatch(ChatAuthenticationError(provider="anthropic")), None, id="client-error"
+        ),
+    ],
+)
+def test_shared_fallback_selection_requires_replay_eligibility(enabled, error, expected):
+    provider_manager = _DummyProviderManager()
+    call_locals = dict.fromkeys(call_state.PARAMS, None)
+    call_locals.update(
+        {
+            "enable_provider_fallback": enabled,
+            "provider_manager": provider_manager,
+            "selected_provider": "anthropic",
+        }
+    )
+    state = call_state.NonStreamCall.from_call_locals(call_locals)
+
+    assert chat_service._select_chat_fallback_provider(state, error) == expected
+    assert provider_manager.fallback_requests == ([("anthropic",)] if expected else [])
+
+
+@pytest.mark.parametrize("supports_schema", [False, True], ids=["json-object", "json-schema"])
+def test_shared_fallback_preparation_keeps_the_original_schema(monkeypatch, supports_schema):
+    requested_format = {
+        "type": "json_schema",
+        "json_schema": {"name": "answer", "schema": {"type": "object"}},
+    }
+    object_format = {"type": "json_object"}
+    response_types = ["json_object", "json_schema"] if supports_schema else ["json_object"]
+    monkeypatch.setattr(
+        structured_generation,
+        "_load_provider_capabilities",
+        lambda _provider: {"response_format_types": response_types},
+    )
+    state = call_state.StreamCall()
+    state.structured_request_context = chat_service.StructuredResponseRequestContext(
+        requested_response_format=requested_format,
+        validation_schema=requested_format["json_schema"]["schema"],
+        decision=chat_service.StructuredModeDecision("json_object", True, object_format),
+    )
+    refreshed_args = {
+        "messages_payload": [],
+        "response_format": object_format,
+        "_structured_requested_response_format": object_format,
+    }
+
+    chat_service._prepare_chat_fallback_request(state, "openai", refreshed_args)
+
+    assert refreshed_args["response_format"] == (requested_format if supports_schema else object_format)
+    assert state.structured_request_context.requested_response_format == requested_format
+    assert state.structured_request_context.validation_schema == requested_format["json_schema"]["schema"]
+
+
+@pytest.mark.parametrize("fallback", [False, True], ids=["primary", "fallback"])
+def test_shared_preparation_bounds_replaced_structured_error(monkeypatch, fallback):
+    class ReplacementCapabilityError(structured_generation.StructuredGenerationError):
+        code = "structured_output_capability_error"
+
+    def reject_format(**_kwargs):
+        raise ReplacementCapabilityError("format refused")
+
+    monkeypatch.setattr(chat_service, "StructuredGenerationCapabilityError", ReplacementCapabilityError)
+    monkeypatch.setattr(chat_service, "prepare_structured_response_request", reject_format)
+    state = call_state.NonStreamCall()
+    state.structured_request_context = None
+    state.selected_provider = "openai"
+    state.cleaned_args = {"messages_payload": []}
+
+    with pytest.raises(HTTPException) as exc_info:
+        if fallback:
+            chat_service._prepare_chat_fallback_request(state, "openai", state.cleaned_args)
+        else:
+            chat_service._prepare_chat_request(state, streaming=False)
+
+    assert (exc_info.value.status_code, exc_info.value.detail["code"]) == (400, "structured_output_capability_error")
+    assert exc_info.value.__context__ is None
+
+
 async def _noop_save_message(*_args, **_kwargs):
     return None
 
@@ -322,6 +406,96 @@ def _successful_nonstream_response(content: str) -> dict[str, object]:
         ],
         "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["non-stream", "direct-stream", "queued-stream"])
+async def test_fallback_dispatch_renegotiates_and_validates_the_original_schema(monkeypatch, mode):
+    streaming = mode != "non-stream"
+    queued = mode == "queued-stream"
+    requested_format = {
+        "type": "json_schema",
+        "json_schema": {"name": "answer", "schema": {"type": "object", "required": ["answer"]}},
+    }
+    stale_format = {
+        "type": "json_schema",
+        "json_schema": {"name": "stale", "schema": {"type": "object", "required": ["other"]}},
+    }
+    adapter_formats = []
+    payload = {"answer": "ok"}
+    content = json.dumps(payload)
+
+    def capabilities(provider):
+        return {"response_format_types": ["json_schema" if provider == "openai" else "json_object"]}
+
+    def primary_call():
+        raise _certified_pre_dispatch(ChatProviderError(provider="openrouter"))
+
+    def refresh(provider):
+        return (
+            {
+                "api_endpoint": provider,
+                "messages_payload": [],
+                "model": "gpt-fallback",
+                "response_format": {"type": "json_object"},
+                "_structured_requested_response_format": stale_format,
+                "streaming": streaming,
+            },
+            "gpt-fallback",
+        )
+
+    async def fallback_call(**args):
+        adapter_formats.append((args["api_endpoint"], args["response_format"]))
+        return _successful_nonstream_response(content)
+
+    def fallback_stream(**args):
+        adapter_formats.append((args["api_endpoint"], args["response_format"]))
+        return iter((
+            chat_service.sse_data({"choices": [{"delta": {"content": content}, "finish_reason": "stop"}]}),
+            chat_service.sse_done(),
+        ))
+
+    monkeypatch.setattr(structured_generation, "_load_provider_capabilities", capabilities)
+    monkeypatch.setattr(chat_service, "log_llm_usage", AsyncMock(return_value=None))
+    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(chat_service, "perform_chat_api_call_async", fallback_call)
+    monkeypatch.setattr(chat_service, "perform_chat_api_call", fallback_stream)
+
+    kwargs = _nonstream_call_kwargs(
+        llm_call_func=primary_call,
+        provider_manager=_DummyProviderManager(),
+        metrics=_DummyMetrics(),
+        refresh_provider_params=refresh,
+        queue_execution_enabled=queued,
+        provider="openrouter",
+        model="primary",
+    )
+    kwargs["cleaned_args"].update(response_format=requested_format, streaming=streaming)
+
+    queue = RateLimitedQueue(max_queue_size=4, max_concurrent=1, timeout=5.0) if queued else None
+    monkeypatch.setattr(chat_service, "get_request_queue", lambda: queue)
+    if queue is not None:
+        await queue.start(num_workers=1)
+    try:
+        if streaming:
+            response = await execute_streaming_call(**kwargs)
+            async with contextlib.aclosing(response.body_iterator) as body:
+                wire = "".join([chunk async for chunk in body])
+            events = [json.loads(line[6:]) for line in wire.splitlines() if line.startswith("data: {")]
+            structured = next(event for event in events if "validated" in event)
+        else:
+            response = await execute_non_stream_call(**kwargs)
+            structured = response["tldw_structured"]
+    finally:
+        if queue is not None:
+            await queue.stop()
+        await drain_accounting()
+
+    assert adapter_formats == [("openai", requested_format)]
+    assert structured["validated"] is True
+    assert structured["mode_used"] == "json_schema"
+    assert structured["fallback_used"] is False
+    assert structured["validated_payload"] == payload
 
 
 _REASONING_OUTPUT_FIELDS = (

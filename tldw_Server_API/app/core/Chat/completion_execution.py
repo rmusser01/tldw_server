@@ -31,7 +31,6 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ProviderCredentialTerminalError,
 )
 from tldw_Server_API.app.core.Chat.chat_service import (
-    estimate_tokens_from_json,
     queue_is_active,
     trusted_local_chat_signal_kind,
 )
@@ -313,8 +312,8 @@ async def _select_chat_provider_and_queue(state: ChatCompletionCall, deps: Any) 
     admission_queue = queue if (queue is not None and not deps.QUEUED_EXECUTION) else None
     if admission_queue is not None:
         try:
-            # Estimate tokens for queue gating (sanitize base64 payloads)
-            est_tokens_for_queue = estimate_tokens_from_json(state.request_json)
+            # Queue gating sizes the request with the estimate admission already made.
+            est_tokens_for_queue = state._estimated_request_tokens
             # Use user_id for per-client fairness; HIGH priority for streaming
             priority = RequestPriority.HIGH if bool(state.request_data.stream) else RequestPriority.NORMAL
             # Use request_id generated for this call
@@ -667,6 +666,7 @@ def _prepare_chat_stream_branch(state: ChatCompletionCall, deps: Any) -> None:
                 deps._provider_stream_prime_remaining(error_state),
             ),
             forward_usage_chunk=_client_asked_for_stream_usage(state.request_data),
+            estimated_request_tokens=state._estimated_request_tokens,
         ), records_itself=True)
     state._execute_stream_response = _execute_stream_response
 
@@ -928,6 +928,7 @@ async def _run_chat_non_stream_branch(state: ChatCompletionCall, deps: Any, llm_
             self_monitoring_service=state._self_mon_service,
             assistant_parent_message_id=state.assistant_parent_message_id,
             continuation_metadata=state.continuation_meta,
+            estimated_request_tokens=state._estimated_request_tokens,
         ), records_itself=True)
 
     while True:

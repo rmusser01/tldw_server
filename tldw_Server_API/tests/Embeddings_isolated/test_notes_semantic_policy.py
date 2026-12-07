@@ -871,3 +871,101 @@ async def test_cancelled_real_google_batch_records_failure_without_later_post(
         "provider_input_count": 2,
         "provider_request_count": 1,
     }
+
+
+# ---- admin denials (TASK-13950.221) --------------------------------------------------------------
+
+
+def _set_openai_override(*, healthy: bool = True, **fields: object) -> None:
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
+        LLMProviderOverride,
+        set_llm_provider_overrides_cache_for_tests,
+    )
+
+    overrides = {"openai": LLMProviderOverride(provider="openai", **fields)} if fields else {}
+    set_llm_provider_overrides_cache_for_tests(overrides, healthy=healthy)
+
+
+async def _create_on(source: str, adapter: RecordingAdapter) -> list[list[float]]:
+    async def resolver(provider: str, **kwargs: object) -> ResolvedByokCredentials:
+        del provider, kwargs
+        return _credentials(source=source)
+
+    executor = NotesEmbeddingExecutor(
+        config=_config(credential_source=source),
+        user_id="7",
+        credential_resolver=resolver,
+        adapter_registry=Registry(adapter),
+    )
+    return await executor.create(["input"], provider="openai", model="text-embedding-3-small", dimensions=2)
+
+
+def _vector_adapter() -> RecordingAdapter:
+    return RecordingAdapter({"data": [{"index": 0, "embedding": [1.0, 2.0]}], "model": "text-embedding-3-small"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fields", "source", "code"),
+    [
+        ({"is_enabled": False}, "user", "provider_disabled"),
+        ({"denied_models": ["text-embedding-3-small"]}, "user", "model_denied"),
+        ({"allowed_models": ["text-embedding-3-large"]}, "server_default", "model_not_allowed"),
+    ],
+    ids=["provider_disabled", "model_denied", "server_key_model_not_allowed"],
+)
+async def test_notes_refuses_an_admin_denied_provider_or_model(fields, source, code) -> None:
+    _set_openai_override(**fields)
+    adapter = _vector_adapter()
+
+    with pytest.raises(SemanticEmbeddingSystemError) as exc_info:
+        await _create_on(source, adapter)
+
+    assert exc_info.value.code == code
+    assert adapter.requests == []
+
+
+@pytest.mark.asyncio
+async def test_notes_user_key_runs_a_model_left_off_allowed_models() -> None:
+    _set_openai_override(allowed_models=["text-embedding-3-large"])
+    adapter = _vector_adapter()
+
+    assert await _create_on("user", adapter) == [[1.0, 2.0]]
+    assert len(adapter.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_notes_refuses_a_user_key_sent_to_an_operator_gateway_for_a_model_off_allowed_models() -> None:
+    _set_openai_override(allowed_models=["text-embedding-3-large"])
+    adapter = _vector_adapter()
+    gateway = "https://gateway.operator.example/v1"
+
+    async def resolver(provider: str, **kwargs: object) -> ResolvedByokCredentials:
+        del provider, kwargs
+        credentials = _credentials(source="user", base_url=gateway)
+        credentials.credential_fields.clear()
+        return credentials
+
+    executor = NotesEmbeddingExecutor(
+        config=_config(credential_source="user", endpoint_origin="https://gateway.operator.example"),
+        user_id="7",
+        credential_resolver=resolver,
+        adapter_registry=Registry(adapter),
+    )
+    with pytest.raises(SemanticEmbeddingSystemError) as exc_info:
+        await executor.create(["input"], provider="openai", model="text-embedding-3-small", dimensions=2)
+
+    assert exc_info.value.code == "model_not_allowed"
+    assert adapter.requests == []
+
+
+@pytest.mark.asyncio
+async def test_notes_fails_closed_when_the_override_store_is_unreadable() -> None:
+    _set_openai_override(healthy=False)
+    adapter = _vector_adapter()
+
+    with pytest.raises(SemanticEmbeddingSystemError) as exc_info:
+        await _create_on("server_default", adapter)
+
+    assert exc_info.value.code == "credential_store_unavailable"
+    assert adapter.requests == []

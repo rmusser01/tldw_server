@@ -23,7 +23,6 @@ Key Adaptations from Single-User:
 """
 
 import asyncio
-import base64
 import json
 import time
 from datetime import datetime
@@ -35,6 +34,8 @@ from loguru import logger
 from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAPIError
 from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
 from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call as chat_api_call
+from tldw_Server_API.app.core.Chat.response_processor import extract_text_from_content
+from tldw_Server_API.app.core.DB_Management.chacha.generated_document_queries import generation_statistics
 
 # Local imports
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
@@ -361,20 +362,10 @@ class DocumentGeneratorService:
         Returns:
             List of message dictionaries suitable for prompt construction.
         """
-        try:
-            raw_history = self.db.get_messages_for_conversation(
-                conversation_id,
-                limit,
-                0,
-                "DESC",
-            )
-            raw_history = list(reversed(raw_history))
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
-            logger.error(f"Failed to get conversation context: {exc}")
-            return []
+        raw_history = self.db.message_store.get_recent_conversation_text(conversation_id, limit)
 
         messages: list[dict[str, Any]] = []
-        for db_msg in raw_history:
+        for db_msg in reversed(raw_history):
             sender = (db_msg.get("sender") or "").strip().lower()
             if sender == "system" and not include_system:
                 continue
@@ -385,52 +376,10 @@ class DocumentGeneratorService:
             else:
                 role = "assistant"
 
-            msg_parts: list[dict[str, Any]] = []
-
-            text_content = db_msg.get("content") or ""
-            if text_content:
-                msg_parts.append({"type": "text", "text": text_content})
-
-            raw_images = db_msg.get("images") or []
-            if (not raw_images) and db_msg.get("image_data") and db_msg.get("image_mime_type"):
-                raw_images = [{
-                    "position": 0,
-                    "image_data": db_msg.get("image_data"),
-                    "image_mime_type": db_msg.get("image_mime_type"),
-                }]
-
-            for image_entry in raw_images:
-                try:
-                    img_bytes = image_entry.get("image_data")
-                    if isinstance(img_bytes, memoryview):
-                        img_bytes = img_bytes.tobytes()
-                    if not img_bytes:
-                        continue
-                    img_mime = (
-                        image_entry.get("image_mime_type")
-                        or db_msg.get("image_mime_type")
-                        or "image/png"
-                    )
-                    b64_img = base64.b64encode(img_bytes).decode("utf-8")
-                    msg_parts.append({
-                        "type": "image_url",
-                        "image_url": {"url": f"data:{img_mime};base64,{b64_img}"},
-                    })
-                except _DOCGEN_NONCRITICAL_EXCEPTIONS as img_err:
-                    logger.warning(
-                        'Error encoding image from history (msg_id {}): {}',
-                        db_msg.get("id"),
-                        img_err,
-                    )
-
-            if not msg_parts:
+            content = db_msg.get("content") or ("[Image attachment]" if db_msg["has_image"] else "")
+            if not content:
                 continue
-
-            message_entry: dict[str, Any] = {"role": role}
-            if len(msg_parts) == 1 and msg_parts[0].get("type") == "text":
-                message_entry["content"] = msg_parts[0].get("text", "")
-            else:
-                message_entry["content"] = msg_parts
+            message_entry = {"role": role, "content": content, "timestamp": db_msg["timestamp"]}
 
             if role == "assistant":
                 sender_name = (db_msg.get("sender") or "Assistant")
@@ -466,37 +415,50 @@ class DocumentGeneratorService:
         Returns:
             Formatted context string
         """
-        context_parts = []
+        if max_context_length <= 0:
+            return ""
 
-        # Add conversation history
+        rows = []
         for msg in messages:
-            role = msg.get('role', 'unknown')
-            content = msg.get('content', '')
-            timestamp = msg.get('timestamp', '')
+            role = msg.get("role", "unknown").upper()
+            timestamp = msg.get("timestamp")
+            if isinstance(timestamp, datetime):
+                timestamp = timestamp.isoformat()
+            prefix = f"[{timestamp}] {role}: " if timestamp else f"{role}: "
+            rows.append((prefix, extract_text_from_content(msg.get("content"))))
 
-            # Format timestamp if present
-            if timestamp:
-                try:
-                    dt = datetime.fromisoformat(timestamp)
-                    timestamp = dt.strftime("%Y-%m-%d %H:%M:%S")
-                except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-                    logger.debug(f"Timestamp parse failed in chat context: value={timestamp}, error={e}")
-
-            context_parts.append(f"[{timestamp}] {role.upper()}: {content}")
-
-        # Add specific message if provided
+        focus = ""
         if specific_message:
-            context_parts.append("\n--- SPECIFIC MESSAGE TO FOCUS ON ---")
-            context_parts.append(specific_message)
-            context_parts.append("--- END SPECIFIC MESSAGE ---\n")
+            # Preserve the latest event as well when a long focus could consume the budget.
+            focus_budget = max_context_length
+            if rows:
+                prefix, content = rows[-1]
+                focus_budget -= min(len(prefix) + len(content) + 1, max_context_length // 2)
+            label = "Focus: " if focus_budget > len("Focus: ") else ""
+            focus = label + specific_message[:focus_budget - len(label)]
 
-        # Join and truncate if necessary
-        context = "\n".join(context_parts)
-        if len(context) > max_context_length:
-            # Truncate from the beginning, keeping recent messages
-            context = "...[truncated]\n" + context[-max_context_length:]
+        remaining = max_context_length
+        if focus:
+            remaining -= len(focus) + 1  # Include the separator from history.
+        lines = []
+        for prefix, content in reversed(rows):
+            if remaining <= 0:
+                break
+            if len(prefix) + len(content) > remaining:
+                tail = remaining - len(prefix) - 1
+                if tail > 0:
+                    lines.append(prefix + "…" + content[-tail:])
+                elif not lines:
+                    lines.append(content[-remaining:])
+                break
+            line = prefix + content
+            lines.append(line)
+            remaining -= len(line) + 1
 
-        return context
+        lines.reverse()
+        if focus:
+            lines.append(focus)
+        return "\n".join(lines)
 
     def has_custom_prompt(self, document_type: DocumentType) -> bool:
         """Whether the user saved an active custom prompt for this document type."""
@@ -652,24 +614,14 @@ class DocumentGeneratorService:
             self.user_id,
         )
 
-        # Get conversation context
-        try:
-            messages = self.get_conversation_context(normalized_conversation_id)
-            if not messages:
-                logger.warning("No messages found for conversation {}", normalized_conversation_id)
-                return {
-                    "success": False,
-                    "error": f"No messages found for conversation {conversation_id}",
-                    "document_type": document_type.value,
-                    "conversation_id": conversation_id
-                }
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Error retrieving conversation: {e}")
+        messages = self.get_conversation_context(normalized_conversation_id)
+        if not messages:
+            logger.warning("No messages found for conversation {}", normalized_conversation_id)
             return {
                 "success": False,
-                "error": f"Error retrieving conversation: {str(e)}",
+                "error": f"No messages found for conversation {conversation_id}",
                 "document_type": document_type.value,
-                "conversation_id": conversation_id
+                "conversation_id": conversation_id,
             }
 
         context = self.format_context_for_llm(messages, specific_message)
@@ -921,6 +873,30 @@ class DocumentGeneratorService:
                 logger.warning(f"Failed to store metadata for generated document {doc_id}: {exc}")
         return doc_id
 
+    @staticmethod
+    def _document_from_row(row: Any) -> dict[str, Any]:
+        """Normalize a stored document for list and detail responses."""
+        document = dict(row)
+        conversation_id = document["conversation_id"]
+        document["conversation_id"] = str(conversation_id) if conversation_id is not None else ""
+        metadata = document["metadata"]
+        if metadata is None or metadata == "":
+            metadata = {}
+        elif not isinstance(metadata, dict):
+            try:
+                metadata = json.loads(metadata)
+            except (TypeError, ValueError, RecursionError):
+                metadata = None
+        if not isinstance(metadata, dict):
+            logger.warning("Discarding invalid stored metadata for generated document {}", document["id"])
+            metadata = {}
+        document["metadata"] = metadata
+        return document
+
+    def get_generation_statistics(self) -> dict[str, Any]:
+        """Return statistics across all documents in the current database."""
+        return generation_statistics(self.db)
+
     def get_generated_documents(
         self,
         conversation_id: Optional[Union[str, int]] = None,
@@ -940,50 +916,25 @@ class DocumentGeneratorService:
         Returns:
             List of document dictionaries
         """
-        try:
-            with self.db.get_connection() as conn:
-                query = "SELECT * FROM generated_documents WHERE 1=1"
-                params = []
+        query = "SELECT * FROM generated_documents WHERE 1=1"
+        params = []
 
-                normalized_conversation_id = self._normalize_conversation_id(conversation_id)
-                if normalized_conversation_id:
-                    query += " AND conversation_id = ?"
-                    params.append(normalized_conversation_id)
+        normalized_conversation_id = self._normalize_conversation_id(conversation_id)
+        if normalized_conversation_id:
+            query += " AND conversation_id = ?"
+            params.append(normalized_conversation_id)
 
-                if document_type:
-                    query += " AND document_type = ?"
-                    params.append(document_type.value)
+        if document_type:
+            query += " AND document_type = ?"
+            params.append(document_type.value)
 
-                normalized_limit = max(1, int(limit))
-                normalized_offset = max(0, int(offset))
-                query += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
-                params.extend([normalized_limit, normalized_offset])
+        normalized_limit = max(1, int(limit))
+        normalized_offset = max(0, int(offset))
+        query += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
+        params.extend([normalized_limit, normalized_offset])
 
-                cursor = conn.execute(query, params)
-                documents = []
-
-                for row in cursor.fetchall():
-                    conv_id = row[1]
-                    conv_id_str = str(conv_id) if conv_id is not None else ""
-                    documents.append({
-                        'id': row[0],
-                        'conversation_id': conv_id_str,
-                        'document_type': row[2],
-                        'title': row[3],
-                        'content': row[4],
-                        'provider': row[5],
-                        'model': row[6],
-                        'generation_time_ms': row[7],
-                        'token_count': row[8],
-                        'created_at': row[9],
-                        'metadata': json.loads(row[10]) if row[10] else {}
-                    })
-
-                return documents
-
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to get generated documents: {e}")
-            return []
+        cursor = self.db.execute_query(query, tuple(params), read_only=True)
+        return [self._document_from_row(row) for row in cursor.fetchall()]
 
     def count_generated_documents(
         self,
@@ -1000,26 +951,20 @@ class DocumentGeneratorService:
         Returns:
             Total number of matching generated documents
         """
-        try:
-            with self.db.get_connection() as conn:
-                query = "SELECT COUNT(*) FROM generated_documents WHERE 1=1"
-                params = []
+        query = "SELECT COUNT(*) AS total FROM generated_documents WHERE 1=1"
+        params = []
 
-                normalized_conversation_id = self._normalize_conversation_id(conversation_id)
-                if normalized_conversation_id:
-                    query += " AND conversation_id = ?"
-                    params.append(normalized_conversation_id)
+        normalized_conversation_id = self._normalize_conversation_id(conversation_id)
+        if normalized_conversation_id:
+            query += " AND conversation_id = ?"
+            params.append(normalized_conversation_id)
 
-                if document_type:
-                    query += " AND document_type = ?"
-                    params.append(document_type.value)
+        if document_type:
+            query += " AND document_type = ?"
+            params.append(document_type.value)
 
-                cursor = conn.execute(query, params)
-                return int(cursor.fetchone()[0])
-
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to count generated documents: {e}")
-            return 0
+        cursor = self.db.execute_query(query, tuple(params), read_only=True)
+        return int(cursor.fetchone()["total"])
 
     def get_generated_document_by_id(self, document_id: int) -> Optional[dict[str, Any]]:
         """
@@ -1031,35 +976,10 @@ class DocumentGeneratorService:
         Returns:
             Document dictionary if found, otherwise None
         """
-        try:
-            with self.db.get_connection() as conn:
-                cursor = conn.execute(
-                    "SELECT * FROM generated_documents WHERE id = ?",
-                    (document_id,)
-                )
-                row = cursor.fetchone()
-
-                if not row:
-                    return None
-
-                conv_id = row[1]
-                conv_id_str = str(conv_id) if conv_id is not None else ""
-                return {
-                    'id': row[0],
-                    'conversation_id': conv_id_str,
-                    'document_type': row[2],
-                    'title': row[3],
-                    'content': row[4],
-                    'provider': row[5],
-                    'model': row[6],
-                    'generation_time_ms': row[7],
-                    'token_count': row[8],
-                    'created_at': row[9],
-                    'metadata': json.loads(row[10]) if row[10] else {}
-                }
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to get generated document {document_id}: {e}")
-            return None
+        row = self.db.execute_query(
+            "SELECT * FROM generated_documents WHERE id = ?", (document_id,), read_only=True,
+        ).fetchone()
+        return self._document_from_row(row) if row is not None else None
 
     def delete_generated_document(self, document_id: int) -> bool:
         """
@@ -1071,22 +991,9 @@ class DocumentGeneratorService:
         Returns:
             True if deleted successfully
         """
-        try:
-            with self.db.get_connection() as conn:
-                cursor = conn.execute(
-                    "DELETE FROM generated_documents WHERE id = ?",
-                    (document_id,)
-                )
-                conn.commit()
-
-                if cursor.rowcount > 0:
-                    logger.info(f"Deleted generated document {document_id}")
-                    return True
-                return False
-
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to delete generated document: {e}")
-            return False
+        with self.db.transaction():
+            cursor = self.db.execute_query("DELETE FROM generated_documents WHERE id = ?", (document_id,))
+            return cursor.rowcount > 0
 
     # --- Job Management for Async Generation ---
 
@@ -1145,40 +1052,22 @@ class DocumentGeneratorService:
         Returns:
             Job status dictionary or None if not found
         """
-        try:
-            with self.db.get_connection() as conn:
-                cursor = conn.execute(
-                    """
-                    SELECT job_id, conversation_id, document_type, status, provider, model,
-                           result_content, error_message, created_at, started_at, completed_at
-                    FROM generation_jobs
-                    WHERE job_id = ?
-                    """,
-                    (job_id,)
-                )
-                row = cursor.fetchone()
-
-                if row:
-                    conv_id = row[1]
-                    conv_id_str = str(conv_id) if conv_id is not None else ""
-                    return {
-                        'job_id': row[0],
-                        'conversation_id': conv_id_str,
-                        'document_type': row[2],
-                        'status': row[3],
-                        'provider': row[4],
-                        'model': row[5],
-                        'result_content': row[6],
-                        'error_message': row[7],
-                        'created_at': row[8],
-                        'started_at': row[9],
-                        'completed_at': row[10]
-                    }
-                return None
-
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Failed to get job status: {e}")
+        row = self.db.execute_query(
+            """
+            SELECT job_id, conversation_id, document_type, status, provider, model,
+                   result_content, error_message, created_at, started_at, completed_at
+            FROM generation_jobs
+            WHERE job_id = ?
+            """,
+            (job_id,),
+            read_only=True,
+        ).fetchone()
+        if row is None:
             return None
+        job = dict(row)
+        conversation_id = job["conversation_id"]
+        job["conversation_id"] = str(conversation_id) if conversation_id is not None else ""
+        return job
 
     def update_job_status(
         self,

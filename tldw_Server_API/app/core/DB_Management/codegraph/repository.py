@@ -15,6 +15,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.CodeGraph.models import (
+    CachedExtraction,
     CodeGraphEdge,
     CodeGraphNode,
     CodeGraphUnresolvedRef,
@@ -121,8 +122,9 @@ class CodeGraphRepository:
         status: str,
         errors: list[str] | tuple[str, ...],
         node_count: int = 0,
+        preserve_existing: bool = False,
     ) -> None:
-        """Insert or update a workspace-relative file inventory row."""
+        """Write a file row, optionally retaining an existing last-known observation."""
         if Path(path).is_absolute():
             raise ValueError("file path must be workspace-relative")
         with self._connection() as conn:
@@ -136,7 +138,10 @@ class CodeGraphRepository:
                 status=status,
                 errors=errors,
                 node_count=node_count,
+                preserve_existing=preserve_existing,
             )
+            if not preserve_existing:
+                conn.execute("DELETE FROM file_extractions WHERE path = ?", (path,))
             conn.commit()
 
     def list_files(
@@ -181,13 +186,24 @@ class CodeGraphRepository:
             ).fetchone()
         return _index_run_from_row(row) if row else None
 
+    def file_paths_for_languages(self, languages: Sequence[str]) -> set[str]:
+        """Return stored source paths in the scope of a language-filtered sync."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT path FROM files WHERE language IN (SELECT value FROM json_each(?))",
+                (json.dumps(list(languages)),),
+            )
+            return {row["path"] for row in rows}
+
     def delete_missing_files(self, current_paths: set[str]) -> int:
         """Remove files and graph rows not present in the current discovery set."""
-        existing = {item.path for item in self.list_files(limit=1_000_000)}
-        removed = sorted(existing - set(current_paths))
-        if not removed:
-            return 0
         with self._connection() as conn:
+            removed = [row[0] for row in conn.execute(
+                "SELECT path FROM files WHERE path NOT IN (SELECT value FROM json_each(?))",
+                (json.dumps(sorted(current_paths)),),
+            )]
+            if not removed:
+                return 0
             _delete_file_rows(conn, removed)
             conn.commit()
         return len(removed)
@@ -237,6 +253,7 @@ class CodeGraphRepository:
         nodes: list[CodeGraphNode] | tuple[CodeGraphNode, ...],
         edges: list[CodeGraphEdge] | tuple[CodeGraphEdge, ...],
         unresolved_refs: list[CodeGraphUnresolvedRef] | tuple[CodeGraphUnresolvedRef, ...],
+        cache: CachedExtraction | None = None,
     ) -> None:
         """Persist file inventory and replacement graph rows in one transaction."""
         if Path(path).is_absolute():
@@ -257,7 +274,57 @@ class CodeGraphRepository:
             _insert_nodes(conn, nodes)
             _insert_edges(conn, edges)
             _insert_unresolved_refs(conn, unresolved_refs)
+            if cache is not None:
+                conn.execute(
+                    "INSERT INTO file_extractions(path, generation, stat_key, import_inputs) VALUES (?, ?, ?, ?)",
+                    (path, cache.generation, cache.stat_key, cache.imports),
+                )
             _delete_dangling_edges(conn)
+            conn.commit()
+
+    def cached_extractions(self, paths: list[str]) -> dict[str, CachedExtraction]:
+        """Load receipts only for this bounded discovery pass. Legacy files have no receipt."""
+        with self._connection() as conn:
+            rows = conn.execute(
+                """SELECT path, generation, stat_key, import_inputs, content_hash, status
+                   FROM file_extractions JOIN files USING(path)
+                   WHERE path IN (SELECT value FROM json_each(?))""",
+                (json.dumps(paths),),
+            )
+            return {row[0]: CachedExtraction(*row[1:]) for row in rows}
+
+    def resolution_generation(self, scope: str) -> tuple[int, bool]:
+        """Check whether a complete pass for this scope covers the current graph."""
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT generation, completed_generation, completed_scope FROM resolution_state WHERE id=1"
+            ).fetchone()
+        return row[0], row[1] == row[0] and row[2] == scope
+
+    def refresh_file_observation(self, path: str, previous: CachedExtraction, *, stat_key: str,
+                                 size: int, modified_at: float) -> bool:
+        """Record a timestamp-only change without certifying a concurrent replacement."""
+        with self._connection() as conn:
+            matched = conn.execute(
+                """UPDATE file_extractions SET stat_key=?
+                   WHERE path=? AND generation=? AND stat_key=? AND import_inputs=?
+                     AND EXISTS (SELECT 1 FROM files WHERE path=? AND content_hash=? AND status=?)""",
+                (stat_key, path, previous.generation, previous.stat_key, previous.imports,
+                 path, previous.content_hash, previous.status),
+            ).rowcount
+            if matched:
+                conn.execute("UPDATE files SET size=?, modified_at=? WHERE path=?", (size, modified_at, path))
+            conn.commit()
+        return bool(matched)
+
+    def finish_resolution(self, generation: int, scope: str) -> None:
+        """Only certify a pass if no subsequent graph writes raced with it."""
+        with self._connection() as conn:
+            conn.execute(
+                """UPDATE resolution_state SET completed_generation = CASE WHEN generation = ? THEN generation END,
+                       completed_scope = ? WHERE id=1""",
+                (generation, scope),
+            )
             conn.commit()
 
     def search_nodes(
@@ -598,6 +665,53 @@ class CodeGraphRepository:
                 _upsert_edge(conn, edge)
             conn.commit()
 
+    def reconcile_import_edges(self, nodes: Sequence[CodeGraphNode], edges: Sequence[CodeGraphEdge]) -> int:
+        """Reconcile evaluated imports and invalidate calls that use their changed bindings."""
+        if not nodes:
+            return 0
+        desired = {edge.id: edge for edge in edges}
+        with self._connection() as conn:
+            existing = dict(conn.execute(
+                """SELECT id, source FROM edges WHERE kind='imports' AND provenance='codegraph_resolver'
+                   AND source IN (SELECT value FROM json_each(?))""",
+                (json.dumps([node.id for node in nodes]),),
+            ))
+            obsolete = existing.keys() - desired.keys()
+            added = desired.keys() - existing.keys()
+            if not obsolete and not added:
+                return 0
+            changed_sources = {existing[key] for key in obsolete} | {desired[key].source for key in added}
+            changed_names = {
+                (node.file_path, str(node.metadata.get("alias") or node.name))
+                for node in nodes if node.id in changed_sources
+            }
+            conn.executemany("DELETE FROM edges WHERE id=?", [(key,) for key in obsolete])
+            # A row cap can split a file's import list. Leave the calls for its other
+            # imports intact, including aliases that merely share a string prefix.
+            changed_files = {path for path, _ in changed_names}
+            resolved_calls = conn.execute(
+                """SELECT file_path, reference_name, resolved_edge FROM unresolved_refs
+                   WHERE resolution_kind='import_binding' AND resolved_edge IS NOT NULL
+                     AND file_path IN (SELECT value FROM json_each(?))""",
+                (json.dumps(sorted(changed_files)),),
+            )
+            obsolete_calls = []
+            for path, reference_name, edge_id in resolved_calls:
+                # Namespace calls such as util.format.date() also depend on util.
+                name = reference_name
+                while name:
+                    if (path, name) in changed_names:
+                        obsolete_calls.append((edge_id,))
+                        break
+                    name = name.rpartition(".")[0]
+            conn.executemany("DELETE FROM edges WHERE id=? AND kind='calls' AND provenance='codegraph_resolver'",
+                             obsolete_calls)
+            cleared = _clear_stale_reference_resolutions(conn, file_paths=changed_files)
+            for key in added:
+                _upsert_edge(conn, desired[key])
+            conn.commit()
+        return cleared
+
     def clear_stale_reference_resolutions(self, *, file_paths: set[str] | frozenset[str] | None = None) -> int:
         """Clear resolved-reference markers whose target node or edge is gone."""
         with self._connection() as conn:
@@ -783,6 +897,8 @@ class CodeGraphRepository:
     @staticmethod
     def _prepare_file_replacement(conn: sqlite3.Connection, path: str) -> None:
         """Delete graph rows for a file and clear edges left without endpoints."""
+        conn.execute("DELETE FROM file_extractions WHERE path = ?", (path,))
+        conn.execute("UPDATE resolution_state SET generation=generation+1 WHERE id=1")
         conn.execute("DELETE FROM unresolved_refs WHERE file_path = ?", (path,))
         conn.execute("DELETE FROM edges WHERE file_path = ?", (path,))
         conn.execute("DELETE FROM nodes WHERE file_path = ?", (path,))
@@ -793,6 +909,8 @@ class CodeGraphRepository:
 def _delete_file_rows(conn: sqlite3.Connection, paths: list[str]) -> None:
     """Delete files and all graph rows that belong to the provided paths."""
     params = [(path,) for path in paths]
+    conn.executemany("DELETE FROM file_extractions WHERE path = ?", params)
+    conn.execute("UPDATE resolution_state SET generation=generation+1 WHERE id=1")
     conn.executemany("DELETE FROM unresolved_refs WHERE file_path = ?", params)
     conn.executemany("DELETE FROM edges WHERE file_path = ?", params)
     conn.executemany("DELETE FROM nodes WHERE file_path = ?", params)
@@ -956,6 +1074,7 @@ def _upsert_file(
     status: str,
     errors: list[str] | tuple[str, ...],
     node_count: int = 0,
+    preserve_existing: bool = False,
 ) -> None:
     """Insert or update a file row using an existing transaction."""
     conn.execute(
@@ -971,6 +1090,7 @@ def _upsert_file(
             node_count = excluded.node_count,
             status = excluded.status,
             errors = excluded.errors
+        WHERE NOT ?
         """,
         (
             path,
@@ -982,6 +1102,7 @@ def _upsert_file(
             int(node_count),
             status,
             json.dumps(list(errors)),
+            preserve_existing,
         ),
     )
 

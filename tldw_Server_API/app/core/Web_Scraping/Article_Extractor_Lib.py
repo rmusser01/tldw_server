@@ -24,7 +24,7 @@ import os
 import tempfile
 import threading
 from collections.abc import Coroutine, Mapping
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
@@ -106,6 +106,7 @@ from tldw_Server_API.app.core.Web_Scraping.selectors import (
 from tldw_Server_API.app.core.Web_Scraping.selectors import (
     get_selector_cache_stats as _get_selector_cache_stats,
 )
+from tldw_Server_API.app.core.Web_Scraping.summary_execution import record_web_summary, run_web_summary
 
 from .contracts.conversion import to_legacy_crawl
 from .contracts.execution import CrawlReport
@@ -425,7 +426,7 @@ async def scrape_and_summarize_multiple(
                             article_custom_prompt = summary_prompt_overrides.get("user", article_custom_prompt)
 
                         # Summarize the content using the summarize function
-                        summary = await asyncio.to_thread(
+                        summary = await run_web_summary(
                             analyze,
                             input_data=content,
                             custom_prompt_arg=article_custom_prompt,
@@ -434,9 +435,9 @@ async def scrape_and_summarize_multiple(
                             temp=temperature,
                             system_message=system_message_final,
                         )
-                        article["summary"] = summary
-                        log_counter("article_summarized", labels={"success": "true", "url": url})
-                        logging.info(f"Summary generated for URL {url}")
+                        record_web_summary(article, "summary", summary)
+                        success = article["summary"] is not None
+                        log_counter("article_summarized", labels={"success": str(success).lower(), "url": url})
                     else:
                         article["summary"] = "No content available to summarize."
                         logging.warning(f"No content to summarize for URL {url}")
@@ -527,6 +528,59 @@ def scrape_and_no_summarize_then_ingest(url, keywords, custom_article_title):
     raise RuntimeError("Call async_scrape_and_no_summarize_then_ingest() within async contexts")
 
 
+SITEMAP_CONCURRENCY_DEFAULT = 4
+SITEMAP_CONCURRENCY_MAX = 64
+
+
+def _sitemap_worker_count() -> int:
+    """Resolve bounded-concurrency worker count for sitemap scraping.
+
+    Reads SCRAPER_SITEMAP_CONCURRENCY (int clamped to [1, 64]); defaults to 4.
+    """
+    raw = os.getenv("SCRAPER_SITEMAP_CONCURRENCY", "").strip()
+    if raw:
+        try:
+            value = int(raw)
+            if value > 0:
+                return max(1, min(value, SITEMAP_CONCURRENCY_MAX))
+        except ValueError:
+            pass
+    return SITEMAP_CONCURRENCY_DEFAULT
+
+
+def _scrape_sitemap_urls_concurrently(urls: list) -> list:
+    """Scrape sitemap URLs with bounded thread concurrency.
+
+    scrape_article_blocking is synchronous, so a ThreadPoolExecutor is used.
+    Results are returned in the same order as ``urls``; a URL whose scrape
+    fails maps to None so callers can filter it out without disturbing order.
+    """
+    if not urls:
+        return []
+
+    workers = min(_sitemap_worker_count(), len(urls))
+    if workers <= 1:
+        results = []
+        for url in urls:
+            try:
+                results.append(scrape_article_blocking(url))
+            except _ARTICLE_EXTRACTOR_NONCRITICAL_EXCEPTIONS as e:
+                logging.error(f"Error scraping sitemap URL {url}: {e}")
+                results.append(None)
+        return results
+
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="sitemap-scrape") as pool:
+        futures = [pool.submit(scrape_article_blocking, url) for url in urls]
+        results = []
+        for url, future in zip(urls, futures):
+            try:
+                results.append(future.result())
+            except _ARTICLE_EXTRACTOR_NONCRITICAL_EXCEPTIONS as e:
+                logging.error(f"Error scraping sitemap URL {url}: {e}")
+                results.append(None)
+        return results
+
+
 def scrape_from_filtered_sitemap(sitemap_file: str, filter_function) -> list:
     """
     Scrape articles from a sitemap file, applying an additional filter function.
@@ -539,14 +593,12 @@ def scrape_from_filtered_sitemap(sitemap_file: str, filter_function) -> list:
         tree = xET.parse(sitemap_file)
         root = tree.getroot()
 
-        articles = []
-        for url in root.findall(".//{http://www.sitemaps.org/schemas/sitemap/0.9}loc"):
-            if filter_function(url.text):
-                article_data = scrape_article_blocking(url.text)
-                if article_data:
-                    articles.append(article_data)
-
-        return articles
+        urls = [
+            url.text
+            for url in root.findall(".//{http://www.sitemaps.org/schemas/sitemap/0.9}loc")
+            if filter_function(url.text)
+        ]
+        return [article for article in _scrape_sitemap_urls_concurrently(urls) if article]
     except (xET.ParseError, DefusedXmlException) as e:
         logging.error(f"Error parsing sitemap: {e}")
         return []
@@ -908,14 +960,14 @@ def create_filtered_sitemap(base_url: str, output_file: str, filter_function):
 
 def convert_to_markdown(articles: list) -> str:
     """Convert a list of article data into a single markdown document."""
-    markdown = ""
+    parts: list[str] = []
     for article in articles:
-        markdown += f"# {article['title']}\n\n"
-        markdown += f"Author: {article['author']}\n"
-        markdown += f"Date: {article['date']}\n\n"
-        markdown += f"{article['content']}\n\n"
-        markdown += "---\n\n"  # Separator between articles
-    return markdown
+        parts.append(f"# {article['title']}\n\n")
+        parts.append(f"Author: {article['author']}\n")
+        parts.append(f"Date: {article['date']}\n\n")
+        parts.append(f"{article['content']}\n\n")
+        parts.append("---\n\n")  # Separator between articles
+    return "".join(parts)
 
 
 def compute_content_hash(content: str) -> str:

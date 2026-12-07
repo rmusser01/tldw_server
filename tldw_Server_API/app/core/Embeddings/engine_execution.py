@@ -61,8 +61,8 @@ try:
     )
 
     EMBEDDINGS_AVAILABLE = True
-except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as e:
-    # Do not raise here; allow the API to import and mark the embeddings service as unavailable.
+except (ImportError, *_EMBEDDINGS_NONCRITICAL_EXCEPTIONS) as e:
+    # A missing package raises ImportError. Do not raise here; allow the API to import and mark the embeddings service as unavailable.
     logger.error(f"Embeddings implementation unavailable: {e}")
     logger.error("Embeddings endpoints will respond 503 until dependencies are installed")
     EMBEDDINGS_AVAILABLE = False

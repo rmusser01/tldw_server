@@ -11,6 +11,12 @@ from typing import Any, Mapping
 from tldw_Server_API.app.core.RAG.rag_schemas_unified import UnifiedRAGRequest
 
 
+class _TuningRequest(UnifiedRAGRequest):
+    """Internal request to query an existing serving index or a private candidate."""
+
+    evaluation_fixed_base: bool
+
+
 @dataclass(frozen=True)
 class CandidateIndexPlan:
     """Isolated index planning for a retrieval candidate."""
@@ -48,7 +54,7 @@ def plan_candidate_indexes(
         seen_candidate_ids.add(candidate_id)
         indexing_config = dict(candidate.get("indexing_config") or {})
         indexing_signature = _build_indexing_signature(indexing_config)
-        index_affecting = _is_index_affecting(indexing_config)
+        index_affecting = requires_index_build(indexing_config)
         reuse_index_key = first_index_key_by_signature.get(indexing_signature)
 
         if reuse_index_key is not None:
@@ -81,6 +87,18 @@ def plan_candidate_indexes(
     return plans
 
 
+def effective_search_mode(config: Mapping[str, Any]) -> str:
+    """Return the stage(s) with positive weight in this candidate."""
+    mode = config.get("search_mode", "hybrid")
+    if mode == "hybrid":
+        weight = config.get("hybrid_alpha", 0.7)
+        if weight == 0:
+            return "fts"
+        if weight == 1:
+            return "vector"
+    return mode
+
+
 def build_unified_rag_request(
     *,
     query: str,
@@ -95,7 +113,7 @@ def build_unified_rag_request(
         "sources": list(corpus_scope.get("sources") or ["media_db"]),
         "include_media_ids": _coerce_media_ids(corpus_scope.get("media_ids")),
         "include_note_ids": _coerce_note_ids(corpus_scope.get("note_ids")),
-        "search_mode": retrieval_config.get("search_mode", "hybrid"),
+        "search_mode": effective_search_mode(retrieval_config),
         "top_k": retrieval_config.get("top_k", 10),
         "hybrid_alpha": retrieval_config.get("hybrid_alpha", 0.7),
         "enable_reranking": retrieval_config.get("enable_reranking", False),
@@ -104,7 +122,7 @@ def build_unified_rag_request(
     }
     if index_key:
         request_payload["index_namespace"] = index_key
-    return UnifiedRAGRequest(**request_payload)
+    return _TuningRequest(**request_payload, enable_cache=False, evaluation_fixed_base=index_key is None)
 
 
 def summarize_candidate_metrics(
@@ -208,7 +226,7 @@ def _hash_payload(payload: Mapping[str, Any]) -> str:
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
-def _is_index_affecting(indexing_config: Mapping[str, Any]) -> bool:
+def requires_index_build(indexing_config: Mapping[str, Any]) -> bool:
     if not indexing_config:
         return False
     chunking_preset = str(indexing_config.get("chunking_preset") or "").strip().lower()

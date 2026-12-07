@@ -1452,6 +1452,7 @@
     "stoppedBeforeReplyTitle": "Stopped before a reply",
     "recoveryUnconfirmedTitle": "Reply not confirmed",
     "switchModel": "Switch model",
+    "openModelSettings": "Open model settings",
     "recoveryMessage": "Your message is kept. Nothing is sent again unless you choose to retry.",
     "nativeRecoveryMessage": "The server may have saved a reply. Any text that arrived is kept here. Reload this chat to check, and choose where to continue in Review conversation history before trying again. Nothing is sent again automatically.",
     "savedQuestionPlainExplanation": "Answer this saved question using the selected model and the System/Prompt instructions shown below. This does not send another copy of your question. Earlier uncertain attempts remain available for inspection.",
