@@ -417,24 +417,41 @@ class VNScriptsRepository:
         script_id: int,
         *,
         owner_user_id: int,
+        if_revision: int,
+        validated_script: Mapping[str, Any],
         diagnostics: Mapping[str, Any],
     ) -> dict[str, Any]:
+        """Store diagnostics only while the draft and its script validation inputs still match."""
         self._ensure_schema_initialized()
         with self.db.transaction() as conn:
-            cursor = conn.execute(
+            # The SQLite write transaction keeps the parent and draft stable through the update.
+            script_row = conn.execute(
+                "SELECT * FROM vn_scripts WHERE id = ? AND owner_user_id = ? AND deleted = 0",
+                (script_id, owner_user_id),
+            ).fetchone()
+            if script_row is None:
+                raise ValueError("script_not_found")
+            current = _decode_script(script_row)
+            context_fields = (
+                "primary_asset_pack_id", "policy_profile_id", "generation_profile_id",
+                "generation_profiles", "content_rating",
+            )
+            if any(current[field] != validated_script[field] for field in context_fields):
+                raise ValueError("draft_validation_context_changed")
+            row = conn.execute(
                 """
                 UPDATE vn_script_drafts
                 SET diagnostics_json = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE script_id = ? AND owner_user_id = ?
+                WHERE script_id = ? AND owner_user_id = ? AND revision = ?
+                RETURNING *
                 """,
-                (_json_dump(dict(diagnostics)), script_id, owner_user_id),
-            )
-            if cursor.rowcount != 1:
-                raise ValueError("script_not_found")
-        draft = self.get_draft(script_id, owner_user_id=owner_user_id)
-        if draft is None:
-            raise RuntimeError("updated_diagnostics_not_found")
-        return draft
+                (_json_dump(dict(diagnostics)), script_id, owner_user_id, if_revision),
+            ).fetchone()
+            if row is None:
+                if self.get_draft(script_id, owner_user_id=owner_user_id) is None:
+                    raise ValueError("script_not_found")
+                raise ValueError("draft_revision_conflict")
+            return _decode_draft(row)
 
     def create_manifest_snapshot(
         self,

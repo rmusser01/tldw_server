@@ -10,18 +10,22 @@ import io
 import json
 import os
 import re
+import shutil
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import unquote, urlparse
+from uuid import uuid4
 
 from loguru import logger
 
 from tldw_Server_API.app.core.Audit.storage_mode import resolve_audit_storage_mode
+from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.retention_policies import (
     RETENTION_POLICIES,
@@ -54,6 +58,7 @@ from tldw_Server_API.app.core.exceptions import (
     UnknownBackupDatasetError,
     UnsupportedBackupBackendError,
 )
+from tldw_Server_API.app.core.PrivilegeMaps.snapshot_retention import count_newly_prunable_snapshots
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.core.Utils.Utils import get_project_relative_path
 
@@ -503,37 +508,77 @@ def _prune_backups(backup_dir: str, max_backups: int) -> int:
     return removed
 
 
+@contextmanager
+def _reserve_backup_output(directory: str, stem: str, extension: str) -> Iterator[tuple[str, str]]:
+    """Reserve a never-published filename and a private staging directory on its filesystem."""
+    while True:
+        name = f"{stem}-{uuid4().hex}{extension}"
+        final = os.path.join(directory, name)
+        stage = os.path.join(directory, f".{name}.staging")
+        try:
+            os.mkdir(stage, mode=0o700)
+        except FileExistsError:
+            continue
+        try:
+            # A previous completed bundle or its surviving cache must keep its original identity.
+            if os.path.lexists(final) or os.path.lexists(final + ".manifest.json"):
+                continue
+            yield stage, final
+            return
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
+
+
+def _publish_bundle_snapshot(private_path: str, backup_dir: str) -> str:
+    """Keep the bundle's copy while publishing a complete entry for normal snapshot retention."""
+    stem, extension = os.path.splitext(os.path.basename(private_path))
+    with _reserve_backup_output(backup_dir, stem, extension) as (stage, final):
+        filename = os.path.basename(final)
+        bundle_copy = os.path.join(os.path.dirname(private_path), filename)
+        os.replace(private_path, bundle_copy)
+        inventory_copy = os.path.join(stage, "snapshot.partial")
+        shutil.copy2(bundle_copy, inventory_copy)
+        os.replace(inventory_copy, final)
+        return filename
+
+
 def create_backup_snapshot(
     *,
     dataset: str,
     user_id: int | None,
     backup_type: str,
     max_backups: int | None,
+    bundle_staging_dir: str | None = None,
 ) -> BackupFile:
+    """Create a normal inventory snapshot, optionally retaining an independent bundle input."""
     dataset = _validate_backup_dataset(dataset)
     db_path, effective_user_id = _resolve_dataset_db_path(dataset, user_id)
     postgres_config = _postgresql_backup_config() if dataset == "postgresql" else None
     backup_dir = _backup_dir_for_dataset(dataset, effective_user_id)
     os.makedirs(backup_dir, exist_ok=True)
+    output_dir = bundle_staging_dir or backup_dir
 
     if dataset in _GLOBAL_BACKUP_DATASETS and str(db_path).startswith("postgres"):
         config = postgres_config or _config_from_postgres_url(db_path)
         backend = SimpleNamespace(backend_type=BackendType.POSTGRESQL, config=config)
         backup_path = create_postgres_backup(
-            backend, backup_dir, label=dataset, **({"timeout_seconds": 600} if dataset == "postgresql" else {})
+            backend, output_dir, label=dataset, **({"timeout_seconds": 600} if dataset == "postgresql" else {})
         )
         if not backup_path or not os.path.exists(backup_path):
             raise RuntimeError(backup_path or "pg_dump failed")
         filename = _normalize_backup_filename(backup_path)
     else:
         if backup_type == "incremental":
-            message = create_incremental_backup(db_path, backup_dir, dataset)
+            message = create_incremental_backup(db_path, output_dir, dataset)
         else:
-            message = create_backup(db_path, backup_dir, dataset)
+            message = create_backup(db_path, output_dir, dataset)
         backup_path = _extract_backup_path(message)
         if not backup_path or not os.path.exists(backup_path):
             raise RuntimeError(message or "Backup failed")
         filename = _normalize_backup_filename(backup_path)
+
+    if bundle_staging_dir is not None:
+        filename = _publish_bundle_snapshot(backup_path, backup_dir)
 
     if max_backups is not None:
         _prune_backups(backup_dir, max_backups)
@@ -542,7 +587,7 @@ def create_backup_snapshot(
     # cached scans so the next list call re-walks the directories.
     _invalidate_backup_cache()
 
-    stat = os.stat(os.path.join(backup_dir, filename))
+    stat = os.stat(os.path.join(output_dir, filename))
     return BackupFile(
         dataset=dataset,
         user_id=effective_user_id,
@@ -777,9 +822,22 @@ async def preview_retention_policy(
     }
     notes: list[str] = []
 
-    if effective_days < actual_current_days:
-        older_than = datetime.now(timezone.utc) - timedelta(days=effective_days)
-        not_older_than = datetime.now(timezone.utc) - timedelta(days=actual_current_days)
+    if policy_key in {"privilege_snapshots", "privilege_snapshots_weekly"} and effective_days != actual_current_days:
+        settings = get_settings()
+        primary_days = settings.PRIVILEGE_SNAPSHOT_RETENTION_DAYS
+        weekly_days = settings.PRIVILEGE_SNAPSHOT_WEEKLY_RETENTION_DAYS
+        counts["job_records"] = await count_newly_prunable_snapshots(
+            await get_db_pool(),
+            now=datetime.now(timezone.utc),
+            primary_days=primary_days,
+            weekly_days=weekly_days,
+            proposed_primary_days=effective_days if policy_key == "privilege_snapshots" else primary_days,
+            proposed_weekly_days=effective_days if policy_key == "privilege_snapshots_weekly" else weekly_days,
+        )
+    elif effective_days < actual_current_days:
+        now = datetime.now(timezone.utc)
+        older_than = now - timedelta(days=effective_days)
+        not_older_than = now - timedelta(days=actual_current_days)
         if policy_key == "audit_logs":
             counts["audit_log_entries"] = await count_retention_window(
                 table="audit_logs",
@@ -801,28 +859,13 @@ async def preview_retention_policy(
                 older_than=older_than,
                 not_older_than=not_older_than,
             )
-        elif policy_key == "usage_daily":
+        elif policy_key in {"usage_daily", "llm_usage_daily"}:
             counts["job_records"] = await count_retention_window(
-                table="usage_daily",
+                table=policy_key,
                 column="day",
-                older_than=(datetime.now(timezone.utc) - timedelta(days=effective_days)).date().isoformat(),
-                not_older_than=(datetime.now(timezone.utc) - timedelta(days=actual_current_days)).date().isoformat(),
+                older_than=older_than.date(),
+                not_older_than=not_older_than.date(),
                 is_date_column=True,
-            )
-        elif policy_key == "llm_usage_daily":
-            counts["job_records"] = await count_retention_window(
-                table="llm_usage_daily",
-                column="day",
-                older_than=(datetime.now(timezone.utc) - timedelta(days=effective_days)).date().isoformat(),
-                not_older_than=(datetime.now(timezone.utc) - timedelta(days=actual_current_days)).date().isoformat(),
-                is_date_column=True,
-            )
-        elif policy_key in {"privilege_snapshots", "privilege_snapshots_weekly"}:
-            counts["job_records"] = await count_retention_window(
-                table="privilege_snapshots",
-                column="generated_at",
-                older_than=older_than,
-                not_older_than=not_older_than,
             )
         else:
             notes.append("No additional backend preview counts are modeled for this policy.")

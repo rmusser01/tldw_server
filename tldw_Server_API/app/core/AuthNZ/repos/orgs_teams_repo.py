@@ -427,26 +427,82 @@ class AuthnzOrgsTeamsRepo:
                     context=context,
                     owner_user_id=owner_user_id,
                 )
-            organization = await self._insert_organization_on_connection(
-                conn,
-                name=name,
-                owner_user_id=owner_user_id,
-                slug=slug,
-                metadata=metadata,
+            return await self._insert_organization_and_owner(
+                conn, name=name, owner_user_id=owner_user_id, slug=slug, metadata=metadata,
+                context=context, operation_time=operation_time,
             )
-            await self.provision_org_membership_on_connection(
-                conn=conn,
-                org_id=int(organization["id"]),
-                user_id=owner_user_id,
-                org_role="owner",
-                team_id=None,
-                team_role=None,
-                team_failure_is_best_effort=False,
-                context=context,
-                anchor_ownership=AnchorOwnership.WRITER_OWNS_ANCHOR,
-                operation_time=operation_time,
+
+    async def create_personal_organization_if_needed(
+        self,
+        *,
+        name: str,
+        owner_user_id: int,
+        context: TrustedMembershipWriteContext,
+    ) -> None:
+        """Create the fallback workspace only while its owner still has no memberships."""
+        operation_time = datetime.now(timezone.utc)
+        async with self._membership_transaction() as conn:
+            await MembershipWriter(self.db_pool).authorize_organization_creation(
+                conn=conn, context=context, owner_user_id=owner_user_id,
             )
-            return organization
+            # This user lock also orders ordinary org/team membership changes. Old
+            # records can have only an organization or only a team membership.
+            if self._is_postgres():
+                membership = await conn.fetchrow(
+                    "SELECT 1 FROM public.org_members WHERE user_id = $1 AND LOWER(TRIM(status)) = 'active' "
+                    "UNION ALL SELECT 1 FROM public.team_members tm "
+                    "JOIN public.teams t ON t.id = tm.team_id "
+                    "JOIN public.organizations o ON o.id = t.org_id "
+                    "WHERE tm.user_id = $1 LIMIT 1", owner_user_id,
+                )
+            else:
+                cursor = await conn.execute(
+                    "SELECT 1 FROM main.org_members WHERE user_id = ? AND LOWER(TRIM(status)) = 'active' "
+                    "UNION ALL SELECT 1 FROM main.team_members tm "
+                    "JOIN main.teams t ON t.id = tm.team_id "
+                    "JOIN main.organizations o ON o.id = t.org_id "
+                    "WHERE tm.user_id = ? LIMIT 1", (owner_user_id, owner_user_id),
+                )
+                membership = await cursor.fetchone()
+            if membership is None:
+                await self._raise_for_duplicate_organization_on_connection(conn, name=name, slug=None)
+                await self._insert_organization_and_owner(
+                    conn, name=name, owner_user_id=owner_user_id, slug=None, metadata=None,
+                    context=context, operation_time=operation_time,
+                )
+
+    async def _insert_organization_and_owner(
+        self,
+        conn: Any,
+        *,
+        name: str,
+        owner_user_id: int,
+        slug: str | None,
+        metadata: dict[str, Any] | None,
+        context: MembershipWriteContext,
+        operation_time: datetime,
+    ) -> dict[str, Any]:
+        """Publish the prevalidated organization and memberships on the caller's connection."""
+        organization = await self._insert_organization_on_connection(
+            conn,
+            name=name,
+            owner_user_id=owner_user_id,
+            slug=slug,
+            metadata=metadata,
+        )
+        await self.provision_org_membership_on_connection(
+            conn=conn,
+            org_id=int(organization["id"]),
+            user_id=owner_user_id,
+            org_role="owner",
+            team_id=None,
+            team_role=None,
+            team_failure_is_best_effort=False,
+            context=context,
+            anchor_ownership=AnchorOwnership.WRITER_OWNS_ANCHOR,
+            operation_time=operation_time,
+        )
+        return organization
 
     async def create_organization_as_actor(
         self,
@@ -568,6 +624,20 @@ class AuthnzOrgsTeamsRepo:
                 "AuthnzOrgsTeamsRepo.create_team failed"
             )
             raise
+
+    async def get_organization_detail(self, org_id: int) -> dict[str, Any] | None:
+        """Read one organization and its exact membership and team totals."""
+        schema = "public" if self._is_postgres() else "main"
+        row = await self.db_pool.fetchone(
+            f"""SELECT o.id, o.name, o.slug, o.owner_user_id, o.is_active, o.created_at, o.updated_at,
+                       (SELECT COUNT(*) FROM {schema}.org_members m WHERE m.org_id = o.id) AS member_count,
+                       (SELECT COUNT(*) FROM {schema}.teams t WHERE t.org_id = o.id) AS team_count
+                FROM {schema}.organizations o WHERE o.id = ?""",  # nosec B608 -- fixed backend schema and bound ID
+            org_id,
+        )
+        if row is not None:
+            row["is_active"] = bool(row["is_active"])
+        return row
 
     async def list_organizations(
         self,
@@ -1473,6 +1543,35 @@ class AuthnzOrgsTeamsRepo:
                 exception_type=type(exc).__name__,
             ).error("AuthNZ membership read failed")
             raise MembershipReadError() from None
+
+    async def eligible_profile_override_team_ids(self, user_id: int, team_ids: list[int]) -> set[int]:
+        """Return requested teams whose active parent membership permits inherited overrides."""
+        if not team_ids:
+            return set()
+        if self._is_postgres():
+            rows = await self.db_pool.fetchall(
+                """
+                SELECT t.id FROM public.teams t
+                JOIN public.organizations o ON o.id = t.org_id
+                JOIN public.org_members om ON om.org_id = o.id
+                WHERE t.id = ANY($1) AND om.user_id = $2 AND t.is_active AND o.is_active
+                  AND COALESCE(om.status, 'active') = 'active'
+                """,
+                team_ids, user_id,
+            )
+        else:
+            rows = await self.db_pool.fetchall(
+                """
+                SELECT t.id FROM main.teams t
+                JOIN main.organizations o ON o.id = t.org_id
+                JOIN main.org_members om ON om.org_id = o.id
+                WHERE t.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))
+                  AND om.user_id = ? AND t.is_active AND o.is_active
+                  AND COALESCE(om.status, 'active') = 'active'
+                """,
+                json.dumps(team_ids), user_id,
+            )
+        return {int(row["id"]) for row in rows}
 
     async def list_active_team_memberships_for_user(
         self,

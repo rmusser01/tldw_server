@@ -893,3 +893,86 @@ async def test_an_ambiguous_quote_takes_the_repair_pass_and_the_repair_picks_the
     assert result.repair_attempted is True  # nosec B101
     assert "ambiguous" in calls[1]["user_prompt"]  # nosec B101
     assert result.cards[0].citations[0].locator["study_pack_chapter"]["section_index"] == 1  # nosec B101
+
+
+@pytest.fixture
+def selected_clips():
+    types_mod, _ = _load_generation_modules()
+    return [
+        types_mod.StudySourceBundleItem(
+            source_type="media", source_id="7", label=chunk_id, evidence_text="Shared quote.",
+            locator={"media_id": 7, "chunk_index": index, "chunk_id": chunk_id},
+        )
+        for index, chunk_id in enumerate(("clip-a", "clip-b"))
+    ]
+
+
+def _clip_card(locator: dict) -> str:
+    return json.dumps({"cards": [{
+        "front": "What was quoted?", "back": "Shared quote.",
+        "citations": [{"source_type": "media", "source_id": "7", "citation_text": "Shared quote.", "locator": locator}],
+    }]})
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("locator", [{"chunk_index": 1}, {"chunk_id": "clip-b", "start_char": 9999}])
+async def test_shared_chunk_quote_persists_the_named_occurrence(db, monkeypatch, selected_clips, reverse, locator):
+    types_mod, _ = _load_generation_modules()
+    items = list(reversed(selected_clips)) if reverse else selected_clips
+    bundle = types_mod.StudySourceBundle(items=items)
+    service, _ = _build_service(db, monkeypatch, [_clip_card(locator), '{"supported":[true]}'])
+    monkeypatch.setattr(service.source_resolver, "resolve", lambda _: bundle)
+    request = StudyPackCreateJobRequest(
+        title="Clip study", source_items=[{"source_type": "media", "source_id": "7", "locator": i.locator} for i in items],
+    )
+    result = await service.create_from_request(request)
+    citation, = db.flashcard_store.list_flashcard_citations(result.card_uuids[0])
+    assert json.loads(citation["locator"]) == {"media_id": 7, "chunk_index": 1, "chunk_id": "clip-b"}
+    assert not result.repair_attempted
+
+
+@pytest.mark.parametrize("locator", [{}, {"media_id": 7}, {"chunk_index": False}, {"chunk_index": 0, "chunk_id": "clip-b"}])
+async def test_repeated_quote_requires_a_consistent_selection_before_persistence(db, monkeypatch, selected_clips, locator):
+    types_mod, _ = _load_generation_modules()
+    bundle = types_mod.StudySourceBundle(items=selected_clips)
+    service, calls = _build_service(db, monkeypatch, [
+        _clip_card(locator), _clip_card({"chunk_index": 1}), '{"supported":[true]}',
+    ])
+    monkeypatch.setattr(service.source_resolver, "resolve", lambda _: bundle)
+    request = StudyPackCreateJobRequest(
+        title="Shared clips",
+        source_items=[{"source_type": "media", "source_id": "7", "locator": i.locator} for i in selected_clips],
+    )
+    result = await service.create_from_request(request)
+    citation, = db.flashcard_store.list_flashcard_citations(result.card_uuids[0])
+    assert json.loads(citation["locator"])["chunk_id"] == "clip-b"
+    assert result.repair_attempted
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("field,value", [("front", " "), ("back", ""), ("model_type", "essay")])
+@pytest.mark.parametrize("corrected", [False, True])
+async def test_invalid_draft_fields_get_one_repair_before_any_pack_is_persisted(
+    db, monkeypatch, study_pack_request, bundle, field, value, corrected,
+):
+    _, service_mod = _load_generation_modules()
+    good = _valid_generation_payload()
+    malformed = json.loads(good)
+    malformed["cards"][0][field] = value
+    bad = json.dumps(malformed)
+    responses = [bad, good, '{"supported":[true]}'] if corrected else [bad, bad]
+    service, calls = _build_service(db, monkeypatch, responses)
+    monkeypatch.setattr(service.source_resolver, "resolve", lambda _: bundle)
+    if corrected:
+        result = await service.create_from_request(study_pack_request)
+        assert result.repair_attempted
+        assert db.flashcard_store.get_study_pack(result.pack_id)["generation_options_json"]["repair_attempted"]
+        assert len(result.card_uuids) == 1
+        assert [call["system_prompt"].split()[0] for call in calls] == ["Generate", "You", "Verify"]
+    else:
+        with pytest.raises(service_mod.StudyPackValidationError, match=field):
+            await service.create_from_request(study_pack_request)
+        assert [call["system_prompt"].split()[0] for call in calls] == ["Generate", "You"]
+        assert not db.flashcard_store.get_deck_by_name(study_pack_request.title)
+        assert not db.flashcard_store.list_flashcards()
+        assert db.flashcard_store.get_study_pack(1) is None

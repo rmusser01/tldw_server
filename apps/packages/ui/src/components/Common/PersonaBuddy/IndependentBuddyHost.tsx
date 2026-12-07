@@ -67,7 +67,10 @@ export const IndependentBuddySession = ({
   const [conversationPages, setConversationPages] = React.useState(1)
   const [hasMoreProfiles, setHasMoreProfiles] = React.useState(false)
   const [hasMoreConversations, setHasMoreConversations] = React.useState(false)
-  const [loadedScope, setLoadedScope] = React.useState("")
+  // The scope the last read loaded, kept in a ref: a first read that pins an
+  // attached Buddy's scope must not restart the polling effect and read again
+  // at once (XP-16, #3101).
+  const loadedScopeRef = React.useRef("")
   const [drafts, setDrafts] = React.useState<Record<string, string>>({})
   const requestKeys = React.useRef(
     new Map<string, { text: string; key: string }>()
@@ -149,7 +152,7 @@ export const IndependentBuddySession = ({
           ? `${next.attachment.scope_type}:${next.attachment.scope_id}`
           : ""
         const nextConversationPages =
-          nextScope === loadedScope ? conversationPages : 1
+          nextScope === loadedScopeRef.current ? conversationPages : 1
         const profiles = [
           ...new Map(
             collections
@@ -219,7 +222,7 @@ export const IndependentBuddySession = ({
             pages.at(-1)?.conversations.length === BUDDY_PAGE_SIZE
         )
         setConversationPages(nextConversationPages)
-        setLoadedScope(nextScope)
+        loadedScopeRef.current = nextScope
         setHasLoaded(true)
         setAttached(Boolean(next.attachment || next.unavailable_reason))
         poll?.settle(
@@ -249,7 +252,7 @@ export const IndependentBuddySession = ({
       active = false
       poll?.stop()
     }
-  }, [revision, profilePages, conversationPages, loadedScope, setAttached])
+  }, [revision, profilePages, conversationPages, setAttached])
   React.useEffect(
     () => () => {
       useBuddyManagementStore.getState().setAttached(false)
