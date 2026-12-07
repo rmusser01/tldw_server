@@ -66,6 +66,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.chunk_ops import (
     get_chunking_template,
     process_chunks,
     process_unvectorized_chunks,
+    replace_unvectorized_chunk_snapshot,
     update_chunking_template,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_analytics_export_ops import (
@@ -2081,6 +2082,7 @@ class MediaDatabase:
     lookup_section_for_offset = lookup_section_for_offset
     process_chunks = process_chunks
     process_unvectorized_chunks = process_unvectorized_chunks
+    replace_unvectorized_chunk_snapshot = replace_unvectorized_chunk_snapshot
     mark_embeddings_error = mark_embeddings_error
     _get_txn_conn = _get_txn_conn
     _set_txn_conn = _set_txn_conn

@@ -6,6 +6,7 @@ import { useStorage } from "@plasmohq/storage/hook"
 import { FolderPlus, RotateCcw, Tag, Trash2 } from "lucide-react"
 import { browser } from "wxt/browser"
 
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer"
 import { useConfirmDanger } from "@/components/Common/confirm-danger"
 import { useChatDraftOwner } from "@/hooks/useChatDraftOwner"
 import { usePlaygroundSessionStore } from "@/store/playground-session"
@@ -122,6 +123,7 @@ export function ServerChatList({
     "playground",
     "dataTables"
   ])
+  const announce = useAnnounce()
   const { isConnected } = useConnectionState((s) => ({ isConnected: s.isConnected }))
   const queryClient = useQueryClient()
   const confirmDanger = useConfirmDanger()
@@ -1325,6 +1327,7 @@ export function ServerChatList({
       await runChatExport({
         chatId: chat.id,
         t,
+        announce,
         isCurrent: action.isCurrent,
         run: () => exportServerChat(chat.id, format, {
           title: chat.title,
@@ -1332,7 +1335,7 @@ export function ServerChatList({
         })
       })
     },
-    [captureAction, t]
+    [announce, captureAction, t]
   )
 
   const handleEditFolders = React.useCallback(
