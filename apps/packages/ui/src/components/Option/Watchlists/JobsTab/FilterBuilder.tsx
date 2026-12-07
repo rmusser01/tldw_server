@@ -3,12 +3,19 @@ import { smoothScrollBehavior } from "@/utils/reduced-motion"
 import { Button, Input, InputNumber, Select, Switch, Tag, Tooltip, message } from "antd"
 import { ArrowDown, ArrowUp, Code2, Plus, Trash2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { Badge } from "@/components/ui/primitives/Badge"
 import type { FilterAction, FilterType, WatchlistFilter } from "@/types/watchlists"
-import type { FilterPreviewOutcome } from "./filter-preview"
+import {
+  evaluatePreviewItems,
+  normalizeJsRegexInput,
+  type FilterPreviewOutcome
+} from "./filter-preview"
 
 interface FilterBuilderProps {
   value: WatchlistFilter[]
   onChange: (filters: WatchlistFilter[]) => void
+  requireInclude?: boolean | null
+  onRequireIncludeChange?: (value: boolean | null) => void
   preview?: {
     loading?: boolean
     unavailableReason?: string | null
@@ -35,7 +42,7 @@ const FILTER_ACTIONS: { value: FilterAction; label: string; color: string }[] = 
   { value: "flag", label: "Flag", color: "orange" }
 ]
 
-const FILTER_PRESETS: FilterPreset[] = [
+export const FILTER_PRESETS: FilterPreset[] = [
   {
     id: "ai-signals",
     label: "AI Signals",
@@ -56,7 +63,7 @@ const FILTER_PRESETS: FilterPreset[] = [
       {
         type: "regex",
         action: "exclude",
-        value: { pattern: "(?i)sponsored|advertisement|promo", field: "title", flags: "i" },
+        value: { pattern: "sponsored|advertisement|promo", field: "title", flags: "i" },
         is_active: true,
         priority: 110
       }
@@ -69,7 +76,7 @@ const FILTER_PRESETS: FilterPreset[] = [
       {
         type: "regex",
         action: "flag",
-        value: { pattern: "(?i)breaking|urgent|alert", field: "title", flags: "i" },
+        value: { pattern: "breaking|urgent|alert", field: "title", flags: "i" },
         is_active: true,
         priority: 95
       }
@@ -117,12 +124,11 @@ const formatList = (values: string[]): string => {
 }
 
 const getRegexValidationError = (pattern: unknown, flags: unknown): string | null => {
-  const normalizedPattern = typeof pattern === "string" ? pattern.trim() : ""
-  const normalizedFlags = typeof flags === "string" ? flags.trim() : ""
-  if (!normalizedPattern) return null
+  const normalized = normalizeJsRegexInput(pattern, flags)
+  if (!normalized.pattern) return null
   try {
     // Validate user-provided regex while preserving advanced use-cases.
-    void new RegExp(normalizedPattern, normalizedFlags)
+    void new RegExp(normalized.pattern, normalized.flags)
     return null
   } catch (error) {
     return error instanceof Error ? error.message : String(error)
@@ -132,6 +138,8 @@ const getRegexValidationError = (pattern: unknown, flags: unknown): string | nul
 export const FilterBuilder: React.FC<FilterBuilderProps> = ({
   value,
   onChange,
+  requireInclude = null,
+  onRequireIncludeChange,
   preview
 }) => {
   const { t } = useTranslation(["watchlists"])
@@ -139,6 +147,28 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
   const [advancedMode, setAdvancedMode] = React.useState(false)
   const [advancedJson, setAdvancedJson] = React.useState("")
   const [advancedError, setAdvancedError] = React.useState<string | null>(null)
+  const [sampleTitle, setSampleTitle] = React.useState("")
+  const [sampleSummary, setSampleSummary] = React.useState("")
+
+  const sampleTestResult = React.useMemo(() => {
+    const trimmedTitle = sampleTitle.trim()
+    const trimmedSummary = sampleSummary.trim()
+    if (!trimmedTitle && !trimmedSummary) return null
+    const outcome = evaluatePreviewItems(
+      [
+        {
+          source_id: 0,
+          source_type: "rss",
+          title: trimmedTitle || null,
+          summary: trimmedSummary || null,
+          decision: "ingest"
+        }
+      ],
+      value,
+      { requireInclude }
+    )
+    return outcome.items[0] ?? null
+  }, [sampleTitle, sampleSummary, value, requireInclude])
 
   const getFilterSummary = React.useCallback(
     (filter: WatchlistFilter): string => {
@@ -547,6 +577,48 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
         </div>
       </div>
 
+      {onRequireIncludeChange && (
+        <div
+          className="rounded-lg border border-border bg-surface p-3 space-y-1.5"
+          data-testid="filter-require-include-section"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-medium">Include-only gating</span>
+              <Badge variant={requireInclude === true ? "primary" : requireInclude === false ? "secondary" : "info"} size="sm">
+                {requireInclude === true
+                  ? "On (job override)"
+                  : requireInclude === false
+                    ? "Off (job override)"
+                    : "Inherit default"}
+              </Badge>
+            </div>
+            <div className="flex items-center gap-2">
+              {requireInclude !== null && (
+                <Button
+                  size="small"
+                  type="text"
+                  onClick={() => onRequireIncludeChange(null)}
+                  data-testid="filter-require-include-reset"
+                >
+                  Use default
+                </Button>
+              )}
+              <Switch
+                size="small"
+                checked={requireInclude === true}
+                aria-label="Include-only gating"
+                data-testid="filter-require-include-switch"
+                onChange={(checked) => onRequireIncludeChange(checked)}
+              />
+            </div>
+          </div>
+          <div className="text-xs text-text-muted">
+            When enabled, items must match at least one Include rule to be collected. Precedence: Job override &gt; Organization default &gt; Server default. Exclude rules always take precedence over include rules; higher priority numbers evaluate first.
+          </div>
+        </div>
+      )}
+
       {advancedMode && (
         <div className="space-y-2 rounded-lg border border-border bg-surface p-3">
           <div className="text-xs font-medium text-text-muted">
@@ -598,12 +670,13 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
             key={index}
             className="space-y-2 border border-border rounded-lg bg-surface p-3"
           >
-            <div className="flex items-start gap-3">
+            <div className="flex flex-wrap items-start gap-3">
               {/* Filter type */}
               <Select
                 value={filter.type}
                 onChange={(type) => handleTypeChange(index, type)}
                 className="w-28"
+                aria-label={`Filter ${index + 1} type`}
                 options={FILTER_TYPES}
               />
 
@@ -612,6 +685,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
                 value={filter.action}
                 onChange={(action) => handleUpdateFilter(index, { action })}
                 className="w-24"
+                aria-label={`Filter ${index + 1} action`}
                 options={FILTER_ACTIONS.map((a) => ({
                   ...a,
                   label: (
@@ -632,18 +706,22 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
                 }
                 className="w-24"
                 size="small"
+                aria-label={`Filter ${index + 1} priority`}
                 placeholder={t("watchlists:filters.priority", "Priority")}
               />
 
               {/* Filter value (type-specific) */}
-              {renderFilterValue(filter, index)}
+              <div className="min-w-[200px] flex-1">
+                {renderFilterValue(filter, index)}
+              </div>
 
               {/* Active toggle and delete */}
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-2">
                 <Tooltip title={t("watchlists:filters.moveUp", "Move up")}>
                   <Button
                     type="text"
                     size="small"
+                    aria-label={`Move filter ${index + 1} up`}
                     icon={<ArrowUp className="h-4 w-4" />}
                     onClick={() => handleMoveFilter(index, -1)}
                     disabled={index === 0}
@@ -653,6 +731,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
                   <Button
                     type="text"
                     size="small"
+                    aria-label={`Move filter ${index + 1} down`}
                     icon={<ArrowDown className="h-4 w-4" />}
                     onClick={() => handleMoveFilter(index, 1)}
                     disabled={index === value.length - 1}
@@ -660,6 +739,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
                 </Tooltip>
                 <Switch
                   checked={filter.is_active !== false}
+                  aria-label={`Toggle filter ${index + 1} active`}
                   onChange={(checked) =>
                     handleUpdateFilter(index, { is_active: checked })
                   }
@@ -669,6 +749,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
                   type="text"
                   size="small"
                   danger
+                  aria-label={`Delete filter ${index + 1}`}
                   icon={<Trash2 className="h-4 w-4" />}
                   onClick={() => handleRemoveFilter(index)}
                 />
@@ -692,6 +773,62 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
       >
         {t("watchlists:filters.addFilter", "Add Filter")}
       </Button>
+
+      <div
+        className="rounded-lg border border-border bg-surface p-3 space-y-2"
+        data-testid="filter-sample-tester"
+      >
+        <div className="text-xs font-medium text-text-muted">
+          Test filters on sample title/text
+        </div>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <Input
+            size="small"
+            value={sampleTitle}
+            onChange={(e) => setSampleTitle(e.target.value)}
+            placeholder="Sample article title..."
+            aria-label="Test filters on sample title"
+            data-testid="filter-sample-title-input"
+          />
+          <Input
+            size="small"
+            value={sampleSummary}
+            onChange={(e) => setSampleSummary(e.target.value)}
+            placeholder="Sample summary or body text (optional)..."
+            aria-label="Test filters on sample text"
+            data-testid="filter-sample-summary-input"
+          />
+        </div>
+        {sampleTestResult && (
+          <div
+            className="flex flex-wrap items-center gap-2 text-xs"
+            data-testid="filter-sample-result"
+          >
+            <Badge
+              variant={
+                sampleTestResult.preview_decision === "ingest"
+                  ? sampleTestResult.preview_flagged
+                    ? "warning"
+                    : "success"
+                  : "danger"
+              }
+            >
+              {sampleTestResult.preview_decision === "ingest"
+                ? sampleTestResult.preview_flagged
+                  ? "Ingest (Flagged)"
+                  : "Ingest"
+                : "Filtered"}
+            </Badge>
+            <span className="text-text-muted">
+              {sampleTestResult.preview_filter_key
+                ? `Matched ${sampleTestResult.preview_action ?? "rule"} (${sampleTestResult.preview_filter_type}: ${sampleTestResult.preview_filter_key})`
+                : sampleTestResult.preview_decision === "filtered"
+                  ? "Excluded: did not match any Include rule"
+                  : "No rule matched (default ingest)"}
+            </span>
+          </div>
+        )}
+      </div>
 
       {preview && (
         <div

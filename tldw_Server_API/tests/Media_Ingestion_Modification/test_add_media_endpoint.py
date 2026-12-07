@@ -508,6 +508,36 @@ def test_add_email_archive_persists_children(test_api_client, db_session, dummy_
             assert 'email_archive:emails' in kws, f"Archive keyword missing in child: {kws}"
 
 
+def test_add_email_pst_persists_fallback_date_and_body(test_api_client, db_session, dummy_headers, monkeypatch):
+    import sys
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_persisted_content import (
+        read_persisted_email_content,
+    )
+
+    message = SimpleNamespace(
+        subject="PST delivery", sender_email_address="sender@example.org", plain_text_body=b"Archived body",
+        delivery_time="invalid date", client_submit_time=datetime(2023, 2, 3, 4, 5, 6, tzinfo=timezone(timedelta(hours=-7))),
+    )
+    folder = SimpleNamespace(number_of_sub_folders=0, number_of_sub_messages=1, get_sub_message=lambda index: message)
+    pst = SimpleNamespace(open=lambda path: None, close=lambda: None, get_root_folder=lambda: folder)
+    monkeypatch.setitem(sys.modules, "pypff", SimpleNamespace(file=lambda: pst))
+    form = create_add_media_form_data(media_type="email", perform_chunking=False)
+    form["accept_pst"] = "true"
+    response = test_api_client.post(
+        ADD_MEDIA_ENDPOINT, data=form, files={"files": ("example.pst", b"pst fixture", "application/octet-stream")},
+        headers=dummy_headers,
+    )
+    parent, = check_batch_response(response, expected_status_code=200)["results"]
+    child, = parent["child_db_results"]
+    metadata, body = read_persisted_email_content(db_session, child["db_id"], tenant_id=str(db_session.client_id))
+    assert metadata["email"]["date"] == "Fri, 03 Feb 2023 04:05:06 -0700"
+    assert "sender@example.org" in metadata["email"]["from"]
+    assert "Archived body" in body
+
+
 def test_add_email_pst_feature_flag_behavior(test_api_client, db_session, dummy_headers):
 
 
