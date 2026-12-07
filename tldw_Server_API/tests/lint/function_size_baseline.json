@@ -144,16 +144,6 @@
     "params": 7,
     "reason": null
   },
-  "tldw_Server_API.app.api.v1.endpoints.paper_search:ingest_batch": {
-    "lines": 430,
-    "params": 2,
-    "reason": null
-  },
-  "tldw_Server_API.app.api.v1.endpoints.paper_search:ingest_batch._process_one": {
-    "lines": 407,
-    "params": 1,
-    "reason": null
-  },
   "tldw_Server_API.app.api.v1.endpoints.prompt_studio.prompt_studio_optimization:_validate_strategy_config": {
     "lines": 370,
     "params": 2,
