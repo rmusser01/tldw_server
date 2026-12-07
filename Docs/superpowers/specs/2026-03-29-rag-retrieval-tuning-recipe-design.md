@@ -550,3 +550,11 @@ Future follow-on work should include:
 - integration with real trace sampling and error-analysis workflows
 
 Keeping retrieval tuning and answer-quality evaluation separate is a design feature, not a temporary limitation.
+
+### Retrieval tuning metric version 2
+
+The tuning worker accepts integer or string target IDs, including objects with `id` or `record_id`. An omitted or null grade means 1. Explicit grades range from 0 to 3, and 0 records a negative judgment. Target identity includes its kind. A span also includes the source, record ID and half-open offsets. Repeated judgments for the same identity use the highest grade.
+
+First-pass recall is the fraction of distinct positive judgments matched within the configured first-pass cutoff. Post-rerank nDCG uses gains of `2^grade - 1`, discounted by `log2(rank + 1)`. The ideal ranking is the highest available judgment grades up to the post-rerank cutoff. One hit can match several targets, including overlapping spans. It covers each for recall and earns the highest newly matched grade at that rank for nDCG. Later hits receive no further credit for those targets. Empty rankings and queries without positive judgments score zero. Candidate scores average the per-query results.
+
+A version 2 candidate records its metric version, query judgments, matched target indices, stage cutoffs and grades alongside its existing metric names. Legacy results without a metric version use version 1. Their stored values remain readable. The recipe version participates in run reuse, so new submissions use the corrected scores.
