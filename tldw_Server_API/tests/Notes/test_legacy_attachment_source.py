@@ -114,6 +114,27 @@ def test_candidates_use_authoritative_note_directory_and_sorted_stable_keys(
 
 @pytest.mark.unit
 @_requires_secure_descriptors
+def test_stream_rechecks_metadata_like_candidate_after_its_base_reappears(tmp_path, note_db):
+    from tldw_Server_API.app.core.exceptions import LegacyAttachmentSourceError
+
+    note_id = "note-reopened"
+    note_db.note_store.add_note("Owned", "body", note_id=note_id)
+    source = _source_type()(note_db, owner_user_id=OWNER_ID, user_root=tmp_path / "owner")
+    directory = source.note_directory(note_id)
+    directory.mkdir(parents=True)
+    (directory / "archive.meta.json").write_bytes(b'{"data":42}')
+    (directory / "archive.meta.json.meta.json").write_bytes(b'{"content_type":"application/json"}')
+    candidate, = source.list_candidates(note_id)
+    assert b"".join(source.iter_candidate_chunks(candidate, chunk_size=4)) == b'{"data":42}'  # nosec B101
+    (directory / "archive").write_bytes(b"restored earlier attachment")
+    with pytest.raises(LegacyAttachmentSourceError, match="notes_attachment_source_changed"):
+        source.verify_candidate(candidate)
+    current, = source.list_candidates(note_id)
+    assert (current.file_name, current.metadata) == ("archive", {})  # nosec B101
+
+
+@pytest.mark.unit
+@_requires_secure_descriptors
 def test_candidate_enumeration_is_capped_per_note_and_cursor_is_bounded(
     tmp_path: Path,
     note_db: CharactersRAGDB,

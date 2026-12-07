@@ -8,6 +8,7 @@ Tests cover:
 - Header injection prevention
 """
 import asyncio
+import inspect
 import json
 import pytest
 import os
@@ -372,6 +373,26 @@ class TestTemplateEmailSending:
         for body in (sent["html"], sent["text"]):
             assert "n***@example.org" in body and "203.0.113.9" in body
             assert "new.owner@example.org" not in body
+
+    @pytest.mark.asyncio
+    async def test_mfa_enabled_mail_carries_no_backup_codes(self, email_service, monkeypatch):
+        """The enrolment mail is a notice (TASK-15901): the codes are shown once, on the page, and are not mailed."""
+        sent: dict[str, object] = {}
+
+        async def _capture(to_email, subject, html_body, text_body=None, **kwargs):
+            sent.update(to=to_email, html=html_body, text=text_body, template=kwargs.get("_template"))
+            return True
+
+        monkeypatch.setattr(email_service, "send_email", _capture)
+        assert "backup_codes" not in inspect.signature(EmailService.send_mfa_enabled_email).parameters
+        assert await email_service.send_mfa_enabled_email(
+            to_email="owner@example.org", username="owner", ip_address="203.0.113.9"
+        ) is True
+        assert (sent["to"], sent["template"]) == ("owner@example.org", "mfa_enabled")
+        for body in (sent["html"], sent["text"]):
+            assert "They are not in this email." in body and "203.0.113.9" in body
+        for part in ("html", "text"):
+            assert "backup_codes" not in EMAIL_TEMPLATES["mfa_enabled"][part]
 
     @pytest.mark.asyncio
     async def test_mock_admin_reauth_email_redacts_token_in_saved_mock_output(self, email_service, tmp_path):

@@ -479,9 +479,12 @@ describe("items view preset persistence helpers", () => {
     ])
     expect(provisioned.map((preset) => preset.sortMode ?? DEFAULT_ITEMS_SORT_MODE)).toEqual([
       "unreadFirst",
-      "unreadFirst",
+      "alertSeverity",
       "newest"
     ])
+    const highPriority = provisioned.find((preset) => preset.id === "system-high-priority")
+    expect(highPriority?.smartFilter).toBe("alertMatches")
+    expect(highPriority?.searchQuery).toBe("")
   })
 
   it("keeps custom presets sorted after system defaults", () => {

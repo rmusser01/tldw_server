@@ -397,6 +397,10 @@ async def test_mcts_error_metrics_emit_all_required_labels(monkeypatch, temp_ps_
         },
     )
 
+    failures = result["final_metrics"]["evaluation_failures"]
+    assert {failure["test_case_id"] for failure in failures} == set(test_ids)
+    assert {failure["reason"] for failure in failures} == {"evaluation_timeout"}
+
     labels = {label for label, _count in emitted}
     assert {
         "prune_low_quality",

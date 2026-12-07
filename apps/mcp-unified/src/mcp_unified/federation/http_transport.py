@@ -703,6 +703,14 @@ class SseExternalTransport(_HttpExternalTransportBase):
         self._endpoint_url: str | None = None
         self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
 
+    async def _open_sse_stream(self, client: httpx.AsyncClient) -> httpx.Response:
+        request = client.build_request(
+            "GET",
+            self._url,
+            headers={**self._static_headers, "accept": "text/event-stream"},
+        )
+        return await client.send(request, stream=True)
+
     async def connect(self) -> None:
         """Open the SSE stream, resolve the message endpoint, and initialize."""
         if self._initialized and self._reader_alive():
@@ -719,13 +727,8 @@ class SseExternalTransport(_HttpExternalTransportBase):
                 )
             )
             try:
-                request = self._client.build_request(
-                    "GET",
-                    self._url,
-                    headers={**self._static_headers, "accept": "text/event-stream"},
-                )
                 try:
-                    response = await self._client.send(request, stream=True)
+                    response = await self._open_sse_stream(self._client)
                 except httpx.HTTPError as exc:
                     raise self._transport_error(exc, "connect") from exc
                 if response.status_code >= 400:

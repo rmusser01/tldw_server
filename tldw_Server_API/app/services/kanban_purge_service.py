@@ -14,58 +14,37 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+from functools import partial
 
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Kanban_DB import KanbanDB
 from tldw_Server_API.app.core.testing import env_flag_enabled
-
-_KANBAN_PURGE_NONCRITICAL_EXCEPTIONS = (
-    AttributeError,
-    KeyError,
-    OSError,
-    RuntimeError,
-    TypeError,
-    ValueError,
-)
+from tldw_Server_API.app.services.kanban_retention import STORE_ERRORS, existing_kanban_owners, run_retention_pass
 
 
 def _enumerate_user_ids() -> list[int]:
     """Get list of user IDs from user database directories."""
     try:
-        base = DatabasePaths.get_user_db_base_dir()
-    except _KANBAN_PURGE_NONCRITICAL_EXCEPTIONS as exc:
+        return existing_kanban_owners(DatabasePaths.resolve_user_db_base_dir())
+    except STORE_ERRORS as exc:
         logger.bind(error_type=type(exc).__name__).debug(
             "kanban_purge: failed to resolve user db base dir"
         )
         return []
 
-    uids: list[int] = []
-    for p in base.iterdir():
-        if p.is_dir():
-            try:
-                uids.append(int(p.name))
-            except (TypeError, ValueError):
-                continue
 
-    if not uids:
-        try:
-            uids = [DatabasePaths.get_single_user_id()]
-        except _KANBAN_PURGE_NONCRITICAL_EXCEPTIONS:
-            uids = []
-
-    return sorted(set(uids))
 
 
 def _purge_for_user(user_id: int, grace_days: int) -> dict:
     """Purge soft-deleted kanban items for a user and return counts."""
-    db_path = DatabasePaths.get_kanban_db_path(user_id)
-    db = KanbanDB(db_path=str(db_path), user_id=str(user_id))
+    db_path = DatabasePaths.resolve_kanban_db_path(user_id)
+    db = KanbanDB(db_path=str(db_path), user_id=str(user_id), existing_only=True)
     try:
         return db.purge_deleted_items(days_old=grace_days)
     finally:
-        with contextlib.suppress(_KANBAN_PURGE_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(STORE_ERRORS):
             db.close()
 
 
@@ -86,17 +65,16 @@ async def start_kanban_purge_scheduler() -> asyncio.Task | None:
         await asyncio.sleep(min(interval, 60))
         while True:
             try:
-                totals = {"boards": 0, "lists": 0, "cards": 0}
-                for user_id in _enumerate_user_ids():
-                    counts = _purge_for_user(user_id, grace_days)
-                    for key in totals:
-                        totals[key] += int(counts.get(key, 0))
+                totals = await run_retention_pass(
+                    _enumerate_user_ids, partial(_purge_for_user, grace_days=grace_days),
+                    logger, "kanban_purge: purge run failed",
+                )
                 if any(totals.values()):
                     logger.info(
                         "Kanban purge removed boards={boards} lists={lists} cards={cards}",
                         **totals,
                     )
-            except _KANBAN_PURGE_NONCRITICAL_EXCEPTIONS as exc:
+            except STORE_ERRORS as exc:
                 logger.bind(error_type=type(exc).__name__).debug(
                     "kanban_purge: purge run failed"
                 )

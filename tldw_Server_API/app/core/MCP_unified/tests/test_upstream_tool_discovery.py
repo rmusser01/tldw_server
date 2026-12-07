@@ -248,7 +248,7 @@ async def test_cancelled_http_handshake_releases_client_stream_and_reader(kind, 
                 self.closed = True
 
         stream = _FakeStreamResponse()
-        monkeypatch.setattr(httpx.AsyncClient, "send", AsyncMock(return_value=stream))
+        monkeypatch.setattr(transport, "_open_sse_stream", AsyncMock(return_value=stream))
 
     monkeypatch.setattr(transport, "_request", handshake)
     task = asyncio.create_task(transport.connect())
