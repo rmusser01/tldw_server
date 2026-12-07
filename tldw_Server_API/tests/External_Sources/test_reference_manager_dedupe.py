@@ -105,3 +105,26 @@ def test_metadata_fingerprint_normalizes_common_author_separators() -> None:
     assert comma_delimited is not None
     assert summary_delimited is not None
     assert comma_delimited == summary_delimited
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "equivalent"),
+    [
+        (("量子計算", "山田 太郎"), ("量子計算", "山田 太郎"), True),
+        (("Данные", "ИВАНОВ"), ("данные", "Иванов"), True),
+        (("AI моделирование", "Smith"), ("AI анализ", "Smith"), False),
+        (("AI 日本語", "佐藤"), ("AI 中文", "佐藤"), False),
+        (("Shared", "A. 佐藤"), ("Shared", "A. 鈴木"), False),
+        (("ばね", "山田"), ("は\u3099ね", "山田"), True),
+        (("ばね", "山田"), ("はね", "山田"), False),
+        (("किताब", "राम"), ("कताब", "राम"), False),
+        (("ÉTUDE:  one", "J. R. García and Lee"), ("e\u0301tude one", "J. R. Garcia; Singh"), True),
+        (("One two", "Anne & Bob"), ("Onetwo", "Anne, Bob"), False),
+        (("One", "Anne & Bob"), ("One", "Anne, Chen"), True),
+    ],
+)
+def test_unicode_reference_identity_preserves_scripts_and_word_boundaries(first, second, equivalent):
+    first_key = build_metadata_fingerprint(title=first[0], authors=first[1], year="2020")
+    second_key = build_metadata_fingerprint(title=second[0], authors=second[1], year="2020")
+    assert first_key and second_key
+    assert (first_key == second_key) is equivalent

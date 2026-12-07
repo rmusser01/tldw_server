@@ -12,7 +12,10 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.Chat.assistant_startup import AssistantStartup, encode_assistant_startup
-from tldw_Server_API.app.core.DB_Management.backends.base import UniqueConstraintError
+from tldw_Server_API.app.core.DB_Management.backends.base import (
+    DatabaseError as BackendDatabaseError,
+    UniqueConstraintError,
+)
 from tldw_Server_API.app.core.DB_Management.chacha.conversation_search_snippets import (
     build_match_snippet,
     extract_search_terms,
@@ -316,36 +319,23 @@ class ConversationStore:
         """Fetch settings, returning None only for a missing row; raise on read failure."""
         try:
             self._ensure_conversation_settings_table()
-            if self._ctx.backend_type == BackendType.SQLITE:
-                cursor = self._ctx.execute_query(
-                    "SELECT settings_json, settings_version, last_modified "
-                    "FROM conversation_settings WHERE conversation_id = ?",
-                    (conversation_id,),
-                )
-                row = cursor.fetchone()
-                if not row:
-                    return None
-                settings_json, settings_version, last_modified = row
-            else:
-                result = self._ctx.backend.execute(
-                    "SELECT settings_json, settings_version, last_modified "
-                    "FROM conversation_settings WHERE conversation_id = %s",
-                    (conversation_id,),
-                )
-                row = result.first
-                if not row:
-                    return None
-                settings_json = row["settings_json"]
-                settings_version = row["settings_version"]
-                last_modified = row["last_modified"]
-
-            settings = json.loads(settings_json)
+            cursor = self._ctx.execute_query(
+                "SELECT settings_json, settings_version, last_modified "
+                "FROM conversation_settings WHERE conversation_id = ?",
+                (conversation_id,),
+                read_only=True,
+            )
+            row = self._result_row_to_dict(cursor.fetchone(), cursor)
+            if row is None:
+                return None
+            stored = row["settings_json"]
+            settings = json.loads(stored) if isinstance(stored, str) else stored
             if not isinstance(settings, dict):
                 raise CharactersRAGDBError("Stored conversation settings must be an object")
             return {
                 "settings": settings,
-                "settings_version": settings_version,
-                "last_modified": last_modified,
+                "settings_version": row["settings_version"],
+                "last_modified": row["last_modified"],
             }
         except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
             logger.warning(f"get_conversation_settings failed for {conversation_id}: {exc}")
@@ -739,6 +729,22 @@ class ConversationStore:
         except CharactersRAGDBError:
             raise
         return None
+
+    def lock_owned_global_conversation(self, conversation_id: str, owner_id: str, *, conn: Any) -> bool:
+        """Keep an owned global chat visible for the caller's transaction."""
+        query = "SELECT client_id, scope_type FROM conversations WHERE id = ? AND NOT deleted"
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
+        try:
+            row = conn.execute(query, (conversation_id,)).fetchone()
+        except (sqlite3.Error, BackendDatabaseError) as exc:
+            logger.error(f"Database error locking conversation ID {conversation_id}: {exc}")
+            raise CharactersRAGDBError("Failed to lock conversation") from exc
+        return (
+            row is not None
+            and str(row["client_id"]).strip() == owner_id
+            and (row["scope_type"] or "global") == "global"
+        )
 
     def get_conversation_by_id(
         self,

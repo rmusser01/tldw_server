@@ -1,5 +1,6 @@
 # llm_providers.py
 import asyncio
+import configparser
 import hashlib
 import json
 import os
@@ -15,7 +16,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from loguru import logger
 
 import tldw_Server_API.app.core.LLM_Calls.adapter_registry as llm_adapter_registry
-from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import users_own_key_credentials
 from tldw_Server_API.app.core.Chat.provider_manager import get_provider_manager
 from tldw_Server_API.app.core.config_llm_providers import (
     ALL_SUPPORTED_PROVIDER_NAMES_LIST,
@@ -86,6 +86,7 @@ from tldw_Server_API.app.core.Security.egress import (
     URLPolicyResult,
 )
 import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps as _usage_quota_deps
 import tldw_Server_API.app.core.Image_Generation.listing as _listing
 import tldw_Server_API.app.core.LLM_Calls.provider_model_inventory as _provider_model_inventory
 import tldw_Server_API.app.core.LLM_Calls.provider_readiness as __provider_readiness
@@ -876,6 +877,51 @@ def _resolve_commercial_listings(
         return None
 
 
+def _unavailable_provider_listing() -> dict[str, Any]:
+    """Report a credential store failure without exposing unverified providers."""
+    return {
+        'providers': [], 'default_provider': None, 'total_configured': 0,
+        'error': 'Provider credential store is unavailable.',
+    }
+
+
+def _finalize_provider_listing(
+    config_parser: configparser.ConfigParser,
+    providers: list[dict[str, Any]],
+    warnings: list[str],
+    invalid_configured_providers: set[str],
+    *,
+    commercial_listings_available: bool,
+) -> dict[str, Any]:
+    """Assemble the final provider catalog payload from collected provider entries."""
+    default_api = 'openai'
+    if config_parser.has_section('API') and config_parser.has_option('API', 'default_api'):
+        default_api = config_parser.get('API', 'default_api', fallback='openai')
+
+    listing: dict[str, Any] = {
+        'providers': providers,
+        'default_provider': (
+            None if _normalize_catalog_provider_for_chat(default_api) in invalid_configured_providers else default_api
+        ),
+        'total_configured': sum(
+            1 for provider in providers
+            if provider['is_configured'] and provider['readiness_reason_code'] != 'provider_disabled'
+        ),
+    }
+    if warnings:
+        listing['warnings'] = warnings
+        if invalid_configured_providers and not any(
+            provider['is_configured'] or provider['readiness_reason_code'] == 'provider_disabled'
+            for provider in providers
+        ):
+            # Retain the existing sanitized error when there is no usable configured provider.
+            listing['providers'] = []
+            listing['error'] = 'No configured provider has valid generation settings.'
+    if not commercial_listings_available:
+        listing['error'] = 'Provider credential store is unavailable.'
+    return listing
+
+
 def get_configured_providers(
     include_deprecated: bool = False,
     refresh_openrouter: bool = False,
@@ -896,6 +942,8 @@ def get_configured_providers(
             provider_overrides, credential_store_available = {}, False
         runtime_context = _build_runtime_context(config_parser)
         providers = []
+        warnings: list[str] = []
+        invalid_configured_providers: set[str] = set()
 
         # Check if we have the required sections or env-only custom OpenAI config
         has_env_custom_openai = any(
@@ -1472,7 +1520,13 @@ def get_configured_providers(
                     ):
                         provider_data['endpoint'] = config_parser.get(section_name, endpoint_field, fallback='')
 
-            provider_data.update(configured_provider_generation_metadata(config_parser, section_name, provider_name))
+            try:
+                provider_data.update(configured_provider_generation_metadata(config_parser, section_name, provider_name))
+            except (ValueError, configparser.Error):
+                warnings.append(f"Invalid generation settings for {provider_name}.")
+                if provider_data['is_configured'] and provider_data['readiness_reason_code'] != 'provider_disabled':
+                    invalid_configured_providers.add(_normalize_catalog_provider_for_chat(provider_name))
+                    continue
 
             # Centralized capability diagnostics
             try:
@@ -1508,30 +1562,18 @@ def get_configured_providers(
 
             providers.append(provider_data)
 
-        # Get the default provider from config
-        default_api = 'openai'
-        if config_parser.has_section('API') and config_parser.has_option('API', 'default_api'):
-            default_api = config_parser.get('API', 'default_api', fallback='openai')
-
         # Strict policy: do not pull models from other sections.
-
-        listing: dict[str, Any] = {
-            'providers': providers,
-            'default_provider': default_api,
-            'total_configured': len(providers)
-        }
-        if commercial_listings is None:
-            listing['error'] = 'Provider credential store is unavailable.'
-        return listing
+        return _finalize_provider_listing(
+            config_parser,
+            providers,
+            warnings,
+            invalid_configured_providers,
+            commercial_listings_available=commercial_listings is not None,
+        )
 
     except ByokResolutionError:
         logger.error("Provider credential store is unavailable")
-        return {
-            'providers': [],
-            'default_provider': 'openai',
-            'total_configured': 0,
-            'error': 'Provider credential store is unavailable.',
-        }
+        return _unavailable_provider_listing()
     except _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS:
         logger.error("Error getting configured providers")
         return {
@@ -1770,16 +1812,14 @@ def _managed_llamacpp_profile_metadata_entries(supervisor: Any | None) -> list[d
         return []
 
     asset_scan_warnings: list[str] = []
+    assets = llamacpp_inventory_service.AssetResolutionContext()
     try:
-        asset_scan = llamacpp_inventory_service.scan_assets()
-        assets = asset_scan.assets
-        if asset_scan.scan_limited:
+        if assets.scan():
             asset_scan_warnings.append(
                 "Managed llama.cpp asset inventory scan was truncated; capability metadata may be incomplete."
             )
     except _LLAMACPP_METADATA_EXCEPTIONS:
         logger.debug("Failed to scan llama.cpp assets for model metadata", exc_info=True)
-        assets = []
         asset_scan_warnings.append("Managed llama.cpp asset scan failed; capability metadata may be incomplete.")
 
     entries: list[dict[str, Any]] = []
@@ -1849,6 +1889,16 @@ def _own_key_entry(entry: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _users_listing(user_id: Any, **options: Any) -> dict[str, Any]:
+    """Return only providers whose current credential policy could be resolved."""
+    try:
+        return await _build_users_listing(user_id, **options)
+    except ByokResolutionError as exc:
+        if exc.code != "credential_store_unavailable":
+            raise
+        return _unavailable_provider_listing()
+
+
+async def _build_users_listing(user_id: Any, **options: Any) -> dict[str, Any]:
     """The provider listing for one requester, with the admin provider override applied (TASK-15583).
 
     Each commercial provider the user's own stored key serves (``users_own_key_credentials``: BYOK on, the provider
@@ -1870,7 +1920,7 @@ async def _users_listing(user_id: Any, **options: Any) -> dict[str, Any]:
                 disabled = True  # a store outage lists nothing on a user's key; the server's listing handles it
             if disabled:
                 continue  # a disabled provider's stored key is never touched (a lookup can refresh an OAuth token)
-            handle = await users_own_key_credentials(user_id, provider, policy=False)
+            handle = await _usage_quota_deps.users_own_key_credentials(user_id, provider, policy=False)
             if handle is not None:
                 own_keys[provider] = handle
     listing = await get_configured_providers_async(**options, own_keys=own_keys)
@@ -1903,9 +1953,10 @@ async def get_llm_providers(
 
     Returns:
         Dictionary containing:
-        - providers: List of provider configurations
+        - providers: Catalog entries, including providers that still need credentials or an endpoint
         - default_provider: The default provider name
-        - total_configured: Number of configured providers
+        - total_configured: Number of configured providers that the administrator has not disabled
+        - warnings: Provider-specific problems with optional generation settings, when applicable
 
     A signed-in user's listing puts each provider the user's own key serves on that key (TASK-15583).
     """
@@ -1940,15 +1991,12 @@ async def get_llm_providers(
             pass
 
         if result['total_configured'] == 0:
-            logger.warning("No LLM providers are configured")
-            return {
-                'providers': [],
-                'default_provider': None,
-                'total_configured': 0,
-                'message': 'No LLM providers are configured. Please check your config.txt file.'
-            }
-
-        logger.info(f"Found {result['total_configured']} configured LLM providers")
+            result['default_provider'] = None
+            if 'error' not in result:
+                logger.warning("No LLM providers are configured")
+                result.setdefault('message', 'No LLM providers are configured. Please check your config.txt file.')
+        else:
+            logger.info(f"Found {result['total_configured']} configured LLM providers")
         return result
 
     except _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS as e:
@@ -2086,7 +2134,8 @@ async def get_models_metadata(
             flattened.append(entry)
         return {
             'models': flattened,
-            'total': len(flattened)
+            'total': len(flattened),
+            **{key: result[key] for key in ('error', 'warnings') if key in result},
         }
     except _LLM_PROVIDERS_NONCRITICAL_EXCEPTIONS as e:
         logger.error("Error getting models metadata")

@@ -318,7 +318,9 @@ The hostname must resolve from the `tldw_server` process or container. The scope
 - `nemo_model_variant` (str), `nemo_device` (str), `nemo_cache_dir` (path)
 - `nemo_chunk_duration|nemo_overlap_duration` (sec)
 - `parakeet_onnx_model_id` (str): Hugging Face repository id used by Parakeet ONNX loader (default: `istupakov/parakeet-tdt-0.6b-v3-onnx`).
-- `parakeet_onnx_revision` (str|empty): optional pinned revision/commit for deterministic ONNX downloads.
+- `parakeet_onnx_revision` (str|empty): optional pinned revision/commit for deterministic ONNX downloads. Graphs, external data and tokenizer files are fetched together from that revision. A complete cached Hub snapshot works offline.
+  - A local standalone export needs exactly one top-level ONNX graph with a waveform or feature input and a primary output of token IDs or vocabulary logits. Install its matching `tokenizer.json`, `vocab.json` or `vocab.txt` beside it. A full Hugging Face tokenizer uses its exported decoder. When several vocabulary files are present, their token IDs must agree.
+  - A Parakeet TDT bundle uses onnx-asr and needs the matching encoder, joint decoder, preprocessor graph, `config.json` and `vocab.txt`. For an incomplete local installation, restore the whole export from the same revision before retrying. An older custom cache can also be selected explicitly by directory.
 - `streaming_fallback_to_whisper` (bool): opt-in fallback when streaming model init fails (default: `false`, fail-fast).
 - `mlx_model_id` (str): default `mlx-community/parakeet-tdt-0.6b-v3`
 - `mlx_cache_dir` (path): optional local cache override for model artifacts

@@ -44,7 +44,7 @@ def apply_synced_document_content_update(
         with self.transaction() as conn:
             media_info = self._fetchone_with_connection(
                 conn,
-                "SELECT uuid, version, title, content FROM Media WHERE id = ? "
+                "SELECT uuid, version, title FROM Media WHERE id = ? "
                 "AND deleted = 0 AND system_operation_id IS NULL",
                 (media_id,),
             )
@@ -54,7 +54,6 @@ def apply_synced_document_content_update(
             media_uuid = media_info["uuid"]
             current_media_version = media_info["version"]
             current_title = media_info["title"]
-            current_content = media_info["content"]
             new_media_version = current_media_version + 1
             new_content_hash = hashlib.sha256(content.encode()).hexdigest()
 
@@ -114,8 +113,6 @@ def apply_synced_document_content_update(
                 media_id,
                 current_title,
                 content,
-                old_title=current_title,
-                old_content=current_content,
             )
 
         logger.info(
