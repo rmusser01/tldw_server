@@ -342,7 +342,7 @@ describe("outputMetadata helpers", () => {
     expect(getOutputArtifactTagColor({ format: "html", type: "briefing" })).toBe("blue")
 
     expect(getOutputArtifactLabel({ format: "md", type: "briefing" })).toBe("Markdown")
-    expect(getOutputArtifactTagColor({ format: "md", type: "briefing" })).toBe("green")
+    expect(getOutputArtifactTagColor({ format: "md", type: "briefing" })).toBe("default")
   })
 
   it("extracts report evidence metadata and readiness counts defensively", () => {

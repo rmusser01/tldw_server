@@ -3,6 +3,7 @@ import json
 import os
 import sqlite3
 import tempfile
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -305,6 +306,97 @@ def test_ensure_column_rejects_unknown_table_or_definition(db):
 
 
 class TestSessionMessages:
+    def test_bulk_history_decode_error_releases_the_active_cursor(self, db):
+        db.register_session("source", user_id=1)
+        db.record_prompt("source", [{"content": "first"}], {"content": "second"})
+        conn = db._get_conn()
+        with conn:
+            conn.execute(
+                "UPDATE session_messages SET raw_data = ? WHERE message_index = 0",
+                (b"\xff",),
+            )
+        with pytest.raises(UnicodeDecodeError) as error:
+            db.get_messages_for_sessions(["source"])
+        assert not conn.in_transaction
+        with closing(sqlite3.connect(db._db_path, timeout=0)) as writer, writer:
+            writer.execute("UPDATE session_messages SET raw_data = NULL")
+        db.record_prompt("source", [], {"content": "next"})
+        assert db.get_messages("source")[0]["raw_data"] is None
+        assert error.value.object == b"\xff"  # Keep the failing frame alive through the retry.
+
+    def test_bulk_history_uses_one_snapshot_and_releases_it(self, db):
+        for session_id in ("first", "second"):
+            db.register_session(session_id, user_id=1)
+            db.record_prompt(session_id, [{"role": "user", "content": "hello"}], {"content": "old"})
+
+        conn = db._get_conn()
+        with conn:
+            conn.execute("UPDATE session_messages SET raw_data = 'legacy' WHERE role = 'user'")
+        reads = []
+        with closing(sqlite3.connect(db._db_path, timeout=0)) as writer:
+            def change_second_session(statement):
+                if statement.lstrip().upper().startswith("SELECT") and "session_messages" in statement:
+                    reads.append(statement)
+                    if len(reads) == 2:
+                        with writer:
+                            writer.execute(
+                                "UPDATE session_messages SET content = 'new' "
+                                "WHERE session_id = 'second' AND role = 'assistant'"
+                            )
+
+            conn.set_trace_callback(change_second_session)
+            try:
+                history = db.get_messages_for_sessions(
+                    ["first", "second", "missing", "first"], chunk_size=1,
+                )
+            finally:
+                conn.set_trace_callback(None)
+
+        assert len(reads) >= 2
+        assert not conn.in_transaction
+        assert list(history) == ["first", "second", "missing"]
+        assert history["missing"] == []
+        for session_id in ("first", "second"):
+            assert [msg["role"] for msg in history[session_id]] == ["user", "assistant"]
+            assert [msg["content"] for msg in history[session_id]] == ["hello", "old"]
+            assert [msg["raw_data"] for msg in history[session_id]] == ["legacy", {"content": "old"}]
+        assert db.get_messages_for_sessions(["second"])["second"][1]["content"] == "new"
+        assert db.get_messages_for_sessions([]) == {}
+        db.record_prompt("second", [], {"content": "next"})
+        assert db.get_session("second")["message_count"] == 3
+
+    @pytest.mark.parametrize("fail_read", [False, True])
+    @pytest.mark.parametrize("caller_transaction", [False, True])
+    def test_bulk_history_preserves_transaction_ownership(self, db, fail_read, caller_transaction):
+        db.register_session("owned", user_id=1, name="original")
+        conn = db._get_conn()
+        if caller_transaction:
+            conn.execute("UPDATE sessions SET name = 'pending' WHERE session_id = 'owned'")
+
+        if fail_read:
+            def deny_message_read(action, table, column, database, trigger):
+                if action == sqlite3.SQLITE_READ and table == "session_messages":
+                    return sqlite3.SQLITE_DENY
+                return sqlite3.SQLITE_OK
+
+            conn.set_authorizer(deny_message_read)
+            try:
+                with pytest.raises(sqlite3.DatabaseError):
+                    db.get_messages_for_sessions(["owned"])
+            finally:
+                conn.set_authorizer(None)
+        else:
+            assert db.get_messages_for_sessions(["owned"]) == {"owned": []}
+
+        assert conn.in_transaction == caller_transaction
+        if caller_transaction:
+            assert db.get_session("owned")["name"] == "pending"
+            conn.rollback()
+            assert db.get_session("owned")["name"] == "original"
+        db.record_prompt("owned", [], {"content": "next"})
+        assert not conn.in_transaction
+        assert db.get_session("owned")["message_count"] == 1
+
     def test_record_prompt_stores_messages(self, db):
         db.register_session(session_id="s1", user_id=1)
         prompt = [{"role": "user", "content": "Hello"}]
@@ -380,6 +472,50 @@ class TestSessionMessages:
 
 
 class TestForkSession:
+    def test_failed_fork_rolls_back_the_child_and_can_be_retried(self, db):
+        db.register_session("source", user_id=1)
+        db.record_prompt("source", [{"role": "user", "content": "question"}], {"content": "answer"})
+        conn = db._get_conn()
+        conn.execute("""
+            CREATE TEMP TRIGGER fail_fork BEFORE INSERT ON session_messages
+            WHEN NEW.session_id = 'child' AND NEW.message_index = 1
+            BEGIN SELECT RAISE(ABORT, 'copy failed'); END
+        """)
+        with pytest.raises(sqlite3.IntegrityError, match="copy failed"):
+            db.fork_session("source", "child", message_index=1, user_id=1)
+        assert db.get_session("child") is None
+        assert db.get_messages("child") == []
+        assert not conn.in_transaction
+
+        conn.execute("DROP TRIGGER fail_fork")
+        child = db.fork_session("source", "child", message_index=1, user_id=1)
+        assert child["message_count"] == 2
+        assert db.get_messages("child") == db.get_messages("source")
+        assert db.list_sessions(user_id=1)[1] == 2
+
+    def test_long_fork_copies_the_inclusive_prefix_in_bounded_statements(self, db):
+        db.register_session("source", user_id=7, name="original", model="m", tags=["history"])
+        db.record_prompt(
+            "source", [{"content": str(i)} for i in range(150)],
+            {"content": "done", "usage": {"total_tokens": 37}},
+        )
+        conn = db._get_conn()
+        statements = []
+        conn.set_trace_callback(statements.append)
+        try:
+            child = db.fork_session("source", "child", message_index=120, user_id=7)
+        finally:
+            conn.set_trace_callback(None)
+
+        assert len(statements) < 12
+        assert db.get_messages("child") == db.get_messages("source")[:121]
+        assert child["message_count"] == 121
+        assert child["total_tokens"] == 0
+        assert child["needs_bootstrap"]
+        assert (child["name"], child["model"], child["tags"], child["user_id"]) == (
+            "original", "m", ["history"], 7,
+        )
+
     def test_fork_copies_messages(self, db):
         db.register_session(session_id="s1", user_id=1, agent_type="claude_code")
         db.record_prompt("s1", [{"role": "user", "content": "Hello"}],
@@ -423,6 +559,91 @@ class TestForkSession:
 
 
 class TestQuotasAndCleanup:
+    def test_eviction_observes_heartbeat_committed_before_update(self, db):
+        db.configure_quotas(session_ttl_seconds=60, max_session_duration_seconds=3600)
+        for session_id in ("idle", "too-old"):
+            db.register_session(session_id, user_id=1)
+        conn = db._get_conn()
+        with conn:
+            conn.execute("UPDATE sessions SET last_activity_at = '2001-01-01T00:00:00Z'")
+            conn.execute("UPDATE sessions SET created_at = last_activity_at WHERE session_id = 'too-old'")
+
+        writes = []
+        with closing(sqlite3.connect(db._db_path, timeout=0)) as writer:
+            def heartbeat_before_write(statement):
+                if statement.lstrip().upper().startswith("UPDATE SESSIONS") and not writes:
+                    with writer:
+                        writer.execute(
+                            "UPDATE sessions SET last_activity_at = ?",
+                            (datetime.now(timezone.utc).isoformat(),),
+                        )
+                    writes.append(statement)
+
+            conn.set_trace_callback(heartbeat_before_write)
+            try:
+                evicted = db.evict_expired_sessions()
+            finally:
+                conn.set_trace_callback(None)
+
+        assert writes
+        assert evicted == 1
+        assert db.get_session("idle")["status"] == "active"
+        assert db.get_session("too-old")["status"] == "closed"
+        assert db.evict_expired_sessions() == 0
+
+    def test_eviction_preserves_timestamp_precision_and_legacy_fallbacks(self, db, monkeypatch):
+        from tldw_Server_API.app.core.DB_Management import ACP_Sessions_DB
+
+        now = datetime.fromisoformat("2026-03-18T12:00:00.123456+00:00")
+
+        class FixedDatetime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now
+
+        monkeypatch.setattr(ACP_Sessions_DB, "datetime", FixedDatetime)
+        db.configure_quotas(session_ttl_seconds=60, max_session_duration_seconds=3600)
+        created = "2026-03-18T11:30:00+00:00"
+        recent = "2026-03-18T12:00:00Z"
+        dates = {
+            "at-idle-limit": (created, "2026-03-18T12:59:00.123456+01:00", "closed"),
+            "under-idle-limit": (created, "2026-03-18T12:59:00.123457+01:00", "active"),
+            "at-duration-limit": ("2026-03-18T06:00:00.123456-05:00", recent, "closed"),
+            "under-duration-limit": ("2026-03-18T06:00:00.123457-05:00", recent, "active"),
+            "missing-activity": (created, None, "closed"),
+            "invalid-activity": (created, "not a date", "closed"),
+            "invalid-creation": ("not a date", created, "active"),
+            "legacy-utc": ("2026-03-18 11:59:00", None, "closed"),
+            "already-closed": (created, created, "closed"),
+        }
+        for session_id in dates:
+            db.register_session(session_id, user_id=1)
+        db.close_session("already-closed")
+        conn = db._get_conn()
+        with conn:
+            conn.executemany(
+                "UPDATE sessions SET created_at = ?, last_activity_at = ? WHERE session_id = ?",
+                [(creation, activity, sid) for sid, (creation, activity, _) in dates.items()],
+            )
+        statements = []
+        conn.set_trace_callback(statements.append)
+        try:
+            assert db.evict_expired_sessions() == 5
+        finally:
+            conn.set_trace_callback(None)
+
+        updates = [sql for sql in statements if sql.lstrip().upper().startswith("UPDATE")]
+        assert len(updates) == 1
+        assert not any(sql.lstrip().upper().startswith("SELECT") for sql in statements)
+        for session_id, (_, activity, status) in dates.items():
+            row = db.get_session(session_id)
+            assert row["status"] == status, session_id
+            expected_time = now.isoformat() if status == "closed" and session_id != "already-closed" else activity
+            assert row["last_activity_at"] == expected_time
+        with closing(conn.execute("SELECT session_id FROM sessions")) as reader:
+            assert reader.fetchone() is not None
+            assert db.evict_expired_sessions() == 0
+
     def test_check_session_quota_under_limit(self, db):
         db.configure_quotas(max_concurrent_per_user=3)
         db.register_session(session_id="s1", user_id=1)

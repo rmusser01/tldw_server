@@ -3530,6 +3530,9 @@
   "historySelection_switchModel": {
     "message": "Switch model"
   },
+  "historySelection_openModelSettings": {
+    "message": "Open model settings"
+  },
   "historySelection_recoveryMessage": {
     "message": "Your message is kept. Nothing is sent again unless you choose to retry."
   },
