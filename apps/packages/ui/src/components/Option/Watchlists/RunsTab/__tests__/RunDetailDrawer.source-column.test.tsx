@@ -518,9 +518,9 @@ describe("RunDetailDrawer source column", () => {
     render(<RunDetailDrawer open runId={10} onClose={onClose} />)
 
     await waitFor(() => {
-      expect(screen.getAllByRole("button", { name: "Retry run" })).toHaveLength(1)
+      expect(screen.getAllByRole("button", { name: "Retry run" })).toHaveLength(2)
     })
-    screen.getByRole("button", { name: "Retry run" }).click()
+    screen.getAllByRole("button", { name: "Retry run" })[0].click()
 
     await waitFor(() => {
       expect(mocks.triggerWatchlistRunMock).toHaveBeenCalledWith(1)

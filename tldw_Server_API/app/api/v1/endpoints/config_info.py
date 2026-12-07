@@ -31,6 +31,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
 from tldw_Server_API.app.api.v1.API_Deps.provider_credentials_deps import (
     require_provider_override_snapshot,
 )
+from tldw_Server_API.app.api.v1.utils.flashcards_import_transport import flashcards_import_max_body_bytes
 from tldw_Server_API.app.core import config as config_mod
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_CONFIGURE
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
@@ -335,6 +336,7 @@ async def get_flashcards_import_limits():
             return default
 
     return {
+        "max_body_bytes": flashcards_import_max_body_bytes(),
         "max_lines": _int_env('FLASHCARDS_IMPORT_MAX_LINES', 10000),
         "max_line_length": _int_env('FLASHCARDS_IMPORT_MAX_LINE_LENGTH', 32768),
         "max_field_length": _int_env('FLASHCARDS_IMPORT_MAX_FIELD_LENGTH', 8192),

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react"
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { Button, Checkbox, Drawer, Empty, Input, Select, Spin, Tag, message } from "antd"
 import { useTranslation } from "react-i18next"
 import { useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
@@ -20,7 +20,13 @@ import { Alert } from "@/components/ui"
 import { Badge } from "@/components/ui/primitives/Badge"
 import { READY_STATE_LABEL } from "@/design-system/states"
 import { formatRelativeTime } from "@/utils/dateFormatters"
+import { sanitizeServerErrorMessage } from "@/utils/server-error-message"
 import { getTemplateDisplay } from "../TemplatesTab/template-display"
+import {
+  getFocusableActiveElement,
+  restoreFocusToElement
+} from "../shared/focus-management"
+import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
 
 interface ReportBuilderDrawerProps {
   open: boolean
@@ -51,10 +57,11 @@ const presetForWatchlist = (
 
 const buildPreflightWarnings = (
   preset: WatchlistReportPreset,
-  queuedItems: ScrapedItem[]
+  selectedItems: ScrapedItem[],
+  options: { requireReviewedItems: boolean; allowWeakEvidence: boolean }
 ): PreflightWarning[] => {
   const warnings: PreflightWarning[] = []
-  if (queuedItems.length === 0) {
+  if (selectedItems.length === 0) {
     return [
       {
         code: "no_included_updates",
@@ -64,28 +71,28 @@ const buildPreflightWarnings = (
     ]
   }
 
-  const uniqueSources = new Set(queuedItems.map((item) => item.source_id).filter(Boolean))
+  const uniqueSources = new Set(selectedItems.map((item) => item.source_id).filter(Boolean))
   if (uniqueSources.size <= 1) {
     warnings.push({
       code: "single_source",
       label: "Only one source is represented.",
-      severity: "warning"
+      severity: options.allowWeakEvidence ? "warning" : "blocking"
     })
   }
 
-  if (preset === "cti_osint" && queuedItems.every((item) => !item.alert_summary?.total)) {
+  if (preset === "cti_osint" && selectedItems.every((item) => !item.alert_summary?.total)) {
     warnings.push({
       code: "no_alert_evidence",
       label: "No alert evidence",
-      severity: "warning"
+      severity: options.allowWeakEvidence ? "warning" : "blocking"
     })
   }
 
-  if (queuedItems.some((item) => !item.reviewed)) {
+  if (selectedItems.some((item) => !item.reviewed)) {
     warnings.push({
       code: "unreviewed_updates",
       label: "One or more queued updates are unread.",
-      severity: "warning"
+      severity: options.requireReviewedItems ? "blocking" : "warning"
     })
   }
 
@@ -101,6 +108,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
   onOpenUpdates
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
+  const { isConstrained } = useWatchlistsViewport()
   const [preset, setPreset] = useState<WatchlistReportPreset>(() => presetForWatchlist(selectedWatchlist))
   const [runSelection, setRunSelection] = useState<{
     watchlistId: number | undefined
@@ -112,8 +120,28 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
   const [format, setFormat] = useState<"md" | "html">("md")
   const [includeEvidenceTable, setIncludeEvidenceTable] = useState(true)
   const [includeExcludedItems, setIncludeExcludedItems] = useState(true)
+  const [requireReviewedItems, setRequireReviewedItems] = useState(false)
+  const [allowWeakEvidence, setAllowWeakEvidence] = useState(true)
+  const [deselectedItemIds, setDeselectedItemIds] = useState<Set<number>>(new Set())
   const [generating, setGenerating] = useState(false)
-  const [isConstrained, setIsConstrained] = useState(false)
+
+  const restoreFocusTargetRef = useRef<HTMLElement | null>(null)
+  const wasOpenRef = useRef(false)
+
+  useLayoutEffect(() => {
+    if (open) {
+      if (!wasOpenRef.current) {
+        restoreFocusTargetRef.current = getFocusableActiveElement()
+      }
+      wasOpenRef.current = true
+      return
+    }
+
+    if (wasOpenRef.current) {
+      wasOpenRef.current = false
+      restoreFocusToElement(restoreFocusTargetRef.current)
+    }
+  }, [open])
 
   useEffect(() => {
     if (!open) return
@@ -122,18 +150,11 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
     setFormat("md")
     setIncludeEvidenceTable(true)
     setIncludeExcludedItems(true)
+    setRequireReviewedItems(false)
+    setAllowWeakEvidence(true)
+    setDeselectedItemIds(new Set())
     setTemplateName(null)
   }, [open, selectedWatchlist])
-
-  useEffect(() => {
-    if (!open) return
-    const updateViewport = () => {
-      setIsConstrained(typeof window !== "undefined" && window.innerWidth <= 480)
-    }
-    updateViewport()
-    window.addEventListener("resize", updateViewport)
-    return () => window.removeEventListener("resize", updateViewport)
-  }, [open])
 
   const watchlistId = selectedWatchlist?.id
   const runsParams = { watchlist_id: watchlistId, page: 1, size: 100 }
@@ -173,6 +194,10 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
     }
   }, [choiceMatchesScope, defaultRunId, fallbackRunId, open, watchlistId])
 
+  useEffect(() => {
+    setDeselectedItemIds(new Set())
+  }, [selectedRunId])
+
   const itemsParams = {
     watchlist_id: watchlistId,
     run_id: selectedRunId ?? undefined,
@@ -185,44 +210,78 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
   const queuedItemsQuery = useWatchlistsQuery("items", queuedParams, ({ signal }) => fetchScrapedItems(queuedParams, signal), { enabled })
   const allItemsQuery = useWatchlistsQuery("items", itemsParams, ({ signal }) => fetchScrapedItems(itemsParams, signal), { enabled })
   const loadingQueue = queuedItemsQuery.isLoading || allItemsQuery.isLoading
-  const queueLoaded = enabled && !loadingQueue
   const queueFailed = queuedItemsQuery.isError || allItemsQuery.isError
-  const queuedItems = (!queueFailed && queuedItemsQuery.data?.items) || EMPTY_ITEMS
-  const allRunItems = (!queueFailed && allItemsQuery.data?.items) || EMPTY_ITEMS
+  const queueErrorMessage = queueFailed
+    ? sanitizeServerErrorMessage(
+        queuedItemsQuery.error || allItemsQuery.error,
+        t("watchlists:reports.builder.queueLoadError", "Could not load queued updates for this run.")
+      )
+    : null
+  const queueLoaded = enabled && !loadingQueue && !queueFailed
+  const queuedItems = queueLoaded ? (queuedItemsQuery.data?.items ?? EMPTY_ITEMS) : EMPTY_ITEMS
+  const allRunItems = queueLoaded ? (allItemsQuery.data?.items ?? EMPTY_ITEMS) : EMPTY_ITEMS
+
+  const includedQueuedItems = useMemo(
+    () => queuedItems.filter((item) => !deselectedItemIds.has(item.id)),
+    [deselectedItemIds, queuedItems]
+  )
 
   const preflightWarnings = useMemo(
-    () => (!queueLoaded || loadingQueue ? [] : buildPreflightWarnings(preset, queuedItems)),
-    [loadingQueue, preset, queueLoaded, queuedItems]
+    () =>
+      !queueLoaded || loadingQueue
+        ? []
+        : buildPreflightWarnings(preset, includedQueuedItems, {
+            requireReviewedItems,
+            allowWeakEvidence
+          }),
+    [allowWeakEvidence, includedQueuedItems, loadingQueue, preset, queueLoaded, requireReviewedItems]
   )
   const hasBlockingWarning = preflightWarnings.some((warning) => warning.severity === "blocking")
   const hasNonBlockingWarnings = preflightWarnings.some((warning) => warning.severity === "warning")
   const excludedItems = useMemo(
-    () => allRunItems.filter((item) => !queuedItems.some((queued) => queued.id === item.id)),
-    [allRunItems, queuedItems]
+    () => allRunItems.filter((item) => !includedQueuedItems.some((queued) => queued.id === item.id)),
+    [allRunItems, includedQueuedItems]
   )
   const sourceCount = useMemo(
-    () => new Set(queuedItems.map((item) => item.source_id).filter(Boolean)).size,
-    [queuedItems]
+    () => new Set(includedQueuedItems.map((item) => item.source_id).filter(Boolean)).size,
+    [includedQueuedItems]
   )
+
+  const toggleItemSelection = useCallback((itemId: number, checked: boolean) => {
+    setDeselectedItemIds((prev) => {
+      const next = new Set(prev)
+      if (checked) {
+        next.delete(itemId)
+      } else {
+        next.add(itemId)
+      }
+      return next
+    })
+  }, [])
+
+  const handleRetryQueueLoad = useCallback(() => {
+    void queuedItemsQuery.refetch()
+    void allItemsQuery.refetch()
+  }, [allItemsQuery, queuedItemsQuery])
 
   const handleGenerate = useCallback(async () => {
     if (selectedRunId == null) {
       message.error(t("watchlists:reports.builder.runRequired", "Select a run to generate a report."))
       return
     }
-    if (queuedItems.length === 0) return
+    if (queueFailed || includedQueuedItems.length === 0) return
     setGenerating(true)
     try {
       const created = await createWatchlistOutput({
         run_id: selectedRunId,
-        item_ids: queuedItems.map((item) => item.id),
+        item_ids: includedQueuedItems.map((item) => item.id),
         title: title.trim() || undefined,
         format,
         report_preset: preset,
         include_evidence_table: includeEvidenceTable,
         include_excluded_items: includeExcludedItems,
-        allow_weak_evidence: true,
-        require_reviewed_items: false,
+        allow_weak_evidence: allowWeakEvidence,
+        require_reviewed_items: requireReviewedItems,
         template_name: templateName || undefined
       })
       message.success(t("watchlists:reports.builder.created", "Report generated."))
@@ -234,12 +293,15 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
       setGenerating(false)
     }
   }, [
+    allowWeakEvidence,
     format,
     includeEvidenceTable,
     includeExcludedItems,
+    includedQueuedItems,
     onCreated,
     preset,
-    queuedItems,
+    queueFailed,
+    requireReviewedItems,
     selectedRunId,
     t,
     templateName,
@@ -256,13 +318,13 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
       placement="right"
       open={open}
       onClose={onClose}
-      styles={{ wrapper: { width: 720 } }}
+      width={isConstrained ? "100%" : 720}
       extra={(
         <Button
           type="primary"
           onClick={handleGenerate}
           loading={generating}
-          disabled={selectedRunId == null || hasBlockingWarning || loadingQueue}
+          disabled={selectedRunId == null || hasBlockingWarning || loadingQueue || queueFailed}
         >
           {generateLabel}
         </Button>
@@ -371,25 +433,73 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
             >
               {t("watchlists:reports.builder.includeExcluded", "Include excluded trail")}
             </Checkbox>
+            <Checkbox
+              checked={requireReviewedItems}
+              data-testid="report-builder-require-reviewed"
+              onChange={(event) => setRequireReviewedItems(Boolean(event.target.checked))}
+            >
+              {t("watchlists:reports.builder.requireReviewed", "Require read updates")}
+            </Checkbox>
+            <Checkbox
+              checked={allowWeakEvidence}
+              data-testid="report-builder-allow-weak-evidence"
+              onChange={(event) => setAllowWeakEvidence(Boolean(event.target.checked))}
+            >
+              {t("watchlists:reports.builder.allowWeakEvidence", "Allow weak evidence")}
+            </Checkbox>
           </div>
 
-          {loadingRuns || loadingQueue || (selectedRunId != null && !queueLoaded) ? (
+          {queueFailed ? (
+            <Alert
+              variant="error"
+              data-testid="report-builder-queue-error"
+              title={t("watchlists:reports.builder.queueErrorTitle", "Failed to load queued updates")}
+              action={{
+                label: t("common:retry", "Retry"),
+                onClick: handleRetryQueueLoad
+              }}
+            >
+              {queueErrorMessage}
+            </Alert>
+          ) : loadingRuns || loadingQueue || (selectedRunId != null && !queueLoaded) ? (
             <div className="py-6 text-center"><Spin /></div>
           ) : queuedItems.length > 0 ? (
             <div className="rounded-lg border border-border bg-surface p-3 space-y-2">
-              <div className="font-medium text-text">
-                {t("watchlists:reports.builder.includedUpdates", "Included updates")}
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-medium text-text">
+                  {t("watchlists:reports.builder.includedUpdates", "Included updates")}
+                </div>
+                <span className="text-xs text-text-muted">
+                  {t("watchlists:reports.builder.selectedOfTotal", "{{selected}} of {{total}} selected", {
+                    selected: includedQueuedItems.length,
+                    total: queuedItems.length
+                  })}
+                </span>
               </div>
-              <div className="space-y-2">
-                {queuedItems.slice(0, 8).map((item) => (
-                  <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                    <span>{item.title || `Update #${item.id}`}</span>
-                    <div className="flex flex-wrap gap-1">
-                      {item.reviewed ? <Tag color="green">Read</Tag> : <Tag color="gold">Unread</Tag>}
-                      {item.alert_summary?.total ? <Tag color="red">Alert evidence</Tag> : null}
+              <div className="max-h-72 overflow-y-auto space-y-2 pr-1">
+                {queuedItems.map((item) => {
+                  const isIncluded = !deselectedItemIds.has(item.id)
+                  return (
+                    <div
+                      key={item.id}
+                      className="flex flex-wrap items-center justify-between gap-2 text-sm"
+                      data-testid={`report-builder-queued-item-${item.id}`}
+                    >
+                      <Checkbox
+                        checked={isIncluded}
+                        onChange={(event) =>
+                          toggleItemSelection(item.id, Boolean(event.target.checked))
+                        }
+                      >
+                        <span>{item.title || `Update #${item.id}`}</span>
+                      </Checkbox>
+                      <div className="flex flex-wrap gap-1">
+                        {item.reviewed ? <Tag color="green">Read</Tag> : <Tag color="gold">Unread</Tag>}
+                        {item.alert_summary?.total ? <Tag color="red">Alert evidence</Tag> : null}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             </div>
           ) : (
@@ -418,14 +528,16 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
               />
             )}
             <div className="text-sm text-text-muted">
-              {loadingRuns || loadingQueue || (selectedRunId != null && !queueLoaded)
-                ? t("watchlists:reports.builder.loadingQueue", "Loading queued updates")
-                : t("watchlists:reports.builder.queuedCount", "{{count}} queued updates", { count: queuedItems.length })}
+              {queueFailed
+                ? t("watchlists:reports.builder.queueUnavailable", "Queued updates unavailable")
+                : loadingRuns || loadingQueue || (selectedRunId != null && !queueLoaded)
+                  ? t("watchlists:reports.builder.loadingQueue", "Loading queued updates")
+                  : t("watchlists:reports.builder.queuedCount", "{{count}} queued updates", { count: includedQueuedItems.length })}
             </div>
             <div className="text-sm text-text-muted">
               {t("watchlists:reports.builder.sourceCount", "{{count}} sources", { count: sourceCount })}
             </div>
-            {preflightWarnings.length > 0 ? (
+            {queueFailed ? null : preflightWarnings.length > 0 ? (
               <div className="space-y-2">
                 {preflightWarnings.map((warning) => (
                   <Alert
