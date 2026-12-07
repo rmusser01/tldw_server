@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import tempfile
 import zipfile
 from dataclasses import dataclass
@@ -32,11 +33,12 @@ from datetime import datetime, timedelta, timezone
 from graphlib import TopologicalSorter
 from pathlib import Path, PurePosixPath
 from collections.abc import Callable
-from typing import Any
+from typing import Any, TextIO
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import aiofiles
 import aiofiles.os
+import yaml
 from loguru import logger
 
 from tldw_Server_API.app.core.config import ACTUAL_PROJECT_ROOT, load_comprehensive_config, settings as core_settings
@@ -50,6 +52,7 @@ from ..DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
 )
+from ..DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from ..DB_Management.db_path_utils import DatabasePaths
 from ..Notes.organization_capture import active_coordinator, capture_note_upsert, stable_note_id
 from ..Templating.template_renderer import (
@@ -81,6 +84,7 @@ from .chatbook_models import (
     ImportStatus,
     ImportStatusData,
     coerce_chatbook_export_version,
+    evaluation_continuation_cursors,
 )
 from .chatbook_account_inventory import ACCOUNT_DATA_INVENTORY
 from .chatbook_format_v1_1 import (
@@ -285,6 +289,20 @@ def _build_import_result(
         logger.debug("Import failed: No items were successfully imported or skipped")
         return False, "No items were imported", sync_result
 
+
+
+def _read_note_markdown(stream: TextIO) -> tuple[str | None, str]:
+    """Read a fenced YAML header and preserve the note's own Markdown and line endings."""
+    if stream.readline().rstrip(" \t\r\n") == "---":
+        header = []
+        for line in stream:
+            if line.rstrip(" \t\r\n") == "---":
+                # The exporter writes one blank line after the closing fence.
+                newline = line[len(line.rstrip("\r\n")):]
+                return "".join(header), stream.read().removeprefix(newline)
+            header.append(line)
+    stream.seek(0)
+    return None, stream.read()
 
 
 class ChatbookService:
@@ -2298,6 +2316,13 @@ class ChatbookService:
         work_dir: Path | None = None
         output_path: Path | None = None
         try:
+            pages = evaluation_continuation_cursors(continuations)
+            if not pages:
+                return False, "No continuation tokens provided", None
+            evals_db = self._get_evaluations_db()
+            if evals_db is None:
+                raise ExportError("Evaluations database unavailable for continuation")
+
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             work_dir = await self._new_work_dir("continue", timestamp)
 
@@ -2321,9 +2346,6 @@ class ChatbookService:
                 metadata={"continues_export_id": export_id},
             )
             manifest.binary_limits = self._get_binary_limits_bytes()
-            content = ChatbookContent()
-
-            evals_db = self._get_evaluations_db()
 
             raw_max_rows = os.getenv("CHATBOOKS_EVAL_EXPORT_MAX_ROWS", "200")
             try:
@@ -2334,61 +2356,51 @@ class ChatbookService:
             eval_dir = work_dir / "content" / "evaluations"
             eval_dir.mkdir(parents=True, exist_ok=True)
 
-            for token in continuations:
-                eval_id = token.get("evaluation_id")
-                after = token.get("continuation_token")
-                if not eval_id or not after:
-                    logger.debug(f"Skipping invalid continuation token: {token}")
-                    continue
-                if evals_db is None:
-                    self._note_todo("Continuation requires EvaluationsDatabase; skipping.")
-                    continue
+            for page_number, (eval_id, after) in enumerate(pages.items(), start=1):
+                runs, has_more = evals_db.list_runs(
+                    eval_id=eval_id, limit=max_rows,
+                    after=after, return_has_more=True
+                )
+                runs_payload = [self._normalize_evaluation_run(run) for run in runs]
 
-                try:
-                    runs, has_more = evals_db.list_runs(
-                        eval_id=str(eval_id), limit=max_rows,
-                        after=str(after), return_has_more=True
-                    )
-                    runs_payload = [self._normalize_evaluation_run(run) for run in runs]
+                eval_data: dict[str, Any] = {
+                    "evaluation_id": eval_id,
+                    "continued_from": after,
+                    "runs": runs_payload,
+                }
 
-                    eval_data: dict[str, Any] = {
-                        "evaluation_id": str(eval_id),
-                        "continued_from": str(after),
-                        "runs": runs_payload,
-                    }
+                if has_more:
+                    eval_data["truncated"] = True
+                    eval_data["max_rows"] = max_rows
+                    truncation = manifest.truncation.setdefault("evaluations", {})
+                    truncation["truncated"] = True
+                    truncation["max_rows"] = max_rows
+                    truncation["exported_count"] = truncation.get("exported_count", 0) + len(runs_payload)
+                    if runs_payload:
+                        last_run_id = runs_payload[-1].get("id")
+                        if last_run_id:
+                            new_continuations = truncation.setdefault("continuations", [])
+                            new_continuations.append({
+                                "evaluation_id": eval_id,
+                                "run_id": str(last_run_id),
+                                "continuation_token": str(last_run_id)
+                            })
 
-                    if has_more:
-                        eval_data["truncated"] = True
-                        eval_data["max_rows"] = max_rows
-                        truncation = manifest.truncation.setdefault("evaluations", {})
-                        truncation["truncated"] = True
-                        truncation["max_rows"] = max_rows
-                        truncation["exported_count"] = truncation.get("exported_count", 0) + len(runs_payload)
-                        if runs_payload:
-                            last_run_id = runs_payload[-1].get("id")
-                            if last_run_id:
-                                new_continuations = truncation.setdefault("continuations", [])
-                                new_continuations.append({
-                                    "evaluation_id": str(eval_id),
-                                    "run_id": str(last_run_id),
-                                    "continuation_token": str(last_run_id)
-                                })
+                safe_eval_id = self._safe_path_component(eval_id, fallback="evaluation")
+                eval_file = eval_dir / f"evaluation_{safe_eval_id}_cont.json"
+                if eval_file.exists():
+                    # Distinct IDs may sanitize to the same filename on this filesystem.
+                    eval_file = eval_dir / f"evaluation_{page_number}.json"
+                with eval_file.open("x", encoding="utf-8") as ef:
+                    json.dump(eval_data, ef, indent=2, ensure_ascii=False)
+                manifest.content_items.append(ContentItem(
+                    id=eval_id,
+                    type=ContentType.EVALUATION,
+                    title=f"Evaluation {eval_id} (continuation)",
+                    file_path=f"content/evaluations/{eval_file.name}"
+                ))
 
-                    safe_eval_id = self._safe_path_component(eval_id, fallback="evaluation")
-                    eval_file = eval_dir / f"evaluation_{safe_eval_id}_cont.json"
-                    with open(eval_file, "w", encoding="utf-8") as ef:
-                        json.dump(eval_data, ef, indent=2, ensure_ascii=False)
-                    content.evaluations[str(eval_id)] = eval_data
-                    manifest.content_items.append(ContentItem(
-                        id=str(eval_id),
-                        type=ContentType.EVALUATION,
-                        title=f"Evaluation {eval_id} (continuation)",
-                        file_path=f"content/evaluations/{eval_file.name}"
-                    ))
-                except _CHATBOOK_NONCRITICAL_EXCEPTIONS as exc:
-                    logger.debug(f"Failed to continue evaluation {eval_id}: {exc}")
-
-            manifest.total_evaluations = len(content.evaluations)
+            manifest.total_evaluations = len(manifest.content_items)
 
             # Write manifest
             manifest_path = work_dir / "manifest.json"
@@ -2406,7 +2418,7 @@ class ChatbookService:
 
             return True, "Continuation chatbook created successfully", str(output_path)
 
-        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
+        except (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, sqlite3.Error, BackendDatabaseError) as e:
             logger.error(f"Error creating continuation chatbook: {e}")
             if output_path and output_path.exists():
                 try:
@@ -3115,6 +3127,7 @@ class ChatbookService:
                     "file_token": file_token,
                     "source_format": source_format_value,
                     "selected_openwebui_user_id": selected_openwebui_user_id,
+                    "selection_mode": "all" if content_selections is None else "allowlist",
                     "content_selections": (
                         None
                         if content_selections is None
@@ -6351,21 +6364,6 @@ class ChatbookService:
         notes_dir.mkdir(parents=True, exist_ok=True)
         template_settings = self._resolve_template_settings(manifest)
 
-        def _yaml_scalar(value: Any) -> str:
-            """Render a safe YAML scalar for frontmatter."""
-            text = "" if value is None else str(value)
-            needs_quote = False
-            if text.strip() != text:
-                needs_quote = True
-            if any(ch in text for ch in ['\n', '\r', ':', '#', '{', '}', '[', ']', ',', '&', '*', '!', '|', '>', '%', '@', '`']):
-                needs_quote = True
-            if text.startswith(("-", "?", " ")):
-                needs_quote = True
-            if needs_quote:
-                escaped = text.replace("\\", "\\\\").replace('"', '\\"')
-                return f"\"{escaped}\""
-            return text
-
         for note_id in note_ids:
             try:
                 # Get note
@@ -6402,11 +6400,12 @@ class ChatbookService:
                     # Write frontmatter
                     f.write("---\n")
                     f.write(f"id: {note['id']}\n")
-                    f.write(f"title: {_yaml_scalar(note_data['title'])}\n")
                     f.write(f"created_at: {note_data['created_at']}\n")
+                    strings = {"title": "" if note_data["title"] is None else str(note_data["title"])}
                     for field in ("conversation_id", "message_id"):
                         if note_data[field] is not None:
-                            f.write(f"{field}: {_yaml_scalar(note_data[field])}\n")
+                            strings[field] = str(note_data[field])
+                    yaml.safe_dump(strings, f, sort_keys=False)
                     f.write("---\n\n")
                     f.write(str(note_data['content']))
 
@@ -6434,6 +6433,7 @@ class ChatbookService:
         """Collect character cards for export."""
         chars_dir = work_dir / "content" / "characters"
         chars_dir.mkdir(parents=True, exist_ok=True)
+        member_limit, _ = self._get_archive_limits()
 
         for char_id in character_ids:
             try:
@@ -6447,14 +6447,17 @@ class ChatbookService:
                 if image is not None:
                     if not isinstance(image, (bytes, bytearray, memoryview)):
                         raise ExportError("Unsupported character image representation")
+                    if 4 * ((memoryview(image).nbytes + 2) // 3) > member_limit:
+                        raise ExportError("Encoded character portrait exceeds the archive file size limit")
                     char["image"] = base64.b64encode(bytes(image)).decode("ascii")
                     char["image_encoding"] = "base64"
-                serialized = json.dumps(char, indent=2, ensure_ascii=False)
+                serialized = json.dumps(char, indent=2, ensure_ascii=False).encode("utf-8")
+                if len(serialized) > member_limit:
+                    raise ExportError("Character record exceeds the archive file size limit")
 
                 # Write character file
                 char_file = chars_dir / f"character_{char_id}.json"
-                with open(char_file, 'w', encoding='utf-8') as f:
-                    f.write(serialized)
+                char_file.write_bytes(serialized)
 
                 # Add to content
                 content.characters[char_id] = char
@@ -6869,10 +6872,25 @@ class ChatbookService:
                             new_message_id = self.db.add_message(msg_dict)
                             if not new_message_id:
                                 raise ValidationError("Message could not be imported")
+                            # Native archives always include an empty citations list on plain messages.
+                            rag_context = {
+                                key: msg[field]
+                                for field, key in (
+                                    ("citations", "retrieved_documents"),
+                                    ("formal_citations", "citations"),
+                                    ("rag_settings", "settings_snapshot"),
+                                    ("rag_generated_answer", "generated_answer"),
+                                    ("rag_search_query", "search_query"),
+                                )
+                                if msg.get(field)
+                            }
+                            if rag_context and not self.db.message_store.set_message_rag_context(
+                                new_message_id, rag_context
+                            ):
+                                raise ValidationError("Message RAG context could not be imported")
                             if msg.get("id") is not None:
                                 imported_messages[str(msg["id"])] = new_message_id
 
-                        status.successful_items += 1
                     else:
                         # If add failed, it might be a duplicate not caught by search
                         # Count as skipped if we're in skip mode
@@ -6882,6 +6900,7 @@ class ChatbookService:
                             status.failed_items += 1
 
                 if new_conv_id:
+                    status.successful_items += 1
                     if conversation_id_map is not None:
                         conversation_id_map[str(conv_id)] = new_conv_id
                     if message_id_map is not None:
@@ -6953,33 +6972,26 @@ class ChatbookService:
                     status.warnings.append(f"Note file not found: {note_path}")
                     continue
 
-                # Parse markdown with frontmatter
-                with open(note_file, encoding='utf-8', newline='') as f:
-                    content = f.read()
-
-                # Extract frontmatter
-                note_content = content
+                with open(note_file, encoding="utf-8", newline="") as f:
+                    frontmatter, note_content = _read_note_markdown(f)
                 note_title = f"Imported Note {note_id}"
                 parsed = {}
-
-                if content.startswith('---'):
-                    parts = content.split('---', 2)
-                    if len(parts) >= 3:
-                        # Parse frontmatter for title
-                        frontmatter = parts[1].strip()
-                        try:
-                            import yaml  # type: ignore
-                            parsed = yaml.safe_load(frontmatter) if frontmatter else {}
-                            if isinstance(parsed, dict) and parsed.get('title') is not None:
-                                note_title = str(parsed.get('title'))
-                            else:
-                                note_title = _extract_title_frontmatter(frontmatter, note_title)
-                        except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
-                            note_title = _extract_title_frontmatter(frontmatter, note_title)
-                        body = parts[2]
-                        newline = "\r\n" if body.startswith("\r\n") else "\n"
-                        separator = newline * 2 if body.startswith(newline * 2) else newline
-                        note_content = body.removeprefix(separator)
+                if frontmatter:
+                    try:
+                        header = yaml.compose(frontmatter, Loader=yaml.SafeLoader)
+                    except yaml.YAMLError:
+                        header = None
+                    if isinstance(header, yaml.MappingNode):
+                        # Titles and link IDs are text, even when an older exporter left them unquoted.
+                        parsed = {
+                            key.value: value.value for key, value in header.value
+                            if isinstance(key, yaml.ScalarNode) and isinstance(value, yaml.ScalarNode)
+                            and (key.value == "title" or value.tag != "tag:yaml.org,2002:null")
+                        }
+                    if "title" in parsed:
+                        note_title = parsed["title"] or note_title
+                    else:
+                        note_title = _extract_title_frontmatter(frontmatter, note_title)
 
                 note_title = self._render_chatbook_text(
                     note_title,
@@ -7005,8 +7017,8 @@ class ChatbookService:
                 elif existing and conflict_resolution == ConflictResolution.RENAME:
                     note_title = self._generate_unique_name(note_title, "note")
 
-                source_conversation = parsed.get("conversation_id") if isinstance(parsed, dict) else None
-                source_message = parsed.get("message_id") if isinstance(parsed, dict) else None
+                source_conversation = parsed.get("conversation_id")
+                source_message = parsed.get("message_id")
                 conversation_id = self._resolve_import_conversation_id(source_conversation, conversation_id_map, status)
                 message_id = None
                 if source_message is not None:

@@ -16,7 +16,8 @@ import sqlite3
 import threading
 import uuid
 from collections import Counter
-from contextlib import contextmanager, suppress
+from collections.abc import Iterator
+from contextlib import ExitStack, closing, contextmanager, suppress
 from datetime import datetime, timezone
 from typing import Any, Literal, NotRequired, Optional, TypedDict
 
@@ -27,6 +28,7 @@ from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import (
     EmbeddingsABTestConfig,
 )
 from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
+    EMBEDDING_APPLY_AUDIT_KEY,
     ConfidenceSummary,
     RecommendationSlot,
     RecipeRunRecord,
@@ -42,6 +44,9 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError,
     QueryResult,
 )
+from tldw_Server_API.app.core.DB_Management.backends.pg_rls_policies import (
+    build_owned_ephemeral_collections_rls_sql,
+)
 from tldw_Server_API.app.core.DB_Management.backends.query_utils import (
     prepare_backend_many_statement,
     prepare_backend_statement,
@@ -50,6 +55,7 @@ from tldw_Server_API.app.core.DB_Management.content_backend import (
     backend_target_key,
     get_content_backend,
 )
+from tldw_Server_API.app.core.Evaluations.recipe_evidence import compact_recipe_metadata, expand_recipe_metadata
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 
 _EVAL_DB_NONCRITICAL_EXCEPTIONS = (
@@ -766,7 +772,10 @@ class EvaluationsDatabase:
         """Provision PostgreSQL tables and indexes to mirror SQLite schema."""
         if self.backend is None:
             raise RuntimeError("Evaluations backend is not configured")
-        ddl = """
+        with self.backend.transaction() as conn:
+            self.create_postgres_schema(self.backend, conn)
+
+    _POSTGRES_SCHEMA_DDL = """
         CREATE TABLE IF NOT EXISTS evaluations (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
@@ -869,9 +878,9 @@ class EvaluationsDatabase:
             evaluation_id TEXT UNIQUE,
             name TEXT NOT NULL,
             evaluation_type TEXT NOT NULL,
-            input_data JSONB NOT NULL,
+            input_data JSONB,
             results JSONB,
-            status TEXT NOT NULL DEFAULT 'completed',
+            status TEXT DEFAULT 'completed',
             user_id TEXT,
             metadata JSONB,
             embedding_provider TEXT,
@@ -879,6 +888,51 @@ class EvaluationsDatabase:
             created_at TIMESTAMPTZ DEFAULT NOW(),
             completed_at TIMESTAMPTZ,
             eval_spec JSONB
+        );
+        -- Upgrade existing unified tables as well as newly created ones. SQLite v5
+        -- allows null inputs/status and stores a separate internal ID for chains.
+        ALTER TABLE evaluations_unified
+            ALTER COLUMN input_data DROP NOT NULL,
+            ALTER COLUMN status DROP NOT NULL,
+            ADD COLUMN IF NOT EXISTS description TEXT,
+            ADD COLUMN IF NOT EXISTS error_message TEXT,
+            ADD COLUMN IF NOT EXISTS progress DOUBLE PRECISION DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS created_by TEXT,
+            ADD COLUMN IF NOT EXISTS api_key_hash TEXT,
+            ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW(),
+            ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS dataset_id TEXT REFERENCES datasets(id),
+            ADD COLUMN IF NOT EXISTS run_id TEXT,
+            ADD COLUMN IF NOT EXISTS parent_evaluation_id TEXT CONSTRAINT unified_parent_fk
+                REFERENCES evaluations_unified(id) DEFERRABLE INITIALLY IMMEDIATE,
+            ADD COLUMN IF NOT EXISTS target_model TEXT,
+            ADD COLUMN IF NOT EXISTS evaluator_model TEXT,
+            ADD COLUMN IF NOT EXISTS token_count INTEGER DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS estimated_cost DOUBLE PRECISION DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS processing_time_seconds DOUBLE PRECISION,
+            ADD COLUMN IF NOT EXISTS webhook_url TEXT,
+            ADD COLUMN IF NOT EXISTS webhook_secret TEXT,
+            ADD COLUMN IF NOT EXISTS webhook_events JSONB,
+            ADD COLUMN IF NOT EXISTS rate_limit_tier TEXT DEFAULT 'free',
+            ADD COLUMN IF NOT EXISTS tags JSONB,
+            ADD COLUMN IF NOT EXISTS version INTEGER DEFAULT 1;
+
+        CREATE TABLE IF NOT EXISTS user_rate_limits (
+            user_id TEXT PRIMARY KEY,
+            tier TEXT NOT NULL DEFAULT 'free',
+            evaluations_per_minute INTEGER DEFAULT 10,
+            batch_evaluations_per_minute INTEGER DEFAULT 2,
+            evaluations_per_day INTEGER DEFAULT 100,
+            total_tokens_per_day INTEGER DEFAULT 100000,
+            burst_size INTEGER DEFAULT 5,
+            max_cost_per_day DOUBLE PRECISION DEFAULT 10,
+            max_cost_per_month DOUBLE PRECISION DEFAULT 100,
+            custom_limits JSONB,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW(),
+            expires_at TIMESTAMPTZ,
+            notes TEXT
         );
         CREATE TABLE IF NOT EXISTS internal_evaluations (
             evaluation_id TEXT PRIMARY KEY,
@@ -908,6 +962,28 @@ class EvaluationsDatabase:
             created_at TIMESTAMPTZ DEFAULT NOW(),
             deleted_at TIMESTAMPTZ
         );
+        -- Legacy rows remain readable through the creating run and evaluation.
+        CREATE TABLE IF NOT EXISTS owned_ephemeral_collections (
+            user_id TEXT NOT NULL,
+            collection_name TEXT NOT NULL,
+            namespace TEXT,
+            run_id TEXT,
+            ttl_seconds INTEGER DEFAULT 86400,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            deleted_at TIMESTAMPTZ,
+            PRIMARY KEY (user_id, collection_name)
+        );
+        -- Earlier runners indexed under the fixed user regardless of the definition creator.
+        -- Only owner-aware runners produced the RAG result and evaluation provenance below.
+        CREATE OR REPLACE VIEW verified_legacy_ephemeral_collections AS
+            SELECT c.collection_name, c.created_at, c.ttl_seconds, c.deleted_at, e.created_by AS user_id
+            FROM ephemeral_collections c
+            JOIN evaluation_runs r ON r.id=c.run_id
+            JOIN evaluations e ON e.id=r.eval_id
+            WHERE r.status='completed' AND jsonb_typeof(r.results->'by_config')='array'
+                AND r.results->'provenance'->>'evaluation_id'=e.id
+                AND r.results->'provenance'->>'evaluation_type'='model_graded'
+                AND e.created_by IS NOT NULL;
         CREATE TABLE IF NOT EXISTS webhook_registrations (
             id BIGSERIAL PRIMARY KEY,
             user_id TEXT NOT NULL,
@@ -926,6 +1002,29 @@ class EvaluationsDatabase:
             updated_at TIMESTAMPTZ DEFAULT NOW(),
             webhook_id TEXT
         );
+        ALTER TABLE webhook_registrations ADD COLUMN IF NOT EXISTS webhook_id TEXT;
+        CREATE TABLE IF NOT EXISTS webhook_deliveries (
+            id BIGSERIAL PRIMARY KEY,
+            webhook_id BIGINT NOT NULL REFERENCES webhook_registrations(id),
+            -- The webhook manager can deliver events for runs outside the unified table.
+            evaluation_id TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            signature TEXT NOT NULL,
+            status_code INTEGER,
+            response_body TEXT,
+            response_time_ms INTEGER,
+            delivered BOOLEAN DEFAULT FALSE,
+            retry_count INTEGER DEFAULT 0,
+            error_message TEXT,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            delivered_at TIMESTAMPTZ,
+            next_retry_at TIMESTAMPTZ
+        );
+        CREATE INDEX IF NOT EXISTS idx_unified_eval_parent ON evaluations_unified(parent_evaluation_id);
+        CREATE INDEX IF NOT EXISTS idx_delivery_webhook ON webhook_deliveries(webhook_id);
+        CREATE INDEX IF NOT EXISTS idx_delivery_eval ON webhook_deliveries(evaluation_id);
+        CREATE INDEX IF NOT EXISTS idx_delivery_retry ON webhook_deliveries(next_retry_at);
         CREATE TABLE IF NOT EXISTS embedding_abtests (
             test_id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
@@ -1016,8 +1115,16 @@ class EvaluationsDatabase:
             PRIMARY KEY(user_id, entity_type, idempotency_key)
         );
         """
-        with self.backend.transaction() as conn:
-            self.backend.create_tables(ddl, connection=conn)
+
+    @staticmethod
+    def create_postgres_schema(backend: DatabaseBackend, connection: Any) -> None:
+        """Create or upgrade evaluation-owned tables in the caller's transaction."""
+        schema = (
+            EvaluationsDatabase._POSTGRES_SCHEMA_DDL
+            + "\n"
+            + "\n".join(build_owned_ephemeral_collections_rls_sql())
+        )
+        backend.create_tables(schema, connection=connection)
 
     def _apply_migrations(self):
         """Apply database migrations including the unified schema."""
@@ -1441,33 +1548,64 @@ class EvaluationsDatabase:
                 stats_json=stats_json,
                 metadata_json=metadata_json,
             )
-        arm_id = f"arm_{test_id}_{arm_index}"
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                INSERT INTO embedding_abtest_arms (arm_id, test_id, arm_index, provider, model_id, dimensions,
-                    collection_hash, pipeline_hash, collection_name, status, stats_json, metadata_json)
-                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(arm_id) DO UPDATE SET
-                    provider=excluded.provider,
-                    model_id=excluded.model_id,
-                    dimensions=excluded.dimensions,
-                    collection_hash=excluded.collection_hash,
-                    pipeline_hash=excluded.pipeline_hash,
-                    collection_name=excluded.collection_name,
-                    status=excluded.status,
-                    stats_json=excluded.stats_json,
-                    metadata_json=excluded.metadata_json
-                """,
-                (
-                    arm_id, test_id, arm_index, provider, model_id, dimensions,
-                    collection_hash, pipeline_hash, collection_name, status,
-                    json.dumps(stats_json) if stats_json else None,
-                    json.dumps(metadata_json) if metadata_json else None,
-                )
+            arm_id = self._write_abtest_arm(
+                conn, test_id, arm_index, provider, model_id, dimensions, collection_hash,
+                pipeline_hash, collection_name, status, stats_json, metadata_json,
             )
             conn.commit()
+        return arm_id
+
+    @staticmethod
+    def _write_abtest_arm(
+        conn,
+        test_id: str,
+        arm_index: int,
+        provider: str,
+        model_id: str,
+        dimensions: int | None,
+        collection_hash: str | None,
+        pipeline_hash: str | None,
+        collection_name: str | None,
+        status: str,
+        stats_json: dict[str, Any] | None = None,
+        metadata_json: dict[str, Any] | None = None,
+    ) -> str:
+        """Write one arm on the transaction already selected by its caller."""
+        arm_id = f"arm_{test_id}_{arm_index}"
+        written = conn.execute(
+            """
+            INSERT INTO embedding_abtest_arms (arm_id, test_id, arm_index, provider, model_id, dimensions,
+                collection_hash, pipeline_hash, collection_name, status, stats_json, metadata_json)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(arm_id) DO UPDATE SET
+                provider=excluded.provider,
+                model_id=excluded.model_id,
+                dimensions=excluded.dimensions,
+                collection_hash=excluded.collection_hash,
+                pipeline_hash=excluded.pipeline_hash,
+                collection_name=excluded.collection_name,
+                status=excluded.status,
+                stats_json=excluded.stats_json,
+                metadata_json=excluded.metadata_json
+            """,
+            (
+                arm_id,
+                test_id,
+                arm_index,
+                provider,
+                model_id,
+                dimensions,
+                collection_hash,
+                pipeline_hash,
+                collection_name,
+                status,
+                json.dumps(stats_json) if stats_json is not None else None,
+                json.dumps(metadata_json) if metadata_json is not None else None,
+            ),
+        )
+        if written.rowcount != 1:
+            raise DatabaseError("A/B arm reference was not written")
         return arm_id
 
     @contextmanager
@@ -1488,6 +1626,76 @@ class EvaluationsDatabase:
                     )
                     yield conn
 
+    def claim_reusable_abtest_arm(
+        self,
+        *,
+        test_id: str,
+        arm_index: int,
+        candidate: dict[str, Any],
+        owner: str | None,
+        collection_hash: str,
+        pipeline_hash: str,
+        dimensions: int | None,
+        collection_exists: collections.abc.Callable[[str], bool],
+        remove_collection: collections.abc.Callable[[str], bool],
+    ) -> str | None:
+        """Confirm a donor and its bytes under the same lock that governs their release."""
+        arm_id = f"arm_{test_id}_{arm_index}"
+        with self._abtest_collection_transaction(owner) as conn:
+            donor = conn.execute(
+                """
+                SELECT a.* FROM embedding_abtest_arms a
+                JOIN embedding_abtests src ON src.test_id = a.test_id
+                JOIN embedding_abtests dst ON dst.test_id = ?
+                WHERE a.arm_id = ? AND a.collection_name = ? AND a.collection_hash = ?
+                  AND a.status = 'ready' AND COALESCE(src.created_by, '') = COALESCE(dst.created_by, '')
+                  AND COALESCE(dst.created_by, '') = ?
+                """,
+                (test_id, candidate["arm_id"], candidate["collection_name"], collection_hash, owner or ""),
+            ).fetchone()
+            if not donor or not collection_exists(donor["collection_name"]):
+                return None
+            if donor["arm_id"] == arm_id:
+                conn.execute(
+                    "UPDATE embedding_abtest_arms SET pipeline_hash = ? WHERE arm_id = ?", (pipeline_hash, arm_id)
+                )
+                return arm_id
+
+            previous = self._abtest_arm_attachment(conn, arm_id)
+            original = self._json_maybe(donor["metadata_json"])
+            original = original if isinstance(original, dict) else {}
+            borrower = dict(original, shared_collection=True, shared_origin_test_id=donor["test_id"])
+            prior = original.get("shared_with")
+            shared_with = {value for value in prior if isinstance(value, str)} if isinstance(prior, list) else set()
+            shared_with.add(test_id)
+            original = dict(original, shared_collection=True, shared_with=sorted(shared_with))
+            conn.execute(
+                "UPDATE embedding_abtest_arms SET metadata_json = ? WHERE arm_id = ?",
+                (json.dumps(original), donor["arm_id"]),
+            )
+            self._write_abtest_arm(
+                conn,
+                test_id,
+                arm_index,
+                donor["provider"],
+                donor["model_id"],
+                donor["dimensions"] or dimensions,
+                collection_hash,
+                pipeline_hash,
+                donor["collection_name"],
+                "ready",
+                self._json_maybe(donor["stats_json"]),
+                borrower,
+            )
+            self._release_replaced_abtest_collection(conn, previous, arm_id, donor["collection_name"], owner, remove_collection)
+            return arm_id
+
+    @staticmethod
+    def _abtest_arm_attachment(conn, arm_id: str):
+        return conn.execute(
+            "SELECT status, collection_name FROM embedding_abtest_arms WHERE arm_id = ?", (arm_id,)
+        ).fetchone()
+
     def _other_abtest_collection_ref(self, conn, name: str, arm_id: str, owner: str | None) -> bool:
         query = """SELECT 1 FROM embedding_abtest_arms a JOIN embedding_abtests t ON t.test_id = a.test_id
                    WHERE a.collection_name = ? AND a.arm_id <> ?"""
@@ -1497,6 +1705,79 @@ class EvaluationsDatabase:
         else:
             query += " AND COALESCE(t.created_by, '') = ''"
         return conn.execute(query, params).fetchone() is not None
+
+    def _release_replaced_abtest_collection(self, conn, previous, arm_id, replacement, owner, remove_collection):
+        """Remove old bytes only after the replacement write has succeeded."""
+        name = previous["collection_name"] if previous else None
+        if name and name != replacement and not self._other_abtest_collection_ref(conn, name, arm_id, owner):
+            remove_collection(name)
+
+    def start_abtest_arm_build(
+        self,
+        *,
+        test_id: str,
+        arm_index: int,
+        owner: str | None,
+        collection_name: str,
+        provider: str,
+        model_id: str,
+        dimensions: int | None,
+        collection_hash: str,
+        pipeline_hash: str,
+        remove_collection: collections.abc.Callable[[str], bool],
+    ) -> tuple[str, str]:
+        """Reserve a build generation before writing vectors, preserving any borrowers."""
+        arm_id = f"arm_{test_id}_{arm_index}"
+        with self._abtest_collection_transaction(owner) as conn:
+            previous = self._abtest_arm_attachment(conn, arm_id)
+            if (previous and previous["status"] != "pending") or self._other_abtest_collection_ref(
+                conn, collection_name, arm_id, owner
+            ):
+                collection_name = f"{collection_name}_{uuid.uuid4().hex}"
+            self._write_abtest_arm(
+                conn,
+                test_id,
+                arm_index,
+                provider,
+                model_id,
+                dimensions,
+                collection_hash,
+                pipeline_hash,
+                collection_name,
+                "building",
+            )
+            self._release_replaced_abtest_collection(conn, previous, arm_id, collection_name, owner, remove_collection)
+        return arm_id, collection_name
+
+    def finish_abtest_arm_build(
+        self,
+        *,
+        arm_id: str,
+        owner: str | None,
+        collection_name: str,
+        status: str,
+        dimensions: int | None,
+        stats: dict[str, Any],
+        metadata: dict[str, Any] | None = None,
+        publish: collections.abc.Callable[[], None] | None = None,
+    ) -> bool:
+        """Publish bytes and readiness only while this build still owns its reservation."""
+        with self._abtest_collection_transaction(owner) as conn:
+            updated = conn.execute(
+                """UPDATE embedding_abtest_arms SET status = ?, dimensions = ?, stats_json = ?, metadata_json = ?
+                   WHERE arm_id = ? AND collection_name = ? AND status = 'building'""",
+                (
+                    status,
+                    dimensions,
+                    json.dumps(stats),
+                    json.dumps(metadata) if metadata else None,
+                    arm_id,
+                    collection_name,
+                ),
+            ).rowcount
+            if updated and publish is not None:
+                publish()
+            return bool(updated)
 
     def _abtest_collection_owner(self, test_id: str, created_by: str | None):
         with self.get_connection() as conn:
@@ -1765,6 +2046,35 @@ class EvaluationsDatabase:
             else:
                 cursor.execute("SELECT * FROM embedding_abtest_queries WHERE test_id = ?", (test_id,))
             return [dict(r) for r in cursor.fetchall()]
+
+    def iter_abtest_recipe_result_pages(
+        self, test_id: str, *, created_by: Optional[str] = None,
+    ) -> Iterator[list[dict[str, Any]]]:
+        """Read a finished test's report evidence in stable, bounded pages."""
+        page_size = 1000
+        if self._abtest_store:
+            owner_ids = self._user_id_variants(created_by) if created_by is not None else None
+            yield from self._abtest_store.iter_abtest_recipe_result_pages(test_id, owner_ids, page_size)
+            return
+        query, params = self._append_user_filter(
+            "SELECT r.arm_id, r.query_id, r.ranked_ids, r.metrics_json, r.latency_ms "
+            "FROM embedding_abtest_results r JOIN embedding_abtests t ON t.test_id = r.test_id "
+            "WHERE r.test_id = ?", [test_id], "t.created_by", created_by,
+        )
+        query += " ORDER BY r.created_at, r.result_id"
+        with ExitStack() as resources:
+            if self.backend_type == BackendType.POSTGRESQL:
+                # The generic PG execution adapter buffers a full result. A named
+                # cursor fetches this one statement's snapshot in bounded batches.
+                connection = resources.enter_context(self.backend.transaction())
+                cursor = resources.enter_context(connection.cursor(name="recipe_result_evidence"))
+                query, params = self._prepare_backend_statement(query, params)
+            else:
+                connection = resources.enter_context(self.get_connection())
+                cursor = resources.enter_context(closing(connection.cursor()))
+            cursor.execute(query, params)
+            while rows := cursor.fetchmany(page_size):
+                yield [dict(row) for row in rows]
 
     def list_abtest_results(self, test_id: str, limit: int = 100, offset: int = 0, *, created_by: Optional[str] = None) -> tuple[list[dict[str, Any]], int]:
         if self._abtest_store:
@@ -2427,6 +2737,51 @@ class EvaluationsDatabase:
 
     # ============= Recipe Run CRUD Operations =============
 
+    def record_embedding_apply_audit(
+        self,
+        run_id: str,
+        audit: dict[str, Any],
+        *,
+        owner_user_id: str,
+        allow_legacy_unowned: bool,
+    ) -> bool:
+        """Replace the audit field only while the stored recipe run belongs to the caller."""
+        owner = (owner_user_id or "").strip()
+        if not owner:
+            return False
+        if self.backend_type == BackendType.POSTGRESQL:
+            update = """COALESCE(NULLIF(metadata_json, 'null'::jsonb), '{}'::jsonb)
+                        || jsonb_build_object(?::text, ?::jsonb)"""
+            valid_owner_type = "jsonb_typeof(metadata_json -> 'owner_user_id') IN ('string', 'number')"
+            stored_owner = "trim(metadata_json ->> 'owner_user_id')"
+            key = EMBEDDING_APPLY_AUDIT_KEY
+        else:
+            update = "json_set(COALESCE(NULLIF(metadata_json, 'null'), '{}'), ?, json(?))"
+            valid_owner_type = "json_type(metadata_json, '$.owner_user_id') IN ('text', 'integer', 'real')"
+            stored_owner = "trim(CAST(json_extract(metadata_json, '$.owner_user_id') AS TEXT))"
+            key = f"$.{EMBEDDING_APPLY_AUDIT_KEY}"
+
+        sql = """
+            UPDATE evaluation_recipe_runs
+            SET metadata_json = {update}, updated_at = CURRENT_TIMESTAMP
+            WHERE run_id = ?
+              AND (({valid_owner_type} AND {stored_owner} = ?)
+                   OR (? AND NULLIF({stored_owner}, '') IS NULL))
+        """
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    sql.format(update=update, stored_owner=stored_owner, valid_owner_type=valid_owner_type),
+                    (key, self._json_dump_mapping(audit), run_id, owner, allow_legacy_unowned),
+                )
+                conn.commit()
+                return cursor.rowcount > 0
+            except Exception:
+                with suppress(_EVAL_DB_NONCRITICAL_EXCEPTIONS):
+                    conn.rollback()
+                raise
+
     def create_recipe_run(
         self,
         *,
@@ -2480,7 +2835,7 @@ class EvaluationsDatabase:
                         dataset_content_hash,
                         self._json_dump_value(confidence_summary),
                         self._json_dump_mapping(recommendation_slots_payload),
-                        self._json_dump_mapping(metadata or {}),
+                        self._json_dump_mapping(compact_recipe_metadata(metadata or {})),
                     ),
                 )
                 if child_run_ids is not None:
@@ -2492,6 +2847,39 @@ class EvaluationsDatabase:
                 raise
 
         return run_id
+
+    def get_approved_retrieval_review(
+        self, action_id: str, sample_id: str, owner: str
+    ) -> dict[str, Any] | None:
+        """Read one owner's explicit approval with its immutable judgment payload."""
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT a.action_id, a.reviewer_id, a.action_payload_json, d.sample_payload_json
+                FROM synthetic_eval_review_actions a
+                JOIN synthetic_eval_draft_samples d ON d.sample_id = a.sample_id
+                WHERE a.action_id = ? AND d.sample_id = ? AND d.created_by = ?
+                  AND a.reviewer_id = ? AND d.recipe_kind = 'rag_retrieval_tuning'
+                  AND d.review_state = 'approved' AND a.resulting_review_state = 'approved'
+                  AND a.action IN ('approve', 'edit_and_approve')
+                  AND a.action_id = (
+                      SELECT latest.action_id FROM synthetic_eval_review_actions latest
+                      WHERE latest.sample_id = d.sample_id
+                      ORDER BY latest.created_at DESC, latest.action_id DESC LIMIT 1
+                  )
+                """,
+                (action_id, sample_id, owner, owner),
+            )
+            row = cursor.fetchone()
+        if row is None:
+            return None
+        return {
+            "action_id": row["action_id"],
+            "reviewer_id": row["reviewer_id"],
+            "action_payload": self._json_maybe(row["action_payload_json"]),
+            "sample_payload": self._json_maybe(row["sample_payload_json"]),
+        }
 
     def get_recipe_run(self, run_id: str) -> RecipeRunRecord | None:
         """Fetch a recipe run by id."""
@@ -2541,29 +2929,31 @@ class EvaluationsDatabase:
             if recommendation_slots is not None
             else None
         )
-        metadata_payload = self._json_dump_mapping(metadata) if metadata is not None else None
+        metadata_payload = self._json_dump_mapping(compact_recipe_metadata(metadata)) if metadata is not None else None
 
+        metadata_update, metadata_params = self._recipe_metadata_replacement(metadata_payload)
+        update_sql = """
+            UPDATE evaluation_recipe_runs
+            SET
+                status = COALESCE(?, status),
+                review_state = COALESCE(?, review_state),
+                confidence_summary_json = COALESCE(?, confidence_summary_json),
+                recommendation_slots_json = COALESCE(?, recommendation_slots_json),
+                metadata_json = COALESCE({metadata_update}, metadata_json),
+                updated_at = CURRENT_TIMESTAMP
+            WHERE run_id = ?
+        """
         with self.get_connection() as conn:
             cursor = conn.cursor()
             try:
                 cursor.execute(
-                    """
-                    UPDATE evaluation_recipe_runs
-                    SET
-                        status = COALESCE(?, status),
-                        review_state = COALESCE(?, review_state),
-                        confidence_summary_json = COALESCE(?, confidence_summary_json),
-                        recommendation_slots_json = COALESCE(?, recommendation_slots_json),
-                        metadata_json = COALESCE(?, metadata_json),
-                        updated_at = CURRENT_TIMESTAMP
-                    WHERE run_id = ?
-                    """,
+                    update_sql.format(metadata_update=metadata_update),
                     (
                         status_value,
                         review_value,
                         confidence_payload,
                         recommendation_payload,
-                        metadata_payload,
+                        *metadata_params,
                         run_id,
                     ),
                 )
@@ -2676,6 +3066,34 @@ class EvaluationsDatabase:
             payload = value
         return json.dumps(payload, sort_keys=True)
 
+    def _recipe_metadata_replacement(
+        self,
+        payload: str | None,
+        fields: tuple[tuple[str, str], ...] = (),
+    ) -> tuple[str, list[str | None]]:
+        """Build one atomic replacement that retains selected typed fields from the stored row."""
+        expression = "?"
+        params = [payload]
+        if payload is None:
+            return expression, params
+        # The dedicated apply writer owns this field even if an unrelated caller
+        # took its metadata copy before the latest audit transition.
+        for key, kind in (*fields, (EMBEDDING_APPLY_AUDIT_KEY, "object")):
+            if self.backend_type == BackendType.POSTGRESQL:
+                expression = f"""({expression})::jsonb || CASE
+                    WHEN jsonb_typeof(metadata_json -> CAST(? AS text)) = ?
+                    THEN jsonb_build_object(CAST(? AS text), metadata_json -> CAST(? AS text))
+                    ELSE '{{}}'::jsonb END"""
+                params.extend((key, kind, key, key))
+            else:
+                # The NULL path leaves the replacement alone when the stored field is absent.
+                stored = "CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{}' END"
+                expression = f"""json_set({expression},
+                    CASE WHEN json_type({stored}, ?) = ? THEN ? END, json_extract({stored}, ?))"""
+                path = f"$.{key}"
+                params.extend((path, kind, path, path))
+        return expression, params
+
     def _json_dump_mapping(self, value: Optional[dict[str, Any]]) -> Optional[str]:
         if value is None:
             return None
@@ -2721,7 +3139,7 @@ class EvaluationsDatabase:
             "child_run_ids": child_run_ids,
             "created_at": self._parse_recipe_datetime(row["created_at"]),
             "updated_at": self._parse_recipe_datetime(row["updated_at"]) if row["updated_at"] else None,
-            "metadata": metadata,
+            "metadata": expand_recipe_metadata(metadata),
         }
         return RecipeRunRecord.model_validate(payload)
 
@@ -3130,11 +3548,11 @@ class EvaluationsDatabase:
     def list_pipeline_presets(self, limit: int = 50, offset: int = 0, *, user_id: Optional[str] = None) -> tuple[list[dict[str, Any]], int]:
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            count_query = "SELECT COUNT(*) FROM pipeline_presets WHERE 1=1"
+            count_query = "SELECT COUNT(*) AS total FROM pipeline_presets WHERE 1=1"
             count_params: list[Any] = []
             count_query, count_params = self._append_user_filter(count_query, count_params, "user_id", user_id)
             cursor.execute(count_query, count_params)
-            total = cursor.fetchone()[0]
+            total = cursor.fetchone()["total"]
             list_query = (
                 "SELECT * FROM pipeline_presets WHERE 1=1"
             )
@@ -3169,49 +3587,87 @@ class EvaluationsDatabase:
     # ============= Ephemeral Collections Operations =============
 
     def register_ephemeral_collection(
-        self, collection_name: str, ttl_seconds: int = 86400, run_id: Optional[str] = None, namespace: Optional[str] = None
+        self, collection_name: str, ttl_seconds: int = 86400,
+        run_id: Optional[str] = None, namespace: Optional[str] = None, *, user_id: Optional[str] = None,
     ) -> bool:
+        """Register the first live TTL and reactivate a previously completed entry."""
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                INSERT OR IGNORE INTO ephemeral_collections (collection_name, ttl_seconds, run_id, namespace)
-                VALUES (?, ?, ?, ?)
-                """,
-                (collection_name, ttl_seconds, run_id, namespace),
-            )
+            params = (collection_name, ttl_seconds, run_id, namespace)
+            if self.backend_type == BackendType.POSTGRESQL:
+                if not user_id:
+                    raise ValueError("Shared collection registration requires an owner")
+                conn.execute("SELECT set_config('app.current_user_id', ?, true)", (str(user_id),))
+                conn.execute("""
+                    INSERT INTO owned_ephemeral_collections (collection_name, ttl_seconds, run_id, namespace, user_id)
+                    SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (
+                        SELECT 1 FROM verified_legacy_ephemeral_collections
+                        WHERE user_id=? AND collection_name=? AND deleted_at IS NULL
+                    )
+                    ON CONFLICT (user_id, collection_name) DO UPDATE SET
+                        ttl_seconds=excluded.ttl_seconds, run_id=excluded.run_id, namespace=excluded.namespace,
+                        created_at=CURRENT_TIMESTAMP, deleted_at=NULL
+                    WHERE owned_ephemeral_collections.deleted_at IS NOT NULL
+                """, (*params, user_id, user_id, collection_name))
+            else:
+                conn.execute("""
+                    INSERT INTO ephemeral_collections (collection_name, ttl_seconds, run_id, namespace)
+                    VALUES (?, ?, ?, ?) ON CONFLICT (collection_name) DO UPDATE SET
+                        ttl_seconds=excluded.ttl_seconds, run_id=excluded.run_id, namespace=excluded.namespace,
+                        created_at=CURRENT_TIMESTAMP, deleted_at=NULL
+                    WHERE ephemeral_collections.deleted_at IS NOT NULL
+                """, params)
             conn.commit()
             return True
 
-    def list_expired_ephemeral_collections(self) -> list[str]:
-        if self.backend_type == BackendType.POSTGRESQL and self.backend is not None:
-            result = self.backend.execute(
-
-                    "SELECT collection_name FROM ephemeral_collections "
-                    "WHERE deleted_at IS NULL AND (created_at + (ttl_seconds || ' seconds')::interval) <= NOW()"
-
-            )
-            return [r["collection_name"] for r in result.rows]
+    def list_expired_ephemeral_collections(self, *, user_id: Optional[str] = None) -> list[str]:
+        """Read due entries in a per-user file or an authenticated shared-store scope."""
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                SELECT collection_name FROM ephemeral_collections
-                WHERE deleted_at IS NULL AND datetime(created_at, '+' || ttl_seconds || ' seconds') <= CURRENT_TIMESTAMP
-                """
-            )
-            rows = cursor.fetchall()
-            return [r["collection_name"] for r in rows]
+            if self.backend_type == BackendType.POSTGRESQL:
+                if not user_id:
+                    raise ValueError("Shared collection listing requires an owner")
+                conn.execute("SELECT set_config('app.current_user_id', ?, true)", (str(user_id),))
+                rows = conn.execute("""
+                    SELECT collection_name FROM owned_ephemeral_collections
+                    WHERE user_id=? AND deleted_at IS NULL
+                        AND created_at + ttl_seconds * INTERVAL '1 second' <= NOW()
+                    UNION
+                    SELECT collection_name FROM verified_legacy_ephemeral_collections
+                    WHERE user_id=? AND deleted_at IS NULL
+                        AND created_at + ttl_seconds * INTERVAL '1 second' <= NOW()
+                """, (user_id, user_id)).fetchall()
+            else:
+                rows = conn.execute("""
+                    SELECT collection_name FROM ephemeral_collections
+                    WHERE deleted_at IS NULL AND datetime(created_at, '+' || ttl_seconds || ' seconds') <= CURRENT_TIMESTAMP
+                """).fetchall()
+            return [row["collection_name"] for row in rows]
 
-    def mark_ephemeral_deleted(self, collection_name: str) -> bool:
-        with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                UPDATE ephemeral_collections SET deleted_at = CURRENT_TIMESTAMP
-                WHERE collection_name = ? AND deleted_at IS NULL
-                """,
-                (collection_name,),
+    @staticmethod
+    def _mark_legacy_ephemeral_deleted(conn: Any, name: str, user_id: str) -> bool:
+        """Only retire a legacy shared row when its run proves the owning identity."""
+        return conn.execute("""
+            UPDATE ephemeral_collections SET deleted_at=CURRENT_TIMESTAMP
+            WHERE collection_name=? AND deleted_at IS NULL AND collection_name IN (
+                SELECT collection_name FROM verified_legacy_ephemeral_collections WHERE user_id=?
             )
+        """, (name, user_id)).rowcount > 0
+
+    def mark_ephemeral_deleted(self, collection_name: str, *, user_id: Optional[str] = None) -> bool:
+        """Record a successful deletion without affecting another owner's entry."""
+        with self.get_connection() as conn:
+            if self.backend_type == BackendType.POSTGRESQL:
+                if not user_id:
+                    raise ValueError("Shared collection deletion requires an owner")
+                conn.execute("SELECT set_config('app.current_user_id', ?, true)", (str(user_id),))
+                legacy = self._mark_legacy_ephemeral_deleted(conn, collection_name, user_id)
+                changed = conn.execute("""
+                    UPDATE owned_ephemeral_collections SET deleted_at=CURRENT_TIMESTAMP
+                    WHERE user_id=? AND collection_name=? AND deleted_at IS NULL
+                """, (user_id, collection_name)).rowcount > 0 or legacy
+            else:
+                changed = conn.execute("""
+                    UPDATE ephemeral_collections SET deleted_at=CURRENT_TIMESTAMP
+                    WHERE collection_name=? AND deleted_at IS NULL
+                """, (collection_name,)).rowcount > 0
             conn.commit()
-            return cursor.rowcount > 0
+            return changed

@@ -56,7 +56,7 @@ def test_owner_migrated_workflows_reopen_write_and_probe_without_ddl(migrated_wo
     owner, runtime = migrated_workflows
     before = snapshot(owner)
     db = WorkflowsDatabase(backend=runtime)
-    assert db.health_probe() == {"schema_version": 9, "expected_version": 9}  # nosec B101 -- actual read-only health.
+    assert db.health_probe() == {"schema_version": 10, "expected_version": 10}  # nosec B101 -- actual read-only health.
     workflow_id = db.create_definition(
         tenant_id="x01-tenant",
         name="x01-owned",
@@ -76,13 +76,14 @@ def test_owner_migrated_workflows_reopen_write_and_probe_without_ddl(migrated_wo
 @pytest.mark.parametrize(
     "drift",
     [
-        "UPDATE workflow_schema_version SET version=8",
-        "UPDATE workflow_schema_version SET version=10",
+        "UPDATE workflow_schema_version SET version=9",
+        "UPDATE workflow_schema_version SET version=11",
         "DROP TABLE workflow_webhook_dlq",
+        "ALTER TABLE workflow_webhook_dlq DROP COLUMN lease_token",
         "ALTER TABLE workflow_runs DROP COLUMN metadata_json",
         "DROP INDEX ux_events_run_seq",
         "DELETE FROM workflow_schema_version",
-        "INSERT INTO workflow_schema_version(version) VALUES (9)",
+        "INSERT INTO workflow_schema_version(version) VALUES (10)",
         "ALTER TABLE workflow_schema_version ALTER COLUMN version TYPE TEXT USING version::text",
         "DROP INDEX ux_events_run_seq; CREATE UNIQUE INDEX ux_events_run_seq ON workflow_events(event_id)",
         "DROP INDEX ux_events_run_seq; CREATE UNIQUE INDEX ux_events_run_seq ON workflow_events(run_id,event_seq) WHERE event_seq > 0",
@@ -94,6 +95,7 @@ def test_owner_migrated_workflows_reopen_write_and_probe_without_ddl(migrated_wo
         "older-version",
         "newer-version",
         "table",
+        "dlq-lease-column",
         "column",
         "unique-index",
         "missing-version",

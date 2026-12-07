@@ -284,6 +284,83 @@ def test_search_by_safe_metadata_ungrouped_query_preserves_standard_constraints_
     assert result_params == count_params + (5, 10)
 
 
+@pytest.mark.parametrize(
+    ("sort_by", "expected_outer_order"),
+    [
+        (None, "ORDER BY grouped_media.last_modified DESC, grouped_media.media_id DESC"),
+        ("date_desc", "ORDER BY grouped_media.created_at DESC, grouped_media.media_id DESC"),
+        ("date_asc", "ORDER BY grouped_media.created_at ASC, grouped_media.media_id ASC"),
+        (
+            "title_asc",
+            "ORDER BY LOWER(grouped_media.title) ASC, grouped_media.title ASC, grouped_media.media_id ASC",
+        ),
+        (
+            "title_desc",
+            "ORDER BY LOWER(grouped_media.title) DESC, grouped_media.title DESC, grouped_media.media_id DESC",
+        ),
+    ],
+)
+def test_search_by_safe_metadata_grouped_postgres_uses_distinct_on_without_group_by(
+    sort_by: str | None,
+    expected_outer_order: str,
+) -> None:
+    safe_metadata_search_ops_module = _load_safe_metadata_search_ops_module()
+
+    queries: list[tuple[str, tuple[object, ...]]] = []
+
+    class _Cursor:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def fetchone(self):
+            return self._rows[0] if self._rows else None
+
+        def fetchall(self):
+            return self._rows
+
+    def _execute_query(query, params):
+        normalized = " ".join(query.split())
+        queries.append((normalized, params))
+        if "COUNT(DISTINCT m.id)" in normalized:
+            return _Cursor([{"total_count": 1}])
+        return _Cursor(
+            [
+                {
+                    "media_id": 9,
+                    "title": "Latest Version",
+                    "type": "article",
+                    "version_number": 3,
+                    "created_at": "2026-02-01T00:00:00.000Z",
+                    "safe_metadata": '{"doi":"10.1000/pg"}',
+                }
+            ]
+        )
+
+    db = SimpleNamespace(
+        backend_type=BackendType.POSTGRESQL,
+        execute_query=_execute_query,
+    )
+
+    rows, total = safe_metadata_search_ops_module.search_by_safe_metadata(
+        db,
+        filters=[{"field": "doi", "op": "eq", "value": "10.1000/pg"}],
+        group_by_media=True,
+        page=1,
+        per_page=10,
+        sort_by=sort_by,
+    )
+
+    assert total == 1
+    assert rows[0]["version_number"] == 3
+    result_sql, result_params = queries[1]
+    assert "GROUP BY m.id" not in result_sql
+    assert "SELECT media_id, title, type, version_number, created_at, safe_metadata FROM (" in result_sql
+    assert "SELECT DISTINCT ON (m.id)" in result_sql
+    assert "ORDER BY m.id, dv.version_number DESC, dv.id DESC" in result_sql
+    assert expected_outer_order in result_sql
+    assert result_params == ("10.1000/pg", 10, 0)
+
+
 def test_search_by_safe_metadata_wraps_query_errors() -> None:
     safe_metadata_search_ops_module = _load_safe_metadata_search_ops_module()
 
