@@ -17,7 +17,7 @@ from redis import asyncio as redis_async
 from redis.exceptions import RedisError
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool, reset_db_pool
-from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError, TokenRevocationError
 from tldw_Server_API.app.core.AuthNZ.repos.sessions_repo import AuthnzSessionsRepo
 from tldw_Server_API.app.core.AuthNZ.repos.token_blacklist_repo import (
     AuthnzTokenBlacklistRepo,
@@ -480,6 +480,7 @@ class TokenBlacklist:
         revoked_by: Optional[int] = None,
         ip_address: Optional[str] = None,
         except_session_id: Optional[int] = None,
+        conn: Any | None = None,
     ) -> int:
         """
         Revoke all tokens for a specific user
@@ -490,13 +491,19 @@ class TokenBlacklist:
             revoked_by: User who initiated revocation
             ip_address: IP address of request
             except_session_id: Session that must remain active
+            conn: Mark the sessions and list the tokens on this connection, inside its transaction when one is open
 
         Returns:
             Number of tokens revoked
+
+        Raises:
+            TokenRevocationError: the sessions could not be read or marked, or a token could not be listed
         """
         if not self._initialized:
             await self.initialize()
 
+        tokens_revoked = 0
+        failed = 0
         try:
             db_pool = await self._ensure_db_pool()
             repo = AuthnzSessionsRepo(db_pool)
@@ -504,8 +511,8 @@ class TokenBlacklist:
             # For SQLite-based pools, ensure legacy session tables have the
             # revocation columns before we attempt to update them.
             if getattr(db_pool, "pool", None) is None:
-                async with db_pool.acquire() as conn:
-                    await self._ensure_session_revocation_columns(conn)
+                async with db_pool.acquire() as columns_conn:
+                    await self._ensure_session_revocation_columns(columns_conn)
 
             # Snapshot the sessions' token metadata for blacklist use
             sessions = await repo.fetch_session_token_metadata_for_user(
@@ -518,6 +525,7 @@ class TokenBlacklist:
                 revoked_by=revoked_by,
                 reason=reason,
                 except_session_id=except_session_id,
+                conn=conn,
             )
 
             def _to_datetime(value: Optional[Any]) -> Optional[datetime]:
@@ -533,34 +541,29 @@ class TokenBlacklist:
                 return None
 
             # Blacklist stored JTIs without needing token decryption
-            tokens_revoked = 0
             sessions_count = len(sessions)
             for session in sessions:
-                access_jti = session.get("access_jti")
-                refresh_jti = session.get("refresh_jti")
-                access_exp = _to_datetime(session.get("expires_at"))
-                refresh_exp = _to_datetime(session.get("refresh_expires_at"))
-
-                if access_jti and access_exp and await self.revoke_token(
-                    jti=access_jti,
-                    expires_at=access_exp,
-                    user_id=user_id,
-                    token_type="access",
-                    reason=reason,
-                    revoked_by=revoked_by,
-                    ip_address=ip_address,
+                for jti, expires_at, token_type in (
+                    (session.get("access_jti"), _to_datetime(session.get("expires_at")), "access"),
+                    (session.get("refresh_jti"), _to_datetime(session.get("refresh_expires_at")), "refresh"),
                 ):
-                    tokens_revoked += 1
-                if refresh_jti and refresh_exp and await self.revoke_token(
-                    jti=refresh_jti,
-                    expires_at=refresh_exp,
-                    user_id=user_id,
-                    token_type="refresh",
-                    reason=reason,
-                    revoked_by=revoked_by,
-                    ip_address=ip_address,
-                ):
-                    tokens_revoked += 1
+                    if not (jti and expires_at):
+                        continue
+                    if await self.revoke_token(
+                        jti=jti,
+                        expires_at=expires_at,
+                        user_id=user_id,
+                        token_type=token_type,
+                        reason=reason,
+                        revoked_by=revoked_by,
+                        ip_address=ip_address,
+                        conn=conn,
+                    ):
+                        tokens_revoked += 1
+                    else:
+                        failed += 1
+            if failed:
+                raise TokenRevocationError(revoked=tokens_revoked, failed=failed)
 
             if self.settings.PII_REDACT_LOGS:
                 logger.info(
@@ -581,9 +584,11 @@ class TokenBlacklist:
                 return sessions_count
             return tokens_revoked
 
+        except TokenRevocationError:
+            raise
         except (DatabaseError, OSError, RedisError, RuntimeError, TypeError, ValueError) as e:
             logger.error(f"Failed to revoke user tokens: {e}")
-            return 0
+            raise TokenRevocationError(revoked=tokens_revoked, failed=failed) from e
 
     async def cleanup_expired(self) -> int:
         """
