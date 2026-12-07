@@ -77,4 +77,53 @@ describe("WatchlistsEmptyState", () => {
       screen.queryByTestId("watchlists-empty-state-monitors-secondary")
     ).not.toBeInTheDocument()
   })
+
+  it("renders optional extraActions alongside primary and secondary actions and fires their handlers", () => {
+    const onPrimaryAction = vi.fn()
+    const onSecondaryAction = vi.fn()
+    const onDiscoverAi = vi.fn()
+    const onBrowseStarters = vi.fn()
+
+    render(
+      <WatchlistsEmptyState
+        entity="feeds"
+        onPrimaryAction={onPrimaryAction}
+        onSecondaryAction={onSecondaryAction}
+        extraActions={[
+          {
+            label: "Discover with AI",
+            icon: <span data-testid="discover-ai-icon" />,
+            onClick: onDiscoverAi,
+            "data-testid": "watchlists-empty-discover-ai"
+          },
+          {
+            label: "Browse starter lists",
+            onClick: onBrowseStarters,
+            "data-testid": "watchlists-empty-browse-starters"
+          }
+        ]}
+      />
+    )
+
+    expect(
+      screen.getByTestId("watchlists-empty-state-feeds-primary")
+    ).toBeInTheDocument()
+    expect(
+      screen.getByTestId("watchlists-empty-state-feeds-secondary")
+    ).toBeInTheDocument()
+
+    const discoverBtn = screen.getByTestId("watchlists-empty-discover-ai")
+    const startersBtn = screen.getByTestId("watchlists-empty-browse-starters")
+    expect(discoverBtn).toHaveTextContent("Discover with AI")
+    expect(screen.getByTestId("discover-ai-icon")).toBeInTheDocument()
+    expect(startersBtn).toHaveTextContent("Browse starter lists")
+
+    fireEvent.click(discoverBtn)
+    fireEvent.click(startersBtn)
+
+    expect(onDiscoverAi).toHaveBeenCalledTimes(1)
+    expect(onBrowseStarters).toHaveBeenCalledTimes(1)
+    expect(onPrimaryAction).not.toHaveBeenCalled()
+    expect(onSecondaryAction).not.toHaveBeenCalled()
+  })
 })

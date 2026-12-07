@@ -16,7 +16,8 @@ import {
   Plus,
   Play,
   Rss,
-  Settings
+  Settings,
+  Sparkles
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
@@ -151,6 +152,11 @@ const SettingsTab = React.lazy(() =>
 )
 const AlertsTab = React.lazy(() =>
   import("./AlertsTab/AlertsTab").then((module) => ({ default: module.AlertsTab }))
+)
+const WatchlistsDiscoveryChatDrawer = React.lazy(() =>
+  import("./DiscoveryChat/WatchlistsDiscoveryChatDrawer").then((module) => ({
+    default: module.WatchlistsDiscoveryChatDrawer
+  }))
 )
 
 /** Primary tabs in the progressive disclosure layout */
@@ -388,6 +394,9 @@ const WatchlistsPage: React.FC = () => {
   const openJobForm = useWatchlistsStore((s) => s.openJobForm)
   const setSelectedWatchlistId = useWatchlistsStore((s) => s.setSelectedWatchlistId)
   const resetStore = useWatchlistsStore((s) => s.resetStore)
+  const discoveryChatOpen = useWatchlistsStore((s) => s.discoveryChatOpen)
+  const openDiscoveryChat = useWatchlistsStore((s) => s.openDiscoveryChat)
+  const closeDiscoveryChat = useWatchlistsStore((s) => s.closeDiscoveryChat)
   const activeTutorialId = useTutorialStore((s) => s.activeTutorialId)
   const startTutorial = useTutorialStore((s) => s.startTutorial)
   const watchlistsBasicsTutorialActive = activeTutorialId === TUTORIAL_ID
@@ -412,6 +421,12 @@ const WatchlistsPage: React.FC = () => {
   const [showAllViews, setShowAllViews] = React.useState(readShowAllViews)
   const [settingsDrawerOpen, setSettingsDrawerOpen] = React.useState(false)
   const [commandPaletteOpen, setCommandPaletteOpen] = React.useState(false)
+  const [hasOpenedDiscoveryChat, setHasOpenedDiscoveryChat] = React.useState(false)
+  useEffect(() => {
+    if (discoveryChatOpen) {
+      setHasOpenedDiscoveryChat(true)
+    }
+  }, [discoveryChatOpen])
   const [shortcutsHelpOpen, setShortcutsHelpOpen] = React.useState(false)
   const pendingHelpActionRef = useRef<(() => void) | null>(null)
   const [setupWizardOpen, setSetupWizardOpen] = React.useState(false)
@@ -1033,7 +1048,8 @@ const WatchlistsPage: React.FC = () => {
     startTour,
     createWatchlist: () => setSetupWizardOpen(true),
     exportSources: exportSourcesFromPalette,
-    exportRuns: exportRunsFromPalette
+    exportRuns: exportRunsFromPalette,
+    openDiscoveryChat
   }), [
     navigateToTab,
     openSourceForm,
@@ -1041,7 +1057,8 @@ const WatchlistsPage: React.FC = () => {
     triggerRefresh,
     startTour,
     exportSourcesFromPalette,
-    exportRunsFromPalette
+    exportRunsFromPalette,
+    openDiscoveryChat
   ])
   const commandPaletteCommands = useWatchlistsCommands(commandPaletteActions)
 
@@ -1965,6 +1982,14 @@ const WatchlistsPage: React.FC = () => {
               >
                 {t("watchlists:containers.create", "Create Watchlist")}
               </Button>
+              <Button
+                className="min-h-11"
+                icon={<Sparkles className="h-4 w-4" aria-hidden />}
+                data-testid="watchlists-open-discovery-chat"
+                onClick={openDiscoveryChat}
+              >
+                {t("watchlists:discoveryChat.findFeedsButton", "Find Feeds")}
+              </Button>
               {!showingAll && (
                 <Tooltip title={t("watchlists:containers.editTitle", "Edit Watchlist")}>
                   <Button
@@ -2259,6 +2284,17 @@ const WatchlistsPage: React.FC = () => {
         onClose={() => setCommandPaletteOpen(false)}
         commands={commandPaletteCommands}
       />
+
+      {(hasOpenedDiscoveryChat || discoveryChatOpen) && (
+        <Suspense fallback={null}>
+          <WatchlistsDiscoveryChatDrawer
+            open={discoveryChatOpen}
+            onClose={closeDiscoveryChat}
+            selectedWatchlistId={showingAll ? null : selectedWatchlistId}
+            watchlists={watchlists}
+          />
+        </Suspense>
+      )}
 
       {/* Secondary help, layout, and power-user controls */}
       <Modal

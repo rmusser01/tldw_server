@@ -27,7 +27,13 @@ vi.mock("antd", () => {
   return { Input, Modal }
 })
 
-const HookProbe = ({ onCommands }: { onCommands: (commands: CommandPaletteCommand[]) => void }) => {
+const HookProbe = ({
+  onCommands,
+  openDiscoveryChat
+}: {
+  onCommands: (commands: CommandPaletteCommand[]) => void
+  openDiscoveryChat?: () => void
+}) => {
   const commands = useWatchlistsCommands({
     setActiveTab: vi.fn(),
     openSourceForm: vi.fn(),
@@ -37,7 +43,8 @@ const HookProbe = ({ onCommands }: { onCommands: (commands: CommandPaletteComman
     startTour: vi.fn(),
     createWatchlist: vi.fn(),
     exportSources: vi.fn(),
-    exportRuns: vi.fn()
+    exportRuns: vi.fn(),
+    ...(openDiscoveryChat ? { openDiscoveryChat } : {})
   })
   React.useEffect(() => {
     onCommands(commands)
@@ -69,6 +76,36 @@ describe("WatchlistsCommandPalette command coverage", () => {
       "action-tour"
     ])
     expect(commands.find((command) => command.id === "create-watchlist")?.label).toBe("Create Watchlist")
+  })
+
+  it("registers action-discover-feeds when openDiscoveryChat is provided and invokes it on execution", () => {
+    let commands: CommandPaletteCommand[] = []
+    const openDiscoveryChat = vi.fn()
+    render(
+      <HookProbe
+        openDiscoveryChat={openDiscoveryChat}
+        onCommands={(value) => {
+          commands = value
+        }}
+      />
+    )
+
+    const discoverCmd = commands.find((command) => command.id === "action-discover-feeds")
+    expect(discoverCmd).toBeDefined()
+    expect(discoverCmd?.label).toBe("Discover feeds with AI")
+    expect(discoverCmd?.category).toBe("action")
+    expect(discoverCmd?.keywords).toEqual(
+      expect.arrayContaining(["ai", "discover", "find", "rss", "feeds"])
+    )
+
+    const onClose = vi.fn()
+    render(<WatchlistsCommandPalette open onClose={onClose} commands={commands} />)
+    const input = screen.getByRole("combobox")
+    fireEvent.change(input, { target: { value: "discover" } })
+    fireEvent.keyDown(input, { key: "Enter" })
+
+    expect(openDiscoveryChat).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 
   const command = (id: string, label: string): CommandPaletteCommand => ({

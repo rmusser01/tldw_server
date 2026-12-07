@@ -27,6 +27,7 @@ import {
   LoaderCircle,
   Plus,
   RefreshCw,
+  Sparkles,
   Trash2,
   UploadCloud,
   XCircle
@@ -166,6 +167,7 @@ export const SourcesTab: React.FC = () => {
   const setSelectedTagName = useWatchlistsStore((s) => s.setSelectedTagName)
   const openSourceForm = useWatchlistsStore((s) => s.openSourceForm)
   const closeSourceForm = useWatchlistsStore((s) => s.closeSourceForm)
+  const openDiscoveryChat = useWatchlistsStore((s) => s.openDiscoveryChat)
 
   // Local state
   const [selectedTypeFilter, setSelectedTypeFilter] = useState<string | null>(
@@ -1550,6 +1552,13 @@ export const SourcesTab: React.FC = () => {
             </Button>
           </Tooltip>
           <Button
+            icon={<Sparkles className="h-4 w-4" />}
+            onClick={openDiscoveryChat}
+            data-testid="watchlists-sources-discover-ai"
+          >
+            {t("watchlists:discoveryChat.discoverWithAi", "Discover with AI")}
+          </Button>
+          <Button
             type="primary"
             icon={<Plus className="h-4 w-4" />}
             onClick={handleOpenNewSourceForm}
@@ -1665,6 +1674,14 @@ export const SourcesTab: React.FC = () => {
                   onClick={handleOpenNewSourceForm}
                 >
                   {t("watchlists:sources.addSource", "Add Source")}
+                </Button>
+                <Button
+                  size="large"
+                  icon={<Sparkles className="h-4 w-4" />}
+                  onClick={openDiscoveryChat}
+                  data-testid="watchlists-sources-empty-discover-ai"
+                >
+                  {t("watchlists:discoveryChat.discoverWithAi", "Discover with AI")}
                 </Button>
                 <Tooltip title={t("watchlists:sources.importTooltip", "Import feeds from an OPML file (standard RSS reader export format)")}>
                   <Button

@@ -25,8 +25,10 @@ import { useNavigate } from "react-router-dom"
 import Markdown from "@/components/Common/Markdown"
 import { ModelSelect } from "@/components/Common/ModelSelect"
 import { useConnectionState } from "@/hooks/useConnectionState"
+import { useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { setSetting } from "@/services/settings"
 import { DISCUSS_WATCHLIST_PROMPT_SETTING } from "@/services/settings/ui-settings"
+import { fetchWatchlistSources } from "@/services/watchlists"
 import { deriveConnectionUxState } from "@/types/connection"
 import {
   getFocusableActiveElement,
@@ -54,11 +56,12 @@ export interface WatchlistsDiscoveryChatDrawerProps {
   onClose: () => void
   selectedWatchlistId: number | null
   watchlists: Watchlist[]
-  existingSources: Array<{ url: string }>
+  existingSources?: Array<{ url: string }>
   onNavigate?: (path: string) => void
 }
 
 const SETTINGS_MODEL_PATH = "/settings/model"
+const EMPTY_SOURCES: Array<{ url: string }> = []
 
 const useSafeNavigate = () => {
   try {
@@ -144,6 +147,24 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
     return null
   }, [effectiveAllModeWatchlistId, selectedWatchlistId, t, watchlists])
 
+  const fetchedSourcesQuery = useWatchlistsQuery(
+    "sources",
+    { page: 1, size: 200, watchlist_id: targetWatchlist?.id },
+    ({ signal }) =>
+      fetchWatchlistSources(
+        {
+          page: 1,
+          size: 200,
+          ...(targetWatchlist ? { watchlist_id: targetWatchlist.id } : {})
+        },
+        signal
+      ),
+    { enabled: open && existingSources === undefined }
+  )
+
+  const resolvedExistingSources =
+    existingSources ?? fetchedSourcesQuery.data?.items ?? EMPTY_SOURCES
+
   const {
     messages,
     isStreaming,
@@ -163,7 +184,7 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
   } = useWatchlistsDiscoveryChat({
     open,
     targetWatchlist,
-    existingSources
+    existingSources: resolvedExistingSources
   })
 
   useLayoutEffect(() => {
@@ -286,7 +307,7 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
 
   const trackedAndVerifiedUrls = useMemo(() => {
     const urls: string[] = []
-    for (const source of existingSources) {
+    for (const source of resolvedExistingSources) {
       if (typeof source?.url === "string" && source.url.trim()) {
         urls.push(source.url)
       }
@@ -297,7 +318,7 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
       }
     }
     return urls
-  }, [existingSources, messages])
+  }, [messages, resolvedExistingSources])
 
   const handleOpenInChat = useCallback(() => {
     const payload = buildOpenInChatPayload()
