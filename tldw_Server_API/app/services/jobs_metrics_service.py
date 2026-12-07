@@ -28,6 +28,7 @@ from sqlite3 import Error as SQLiteError
 from typing import Any
 
 from loguru import logger
+from tldw_Server_API.app.core.Jobs.metrics import set_queue_gauges
 from tldw_Server_API.app.core.testing import is_truthy
 
 try:
@@ -91,7 +92,9 @@ class JobsMetricsService:
           - Order by counters.updated_at ASC NULLS FIRST to prioritize stale/missing rows.
           - Limit by `limit_groups` (defaults to configured cap).
           - For each group: compute queued-ready, queued-scheduled, processing counts
-            and upsert into job_counters, then refresh gauges best-effort.
+            and upsert into job_counters, then set the queue gauges from the same counts
+            (no second scan per group). A scheduled job whose available_at has passed counts
+            as ready, as in job_counters; JOBS_GAUGES_DEBOUNCE_MS does not apply here.
 
         Returns number of groups reconciled.
         """
@@ -146,7 +149,7 @@ class JobsMetricsService:
                             (d, q, jt, int(r_ready), int(r_sched), int(r_proc)),
                         )
                         with contextlib.suppress(_JOBS_METRICS_BEST_EFFORT_EXCEPTIONS):
-                            jm._update_gauges(domain=d, queue=q, job_type=jt)
+                            set_queue_gauges(d, q, jt, r_ready, r_proc, backlog=r_ready + r_sched, scheduled=r_sched)
                         reconciled += 1
             else:
                 # SQLite
@@ -181,7 +184,7 @@ class JobsMetricsService:
                         (d, q, jt, int(q_ready), int(q_sched), int(p)),
                     )
                     with contextlib.suppress(_JOBS_METRICS_BEST_EFFORT_EXCEPTIONS):
-                        self.jm._update_gauges(domain=d, queue=q, job_type=jt)
+                        set_queue_gauges(d, q, jt, q_ready, p, backlog=q_ready + q_sched, scheduled=q_sched)
                     reconciled += 1
                 with contextlib.suppress(_JOBS_METRICS_BEST_EFFORT_EXCEPTIONS):
                     conn.commit()

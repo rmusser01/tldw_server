@@ -131,6 +131,8 @@ curl -X POST http://localhost:8000/api/v1/rag/search \
   }'
 ```
 
+When all selected sources complete successfully and find no matches, agentic search returns HTTP 200 with empty document and citation lists and `generated_answer: null`. If retrieval fails and leaves no usable evidence, `POST /search` returns HTTP 503 with `detail.error_code` set to `document_retrieval_failed`. If another selected source supplies evidence, the response keeps those documents and identifies failed sources in `metadata.source_status`.
+
 ## Streaming Answers
 
 `POST /search/stream` streams NDJSON and requires `enable_generation: true`.

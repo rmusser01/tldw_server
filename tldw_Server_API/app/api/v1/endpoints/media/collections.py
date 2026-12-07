@@ -144,7 +144,7 @@ def _recover_plan_job(
         )
     ):
         raise QuickIngestPlanConflict("Stored job identity does not match this plan source.")
-    status, media_id = _plan_job_result(job)
+    status, media_id, child_ids = _plan_job_result(job)
     job_id = str(job["id"])
     if row.latest_job_id is not None and row.latest_job_id != job_id:
         raise QuickIngestPlanConflict("The source has a different accepted job.")
@@ -169,7 +169,7 @@ def _recover_plan_job(
             idempotency_key=key,
             transport="jobs",
             status=status,
-            media_id=media_id,
+            media_id=media_id, child_media_ids=child_ids,
             latest_job_id=job_id,
         )
     except QuickIngestPlanConflict:
@@ -179,22 +179,38 @@ def _recover_plan_job(
         return current
 
 
-def _plan_job_result(job: dict) -> tuple[str, int | None]:
+def _plan_job_result(job: dict) -> tuple[str, int | None, tuple[int, ...]]:
     """Only an authoritative terminal Jobs result permits a retry or confirms a media ID."""
     status = job["status"]
     if status in {"failed", "quarantined", "cancelled"}:
-        return ("cancelled" if status == "cancelled" else "failed"), None
+        return ("cancelled" if status == "cancelled" else "failed"), None, ()
     if status != "completed":
-        return "processing", None
-    from tldw_Server_API.app.services.media_ingest_jobs_worker import _is_failed_result, _is_skipped_existing_result
+        return "processing", None, ()
+    from tldw_Server_API.app.services.media_ingest_jobs_worker import (
+        _is_failed_result,
+        _is_skipped_existing_result,
+        _saved_child_media_ids,
+    )
 
     result = ingest_jobs._normalize_payload(job.get("result"))
     if _is_failed_result(result):
-        return "failed", None
+        return "failed", None, ()
     media_id = positive_quick_ingest_media_id(result.get("media_id") or result.get("db_id"))
     if _is_skipped_existing_result(result):
-        return "skipped_existing", media_id
-    return ("completed", media_id) if media_id is not None else ("processing", None)
+        return "skipped_existing", media_id, ()
+    if media_id is not None:
+        return "completed", media_id, ()
+    payload = ingest_jobs._normalize_payload(job.get("payload"))
+    options = ingest_jobs._normalize_payload(payload.get("options"))
+    if (
+        (options.get("media_type") or payload.get("media_type")) == "email"
+        and result.get("media_id") is None and result.get("db_id") is None
+        and any(options.get(flag) is True for flag in ("accept_archives", "accept_mbox", "accept_pst"))
+    ):
+        children = _saved_child_media_ids(result)
+        if children:
+            return "completed", None, children
+    return "processing", None, ()
 
 
 @router.put(
