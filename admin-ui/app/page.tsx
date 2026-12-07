@@ -165,6 +165,7 @@ export default function DashboardPage() {
     DEFAULT_DASHBOARD_UPTIME_SUMMARY
   );
   const [activityRange, setActivityRange] = useState<DashboardActivityRange>(DEFAULT_ACTIVITY_RANGE);
+  const [activityWarnings, setActivityWarnings] = useState<string[]>([]);
   const [activityData, setActivityData] = useState<DashboardActivityPoint[]>(
     resolveDashboardActivityPoints(
       { status: 'rejected', reason: new Error('initial') },
@@ -297,6 +298,9 @@ export default function DashboardPage() {
       }
 
       setActivityData(resolveDashboardActivityPoints(activityResult, activityRange));
+      setActivityWarnings(activityResult.status === 'fulfilled'
+        ? activityResult.value?.warnings ?? []
+        : ['request_metrics_unavailable', 'user_metrics_unavailable']);
       setRegistrationCodes(processRegistrationCodes(registrationCodesResult));
 
       const operationalKpiModel = buildDashboardOperationalKpis({
@@ -760,6 +764,7 @@ export default function DashboardPage() {
 
           <ActivitySection
             activityChartData={activityChartData}
+            warnings={activityWarnings}
             systemHealth={systemHealth}
             activityRange={activityRange}
             onActivityRangeChange={handleActivityRangeChange}

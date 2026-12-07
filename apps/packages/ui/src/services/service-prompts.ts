@@ -519,9 +519,15 @@ export const resolveServicePromptScope = async (
   const hosted = isHostedTldwDeployment()
   if (hosted || initialConfig.authMode === "multi-user" ||
       (options.verifyBrowserPrincipal && initialConfig.authSource === "cookie-session")) {
+    // An explicit browser-principal check is always verified afresh. The other
+    // reads this scope guards carry X-TLDW-Expected-User-ID, which the server
+    // enforces, so the principal verified moments earlier for the same
+    // credential and stored-auth generation will do (decision 27, XP-16).
     const identity = options.verifyBrowserPrincipal && !hosted
       ? fetchCurrentPrincipal(path => bgRequest({ path: `/api/v1${path}`, method: "GET" }))
-      : tldwAuth.getCurrentUser()
+      : tldwAuth.getCurrentUser({
+        reuseRecentVerification: !options.verifyBrowserPrincipal
+      })
     const user = await identity.catch((error) => {
       const status = (error as { status?: unknown } | null)?.status
       if (status === 401 || (options.verifyBrowserPrincipal && status === 403)) {

@@ -9,7 +9,7 @@ import inspect
 import json as _json
 import os
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from functools import lru_cache, partial
 from pathlib import Path
@@ -58,7 +58,7 @@ from tldw_Server_API.app.core.LLM_Calls.provider_results import (
     sanitized_provider_stream_exception,
 )
 from tldw_Server_API.app.core.LLM_Calls.routing.models import RoutingDecision
-from tldw_Server_API.app.core.LLM_Calls.streaming import wrap_sync_stream
+from tldw_Server_API.app.core.LLM_Calls.streaming import close_before_first_read, wrap_sync_stream
 from tldw_Server_API.app.core.LLM_Calls.usage_accounting import refuse_admin_disabled
 from tldw_Server_API.app.core.testing import is_truthy as _shared_is_truthy
 from tldw_Server_API.app.core.Usage.llm_call_context import (
@@ -1043,6 +1043,28 @@ async def _map_async_stream_egress_errors(
         raise _map_provider_egress_error(provider, exc) from exc
 
 
+async def _bridge_eager_sync_stream(provider: str, source: Iterable[Any]) -> AsyncIterator[Any]:
+    """Give the async caller ownership of an already-open synchronous provider stream."""
+    from tldw_Server_API.app.core.Chat.streaming_utils import close_unstarted_sync_stream_bounded
+
+    async def owned() -> AsyncIterator[Any]:
+        try:
+            yield None
+        except BaseException:
+            await close_unstarted_sync_stream_bounded(source)
+            raise
+        bridge = wrap_sync_stream(source)
+        try:
+            async for item in _map_async_stream_egress_errors(provider, bridge):
+                yield item
+        finally:
+            await bridge.aclose()
+
+    stream = owned()
+    await stream.__anext__()  # Arm aclose() without starting a worker or pulling a provider frame.
+    return stream
+
+
 def _privacy_safe_provider_errors_enabled(request: dict[str, Any]) -> bool:
     """Return whether this opt-in call requires metadata-only provider errors."""
 
@@ -1383,10 +1405,8 @@ def _call_adapter(
             if has_model_listing(provider):
                 _call_policy_after_model_discovery(provider, request, call_started)
             if request.get("stream"):
-                return _map_sync_stream_egress_errors(
-                    provider,
-                    adapter.stream(request, **timeout_kwargs),
-                )
+                stream = adapter.stream(request, **timeout_kwargs)
+                return close_before_first_read(_map_sync_stream_egress_errors(provider, stream), stream)
             return adapter.chat(request, **timeout_kwargs)
     except EgressPolicyError as exc:
         raise _map_provider_egress_error(provider, exc) from exc
@@ -1448,10 +1468,7 @@ async def _call_adapter_async(
                     return _map_async_stream_egress_errors(provider, stream_iter)
                 except NotImplementedError:
                     stream_iter = adapter.stream(request, **timeout_kwargs)
-                    return _map_async_stream_egress_errors(
-                        provider,
-                        wrap_sync_stream(stream_iter),
-                    )
+                    return await _bridge_eager_sync_stream(provider, stream_iter)
 
             strict_native = strict_policy is not None and getattr(adapter, "strict_async_chat_is_native", None) is True
             if getattr(adapter, "async_chat_is_native", None) is True or strict_native:

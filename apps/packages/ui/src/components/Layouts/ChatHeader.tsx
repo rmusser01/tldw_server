@@ -1,6 +1,7 @@
 import React from "react"
 import type { TFunction } from "i18next"
-import { Tooltip, Input, Dropdown, type MenuProps } from "antd"
+import { Tooltip, Input, type MenuProps } from "antd"
+import { MenuButton } from "@/components/a11y/MenuButton"
 import {
   Bell,
   BellOff,
@@ -41,6 +42,7 @@ import {
 } from "@/hooks/playground/usePersistenceMode"
 
 type HeaderNotificationState = NotificationLifecycleState
+const headerActionsMenuId = "chat-header-actions-menu"
 
 type ChatHeaderProps = {
   t: TFunction
@@ -139,26 +141,13 @@ export function ChatHeader({
   onEditFolders
 }: ChatHeaderProps) {
   const [headerMenuOpen, setHeaderMenuOpen] = React.useState(false)
-  const headerMenuTriggerRef = React.useRef<HTMLButtonElement>(null)
+  const conversationHeaderRef = React.useRef<HTMLElement>(null)
   const [notificationPopoverOpen, setNotificationPopoverOpen] =
     React.useState(false)
   const notificationTriggerRef = React.useRef<HTMLButtonElement>(null)
   const notificationPopoverRef = React.useRef<HTMLDivElement>(null)
   const closeNotificationPopover = React.useCallback(() => setNotificationPopoverOpen(false), [])
   const accountMenuLabel = toText(t("option:header.accountMenu", "Account menu"))
-  React.useEffect(() => {
-    if (!headerMenuOpen) return
-    // RC Dropdown's delayed autofocus can refocus its closed menu; cancel ours on close.
-    const frame = requestAnimationFrame(() => {
-      const menu = document.getElementById("chat-header-actions-menu")
-      if (menu)
-        focusFirstVisibleElement(
-          '[role="menuitem"]:not([aria-disabled="true"])',
-          menu
-        )
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [headerMenuOpen])
   const logoSrc =
     typeof logoImage === "string"
       ? logoImage
@@ -492,7 +481,12 @@ export function ChatHeader({
   )
   const runMenuAction = (action: (() => void) | undefined) => {
     setHeaderMenuOpen(false)
-    headerMenuTriggerRef.current?.focus()
+    if (conversationHeaderRef.current) {
+      focusFirstVisibleElement(
+        `[aria-controls="${headerActionsMenuId}"]`,
+        conversationHeaderRef.current
+      )
+    }
     action?.()
   }
   const menuItems: MenuProps["items"] = [
@@ -679,6 +673,7 @@ export function ChatHeader({
 
   return showChatTitle ? (
     <header
+      ref={conversationHeaderRef}
       data-istemporary-chat={temporaryChat}
       data-ischat-route="true"
       data-testid="chat-conversation-header"
@@ -819,42 +814,30 @@ export function ChatHeader({
             </button>
           )}
           {notificationControl}
-          <Dropdown
-            destroyOnHidden
-            trigger={["click"]}
+          <MenuButton
             placement="bottomRight"
             open={headerMenuOpen}
             onOpenChange={setHeaderMenuOpen}
             menu={{
-              id: "chat-header-actions-menu",
+              id: headerActionsMenuId,
               className:
                 "min-w-60 max-w-[calc(100vw-1rem)] [&_.ant-dropdown-menu-item]:min-h-11 [&_.ant-dropdown-menu-title-content]:whitespace-normal",
-              items: menuItems,
-              onKeyDown: (event) => {
-                if (event.key === "Escape") {
-                  event.preventDefault()
-                  event.stopPropagation()
-                  setHeaderMenuOpen(false)
-                  headerMenuTriggerRef.current?.focus()
-                }
-              }
+              items: menuItems
             }}
           >
-            <button
-              ref={headerMenuTriggerRef}
-              type="button"
-              aria-label={toText(
-                t("option:header.moreActions", "More actions")
-              )}
-              title={toText(t("option:header.moreActions", "More actions"))}
-              aria-haspopup="menu"
-              aria-expanded={headerMenuOpen}
-              data-testid="chat-header-more-actions"
-              className={headerActionClass}
-            >
-              <MoreHorizontal className="size-4" aria-hidden="true" />
-            </button>
-          </Dropdown>
+            {(triggerProps) => (
+              <button
+                {...triggerProps}
+                type="button"
+                aria-label={toText(t("option:header.moreActions", "More actions"))}
+                title={toText(t("option:header.moreActions", "More actions"))}
+                data-testid="chat-header-more-actions"
+                className={headerActionClass}
+              >
+                <MoreHorizontal className="size-4" aria-hidden="true" />
+              </button>
+            )}
+          </MenuButton>
         </div>
       </div>
       <HeaderShortcuts

@@ -36,12 +36,14 @@ _BILLING_HEADERS = (BILLING_LIMIT_HEADER, BILLING_USAGE_HEADER, BILLING_WARNING_
 _ADMIN_CLAIM_PERMISSIONS = PLATFORM_ADMIN_PERMISSIONS  # see core/AuthNZ/platform_admin.py
 
 
+def billing_headers(response: Response) -> dict[str, str]:
+    """Return only the public meter headers written by the limit checker."""
+    return {name: value for name in _BILLING_HEADERS if (value := response.headers.get(name)) is not None}
+
+
 def propagate_billing_headers(source: Response, target: Response) -> None:
     """Copy billing headers written by ``require_within_limit`` onto an explicit JSONResponse."""
-    for name in _BILLING_HEADERS:
-        value = source.headers.get(name)
-        if value is not None:
-            target.headers[name] = value
+    target.headers.update(billing_headers(source))
 
 
 def _principal_has_admin_claims(principal: AuthPrincipal) -> bool:

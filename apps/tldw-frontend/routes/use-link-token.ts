@@ -17,9 +17,10 @@ export function useLinkToken(path: string): LinkToken {
     if (!router.isReady || read.current) return
     read.current = true
     const raw = router.query.token
+    // A repeated ?token= arrives as an array: not a link this page reads, but it leaves the address bar too.
     const token = typeof raw === "string" && raw ? raw : null
     setState({ ready: true, token })
-    if (token) void router.replace(path, undefined, { shallow: true })
+    if ("token" in router.query) void router.replace(path, undefined, { shallow: true })
   }, [path, router, router.isReady, router.query.token])
 
   return state
