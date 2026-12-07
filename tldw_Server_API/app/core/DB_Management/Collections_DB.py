@@ -205,6 +205,12 @@ def _resolve_output_size_bytes(user_id: str, storage_path: str | None) -> int | 
         logger.warning("audiobook_quota: failed to stat {}: {}", storage_path, exc)
     return None
 
+# Reuse the partial-index predicate verbatim in the pending-owner lookup.
+_PENDING_AUDIOBOOK_PROJECT_ID = (
+    "(project_id IS NULL OR project_id = '') AND settings_json IS NOT NULL AND settings_json <> '' "
+    "AND (project_id_checked_at IS NULL OR project_id_checked_at <> updated_at)"
+)
+
 _SQLITE_PRAGMA_TABLES = {
     "audiobook_artifacts",
     "audiobook_chapters",
@@ -797,7 +803,9 @@ _POSTGRES_COLLECTIONS_SCHEMA = {
         "export_consumed_at export_generation metadata_json created_at updated_at deleted deleted_at retention_until",
         "id",
     ),
-    "audiobook_projects": ("id user_id project_id title source_ref status settings_json created_at updated_at", "id"),
+    "audiobook_projects": (
+        "id user_id project_id project_id_checked_at title source_ref status settings_json created_at updated_at", "id"
+    ),
     "audiobook_chapters": (
         "id project_id chapter_index title start_offset end_offset voice_profile_id speed metadata_json",
         "id",
@@ -1334,11 +1342,7 @@ class CollectionsDatabase:
                 self._ensure_schema_and_tag_identity,
                 verify=lambda: self._collections_schema_present() and render_removals_ready(self._backend),
             )
-            # Deliberately outside the memo. This reconciles output templates
-            # against files that change on disk, so it has to keep running:
-            # "the tables exist" says nothing about whether their contents are
-            # current. Only the schema DDL above is safe to skip.
-            self._seed_watchlists_output_templates()
+            self._initialize_owner_data()
 
     @classmethod
     def for_user(cls, user_id: int | str) -> CollectionsDatabase:
@@ -1410,17 +1414,20 @@ class CollectionsDatabase:
         return key
 
     @staticmethod
-    def _postgres_can_migrate(backend: DatabaseBackend) -> bool:
-        """Use effective table ownership, including inherited pg_database_owner authority."""
+    def _postgres_schema_state(backend: DatabaseBackend) -> tuple[bool, bool]:
+        """Read effective migration authority and the current audiobook upgrade marker together."""
         row = backend.execute(
             "SELECT CASE WHEN to_regclass('public.output_templates') IS NULL "
             "THEN has_schema_privilege(current_user,'public','CREATE') "
             "ELSE pg_has_role(current_user,(SELECT relowner FROM pg_class "
-            "WHERE oid=to_regclass('public.output_templates')),'USAGE') END AS can_migrate"
+            "WHERE oid=to_regclass('public.output_templates')),'USAGE') END AS can_migrate, "
+            "to_regclass('public.idx_audiobook_projects_pending_id') IS NOT NULL AS audiobook_revision"
         ).first
-        if not row or type(row.get("can_migrate")) is not bool:
+        if not row or type(row.get("can_migrate")) is not bool or type(row.get("audiobook_revision")) is not bool:
             raise DatabaseError("Collections PostgreSQL schema authority is unavailable")
-        return row["can_migrate"]
+        if not row["can_migrate"] and not row["audiobook_revision"]:
+            raise DatabaseError("Collections PostgreSQL audiobook identifiers require owner migration")
+        return row["can_migrate"], row["audiobook_revision"]
 
     @staticmethod
     def _validate_postgres_runtime_schema(backend: DatabaseBackend) -> None:
@@ -1460,6 +1467,11 @@ class CollectionsDatabase:
             WHERE namespace.nspname='public'
             """
         ).rows
+        if not any(
+            row["table_name"] == COLLECTION_TAGS.table and row["index_name"] == COLLECTION_TAGS.identity_index
+            and row["ready"] is True for row in indexes
+        ):
+            raise DatabaseError("Collections PostgreSQL tag identity requires owner migration")
         if any(row["index_name"] == "ux_outputs_user_idempotency" for row in indexes):
             raise DatabaseError("Collections legacy output idempotency requires owner migration")
         valid = [row for row in indexes if row["ready"] is True and row["plain"] is True]
@@ -1503,20 +1515,26 @@ class CollectionsDatabase:
         table, so a database holding only part of the schema is rebuilt instead
         of being accepted. ``audio_studio_idempotency_keys`` is the last table
         the routine creates. Failures propagate to :func:`ensure_once`, which
-        logs them and rebuilds.
+        logs them and rebuilds. The pending-audiobook index also distinguishes a
+        restored pre-upgrade snapshot that already had every required table.
         """
         table_placeholders = ", ".join("?" for _ in _COLLECTIONS_REQUIRED_TABLES)
         index_placeholders = ", ".join("?" for _ in _COLLECTIONS_MIGRATED_INDEXES)
         rows = self._backend.execute(
             f"SELECT name FROM sqlite_master WHERE (type='table' AND name IN ({table_placeholders})) "  # nosec B608
-            f"OR (type='index' AND name IN ({index_placeholders}))",
+            f"OR (type='index' AND name IN ({index_placeholders})) "
+            "OR (type='index' AND tbl_name='audiobook_projects' AND name='idx_audiobook_projects_pending_id')",
             (*_COLLECTIONS_REQUIRED_TABLES, *_COLLECTIONS_MIGRATED_INDEXES),
         )
         # QueryResult yields dict rows, so the column has to be named:
         # row[0] raises KeyError, which ensure_once() swallows as "absent"
         # and then replays the whole schema on every single call.
         found = {row["name"] for row in rows}
-        if not (found.issuperset(_COLLECTIONS_REQUIRED_TABLES) and found.issuperset(_COLLECTIONS_MIGRATED_INDEXES)):
+        if not (
+            found.issuperset(_COLLECTIONS_REQUIRED_TABLES)
+            and found.issuperset(_COLLECTIONS_MIGRATED_INDEXES)
+            and "idx_audiobook_projects_pending_id" in found
+        ):
             return False
         # A warm adapter skips ensure_schema(), so it must inspect this file's
         # actual FTS format before choosing its update/delete operations.
@@ -1528,27 +1546,36 @@ class CollectionsDatabase:
         self._set_sqlite_fts_capabilities(by_name.get("content_items_fts"))
         return not self._fts_available or "collections_fts_migrations" in by_name
 
+    def _ensure_audiobook_pending_index(self, backend: DatabaseBackend | None = None) -> None:
+        """Create the pending-audiobook partial index last so it only exists after full migration."""
+        target = backend or self.backend
+        target.execute(
+            "CREATE INDEX IF NOT EXISTS idx_audiobook_projects_pending_id ON audiobook_projects(user_id, id) WHERE "
+            + _PENDING_AUDIOBOOK_PROJECT_ID
+        )
+
     def _ensure_schema_and_tag_identity(self) -> None:
-        self.ensure_schema()
-        if not self._fts_available:  # Postgres: no FTS table to keep in step
+        self._create_schema_tables()
+        if not self._fts_available:
             ensure_tag_identity(self.backend, COLLECTION_TAGS)
-            return
-        # One SQLite transaction (the merge's own joins it on the thread's connection): the
-        # index gates the merge, so it must not commit unless the FTS rebuild does too.
-        with self.backend.transaction() as conn:
-            merged = ensure_tag_identity(self.backend, COLLECTION_TAGS)
-            # Older writes could commit fields or links without the matching FTS text.
-            # A contentless index cannot recover the old tokens from the row itself.
-            # Record the one-time rebuild in its transaction so interruptions can retry.
-            self.backend.execute(
-                "CREATE TABLE IF NOT EXISTS collections_fts_migrations (name TEXT PRIMARY KEY)", connection=conn
-            )
-            repair = self.backend.execute(
-                "INSERT INTO collections_fts_migrations (name) VALUES (?) ON CONFLICT (name) DO NOTHING RETURNING name",
-                ("atomic_item_tag_edits",), connection=conn,
-            ).first
-            if merged or repair:
-                self._rebuild_content_fts(connection=conn)
+        else:
+            # One SQLite transaction (the merge's own joins it on the thread's connection): the
+            # index gates the merge, so it must not commit unless the FTS rebuild does too.
+            with self.backend.transaction() as conn:
+                merged = ensure_tag_identity(self.backend, COLLECTION_TAGS)
+                # Older writes could commit fields or links without the matching FTS text.
+                # A contentless index cannot recover the old tokens from the row itself.
+                # Record the one-time rebuild in its transaction so interruptions can retry.
+                self.backend.execute(
+                    "CREATE TABLE IF NOT EXISTS collections_fts_migrations (name TEXT PRIMARY KEY)", connection=conn
+                )
+                repair = self.backend.execute(
+                    "INSERT INTO collections_fts_migrations (name) VALUES (?) ON CONFLICT (name) DO NOTHING RETURNING name",
+                    ("atomic_item_tag_edits",), connection=conn,
+                ).first
+                if merged or repair:
+                    self._rebuild_content_fts(connection=conn)
+        self._ensure_audiobook_pending_index(self.backend)
 
     def _rebuild_content_fts(self, batch_size: int = 500, *, connection: Any | None = None) -> None:
         """Re-index every content item from its authoritative fields and links.
@@ -1581,31 +1608,48 @@ class CollectionsDatabase:
                     (last_id, row.get("title") or "", row.get("summary") or "", metadata_text), connection=connection,
                 )
 
-    def _run_backend_bootstrap(self) -> None:
-        self._ensure_schema_and_tag_identity()
+    def _initialize_owner_data(self) -> None:
+        """Reconcile this owner's legacy identifiers and current template files."""
+        self._backfill_audiobook_project_ids()
         self._seed_watchlists_output_templates()
 
-    def _mark_backend_bootstrapped(self, backend: DatabaseBackend | None) -> None:
-        key = self._backend_target_key(backend)
-        if key:
-            type(self)._bootstrapped_backend_targets.add(key)
+    def _migrate_postgres_schema(self, backend: DatabaseBackend) -> None:
+        # Existing schema helpers use the pool and own their transactions. The
+        # independent lock session leaves even a size-one pool free for that work.
+        guard = backend.connect()
+        try:
+            with backend.transaction(connection=guard) as conn:
+                backend.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended('tldw.collections.schema', 0))",
+                    connection=conn,
+                )
+                self._create_schema_tables()
+                ensure_tag_identity(backend, COLLECTION_TAGS)
+                self._ensure_audiobook_pending_index(backend)
+        finally:
+            backend.disconnect(guard)
 
     def _ensure_bootstrap_for_backend(self, backend: DatabaseBackend) -> None:
         if backend.backend_type != BackendType.POSTGRESQL:
-            return
-        can_migrate = self._postgres_can_migrate(backend)
-        key = self._backend_target_key(backend)
-        if can_migrate and key in type(self)._bootstrapped_backend_targets:
             return
         previous_suspend = self._backend_refresh_suspended
         self._backend_refresh_suspended = True
         try:
             self._backend = backend
-            self._run_backend_bootstrap()
+            can_migrate, audiobook_revision = self._postgres_schema_state(backend)
+            if can_migrate:
+                key = self._backend_target_key(backend)
+                if not audiobook_revision:
+                    type(self)._bootstrapped_backend_targets.discard(key)
+                if not audiobook_revision or key not in type(self)._bootstrapped_backend_targets:
+                    self._migrate_postgres_schema(backend)
+                    if key:
+                        type(self)._bootstrapped_backend_targets.add(key)
+            else:
+                self._validate_postgres_runtime_schema(backend)
+            self._initialize_owner_data()
         finally:
             self._backend_refresh_suspended = previous_suspend
-        if can_migrate and key:
-            type(self)._bootstrapped_backend_targets.add(key)
 
     def _resolve_backend(self) -> tuple[DatabaseBackend, bool]:
         backend_mode_env = (os.getenv("TLDW_CONTENT_DB_BACKEND") or "").strip().lower()
@@ -1838,38 +1882,41 @@ class CollectionsDatabase:
             if row.get("name")
         }
 
-    def _backfill_audiobook_project_ids(self) -> None:
+    def _backfill_audiobook_project_ids(self) -> int:
+        """Reconcile only this owner's previously unexamined settings revisions."""
         try:
             rows = self.backend.execute(
-                "SELECT id, settings_json FROM audiobook_projects "
-                "WHERE user_id = ? AND (project_id IS NULL OR project_id = '')",
+                "SELECT id, settings_json, updated_at FROM audiobook_projects WHERE user_id = ? AND "  # nosec B608 -- constant index predicate, bound owner
+                + _PENDING_AUDIOBOOK_PROJECT_ID,
                 (self.user_id,),
             ).rows
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug("collections backfill: audiobook_projects.project_id fetch failed: {}", exc)
-            return
+            logger.debug("collections: audiobook project reconciliation unavailable: {}", type(exc).__name__)
+            return 0
         updated = 0
         for row in rows:
-            raw_settings = row.get("settings_json")
-            if not raw_settings:
-                continue
             try:
-                settings = json.loads(raw_settings)
-            except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-                continue
+                settings = json.loads(row["settings_json"])
+            except (TypeError, ValueError, RecursionError):
+                settings = None
             project_id = settings.get("project_id") if isinstance(settings, dict) else None
             if not isinstance(project_id, str) or not project_id:
-                continue
+                project_id = None
             try:
-                self.backend.execute(
-                    "UPDATE audiobook_projects SET project_id = ? WHERE id = ? AND user_id = ?",
-                    (project_id, row.get("id"), self.user_id),
+                result = self.backend.execute(
+                    "UPDATE audiobook_projects SET project_id = COALESCE(?, project_id), "  # nosec B608 -- constant index predicate, bound values
+                    "project_id_checked_at = updated_at WHERE id = ? AND user_id = ? "
+                    "AND updated_at = ? AND settings_json = ? AND " + _PENDING_AUDIOBOOK_PROJECT_ID,
+                    (project_id, row["id"], self.user_id, row["updated_at"], row["settings_json"]),
                 )
-                updated += 1
             except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug("collections backfill: audiobook_projects.project_id update failed: {}", exc)
+                logger.debug("collections: audiobook project reconciliation deferred: {}", type(exc).__name__)
+                continue
+            if project_id is not None:
+                updated += result.rowcount
         if updated:
             logger.debug("collections backfill: audiobook_projects.project_id updated {} rows", updated)
+        return updated
 
     def _ensure_output_idempotency_index(self) -> None:
         """Replace the legacy output idempotency index without coupling both DDL steps."""
@@ -1900,10 +1947,19 @@ class CollectionsDatabase:
 
     def ensure_schema(self) -> None:
         """Create tables if they do not already exist."""
-        if self.backend.backend_type == BackendType.POSTGRESQL and not self._postgres_can_migrate(self.backend):
-            self._validate_postgres_runtime_schema(self.backend)
-            self._backfill_audiobook_project_ids()
-            return
+        backend = self.backend
+        if backend.backend_type == BackendType.POSTGRESQL:
+            can_migrate, _ = self._postgres_schema_state(backend)
+            if can_migrate:
+                self._migrate_postgres_schema(backend)
+            else:
+                self._validate_postgres_runtime_schema(backend)
+        else:
+            self._create_schema_tables()
+            self._ensure_audiobook_pending_index(backend)
+        self._backfill_audiobook_project_ids()
+
+    def _create_schema_tables(self) -> None:
         if self.backend.backend_type == BackendType.POSTGRESQL:
             ddl = """
             CREATE TABLE IF NOT EXISTS output_templates (
@@ -2112,6 +2168,7 @@ class CollectionsDatabase:
                 id BIGSERIAL PRIMARY KEY,
                 user_id TEXT NOT NULL,
                 project_id TEXT,
+                project_id_checked_at TEXT,
                 title TEXT,
                 source_ref TEXT,
                 status TEXT,
@@ -2528,6 +2585,7 @@ class CollectionsDatabase:
                 id INTEGER PRIMARY KEY,
                 user_id TEXT NOT NULL,
                 project_id TEXT,
+                project_id_checked_at TEXT,
                 title TEXT,
                 source_ref TEXT,
                 status TEXT,
@@ -3011,45 +3069,19 @@ class CollectionsDatabase:
                     logger.debug("collections backfill: file_artifacts.export_consumed_at already exists or skipped")
                 else:
                     raise
-        # Audiobook projects backfills
-        if self.backend.backend_type == BackendType.POSTGRESQL:
-            try:
-                self.backend.execute("ALTER TABLE audiobook_projects ADD COLUMN IF NOT EXISTS project_id TEXT", ())
-            except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-                if _is_backfill_noop_error(exc):
-                    logger.debug("collections backfill: audiobook_projects.project_id already exists or skipped")
-                else:
-                    raise
-            try:
-                self.backend.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_audiobook_projects_project_id ON audiobook_projects(user_id, project_id)",
-                    (),
-                )
-            except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-                if _is_backfill_noop_error(exc):
-                    logger.debug("collections backfill: audiobook_projects.project_id index already exists or skipped")
-                else:
-                    raise
-        else:
-            if "project_id" not in audiobook_project_columns:
+        # Unchecked legacy settings remain eligible when an owner edits the
+        # project. Keep the request-time lookup proportional to pending work.
+        for column in ("project_id", "project_id_checked_at"):
+            if column not in audiobook_project_columns:
                 try:
-                    self.backend.execute("ALTER TABLE audiobook_projects ADD COLUMN project_id TEXT", ())
+                    self.backend.execute(f"ALTER TABLE audiobook_projects ADD COLUMN {column} TEXT")
                 except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-                    if _is_backfill_noop_error(exc):
-                        logger.debug("collections backfill: audiobook_projects.project_id already exists or skipped")
-                    else:
+                    # Another SQLite process may have migrated this file concurrently.
+                    if not _is_backfill_noop_error(exc):
                         raise
-            try:
-                self.backend.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_audiobook_projects_project_id ON audiobook_projects(user_id, project_id)",
-                    (),
-                )
-            except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-                if _is_backfill_noop_error(exc):
-                    logger.debug("collections backfill: audiobook_projects.project_id index already exists or skipped")
-                else:
-                    raise
-        self._backfill_audiobook_project_ids()
+        self.backend.execute(
+            "CREATE INDEX IF NOT EXISTS idx_audiobook_projects_project_id ON audiobook_projects(user_id, project_id)"
+        )
         # Collections layer tables
         fts_available = self.backend.backend_type == BackendType.SQLITE
         try:
@@ -3224,7 +3256,6 @@ class CollectionsDatabase:
         if not summaries:
             return
 
-        existing = self._list_output_template_names()
         seen: set[str] = set()
         for summary in summaries:
             name = summary.name
@@ -3246,54 +3277,25 @@ class CollectionsDatabase:
             }
             metadata_json = json.dumps(desired_meta, ensure_ascii=False)
 
-            current: OutputTemplateRow | None = None
-            if name not in existing:
-                try:
-                    current = self.get_output_template_by_name(name)
-                except KeyError:
-                    current = None
-                except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-                    logger.debug("collections: failed to recheck watchlists template {} before seed insert: {}", name, exc)
-                    current = None
-
-            if name not in existing and current is None:
+            try:
+                current = self.get_output_template_by_name(name)
+            except KeyError:
                 try:
                     self.create_output_template(
-                        name=record.name,
-                        type_=type_,
-                        format_=fmt,
-                        body=record.content,
-                        description=record.description,
-                        is_default=False,
-                        metadata_json=metadata_json,
+                        name=record.name, type_=type_, format_=fmt, body=record.content,
+                        description=record.description, is_default=False, metadata_json=metadata_json,
                     )
-                    existing.add(record.name)
                     continue
                 except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
+                    # A concurrent seed or owner INSERT may have won the unique name.
                     try:
                         current = self.get_output_template_by_name(name)
-                    except KeyError:
-                        logger.debug("collections: failed to seed watchlists template {}: {}", record.name, exc)
+                    except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
+                        logger.debug("collections: failed to seed watchlists template {}: {}", name, type(exc).__name__)
                         continue
-                    except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as lookup_exc:
-                        logger.debug(
-                            "collections: failed to seed watchlists template {} and lookup existing row: {}; {}",
-                            record.name,
-                            exc,
-                            lookup_exc,
-                        )
-                        continue
-
-            existing.add(name)
-
-            if current is None:
-                try:
-                    current = self.get_output_template_by_name(name)
-                except KeyError:
-                    continue
-                except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-                    logger.debug("collections: failed to lookup watchlists template {}: {}", name, exc)
-                    continue
+            except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
+                logger.debug("collections: failed to look up watchlists template {}: {}", name, type(exc).__name__)
+                continue
 
             current_meta: dict[str, Any] = {}
             if current.metadata_json:
@@ -3302,7 +3304,7 @@ class CollectionsDatabase:
                 except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
                     current_meta = {}
 
-            if current_meta.get("seeded_from") != "watchlists_templates":
+            if not isinstance(current_meta, dict) or current_meta.get("seeded_from") != "watchlists_templates":
                 continue
             if current_meta.get("seeded_locked"):
                 continue
@@ -3326,27 +3328,24 @@ class CollectionsDatabase:
             ):
                 continue
 
-            patch: dict[str, Any] = {}
-            if current.body != record.content:
-                patch["body"] = record.content
-            if current.description != record.description:
-                patch["description"] = record.description
-            if current.format != fmt:
-                patch["format"] = fmt
-            if current.type != type_:
-                patch["type"] = type_
-
-            new_meta = dict(current_meta)
-            new_meta.update(desired_meta)
-            new_metadata_json = json.dumps(new_meta, ensure_ascii=False)
-            if current.metadata_json != new_metadata_json:
-                patch["metadata_json"] = new_metadata_json
-
-            if patch:
-                try:
-                    self.update_output_template(current.id, patch)
-                except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-                    logger.debug("collections: failed to refresh watchlists template {}: {}", name, exc)
+            current_meta.update(desired_meta)
+            try:
+                # A user may edit or lock a template after we read it. Match
+                # the seed inputs as well as its revision before publishing.
+                self.backend.execute(
+                    "UPDATE output_templates SET body = ?, description = ?, format = ?, type = ?, "
+                    "metadata_json = ?, updated_at = ? WHERE id = ? AND user_id = ? AND name = ? AND updated_at = ? "
+                    "AND body = ? AND format = ? AND type = ? AND metadata_json = ? "
+                    "AND COALESCE(description, '') = ? AND (description IS NULL) = ?",
+                    (
+                        record.content, record.description, fmt, type_, json.dumps(current_meta, ensure_ascii=False),
+                        _utcnow_iso(), current.id, self.user_id, name, current.updated_at, current.body,
+                        current.format, current.type, current.metadata_json, current.description or "",
+                        current.description is None,
+                    ),
+                )
+            except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
+                logger.debug("collections: failed to refresh watchlists template {}: {}", name, type(exc).__name__)
 
     # ------------------------
     # Collections Tags helpers
@@ -3361,20 +3360,6 @@ class CollectionsDatabase:
         if "newsletter" in lowered:
             return "newsletter_markdown"
         return "briefing_markdown"
-
-    def _list_output_template_names(self) -> set[str]:
-        try:
-            rows = self.backend.execute(
-                "SELECT name FROM output_templates WHERE user_id = ?",
-                (self.user_id,),
-            ).rows
-        except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-            return set()
-        names: set[str] = set()
-        for row in rows:
-            if isinstance(row, dict) and row.get("name") is not None:
-                names.add(str(row.get("name")))
-        return names
 
     @staticmethod
     def _domain_from_url(url: str | None) -> str | None:
@@ -6243,7 +6228,7 @@ class CollectionsDatabase:
         fields = ["status = ?", "updated_at = ?"]
         params: list[Any] = [status, _utcnow_iso()]
         if settings_json is not None:
-            fields.append("settings_json = ?")
+            fields.extend(("settings_json = ?", "project_id_checked_at = NULL"))
             params.append(settings_json)
         params.extend([project_id, self.user_id])
         q = f"UPDATE audiobook_projects SET {', '.join(fields)} WHERE id = ? AND user_id = ?"  # nosec B608
