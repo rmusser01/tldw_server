@@ -68,9 +68,23 @@ export const SourcesWorkspacePage: React.FC<SourcesWorkspacePageProps> = ({
             <Typography.Paragraph type="secondary" className="!mb-0">
               {t(
                 "sources:description",
-                "Manage local folders and archive snapshots that sync into notes or media."
+                "Sync local directories, Git repositories, and archive snapshots into your notes or media library."
               )}
             </Typography.Paragraph>
+            <div className="text-xs text-text-muted">
+              <Button
+                type="link"
+                size="small"
+                className="h-auto px-0 text-xs"
+                data-testid="sources-watchlists-crosslink"
+                onClick={() => navigate("/watchlists?tab=feeds")}
+              >
+                {t(
+                  "sources:watchlistsCrosslink",
+                  "Monitoring RSS feeds or websites? Use Watchlists"
+                )}
+              </Button>
+            </div>
           </div>
           <Button
             type="primary"

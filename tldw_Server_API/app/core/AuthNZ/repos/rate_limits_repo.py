@@ -624,12 +624,12 @@ class AuthnzRateLimitsRepo:
                         ON CONFLICT (identifier, attempt_type)
                         DO UPDATE SET
                             attempt_count = CASE
-                                WHEN datetime(window_start, '+' || ? || ' minutes') < ?
+                                WHEN julianday(window_start, '+' || ? || ' minutes') < julianday(?)
                                 THEN 1
                                 ELSE attempt_count + 1
                             END,
                             window_start = CASE
-                                WHEN datetime(window_start, '+' || ? || ' minutes') < ?
+                                WHEN julianday(window_start, '+' || ? || ' minutes') < julianday(?)
                                 THEN ?
                                 ELSE window_start
                             END
@@ -697,32 +697,55 @@ class AuthnzRateLimitsRepo:
             logger.error(f"AuthnzRateLimitsRepo.record_failed_attempt_and_lockout failed: {exc}")
             raise
 
+    async def _select_active_lockout(
+        self, conn: Any, identifier: str, attempt_type: str, now: datetime
+    ) -> datetime | None:
+        """The expiry of the identifier's lockout when it ends after ``now``, read on ``conn``."""
+        if self._is_postgres_backend():
+            row = await conn.fetchrow(
+                """
+                SELECT locked_until
+                FROM account_lockouts
+                WHERE identifier = $1 AND attempt_type = $2 AND locked_until > $3
+                """,
+                identifier,
+                attempt_type,
+                now,
+            )
+            return row["locked_until"] if row else None
+        cursor = await conn.execute(
+            """
+            SELECT locked_until
+            FROM account_lockouts
+            WHERE identifier = ? AND attempt_type = ? AND locked_until > ?
+            """,
+            (identifier, attempt_type, now.isoformat()),
+        )
+        row = await cursor.fetchone()
+        return datetime.fromisoformat(row[0]) if row else None
+
     async def get_active_lockout(
         self,
         *,
         identifier: str,
         attempt_type: str = "login",
         now: datetime,
+        conn: Any | None = None,
         prune_expired: bool = True,
     ) -> datetime | None:
         """
-        Return the active lockout expiry, optionally pruning expired rows.
+        Return the active lockout expiry for an identifier, optionally pruning expired rows.
+
+        With ``conn`` the read runs on the caller's connection, inside its transaction, and prunes nothing.
         """
         try:
+            if conn is not None:
+                return await self._select_active_lockout(conn, identifier, attempt_type, now)
             async with self.db_pool.acquire() as conn:
+                locked_until = await self._select_active_lockout(conn, identifier, attempt_type, now)
+                if locked_until is not None or not prune_expired:
+                    return locked_until
                 if self._is_postgres_backend():
-                    row = await conn.fetchrow(
-                        """
-                        SELECT locked_until
-                        FROM account_lockouts
-                        WHERE identifier = $1 AND attempt_type = $2 AND locked_until > $3
-                        """,
-                        identifier,
-                        attempt_type,
-                        now,
-                    )
-                    if row or not prune_expired:
-                        return row["locked_until"] if row else None
                     await conn.execute(
                         "DELETE FROM account_lockouts WHERE identifier = $1 AND attempt_type = $2 AND locked_until <= $3",
                         identifier,
@@ -731,19 +754,6 @@ class AuthnzRateLimitsRepo:
                     )
                     return None
 
-                cursor = await conn.execute(
-                    """
-                    SELECT locked_until
-                    FROM account_lockouts
-                    WHERE identifier = ? AND attempt_type = ? AND locked_until > ?
-                    """,
-                    (identifier, attempt_type, now.isoformat()),
-                )
-                row = await cursor.fetchone()
-                if row:
-                    return datetime.fromisoformat(row[0])
-                if not prune_expired:
-                    return None
                 await conn.execute(
                     "DELETE FROM account_lockouts WHERE identifier = ? AND attempt_type = ? AND locked_until <= ?",
                     (identifier, attempt_type, now.isoformat()),
