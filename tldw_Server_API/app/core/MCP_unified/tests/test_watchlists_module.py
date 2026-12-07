@@ -48,18 +48,30 @@ async def test_watchlists_module_lifecycle_health_and_tool_metadata() -> None:
     expected_read = {
         "watchlists.list",
         "watchlists.get",
+        "watchlists.sources.list",
+        "watchlists.sources.get",
+        "watchlists.sources.test",
         "watchlists.groups.list",
         "watchlists.tags.list",
+        "watchlists.items.list",
+        "watchlists.items.get",
     }
     expected_write = {
         "watchlists.create",
         "watchlists.update",
         "watchlists.delete",
         "watchlists.restore",
+        "watchlists.sources.create",
+        "watchlists.sources.create_bulk",
+        "watchlists.sources.update",
+        "watchlists.sources.delete",
+        "watchlists.sources.restore",
         "watchlists.groups.create",
         "watchlists.groups.update",
         "watchlists.groups.delete",
+        "watchlists.items.update",
     }
+    assert len(tools) == 22
     assert set(by_name) == expected_read | expected_write
 
     for name in expected_read:
@@ -73,12 +85,21 @@ async def test_watchlists_module_lifecycle_health_and_tool_metadata() -> None:
         assert meta["auth_required"] is True
         assert meta["category"] == "management"
 
+    assert by_name["watchlists.sources.test"]["metadata"].get("openWorldHint") is True
     assert by_name["watchlists.groups.delete"]["metadata"].get("destructiveHint") is True
     assert by_name["watchlists.delete"]["metadata"].get("destructiveHint") is not True
+    assert by_name["watchlists.sources.delete"]["metadata"].get("destructiveHint") is not True
     assert by_name["watchlists.groups.update"]["inputSchema"]["properties"]["description"] == {
         "type": "string",
         "maxLength": 5000,
     }
+
+    disabled_mod = WatchlistsModule(
+        ModuleConfig(name="watchlists", settings={"allow_network_preview": False})
+    )
+    disabled_tools = await disabled_mod.get_tools()
+    assert len(disabled_tools) == 21
+    assert "watchlists.sources.test" not in {t["name"] for t in disabled_tools}
 
     await mod.on_shutdown()
 
@@ -591,3 +612,702 @@ async def test_open_db_errors_are_sanitized_without_leaking_backend_details(
         await mod.execute_tool("watchlists.list", {}, ctx)
     assert "postgres://" not in str(rt_exc.value)
     assert close_calls == []
+
+
+@pytest.mark.unit
+def test_watchlists_config_bounds_and_clamping() -> None:
+    default_mod = WatchlistsModule(ModuleConfig(name="watchlists"))
+    assert default_mod._allow_network_preview() is True
+    assert default_mod._max_preview_limit() == 20
+    assert default_mod._preview_timeout_seconds() == 8.0
+    assert default_mod._max_bulk_create() == 25
+    assert default_mod._max_settings_bytes() == 16384
+
+    low_mod = WatchlistsModule(
+        ModuleConfig(
+            name="watchlists",
+            settings={
+                "allow_network_preview": "false",
+                "max_preview_limit": 0,
+                "preview_timeout_seconds": 0.2,
+                "max_bulk_create": -5,
+                "max_settings_bytes": 512,
+            },
+        )
+    )
+    assert low_mod._allow_network_preview() is False
+    assert low_mod._max_preview_limit() == 1
+    assert low_mod._preview_timeout_seconds() == 1.0
+    assert low_mod._max_bulk_create() == 1
+    assert low_mod._max_settings_bytes() == 512
+
+    high_mod = WatchlistsModule(
+        ModuleConfig(
+            name="watchlists",
+            settings={
+                "allow_network_preview": "0",
+                "max_preview_limit": 500,
+                "preview_timeout_seconds": 99.0,
+                "max_bulk_create": 999,
+                "max_settings_bytes": 200000,
+            },
+        )
+    )
+    assert high_mod._allow_network_preview() is False
+    assert high_mod._max_preview_limit() == 20
+    assert high_mod._preview_timeout_seconds() == 12.0
+    assert high_mod._max_bulk_create() == 25
+    assert high_mod._max_settings_bytes() == 65536
+
+    invalid_mod = WatchlistsModule(
+        ModuleConfig(
+            name="watchlists",
+            settings={
+                "allow_network_preview": "bogus",
+                "max_preview_limit": True,
+                "preview_timeout_seconds": float("nan"),
+                "max_bulk_create": "invalid",
+                "max_settings_bytes": -10,
+            },
+        )
+    )
+    assert invalid_mod._allow_network_preview() is False
+    assert invalid_mod._max_preview_limit() == 20
+    assert invalid_mod._preview_timeout_seconds() == 8.0
+    assert invalid_mod._max_bulk_create() == 25
+    assert invalid_mod._max_settings_bytes() == 16384
+
+    inf_mod = WatchlistsModule(
+        ModuleConfig(
+            name="watchlists",
+            settings={
+                "preview_timeout_seconds": float("inf"),
+                "max_settings_bytes": 0,
+            },
+        )
+    )
+    assert inf_mod._preview_timeout_seconds() == 8.0
+    assert inf_mod._max_settings_bytes() == 16384
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_sources_create_list_get_merge_bulk_update_delete_restore_and_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = WatchlistsModule(ModuleConfig(name="watchlists"))
+    ctx1 = _ctx(tmp_path, "1", db_name="shared_sources.db")
+    ctx2 = _ctx(tmp_path, "2", db_name="shared_sources.db")
+
+    # Auth guard for source/item tools
+    for bad_uid in (None, "", "anon", 0, -1, True):
+        with pytest.raises(ValueError, match="numeric user_id"):
+            await mod.execute_tool("watchlists.sources.list", {}, _ctx(tmp_path, user_id=bad_uid))
+        with pytest.raises(ValueError, match="numeric user_id"):
+            await mod.execute_tool("watchlists.items.list", {}, _ctx(tmp_path, user_id=bad_uid))
+
+    telemetry_calls: list[str] = []
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.MCP_unified.modules.implementations.watchlists_module.record_watchlist_source_created",
+        lambda **kwargs: telemetry_calls.append(f"create:{kwargs['source'].id}"),
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.MCP_unified.modules.implementations.watchlists_module.record_watchlist_source_updated",
+        lambda **kwargs: telemetry_calls.append(f"update:{kwargs['source'].id}"),
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.MCP_unified.modules.implementations.watchlists_module.record_watchlist_source_deleted",
+        lambda **kwargs: telemetry_calls.append(f"delete:{kwargs['source'].id}"),
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.MCP_unified.modules.implementations.watchlists_module.record_watchlist_source_restored",
+        lambda **kwargs: telemetry_calls.append(f"restore:{kwargs['source'].id}"),
+    )
+
+    wl = await mod.execute_tool("watchlists.create", {"name": "Tech"}, ctx1)
+    wl2 = await mod.execute_tool("watchlists.create", {"name": "Secondary"}, ctx1)
+    g1 = await mod.execute_tool("watchlists.groups.create", {"name": "Group1"}, ctx1)
+    g2 = await mod.execute_tool("watchlists.groups.create", {"name": "Group2"}, ctx1)
+    foreign_group = await mod.execute_tool("watchlists.groups.create", {"name": "ForeignGroup"}, ctx2)
+
+    # Create with settings, tags, groups, and watchlist attachment
+    r1 = await mod.execute_tool(
+        "watchlists.sources.create",
+        {
+            "name": "Feed 1",
+            "url": "https://example.com/rss.xml",
+            "tags": ["tech"],
+            "group_ids": [g1["id"]],
+            "watchlist_id": wl["id"],
+            "settings": {"poll_interval": 3600},
+        },
+        ctx1,
+    )
+    assert r1["created"] is True
+    assert r1["youtube_normalized"] is False
+    sid = r1["source"]["id"]
+    assert r1["source"]["settings"] == {"poll_interval": 3600}
+    assert r1["source"]["group_ids"] == [g1["id"]]
+    assert r1["source"]["watchlist_ids"] == [wl["id"]]
+    assert f"create:{sid}" in telemetry_calls
+
+    # YouTube normalization
+    yt = await mod.execute_tool(
+        "watchlists.sources.create",
+        {
+            "name": "YT Channel",
+            "url": "https://www.youtube.com/channel/UC12345",
+            "source_type": "rss",
+            "watchlist_id": wl["id"],
+        },
+        ctx1,
+    )
+    assert yt["created"] is True
+    assert yt["youtube_normalized"] is True
+    assert yt["source"]["url"] == "https://www.youtube.com/feeds/videos.xml?channel_id=UC12345"
+
+    # Non-clobbering duplicate merge: preserves original name/settings, merges tags/groups/watchlist_id
+    r2 = await mod.execute_tool(
+        "watchlists.sources.create",
+        {
+            "name": "Feed 1 Again",
+            "url": "https://example.com/rss.xml",
+            "tags": ["ai"],
+            "group_ids": [g2["id"]],
+            "watchlist_id": wl2["id"],
+        },
+        ctx1,
+    )
+    assert r2["created"] is False
+    assert r2["source"]["id"] == sid
+    assert r2["source"]["name"] == "Feed 1"
+    assert set(r2["source"]["tags"]) == {"tech", "ai"}
+    assert set(r2["source"]["group_ids"]) == {g1["id"], g2["id"]}
+    assert set(r2["source"]["watchlist_ids"]) == {wl["id"], wl2["id"]}
+    # record_watchlist_source_created is NOT called when created is False
+    assert telemetry_calls.count(f"create:{sid}") == 1
+
+    # Default watchlist fallback when watchlist_id is omitted
+    unscoped_src = await mod.execute_tool(
+        "watchlists.sources.create",
+        {"name": "Unscoped Feed", "url": "https://unscoped.example.com/rss.xml"},
+        ctx1,
+    )
+    assert unscoped_src["created"] is True
+    assert len(unscoped_src["source"]["watchlist_ids"]) == 1
+
+    # Rejects unsafe schemes, oversized settings, foreign group, foreign watchlist
+    with pytest.raises(ValueError, match="scheme"):
+        await mod.execute_tool(
+            "watchlists.sources.create",
+            {"name": "Evil", "url": "file:///etc/passwd"},
+            ctx1,
+        )
+    with pytest.raises(ValueError, match="scrape_rules.list_url"):
+        await mod.execute_tool(
+            "watchlists.sources.create",
+            {
+                "name": "BadRule",
+                "url": "https://ok.example.com",
+                "source_type": "site",
+                "settings": {"scrape_rules": {"list_url": "javascript:alert(1)"}},
+            },
+            ctx1,
+        )
+    with pytest.raises(ValueError, match="settings_too_large"):
+        await mod.execute_tool(
+            "watchlists.sources.create",
+            {
+                "name": "HugeSettings",
+                "url": "https://huge.example.com/rss.xml",
+                "settings": {"blob": "x" * 20000},
+            },
+            ctx1,
+        )
+    with pytest.raises(ValueError, match="group_not_found"):
+        await mod.execute_tool(
+            "watchlists.sources.create",
+            {
+                "name": "ForeignGroupSrc",
+                "url": "https://fg.example.com/rss.xml",
+                "group_ids": [foreign_group["id"]],
+            },
+            ctx1,
+        )
+    with pytest.raises(ValueError, match="watchlist_not_found"):
+        await mod.execute_tool(
+            "watchlists.sources.create",
+            {
+                "name": "MissingWL",
+                "url": "https://missingwl.example.com/rss.xml",
+                "watchlist_id": 999999,
+            },
+            ctx1,
+        )
+
+    # sources.list & sources.get + cross-user isolation
+    listed = await mod.execute_tool(
+        "watchlists.sources.list",
+        {"watchlist_id": wl["id"], "tags": ["tech", "ai"], "group_ids": [g1["id"]]},
+        ctx1,
+    )
+    assert listed["total"] == 1
+    assert listed["items"][0]["id"] == sid
+
+    fetched = await mod.execute_tool("watchlists.sources.get", {"source_id": sid}, ctx1)
+    assert fetched["id"] == sid
+    assert fetched["settings"] == {"poll_interval": 3600}
+
+    foreign_list = await mod.execute_tool("watchlists.sources.list", {}, ctx2)
+    assert foreign_list["total"] == 0
+    with pytest.raises(ValueError, match="source_not_found"):
+        await mod.execute_tool("watchlists.sources.get", {"source_id": sid}, ctx2)
+
+    # Bulk create: mixed valid, invalid, existing + shared defaults & tag/group union
+    bulk = await mod.execute_tool(
+        "watchlists.sources.create_bulk",
+        {
+            "watchlist_id": wl["id"],
+            "tags": ["batch", "shared"],
+            "group_ids": [g1["id"]],
+            "source_type": "rss",
+            "active": True,
+            "sources": [
+                {
+                    "name": "Good",
+                    "url": "https://good.example.com/rss.xml",
+                    "tags": ["batch", "extra"],
+                    "group_ids": [g2["id"]],
+                    "source_type": "site",
+                    "active": False,
+                    "watchlist_id": wl2["id"],
+                },
+                {"name": "Bad", "url": "file:///etc/passwd"},
+                {"name": "Existing", "url": "https://example.com/rss.xml"},
+            ],
+        },
+        ctx1,
+    )
+    assert bulk["created_count"] == 1
+    assert bulk["existing_count"] == 1
+    assert bulk["failed_count"] == 1
+    assert len(bulk["results"]) == 3
+    good_entry, bad_entry, existing_entry = bulk["results"]
+    assert good_entry["created"] is True
+    assert good_entry["error"] is None
+    assert bad_entry["created"] is False
+    assert bad_entry["source_id"] is None
+    assert "scheme" in (bad_entry["error"] or "")
+    assert existing_entry["created"] is False
+    assert existing_entry["source_id"] == sid
+    assert existing_entry["error"] is None
+
+    good_id = good_entry["source_id"]
+    good_fetched = await mod.execute_tool("watchlists.sources.get", {"source_id": good_id}, ctx1)
+    assert good_fetched["source_type"] == "site"
+    assert good_fetched["active"] is False
+    assert good_fetched["tags"] == ["batch", "shared", "extra"]
+    assert set(good_fetched["group_ids"]) == {g1["id"], g2["id"]}
+    assert good_fetched["watchlist_ids"] == [wl2["id"]]
+
+    # 25-item cap enforcement on create_bulk
+    with pytest.raises(ValueError, match="1..25"):
+        await mod.execute_tool(
+            "watchlists.sources.create_bulk",
+            {
+                "sources": [
+                    {"name": f"S{i}", "url": f"https://s{i}.example.com/rss.xml"} for i in range(26)
+                ]
+            },
+            ctx1,
+        )
+
+    # Duplicate URL collision on update returns clean error
+    with pytest.raises(ValueError, match="source_url_already_exists"):
+        await mod.execute_tool(
+            "watchlists.sources.update",
+            {"source_id": good_id, "url": "https://example.com/rss.xml"},
+            ctx1,
+        )
+
+    # Non-destructive watchlist attach & cross-user update isolation
+    attached = await mod.execute_tool(
+        "watchlists.sources.update",
+        {"source_id": good_id, "watchlist_id": wl["id"], "tags": ["updated-only"]},
+        ctx1,
+    )
+    assert set(attached["watchlist_ids"]) == {wl["id"], wl2["id"]}
+    assert attached["tags"] == ["updated-only"]
+
+    with pytest.raises(ValueError, match="source_not_found"):
+        await mod.execute_tool("watchlists.sources.update", {"source_id": sid, "name": "Hijacked"}, ctx2)
+
+    # Re-activating a paused source resets consec_errors, defer_until, and status per ADR-116
+    await mod.execute_tool("watchlists.sources.update", {"source_id": sid, "active": False}, ctx1)
+    db, owns = mod._open_db(ctx1)
+    try:
+        db.update_source_scrape_meta(
+            sid,
+            consec_errors=10,
+            status="paused:404",
+            defer_until="2999-01-01T00:00:00+00:00",
+        )
+    finally:
+        mod._close_db(db, owns)
+    resumed = await mod.execute_tool("watchlists.sources.update", {"source_id": sid, "active": True}, ctx1)
+    assert resumed["active"] is True
+    assert resumed["consec_errors"] == 0
+    assert resumed["defer_until"] is None
+    assert resumed["status"] is None
+
+    # Cross-user delete & restore rejected
+    with pytest.raises(ValueError, match="source_not_found"):
+        await mod.execute_tool("watchlists.sources.delete", {"source_id": sid}, ctx2)
+
+    # Reversible delete and restore
+    deleted = await mod.execute_tool("watchlists.sources.delete", {"source_id": sid}, ctx1)
+    assert deleted["deleted"] is True
+    assert deleted["source_id"] == sid
+    assert deleted["restore_expires_at"] is not None
+    assert f"delete:{sid}" in telemetry_calls
+
+    with pytest.raises(ValueError, match="source_not_found"):
+        await mod.execute_tool("watchlists.sources.get", {"source_id": sid}, ctx1)
+    with pytest.raises(ValueError, match="source_not_found"):
+        await mod.execute_tool("watchlists.sources.restore", {"source_id": sid}, ctx2)
+
+    restored = await mod.execute_tool("watchlists.sources.restore", {"source_id": sid}, ctx1)
+    assert restored["id"] == sid
+    assert set(restored["tags"]) == {"tech", "ai", "batch", "shared"}
+    assert f"restore:{sid}" in telemetry_calls
+
+    # Clearing settings on update works cleanly
+    cleared_settings = await mod.execute_tool(
+        "watchlists.sources.update", {"source_id": sid, "settings": {}}, ctx1
+    )
+    assert cleared_settings["settings"] == {}
+
+    # Restoring active source raises source_not_found; expired window raises source_restore_expired
+    with pytest.raises(ValueError, match="source_not_found"):
+        await mod.execute_tool("watchlists.sources.restore", {"source_id": sid}, ctx1)
+
+    await mod.execute_tool("watchlists.sources.delete", {"source_id": sid, "undo_window_seconds": 60}, ctx1)
+    db, owns = mod._open_db(ctx1)
+    try:
+        expired_iso = (datetime.now(timezone.utc) - timedelta(seconds=30)).isoformat()
+        db.backend.execute(
+            "UPDATE deleted_sources SET expires_at = ? WHERE source_id = ? AND user_id = ?",
+            (expired_iso, sid, "1"),
+        )
+    finally:
+        mod._close_db(db, owns)
+    with pytest.raises(ValueError, match="source_restore_expired"):
+        await mod.execute_tool("watchlists.sources.restore", {"source_id": sid}, ctx1)
+
+    # Best-effort telemetry: failing telemetry hook never fails DB mutation
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.MCP_unified.modules.implementations.watchlists_module.record_watchlist_source_created",
+        lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("telemetry down")),
+    )
+    resilient = await mod.execute_tool(
+        "watchlists.sources.create",
+        {"name": "Resilient", "url": "https://resilient.example.com/rss.xml"},
+        ctx1,
+    )
+    assert resilient["created"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_sources_test_respects_allow_network_preview_xor_and_tenant_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    disabled_mod = WatchlistsModule(
+        ModuleConfig(name="watchlists", settings={"allow_network_preview": False})
+    )
+    tool_names = {t["name"] for t in await disabled_mod.get_tools()}
+    assert "watchlists.sources.test" not in tool_names
+    with pytest.raises(ValueError, match="network_preview_disabled"):
+        disabled_mod.validate_tool_arguments(
+            "watchlists.sources.test", {"url": "https://example.com/rss.xml"}
+        )
+    with pytest.raises(ValueError, match="network_preview_disabled"):
+        await disabled_mod.execute_tool(
+            "watchlists.sources.test", {"url": "https://example.com/rss.xml"}, _ctx(tmp_path)
+        )
+
+    enabled_mod = WatchlistsModule(
+        ModuleConfig(
+            name="watchlists",
+            settings={"allow_network_preview": True, "max_preview_limit": 15, "preview_timeout_seconds": 6.5},
+        )
+    )
+    enabled_tools = {t["name"]: t for t in await enabled_mod.get_tools()}
+    assert enabled_tools["watchlists.sources.test"]["metadata"]["openWorldHint"] is True
+
+    # XOR validation: neither, both, or source_id + settings/source_type rejected
+    for bad_args in (
+        {},
+        {"url": "https://example.com/rss.xml", "source_id": 1},
+        {"source_id": 1, "source_type": "rss"},
+        {"source_id": 1, "settings": {"top_n": 3}},
+        {"url": "https://example.com/rss.xml", "limit": 16},
+    ):
+        with pytest.raises(ValueError):
+            enabled_mod.validate_tool_arguments("watchlists.sources.test", bad_args)
+
+    captured_calls: list[dict[str, object]] = []
+
+    async def _fake_preview(**kwargs):
+        from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
+        from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import (
+            PreviewItem,
+            PreviewResponse,
+            SourcePreviewDiagnostics,
+        )
+
+        captured_calls.append(dict(kwargs))
+        return PreviewResponse(
+            feed_title="<b>Demo Feed</b>",
+            items=[
+                PreviewItem(
+                    source_id=int(kwargs["source_id"]),
+                    source_type=kwargs["source_type"],
+                    url="https://example.com/p1",
+                    title="<i>Post 1</i>",
+                    summary="<b>HTML</b> " + ("x" * 600),
+                    published_at="2026-12-07T00:00:00Z",
+                    decision="ingest",
+                    flagged=False,
+                )
+            ],
+            total=1,
+            pagination=OffsetPaginationMeta(
+                limit=int(kwargs["limit"]), offset=0, total=1, count=1, has_more=False, next_offset=None
+            ),
+            ingestable=1,
+            filtered=0,
+            diagnostics=SourcePreviewDiagnostics(
+                fetch_mode="rss",
+                fetch_status=200,
+                suggested_feed_urls=["https://example.com/rss.xml"],
+            ),
+        )
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.MCP_unified.modules.implementations.watchlists_module.build_source_preview",
+        _fake_preview,
+    )
+
+    ctx1 = _ctx(tmp_path, "1", db_name="preview_shared.db", metadata={"tenant_id": "acme-org"})
+    ctx2 = _ctx(tmp_path, "2", db_name="preview_shared.db", metadata={"tenant_id": "other-org"})
+
+    # URL mode
+    res = await enabled_mod.execute_tool(
+        "watchlists.sources.test",
+        {"url": "https://example.com/rss.xml", "limit": 5},
+        ctx1,
+    )
+    assert captured_calls[-1]["tenant_id"] == "acme-org"
+    assert captured_calls[-1]["timeout_seconds"] == 6.5
+    assert captured_calls[-1]["clamp_scrape_pages"] is True
+    assert captured_calls[-1]["source_id"] == 0
+    assert res["resolved_url"] == "https://example.com/rss.xml"
+    assert res["source_type"] == "rss"
+    assert res["feed_title"] == "Demo Feed"
+    assert res["discovered_feeds"] == ["https://example.com/rss.xml"]
+    assert res["content_trust"] == "untrusted_external"
+    assert res["items"][0]["title"] == "Post 1"
+    assert "<b>" not in res["items"][0]["summary"]
+    assert len(res["items"][0]["summary"]) <= 400
+
+    # source_id mode + cross-user isolation
+    created = await enabled_mod.execute_tool(
+        "watchlists.sources.create",
+        {
+            "name": "Saved Site",
+            "url": "https://site.example.com",
+            "source_type": "site",
+            "settings": {"top_n": 3},
+        },
+        ctx1,
+    )
+    saved_id = created["source"]["id"]
+    with pytest.raises(ValueError, match="source_not_found"):
+        await enabled_mod.execute_tool("watchlists.sources.test", {"source_id": saved_id}, ctx2)
+
+    res_saved = await enabled_mod.execute_tool(
+        "watchlists.sources.test", {"source_id": saved_id}, ctx1
+    )
+    assert captured_calls[-1]["source_id"] == saved_id
+    assert captured_calls[-1]["source_url"] == "https://site.example.com"
+    assert captured_calls[-1]["source_type"] == "site"
+    assert captured_calls[-1]["settings"] == {"top_n": 3}
+    assert captured_calls[-1]["limit"] == 10
+    assert res_saved["resolved_url"] == "https://site.example.com"
+    assert res_saved["content_trust"] == "untrusted_external"
+
+    # Verify DB backend pool was closed before build_source_preview executed in source_id mode
+    closed_before_network: list[bool] = []
+    orig_open_db = enabled_mod._open_db
+    opened_pools: list[object] = []
+
+    def _tracking_open(ctx):
+        db_obj, owns = orig_open_db(ctx)
+        opened_pools.append(db_obj.backend.get_pool())
+        return db_obj, owns
+
+    async def _checking_preview(**kwargs):
+        closed_before_network.append(bool(getattr(opened_pools[-1], "_closed", False)))
+        return await _fake_preview(**kwargs)
+
+    monkeypatch.setattr(enabled_mod, "_open_db", _tracking_open)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.MCP_unified.modules.implementations.watchlists_module.build_source_preview",
+        _checking_preview,
+    )
+    await enabled_mod.execute_tool("watchlists.sources.test", {"source_id": saved_id}, ctx1)
+    assert closed_before_network == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_scraped_items_list_get_truncation_update_and_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = WatchlistsModule(ModuleConfig(name="watchlists"))
+    ctx1 = _ctx(tmp_path, "1", db_name="shared_items.db")
+    ctx2 = _ctx(tmp_path, "2", db_name="shared_items.db")
+
+    item_updates: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.MCP_unified.modules.implementations.watchlists_module.record_watchlist_item_updated",
+        lambda **kwargs: item_updates.append(kwargs),
+    )
+
+    db, owns = mod._open_db(ctx1)
+    try:
+        wl = db.create_watchlist(name="News")
+        src = db.create_source(
+            name="S", url="https://example.com/rss", source_type="rss", watchlist_id=wl.id
+        )
+        job = db.create_job(
+            name="J",
+            description=None,
+            scope_json="{}",
+            schedule_expr=None,
+            schedule_timezone=None,
+            active=True,
+            max_concurrency=None,
+            per_host_delay_ms=None,
+            retry_policy_json=None,
+            output_prefs_json=None,
+            watchlist_id=wl.id,
+        )
+        run = db.create_run(job.id, status="succeeded")
+        item = db.record_scraped_item(
+            run_id=run.id,
+            job_id=job.id,
+            source_id=src.id,
+            media_id=None,
+            media_uuid=None,
+            url="https://example.com/a1",
+            title="<b>Article 1</b>",
+            summary="<p>Summary &amp; details</p>",
+            published_at=None,
+            tags=["news"],
+            status="ingested",
+            content="A" * 5000,
+        )
+        short_item = db.record_scraped_item(
+            run_id=run.id,
+            job_id=job.id,
+            source_id=src.id,
+            media_id=None,
+            media_uuid=None,
+            url="https://example.com/a2",
+            title="Article 2",
+            summary="Plain",
+            published_at=None,
+            tags=[],
+            status="ingested",
+            content="<p>Hello <b>world</b></p>",
+        )
+    finally:
+        mod._close_db(db, owns)
+
+    listed = await mod.execute_tool("watchlists.items.list", {"watchlist_id": wl.id}, ctx1)
+    assert listed["content_trust"] == "untrusted_external"
+    assert listed["total"] == 2
+    by_id = {entry["id"]: entry for entry in listed["items"]}
+    assert "content" not in by_id[item.id]
+    assert by_id[item.id]["has_content"] is True
+    assert by_id[item.id]["title"] == "Article 1"
+    assert by_id[item.id]["summary"] == "Summary & details"
+    assert by_id[item.id]["tags"] == ["news"]
+
+    # Truncated get
+    fetched = await mod.execute_tool(
+        "watchlists.items.get", {"item_id": item.id, "max_content_chars": 500}, ctx1
+    )
+    assert fetched["truncated"] is True
+    assert len(fetched["content"]) == 500
+    assert fetched["has_content"] is True
+    assert fetched["content_trust"] == "untrusted_external"
+
+    # Non-truncated HTML-stripped get
+    fetched_short = await mod.execute_tool(
+        "watchlists.items.get", {"item_id": short_item.id}, ctx1
+    )
+    assert fetched_short["truncated"] is False
+    assert fetched_short["content"] == "Hello world"
+    assert fetched_short["content_trust"] == "untrusted_external"
+
+    # Bounds on max_content_chars
+    for bad_chars in (255, 16001, True):
+        with pytest.raises(ValueError, match="max_content_chars"):
+            mod.validate_tool_arguments(
+                "watchlists.items.get", {"item_id": item.id, "max_content_chars": bad_chars}
+            )
+
+    # Cross-user isolation on items.list / items.get / items.update
+    foreign_items = await mod.execute_tool("watchlists.items.list", {}, ctx2)
+    assert foreign_items["total"] == 0
+    with pytest.raises(ValueError, match="item_not_found"):
+        await mod.execute_tool("watchlists.items.get", {"item_id": item.id}, ctx2)
+    with pytest.raises(ValueError, match="item_not_found"):
+        await mod.execute_tool(
+            "watchlists.items.update", {"item_id": item.id, "reviewed": True}, ctx2
+        )
+
+    # Item update & companion hook
+    updated = await mod.execute_tool(
+        "watchlists.items.update",
+        {"item_id": item.id, "reviewed": True, "status": "reviewed", "queued_for_briefing": True},
+        ctx1,
+    )
+    assert updated["reviewed"] is True
+    assert updated["status"] == "reviewed"
+    assert updated["queued_for_briefing"] is True
+    assert "content" not in updated
+    assert updated["has_content"] is True
+    assert len(item_updates) == 1
+    assert item_updates[0]["patch"] == {
+        "reviewed": True,
+        "status": "reviewed",
+        "queued_for_briefing": True,
+    }
+
+    with pytest.raises(ValueError, match="status"):
+        await mod.execute_tool("watchlists.items.update", {"item_id": item.id, "status": "bogus"}, ctx1)
+    with pytest.raises(ValueError, match="At least one field"):
+        mod.validate_tool_arguments("watchlists.items.update", {"item_id": item.id})
+
+    # Filtered items.list query
+    filtered_items = await mod.execute_tool(
+        "watchlists.items.list",
+        {"watchlist_id": wl.id, "reviewed": True, "queued_for_briefing": True, "search": "Article 1", "sort": "created_desc"},
+        ctx1,
+    )
+    assert filtered_items["total"] == 1
+    assert filtered_items["items"][0]["id"] == item.id
