@@ -38,7 +38,7 @@ def test_upgrade_preserves_external_server_and_adds_nullable_discovery(tmp_path,
 def test_discovery_migration_follows_existing_versions_without_collisions():
     versions = [migration.version for migration in get_authnz_migrations()]
     assert versions == sorted(set(versions))  # nosec B101 -- duplicate IDs can skip or corrupt a real upgrade.
-    assert [v for v in versions if 101 <= v <= 110] == list(range(101, 111))  # nosec B101 -- preserve these historical slots as the catalog grows.
+    assert versions[versions.index(101):] == list(range(101, versions[-1] + 1))  # nosec B101 -- preserve admin, native quota, semantic and provider migrations before MCP discovery, and every later one.
 
 
 @pytest.mark.parametrize("has_server_table", [True, False], ids=["with-mcp", "without-mcp"])

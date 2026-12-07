@@ -143,7 +143,11 @@ class MigrationManager:
         return [m for m in self.migrations if m.version > current_version]
 
     def migrate(
-        self, target_version: Optional[int] = None, *, check_ownership: Optional[Callable[[], None]] = None
+        self,
+        target_version: Optional[int] = None,
+        *,
+        check_ownership: Optional[Callable[[], None]] = None,
+        concurrent_writers: bool = False,
     ) -> None:
         """
         Apply migrations up to target version.
@@ -151,7 +155,9 @@ class MigrationManager:
         Args:
             target_version: Version to migrate to (None = latest)
             check_ownership: Verify the caller's lease before running or committing a step
+            concurrent_writers: Retained for caller compatibility; versions are always rechecked under BEGIN IMMEDIATE.
         """
+        _ = concurrent_writers
         current_version = self.get_current_version()
 
         if target_version is None:
@@ -384,16 +390,10 @@ def migrate_evaluations_database(db_path: Optional[Path] = None) -> None:
     # Ensure directory exists
     db_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Create migration manager with the specific path
-    manager = MigrationManager(db_path)
+    manager = create_evaluations_migrations(db_path)
 
-    # Add all migrations
-    migrations = create_evaluations_migrations(db_path)
-    for migration in migrations.migrations:
-        manager.add_migration(migration)
-
-    # Apply pending migrations
-    manager.migrate()
+    # Benchmark requests can initialize the same per-user database concurrently.
+    manager.migrate(concurrent_writers=True)
 
     logger.info(f"Evaluations database at version {manager.get_current_version()}")
 

@@ -809,10 +809,12 @@ class WorkerSDK:
         on_completed: CompletionCallback | None = None,
         on_completion_rejected: CompletionCallback | None = None,
         on_failed: FailureCallback | None = None,
+        on_failure_rejected: FailureCallback | None = None,
     ) -> None:
         """Run the worker loop until stop() is called.
 
         handler should accept a job dict and return a result dict (or None) to finalize.
+        A rejected failure invokes only the optional rejection callback.
         Completion callbacks run after the durable completion attempt and receive
         the acquired job plus the normalized result. An optional `job_types`
         tuple restricts selection within the same serial claim loop.
@@ -883,7 +885,13 @@ class WorkerSDK:
                 except _WORKER_SDK_NONCRITICAL_EXCEPTIONS:
                     logger.debug(f"Fail finalize error for job {job_id}")
                     return
-                if not finalized or on_failed is None:
+                if not finalized:
+                    if on_failure_rejected is not None:
+                        await self._invoke_completion_callback(
+                            on_failure_rejected, job_row, exc, callback_name="failure-rejected",
+                        )
+                    return
+                if on_failed is None:
                     return
                 try:
                     stored = self.jm.get_job_or_archived_by_uuid(
