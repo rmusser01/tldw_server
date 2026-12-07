@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi import FastAPI
@@ -11,11 +15,14 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_rate_limiter_dep
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import try_get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import try_get_job_manager
+from tldw_Server_API.app.api.v1.endpoints import notes as notes_endpoint
 from tldw_Server_API.app.api.v1.endpoints import web_clipper as web_clipper_endpoint
 from tldw_Server_API.app.api.v1.schemas.web_clipper_schemas import WebClipperSaveRequest, WebClipperSaveResponse
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+from tldw_Server_API.app.core.Notes.legacy_attachment_source import LegacyAttachmentSource
 from tldw_Server_API.app.core.Notes.organization_capture import stable_note_id
 
 pytestmark = pytest.mark.integration
@@ -297,6 +304,200 @@ def test_web_clipper_rejects_occupied_canonical_id_without_claiming_note(client_
     assert db.count_notes(include_deleted=True) == 1
     assert db.get_note_clipper_document_by_clip_id(clip_id) is None
     assert db.get_note_clipper_document_by_note_id(note_id) is None
+
+
+def test_new_clipper_slot_preserves_simultaneous_manual_upload(client_with_web_clipper_db, monkeypatch, tmp_path):
+    client = client_with_web_clipper_db
+    monkeypatch.setattr(DatabasePaths, "get_user_base_directory", lambda _owner: tmp_path)
+    client.app.include_router(notes_endpoint.router, prefix="/api/v1/notes")
+    request = _save_payload(clip_id="slot", destination_mode="note")
+    first = client.post("/api/v1/web-clipper/save", json=request)
+    first.raise_for_status()
+    note_id = first.json()["note"]["id"]
+    route = f"/api/v1/notes/{note_id}/attachments"
+    target = notes_endpoint._get_note_attachments_dir(1, note_id) / "page-screenshot.txt"
+    link = os.link
+    paused = threading.Event()
+    resume = threading.Event()
+
+    def delay_publication(source, destination):
+        if destination == target:
+            paused.set()
+            if not resume.wait(timeout=10):
+                raise TimeoutError("Web Clipper did not finish publishing its slot")
+        return link(source, destination)
+
+    with monkeypatch.context() as publication:
+        publication.setattr(os, "link", delay_publication)
+        with TestClient(client.app) as uploader, ThreadPoolExecutor(max_workers=1) as worker:
+            pending = worker.submit(
+                uploader.post, route, files={"file": ("page-screenshot.txt", b"manual", "application/octet-stream")}
+            )
+            try:
+                assert paused.wait(timeout=10)  # nosec B101
+                request = _save_payload(clip_id="slot", destination_mode="note", include_attachment=True)
+                client.post("/api/v1/web-clipper/save", json=request).raise_for_status()
+            finally:
+                resume.set()
+            response = pending.result(timeout=10)
+    response.raise_for_status()
+    manual = response.json()
+    assert (manual["file_name"], manual["size_bytes"], manual["content_type"]) == (  # nosec B101
+        "page-screenshot-1.txt",
+        6,
+        "application/octet-stream",
+    )
+    assert notes_endpoint._read_attachment_metadata(target)["slot"] == "page-screenshot"  # nosec B101
+    assert client.get(f"{route}/page-screenshot.txt").content == b"captured attachment payload"  # nosec B101
+    request["attachments"][0]["text_content"] = "retried capture"
+    client.post("/api/v1/web-clipper/save", json=request).raise_for_status()
+    assert client.get(f"{route}/page-screenshot.txt").content == b"retried capture"  # nosec B101
+    assert client.get(manual["url"]).content == b"manual"  # nosec B101
+    assert manual in client.get(route).json()["attachments"]  # nosec B101
+
+
+@pytest.fixture
+def mounted_attachment_namespace(client_with_web_clipper_db, monkeypatch, tmp_path):
+    client = client_with_web_clipper_db
+    monkeypatch.setattr(DatabasePaths, "get_user_base_directory", lambda _owner: tmp_path)
+    client.app.include_router(notes_endpoint.router, prefix="/api/v1/notes")
+    request = _save_payload(clip_id="namespace", destination_mode="note", include_attachment=True)
+    response = client.post("/api/v1/web-clipper/save", json=request)
+    response.raise_for_status()
+    note_id = response.json()["note"]["id"]
+    return client, f"/api/v1/notes/{note_id}/attachments", notes_endpoint._get_note_attachments_dir(1, note_id), request
+
+
+def test_existing_metadata_named_document_keeps_its_url_in_both_readers(mounted_attachment_namespace):
+    client, route, directory, _request = mounted_attachment_namespace
+    name = "archive.txt.meta.json"
+    data = b'{"archive":true}'
+    path = directory / name
+    path.write_bytes(data)
+    metadata = {"original_file_name": name, "content_type": "application/json", "size_bytes": len(data)}
+    sidecar = directory / f"{name}.meta.json"
+    sidecar.write_text(json.dumps(metadata), encoding="utf-8")
+    ordinary = client.post(route, files={"file": ("archive.txt", b"ordinary", "text/plain")})
+    ordinary.raise_for_status()
+    assert ordinary.json()["file_name"] == "archive-1.txt"  # nosec B101
+    url = f"{route}/{name}"
+    for listing in (route, "/api/v1/web-clipper/namespace"):
+        rows = {row["file_name"]: row for row in client.get(listing).json()["attachments"]}
+        assert set(rows) == {name, "archive-1.txt", "page-screenshot.txt"}  # nosec B101
+        assert (rows[name]["url"], rows[name]["content_type"], rows[name]["size_bytes"]) == (  # nosec B101
+            url, "application/json", len(data)
+        )
+    assert client.get(url).content == data  # nosec B101
+    assert client.get(f"{url}.meta.json").status_code == 404  # nosec B101
+    assert client.delete(f"{url}.meta.json").status_code == 404  # nosec B101
+    client.delete(url).raise_for_status()
+    assert not path.exists() and not sidecar.exists()  # nosec B101
+    assert client.get(ordinary.json()["url"]).content == b"ordinary"  # nosec B101
+
+
+def test_ambiguous_old_metadata_is_private_and_survives_deletion_and_retry(mounted_attachment_namespace):
+    client, route, directory, request = mounted_attachment_namespace
+    name = "page-screenshot.txt"
+    original = directory / name
+    metadata = directory / f"{name}.meta.json"
+    older = directory / f"{name}.meta.json.meta.json"
+    older.write_text('{"content_type":"application/json"}', encoding="utf-8")
+    before = [file.read_bytes() for file in (original, metadata, older)]
+    assert client.get(f"{route}/{metadata.name}").status_code == 404  # nosec B101
+    assert client.delete(f"{route}/{metadata.name}").status_code == 404  # nosec B101
+    assert client.delete(f"{route}/{name}").status_code == 409  # nosec B101
+    request["attachments"][0]["text_content"] = "replacement"
+    result = client.post("/api/v1/web-clipper/save", json=request)
+    result.raise_for_status()
+    assert result.json()["warnings"]  # nosec B101
+    assert [file.read_bytes() for file in (original, metadata, older)] == before  # nosec B101
+
+
+@pytest.mark.parametrize("has_base", [True, False], ids=["private-sidecar", "historical-document"])
+def test_clipper_does_not_replace_sidecar_or_historical_document(mounted_attachment_namespace, has_base):
+    client, route, directory, request = mounted_attachment_namespace
+    name = "page-screenshot.txt"
+    target = directory / f"{name}.meta.json"
+    if has_base:
+        request["attachments"][0].update(file_name="export.txt.meta.json", media_type="application/json")
+    else:
+        (directory / name).unlink()
+        target.write_bytes(b'{"archive":42}')
+        (directory / f"{target.name}.meta.json").write_text('{"content_type":"application/json"}', encoding="utf-8")
+    before = {item.name: item.read_bytes() for item in directory.iterdir()}
+    result = client.post("/api/v1/web-clipper/save", json=request)
+    result.raise_for_status()
+    assert target.read_bytes() == before[target.name]  # nosec B101
+    assert all((directory / filename).read_bytes() == data for filename, data in before.items())  # nosec B101
+    if not has_base:
+        assert client.get(f"{route}/{target.name}").content == before[target.name]  # nosec B101
+
+
+def test_delete_file_without_sidecar_preserves_independent_nested_document(mounted_attachment_namespace):
+    client, route, directory, _request = mounted_attachment_namespace
+    (directory / "plain.txt").write_bytes(b"ordinary attachment without metadata")
+    name = "plain.txt.meta.json.meta.json"
+    (directory / name).write_bytes(b'{"document":42}')
+    metadata = directory / f"{name}.meta.json"
+    metadata.write_bytes(b'{"content_type":"application/json"}')
+    assert client.get(f"{route}/{name}").content == b'{"document":42}'  # nosec B101
+    client.delete(f"{route}/plain.txt").raise_for_status()
+    assert client.get(f"{route}/plain.txt").status_code == 404  # nosec B101
+    assert client.get(f"{route}/{name}").content == b'{"document":42}'  # nosec B101
+    assert metadata.read_bytes() == b'{"content_type":"application/json"}'  # nosec B101
+
+
+@pytest.mark.parametrize("has_sidecar", [True, False], ids=["with-metadata", "bare-document"])
+def test_mixed_case_historical_suffix_follows_native_file_identity(mounted_attachment_namespace, has_sidecar):
+    client, route, directory, _request = mounted_attachment_namespace
+    canonical = directory / "page-screenshot.txt.meta.json"
+    document = directory / "page-screenshot.txt.META.json"
+    sidecar = directory / f"{document.name}.meta.json"
+    db = client.app.state.web_clipper_db
+    source = LegacyAttachmentSource(db, owner_user_id=db.client_id, user_root=directory.parent.parent)
+    try:
+        with document.open("xb") as stream:
+            stream.write(b'{"history":42}')
+    except FileExistsError:
+        assert document.samefile(canonical)  # nosec B101
+        if has_sidecar:
+            sidecar.write_bytes(b'{"content_type":"application/json"}')
+        assert client.get(f"{route}/{document.name}").status_code == 404  # nosec B101
+        assert client.delete(f"{route}/{document.name}").status_code == 404  # nosec B101
+        return
+    private = canonical.read_bytes()
+    if has_sidecar:
+        sidecar.write_bytes(b'{"content_type":"application/json"}')
+    for listing in (route, "/api/v1/web-clipper/namespace"):
+        names = {row["file_name"] for row in client.get(listing).json()["attachments"]}
+        assert document.name in names and canonical.name not in names  # nosec B101
+    assert {item.file_name for item in source.list_candidates(directory.name)} == {  # nosec B101
+        "page-screenshot.txt", document.name
+    }
+    assert client.get(f"{route}/{document.name}").content == b'{"history":42}'  # nosec B101
+    client.delete(f"{route}/{document.name}").raise_for_status()
+    assert canonical.read_bytes() == private  # nosec B101
+
+
+def test_clipper_reserved_slot_reads_and_retries_its_own_old_file(mounted_attachment_namespace):
+    client, route, directory, request = mounted_attachment_namespace
+    file_name = "snapshot.meta.json"
+    request["attachments"] = [
+        {"slot": "snapshot", "file_name": file_name, "media_type": "application/json", "text_content": '{"attempt":2}'}
+    ]
+    missing = client.post("/api/v1/web-clipper/save", json=request)
+    missing.raise_for_status()
+    assert ".meta.json" in missing.json()["warnings"][0]  # nosec B101
+    path = directory / file_name
+    assert not path.exists()  # nosec B101
+    path.write_bytes(b'{"attempt":1}')
+    metadata = {"slot": "snapshot", "content_type": "application/json"}
+    (directory / f"{file_name}.meta.json").write_text(json.dumps(metadata), encoding="utf-8")
+    existing = client.post("/api/v1/web-clipper/save", json=request)
+    existing.raise_for_status()
+    row = existing.json()["attachments"][0]
+    assert (row["file_name"], row["slot"], row["url"]) == (file_name, "snapshot", f"{route}/{file_name}")  # nosec B101
+    assert client.get(row["url"]).content == b'{"attempt":2}'  # nosec B101
 
 
 def test_web_clipper_enrichment_conflict_flow(client_with_web_clipper_db: TestClient):

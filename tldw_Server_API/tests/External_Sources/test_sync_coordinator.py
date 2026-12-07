@@ -999,3 +999,54 @@ async def test_reference_sync_reuses_legacy_unicode_metadata_then_its_provider_b
     )
     assert (second["failed"], second["duplicates"], second["imported"]) == (0, 1, 0)
     assert (binding["media_id"], binding["dedupe_match_reason"]) == (media_id, "same_provider_item")
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_drive_import_versions_changed_native_export_with_same_modified_time(connectors_db, media_db, monkeypatch):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from tldw_Server_API.app.core import External_Sources
+    from tldw_Server_API.app.core.AuthNZ import database, orgs_teams
+    from tldw_Server_API.app.services import connectors_worker as worker
+
+    _, source = await _create_account_and_source(connectors_db)
+    # A native Google Doc has no md5Checksum.
+    listing = [
+        {
+            "id": "doc",
+            "name": "Report",
+            "mimeType": "application/vnd.google-apps.document",
+            "modifiedTime": "2026-03-17T12:30:00Z",
+        }
+    ]
+    connector = SimpleNamespace(
+        list_files=AsyncMock(return_value=(listing, None)),
+        get_start_page_token=AsyncMock(return_value="cursor"),
+        download_file=AsyncMock(side_effect=[b"First draft", b"Edited draft", b"Edited draft"]),
+    )
+
+    @asynccontextmanager
+    async def transaction():
+        yield connectors_db
+
+    monkeypatch.setattr(database, "get_db_pool", AsyncMock(return_value=SimpleNamespace(transaction=transaction)))
+    monkeypatch.setattr(orgs_teams, "list_memberships_for_user", AsyncMock(return_value=[]))
+    monkeypatch.setattr(External_Sources, "get_connector_by_name", lambda _name: connector)
+    monkeypatch.setattr(worker, "_create_connector_media_db", lambda _user_id: media_db)
+
+    jm = Mock()
+    processed = []
+    for jid in (1, 2, 3):
+        await svc.upsert_source_sync_state(connectors_db, source_id=source["id"], needs_full_rescan=True)
+        await worker._process_import_job(
+            jm, jid=jid, worker_id="worker", lease_id="lease", source_id=source["id"], user_id=11
+        )
+        processed.append(jm.complete_job.call_args.kwargs["result"]["processed"])
+
+    assert processed == [1, 1, 0]
+    media = media_db.get_media_by_url("drive://doc")
+    latest = get_document_version(media_db, media["id"])
+    assert (latest["content"], latest["version_number"]) == ("Edited draft", 2)
