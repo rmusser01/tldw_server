@@ -995,7 +995,7 @@ class CharactersRAGDB:
         ) -> list[dict[str, Any]]: ...
 
         def get_message_metadata(
-            self, message_id: str, *, conn: Any | None = None, strict: bool = False
+            self, message_id: str, *, conn: Any | None = None, strict: bool = True
         ) -> dict[str, Any] | None: ...
 
         def create_note_studio_document(
@@ -1108,6 +1108,8 @@ class CharactersRAGDB:
         def get_message_conversation_id(self, message_id: str) -> str | None: ...
 
         def get_message_rag_context(self, message_id: str) -> dict[str, Any] | None: ...
+
+        def get_recent_tagging_messages(self, conversation_id: str, limit: int) -> list[dict[str, str]]: ...
 
         def get_messages_for_conversation(
             self,
@@ -3022,6 +3024,12 @@ class CharactersRAGDB:
                 "last_modified = excluded.last_modified, "
                 "deleted = excluded.deleted"
             )
+        # A delayed save can finish its status write after a newer capture committed.
+        query += (
+            " WHERE note_clipper_documents.source_note_version IS NULL "
+            "OR excluded.source_note_version IS NULL "
+            "OR note_clipper_documents.source_note_version <= excluded.source_note_version"
+        )
         params = (
             *((self.client_id,) if postgres else ()),
             normalized_clip_id,
@@ -3087,15 +3095,19 @@ class CharactersRAGDB:
         return _execute(conn)
 
     def _initialize_schema(self):
+        from tldw_Server_API.app.core.DB_Management.chacha import feedback_schema
+
         if self.backend_type == BackendType.SQLITE:
             if self.is_memory_db:
                 self._initialize_schema_sqlite()
             else:
                 with self._sqlite_schema_init_lock_for_path(self.db_path_str):
                     self._initialize_schema_sqlite()
+            feedback_schema.ensure_sqlite(self)
             return
         elif self.backend_type == BackendType.POSTGRESQL:
             self._initialize_schema_postgres()
+            feedback_schema.ensure_postgres(self.backend)
             return
         else:
             raise NotImplementedError(
@@ -5037,6 +5049,8 @@ class CharactersRAGDB:
 
     def count_chatbook_scope_category(self, category: str) -> int:
         """Return the active row count for a Chatbooks account-scope category."""
+        if category == "tags_categories_relationships":
+            return self.count_keywords()
         queries = {
             "conversations": "SELECT COUNT(*) AS count FROM conversations WHERE deleted = 0",
             "notes": "SELECT COUNT(*) AS count FROM notes WHERE deleted = 0",
@@ -5044,7 +5058,6 @@ class CharactersRAGDB:
             "world_books": "SELECT COUNT(*) AS count FROM world_books WHERE deleted = 0",
             "dictionaries": "SELECT COUNT(*) AS count FROM chat_dictionaries WHERE deleted = 0",
             "generated_documents": "SELECT COUNT(*) AS count FROM generated_documents",
-            "tags_categories_relationships": "SELECT COUNT(*) AS count FROM keywords WHERE deleted = 0",
         }
         query = queries.get(category)
         if query is None:
@@ -11327,8 +11340,10 @@ class CharactersRAGDB:
         self,
         character_id: int,
         limit: int = 50,
+        *,
+        versions: tuple[int, ...] | None = None,
     ) -> list[dict[str, Any]]:
-        """Return character sync snapshots ordered by newest-first change_id."""
+        """List up to limit changes newest first. A version filter keeps only its latest change per version."""
         if not isinstance(character_id, int) or character_id <= 0:
             raise InputError("character_id must be a positive integer.")  # noqa: TRY003
         if not isinstance(limit, int) or limit <= 0:
@@ -11345,15 +11360,27 @@ class CharactersRAGDB:
                 exc,
             )
 
+        entity_filter = f"entity = ? AND {entity_col} = ?"
+        params: list[Any] = ["character_cards", str(character_id)]
+        if versions is not None:
+            if not versions:
+                return []
+            if any(not isinstance(version, int) or version < 1 for version in versions):
+                raise InputError("versions must contain positive integers.")  # noqa: TRY003
+            placeholders = ", ".join("?" for _ in versions)
+            # The latest change wins when a retained version has several log rows.
+            entity_filter = (
+                f"change_id IN (SELECT MAX(change_id) FROM sync_log WHERE {entity_filter} "  # nosec B608
+                f"AND version IN ({placeholders}) GROUP BY version)"
+            )
+            params.extend(versions)
         query = (
-            f"SELECT change_id, operation, timestamp, client_id, version, payload "  # nosec B608
-            f"FROM sync_log "
-            f"WHERE entity = ? AND {entity_col} = ? "
-            f"ORDER BY change_id DESC LIMIT ?"
+            "SELECT change_id, operation, timestamp, client_id, version, payload "  # nosec B608
+            f"FROM sync_log WHERE {entity_filter} ORDER BY change_id DESC LIMIT ?"
         )
 
         try:
-            cursor = self.execute_query(query, ("character_cards", str(character_id), limit))
+            cursor = self.execute_query(query, (*params, limit))
             entries: list[dict[str, Any]] = []
             for row in cursor.fetchall():
                 entry = dict(row)
@@ -11733,8 +11760,9 @@ class CharactersRAGDB:
         name: str,
         section_order: list[str],
         section_templates: dict[str, str],
+        create_only: bool = False,
     ) -> bool:
-        """Create or update a custom Character Chat prompt preset."""
+        """Write a custom preset, rejecting existing IDs (including tombstones) for create-only calls."""
         preset_id_value = self._normalize_prompt_preset_id(preset_id)
         name_value = self._normalize_prompt_preset_name(name)
         section_order_json = self._serialize_prompt_preset_order(section_order)
@@ -11744,38 +11772,7 @@ class CharactersRAGDB:
 
         try:
             with self.transaction() as conn:
-                existing = conn.execute(
-                    "SELECT version FROM prompt_presets WHERE preset_id = ?",
-                    (preset_id_value,),
-                ).fetchone()
-                if existing is not None:
-                    version = int(dict(existing).get("version") or 1)
-                    conn.execute(
-                        """
-                        UPDATE prompt_presets
-                           SET name = ?,
-                               section_order_json = ?,
-                               section_templates_json = ?,
-                               deleted = ?,
-                               last_modified = ?,
-                               client_id = ?,
-                               version = ?
-                         WHERE preset_id = ?
-                        """,
-                        (
-                            name_value,
-                            section_order_json,
-                            section_templates_json,
-                            active_value,
-                            now,
-                            self.client_id,
-                            version + 1,
-                            preset_id_value,
-                        ),
-                    )
-                    return True
-
-                conn.execute(
+                inserted = conn.execute(
                     """
                     INSERT INTO prompt_presets (
                         preset_id,
@@ -11788,6 +11785,7 @@ class CharactersRAGDB:
                         client_id,
                         version
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(preset_id) DO NOTHING
                     """,
                     (
                         preset_id_value,
@@ -11799,6 +11797,25 @@ class CharactersRAGDB:
                         active_value,
                         self.client_id,
                         1,
+                    ),
+                )
+                if inserted.rowcount == 1:
+                    return True
+                if create_only:
+                    raise ConflictError(
+                        "Preset ID is already in use", entity="prompt_presets", entity_id=preset_id_value
+                    )
+
+                conn.execute(
+                    """
+                    UPDATE prompt_presets
+                       SET name = ?, section_order_json = ?, section_templates_json = ?,
+                           deleted = ?, last_modified = ?, client_id = ?, version = version + 1
+                     WHERE preset_id = ?
+                    """,
+                    (
+                        name_value, section_order_json, section_templates_json,
+                        active_value, now, self.client_id, preset_id_value,
                     ),
                 )
                 return True
@@ -12171,6 +12188,7 @@ for _message_store_method in (
     "get_message_images",
     "get_message_conversation_id",
     "get_message_by_id",
+    "get_recent_tagging_messages",
     "get_messages_for_conversation",
     "get_recent_memory_messages",
     "count_root_messages_for_conversation",

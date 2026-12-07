@@ -21,6 +21,7 @@ from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     RecommendationSlot,
     ReviewState,
 )
+from tldw_Server_API.app.core.Evaluations.recipe_evidence import recover_recipe_evidence
 from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import (
     build_dataset_content_hash,
     build_dataset_snapshot_ref,
@@ -119,6 +120,13 @@ class RecipeRunsService:
         self.db = db
         self.user_id = (user_id or "").strip()
         self.recipe_registry = recipe_registry or get_builtin_recipe_registry()
+
+    def record_embedding_apply_audit(self, run_id: str, audit: dict[str, Any]) -> None:
+        """Persist a recommendation apply transition for the authenticated run owner."""
+        if not self.db.record_embedding_apply_audit(
+            run_id, audit, owner_user_id=self.user_id, allow_legacy_unowned=is_single_user_mode()
+        ):
+            raise RecipeRunNotFoundError(run_id)
 
     def list_manifests(self) -> list[RecipeManifest]:
         """Return all manifests in stable recipe-id order."""
@@ -279,7 +287,8 @@ class RecipeRunsService:
             ]
             if launch_errors:
                 joined = "; ".join(launch_errors)
-                raise ValueError(f"Run config validation failed: {joined}")
+                error_type = getattr(recipe, "launch_validation_error_type", ValueError)
+                raise error_type(f"Run config validation failed: {joined}")
         validation_metadata = {
             key: value
             for key, value in validation.items()
@@ -693,7 +702,7 @@ class RecipeRunsService:
         return "[REDACTED]"
 
     def _extract_recipe_report_inputs(self, record: RecipeRunRecord) -> dict[str, Any] | None:
-        explicit_inputs = record.metadata.get("recipe_report_inputs")
+        explicit_inputs = recover_recipe_evidence(record.recipe_id, record.metadata).get("recipe_report_inputs")
         if isinstance(explicit_inputs, dict):
             return dict(explicit_inputs)
 
