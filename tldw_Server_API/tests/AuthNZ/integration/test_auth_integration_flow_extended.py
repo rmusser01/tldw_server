@@ -2,6 +2,7 @@ import types
 import sys
 import importlib
 import json
+from contextlib import asynccontextmanager
 
 import pytest
 from fastapi.testclient import TestClient
@@ -79,6 +80,11 @@ async def test_reset_password_integration_success(monkeypatch, stub_mfa_module):
 
         async def commit(self):
             return True
+
+        @asynccontextmanager
+        async def transaction(self):
+            # The reset signs sessions out on the request's connection (TASK-15682).
+            yield self
 
     from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_db_transaction
 
