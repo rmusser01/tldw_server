@@ -268,3 +268,67 @@ def test_store_follows_rg_backend_even_with_rg_disabled(monkeypatch: pytest.Monk
     monkeypatch.setattr(concurrency_quota, "_governor", None)
     monkeypatch.setenv("RG_BACKEND", "memory")
     assert isinstance(concurrency_quota._lease_governor(), MemoryResourceGovernor)
+
+
+@pytest.mark.parametrize("category", ["streams", "jobs"])
+async def test_cancel_during_audio_reservation_releases_granted_lease(category, limits, monkeypatch):
+    from tldw_Server_API.app.core.Usage import audio_quota
+
+    key = "limits.audio_concurrent_" + category
+    limits[key] = 1
+    granted = asyncio.Event()
+    reply = asyncio.Event()
+    store = _RecordingGovernor()
+    released = asyncio.Event()
+    original_release = store.release
+
+    async def release(handle):
+        await original_release(handle)
+        released.set()
+
+    monkeypatch.setattr(store, "release", release)
+
+    async def reserve(request):
+        granted.set()
+        await reply.wait()
+        return type("Decision", (), {"allowed": True})(), "granted"
+
+    monkeypatch.setattr(store, "reserve", reserve)
+    monkeypatch.setattr(concurrency_quota, "_governor", store)
+    admission = (
+        audio_quota.can_start_stream(7) if category == "streams" else concurrency_quota.acquire_slot(7, key, category)
+    )
+    task = asyncio.create_task(admission)
+    await granted.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=2)
+    reply.set()
+    await asyncio.wait_for(released.wait(), timeout=2)
+    assert ("release", "granted") in store.calls
+
+
+async def test_task_cancellation_during_release_preserves_lease_cleanup(limits, monkeypatch):
+    limits[KEY] = 1
+    store = _RecordingGovernor()
+    entered, finish, released = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    original_release = store.release
+
+    async def release(handle):
+        entered.set()
+        await finish.wait()
+        await original_release(handle)
+        released.set()
+
+    monkeypatch.setattr(store, "release", release)
+    monkeypatch.setattr(concurrency_quota, "_governor", store)
+    slot = await concurrency_quota.acquire_slot(7, KEY, "jobs")
+    task = asyncio.create_task(slot.release())
+    await entered.wait()
+    task.cancel()
+    finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.wait_for(released.wait(), timeout=2)
+    await slot.release()
+    assert store.calls.count(("release", "h1")) == 1
