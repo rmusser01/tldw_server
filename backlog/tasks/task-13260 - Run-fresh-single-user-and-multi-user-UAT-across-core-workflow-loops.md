@@ -270,6 +270,7 @@ The six omitted modules have a dedicated child, TASK-13260.278.18.83.63. The unc
 Independent source-only review supports bounded closeouts for UAT359 (.277.9), UAT360 (.277.10) and .281.4. UAT359 retains the unknown candidate9 abort/provider delay. UAT360 closes payload-parity and assessment work while retaining the incorrect four-dot answer versus three visible dots as a model-quality limitation. The .281.4 criterion is clarified to its original documented methods, with its original wording preserved: B01/B04 source RED, and measured C07 contrast plus later accepted visual evidence. No nonexistent CSS regression or clean failed-operator pass is claimed. These worktree closeouts await reviewed commit/PR publication.
 
 A separate two-engine controlled UAT390/391 diagnostic is being prepared under the hosted approval. It has not run. Keep every remaining native/live/model/installer/release criterion, including UAT261, open. Overlay the existing Done records in PRs3982/3985/3992 instead of reopening them. Root status, AC and DoD remain unchanged. ADR required:no new decision; existing tracking/provider/storage contracts apply.
+2026-12-07 PR #4242 publication reconciliation: the UAT359 (.277.9), UAT360 (.277.10) and .281.4 closeouts are published in PR #4242 (starting at a2be38a533), and origin/dev (including merged PR #4199) is merged cleanly into PR #4242. Parent tasks and unrelated live/native criteria remain open.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
