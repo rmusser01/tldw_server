@@ -163,10 +163,30 @@ def test_nonowner_collections_explicit_ensure_never_replays_ddl(migrated_collect
     assert _collections_schema_metadata(owner) == before  # nosec B101 -- direct runtime ensure leaves owner schema intact.
 
 
+def test_nonowner_removes_render_atomically_after_owner_migration(migrated_collections_serving):
+    """Ordinary DML roles record only the deleting owner's immutable publication and filename token."""
+    owner, serving_backend, _ = migrated_collections_serving
+    db = CollectionsDatabase.from_backend("1", serving_backend)
+    other = CollectionsDatabase.from_backend("2", serving_backend)
+    key = "presentation-render:job-uuid:deck-uuid:1:webm"
+    token = "a" * 32
+    artifact = db.create_output_artifact(
+        type_="presentation_render", title="Private title", format_="webm", job_id=7,
+        storage_path=f"deck-uuid-v1-{token}.webm", idempotency_key=key, metadata_json='{"caption":"private"}',
+    )
+    assert db.delete_output_artifact(artifact.id, hard=True)
+    assert db.get_removed_presentation_render_token(key) == token
+    assert other.get_removed_presentation_render_token(key) is None
+    assert owner.execute("SELECT * FROM removed_presentation_renders").rows == [
+        {"user_id": "1", "render_key": key, "file_token": token}
+    ]
+
+
 @pytest.mark.parametrize(
     "drift",
     [
         ("DROP TABLE public.audio_studio_idempotency_keys",),
+        ("ALTER TABLE public.outputs DISABLE TRIGGER record_removed_presentation_render",),
         ("ALTER TABLE public.user_notifications DROP COLUMN delivery_status",),
         ("ALTER TABLE public.audiobook_projects DROP COLUMN project_id",),
         ("DROP INDEX public.ux_outputs_user_idempotency_active",),
@@ -193,6 +213,7 @@ def test_nonowner_collections_explicit_ensure_never_replays_ddl(migrated_collect
     ],
     ids=[
         "late-table",
+        "disabled-render-removal-trigger",
         "backfill-column",
         "project-column",
         "unique-index",

@@ -128,8 +128,8 @@ The comparison (`e2e/utils/ratchet.ts`) fails in both directions:
 4. `tolerance` absorbs measured run-to-run noise only. Keep it as small as
    the noise allows and say why in the entry's note. A tolerance that reaches
    0 lets a race-dependent offender be absent (the /chat `config/providers`
-   duplicate appears in about 1 of 4 loads); such an entry cannot report its
-   own fix, so delete it by hand when you fix it.
+   duplicate once appeared in about 1 of 4 loads); such an entry cannot
+   report its own fix, so delete it by hand when you fix it, as Wave 9 did.
 
 Determinism:
 

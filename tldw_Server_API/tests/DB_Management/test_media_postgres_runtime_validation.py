@@ -15,6 +15,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime import factory
 
 CURRENT_POLICIES = [
     ("media", "media_visibility_access"),
+    ("media", "media_tombstone_update"),
     ("sync_log", "sync_scope_admin"),
     ("sync_log", "sync_scope_personal"),
     ("sync_log", "sync_scope_org"),

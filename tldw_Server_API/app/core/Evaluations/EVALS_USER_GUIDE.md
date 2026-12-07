@@ -161,7 +161,7 @@ evaluation_params:
 
 4. **Run your benchmark:**
 ```bash
-tldw-evals benchmark run my_benchmark
+tldw-evals benchmark run --config-file configs/my_benchmark.yaml --output results.json
 ```
 
 ### Method 2: Using Python Helper
@@ -182,12 +182,22 @@ QADatasetBuilder.save_dataset(dataset, "my_benchmark.json")
 ### Method 3: Quick CLI Creation
 
 ```bash
-# Register a custom benchmark
-tldw-evals benchmark register my_benchmark \
-  --config configs/my_benchmark.yaml \
-  --source data/questions.json \
-  --type qa_evaluation
+# Validate and save a portable configuration
+tldw-evals benchmark register --config-file configs/my_benchmark.yaml --save-config saved.yaml
+tldw-evals benchmark run --config-file saved.yaml --limit 10
 ```
+
+A file supplies its own name, evaluator type, dataset source and format. Registration lasts for the
+current process. Pass the saved YAML or JSON file to a later invocation. Relative dataset paths use
+the command's working directory. Inline registration accepts `--name`, `--type` and `--source`.
+
+The QA template accepts exact matching (including alternative answers), keyword coverage, string
+similarity and LLM judging. Its judge uses the repository's normalized 1–10 scale. SimpleQA uses its
+three factuality grades and the configured grade weights. Set `evaluation_params.use_cot` to select
+its alternative prompt. Both recipes filter mapped rows before sampling. A per-category or per-topic
+cap limits each group. Stratification interleaves groups before applying the total limit. Seeded
+shuffling is optional. The full set of scores determines the summary even if output selects fewer
+fields or omits individual rows. Unparseable grades and provider failures count as unscored.
 
 ## Using WordBench
 
@@ -277,9 +287,26 @@ tldw-evals analyze results.json --format detailed
 # Compare multiple runs
 tldw-evals compare run1.json run2.json run3.json
 
-# Export to CSV
-tldw-evals export results.json --format csv --output results.csv
+# Export the last week of saved evaluation history to CSV
+tldw-evals --db-path Databases/evaluations.db export evaluations results.csv --format csv --days 7
 ```
+
+For a portable history backup, use the default JSON format. Supply the source
+and destination SQLite paths explicitly or set `database.path` in the CLI
+configuration. An export without `--limit` includes every matching evaluation.
+`--days` uses an inclusive UTC time window and the newest records appear first.
+
+```bash
+tldw-evals --db-path Databases/source.db export evaluations history.json
+tldw-evals --db-path Databases/restored.db export import history.json --type evaluations --dry-run
+tldw-evals --db-path Databases/restored.db export import history.json --type evaluations
+```
+
+JSON imports accept an exported array or one evaluation object. They preserve
+evaluation IDs, timestamps, data and metadata, and restore metric scores.
+Identical IDs with matching records are counted as already present. A malformed
+record or a conflicting ID fails the whole batch. Dry runs check the same
+database constraints using a private temporary copy of the selected database.
 
 ## CLI Reference
 
@@ -290,7 +317,7 @@ tldw-evals export results.json --format csv --output results.csv
 | `benchmark list` | List available benchmarks | `tldw-evals benchmark list -d` |
 | `benchmark run` | Run a benchmark | `tldw-evals benchmark run mmlu_pro` |
 | `benchmark validate` | Validate benchmark configuration | `tldw-evals benchmark validate my_benchmark` |
-| `benchmark register` | Register custom benchmark | `tldw-evals benchmark register name --config file.yaml` |
+| `benchmark register` | Register custom benchmark | `tldw-evals benchmark register --config-file file.yaml` |
 | `health` | Check system health | `tldw-evals health` |
 
 ### Global Options
@@ -330,7 +357,8 @@ cat > knowledge_test.json << 'EOF'
 EOF
 
 # Run the test
-tldw-evals benchmark run qa_evaluation --source knowledge_test.json
+# Set dataset_source in the copied QA template to knowledge_test.json.
+tldw-evals benchmark run --config-file configs/my_benchmark.yaml
 ```
 
 ### Example 2: Category-Based Analysis

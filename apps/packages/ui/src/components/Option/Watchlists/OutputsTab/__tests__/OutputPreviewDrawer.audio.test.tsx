@@ -21,6 +21,7 @@ const artifactMocks = vi.hoisted(() => ({
 
 vi.mock("@/services/watchlists-artifacts", () => ({
   fetchWatchlistArtifactBlob: (...args: unknown[]) => artifactMocks.fetchBlob(...args),
+  fetchWatchlistArtifactText: vi.fn().mockResolvedValue(""),
   createWatchlistArtifactObjectUrl: (...args: unknown[]) => artifactMocks.createUrl(...args),
   revokeWatchlistArtifactObjectUrl: (...args: unknown[]) => artifactMocks.revokeUrl(...args)
 }))
@@ -57,7 +58,9 @@ vi.mock("@/services/watchlists", () => ({
   downloadWatchlistOutputBinary: (...args: unknown[]) =>
     serviceMocks.downloadWatchlistOutputBinary(...args),
   getWatchlistRunAudio: (...args: unknown[]) =>
-    serviceMocks.getWatchlistRunAudio(...args)
+    serviceMocks.getWatchlistRunAudio(...args),
+  getWatchlistRunBriefing: vi.fn().mockResolvedValue(null),
+  retryWatchlistBriefingStage: vi.fn().mockResolvedValue({})
 }))
 
 const buildOutput = (overrides: Partial<WatchlistOutput> = {}): WatchlistOutput => ({
@@ -249,7 +252,7 @@ describe("OutputPreviewDrawer audio support", () => {
     expect(screen.getByText("Queued")).toBeInTheDocument()
     expect(screen.getByText("Queue: workflows")).toBeInTheDocument()
     expect(screen.getByText(/task_audio_pending/)).toBeInTheDocument()
-    expect(await screen.findByText("# Briefing")).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { name: "Briefing" })).toBeInTheDocument()
   })
 
   it("merges completed live audio status into text output preview", async () => {

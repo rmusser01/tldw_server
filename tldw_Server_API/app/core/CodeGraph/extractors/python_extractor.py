@@ -14,6 +14,7 @@ from tldw_Server_API.app.core.CodeGraph.models import (
     make_edge_id,
     make_node_id,
 )
+from tldw_Server_API.app.core.CodeGraph.python_source import read_python_lines
 
 
 @dataclass(frozen=True)
@@ -30,27 +31,28 @@ class PythonAstExtractor:
     """Extract conservative Python symbols and same-file calls with stdlib ast."""
 
     language_id = "python"
+    extraction_version = 2  # Graphs built with unconditional UTF-8 decoding need re-extraction.
 
     def extract(self, *, workspace_key: str, file_path: str, source: bytes) -> ExtractionResult:
         """Parse one Python file and return symbols, calls, unresolved refs, and errors."""
         try:
-            text = source.decode("utf-8")
-            tree = ast.parse(text, filename=file_path)
-        except (SyntaxError, UnicodeDecodeError, ValueError) as exc:
+            lines = read_python_lines(source)
+            tree = ast.parse("".join(lines), filename=file_path)
+        except (SyntaxError, LookupError, ValueError) as exc:
             return ExtractionResult(errors=(str(exc),))
 
-        builder = _PythonGraphBuilder(workspace_key=workspace_key, file_path=file_path, source=text)
+        builder = _PythonGraphBuilder(workspace_key=workspace_key, file_path=file_path, line_count=len(lines))
         return builder.build(tree)
 
 
 class _PythonGraphBuilder(ast.NodeVisitor):
     """Stateful AST visitor that emits CodeGraph rows for one Python module."""
 
-    def __init__(self, *, workspace_key: str, file_path: str, source: str) -> None:
+    def __init__(self, *, workspace_key: str, file_path: str, line_count: int) -> None:
         """Initialize per-file extraction state."""
         self.workspace_key = workspace_key
         self.file_path = file_path
-        self.source = source
+        self.line_count = line_count
         self.nodes: list[CodeGraphNode] = []
         self.edges: list[CodeGraphEdge] = []
         self.unresolved_refs: list[CodeGraphUnresolvedRef] = []
@@ -68,7 +70,7 @@ class _PythonGraphBuilder(ast.NodeVisitor):
             qualified_name=module_name,
             node=tree,
             start_line=1,
-            end_line=max(1, len(self.source.splitlines())),
+            end_line=max(1, self.line_count),
         )
         self.nodes.append(module_node)
         self._scope_stack.append(module_node)

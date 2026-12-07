@@ -164,14 +164,13 @@ class SupertonicOnnxAdapter(TTSAdapter):
         try:
             from ..tts_resource_manager import get_resource_manager
             resource_manager = await get_resource_manager()
-            register_result = resource_manager.register_model(
+            await self._register_managed_model(
+                resource_manager,
                 provider=self.PROVIDER_KEY,
                 model_instance=self._engine,
-                cleanup_callback=lambda: setattr(self, "_engine", None),
+                cleanup_callback=self._model_slot_cleanup("_engine", self._release_evicted_model),
                 model_key=str(self.onnx_dir),
             )
-            if asyncio.iscoroutine(register_result):
-                await register_result
         except Exception as registration_error:
             logger.debug(
                 "Supertonic provider registration failed; continuing; exception_type={}",
@@ -406,12 +405,9 @@ class SupertonicOnnxAdapter(TTSAdapter):
 
         return _byte_stream()
 
-    async def close(self):
-        """Clean up resources and reset state."""
-        try:
-            await super().close()
-        finally:
-            self._engine = None
-            self._load_voice_style = None
-            self._voice_infos = []
-            self._voice_to_path = {}
+    async def _cleanup_resources(self):
+        """Clean up Supertonic resources and reset state."""
+        self._engine = None
+        self._load_voice_style = None
+        self._voice_infos = []
+        self._voice_to_path = {}

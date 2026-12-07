@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
@@ -58,19 +60,14 @@ def _normalize_text_list(values: list[str] | None) -> list[str]:
     return normalized
 
 
-def _get_feedback_store(db: CharactersRAGDB) -> UserFeedbackStore:
-    return UserFeedbackStore(db)
-
-
 async def _reserve_idempotency_record(
-    db: CharactersRAGDB,
+    store: UserFeedbackStore,
     key: str,
     issues: list[str],
     user_notes: str | None,
     *,
     owner_id: str | None = None,
 ) -> tuple[bool, _IdempotencyRecord]:
-    store = _get_feedback_store(db)
     reserved, record = await store.claim_idempotency(
         key,
         issues,
@@ -88,14 +85,13 @@ async def _reserve_idempotency_record(
 
 
 async def _finalize_idempotency_record(
-    db: CharactersRAGDB,
+    store: UserFeedbackStore,
     key: str,
     feedback_id: str | None,
     fallback_issues: list[str],
     fallback_user_notes: str | None,
     created_at: str | datetime | None = None,
 ) -> tuple[list[str], str | None, bool]:
-    store = _get_feedback_store(db)
     return await store.finalize_idempotency(
         key,
         feedback_id,
@@ -105,21 +101,23 @@ async def _finalize_idempotency_record(
     )
 
 
-async def _clear_idempotency_record(db: CharactersRAGDB, key: str, created_at: str | datetime | None = None) -> None:
+async def _clear_idempotency_record(
+    store: UserFeedbackStore,
+    key: str,
+    created_at: str | datetime | None = None,
+) -> None:
     try:
-        store = _get_feedback_store(db)
         await store.clear_idempotency(key, created_at=created_at)
     except _STORAGE_ERRORS:
         logger.warning("Failed to clear feedback idempotency reservation")
 
 
 async def _update_idempotency_record(
-    db: CharactersRAGDB,
+    store: UserFeedbackStore,
     key: str,
     issues: list[str],
     user_notes: str | None,
 ) -> None:
-    store = _get_feedback_store(db)
     await store.update_idempotency(key, issues, user_notes)
 
 
@@ -145,13 +143,19 @@ def _build_dedupe_key(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="query is required when message_id is not provided",
         )
-    doc_key = ",".join(sorted(document_ids)) if document_ids else ""
-    chunk_key = ",".join(sorted(chunk_ids)) if chunk_ids else ""
-    corpus = request.corpus or ""
-    return (
-        f"rag:{user_key}:{normalized_query}:{request.feedback_type}:"
-        f"{request.helpful}:{request.relevance_score}:{doc_key}:{chunk_key}:{corpus}"
-    )
+    identity = {
+        "user": user_key,
+        "conversation": conversation_id or "",
+        "query": normalized_query,
+        "feedback_type": request.feedback_type,
+        "helpful": request.helpful,
+        "relevance_score": request.relevance_score,
+        "documents": sorted(document_ids),
+        "chunks": sorted(chunk_ids),
+        "corpus": request.corpus or "",
+    }
+    encoded = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return f"rag:v2:{hashlib.sha256(encoded).hexdigest()}"
 
 
 def _ensure_conversation_owner(conversation: dict, current_user: User) -> None:
@@ -228,9 +232,10 @@ async def submit_explicit_feedback(
         chunk_ids=chunk_ids,
     )
 
+    store = UserFeedbackStore(db)
     try:
         reserved, existing = await _reserve_idempotency_record(
-            db, dedupe_key, issues, payload.user_notes, owner_id=user_key
+            store, dedupe_key, issues, payload.user_notes, owner_id=user_key
         )
     except FeedbackOwnershipError as exc:
         raise HTTPException(status_code=403, detail="Forbidden for this conversation") from exc
@@ -243,7 +248,7 @@ async def submit_explicit_feedback(
         return ExplicitFeedbackResponse(ok=True, feedback_id=existing.feedback_id)
 
     try:
-        collector = _analytics_system.UnifiedFeedbackSystem(chacha_db=db)
+        collector = _analytics_system.UnifiedFeedbackSystem(chacha_db=db, user_feedback_store=store)
         result = await collector.submit_feedback(
             conversation_id=resolved_conversation_id or "",
             query=resolved_query,
@@ -260,18 +265,18 @@ async def submit_explicit_feedback(
             reservation=(dedupe_key, existing.created_at, user_key),
         )
     except (FeedbackOwnershipError, NotFoundError) as exc:
-        await _clear_idempotency_record(db, dedupe_key, existing.created_at)
+        await _clear_idempotency_record(store, dedupe_key, existing.created_at)
         if isinstance(exc, FeedbackOwnershipError):
             raise HTTPException(status_code=403, detail="Forbidden for this conversation") from exc
         raise map_db_error_to_http(exc, default_detail="Conversation not found") from exc
     except _STORAGE_ERRORS as exc:
-        await _clear_idempotency_record(db, dedupe_key, existing.created_at)
+        await _clear_idempotency_record(store, dedupe_key, existing.created_at)
         raise map_db_error_to_http(exc, default_detail="Failed to record feedback") from exc
     except (HTTPException, ValueError, RuntimeError):
-        await _clear_idempotency_record(db, dedupe_key, existing.created_at)
+        await _clear_idempotency_record(store, dedupe_key, existing.created_at)
         raise
     except Exception as exc:
-        await _clear_idempotency_record(db, dedupe_key, existing.created_at)
+        await _clear_idempotency_record(store, dedupe_key, existing.created_at)
         logger.exception("Unexpected error in submit_feedback")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -283,13 +288,13 @@ async def submit_explicit_feedback(
 
     feedback_id = result.get("feedback_id")
     if resolved_conversation_id and not feedback_id:
-        await _clear_idempotency_record(db, dedupe_key, existing.created_at)
+        await _clear_idempotency_record(store, dedupe_key, existing.created_at)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Could not record feedback")
 
     if not resolved_conversation_id:
         try:
             await _finalize_idempotency_record(
-                db, dedupe_key, feedback_id, issues, payload.user_notes, existing.created_at
+                store, dedupe_key, feedback_id, issues, payload.user_notes, existing.created_at
             )
         except _STORAGE_ERRORS as exc:
             logger.exception("Failed to finalize idempotency merge")
