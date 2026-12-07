@@ -953,9 +953,10 @@ class JSONDecodeError(Exception):
 class ThirdPartyHTTPStatusError(RuntimeError):
     """Raised when a Third_Party provider returns an HTTP error status."""
 
-    def __init__(self, status_code: int, reason: str | None = None) -> None:
+    def __init__(self, status_code: int, reason: str | None = None, *, retry_after: str | None = None) -> None:
         self.status_code = int(status_code)
         self.reason = reason or ""
+        self.retry_after = retry_after
         message = f"HTTP Error: {self.status_code}"
         if self.reason:
             message = f"{message} - {self.reason}"
