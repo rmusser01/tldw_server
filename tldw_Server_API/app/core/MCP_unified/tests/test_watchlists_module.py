@@ -1311,3 +1311,74 @@ async def test_scraped_items_list_get_truncation_update_and_isolation(
     )
     assert filtered_items["total"] == 1
     assert filtered_items["items"][0]["id"] == item.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_items_get_truncation_on_whitespace_boundary(tmp_path: Path) -> None:
+    mod = WatchlistsModule(ModuleConfig(name="watchlists"))
+    ctx = _ctx(tmp_path, "1")
+    db, owns = mod._open_db(ctx)
+    try:
+        wl = db.create_watchlist(name="Boundary")
+        src = db.create_source(
+            name="S", url="https://example.com/rss", source_type="rss", watchlist_id=wl.id
+        )
+        job = db.create_job(
+            name="J",
+            description=None,
+            scope_json="{}",
+            schedule_expr=None,
+            schedule_timezone=None,
+            active=True,
+            max_concurrency=None,
+            per_host_delay_ms=None,
+            retry_policy_json=None,
+            output_prefs_json=None,
+            watchlist_id=wl.id,
+        )
+        run = db.create_run(job.id, status="succeeded")
+        boundary_item = db.record_scraped_item(
+            run_id=run.id,
+            job_id=job.id,
+            source_id=src.id,
+            media_id=None,
+            media_uuid=None,
+            url="https://example.com/boundary",
+            title="Boundary",
+            summary="Summary",
+            published_at=None,
+            tags=[],
+            status="ingested",
+            content=("A" * 500) + " " + ("B" * 100),
+        )
+        exact_item = db.record_scraped_item(
+            run_id=run.id,
+            job_id=job.id,
+            source_id=src.id,
+            media_id=None,
+            media_uuid=None,
+            url="https://example.com/exact",
+            title="Exact",
+            summary="Summary",
+            published_at=None,
+            tags=[],
+            status="ingested",
+            content="A" * 500,
+        )
+    finally:
+        mod._close_db(db, owns)
+
+    fetched_boundary = await mod.execute_tool(
+        "watchlists.items.get", {"item_id": boundary_item.id, "max_content_chars": 500}, ctx
+    )
+    assert fetched_boundary["truncated"] is True
+    assert len(fetched_boundary["content"]) == 500
+    assert fetched_boundary["content"] == "A" * 500
+
+    fetched_exact = await mod.execute_tool(
+        "watchlists.items.get", {"item_id": exact_item.id, "max_content_chars": 500}, ctx
+    )
+    assert fetched_exact["truncated"] is False
+    assert len(fetched_exact["content"]) == 500
+    assert fetched_exact["content"] == "A" * 500
