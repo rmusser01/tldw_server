@@ -15,6 +15,7 @@ from typing import Any
 import aiofiles
 import aiofiles.os
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from loguru import logger
 from pydantic import BaseModel, Field
@@ -69,7 +70,7 @@ from tldw_Server_API.app.core.VN_Assets.matrix import expand_starter_matrix
 from tldw_Server_API.app.core.VN_Assets.models import VNAssetApprovalFile
 from tldw_Server_API.app.core.VN_Assets.portability.archive import DEFAULT_MAX_ARCHIVE_SIZE_BYTES
 from tldw_Server_API.app.core.VN_Assets.portability.constants import VNPACK_EXTENSION
-from tldw_Server_API.app.core.VN_Assets.preflight import generation_preflight
+from tldw_Server_API.app.core.VN_Assets.preflight import generation_preflight, populate_preflight_storage
 from tldw_Server_API.app.core.VN_Assets.runtime_integrity import (
     VNAssetRuntimeIssue,
     VNAssetRuntimeReference,
@@ -1955,17 +1956,28 @@ async def get_manifest(
     response_model=VNAssetGenerationPreflightResponse,
     dependencies=[Depends(get_request_user), Depends(rbac_rate_limit("vn_assets.preflight", per_user=True))],
 )
-def get_generation_preflight(
+async def get_generation_preflight(
     pack_id: int,
     service: VNAssetPackService = Depends(_service),
 ) -> VNAssetGenerationPreflightResponse:
-    """Return owner-scoped configuration diagnostics without starting generation."""
-    try:
+    """Return owner-scoped configuration and storage estimates for generation."""
+
+    def read_pack_data() -> tuple[VNAssetGenerationPreflightResponse, list[VNAssetItemResponse]]:
         pack = service.get_pack(pack_id)
         slots = service.list_slots(pack_id)
-        return generation_preflight(pack, slots)
+        return generation_preflight(pack, slots), service.list_items(pack_id)
+
+    try:
+        preflight, items = await run_in_threadpool(read_pack_data)
     except ValueError as exc:
         raise _handle_value_error(exc) from exc
+
+    return await populate_preflight_storage(
+        preflight,
+        items,
+        owner_user_id=service.owner_user_id,
+        pack_id=pack_id,
+    )
 
 
 @router.get("/packs/{pack_id}/readiness", response_model=VNAssetReadinessResponse)
