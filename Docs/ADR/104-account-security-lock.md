@@ -177,7 +177,7 @@ On SQLite a pool transaction is `BEGIN IMMEDIATE` on its own connection, the dat
   - The Resource Governor's daily cap (TASK-16075). No shipped policy sets a `daily_cap`. With one on `authnz.forgot_password`, the cap check creates the daily ledger's table in a second `pool.transaction()` while the route holds its own. The failure is swallowed, so on SQLite the cap is not enforced. After this pull request, forgot-password and reset-password are the only routes that reserve while holding the request transaction.
   - The connectors table check writes on every call, reads included (TASK-16074).
   - A write through `pool.execute()`, or through a connection from `acquire()`, made while the task holds a write transaction still waits out the busy timeout. Only a second `pool.transaction()` fails at once, and the test guard is what finds the others.
-  - The PostgreSQL deadlock between two administrators acting on each other's accounts (above) is TASK-16073.
+  - The PostgreSQL deadlock between two administrators acting on each other's accounts (above) is TASK-16076.
 
 ## Alternatives considered
 

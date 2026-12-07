@@ -1,5 +1,5 @@
 ---
-id: TASK-16073
+id: TASK-16076
 title: Two administrators acting on each other's accounts at once deadlock on PostgreSQL
 status: To Do
 labels:
@@ -21,6 +21,7 @@ Found by reading for TASK-15682 (ADR 104, section "SQLite: one writer per reques
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Renumbered from its first id, which collided with a task created on dev at the same time.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
