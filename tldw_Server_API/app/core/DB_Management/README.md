@@ -38,7 +38,7 @@ Central data stores and database abstractions for content, prompts, notes, evalu
 
 - Architecture & Data Flow:
   - Backend abstraction: `backends.base` defines `DatabaseBackend`, `ConnectionPool`, `QueryResult`, `FTSQuery`, and `BackendFeatures` implemented by `backends.sqlite_backend` and `backends.postgresql_backend`.
-  - Content backend config: `content_backend.py` resolves `sqlite` vs `postgresql` via env/config and returns a shared backend for Postgres content mode; SQLite uses per-user file paths instead of a shared pool.
+  - Content backend config: `content_backend.py` resolves `sqlite` vs `postgresql` via env/config and returns a shared backend for Postgres content mode; SQLite uses per-user file paths instead of a shared pool. A PostgreSQL backend opens one pool on first use. After a cache rotation, callers holding the old backend or pool can finish their work. Explicit shutdown or collection of the old pool wrapper closes its native pool.
   - Factories: `DB_Manager.py` creates `MediaDatabase`, `CharactersRAGDB` (ChaCha), `PromptStudioDatabase`, `EvaluationsDatabase`, `WorkflowsDatabase`, wiring the right backend.
   - Scope: `scope_context.py` records per-request user/org/team scope for row-level filtering and Postgres RLS policies.
   - Path management: `db_path_utils.py` centralizes per-user DB locations under `<USER_DB_BASE_DIR>/<user_id>/...` (defaults to `Databases/user_databases` under repo root; `USER_DB_BASE` is a deprecated alias for rewrite cache resolution).

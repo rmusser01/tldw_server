@@ -225,7 +225,7 @@ class HiggsAdapter(TTSAdapter):
 
 The IndexTTS2 adapter accepts the following keys in `TTSRequest.extra_params`:
 
-- `emo_audio_reference` (base64-encoded bytes) or `emo_audio_path` (filesystem path) for secondary emotion guidance.
+- Send `emo_audio_reference` as base64-encoded audio to the speech API for secondary emotion guidance. Trusted in-process adapter callers can also pass a borrowed `emo_audio_path`. The caller owns that file throughout inference.
 - `emo_alpha` (float) to scale the strength of the emotion embedding.
 - `emo_vector` (list/ndarray) to provide a pre-computed embedding.
 - `use_emo_text` + `emo_text` for QwenEmotion-driven conditioning.
