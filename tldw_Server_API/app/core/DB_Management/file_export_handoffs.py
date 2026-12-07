@@ -277,7 +277,8 @@ class FileExportHandoffs:
             # Lock the artifact first, in the same order as a concurrent row/cascade delete.
             claimed = db.backend.execute(
                 "UPDATE file_artifacts SET export_status = 'ready', export_format = ?, export_storage_path = ?, "
-                "export_bytes = ?, export_content_type = ?, export_expires_at = ?, updated_at = ? "
+                "export_bytes = ?, export_content_type = ?, export_expires_at = ?, export_consumed_at = NULL, "
+                "export_generation = ?, updated_at = ? "
                 "WHERE id = ? AND user_id = ? AND deleted = FALSE AND export_status = 'pending' "
                 "AND EXISTS (SELECT 1 FROM file_export_handoffs WHERE file_id = file_artifacts.id "
                 "AND generation = ? AND published = FALSE)",
@@ -287,6 +288,7 @@ class FileExportHandoffs:
                     byte_count,
                     content_type,
                     expires_at,
+                    uuid4().hex,
                     updated_at,
                     intent.file_id,
                     db.user_id,
@@ -303,6 +305,11 @@ class FileExportHandoffs:
             )
             if not marked.rowcount:
                 raise FileArtifactsError("file_artifact_publication_pending")
+            db.backend.execute(
+                "DELETE FROM file_artifact_export_cleanup WHERE user_id = ? AND storage_path = ?",
+                (db.user_id, storage_path),
+                connection=conn,
+            )
             install()
             return True
 

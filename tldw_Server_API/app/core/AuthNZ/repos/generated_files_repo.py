@@ -12,16 +12,13 @@ import re
 import uuid as uuid_module
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.AuthNZ.database import (
-    DatabasePool,
-    _convert_question_mark_to_dollar,
-    _flatten_params,
-)
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.AuthNZ.transaction_bound_pool import TransactionBoundPool as _TransactionBoundPool
 from tldw_Server_API.app.core.DB_Management.vn_generated_files_queries import VNGeneratedFilesQueries
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
@@ -80,50 +77,6 @@ def is_vn_item_source_ref(source_feature: str, source_ref: str | None) -> bool:
     )
 
 
-class _TransactionBoundPool:
-    """Compose file and quota repositories on one guarded transaction connection."""
-
-    def __init__(self, conn: Any, *, postgres: bool) -> None:
-        self._conn = conn
-        self.pool = object() if postgres else None
-
-    @contextlib.asynccontextmanager
-    async def acquire(self) -> AsyncIterator[Any]:
-        """Borrow the connection without releasing or committing it."""
-        yield self._conn
-
-    @contextlib.asynccontextmanager
-    async def transaction(self) -> AsyncIterator[Any]:
-        """Join the owning transaction; only its outer context commits."""
-        yield self._conn
-
-    async def execute(self, query: str, *args: Any) -> Any:
-        """Write on the owning connection without committing it."""
-        params = _flatten_params(args)
-        if self.pool is not None:
-            return await self._conn.execute(_convert_question_mark_to_dollar(query, params), *params)
-        return await self._conn.execute(query, params)
-
-    async def fetchone(self, query: str, *args: Any) -> dict[str, Any] | None:
-        """Read quota information without opening an independent connection."""
-        params = _flatten_params(args)
-        if self.pool is not None:
-            row = await self._conn.fetchrow(_convert_question_mark_to_dollar(query, params), *params)
-            return dict(row) if row else None
-        cursor = await self._conn.execute(query, params)
-        async with cursor:
-            row = await cursor.fetchone()
-            return dict(zip((col[0] for col in cursor.description), row)) if row else None
-
-    async def fetchall(self, query: str, *args: Any) -> list[Any]:
-        """Read override rows on the owning connection, preserving native row shapes."""
-        params = _flatten_params(args)
-        if self.pool is not None:
-            rows = await self._conn.fetch(_convert_question_mark_to_dollar(query, params), *params)
-            return [dict(row) for row in rows]
-        cursor = await self._conn.execute(query, params)
-        async with cursor:
-            return list(await cursor.fetchall())
 
 
 @dataclass
@@ -578,7 +531,7 @@ class AuthnzGeneratedFilesRepo:
         if expires_at is not None:
             param_idx += 1
             updates.append("expires_at = " + (f"${param_idx}" if self._is_postgres() else "?"))
-            params.append(expires_at.isoformat() if expires_at else None)
+            params.append(self._expiry_parameter(expires_at))
 
         if not updates:
             return await self.get_file_by_id(file_id)
@@ -976,25 +929,29 @@ class AuthnzGeneratedFilesRepo:
                     rows = await conn.fetch(
                         """
                         SELECT * FROM generated_files
-                        WHERE expires_at IS NOT NULL AND expires_at < CURRENT_TIMESTAMP
+                        WHERE expires_at IS NOT NULL AND expires_at < (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
                           AND is_deleted = FALSE
-                        ORDER BY expires_at
+                        ORDER BY expires_at, id
                         LIMIT $1
                         """,
                         limit,
                     )
                     return [self._normalize_record(row) for row in rows]
                 else:
-                    now_iso = datetime.now(timezone.utc).isoformat()
+                    await conn.enable_utc_timestamp_comparison()
+                    cutoff = datetime.now(timezone.utc)
+                    # Both SQLite writers store calendar dates in ISO order. Every valid
+                    # UTC offset is less than a day, so later local dates cannot be due.
+                    latest_local_day = (cutoff.date() + timedelta(days=2)).isoformat()
                     cursor = await conn.execute(
                         """
                         SELECT * FROM generated_files
-                        WHERE expires_at IS NOT NULL AND expires_at < ?
-                          AND is_deleted = 0
-                        ORDER BY expires_at
+                        WHERE expires_at < ? AND is_deleted = 0
+                          AND tldw_utc_iso(expires_at) < ?
+                        ORDER BY tldw_utc_iso(expires_at), id
                         LIMIT ?
                         """,
-                        (now_iso, limit),
+                        (latest_local_day, cutoff.isoformat(timespec="microseconds"), limit),
                     )
                     rows = await cursor.fetchall()
                     cols = [desc[0] for desc in cursor.description] if cursor.description else []
@@ -1005,7 +962,6 @@ class AuthnzGeneratedFilesRepo:
 
     async def get_old_trashed_files(self, days_old: int = 30, limit: int = 100) -> list[dict[str, Any]]:
         """Get files that have been in trash for more than specified days."""
-        from datetime import timedelta
         cutoff = datetime.now(timezone.utc) - timedelta(days=days_old)
 
         try:

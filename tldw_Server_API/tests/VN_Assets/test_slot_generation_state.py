@@ -25,6 +25,7 @@ from tldw_Server_API.app.core.VN_Assets import prompts
 from tldw_Server_API.app.core.VN_Assets.concurrency import BackendGenerationLease
 from tldw_Server_API.app.core.VN_Assets.jobs import (
     create_generate_variant_job,
+    legacy_delivery_fingerprint,
     vn_asset_generation_jobs_queue,
     vn_asset_jobs_queue,
 )
@@ -761,7 +762,16 @@ async def test_finished_legacy_jobs_handoff_excludes_only_its_own_lease(
 
     assert status_at_handoff == expected
     stored = service.repo.get_batch(legacy)
-    assert (stored["completed_count"], stored["failed_count"]) == ((1, 0) if outcome == "deleted-success" else (0, 1))
+    if other_work == "replacement":
+        assert (stored["completed_count"], stored["failed_count"]) == (0, 0)
+        replacement = jobs.get_job(child["id"], owner_user_id="1")
+        worker.image_registry = FakeImageRegistry(FakeImageAdapter())
+        await worker.handle_generate_variant(replacement["payload"], job=replacement)
+        stored = service.repo.get_batch(legacy)
+        assert (stored["completed_count"], stored["failed_count"]) == (1, 0)
+        assert service.repo.get_slot(slot_id)["status"] == "reviewing"
+    else:
+        assert (stored["completed_count"], stored["failed_count"]) == ((1, 0) if outcome == "deleted-success" else (0, 1))
 
 
 @pytest.mark.asyncio
@@ -823,23 +833,34 @@ async def test_published_legacy_handoff_settles_only_original_delivery(
             other_pending = asyncio.create_task(other_worker.handle_generate_variant(other["payload"], job=dict(other)))
             assert await asyncio.to_thread(other_adapter.started.wait, 5)
         adapter.release.set()
-        result = await original_pending
+        if other_work == "replacement":
+            with pytest.raises(VNAssetGenerationError, match="vn_asset_job_lease_lost"):
+                await original_pending
+            assert service.repo.get_batch(legacy)["completed_count"] == 0
+            assert service.repo.list_items(pack.id) == []
+        else:
+            result = await original_pending
         expected = "reviewing" if other_work == "none" else "generating"
         handoff_status = service.repo.get_slot(slot_id)["status"]
         # No WorkerSDK acknowledgement: the current canonical delivery is still live.
         current = jobs.get_job(original["id"], owner_user_id="1")
         assert current["status"] == "processing"
         assert jobs.has_live_processing_lease(current["id"], owner_user_id="1")
-        assert service.repo.get_batch(legacy)["completed_count"] == 1
-        assert len(service.repo.list_items(pack.id)) == 1
         cancellation_service = VNAssetPackService(service.repo.db, owner_user_id=1, jobs_manager=jobs)
         assert cancellation_service.repo is not service.repo
         cancellation_service.repo.cancel_batch(v1)
         cancellation_status = cancellation_service.repo.get_slot(slot_id)["status"]
         assert (handoff_status, cancellation_status) == (expected, expected)
+        if other_work == "replacement":
+            other_adapter.release.set()
+            result = await other_pending
+            assert service.repo.get_slot(slot_id)["status"] == "reviewing"
+        assert service.repo.get_batch(legacy)["completed_count"] == 1
+        assert len(service.repo.list_items(pack.id)) == 1
         item = service.repo.get_item(result["item_id"])
         context = json.loads(item["source_context_snapshot_json"])
         fingerprint = context.get("legacy_delivery_fingerprint")
+        assert fingerprint == legacy_delivery_fingerprint(current)
         assert isinstance(fingerprint, str) and len(fingerprint) == 64
         assert all(char in "0123456789abcdef" for char in fingerprint)
         assert original["lease_id"] not in json.dumps(item)
@@ -848,9 +869,9 @@ async def test_published_legacy_handoff_settles_only_original_delivery(
     finally:
         adapter.release.set()
         other_adapter.release.set()
-        await original_pending
-        if other_pending is not None:
-            await other_pending
+        # Join both workers on every assertion path, including the superseded one.
+        tasks = [original_pending] if other_pending is None else [original_pending, other_pending]
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 @pytest.mark.parametrize("provenance", [None, "", "0" * 64, 7])

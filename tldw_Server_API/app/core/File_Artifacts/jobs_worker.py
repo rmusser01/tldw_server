@@ -29,7 +29,7 @@ from uuid import UUID
 from loguru import logger
 
 from tldw_Server_API.app.core.config import load_comprehensive_config
-from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, FileExportChanged
 from tldw_Server_API.app.core.DB_Management.content_backend import get_content_backend
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.file_export_handoffs import FileExportHandoffs
@@ -177,18 +177,22 @@ async def _handle_export_job(job: dict[str, Any]) -> dict[str, Any]:
                 file_id=file_id,
                 export_format=export_format,
                 options=options,
+                expected_generation=row.export_generation,
             )
             return {
                 "status": export_info.status,
                 "bytes": export_info.bytes,
                 "expires_at": export_info.expires_at.isoformat() if export_info.expires_at else None,
             }
+        except FileExportChanged:
+            return {"skipped": True, "status": cdb.get_file_artifact(file_id).export_status}
         except Exception as exc:
             logger.error("file_artifacts worker: export failed error_type={}", type(exc).__name__)
             try:
                 cdb.update_file_artifact_export(
                     file_id,
                     export_status="none",
+                    expected_generation=row.export_generation,
                     export_format=row.export_format or export_format,
                     export_storage_path=None,
                     export_bytes=row.export_bytes,

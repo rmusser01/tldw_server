@@ -2,10 +2,9 @@ import asyncio
 import base64
 import shutil
 import threading
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
-from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -16,7 +15,6 @@ from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_u
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-
 
 pytestmark = pytest.mark.integration
 
@@ -69,9 +67,10 @@ def client_with_user(monkeypatch, fresh_services):
     app = None
     try:
         from importlib import import_module, reload
+
         from tldw_Server_API.app.core.AuthNZ.initialize import ensure_single_user_rbac_seed_if_needed
-        from tldw_Server_API.app.core.DB_Management.Users_DB import reset_users_db
         from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+        from tldw_Server_API.app.core.DB_Management.Users_DB import reset_users_db
 
         # Ensure settings/pools pick up the test database and seed the single-user row at id=321.
         reset_settings()
@@ -116,286 +115,86 @@ def test_resolve_export_path_sanitizes_base_dir_failure_log(monkeypatch):
         assert marker not in rendered
 
 
-def test_clear_export_state_sanitizes_cleanup_failure_log(monkeypatch):
-    class _FailingCollectionsDb:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, tb):
-            return False
-
-        def update_file_artifact_export(self, *args, **kwargs):
-            raise RuntimeError("export cleanup leaked /private/files/export-state.db")
+def test_finish_download_sanitizes_store_failure(monkeypatch):
+    def unavailable(user_id):
+        raise RuntimeError("export cleanup leaked /private/files/export-state.db")
 
     logger_stub = _LoggerStub()
     monkeypatch.setattr(files_endpoint, "logger", logger_stub)
-    monkeypatch.setattr(
-        files_endpoint.CollectionsDatabase,
-        "for_user",
-        staticmethod(lambda user_id: _FailingCollectionsDb()),
-    )
-
-    files_endpoint._clear_export_state(
-        user_id=777,
-        file_id=123,
-        row=SimpleNamespace(
-            export_format="md",
-            export_bytes=10,
-            export_content_type="text/markdown",
-            export_job_id=None,
-            export_expires_at=None,
-        ),
-        consumed_at=None,
-    )
-
+    monkeypatch.setattr(CollectionsDatabase, "for_user", staticmethod(unavailable))
+    files_endpoint._finish_download(files_endpoint.FileExportRef(123, "export.md", "old"), 777)
     assert logger_stub.warnings == [("files.export: failed to clear export state", (), {})]
-    rendered = " ".join([logger_stub.warnings[0][0], *(str(arg) for arg in logger_stub.warnings[0][1])])
-    assert "123" not in rendered
-    assert "/private/files/export-state.db" not in rendered
 
 
-@pytest.mark.asyncio
-async def test_export_expired_file_delete_failure_log_is_sanitized(monkeypatch):
-    class _FakeExportPath:
-        def exists(self) -> bool:
-            return True
+@pytest.mark.parametrize("action", ["expired", "background", "delete", "purge"])
+@pytest.mark.parametrize("failure", ["invalid", "unlink"])
+def test_cleanup_failure_preserves_a_retry_and_sanitizes_logs(client_with_user, monkeypatch, action, failure):
+    from tldw_Server_API.app.services.file_artifacts_export_gc_service import _purge_expired_exports_for_user
 
-        def unlink(self) -> None:
-            raise RuntimeError("expired export unlink leaked /private/files/export.md")
-
-    class _FakeCollectionsDb:
-        def get_file_artifact(self, file_id: int):
-            assert file_id == 123
-            return SimpleNamespace(
-                export_status="ready",
-                export_storage_path="export.md",
-                export_format="md",
-                export_expires_at=(datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
-            )
-
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(files_endpoint, "logger", logger_stub)
-    monkeypatch.setattr(files_endpoint, "_resolve_export_path_for_user", lambda user_id, path: _FakeExportPath())
-    monkeypatch.setattr(files_endpoint, "_clear_export_state", lambda **kwargs: None)
-
-    with pytest.raises(HTTPException) as exc_info:
-        await files_endpoint.export_file_artifact(
-            file_id=123,
-            format="md",
-            cdb=_FakeCollectionsDb(),
-            current_user=SimpleNamespace(id=777),
+    user_id = 321
+    now = datetime.now(timezone.utc)
+    past = (now - timedelta(days=1)).isoformat()
+    future = (now + timedelta(days=1)).isoformat()
+    target = DatabasePaths.get_user_temp_outputs_dir(user_id) / "private-name.csv"
+    target.write_bytes(b"payload")
+    with CollectionsDatabase.for_user(user_id) as db:
+        row = db.create_file_artifact(
+            file_type="data_table",
+            title="title",
+            structured_json="{}",
+            validation_json="{}",
+            export_status="ready",
+            export_storage_path=target.name,
+            export_format="csv",
+            export_expires_at=past if action == "expired" else future,
+            retention_until=past,
         )
-
-    assert exc_info.value.status_code == 404
-    assert exc_info.value.detail == "export_expired"
-    assert logger_stub.warnings == [("files.export: failed to delete expired export file", (), {})]
-    rendered = " ".join([logger_stub.warnings[0][0], *(str(arg) for arg in logger_stub.warnings[0][1])])
-    assert "123" not in rendered
-    assert "/private/files/export.md" not in rendered
-
-
-@pytest.mark.asyncio
-async def test_export_background_file_delete_failure_log_is_sanitized(monkeypatch):
-    class _FakeExportPath:
-        name = "export.md"
-
-        def __fspath__(self) -> str:
-            return "/tmp/export.md"
-
-        def exists(self) -> bool:
-            return True
-
-        def unlink(self) -> None:
-            raise RuntimeError("export unlink leaked /private/files/export.md")
-
-    class _FakeCollectionsDb:
-        def get_file_artifact(self, file_id: int):
-            assert file_id == 123
-            return SimpleNamespace(
-                export_status="ready",
-                export_storage_path="export.md",
-                export_format="md",
-                export_content_type="text/markdown",
-                export_bytes=10,
-                export_job_id=None,
-                export_expires_at=(datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat(),
-                export_consumed_at=None,
-            )
-
-        def consume_file_artifact_export(self, file_id: int, *, consumed_at: str) -> bool:
-            assert file_id == 123
-            assert consumed_at
-            return True
-
     logger_stub = _LoggerStub()
-    monkeypatch.setattr(files_endpoint, "logger", logger_stub)
-    monkeypatch.setattr(files_endpoint, "_resolve_export_path_for_user", lambda user_id, path: _FakeExportPath())
-    monkeypatch.setattr(files_endpoint, "_clear_export_state", lambda **kwargs: None)
+    resolve = files_endpoint._resolve_export_path_for_user
+    unlink = Path.unlink
+    path_reads = 0
 
-    response = await files_endpoint.export_file_artifact(
-        file_id=123,
-        format="md",
-        cdb=_FakeCollectionsDb(),
-        current_user=SimpleNamespace(id=777),
-    )
+    def invalid(uid, name):
+        nonlocal path_reads
+        path_reads += 1
+        if action == "background" and path_reads == 1:
+            return resolve(uid, name)
+        raise HTTPException(status_code=400, detail="private-name.csv")
 
-    assert response.background is not None
-    await response.background()
+    def denied(self, *args, **kwargs):
+        if self == target:
+            raise PermissionError("private-name.csv")
+        return unlink(self, *args, **kwargs)
 
-    assert logger_stub.warnings == [("files.export: failed to delete export file", (), {})]
-    rendered = " ".join([logger_stub.warnings[0][0], *(str(arg) for arg in logger_stub.warnings[0][1])])
-    assert "123" not in rendered
-    assert "/private/files/export.md" not in rendered
-
-
-@pytest.mark.asyncio
-async def test_delete_file_artifact_invalid_export_path_log_is_sanitized(monkeypatch):
-    class _FakeCollectionsDb:
-        def get_file_artifact(self, file_id: int, *, include_deleted: bool = False):
-            assert file_id == 123
-            assert include_deleted is True
-            return SimpleNamespace(export_storage_path="export.md")
-
-        def delete_file_artifact(self, file_id: int, *, hard: bool = False) -> bool:
-            assert file_id == 123
-            assert hard is True
-            return True
-
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(files_endpoint, "logger", logger_stub)
-
-    def _raise_invalid_path(user_id: int, path: str):
-        raise HTTPException(status_code=400, detail="leaked invalid path /private/files/export.md")
-
-    monkeypatch.setattr(files_endpoint, "_resolve_export_path_for_user", _raise_invalid_path)
-
-    response = await files_endpoint.delete_file_artifact(
-        file_id=123,
-        hard=True,
-        delete_file=True,
-        cdb=_FakeCollectionsDb(),
-        current_user=SimpleNamespace(id=777),
-    )
-
-    assert response.success is True
-    assert response.file_deleted is False
-    assert logger_stub.warnings == [("files.delete: invalid export path", (), {})]
-    rendered = " ".join([logger_stub.warnings[0][0], *(str(arg) for arg in logger_stub.warnings[0][1])])
-    assert "123" not in rendered
-    assert "/private/files/export.md" not in rendered
-
-
-@pytest.mark.asyncio
-async def test_delete_file_artifact_delete_failure_log_is_sanitized(monkeypatch):
-    class _FakeExportPath:
-        def exists(self) -> bool:
-            return True
-
-        def unlink(self) -> None:
-            raise RuntimeError("delete unlink leaked /private/files/export.md")
-
-    class _FakeCollectionsDb:
-        def get_file_artifact(self, file_id: int, *, include_deleted: bool = False):
-            assert file_id == 123
-            assert include_deleted is True
-            return SimpleNamespace(export_storage_path="export.md")
-
-        def delete_file_artifact(self, file_id: int, *, hard: bool = False) -> bool:
-            assert file_id == 123
-            assert hard is True
-            return True
-
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(files_endpoint, "logger", logger_stub)
-    monkeypatch.setattr(files_endpoint, "_resolve_export_path_for_user", lambda user_id, path: _FakeExportPath())
-
-    response = await files_endpoint.delete_file_artifact(
-        file_id=123,
-        hard=True,
-        delete_file=True,
-        cdb=_FakeCollectionsDb(),
-        current_user=SimpleNamespace(id=777),
-    )
-
-    assert response.success is True
-    assert response.file_deleted is False
-    assert logger_stub.warnings == [("files.delete: failed to delete export file", (), {})]
-    rendered = " ".join([logger_stub.warnings[0][0], *(str(arg) for arg in logger_stub.warnings[0][1])])
-    assert "123" not in rendered
-    assert "/private/files/export.md" not in rendered
-
-
-@pytest.mark.asyncio
-async def test_purge_file_artifacts_invalid_export_path_log_is_sanitized(monkeypatch):
-    class _FakeCollectionsDb:
-        def list_file_artifacts_for_purge(self, *, now_iso: str, soft_deleted_grace_days: int, include_retention: bool):
-            assert now_iso
-            assert soft_deleted_grace_days == 30
-            assert include_retention is True
-            return {123: "export.md"}
-
-        def delete_file_artifacts_by_ids(self, file_ids: list[int]) -> int:
-            assert file_ids == [123]
-            return 1
-
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(files_endpoint, "logger", logger_stub)
-
-    def _raise_invalid_path(user_id: int, path: str):
-        raise HTTPException(status_code=400, detail="leaked invalid path /private/files/export.md")
-
-    monkeypatch.setattr(files_endpoint, "_resolve_export_path_for_user", _raise_invalid_path)
-
-    response = await files_endpoint.purge_file_artifacts(
-        payload=files_endpoint.FileArtifactsPurgeRequest(delete_files=True),
-        cdb=_FakeCollectionsDb(),
-        current_user=SimpleNamespace(id=777),
-    )
-
-    assert response.removed == 1
-    assert response.files_deleted == 0
-    assert logger_stub.warnings == [("files.purge: invalid export path", (), {})]
-    rendered = " ".join([logger_stub.warnings[0][0], *(str(arg) for arg in logger_stub.warnings[0][1])])
-    assert "123" not in rendered
-    assert "/private/files/export.md" not in rendered
-
-
-@pytest.mark.asyncio
-async def test_purge_file_artifacts_delete_failure_log_is_sanitized(monkeypatch):
-    class _FakeExportPath:
-        def exists(self) -> bool:
-            return True
-
-        def unlink(self) -> None:
-            raise RuntimeError("purge unlink leaked /private/files/export.md")
-
-    class _FakeCollectionsDb:
-        def list_file_artifacts_for_purge(self, *, now_iso: str, soft_deleted_grace_days: int, include_retention: bool):
-            assert now_iso
-            assert soft_deleted_grace_days == 30
-            assert include_retention is True
-            return {123: "export.md"}
-
-        def delete_file_artifacts_by_ids(self, file_ids: list[int]) -> int:
-            assert file_ids == [123]
-            return 1
-
-    logger_stub = _LoggerStub()
-    monkeypatch.setattr(files_endpoint, "logger", logger_stub)
-    monkeypatch.setattr(files_endpoint, "_resolve_export_path_for_user", lambda user_id, path: _FakeExportPath())
-
-    response = await files_endpoint.purge_file_artifacts(
-        payload=files_endpoint.FileArtifactsPurgeRequest(delete_files=True),
-        cdb=_FakeCollectionsDb(),
-        current_user=SimpleNamespace(id=777),
-    )
-
-    assert response.removed == 1
-    assert response.files_deleted == 0
-    assert logger_stub.warnings == [("files.purge: failed to delete export file", (), {})]
-    rendered = " ".join([logger_stub.warnings[0][0], *(str(arg) for arg in logger_stub.warnings[0][1])])
-    assert "123" not in rendered
-    assert "/private/files/export.md" not in rendered
+    with monkeypatch.context() as patch:
+        patch.setattr(files_endpoint, "logger", logger_stub)
+        if failure == "invalid":
+            patch.setattr(files_endpoint, "_resolve_export_path_for_user", invalid)
+        else:
+            patch.setattr(Path, "unlink", denied)
+        route = f"/api/v1/files/{row.id}"
+        if action in {"expired", "background"}:
+            response = client_with_user.get(f"{route}/export?format=csv")
+            if action == "expired":
+                assert response.status_code == 404
+                assert response.json()["detail"] == "export_expired"
+            else:
+                assert response.status_code == 200
+                assert response.content == b"payload"
+                assert client_with_user.get(f"{route}/export?format=csv").status_code == 409
+        elif action == "delete":
+            response = client_with_user.delete(f"{route}?hard=true&delete_file=true")
+            assert response.json() == {"success": True, "file_deleted": False}
+        else:
+            response = client_with_user.post("/api/v1/files/purge", json={"delete_files": True})
+            assert response.json() == {"removed": 1, "files_deleted": 0}
+        assert target.exists()
+        assert len(logger_stub.warnings) == 1
+        assert "private-name.csv" not in str(logger_stub.warnings)
+    at = datetime.now(timezone.utc).isoformat()
+    assert asyncio.run(_purge_expired_exports_for_user(user_id, at)) == (1, 1)
+    assert not target.exists()
+    assert asyncio.run(_purge_expired_exports_for_user(user_id, at)) == (0, 0)
 
 
 def test_create_and_export_markdown_table(client_with_user):
