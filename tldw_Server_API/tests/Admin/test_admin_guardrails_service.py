@@ -38,7 +38,7 @@ class _Blacklist:
     def __init__(self) -> None:
         self.calls: list[dict] = []
 
-    async def revoke_token(self, **kwargs) -> bool:  # noqa: ANN003
+    async def use_once(self, **kwargs) -> bool:  # noqa: ANN003
         self.calls.append(dict(kwargs))
         return True
 
@@ -164,13 +164,14 @@ async def test_verify_privileged_action_allows_magic_link_step_up_for_federated_
     )
     blacklist = _Blacklist()
     password_service = _PasswordService()
+    db = object()
     monkeypatch.setattr(admin_guardrails_service, "fetch_active_user_by_id", _fake_fetch)
     monkeypatch.setattr(admin_guardrails_service, "get_jwt_service", lambda: jwt_service)
     monkeypatch.setattr(admin_guardrails_service, "get_token_blacklist", lambda: blacklist)
 
     reason = await admin_guardrails_service.verify_privileged_action(
         _multi_user_admin_principal(),
-        db=object(),
+        db=db,
         password_service=password_service,
         reason="Customer requested restore",
         admin_password=None,
@@ -182,6 +183,7 @@ async def test_verify_privileged_action_allows_magic_link_step_up_for_federated_
     assert jwt_service.calls == [("magic-token-123", "admin_reauth")]
     assert blacklist.calls and blacklist.calls[0]["jti"] == "magic-link-jti-1"
     assert blacklist.calls[0]["token_type"] == "admin_reauth"
+    assert blacklist.calls[0]["conn"] is db
 
 
 @pytest.mark.asyncio

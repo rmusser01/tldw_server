@@ -268,7 +268,8 @@ class TokenBlacklist:
         token_type: str = "access",
         reason: Optional[str] = None,
         revoked_by: Optional[int] = None,
-        ip_address: Optional[str] = None
+        ip_address: Optional[str] = None,
+        conn: Any | None = None,
     ) -> bool:
         """
         Add a token to the blacklist
@@ -281,10 +282,61 @@ class TokenBlacklist:
             reason: Reason for revocation
             revoked_by: User who revoked the token (for admin actions)
             ip_address: IP address of revocation request
+            conn: Write on this connection, inside its transaction when one is open
 
         Returns:
-            True if successfully blacklisted
+            True if the token is on the list after the call
         """
+        listed = await self._list_token(
+            jti=jti,
+            expires_at=expires_at,
+            user_id=user_id,
+            token_type=token_type,
+            reason=reason,
+            revoked_by=revoked_by,
+            ip_address=ip_address,
+            conn=conn,
+        )
+        return listed is not None
+
+    async def use_once(
+        self,
+        *,
+        jti: str,
+        expires_at: datetime,
+        user_id: Optional[int],
+        token_type: str,
+        reason: str,
+        revoked_by: Optional[int] = None,
+        ip_address: Optional[str] = None,
+        conn: Any,
+    ) -> bool:
+        """Record a single-use token as used; True only when this call recorded it (TASK-15682)."""
+        listed = await self._list_token(
+            jti=jti,
+            expires_at=expires_at,
+            user_id=user_id,
+            token_type=token_type,
+            reason=reason,
+            revoked_by=revoked_by,
+            ip_address=ip_address,
+            conn=conn,
+        )
+        return listed is True
+
+    async def _list_token(
+        self,
+        *,
+        jti: str,
+        expires_at: datetime,
+        user_id: Optional[int],
+        token_type: str,
+        reason: Optional[str],
+        revoked_by: Optional[int],
+        ip_address: Optional[str],
+        conn: Any | None,
+    ) -> bool | None:
+        """Cache, Redis and database entry for a token; whether the row was inserted, ``None`` when that failed."""
         if not self._initialized:
             await self.initialize()
 
@@ -330,7 +382,7 @@ class TokenBlacklist:
         try:
             db_pool = await self._ensure_db_pool()
             repo = AuthnzTokenBlacklistRepo(db_pool)
-            await repo.insert_blacklisted_token(
+            inserted = await repo.insert_blacklisted_token(
                 jti=jti,
                 user_id=user_id,
                 token_type=token_type,
@@ -338,6 +390,7 @@ class TokenBlacklist:
                 reason=reason,
                 revoked_by=revoked_by,
                 ip_address=ip_address,
+                conn=conn,
             )
 
             if self.settings.PII_REDACT_LOGS:
@@ -352,11 +405,11 @@ class TokenBlacklist:
                     user_id,
                     reason,
                 )
-            return True
+            return inserted
 
         except (DatabaseError, OSError, RuntimeError, TypeError, ValueError) as e:
             logger.error(f"Failed to blacklist token: {e}")
-            return False
+            return None
 
     async def is_blacklisted(self, jti: str, *, strict: bool = False) -> bool:
         """
