@@ -54,8 +54,8 @@ def _normalize_chunks(raw_chunks: list[Any]) -> list[dict[str, Any]]:
         elif isinstance(chunk, dict):
             text = chunk.get("text") or chunk.get("chunk_text")
             meta = chunk.get("metadata") if isinstance(chunk.get("metadata"), dict) else None
-            start_char = chunk.get("start_char") or chunk.get("start")
-            end_char = chunk.get("end_char") or chunk.get("end")
+            start_char = chunk.get("start_char") if chunk.get("start_char") is not None else chunk.get("start")
+            end_char = chunk.get("end_char") if chunk.get("end_char") is not None else chunk.get("end")
             chunk_type = chunk.get("chunk_type") or (meta or {}).get("chunk_type")
             raw_index = chunk.get("chunk_index")
             if raw_index is None:
