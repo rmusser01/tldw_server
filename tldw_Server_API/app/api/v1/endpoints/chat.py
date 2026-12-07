@@ -38,7 +38,7 @@ from fastapi import (
 # ---------------------------------------------------------------------------
 # Imports
 # ---------------------------------------------------------------------------
-from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+import tldw_Server_API.app.api.v1.API_Deps.DB_Deps as _db_deps
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     TokenScopeGuard,
@@ -58,8 +58,8 @@ from tldw_Server_API.app.api.v1.schemas.history_selection_schemas import (
 from tldw_Server_API.app.api.v1.utils.media_analysis import (
     media_source_sha256,
     prepare_analysis_text,
-    read_saved_media_text,
 )
+import tldw_Server_API.app.api.v1.utils.media_analysis as _media_analysis
 from tldw_Server_API.app.core.Chat.history_selection import HistorySelectionError
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
     apply_llm_provider_overrides_to_listing,
@@ -73,7 +73,6 @@ from tldw_Server_API.app.core.Utils.base64url import SignatureMismatchError, ver
 from tldw_Server_API.app.core.Utils.image_validation import (
     get_max_base64_bytes,
 )
-from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 
 # Import new modules for integration
 
@@ -167,7 +166,6 @@ from tldw_Server_API.app.core.Chat.chat_service import (
     estimate_tokens_from_json,  # noqa: F401 - read by tests and the completion modules
     execute_streaming_call,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
     perform_chat_api_call,
-    resolve_model_context_window,
     resolve_provider_and_model,
     resolve_provider_api_key,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
 )
@@ -182,6 +180,7 @@ from tldw_Server_API.app.core.Chat.knowledge_save import (
 )
 from tldw_Server_API.app.core.Chat.persistence_service import (
     assistant_generation_extra,
+    call_display_placeholder,
 )
 
 # Backward-compatible re-exports for legacy tests patching these symbols on the endpoint module.
@@ -211,9 +210,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.DB_Management.transaction_utils import (
-    db_transaction,
-)
+from tldw_Server_API.app.core.DB_Management.transaction_utils import sync_db_transaction
 from tldw_Server_API.app.core.exceptions import (
     LLMPolicyRefusal,
     LLMQuotaExceededError,
@@ -235,7 +232,8 @@ from tldw_Server_API.app.core.LLM_Calls.sse import is_done_line, sse_data, sse_d
 from tldw_Server_API.app.core.Notes.organization_capture import (
     active_coordinator,
     capture_note_upsert,
-    replace_keywords,
+    conversation_keyword_update,
+    replace_conversation_keywords,
     stable_note_id,
 )
 from tldw_Server_API.app.core.Persona.conversation_admission import require_current_persona
@@ -2397,30 +2395,6 @@ def _jsonify_metadata_payload(value: Any) -> Any:
         return str(encoded)
 
 
-def _summarize_tool_calls(tool_calls: Any) -> str:
-    """Produce a concise placeholder string describing tool call names."""
-    try:
-        iterable = tool_calls if isinstance(tool_calls, list) else [tool_calls]
-        names: list[str] = []
-        for entry in iterable:
-            if not isinstance(entry, dict):
-                continue
-            func_section = entry.get("function")
-            name = None
-            if isinstance(func_section, dict):
-                name = func_section.get("name")
-            if not name:
-                name = entry.get("name")
-            if name:
-                names.append(str(name))
-        if not names:
-            return "[tool_call]"
-        suffix = "…" if len(names) > 5 else ""
-        return "[tool_call: {}{}]".format(", ".join(names[:5]), suffix)
-    except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-        return "[tool_call]"
-
-
 def _normalize_message_timestamp(value: Any) -> str | None:
     if value is None:
         return None
@@ -2561,20 +2535,14 @@ async def _save_message_turn_to_db(
 
     if not "\n".join(text_parts) and not images:
         if serialized_tool_calls is not None:
-            text_parts = [_summarize_tool_calls(serialized_tool_calls)]
+            text_parts = [call_display_placeholder("tool_calls", serialized_tool_calls)]
             placeholder_reason = "tool_calls"
         elif role == "tool" and content == "" and tool_call_id_raw is not None:
             text_parts = ["[empty tool result]"]
             placeholder_reason = "empty_tool_result"
         elif function_call_raw is not None:
             placeholder_reason = "function_call"
-            function_name = None
-            try:
-                function_name = serialized_extra.get("function_call", {}).get("name")  # type: ignore[union-attr]
-            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
-                function_name = None
-            display = f"[function_call: {function_name}]" if function_name else "[function_call]"
-            text_parts = [display]
+            text_parts = [call_display_placeholder("function_call", serialized_extra["function_call"])]
         else:
             logger.warning(
                 'Message with no valid content after processing for conv={}, saving placeholder',
@@ -2838,16 +2806,16 @@ async def _prepare_saved_media_analysis(state: _call_state.ChatCompletionCall) -
         if default_model:
             state.selected_model = default_model
             state.request_data.model = default_model
-    async with asynccontextmanager(get_media_db_for_user)(state.request, state.current_user) as media_db:
+    async with asynccontextmanager(_db_deps.get_media_db_for_user)(state.request, state.current_user) as media_db:
         text = await asyncio.to_thread(
-            read_saved_media_text, media_db, state.media_analysis_id, owner_user_id=state.current_user.id,
+            _media_analysis.read_saved_media_text, media_db, state.media_analysis_id, owner_user_id=state.current_user.id,
         )
     message.content = prepare_analysis_text(message.content, text)
     state.analyzed_source_sha256 = media_source_sha256(text)
     state.request_json = json.dumps(state.request_data.model_dump(), ensure_ascii=False)
     media_estimated_tokens = estimate_tokens_from_json(state.request_json)
     state._estimated_request_tokens = media_estimated_tokens
-    context_window = resolve_model_context_window(state.selected_provider, state.selected_model)
+    context_window = _chat_service.resolve_model_context_window(state.selected_provider, state.selected_model)
     completion_cap = state.request_data.max_completion_tokens or state.request_data.max_tokens or 0
     if isinstance(context_window, int) and context_window > 0 and (
         media_estimated_tokens + completion_cap > context_window
@@ -3537,46 +3505,11 @@ def _replace_conversation_keywords(
     keywords: list[str],
     *,
     owner_user_id: int | str,
-    coordinator=None,
-    preflighted: bool = False,
 ) -> None:
-    if not preflighted:
-        coordinator = active_coordinator(db, user_id=owner_user_id)
-    if coordinator is not None:
-        replace_keywords(
-            coordinator,
-            subject_type="conversation",
-            subject_id=conversation_id,
-            keywords=keywords,
-            source="chat-api",
-        )
-        return
-    existing = db.get_keywords_for_conversation(conversation_id)
-    existing_map = {normalize_keyword_identity(str(k.get("keyword") or "")): int(k["id"]) for k in existing if k.get("id")}
-    target_map: dict[str, str] = {}
-    for keyword in keywords:
-        if keyword is not None and str(keyword).strip():
-            target_map.setdefault(normalize_keyword_identity(str(keyword)), str(keyword).strip())
-
-    for key, kw_id in existing_map.items():
-        if key not in target_map:
-            try:
-                db.unlink_conversation_from_keyword(conversation_id, kw_id)
-            except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-                logger.warning("Failed to unlink keyword {} from {}: {}", kw_id, conversation_id, exc)
-
-    for key, original in target_map.items():
-        if key in existing_map:
-            continue
-        try:
-            kw = db.get_keyword_by_text(original)
-            if not kw:
-                kw_id = db.add_keyword(original)
-                kw = db.get_keyword_by_id(kw_id) if kw_id is not None else None
-            if kw and kw.get("id") is not None:
-                db.link_conversation_to_keyword(conversation_id, int(kw["id"]))
-        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-            logger.warning("Failed to link keyword {} to {}: {}", original, conversation_id, exc)
+    coordinator = active_coordinator(db, user_id=owner_user_id)
+    replace_conversation_keywords(
+        db, conversation_id, keywords, coordinator=coordinator, source="chat-api",
+    )
 
 
 _KNOWLEDGE_QA_SHARE_LINKS_SETTINGS_KEY = "knowledge_qa_share_links"
@@ -3854,12 +3787,13 @@ class SharedConversationResolveResponse(BaseModel):
         Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="chat.knowledge.save")),
     ],
 )
-async def save_chat_knowledge(
+def save_chat_knowledge(
     payload: KnowledgeSaveRequest,
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
-):
+) -> KnowledgeSaveResponse:
     """Persist a snippet from a conversation into Notes (and optional Flashcard)."""
+    # Sync route runs the snippet and optional flashcard DB work on one request-scoped worker.
     try:
         scope = _resolve_conversation_scope(payload.scope_type, payload.workspace_id)
         conversation = _verify_conversation_ownership(
@@ -3903,9 +3837,8 @@ async def save_chat_knowledge(
                 raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
         export_status = "not_requested"
-        export_job_id: str | None = None
         if payload.export_to != "none":
-            export_status = "queued" if _chat_connectors_enabled() else "skipped_disabled"
+            export_status = "unavailable" if _chat_connectors_enabled() else "skipped_disabled"
 
         conv_title = conversation.get("title") or f"Conversation {payload.conversation_id}"
         safe_title = conv_title[:200]
@@ -3953,7 +3886,7 @@ async def save_chat_knowledge(
                 )
         else:
             # Preserve the pre-Sync transaction contract when the dataset is inactive.
-            async with db_transaction(db):
+            with sync_db_transaction(db):
                 note_id = db.add_note(
                     title=note_title,
                     content=payload.snippet,
@@ -3962,6 +3895,7 @@ async def save_chat_knowledge(
                 )
 
                 if payload.tags:
+                    failed_tags = 0
                     for tag in payload.tags:
                         try:
                             kw = db.get_keyword_by_text(tag)
@@ -3970,8 +3904,10 @@ async def save_chat_knowledge(
                                 kw = db.get_keyword_by_id(kw_id) if kw_id is not None else None
                             if kw and kw.get("id") is not None and note_id is not None:
                                 db.link_note_to_keyword(note_id, int(kw["id"]))
-                        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as kw_err:
-                            logger.warning(f"Keyword attach failed for '{tag}' on note {note_id}: {kw_err}")
+                        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+                            failed_tags += 1
+                    if failed_tags:
+                        logger.warning("Could not attach {} chat knowledge tags", failed_tags)
 
                 if payload.make_flashcard:
                     flashcard_id = db.flashcard_store.add_flashcard(
@@ -3993,15 +3929,14 @@ async def save_chat_knowledge(
             conversation_id=payload.conversation_id,
             message_id=payload.message_id,
             export_status=export_status,
-            export_job_id=export_job_id,
         )
     except HTTPException:
         raise
     except NOTES_SYNC_EXCEPTIONS as exc:
         raise notes_sync_http_error(exc) from exc
     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-        logger.error(f"Failed to save chat knowledge snippet: {exc}", exc_info=True)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to save snippet") from exc
+        logger.error("Failed to save chat knowledge snippet ({})", type(exc).__name__)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to save snippet") from None
 
 
 @router.get(
@@ -4331,9 +4266,6 @@ async def update_chat_conversation(
         update_fields = payload.model_dump(exclude_unset=True)
         keywords_payload = update_fields.pop("keywords", None)
         update_fields.pop("version", None)
-        keyword_coordinator = None
-        if "keywords" in payload.model_fields_set:
-            keyword_coordinator = active_coordinator(db, user_id=current_user.id)
 
         topic_label_changed = "topic_label" in payload.model_fields_set
         if topic_label_changed:
@@ -4363,17 +4295,17 @@ async def update_chat_conversation(
             "source",
         }
         update_data = {k: v for k, v in update_fields.items() if k in allowed_fields}
-        db.update_conversation(conversation_id, update_data, payload.version)
-
         if "keywords" in payload.model_fields_set:
-            _replace_conversation_keywords(
-                db,
-                conversation_id,
-                keywords_payload or [],
-                owner_user_id=current_user.id,
-                coordinator=keyword_coordinator,
-                preflighted=True,
-            )
+            with conversation_keyword_update(
+                db, conversation_id, update_data, payload.version, keywords_payload or [],
+                owner_user_id=current_user.id, source="chat-api",
+            ):
+                updated = db.get_conversation_by_id(conversation_id) or conversation
+                keyword_rows = db.get_keywords_for_conversation(conversation_id)
+        else:
+            db.update_conversation(conversation_id, update_data, payload.version)
+            updated = db.get_conversation_by_id(conversation_id) or conversation
+            keyword_rows = db.get_keywords_for_conversation(conversation_id)
 
         if topic_label_changed:
             try:
@@ -4383,8 +4315,6 @@ async def update_chat_conversation(
             except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug("Conversation clustering skipped after manual topic update: {}", exc)
 
-        updated = db.get_conversation_by_id(conversation_id) or conversation
-        keyword_rows = db.get_keywords_for_conversation(conversation_id)
         keywords_list = [k.get("keyword") for k in keyword_rows if k.get("keyword")]
         try:
             message_count = db.count_messages_for_conversation(conversation_id)

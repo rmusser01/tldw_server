@@ -21,7 +21,7 @@ from tldw_Server_API.app.core.LLM_Calls.payload_utils import (
     merge_extra_headers,
 )
 from tldw_Server_API.app.core.LLM_Calls.sse import finalize_stream
-from tldw_Server_API.app.core.LLM_Calls.streaming import iter_sse_lines_requests
+from tldw_Server_API.app.core.LLM_Calls.streaming import close_before_first_read, iter_sse_lines_requests
 from tldw_Server_API.app.core.Utils.Utils import logging
 
 from .base import ChatProvider, raise_if_in_band_provider_error
@@ -138,7 +138,7 @@ def _zai_request(
                         with contextlib.suppress(Exception):
                             session.close()
 
-                return stream_generator()
+                return close_before_first_read(stream_generator(), response, session)
             except Exception:
                 if response is not None:
                     with contextlib.suppress(Exception):
