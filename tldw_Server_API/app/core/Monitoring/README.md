@@ -44,6 +44,7 @@
   - Topic monitor:
     - `MONITORING_WATCHLISTS_FILE`: path to watchlists JSON (default `tldw_Server_API/Config_Files/monitoring_watchlists.json`).
     - `MONITORING_ALERTS_DB`: path to alerts SQLite DB (default `Databases/monitoring_alerts.db`).
+    - A watchlist header and its rules commit together. Reload applies all validated definitions and requested removals in one transaction. A failed reload keeps the active definitions. An explicitly empty list can prune every eligible watchlist.
     - `TOPIC_MONITOR_MAX_SCAN_CHARS`: max scanned characters per text (default `200000`).
     - `TOPIC_MONITOR_DEDUP_SECONDS`: duplicate suppression window (default `300`).
   - Notifications:

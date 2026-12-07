@@ -266,16 +266,25 @@ describe("ItemsTab reading layout", () => {
     await waitFor(() => expect(scrolled).toContain(screen.getByTestId("watchlists-item-row-101")))
   })
 
-  it("brings the article into view when one is opened on a narrow screen", async () => {
+  it("opens the article in a slide-over drawer with Prev/Next and Close on a narrow screen", async () => {
     setNarrow(true)
     render(<ItemsTab />)
 
-    fireEvent.click(within(await screen.findByTestId("watchlists-item-row-102")).getByRole("button", { name: "Open update: NPR title" }))
-    await waitFor(() => expect(scrolled).toContain(screen.getByTestId("watchlists-items-reader-pane")))
+    fireEvent.click(
+      within(await screen.findByTestId("watchlists-item-row-102")).getByRole("button", {
+        name: "Open update: NPR title"
+      })
+    )
+    expect(
+      await screen.findByTestId("watchlists-items-mobile-reader-drawer")
+    ).toBeInTheDocument()
+    expect(screen.getByTestId("watchlists-items-mobile-reader-prev")).toBeInTheDocument()
+    expect(screen.getByTestId("watchlists-items-mobile-reader-next")).toBeInTheDocument()
 
-    scrolled.length = 0
-    fireEvent.click(screen.getByRole("button", { name: "Back to list" }))
-    expect(scrolled).toContain(screen.getByTestId("watchlists-item-row-102"))
+    fireEvent.click(screen.getByTestId("watchlists-items-mobile-reader-close"))
+    await waitFor(() =>
+      expect(screen.queryByTestId("watchlists-items-mobile-reader-drawer")).not.toBeInTheDocument()
+    )
   })
 
   it("does not scroll the page when an article is opened beside the list", async () => {
@@ -309,9 +318,13 @@ describe("ItemsTab reading layout", () => {
     await waitFor(() => expect(serviceMocks.checkWatchlistSourcesNow).toHaveBeenCalledWith([2]))
   })
 
-  it("filters by how much of an article was collected", async () => {
+  it("tucks pipeline filters behind a toggle and filters by collected text when opened", async () => {
     render(<ItemsTab />)
     await screen.findByTestId("watchlists-item-row-101")
+
+    expect(screen.queryByTestId("watchlists-items-pipeline-filters")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("watchlists-items-pipeline-filters-toggle"))
+    expect(screen.getByTestId("watchlists-items-pipeline-filters")).toBeInTheDocument()
 
     fireEvent.click(screen.getByText("Summary"))
     await waitFor(() =>
@@ -321,6 +334,7 @@ describe("ItemsTab reading layout", () => {
       )
     )
     expect(screen.getByText("Full text")).toBeInTheDocument()
+    expect(screen.getByText("Duplicates")).toBeInTheDocument()
   })
 
   it("shows feeds by site, not by full feed address", async () => {

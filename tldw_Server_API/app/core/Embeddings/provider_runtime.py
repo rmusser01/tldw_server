@@ -25,6 +25,7 @@ import tldw_Server_API.app.core.AuthNZ.crypto_utils as _crypto_utils
 import tldw_Server_API.app.core.config as _config
 import tldw_Server_API.app.core.Embeddings.engine_execution as _engine_execution
 import tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry as _embeddings_adapter_registry
+import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _overrides
 import tldw_Server_API.app.core.testing as _testing
 from tldw_Server_API.app.core.Chat.bounded_daemon import DaemonCapacityError
 from tldw_Server_API.app.core.Embeddings import embedding_policy as embedding_policy_core
@@ -47,7 +48,9 @@ from tldw_Server_API.app.core.Infrastructure.circuit_breaker import (
 from tldw_Server_API.app.core.Infrastructure.circuit_breaker import (
     registry as circuit_breaker_registry,
 )
+from tldw_Server_API.app.core.LLM_Calls.provider_results import ADMIN_POLICY_CODES
 from tldw_Server_API.app.core.LLM_Calls.providers.base import EmbeddingsUpstreamError
+from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 from tldw_Server_API.app.core.testing import env_flag_enabled, is_truthy
 
 # One tuple for every embeddings module; engine_execution holds it because it imports none of them.
@@ -845,6 +848,66 @@ def _refuse_unimplemented_provider(provider: str) -> None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=message)
 
 
+_EMBEDDINGS_CREDENTIAL_ERROR_MESSAGES = {
+    "invalid_provider_credentials": "The selected provider credentials are invalid.",
+    "credential_store_unavailable": "Provider credential storage is temporarily unavailable.",
+    "credential_scope_revoked": "The selected provider credential scope is no longer available.",
+    "provider_disabled": "The selected provider is disabled by administrator policy.",
+    "model_not_allowed": "The selected model is not allowed for this provider.",
+    "model_denied": "The selected model is disabled by administrator policy.",
+}
+
+
+_EMBEDDINGS_CREDENTIAL_ERROR_CODES = frozenset(
+    {"missing_provider_credentials", *_EMBEDDINGS_CREDENTIAL_ERROR_MESSAGES}
+)
+
+
+def _is_embeddings_credential_http_exception(exc: HTTPException) -> bool:
+    """Return whether a bounded HTTP error represents credential or policy state."""
+    try:
+        detail = exc.detail
+    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
+        return False
+    return (
+        isinstance(detail, dict)
+        and detail.get("error_code") in _EMBEDDINGS_CREDENTIAL_ERROR_CODES
+    )
+
+
+def _embeddings_credential_http_exception(exc: ByokResolutionError) -> HTTPException:
+    """Map a typed credential-resolution failure to a bounded public response."""
+    code = getattr(exc, "policy_code", exc.code)
+    message = _EMBEDDINGS_CREDENTIAL_ERROR_MESSAGES.get(code)
+    if message is None:
+        code = "invalid_provider_credentials"
+        message = _EMBEDDINGS_CREDENTIAL_ERROR_MESSAGES[code]
+    return HTTPException(
+        status_code=(
+            status.HTTP_403_FORBIDDEN
+            if code in ADMIN_POLICY_CODES
+            else status.HTTP_503_SERVICE_UNAVAILABLE
+        ),
+        detail={"error_code": code, "message": message},
+    )
+
+
+def _refuse_admin_denied_provider(provider: str, model: str | None) -> None:
+    """Refuse a provider the admin disabled or a model the override denies, as POST /embeddings does (ADR-086).
+
+    Every caller but POST /embeddings runs on the server's credential, so ``allowed_models`` applies. An override
+    store that cannot be read fails closed with 503 ``credential_store_unavailable``.
+    """
+    if model:
+        prefix_provider, stripped_model = _split_provider_model(model)
+        if prefix_provider:
+            provider, model = prefix_provider, stripped_model
+    try:
+        _overrides.capture_provider_override_call_snapshot(provider).enforce(model)
+    except ByokResolutionError as exc:
+        raise _embeddings_credential_http_exception(exc) from None
+
+
 async def create_embeddings_batch_async(
     texts: list[str],
     provider: str,
@@ -884,6 +947,7 @@ async def create_embeddings_batch_async(
             detail=f"Unknown provider: {provider}"
         ) from None
     _refuse_unimplemented_provider(provider)
+    _refuse_admin_denied_provider(provider, model_id)
 
     try:
         _validate_dimensions_request(provider, model_id or "", dimensions)

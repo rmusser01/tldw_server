@@ -41,3 +41,9 @@ def load_audio_config(
         default_tts_voice=default_tts_voice,
         local_tts_device=local_tts_device,
     )
+
+
+def audio_pack_asset_roots_env(env: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """Return explicit operator-approved audio pack asset roots from ``TLDW_AUDIO_PACK_ASSET_ROOTS``."""
+    raw = resolve(("TLDW_AUDIO_PACK_ASSET_ROOTS",), env=env, blank_env=True).value or ""
+    return tuple(entry for entry in raw.split(os.pathsep) if entry)

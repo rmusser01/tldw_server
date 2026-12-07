@@ -15,7 +15,7 @@ from __future__ import annotations
 import io
 import json
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -439,24 +439,9 @@ class TestOutputRetentionTTL:
         """Outputs past their retention_until should appear in purge candidates."""
         from tldw_Server_API.app.services.outputs_service import find_outputs_to_purge
 
-        # Create a mock cdb with a backend that returns expired outputs
         mock_cdb = MagicMock()
-        mock_cdb.user_id = 1
-
-        past_time = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
-        future_time = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
         now_iso = datetime.now(timezone.utc).isoformat()
-
-        # Mock retention query - returns one expired output
-        mock_retention_result = MagicMock()
-        mock_retention_result.rows = [
-            {"id": 100, "storage_path": "expired_output.md"},
-        ]
-        # Mock soft-deleted query - returns empty
-        mock_deleted_result = MagicMock()
-        mock_deleted_result.rows = []
-
-        mock_cdb.backend.execute.side_effect = [mock_retention_result, mock_deleted_result]
+        mock_cdb.list_due_output_paths.side_effect = [{100: "expired_output.md"}, {}]
 
         paths = find_outputs_to_purge(
             mock_cdb,
@@ -473,17 +458,8 @@ class TestOutputRetentionTTL:
         from tldw_Server_API.app.services.outputs_service import find_outputs_to_purge
 
         mock_cdb = MagicMock()
-        mock_cdb.user_id = 1
-
         now_iso = datetime.now(timezone.utc).isoformat()
-
-        # Retention query returns nothing (no expired outputs)
-        mock_retention_result = MagicMock()
-        mock_retention_result.rows = []
-        mock_deleted_result = MagicMock()
-        mock_deleted_result.rows = []
-
-        mock_cdb.backend.execute.side_effect = [mock_retention_result, mock_deleted_result]
+        mock_cdb.list_due_output_paths.return_value = {}
 
         paths = find_outputs_to_purge(
             mock_cdb,
