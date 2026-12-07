@@ -334,11 +334,6 @@
     "params": 1,
     "reason": null
   },
-  "tldw_Server_API.app.core.DB_Management.Personalization_DB:PersonalizationDB._ensure_schema": {
-    "lines": 339,
-    "params": 1,
-    "reason": null
-  },
   "tldw_Server_API.app.core.DB_Management.VisualIdentity_DB:VisualIdentityRepository.activate_draft_as_version": {
     "lines": 390,
     "params": 9,
@@ -512,11 +507,6 @@
   "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib:speech_to_text": {
     "lines": 477,
     "params": 19,
-    "reason": null
-  },
-  "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Parakeet_Core_Streaming.ws_server:websocket_parakeet_core": {
-    "lines": 305,
-    "params": 2,
     "reason": null
   },
   "tldw_Server_API.app.core.Ingestion_Media_Processing.Books.Book_Processing_Lib:_process_markup_or_plain_text": {
@@ -716,8 +706,8 @@
   },
   "tldw_Server_API.app.core.RAG.rag_service.agentic_chunker:agentic_rag_pipeline": {
     "lines": 857,
-    "params": 39,
-    "reason": null
+    "params": 40,
+    "reason": "user_id binds retrieval to the owning principal (TASK-15721.2556, security)"
   },
   "tldw_Server_API.app.core.RAG.rag_service.database_retrievers:MediaDBRetriever._retrieve_vector": {
     "lines": 426,
@@ -886,8 +876,8 @@
   },
   "tldw_Server_API.app.core.http_client:_fetch_httpx_response": {
     "lines": 376,
-    "params": 19,
-    "reason": "TASK-15430 controller-approved measured security-observer growth: 373/18 -> 376/19; forwards parent transfer accounting into synchronous httpx response chunks."
+    "params": 20,
+    "reason": "request_slot paces each attempt inside the retry loop (TASK-15721.2571)"
   },
   "tldw_Server_API.app.core.http_client:fetch": {
     "lines": 435,

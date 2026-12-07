@@ -2363,6 +2363,7 @@ def test_critical_e2e_budget_preserves_other_policies_and_still_enforces_limits(
     import os
     import shutil
     import subprocess  # nosec B404 - execute checked-in workflow steps in a temporary test directory
+    import sys
 
     from tldw_Server_API.app.core.Resource_Governance import MemoryResourceGovernor, RGRequest
 
@@ -2378,7 +2379,9 @@ def test_critical_e2e_budget_preserves_other_policies_and_still_enforces_limits(
     assert bash is not None, "Workflow shell bash is required"
     subprocess.run(  # nosec B603 - trusted repository YAML writes only a temporary policy fixture
         [bash, "-e", "-c", step["run"]], cwd=tmp_path,
-        env={**os.environ, "RG_POLICY_PATH": str(output)}, check=True,
+        # The step calls `python`, which a runner provides; a local run may only have python3.
+        env={**os.environ, "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ.get('PATH', '')}",
+             "RG_POLICY_PATH": str(output)}, check=True,
         capture_output=True, text=True,
     )
     configured = _load(str(output))
