@@ -490,6 +490,7 @@ def test_mcp_unified_package_metadata_declares_release_gate() -> None:
         "docs-web",
         "federation",
         "gateway",
+        "lsp",
         "dev",
     }
     assert all(
@@ -762,6 +763,7 @@ def test_mcp_unified_standalone_pyproject_matches_release_metadata() -> None:
         "mcp_unified.filesystem_locks",
         "mcp_unified.gateway",
         "mcp_unified.interfaces",
+        "mcp_unified.lsp",
         "mcp_unified.policy_grants",
         "mcp_unified.profiles",
         "mcp_unified.smoke",

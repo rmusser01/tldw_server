@@ -695,6 +695,7 @@ class JobProcessor:
         on_scorer_provider_success: Callable[[], Awaitable[None]] | None = None,
         before_finalize: Callable[[], Awaitable[bool]] | None = None,
         before_completion: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+        on_completion_applied: Callable[[], None] | None = None,
         manage_failure_status: bool = True,
     ) -> dict[str, Any]:
         """
@@ -884,6 +885,8 @@ class JobProcessor:
                     engine_kwargs["before_finalize"] = before_finalize
                 if before_completion is not None:
                     engine_kwargs["before_completion"] = before_completion
+                if on_completion_applied is not None:
+                    engine_kwargs["on_completion_applied"] = on_completion_applied
                 engine_result = await engine.optimize(
                     optimization_id,
                     **engine_kwargs,
