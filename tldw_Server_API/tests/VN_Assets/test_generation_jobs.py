@@ -47,6 +47,7 @@ from tldw_Server_API.app.core.VN_Assets.jobs import (
     vn_asset_jobs_queue,
 )
 from tldw_Server_API.app.core.VN_Assets.service import VNAssetPackService
+from tldw_Server_API.tests.VN_Assets._legacy_progress import publish_legacy_item
 
 pytestmark = pytest.mark.integration
 
@@ -159,6 +160,7 @@ class RecordingVNSaver:
         self.calls.append(kwargs)
         return {
             "id": 77,
+            "tags": kwargs.get("tags", []),
             "storage_path": "vn_assets/2026/04/24/generated.png",
             "mime_type": "image/png",
         }
@@ -185,7 +187,7 @@ class StoredVNSaver:
         record = {
             "id": item_id, "user_id": kwargs["user_id"], "source_feature": "vn_assets",
             "source_ref": f"vn_asset_item:{item_id}", "is_deleted": False,
-            "storage_path": storage_path, "file_size_bytes": len(kwargs["image_bytes"]),
+            "storage_path": storage_path, "file_size_bytes": len(kwargs["image_bytes"]), "tags": kwargs.get("tags", []),
             "mime_type": "image/png",
         }
         self.records[item_id] = record
@@ -2110,12 +2112,14 @@ async def test_generation_status_matches_retry_eligibility_after_final_failure(
 
     status = service.get_generation_status(pack_with_slots.id)
     assert status.status == ("cancelled" if cancelled else "failed")
-    assert status.failed_slot_batch_ids[slot_id] == started.batch_id
-    assert status.failed_slot_recipe_available[slot_id] is (not cancelled)
     if cancelled:
+        assert slot_id not in status.failed_slot_batch_ids
+        assert service.repo.get_batch(started.batch_id)["failed_count"] == 0
         with pytest.raises(ValueError, match="vn_asset_retry_source_unavailable"):
             service.retry_slot(pack_with_slots.id, slot_id)
     else:
+        assert status.failed_slot_batch_ids[slot_id] == started.batch_id
+        assert status.failed_slot_recipe_available[slot_id] is True
         retry = service.retry_slot(pack_with_slots.id, slot_id)
         assert retry.source_batch_id == started.batch_id
 
@@ -2133,7 +2137,7 @@ def test_generation_status_rejects_non_owner_failure_source(
         pack_id=pack_with_slots.id, requested_by_user_id=2, status="queued",
         recipe=recipe, options={"slot_ids": [slot_id]},
     )
-    service.repo.record_batch_variant_failure(source["id"], slot_id=slot_id, error="foreign source")
+    service.repo.record_batch_variant_failure(source["id"], slot_id=slot_id, variant_index=0, error="foreign source")
 
     status = service.get_generation_status(pack_with_slots.id)
     assert status.failed_slot_batch_ids[slot_id] == source["id"]
@@ -2307,16 +2311,16 @@ def test_success_admission_cannot_reopen_failed_legacy_batch(
     native_success = service.repo.record_batch_variant_success
     failure_recorded = False
 
-    def complete_after_sibling_failure(batch_id: int) -> None:
+    def complete_after_sibling_failure(batch_id: int, *args: Any, **kwargs: Any) -> dict:
         """Inject the sibling outcome before native completion, exactly once."""
         nonlocal failure_recorded
         assert not failure_recorded
         failure_recorded = True
         worker._record_generation_failure(batch_id=batch_id, slot_id=slot.id, variant_index=0, error="sibling failure")
-        native_success(batch_id)
+        return native_success(batch_id, *args, **kwargs)
 
     monkeypatch.setattr(service.repo, "record_batch_variant_success", complete_after_sibling_failure)
-    worker._record_generation_success(batch_id=batch.batch_id)
+    publish_legacy_item(service.repo, batch.batch_id, slot.id, 1)
 
     stored = service.repo.get_batch(batch.batch_id)
     assert failure_recorded
@@ -4066,12 +4070,9 @@ async def test_terminal_batch_cancels_remaining_jobs_and_skips_generation(
 
 
 def test_record_generation_success_preserves_terminal_batch_state(
-    fake_jobs: FakeJobs,
     service: VNAssetPackService,
     pack_with_slots: SimpleNamespace,
 ) -> None:
-    from tldw_Server_API.app.core.VN_Assets.worker import VNAssetGenerationWorker
-
     batch = service.repo.create_batch(
         pack_id=pack_with_slots.id,
         requested_by_user_id=1,
@@ -4080,9 +4081,7 @@ def test_record_generation_success_preserves_terminal_batch_state(
         total_variants=2,
         planned_count=2,
     )
-    worker = VNAssetGenerationWorker(repo=service.repo, jobs_manager=fake_jobs)
-
-    worker._record_generation_success(batch_id=batch["id"])
+    publish_legacy_item(service.repo, batch["id"], pack_with_slots.slots[0].id, 0)
 
     updated = service.repo.get_batch(batch["id"])
     assert updated["status"] == "failed"

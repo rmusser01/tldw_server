@@ -1332,6 +1332,9 @@ qwen3_asr_vllm_gpu_memory_utilization = 0.7
 # When set, transcription requests are delegated to this vLLM server
 # Example: http://localhost:8000
 qwen3_asr_vllm_base_url =
+# Served model name for Qwen3-ASR batch HTTP uploads; local weights use qwen3_asr_model_path.
+# Use the qwen3-asr API selector for this default or qwen3-asr:<served-name> for an override.
+qwen3_asr_vllm_model_id = qwen3-asr
 
 # --- Audio validation ---
 # When true, skip ffprobe-based audio validation and rely on ffmpeg + STT to
