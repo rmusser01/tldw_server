@@ -141,8 +141,6 @@ def apply_media_item_update(
                     media_id,
                     fts_title,
                     fts_content,
-                    old_title=current_title,
-                    old_content=current_content,
                 )
 
             if content_provided:

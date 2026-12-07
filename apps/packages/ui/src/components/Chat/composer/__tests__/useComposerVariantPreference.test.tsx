@@ -2,14 +2,26 @@ import { act, renderHook, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
-  getCurrentUserProfile: vi.fn(),
+  getProfilePreferences: vi.fn(),
   updateCurrentUserProfile: vi.fn(),
+  resolveServicePromptScope: vi.fn(),
+}))
+
+const verifiedScope = {
+  config: { serverUrl: "https://chat.example.test", authMode: "multi-user" as const },
+  userId: 7,
+}
+
+// The composer reads its saved preferences for the account it verified.
+vi.mock("@/services/service-prompts", () => ({
+  resolveServicePromptScope: (...args: unknown[]) =>
+    mocks.resolveServicePromptScope(...args),
 }))
 
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
-    getCurrentUserProfile: (...args: unknown[]) =>
-      mocks.getCurrentUserProfile(...args),
+    getProfilePreferences: (...args: unknown[]) =>
+      mocks.getProfilePreferences(...args),
     updateCurrentUserProfile: (...args: unknown[]) =>
       mocks.updateCurrentUserProfile(...args),
   },
@@ -24,9 +36,11 @@ import {
 describe("useComposerVariantPreference", () => {
   beforeEach(() => {
     window.localStorage.clear()
-    mocks.getCurrentUserProfile.mockReset()
+    mocks.getProfilePreferences.mockReset()
     mocks.updateCurrentUserProfile.mockReset()
-    mocks.getCurrentUserProfile.mockResolvedValue({ preferences: {} })
+    mocks.resolveServicePromptScope.mockReset()
+    mocks.resolveServicePromptScope.mockResolvedValue(verifiedScope)
+    mocks.getProfilePreferences.mockResolvedValue({ preferences: {} })
     mocks.updateCurrentUserProfile.mockResolvedValue({})
   })
 
@@ -118,7 +132,7 @@ describe("useComposerVariantPreference", () => {
   // --- Server-sync layer ---
 
   it("hydrates from server profile on mount when sync is enabled", async () => {
-    mocks.getCurrentUserProfile.mockResolvedValue({
+    mocks.getProfilePreferences.mockResolvedValue({
       preferences: { [COMPOSER_VARIANT_PROFILE_KEY]: "v5" },
     })
 
@@ -133,27 +147,27 @@ describe("useComposerVariantPreference", () => {
   })
 
   it("ignores server values that are not a valid variant", async () => {
-    mocks.getCurrentUserProfile.mockResolvedValue({
+    mocks.getProfilePreferences.mockResolvedValue({
       preferences: { [COMPOSER_VARIANT_PROFILE_KEY]: "garbage" },
     })
 
     const { result } = renderHook(() => useComposerVariantPreference())
 
     await waitFor(() => {
-      expect(mocks.getCurrentUserProfile).toHaveBeenCalled()
+      expect(mocks.getProfilePreferences).toHaveBeenCalled()
     })
     expect(result.current[0]).toBe("v1")
   })
 
   it("survives a server fetch failure without crashing", async () => {
-    mocks.getCurrentUserProfile.mockRejectedValue(new Error("network down"))
+    mocks.getProfilePreferences.mockRejectedValue(new Error("network down"))
     window.localStorage.setItem(COMPOSER_VARIANT_PREFERENCE_KEY, "v3")
 
     const { result } = renderHook(() => useComposerVariantPreference())
 
     expect(result.current[0]).toBe("v3")
     await waitFor(() => {
-      expect(mocks.getCurrentUserProfile).toHaveBeenCalled()
+      expect(mocks.getProfilePreferences).toHaveBeenCalled()
     })
     expect(result.current[0]).toBe("v3")
   })
@@ -161,7 +175,7 @@ describe("useComposerVariantPreference", () => {
   it("setVariant fires PATCH with the catalog key + value", async () => {
     const { result } = renderHook(() => useComposerVariantPreference())
     await waitFor(() => {
-      expect(mocks.getCurrentUserProfile).toHaveBeenCalled()
+      expect(mocks.getProfilePreferences).toHaveBeenCalled()
     })
 
     act(() => {
@@ -179,7 +193,7 @@ describe("useComposerVariantPreference", () => {
     )
     const { result } = renderHook(() => useComposerVariantPreference())
     await waitFor(() => {
-      expect(mocks.getCurrentUserProfile).toHaveBeenCalled()
+      expect(mocks.getProfilePreferences).toHaveBeenCalled()
     })
 
     expect(() =>
@@ -197,7 +211,7 @@ describe("useComposerVariantPreference", () => {
     act(() => {
       result.current[1]("v3")
     })
-    expect(mocks.getCurrentUserProfile).not.toHaveBeenCalled()
+    expect(mocks.getProfilePreferences).not.toHaveBeenCalled()
     expect(mocks.updateCurrentUserProfile).not.toHaveBeenCalled()
   })
 
@@ -210,7 +224,7 @@ describe("useComposerVariantPreference", () => {
         resolveProfile = resolve
       }
     )
-    mocks.getCurrentUserProfile.mockReturnValue(pendingProfile)
+    mocks.getProfilePreferences.mockReturnValue(pendingProfile)
 
     const { result } = renderHook(() => useComposerVariantPreference())
 
@@ -229,6 +243,54 @@ describe("useComposerVariantPreference", () => {
     expect(window.localStorage.getItem(COMPOSER_VARIANT_PREFERENCE_KEY)).toBe(
       "v5"
     )
+  })
+
+  it("does not hand a composer mounted after a write the read that started during it", async () => {
+    let finishWrite: (value: unknown) => void = () => {}
+    mocks.updateCurrentUserProfile.mockReturnValue(
+      new Promise((resolve) => {
+        finishWrite = resolve
+      })
+    )
+    const writer = renderHook(() => useComposerVariantPreference())
+    await waitFor(() => {
+      expect(mocks.getProfilePreferences).toHaveBeenCalledTimes(1)
+    })
+    act(() => {
+      writer.result.current[1]("v5")
+    })
+
+    // A composer mounting while the PATCH is in flight reads the old value.
+    let resolveDuringWrite: (value: unknown) => void = () => {}
+    mocks.getProfilePreferences.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveDuringWrite = resolve
+      })
+    )
+    renderHook(() => useComposerVariantPreference())
+    await waitFor(() => {
+      expect(mocks.getProfilePreferences).toHaveBeenCalledTimes(2)
+    })
+    await act(async () => {
+      finishWrite({})
+    })
+
+    mocks.getProfilePreferences.mockResolvedValueOnce({
+      preferences: { [COMPOSER_VARIANT_PROFILE_KEY]: "v5" },
+    })
+    const later = renderHook(() => useComposerVariantPreference())
+    await act(async () => {
+      resolveDuringWrite({
+        preferences: { [COMPOSER_VARIANT_PROFILE_KEY]: "v3" },
+      })
+    })
+
+    await waitFor(() => {
+      expect(mocks.getProfilePreferences).toHaveBeenCalledTimes(3)
+    })
+    await waitFor(() => {
+      expect(later.result.current[0]).toBe("v5")
+    })
   })
 
   // --- Cross-tab live sync ---

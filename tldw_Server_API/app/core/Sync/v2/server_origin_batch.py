@@ -815,13 +815,17 @@ def _bind_guard_requirements(
     if not guards:
         return stripped
 
-    eligible: dict[tuple[SyncDomain, str], list[int]] = {}
-    for index, step in enumerate(stripped):
-        if GuardedProductMutation.supports_domain(step.domain):
-            eligible.setdefault((step.domain, step.object_id), []).append(index)
     supplied = {
         (guard.expected_domain, guard.expected_object_id): guard for guard in guards
     }
+    eligible: dict[tuple[SyncDomain, str], list[int]] = {}
+    for index, step in enumerate(stripped):
+        identity = (step.domain, step.object_id)
+        # A core note can accompany guarded keyword/link steps without its own sidecar.
+        if step.domain == "notes.note" and identity not in supplied:
+            continue
+        if GuardedProductMutation.supports_step(step.domain, step.operation, step.routing_metadata):
+            eligible.setdefault(identity, []).append(index)
     missing = set(eligible).difference(supplied)
     if missing:
         raise GuardedProductMutationIdentityError(
@@ -860,8 +864,8 @@ def _require_group_guards(
                 "Sync stored mutation group has an invalid guard-required marker"
             )
         if marker is True:
-            if not GuardedProductMutation.supports_domain(
-                envelope.domain
+            if not GuardedProductMutation.supports_step(
+                envelope.domain, envelope.operation, envelope.routing_metadata
             ) or not _has_guarded_server_origin_provenance(dataset, envelope):
                 raise SyncIdempotencyConflictError(
                     "Sync guard-required envelope failed integrity validation"

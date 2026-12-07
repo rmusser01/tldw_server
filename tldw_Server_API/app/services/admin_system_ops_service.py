@@ -9,6 +9,7 @@ import secrets
 import stat
 import tempfile
 import time
+from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -333,23 +334,33 @@ def _load_store() -> dict[str, Any]:
 
 
 def _atomic_write_store(path: Path, store: dict[str, Any]) -> None:
-    """Publish complete JSON with file and supported parent-directory durability."""
+    publish_admin_file(path, json.dumps(store, indent=2, sort_keys=False).encode("utf-8"))
+
+
+def publish_admin_file(
+    path: Path, payload: bytes, *, mode: int | None = None, staging_dir: Path | None = None,
+    protect_staged_file: Callable[[Path, int], None] | None = None,
+) -> None:
+    """Publish complete bytes with file and supported parent-directory durability."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(store, indent=2, sort_keys=False).encode("utf-8")
     # mkstemp creates the file with owner-only permissions on supporting platforms.
     fd, temporary_name = tempfile.mkstemp(
         prefix=f".{path.name}.",
-        dir=path.parent,
+        dir=staging_dir or path.parent,
     )
     temporary_path = Path(temporary_name)
     descriptor_open = True
     try:
+        if protect_staged_file is not None:
+            protect_staged_file(temporary_path, fd)
         with os.fdopen(fd, "wb", closefd=True) as stream:
             descriptor_open = False
             written = stream.write(payload)
             if written != len(payload):
                 raise OSError("incomplete system ops store write")
             stream.flush()
+            if mode is not None and os.name == "posix":
+                os.fchmod(stream.fileno(), mode)
             os.fsync(stream.fileno())
         os.replace(temporary_path, path)
 

@@ -7,6 +7,7 @@ import math
 import os
 import re
 import tempfile
+from functools import partial
 from pathlib import Path
 from typing import Any, Optional
 
@@ -28,6 +29,7 @@ import contextlib
 
 from tldw_Server_API.app.api.v1.API_Deps.backpressure import guard_backpressure_and_quota
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.api.v1.schemas.pagination import PagePaginationMeta
 from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.paper_search_schemas import (
     BioRxivFunderPaper,
@@ -74,15 +76,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
 from tldw_Server_API.app.core.http_client import (
     RetryPolicy as _RetryPolicy,
 )
-from tldw_Server_API.app.core.http_client import (
-    adownload as _http_adownload,
-)
-from tldw_Server_API.app.core.http_client import (
-    afetch as _http_afetch,
-)
-from tldw_Server_API.app.core.http_client import (
-    create_client as _create_http_client,
-)
+import tldw_Server_API.app.core.http_client as _http_client
 from tldw_Server_API.app.core.Third_Party import PMC_OA as PMC_OA
 from tldw_Server_API.app.core.Third_Party import PMC_OAI as PMC_OAI
 from tldw_Server_API.app.core.Third_Party import Arxiv as Arxiv
@@ -187,6 +181,8 @@ def _ingest_paper_search_media(
         media_writer = _api.get_media_repository(media_db)
     except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
         media_writer = media_db
+    if isinstance(kwargs.get("safe_metadata"), dict):
+        kwargs["safe_metadata"] = json.dumps(kwargs["safe_metadata"], ensure_ascii=False)
     return media_writer.add_media_with_keywords(
         url=url,
         title=title,
@@ -221,38 +217,11 @@ async def _download_pdf_bytes(
     - Streams to a temp file via adownload with retries and atomic rename.
     - Returns the downloaded file as bytes and removes the temp file.
     """
-    # Test-friendly fallback: if a module-level `_http_session()` factory is present
-    # (older tests monkeypatch this), use it to GET the URL and return its content.
-    try:
-        _sess_factory = globals().get("_http_session")
-        if callable(_sess_factory):
-            _sess = _sess_factory()
-            if hasattr(_sess, "get"):
-                _resp = _sess.get(url, timeout=timeout)
-                # Best-effort PDF validation for enforce_pdf: accept Content-Disposition *.pdf
-                if enforce_pdf:
-                    try:
-                        disp = str((_resp.headers or {}).get("Content-Disposition") or "").lower()
-                        if (".pdf" not in disp) and not (isinstance(getattr(_resp, "content", b""), (bytes, bytearray)) and (getattr(_resp, "content", b"") or b"").startswith(b"%PDF")):
-                            raise HTTPException(status_code=415, detail="Expected PDF content")
-                    except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-                        # If header inspection fails, fall through to content check below
-                        pass
-                data_b = getattr(_resp, "content", b"") or b""
-                if not isinstance(data_b, (bytes, bytearray)) or not data_b:
-                    raise HTTPException(status_code=502, detail="PDF download returned empty content")  # noqa: TRY301
-                return bytes(data_b)
-    except HTTPException:
-        raise
-    except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-        # Fallback to standard async client path below
-        pass
-
     # 1) Preflight using GET with Range: bytes=0-0 (prefer over HEAD)
     try:
         _hdrs = dict(headers or {})
         _hdrs.setdefault("Range", "bytes=0-0")
-        r = await _http_afetch(method="GET", url=url, headers=_hdrs, timeout=timeout)
+        r = await _http_client.afetch(method="GET", url=url, headers=_hdrs, timeout=timeout)
         try:
             ctype = (r.headers.get("content-type") or "").lower()
         finally:
@@ -272,7 +241,7 @@ async def _download_pdf_bytes(
     with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
         dest_path = Path(tmp.name)
     try:
-        await _http_adownload(url=url, dest=dest_path, headers=headers or {}, timeout=timeout, retry=_RetryPolicy())
+        await _http_client.adownload(url=url, dest=dest_path, headers=headers or {}, timeout=timeout, retry=_RetryPolicy())
         data = dest_path.read_bytes()
         if not data:
             raise HTTPException(status_code=502, detail="PDF download returned empty content")
@@ -343,6 +312,17 @@ async def paper_search_arxiv(
     )
 
 
+def _biorxiv_pagination(page: int, size: int, total: int | None, returned: int) -> PagePaginationMeta:
+    """Use a verified next match when only a prefix of the interval was scanned."""
+    return build_page_pagination_meta(
+        page=page,
+        per_page=size,
+        total=total,
+        total_pages=(total + size - 1) // size if total is not None else None,
+        has_more=returned > size if total is None else None,
+    )
+
+
 @router.get(
     "/biorxiv",
     response_model=BioRxivSearchResponse,
@@ -361,7 +341,7 @@ async def paper_search_biorxiv(
     try:
         items, total_results, error_message = await loop.run_in_executor(
             None,
-            BioRxiv.search_biorxiv,
+            partial(BioRxiv.search_biorxiv, lookahead=True),
             search_params.q,
             search_params.server,
             search_params.from_date,
@@ -382,9 +362,8 @@ async def paper_search_biorxiv(
         logger.error(f"Unexpected BioRxiv search error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=_PROVIDER_UNEXPECTED_DETAIL) from e
 
-    total_pages = math.ceil(total_results / search_params.results_per_page) if search_params.results_per_page > 0 else 0
-    if total_results == 0:
-        total_pages = 0
+    pagination = _biorxiv_pagination(search_params.page, search_params.results_per_page, total_results, len(items))
+    items = items[: search_params.results_per_page]
     return BioRxivSearchResponse(
         query_echo={
             "q": search_params.q,
@@ -397,13 +376,8 @@ async def paper_search_biorxiv(
         total_results=total_results,
         page=search_params.page,
         results_per_page=search_params.results_per_page,
-        total_pages=total_pages,
-        pagination=build_page_pagination_meta(
-            page=search_params.page,
-            per_page=search_params.results_per_page,
-            total=total_results,
-            total_pages=total_pages,
-        ),
+        total_pages=pagination.total_pages,
+        pagination=pagination,
     )
 
 
@@ -1034,17 +1008,6 @@ async def pmc_oa_ingest_pdf(
     except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"Unexpected PMC OA ingest error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=_PROVIDER_UNEXPECTED_DETAIL) from e
-
-
-def _http_session():
-    """Create a centralized HTTP client for outbound fetches in research endpoints.
-
-    Uses the shared http_client factory (trust_env=False) and sets basic headers.
-    """
-    client = _create_http_client(timeout=30)
-    with contextlib.suppress(_PAPER_SEARCH_NONCRITICAL_EXCEPTIONS):
-        client.headers.update({"Accept-Encoding": "gzip, deflate"})
-    return client
 
 
 @router.post(
@@ -1755,7 +1718,7 @@ async def paper_search_biorxiv_pubs(
     try:
         items, total_results, error_message = await loop.run_in_executor(
             None,
-            BioRxiv.search_biorxiv_pubs,
+            partial(BioRxiv.search_biorxiv_pubs, lookahead=True),
             search_params.server,
             search_params.from_date,
             search_params.to_date,
@@ -1778,9 +1741,8 @@ async def paper_search_biorxiv_pubs(
         logger.error(f"Unexpected BioRxiv pubs search error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=_PROVIDER_UNEXPECTED_DETAIL) from e
 
-    total_pages = math.ceil(total_results / search_params.results_per_page) if search_params.results_per_page > 0 else 0
-    if total_results == 0:
-        total_pages = 0
+    pagination = _biorxiv_pagination(search_params.page, search_params.results_per_page, total_results, len(items))
+    items = items[: search_params.results_per_page]
     # Optionally strip abstracts for compact responses
     if not search_params.include_abstracts:
         for it in items:
@@ -1801,13 +1763,8 @@ async def paper_search_biorxiv_pubs(
         total_results=total_results,
         page=search_params.page,
         results_per_page=search_params.results_per_page,
-        total_pages=total_pages,
-        pagination=build_page_pagination_meta(
-            page=search_params.page,
-            per_page=search_params.results_per_page,
-            total=total_results,
-            total_pages=total_pages,
-        ),
+        total_pages=pagination.total_pages,
+        pagination=pagination,
     )
 
 
@@ -1933,7 +1890,7 @@ async def paper_search_biorxiv_publisher(
     try:
         items, total, err = await loop.run_in_executor(
             None,
-            BioRxiv.search_biorxiv_publisher,
+            partial(BioRxiv.search_biorxiv_publisher, lookahead=True),
             search_params.publisher_prefix,
             search_params.from_date,
             search_params.to_date,
@@ -1949,9 +1906,8 @@ async def paper_search_biorxiv_publisher(
             raise HTTPException(status_code=502, detail=_PROVIDER_ERROR_DETAIL)  # noqa: TRY301
         if items is None:
             raise HTTPException(status_code=500, detail="BioRxiv publisher search failed to return data.")  # noqa: TRY301
-        total_pages = math.ceil(total / search_params.results_per_page) if search_params.results_per_page > 0 else 0
-        if total == 0:
-            total_pages = 0
+        pagination = _biorxiv_pagination(search_params.page, search_params.results_per_page, total, len(items))
+        items = items[: search_params.results_per_page]
         return BioRxivPubsSearchResponse(
             query_echo={
                 "publisher_prefix": search_params.publisher_prefix,
@@ -1964,13 +1920,8 @@ async def paper_search_biorxiv_publisher(
             total_results=total,
             page=search_params.page,
             results_per_page=search_params.results_per_page,
-            total_pages=total_pages,
-            pagination=build_page_pagination_meta(
-                page=search_params.page,
-                per_page=search_params.results_per_page,
-                total=total,
-                total_pages=total_pages,
-            ),
+            total_pages=pagination.total_pages,
+            pagination=pagination,
         )
     except HTTPException:
         raise
@@ -1993,7 +1944,7 @@ async def paper_search_biorxiv_pub(
     try:
         items, total, err = await loop.run_in_executor(
             None,
-            BioRxiv.search_biorxiv_pub,
+            partial(BioRxiv.search_biorxiv_pub, lookahead=True),
             search_params.from_date,
             search_params.to_date,
             offset,
@@ -2008,9 +1959,8 @@ async def paper_search_biorxiv_pub(
             raise HTTPException(status_code=502, detail=_PROVIDER_ERROR_DETAIL)  # noqa: TRY301
         if items is None:
             raise HTTPException(status_code=500, detail="BioRxiv pub search failed to return data.")  # noqa: TRY301
-        total_pages = math.ceil(total / search_params.results_per_page) if search_params.results_per_page > 0 else 0
-        if total == 0:
-            total_pages = 0
+        pagination = _biorxiv_pagination(search_params.page, search_params.results_per_page, total, len(items))
+        items = items[: search_params.results_per_page]
         return BioRxivPubsSearchResponse(
             query_echo={
                 "from_date": search_params.from_date,
@@ -2022,13 +1972,8 @@ async def paper_search_biorxiv_pub(
             total_results=total,
             page=search_params.page,
             results_per_page=search_params.results_per_page,
-            total_pages=total_pages,
-            pagination=build_page_pagination_meta(
-                page=search_params.page,
-                per_page=search_params.results_per_page,
-                total=total,
-                total_pages=total_pages,
-            ),
+            total_pages=pagination.total_pages,
+            pagination=pagination,
         )
     except HTTPException:
         raise
@@ -2051,7 +1996,7 @@ async def paper_search_biorxiv_funder(
     try:
         items, total, err = await loop.run_in_executor(
             None,
-            BioRxiv.search_biorxiv_funder,
+            partial(BioRxiv.search_biorxiv_funder, lookahead=True),
             search_params.server,
             search_params.ror_id,
             search_params.from_date,
@@ -2069,9 +2014,8 @@ async def paper_search_biorxiv_funder(
             raise HTTPException(status_code=502, detail=_PROVIDER_ERROR_DETAIL)  # noqa: TRY301
         if items is None:
             raise HTTPException(status_code=500, detail="BioRxiv funder search failed to return data.")  # noqa: TRY301
-        total_pages = math.ceil(total / search_params.results_per_page) if search_params.results_per_page > 0 else 0
-        if total == 0:
-            total_pages = 0
+        pagination = _biorxiv_pagination(search_params.page, search_params.results_per_page, total, len(items))
+        items = items[: search_params.results_per_page]
         return BioRxivFunderSearchResponse(
             query_echo={
                 "server": search_params.server,
@@ -2086,13 +2030,8 @@ async def paper_search_biorxiv_funder(
             total_results=total,
             page=search_params.page,
             results_per_page=search_params.results_per_page,
-            total_pages=total_pages,
-            pagination=build_page_pagination_meta(
-                page=search_params.page,
-                per_page=search_params.results_per_page,
-                total=total,
-                total_pages=total_pages,
-            ),
+            total_pages=pagination.total_pages,
+            pagination=pagination,
         )
     except HTTPException:
         raise
@@ -2912,6 +2851,82 @@ async def paper_search_wiley_by_doi(params: DOIRequestForm = Depends()):
         raise HTTPException(status_code=500, detail=_PROVIDER_UNEXPECTED_DETAIL) from e
 
 
+def _doi_chunk_span(piece: dict[str, Any]) -> tuple[int, int] | None:
+    """Read character offsets from the PDF processor or its older chunk format."""
+    meta = piece.get("metadata") if isinstance(piece.get("metadata"), dict) else {}
+    start = piece.get("start_char", meta.get("start_offset", meta.get("start_index")))
+    end = piece.get("end_char", meta.get("end_offset", meta.get("end_index")))
+    if isinstance(start, int) and isinstance(end, int) and 0 <= start < end:
+        return start, end
+    return None
+
+
+def _legacy_doi_text(pieces: list[dict[str, Any]]) -> str | None:
+    """Reconstruct an older chunk-only result, deduplicating known source spans."""
+    spans = [_doi_chunk_span(piece) for piece in pieces]
+    if not any(spans):
+        return "\n\n".join(piece["text"] for piece in pieces) or None
+    parts = []
+    cursor = 0
+    for piece, span in zip(pieces, spans):
+        if span is None:
+            return None
+        start, end = span
+        text = piece["text"]
+        if start > cursor or end - start != len(text):
+            return None
+        if end > cursor:
+            parts.append(text[cursor - start:])
+            cursor = end
+    body = "".join(parts)
+    if any(span is None or body[span[0]:span[1]] != piece["text"] for piece, span in zip(pieces, spans)):
+        return None
+    return body
+
+
+def _doi_paper_document(result: dict[str, Any], chunking: bool) -> tuple[str | None, list[dict[str, Any]] | None]:
+    """Keep the PDF body independent of its overlapping retrieval chunks."""
+    if str(result.get("status", "")).lower() in {"error", "cancelled"}:
+        return None, None
+    text_fields = ("content", "transcript", "text")
+    body = None
+    for key in text_fields:
+        value = result.get(key)
+        if isinstance(value, str) and value.strip():
+            body = value
+            break
+    if body and not chunking:
+        return body, None
+
+    pieces = [
+        piece for piece in (result.get("chunks") or [])
+        if isinstance(piece, dict) and isinstance(piece.get("text"), str) and piece["text"].strip()
+    ]
+    if body is None and not any(key in result for key in text_fields):
+        body = _legacy_doi_text(pieces)
+    if not body or not chunking or not pieces:
+        return body, None
+
+    from tldw_Server_API.app.core.Chunking.chunker import Chunker
+
+    rows = []
+    for piece in pieces:
+        text = piece["text"]
+        meta = piece.get("metadata") if isinstance(piece.get("metadata"), dict) else {}
+        span = _doi_chunk_span(piece)
+        # A generated heading or analyzed excerpt may have no literal source span.
+        if span is not None and span[1] <= len(body) and body[span[0]:span[1]] == text:
+            start, end = span
+        else:
+            start, end = (0, len(body)) if text == body else (None, None)
+        kind = piece.get("chunk_type") or meta.get("chunk_type") or meta.get("paragraph_kind")
+        rows.append({
+            "text": text, "start_char": start, "end_char": end,
+            "chunk_type": Chunker.normalize_chunk_type(kind) or "text", "metadata": meta,
+        })
+    return body, rows
+
+
 @router.post(
     "/ingest/by-doi",
     summary="Resolve OA by DOI via Unpaywall, download PDF, process, and persist",
@@ -2989,57 +3004,14 @@ async def ingest_by_doi(
             ocr_prompt_preset=ocr_prompt_preset,
         )
 
-        content_for_db = None
-        analysis_for_db = None
-        meta = {}
+        content_for_db, chunks_for_sql = await asyncio.to_thread(_doi_paper_document, result, perform_chunking)
+        if not content_for_db:
+            raise HTTPException(status_code=422, detail="PDF processing returned no usable document text")
+        analysis_for_db = result.get("summary") or result.get("analysis")
+        meta = result.get("metadata") or {}
         smj = {"provider": "unpaywall", "doi": doi, "pdf_url": pdf_url}
-        try:
-            if result.get("chunks"):
-                content_for_db = "\n\n".join([ch.get("text", "") for ch in result.get("chunks", [])])
-            else:
-                content_for_db = result.get("text") or None
-            analysis_for_db = result.get("analysis") or None
-            meta = result.get("metadata") or {}
-        except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-            pass
-
         title_for_db = title or meta.get("title") or doi
         author_for_db = author or meta.get("author") or None
-
-        # Prepare chunk rows if present
-        chunks_for_sql = None
-        try:
-            if perform_chunking and result.get("chunks"):
-                from tldw_Server_API.app.core.Chunking.chunker import Chunker as _Chunker
-                _ck = _Chunker()
-                _flat = _ck.chunk_text_hierarchical_flat(
-                    content_for_db,
-                    method=chunk_method or "sentences",
-                    max_size=chunk_size,
-                    overlap=chunk_overlap,
-                )
-                _kind_map = {
-                    'paragraph': 'text', 'list_unordered': 'list', 'list_ordered': 'list',
-                    'code_fence': 'code', 'table_md': 'table', 'header_line': 'heading', 'header_atx': 'heading'
-                }
-                chunks_for_sql = []
-                for _it in _flat:
-                    _md = _it.get('metadata') or {}
-                    _ctype = _kind_map.get(str(_md.get('paragraph_kind') or '').lower(), 'text')
-                    _small = {}
-                    if _md.get('ancestry_titles'):
-                        _small['ancestry_titles'] = _md.get('ancestry_titles')
-                    if _md.get('section_path'):
-                        _small['section_path'] = _md.get('section_path')
-                    chunks_for_sql.append({
-                        'text': _it.get('text',''),
-                        'start_char': _md.get('start_offset'),
-                        'end_char': _md.get('end_offset'),
-                        'chunk_type': _ctype,
-                        'metadata': _small,
-                    })
-        except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-            chunks_for_sql = None
 
         media_id, media_uuid, msg = await loop.run_in_executor(
             None,
@@ -3432,19 +3404,16 @@ async def ingest_batch(
                 ocr_output_format=payload.ocr_output_format,
                 ocr_prompt_preset=payload.ocr_prompt_preset,
             )
-            content_for_db = None
-            analysis_for_db = None
+            content_for_db, chunks_for_sql = await asyncio.to_thread(_doi_paper_document, result, payload.perform_chunking)
+            if not content_for_db:
+                return IngestBatchResultItem(
+                    doi=doi, pdf_url=pdf_url, success=False, error="PDF processing returned no usable document text",
+                )
+            analysis_for_db = result.get("summary") or result.get("analysis")
+            meta = result.get("metadata") or {}
             smj = {"provider": "batch", "doi": doi, "pdf_url": pdf_url}
-            try:
-                if result.get("chunks"):
-                    content_for_db = "\n\n".join([ch.get("text", "") for ch in result.get("chunks", [])])
-                else:
-                    content_for_db = result.get("text") or None
-                analysis_for_db = result.get("analysis") or None
-            except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-                pass
-            title_for_db = title or doi or (pdf_url.split('/')[-1] if pdf_url else "Document")
-            author_for_db = author or None
+            title_for_db = title or meta.get("title") or doi or (pdf_url.split('/')[-1] if pdf_url else "Document")
+            author_for_db = author or meta.get("author") or None
             media_id, media_uuid, msg = await loop.run_in_executor(
                 None,
                 lambda: _ingest_paper_search_media(
@@ -3461,7 +3430,7 @@ async def ingest_batch(
                     author=author_for_db,
                     overwrite=False,
                     chunk_options={"method": payload.chunk_method or "sentences", "max_size": payload.chunk_size, "overlap": payload.chunk_overlap} if payload.perform_chunking else None,
-                    chunks=None,
+                    chunks=chunks_for_sql,
                 )
             )
             return IngestBatchResultItem(doi=doi, pdf_url=pdf_url, pmcid=pmcid, arxiv_id=arxiv_id, success=True, media_id=media_id, media_uuid=media_uuid)

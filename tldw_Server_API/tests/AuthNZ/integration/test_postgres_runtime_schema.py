@@ -994,6 +994,10 @@ async def main():
             results = await asyncio.gather(consume('x01-first'), consume('x01-second'))
             assert sum(row.allowed for row in results) == 1
             assert await reopened.total_for_day('user', 'x01-runtime', 'media_mb') == 6
+            await reopened.publish_evaluation_totals('x01-runtime', now.date().isoformat(), 2, 1, 42)
+            legacy = LedgerEntry('user', 'x01-runtime', 'tokens', 100, 'evals:x01-runtime:delayed', now)
+            assert not await reopened.add(legacy)
+            assert await reopened.total_for_day('user', 'x01-runtime', 'tokens') == 42
         result['complete'] = True
     except Exception as error:
         result['error'] = type(error).__name__
@@ -1042,6 +1046,12 @@ def test_owner_startup_provisions_daily_ledger_before_serving(migrated_runtime):
         row["tablename"] for row in owner.execute("SELECT tablename FROM pg_tables WHERE schemaname='public'").rows
     }
     assert "resource_daily_ledger" in names  # nosec B101 -- owner startup must provision accounting.
+    owner.execute("DROP TRIGGER evaluation_snapshot_guard ON public.resource_daily_ledger")
+    assert _run_runtime(owner_dir, owner_env, _STARTUP_SCRIPT)["complete"]  # nosec B101 -- existing schema upgrade.
+    guards = owner.execute(
+        "SELECT tgname FROM pg_trigger WHERE tgrelid = 'public.resource_daily_ledger'::regclass AND NOT tgisinternal"
+    ).rows
+    assert "evaluation_snapshot_guard" in {row["tgname"] for row in guards}  # nosec B101
 
 
 @pytest.mark.parametrize(

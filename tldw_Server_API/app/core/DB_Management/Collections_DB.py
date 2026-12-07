@@ -19,11 +19,11 @@ import json
 import os
 import re
 import threading
-from collections.abc import Generator, Iterable
+from collections.abc import Callable, Generator, Iterable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 from uuid import uuid4
 
@@ -42,7 +42,12 @@ from tldw_Server_API.app.core.DB_Management.content_backend import (
     get_content_backend,
     load_content_db_settings,
 )
+from tldw_Server_API.app.core.DB_Management.presentation_render_removals import (
+    ensure_render_removals,
+    render_removals_ready,
+)
 from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
+from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
 from tldw_Server_API.app.core.DB_Management.tag_identity import (
     COLLECTION_TAGS,
     ensure_tag_identity,
@@ -52,9 +57,12 @@ from tldw_Server_API.app.core.DB_Management.tag_identity import (
 )
 from tldw_Server_API.app.core.exceptions import (
     InvalidStorageUserIdError,
+    StoragePathValidationError,
     StorageUnavailableError,
 )
+from tldw_Server_API.app.core.reminder_schedule import build_reminder_trigger
 from tldw_Server_API.app.core.testing import is_truthy
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords, normalize_keyword_identity
 
 from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, DatabaseError, UniqueConstraintError
@@ -70,6 +78,28 @@ from .backends.pg_rls_policies import (
 )
 from .backends.query_utils import prepare_backend_statement
 from .db_path_utils import DatabasePaths, normalize_output_storage_filename
+
+
+class FileExportChanged(DatabaseError):
+    """Another publication already replaced the export a caller observed."""
+
+
+@dataclass(frozen=True)
+class FileExportRef:
+    """Identity of one observed physical export, including pre-generation rows."""
+
+    file_id: int
+    storage_path: str | None
+    generation: str
+    expires_at: str | None = None
+
+    @classmethod
+    def from_record(cls, row: dict[str, Any]) -> FileExportRef:
+        return cls(row["id"], row["export_storage_path"], row["export_generation"], row["export_expires_at"])
+
+
+_DEFAULT_EXPORT_RECOVERY_TTL_SECONDS = 900
+
 
 _COLLECTIONS_NONCRITICAL_EXCEPTIONS = (
     OSError,
@@ -102,6 +132,29 @@ def _count_row_total(row: Any) -> int:
 
 def _utcnow_iso() -> str:
     return datetime.utcnow().replace(tzinfo=timezone.utc).isoformat()
+
+
+def _output_instant(value: object) -> datetime | None:
+    """Read historical output timestamps as UTC, retaining supported ISO spellings."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if text.endswith("z"):
+        text = text[:-1] + "Z"
+    try:
+        instant = parse_iso_utc(text)
+        if instant is not None:
+            return instant
+        # Python 3.12 rejects ISO end-of-day while newer runtimes accept it.
+        end = re.fullmatch(r"(.+[Tt ])24:?00(?::?00)?(?:[.,]0+)?(Z|[+-].+)?", text)
+        if end is not None:
+            midnight = parse_iso_utc(f"{end[1]}00:00:00{end[2] or ''}")
+            if midnight is not None:
+                return midnight + timedelta(days=1)
+    except OverflowError:
+        # A valid local year 1 or 9999 can fall outside the UTC datetime range.
+        return None
+    return None
 
 
 def _extract_output_byte_size(metadata_json: str | None) -> int | None:
@@ -668,6 +721,7 @@ _COLLECTIONS_REQUIRED_TABLES = (
     "outputs",
     "reminder_tasks",
     "file_artifacts",
+    "file_artifact_export_cleanup",
     "audio_studio_idempotency_keys",
     "quick_ingest_plans",
     "quick_ingest_plan_sources",
@@ -701,6 +755,7 @@ _POSTGRES_COLLECTIONS_SCHEMA = {
         "media_item_id chatbook_path idempotency_key deleted deleted_at retention_until",
         "id",
     ),
+    "removed_presentation_renders": ("user_id render_key file_token", "user_id render_key"),
     "reading_digest_schedules": (
         "id tenant_id user_id name cron timezone enabled require_online filters_json "
         "template_id template_name format retention_days last_run_at next_run_at "
@@ -732,10 +787,14 @@ _POSTGRES_COLLECTIONS_SCHEMA = {
         "consumer_name last_event_id lease_owner_id lease_expires_at updated_at",
         "consumer_name",
     ),
+    "file_artifact_export_cleanup": (
+        "user_id storage_path file_id generation expected_expires_at due_at",
+        "user_id storage_path",
+    ),
     "file_artifacts": (
         "id user_id file_type title structured_json validation_json export_status export_format "
         "export_storage_path export_bytes export_content_type export_job_id export_expires_at "
-        "export_consumed_at metadata_json created_at updated_at deleted deleted_at retention_until",
+        "export_consumed_at export_generation metadata_json created_at updated_at deleted deleted_at retention_until",
         "id",
     ),
     "audiobook_projects": ("id user_id project_id title source_ref status settings_json created_at updated_at", "id"),
@@ -800,7 +859,10 @@ _POSTGRES_COLLECTIONS_SCHEMA = {
     ),
     "quick_ingest_plan_attempts": ("user_id attempt_key item_id retry_count", "user_id attempt_key"),
     "quick_ingest_plans": ("user_id plan_key collection_id", "user_id plan_key"),
-    "quick_ingest_plan_sources": ("user_id plan_key source_key item_id claimed_attempt attempt_key dispatch_state", "user_id plan_key source_key"),
+    "quick_ingest_plan_sources": (
+        "user_id plan_key source_key item_id claimed_attempt attempt_key dispatch_state",
+        "user_id plan_key source_key",
+    ),
     "media_collections": (
         "id user_id name kind description source_url metadata_json default_tags_json deleted created_at updated_at",
         "id",
@@ -1256,10 +1318,10 @@ class CollectionsDatabase:
         else:
             self._owns_backend = False
         self._backend = backend
-        self._fts_available = backend.backend_type == BackendType.SQLITE
+        self._fts_available = False
         self._fts_supports_direct_delete = True
         if self._backend.backend_type == BackendType.POSTGRESQL:
-            self._ensure_bootstrap_for_backend(self._backend)
+            self._bootstrap_current_postgres_catalog(self._backend)
         else:
             # SQLite replayed the schema on every construction -- roughly 85 DDL
             # statements, and this class is built per request. It is
@@ -1270,7 +1332,7 @@ class CollectionsDatabase:
                 "collections",
                 getattr(getattr(self._backend, "config", None), "sqlite_path", None),
                 self._ensure_schema_and_tag_identity,
-                verify=self._collections_schema_present,
+                verify=lambda: self._collections_schema_present() and render_removals_ready(self._backend),
             )
             # Deliberately outside the memo. This reconciles output templates
             # against files that change on disk, so it has to keep running:
@@ -1327,11 +1389,17 @@ class CollectionsDatabase:
             and refreshed_backend.backend_type == BackendType.POSTGRESQL
             and refreshed_key != current_key
         ):
-            self._ensure_bootstrap_for_backend(refreshed_backend)
+            self._bootstrap_current_postgres_catalog(refreshed_backend)
 
         self._uses_shared_content_backend = uses_shared_backend
         self._backend = refreshed_backend
         return self._backend
+
+    def _bootstrap_current_postgres_catalog(self, backend: DatabaseBackend) -> None:
+        """An in-place restore can predate deletion receipts while retaining its cached target identity."""
+        if not render_removals_ready(backend):
+            type(self)._bootstrapped_backend_targets.discard(self._backend_target_key(backend))
+        self._ensure_bootstrap_for_backend(backend)
 
     @staticmethod
     def _backend_target_key(backend: DatabaseBackend | None) -> str | None:
@@ -1358,6 +1426,8 @@ class CollectionsDatabase:
     def _validate_postgres_runtime_schema(backend: DatabaseBackend) -> None:
         """Admit only tenant-isolated ledgers, readable canonical columns and valid unique arbiters."""
         _validate_postgres_plan_policies(backend)
+        if not render_removals_ready(backend):
+            raise DatabaseError("Collections presentation render removal tracking requires owner migration")
         columns = backend.execute(
             "SELECT table_name,column_name, "
             "has_column_privilege(current_user,format('%I.%I',table_schema,table_name),column_name,'SELECT') "
@@ -1435,16 +1505,28 @@ class CollectionsDatabase:
         the routine creates. Failures propagate to :func:`ensure_once`, which
         logs them and rebuilds.
         """
+        table_placeholders = ", ".join("?" for _ in _COLLECTIONS_REQUIRED_TABLES)
+        index_placeholders = ", ".join("?" for _ in _COLLECTIONS_MIGRATED_INDEXES)
         rows = self._backend.execute(
-            "SELECT name FROM sqlite_master WHERE (type='table' AND name IN (?, ?, ?, ?, ?, ?, ?, ?)) "
-            "OR (type='index' AND name IN (?, ?, ?, ?, ?, ?))",
+            f"SELECT name FROM sqlite_master WHERE (type='table' AND name IN ({table_placeholders})) "  # nosec B608
+            f"OR (type='index' AND name IN ({index_placeholders}))",
             (*_COLLECTIONS_REQUIRED_TABLES, *_COLLECTIONS_MIGRATED_INDEXES),
         )
         # QueryResult yields dict rows, so the column has to be named:
         # row[0] raises KeyError, which ensure_once() swallows as "absent"
         # and then replays the whole schema on every single call.
         found = {row["name"] for row in rows}
-        return found.issuperset(_COLLECTIONS_REQUIRED_TABLES) and found.issuperset(_COLLECTIONS_MIGRATED_INDEXES)
+        if not (found.issuperset(_COLLECTIONS_REQUIRED_TABLES) and found.issuperset(_COLLECTIONS_MIGRATED_INDEXES)):
+            return False
+        # A warm adapter skips ensure_schema(), so it must inspect this file's
+        # actual FTS format before choosing its update/delete operations.
+        search_tables = self._backend.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type = 'table' "
+            "AND name IN ('content_items_fts', 'collections_fts_migrations')"
+        ).rows
+        by_name = {row["name"]: row["sql"] for row in search_tables}
+        self._set_sqlite_fts_capabilities(by_name.get("content_items_fts"))
+        return not self._fts_available or "collections_fts_migrations" in by_name
 
     def _ensure_schema_and_tag_identity(self) -> None:
         self.ensure_schema()
@@ -1453,12 +1535,23 @@ class CollectionsDatabase:
             return
         # One SQLite transaction (the merge's own joins it on the thread's connection): the
         # index gates the merge, so it must not commit unless the FTS rebuild does too.
-        with self.backend.transaction():
-            if ensure_tag_identity(self.backend, COLLECTION_TAGS):
-                self._rebuild_content_fts()
+        with self.backend.transaction() as conn:
+            merged = ensure_tag_identity(self.backend, COLLECTION_TAGS)
+            # Older writes could commit fields or links without the matching FTS text.
+            # A contentless index cannot recover the old tokens from the row itself.
+            # Record the one-time rebuild in its transaction so interruptions can retry.
+            self.backend.execute(
+                "CREATE TABLE IF NOT EXISTS collections_fts_migrations (name TEXT PRIMARY KEY)", connection=conn
+            )
+            repair = self.backend.execute(
+                "INSERT INTO collections_fts_migrations (name) VALUES (?) ON CONFLICT (name) DO NOTHING RETURNING name",
+                ("atomic_item_tag_edits",), connection=conn,
+            ).first
+            if merged or repair:
+                self._rebuild_content_fts(connection=conn)
 
-    def _rebuild_content_fts(self, batch_size: int = 500) -> None:
-        """Re-index every content item after a tag merge changed tag text (TASK-13950.5).
+    def _rebuild_content_fts(self, batch_size: int = 500, *, connection: Any | None = None) -> None:
+        """Re-index every content item from its authoritative fields and links.
 
         The contentless FTS table can only drop a row given the exact text it indexed, which a
         merge no longer has, so the index is cleared and rebuilt from current rows, in batches.
@@ -1469,13 +1562,13 @@ class CollectionsDatabase:
             if self._fts_supports_direct_delete
             else "INSERT INTO content_items_fts(content_items_fts) VALUES('delete-all')"
         )
-        self.backend.execute(clear, ())
+        self.backend.execute(clear, (), connection=connection)
         last_id = 0
         while rows := self.backend.execute(
             "SELECT id, title, summary, notes, metadata_json FROM content_items WHERE id > ? ORDER BY id LIMIT ?",
-            (last_id, batch_size),
+            (last_id, batch_size), connection=connection,
         ).rows:
-            tags_map = self._fetch_tags_for_item_ids([int(row["id"]) for row in rows])
+            tags_map = self._fetch_tags_for_item_ids([int(row["id"]) for row in rows], connection=connection)
             for row in rows:
                 last_id = int(row["id"])
                 metadata_text = self._build_content_fts_metadata_text(
@@ -1485,7 +1578,7 @@ class CollectionsDatabase:
                 )
                 self.backend.execute(
                     "INSERT INTO content_items_fts(rowid, title, summary, metadata) VALUES (?, ?, ?, ?)",
-                    (last_id, row.get("title") or "", row.get("summary") or "", metadata_text),
+                    (last_id, row.get("title") or "", row.get("summary") or "", metadata_text), connection=connection,
                 )
 
     def _run_backend_bootstrap(self) -> None:
@@ -1993,6 +2086,7 @@ class CollectionsDatabase:
                 export_job_id TEXT,
                 export_expires_at TEXT,
                 export_consumed_at TEXT,
+                export_generation TEXT NOT NULL DEFAULT '',
                 metadata_json TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
@@ -2003,6 +2097,16 @@ class CollectionsDatabase:
             CREATE INDEX IF NOT EXISTS idx_file_artifacts_user ON file_artifacts(user_id);
             CREATE INDEX IF NOT EXISTS idx_file_artifacts_user_type ON file_artifacts(user_id, file_type);
             CREATE INDEX IF NOT EXISTS idx_file_artifacts_created ON file_artifacts(created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS file_artifact_export_cleanup (
+                user_id TEXT NOT NULL,
+                storage_path TEXT NOT NULL,
+                file_id BIGINT NOT NULL,
+                generation TEXT NOT NULL,
+                expected_expires_at TEXT,
+                due_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, storage_path)
+            );
 
             CREATE TABLE IF NOT EXISTS audiobook_projects (
                 id BIGSERIAL PRIMARY KEY,
@@ -2398,6 +2502,7 @@ class CollectionsDatabase:
                 export_job_id TEXT,
                 export_expires_at TEXT,
                 export_consumed_at TEXT,
+                export_generation TEXT NOT NULL DEFAULT '',
                 metadata_json TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
@@ -2408,6 +2513,16 @@ class CollectionsDatabase:
             CREATE INDEX IF NOT EXISTS idx_file_artifacts_user ON file_artifacts(user_id);
             CREATE INDEX IF NOT EXISTS idx_file_artifacts_user_type ON file_artifacts(user_id, file_type);
             CREATE INDEX IF NOT EXISTS idx_file_artifacts_created ON file_artifacts(created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS file_artifact_export_cleanup (
+                user_id TEXT NOT NULL,
+                storage_path TEXT NOT NULL,
+                file_id BIGINT NOT NULL,
+                generation TEXT NOT NULL,
+                expected_expires_at TEXT,
+                due_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, storage_path)
+            );
 
             CREATE TABLE IF NOT EXISTS audiobook_projects (
                 id INTEGER PRIMARY KEY,
@@ -2688,6 +2803,7 @@ class CollectionsDatabase:
                 else:
                     raise
         self._ensure_output_idempotency_index()
+        ensure_render_removals(self.backend)
         try:
             self.backend.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_outputs_user_title_format ON outputs(user_id, title, format) WHERE deleted = 0", ())
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
@@ -2831,6 +2947,12 @@ class CollectionsDatabase:
                 if _is_backfill_noop_error(exc):
                     logger.debug("collections backfill: file_artifacts.export_status already exists or skipped")
                 else:
+                    raise
+        if "export_generation" not in file_artifact_columns:
+            try:
+                self.backend.execute("ALTER TABLE file_artifacts ADD COLUMN export_generation TEXT NOT NULL DEFAULT ''")
+            except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
+                if not _is_backfill_noop_error(exc):
                     raise
         if "export_format" not in file_artifact_columns:
             try:
@@ -3054,12 +3176,15 @@ class CollectionsDatabase:
                 """,
                 (),
             ).first
-            ddl = str((row or {}).get("sql") or "").lower()
-            # content='' tables are contentless unless explicitly created with contentless_delete=1.
-            if "content=''" in ddl and "contentless_delete=1" not in ddl:
-                self._fts_supports_direct_delete = False
+            self._set_sqlite_fts_capabilities((row or {}).get("sql"))
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("collections: failed to inspect content_items_fts capabilities: {}", exc)
+
+    def _set_sqlite_fts_capabilities(self, ddl: str | None) -> None:
+        self._fts_available = bool(ddl)
+        definition = "".join((ddl or "").lower().split())
+        contentless = "content=''" in definition or 'content=""' in definition
+        self._fts_supports_direct_delete = not contentless or "contentless_delete=1" in definition
 
     @staticmethod
     def _build_content_fts_metadata_text(
@@ -3298,30 +3423,69 @@ class CollectionsDatabase:
         """Return this owner's tag ids for ``names``, matched by identity; new tags keep their casing."""
         return ensure_tag_ids(self.backend, COLLECTION_TAGS, self.user_id, names)
 
-    def _replace_item_tags(self, item_id: int, tag_ids: Iterable[int]) -> None:
-        self.backend.execute("DELETE FROM content_item_tags WHERE item_id = ?", (item_id,))
+    def _insert_item_tags(
+        self,
+        item_id: int,
+        tag_ids: Iterable[int],
+        *,
+        connection: Any | None = None,
+    ) -> None:
         resolved = list(dict.fromkeys(tag_ids or []))
         if not resolved:
             return
-        try:
-            for chunk_start in range(0, len(resolved), 400):
-                chunk = resolved[chunk_start:chunk_start + 400]
-                values_sql = ",".join("(?, ?)" for _ in chunk)
-                self.backend.execute(
-                    f"INSERT INTO content_item_tags (item_id, tag_id) VALUES {values_sql} ON CONFLICT DO NOTHING",  # nosec B608 - placeholders only; values bound
-                    tuple(param for tag_id in chunk for param in (item_id, tag_id)),
+        for chunk_start in range(0, len(resolved), 400):
+            chunk = resolved[chunk_start:chunk_start + 400]
+            values_sql = ",".join("(?, ?)" for _ in chunk)
+            self.backend.execute(
+                f"INSERT INTO content_item_tags (item_id, tag_id) VALUES {values_sql} ON CONFLICT (item_id, tag_id) DO NOTHING",  # nosec B608 - placeholders only; values bound
+                tuple(param for tag_id in chunk for param in (item_id, tag_id)),
+                connection=connection,
+            )
+
+    def _replace_item_tags(
+        self,
+        item_id: int,
+        tag_ids: Iterable[int],
+        *,
+        connection: Any | None = None,
+    ) -> None:
+        self.backend.execute(
+            "DELETE FROM content_item_tags WHERE item_id = ?",
+            (item_id,),
+            connection=connection,
+        )
+        self._insert_item_tags(item_id, tag_ids, connection=connection)
+
+    def _apply_item_tags(
+        self, conn: Any, item_id: int, names: Iterable[str], action: Literal["add_tags", "remove_tags", "replace_tags"]
+    ) -> None:
+        if action == "remove_tags":
+            matches = match_tag_ids(self.backend, COLLECTION_TAGS, self.user_id, names, all_matches=True, connection=conn)
+            if matches:
+                self.backend.execute_many(
+                    "DELETE FROM content_item_tags WHERE item_id = ? AND tag_id = ?",
+                    [(item_id, tag_id) for matched in matches.values() for tag_id in matched],
+                    connection=conn,
                 )
-        except (UniqueConstraintError, DatabaseError):
-            # Ignore unique violations (already linked); fall back to per-row
-            # inserts with the old skip semantics for any conflict.
-            for tag_id in resolved:
-                try:
-                    self.backend.execute(
-                        "INSERT INTO content_item_tags (item_id, tag_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
-                        (item_id, tag_id),
-                    )
-                except DatabaseError:
-                    continue
+            return
+        if action not in {"add_tags", "replace_tags"}:
+            raise ValueError("unsupported_item_tag_action")
+        display = dedupe_keywords(names)
+        if self.backend.backend_type == BackendType.POSTGRESQL and len(display) > 1:
+            # Separate items can introduce the same tags in opposite orders. Acquire
+            # vocabulary keys in index order, retaining first spelling within each SQL fold.
+            ordered = self.backend.execute(
+                "SELECT name FROM unnest(CAST(? AS TEXT[])) WITH ORDINALITY AS requested(name, pos) "
+                "ORDER BY LOWER(name), pos",
+                (display,),
+                connection=conn,
+            ).rows
+            display = [row["name"] for row in ordered]
+        tag_ids = ensure_tag_ids(self.backend, COLLECTION_TAGS, self.user_id, display, connection=conn)
+        if action == "replace_tags":
+            self._replace_item_tags(item_id, tag_ids, connection=conn)
+        else:
+            self._insert_item_tags(item_id, tag_ids, connection=conn)
 
     def _fetch_tags_for_item_ids(
         self,
@@ -3367,45 +3531,46 @@ class CollectionsDatabase:
         previous_tags: list[str] | None = None,
         previous_metadata_json: str | None = None,
         has_previous_entry: bool = False,
+        connection: Any | None = None,
     ) -> None:
         if not self._fts_available:
             return
-        try:
-            metadata_text = self._build_content_fts_metadata_text(
-                notes=notes,
-                tags=tags,
-                metadata_json=metadata_json,
-            )
-            had_previous = has_previous_entry or any(
-                value is not None for value in (previous_title, previous_summary, previous_notes, previous_metadata_json)
-            ) or bool(previous_tags)
+        metadata_text = self._build_content_fts_metadata_text(
+            notes=notes,
+            tags=tags,
+            metadata_json=metadata_json,
+        )
+        had_previous = has_previous_entry or any(
+            value is not None for value in (previous_title, previous_summary, previous_notes, previous_metadata_json)
+        ) or bool(previous_tags)
 
-            if had_previous:
-                previous_metadata_text = self._build_content_fts_metadata_text(
-                    notes=previous_notes,
-                    tags=previous_tags,
-                    metadata_json=previous_metadata_json,
-                )
-                if self._fts_supports_direct_delete:
-                    self.backend.execute(
-                        "DELETE FROM content_items_fts WHERE rowid = ?",
-                        (item_id,),
-                    )
-                else:
-                    # Contentless FTS5 tables require the special delete command with the old indexed values.
-                    self.backend.execute(
-                        """
-                        INSERT INTO content_items_fts(content_items_fts, rowid, title, summary, metadata)
-                        VALUES('delete', ?, ?, ?, ?)
-                        """,
-                        (item_id, previous_title or "", previous_summary or "", previous_metadata_text),
-                    )
-            self.backend.execute(
-                "INSERT INTO content_items_fts(rowid, title, summary, metadata) VALUES (?, ?, ?, ?)",
-                (item_id, title or "", summary or "", metadata_text),
+        if had_previous:
+            previous_metadata_text = self._build_content_fts_metadata_text(
+                notes=previous_notes,
+                tags=previous_tags,
+                metadata_json=previous_metadata_json,
             )
-        except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(f"Collections FTS update failed for item {item_id}: {exc}")
+            if self._fts_supports_direct_delete:
+                self.backend.execute(
+                    "DELETE FROM content_items_fts WHERE rowid = ?",
+                    (item_id,),
+                    connection=connection,
+                )
+            else:
+                # Contentless FTS5 tables require the special delete command with the old indexed values.
+                self.backend.execute(
+                    """
+                    INSERT INTO content_items_fts(content_items_fts, rowid, title, summary, metadata)
+                    VALUES('delete', ?, ?, ?, ?)
+                    """,
+                    (item_id, previous_title or "", previous_summary or "", previous_metadata_text),
+                    connection=connection,
+                )
+        self.backend.execute(
+            "INSERT INTO content_items_fts(rowid, title, summary, metadata) VALUES (?, ?, ?, ?)",
+            (item_id, title or "", summary or "", metadata_text),
+            connection=connection,
+        )
 
     def _delete_content_fts_entry(
         self,
@@ -3482,57 +3647,87 @@ class CollectionsDatabase:
         )
 
     def get_content_item(self, item_id: int) -> ContentItemRow:
-        row = self.backend.execute(
-            """
-            SELECT id, user_id, origin, origin_type, origin_id, url, canonical_url, domain,
-                   title, summary, notes, content_hash, word_count, published_at, status, favorite,
-                   metadata_json, media_id, job_id, run_id, source_id, read_at, created_at, updated_at
-            FROM content_items
-            WHERE id = ? AND user_id = ?
-            """,
-            (item_id, self.user_id),
-        ).first
+        with self._read_snapshot() as conn:
+            return self._read_content_item(item_id, conn)
+
+    def _read_content_item(self, item_id: int, conn: Any, *, for_update: bool = False) -> ContentItemRow:
+        query = "SELECT * FROM content_items WHERE id = ? AND user_id = ?"
+        if for_update and self.backend.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
+        row = self.backend.execute(query, (item_id, self.user_id), connection=conn).first
         if not row:
             raise KeyError("content_item_not_found")
-        tags_map = self._fetch_tags_for_item_ids([item_id])
-        return self._row_to_content_item(row, tags_map.get(item_id, []))
+        tags = self._fetch_tags_for_item_ids([item_id], connection=conn)
+        return self._row_to_content_item(row, tags.get(item_id, []))
+
+    def _finish_content_item_edit(
+        self,
+        conn: Any,
+        item_id: int,
+        previous: ContentItemRow | None,
+        tags: Iterable[str] | None,
+        action: Literal["add_tags", "remove_tags", "replace_tags"],
+    ) -> ContentItemRow:
+        if tags is not None:
+            self._apply_item_tags(conn, item_id, tags, action)
+        row = self._read_content_item(item_id, conn)
+        self._update_content_fts_entry(
+            item_id,
+            title=row.title,
+            summary=row.summary,
+            notes=row.notes,
+            tags=row.tags,
+            metadata_json=row.metadata_json,
+            previous_title=previous.title if previous else None,
+            previous_summary=previous.summary if previous else None,
+            previous_notes=previous.notes if previous else None,
+            previous_tags=previous.tags if previous else None,
+            previous_metadata_json=previous.metadata_json if previous else None,
+            has_previous_entry=previous is not None,
+            connection=conn,
+        )
+        return row
 
     def get_content_item_by_media_id(self, media_id: int) -> ContentItemRow:
-        row = self.backend.execute(
-            """
-            SELECT id, user_id, origin, origin_type, origin_id, url, canonical_url, domain,
-                   title, summary, notes, content_hash, word_count, published_at, status, favorite,
-                   metadata_json, media_id, job_id, run_id, source_id, read_at, created_at, updated_at
-            FROM content_items
-            WHERE media_id = ? AND user_id = ?
-            """,
-            (media_id, self.user_id),
-        ).first
-        if not row:
-            raise KeyError("content_item_not_found")
-        item_id = int(row.get("id"))
-        tags_map = self._fetch_tags_for_item_ids([item_id])
-        return self._row_to_content_item(row, tags_map.get(item_id, []))
+        with self._read_snapshot() as conn:
+            row = self.backend.execute(
+                """
+                SELECT id, user_id, origin, origin_type, origin_id, url, canonical_url, domain,
+                       title, summary, notes, content_hash, word_count, published_at, status, favorite,
+                       metadata_json, media_id, job_id, run_id, source_id, read_at, created_at, updated_at
+                FROM content_items
+                WHERE media_id = ? AND user_id = ?
+                """,
+                (media_id, self.user_id),
+                connection=conn,
+            ).first
+            if not row:
+                raise KeyError("content_item_not_found")
+            item_id = int(row.get("id"))
+            tags_map = self._fetch_tags_for_item_ids([item_id], connection=conn)
+            return self._row_to_content_item(row, tags_map.get(item_id, []))
 
     def get_content_item_by_url(self, url: str) -> ContentItemRow | None:
         if not url:
             return None
-        row = self.backend.execute(
-            """
-            SELECT id, user_id, origin, origin_type, origin_id, url, canonical_url, domain,
-                   title, summary, notes, content_hash, word_count, published_at, status, favorite,
-                   metadata_json, media_id, job_id, run_id, source_id, read_at, created_at, updated_at
-            FROM content_items
-            WHERE user_id = ? AND (canonical_url = ? OR url = ?)
-            ORDER BY updated_at DESC, id DESC
-            LIMIT 1
-            """,
-            (self.user_id, url, url),
-        ).first
-        if not row:
-            return None
-        tags_map = self._fetch_tags_for_item_ids([int(row.get("id"))])
-        return self._row_to_content_item(row, tags_map.get(int(row.get("id")), []))
+        with self._read_snapshot() as conn:
+            row = self.backend.execute(
+                """
+                SELECT id, user_id, origin, origin_type, origin_id, url, canonical_url, domain,
+                       title, summary, notes, content_hash, word_count, published_at, status, favorite,
+                       metadata_json, media_id, job_id, run_id, source_id, read_at, created_at, updated_at
+                FROM content_items
+                WHERE user_id = ? AND (canonical_url = ? OR url = ?)
+                ORDER BY updated_at DESC, id DESC
+                LIMIT 1
+                """,
+                (self.user_id, url, url),
+                connection=conn,
+            ).first
+            if not row:
+                return None
+            tags_map = self._fetch_tags_for_item_ids([int(row.get("id"))], connection=conn)
+            return self._row_to_content_item(row, tags_map.get(int(row.get("id")), []))
 
     @staticmethod
     def _json_dumps_or_none(value: Any) -> str | None:
@@ -3891,6 +4086,7 @@ class CollectionsDatabase:
         transport: str,
         status: str,
         media_id: int | None = None,
+        child_media_ids: tuple[int, ...] = (),
         latest_job_id: str | None = None,
         error_summary: str | None = None,
     ) -> MediaCollectionItemRow:
@@ -3899,7 +4095,12 @@ class CollectionsDatabase:
             raise ValueError("Unsupported Quick Ingest receipt")
         if error_summary is not None and (status != "failed" or len(error_summary) > 1000):
             raise ValueError("Only a failed receipt can record a bounded error summary.")
-        if status == "completed" and media_id is None:
+        if child_media_ids and (
+            transport != "jobs" or not latest_job_id or status != "completed" or media_id is not None
+            or any(type(child) is not int or not 0 < child <= 2**63 - 1 for child in child_media_ids)
+        ):
+            raise ValueError("Child media receipts require a completed Jobs archive without a parent.")
+        if status == "completed" and media_id is None and not child_media_ids:
             raise ValueError("A saved receipt requires its original positive media ID.")
         if media_id is not None and (
             status not in {"completed", "skipped_existing"}
@@ -4025,13 +4226,17 @@ class CollectionsDatabase:
         status: str,
         job_id: str | None,
         media_id: int | None = None,
+        *,
+        acknowledged_job: bool = False,
+        child_media_ids: tuple[int, ...] = (),
+        error_summary: str | None = None,
     ) -> MediaCollectionItemRow | None:
         """Ignore old/unknown workers; Jobs owns retryable failure until its terminal transition."""
         binding = self._plan_source_for_item(item_id)
         if binding is None:
             return None
         row = self.get_quick_ingest_source(**binding)
-        if not job_id or row.latest_job_id != job_id or row.dispatch_state != "jobs" or media_id is None:
+        if not job_id or row.latest_job_id != job_id or row.dispatch_state != "jobs" or (media_id is None and not acknowledged_job):
             return row
         try:
             return self.finish_quick_ingest_dispatch(
@@ -4040,7 +4245,7 @@ class CollectionsDatabase:
                 idempotency_key=row.require_plan_attempt_key(),
                 transport="jobs",
                 status=status,
-                media_id=media_id,
+                media_id=media_id, child_media_ids=child_media_ids, error_summary=error_summary,
                 latest_job_id=job_id,
             )
         except QuickIngestPlanConflict:
@@ -4506,9 +4711,14 @@ class CollectionsDatabase:
         warnings: Iterable[str] | None = None,
         latest_job_id: str | None = None,
         latest_run_id: int | None = None,
+        acknowledged_job: bool = False,
+        child_media_ids: tuple[int, ...] = (),
     ) -> MediaCollectionItemRow:
         """Update processing status without losing source metadata."""
-        if projected := self._project_known_plan_job(item_id, status, latest_job_id):
+        if projected := self._project_known_plan_job(
+            item_id, status, latest_job_id, acknowledged_job=acknowledged_job,
+            child_media_ids=child_media_ids, error_summary=error_summary if status == "failed" else None,
+        ):
             return projected
         return self.update_media_collection_item(
             item_id,
@@ -4570,275 +4780,103 @@ class CollectionsDatabase:
         merge_tags: bool = False,
         preserve_existing_on_null: bool = False,
     ) -> ContentItemRow:
-        """Insert or update a content item record and attach tags."""
+        """Upsert the item and its scoped tag/search state in one writer transaction."""
         now = _utcnow_iso()
-        canonical = canonical_url or url
+        fields = {
+            "origin_type": origin_type,
+            "origin_id": origin_id,
+            "url": url,
+            "canonical_url": canonical_url,
+            "domain": domain,
+            "title": title,
+            "summary": summary,
+            "notes": notes,
+            "content_hash": content_hash,
+            "word_count": word_count,
+            "published_at": published_at,
+            "status": status,
+            "media_id": media_id,
+            "job_id": job_id,
+            "run_id": run_id,
+            "source_id": source_id,
+            "read_at": read_at,
+        }
+        selectors = (("canonical_url", canonical_url or url), ("content_hash", content_hash), ("url", url))
 
-        selectors: list[tuple[str, Any]] = []
-        if canonical:
-            selectors.append(("canonical_url", canonical))
-        if content_hash:
-            selectors.append(("content_hash", content_hash))
-        if url:
-            selectors.append(("url", url))
-
-        def _lookup_existing() -> tuple[dict[str, Any] | None, int | None]:
+        def lookup(conn: Any) -> dict[str, Any] | None:
             for column, value in selectors:
-                row = self.backend.execute(
-                    f"""
-                    SELECT id, user_id, origin, origin_type, origin_id, url, canonical_url, domain,
-                           title, summary, notes, content_hash, word_count, published_at, status, favorite,
-                           metadata_json, media_id, job_id, run_id, source_id, read_at, created_at, updated_at
-                    FROM content_items
-                    WHERE user_id = ? AND {column} = ?
-                    """,  # nosec B608
-                    (self.user_id, value),
-                ).first
-                if row:
-                    return row, int(row.get("id"))
-            return None, None
+                if value:
+                    # Selector columns come from the fixed tuple above. The row lock serializes
+                    # changes before reading its old fields and the exact text indexed by FTS.
+                    query = f"SELECT * FROM content_items WHERE user_id = ? AND {column} = ?"  # nosec B608
+                    if self.backend.backend_type == BackendType.POSTGRESQL:
+                        query += " FOR UPDATE"
+                    existing = self.backend.execute(query, (self.user_id, value), connection=conn).first
+                    if existing:
+                        return existing
+            return None
 
-        def _apply_preserve(existing: dict[str, Any]) -> dict[str, Any]:
-            return {
-                "origin_type": origin_type if origin_type is not None else existing.get("origin_type"),
-                "origin_id": origin_id if origin_id is not None else existing.get("origin_id"),
-                "url": url if url is not None else existing.get("url"),
-                "canonical_url": canonical_url if canonical_url is not None else existing.get("canonical_url"),
-                "domain": domain if domain is not None else existing.get("domain"),
-                "title": title if title is not None else existing.get("title"),
-                "summary": summary if summary is not None else existing.get("summary"),
-                "notes": notes if notes is not None else existing.get("notes"),
-                "content_hash": content_hash if content_hash is not None else existing.get("content_hash"),
-                "word_count": word_count if word_count is not None else existing.get("word_count"),
-                "published_at": published_at if published_at is not None else existing.get("published_at"),
-                "status": status if status is not None else existing.get("status"),
-                "media_id": media_id if media_id is not None else existing.get("media_id"),
-                "job_id": job_id if job_id is not None else existing.get("job_id"),
-                "run_id": run_id if run_id is not None else existing.get("run_id"),
-                "source_id": source_id if source_id is not None else existing.get("source_id"),
-                "read_at": read_at if read_at is not None else existing.get("read_at"),
-            }
-
-        def _build_metadata_json(existing: dict[str, Any] | None) -> str | None:
-            if not metadata:
-                if preserve_existing_on_null and existing is not None:
-                    return existing.get("metadata_json")
-                return None
-            if preserve_existing_on_null and existing is not None:
-                current_meta: dict[str, Any] = {}
-                existing_json = existing.get("metadata_json")
-                if existing_json:
+        def values(existing: dict[str, Any] | None) -> dict[str, Any]:
+            prior = existing if existing and preserve_existing_on_null else {}
+            data = {key: value if value is not None else prior.get(key) for key, value in fields.items()}
+            data["canonical_url"] = data["canonical_url"] or data["url"]
+            data["domain"] = data["domain"] or self._domain_from_url(data["canonical_url"])
+            data["status"] = data["status"] or "new"
+            data["favorite"] = int(prior.get("favorite") or 0) if favorite is None else int(bool(favorite))
+            data["metadata_json"] = prior.get("metadata_json")
+            if metadata:
+                merged = {}
+                if data["metadata_json"]:
                     try:
-                        current_meta = json.loads(existing_json)
+                        merged = json.loads(data["metadata_json"])
                     except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-                        current_meta = {}
-                current_meta.update(metadata)
+                        pass
+                merged.update(metadata)
                 try:
-                    return json.dumps(current_meta, ensure_ascii=False)
+                    data["metadata_json"] = json.dumps(merged, ensure_ascii=False)
                 except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
                     logger.debug(f"Failed to encode collections metadata: {exc}")
-                    return None
-            try:
-                return json.dumps(metadata, ensure_ascii=False)
-            except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(f"Failed to encode collections metadata: {exc}")
-                return None
+                    data["metadata_json"] = None
+            data["origin"] = origin
+            data["updated_at"] = now
+            return data
 
-        def _refresh_derived() -> tuple[str | None, str | None, int, str]:
-            current_canonical = canonical_url or url
-            current_domain = domain or self._domain_from_url(current_canonical)
-            if favorite is None and preserve_existing_on_null and existing_row is not None:
-                current_favorite = int(existing_row.get("favorite") or 0)
-            else:
-                current_favorite = 1 if favorite else 0
-            current_status = status or "new"
-            return current_canonical, current_domain, current_favorite, current_status
+        with self.transaction() as conn:
+            existing = lookup(conn)
+            if existing is None:
+                data = values(None)
+                # A competing insert of the same canonical URL or hash can win while
+                # we wait. DO NOTHING leaves the PostgreSQL transaction usable for the lookup.
+                placeholders = ", ".join("?" for _ in data)
+                result = self.backend.execute(
+                    f"INSERT INTO content_items (user_id, created_at, {', '.join(data)}) "  # nosec B608 -- fixed field names.
+                    f"VALUES (?, ?, {placeholders}) ON CONFLICT DO NOTHING RETURNING id",
+                    (self.user_id, now, *data.values()),
+                    connection=conn,
+                ).first
+                if result:
+                    row = self._finish_content_item_edit(conn, int(result["id"]), None, tags, "add_tags")
+                    row.is_new = row.content_changed = True
+                    return row
+                existing = lookup(conn)
+                if existing is None:
+                    raise DatabaseError("Conflicting content item could not be resolved")
 
-        existing_row, item_id = _lookup_existing()
-        existing_tags_for_fts: list[str] | None = None
-        if existing_row and item_id is not None:
-            existing_tags_for_fts = self._fetch_tags_for_item_ids([int(item_id)]).get(int(item_id), [])
-        if existing_row and preserve_existing_on_null:
-            preserved = _apply_preserve(existing_row)
-            origin_type = preserved["origin_type"]
-            origin_id = preserved["origin_id"]
-            url = preserved["url"]
-            canonical_url = preserved["canonical_url"]
-            domain = preserved["domain"]
-            title = preserved["title"]
-            summary = preserved["summary"]
-            notes = preserved["notes"]
-            content_hash = preserved["content_hash"]
-            word_count = preserved["word_count"]
-            published_at = preserved["published_at"]
-            status = preserved["status"]
-            media_id = preserved["media_id"]
-            job_id = preserved["job_id"]
-            run_id = preserved["run_id"]
-            source_id = preserved["source_id"]
-            read_at = preserved["read_at"]
-
-        canonical, domain_val, favorite_int, status_val = _refresh_derived()
-        metadata_json = _build_metadata_json(existing_row)
-
-        prev_hash = existing_row.get("content_hash") if existing_row else None
-        created = False
-        content_changed = False
-
-        if item_id is None:
-            try:
-                res = self._execute_insert(
-                    """
-                    INSERT INTO content_items (
-                        user_id, origin, origin_type, origin_id, url, canonical_url, domain, title, summary,
-                        notes, content_hash, word_count, published_at, status, favorite, metadata_json, media_id,
-                        job_id, run_id, source_id, read_at, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        self.user_id,
-                        origin,
-                        origin_type,
-                        origin_id,
-                        url,
-                        canonical,
-                        domain_val,
-                        title,
-                        summary,
-                        notes,
-                        content_hash,
-                        word_count,
-                        published_at,
-                        status_val,
-                        favorite_int,
-                        metadata_json,
-                        media_id,
-                        job_id,
-                        run_id,
-                        source_id,
-                        read_at,
-                        now,
-                        now,
-                    ),
-                )
-                item_id = self._extract_lastrowid(res)
-                if not item_id:
-                    raise DatabaseError("Failed to insert content item")
-                created = True
-                content_changed = True
-            except DatabaseError as exc:
-                if not self._is_unique_violation(exc):
-                    raise
-                existing_row, item_id = _lookup_existing()
-                if not existing_row or item_id is None:
-                    raise
-                existing_tags_for_fts = self._fetch_tags_for_item_ids([int(item_id)]).get(int(item_id), [])
-                if preserve_existing_on_null:
-                    preserved = _apply_preserve(existing_row)
-                    origin_type = preserved["origin_type"]
-                    origin_id = preserved["origin_id"]
-                    url = preserved["url"]
-                    canonical_url = preserved["canonical_url"]
-                    domain = preserved["domain"]
-                    title = preserved["title"]
-                    summary = preserved["summary"]
-                    notes = preserved["notes"]
-                    content_hash = preserved["content_hash"]
-                    word_count = preserved["word_count"]
-                    published_at = preserved["published_at"]
-                    status = preserved["status"]
-                    media_id = preserved["media_id"]
-                    job_id = preserved["job_id"]
-                    run_id = preserved["run_id"]
-                    source_id = preserved["source_id"]
-                    read_at = preserved["read_at"]
-                canonical, domain_val, favorite_int, status_val = _refresh_derived()
-                metadata_json = _build_metadata_json(existing_row)
-                prev_hash = existing_row.get("content_hash")
-
-        if item_id is not None and not created:
-            fields: list[str] = [
-                "origin = ?",
-                "origin_type = ?",
-                "origin_id = ?",
-                "url = ?",
-                "canonical_url = ?",
-                "domain = ?",
-                "title = ?",
-                "summary = ?",
-                "notes = ?",
-                "content_hash = ?",
-                "word_count = ?",
-                "published_at = ?",
-                "status = ?",
-                "favorite = ?",
-                "metadata_json = ?",
-                "media_id = ?",
-                "job_id = ?",
-                "run_id = ?",
-                "source_id = ?",
-                "read_at = ?",
-                "updated_at = ?",
-            ]
-            params = (
-                origin,
-                origin_type,
-                origin_id,
-                url,
-                canonical,
-                domain_val,
-                title,
-                summary,
-                notes,
-                content_hash,
-                word_count,
-                published_at,
-                status_val,
-                favorite_int,
-                metadata_json,
-                media_id,
-                job_id,
-                run_id,
-                source_id,
-                read_at,
-                now,
-                item_id,
-                self.user_id,
-            )
+            item_id = int(existing["id"])
+            old_tags = self._fetch_tags_for_item_ids([item_id], connection=conn)
+            previous = self._row_to_content_item(existing, old_tags.get(item_id, []))
+            data = values(existing)
+            assignments = ", ".join(f"{column} = ?" for column in data)
             self.backend.execute(
-                f"UPDATE content_items SET {', '.join(fields)} WHERE id = ? AND user_id = ?",  # nosec B608
-                params,
+                f"UPDATE content_items SET {assignments} WHERE id = ? AND user_id = ?",  # nosec B608 -- fixed field names.
+                (*data.values(), item_id, self.user_id),
+                connection=conn,
             )
-            content_changed = not (prev_hash == content_hash or prev_hash is None and content_hash is None)
-
-        if tags is not None:
-            tag_list = list(tags)
-            if merge_tags and not created:
-                existing_tags = self._fetch_tags_for_item_ids([int(item_id or 0)]).get(int(item_id or 0), [])
-                if existing_tags:
-                    tag_list = list(dict.fromkeys([*existing_tags, *tag_list]))
-            tag_ids = self.ensure_collection_tag_ids(tag_list)
-            self._replace_item_tags(item_id, tag_ids)
-
-        row = self.get_content_item(item_id)
-        with contextlib.suppress(_COLLECTIONS_NONCRITICAL_EXCEPTIONS):
-            self._update_content_fts_entry(
-                item_id,
-                title=row.title,
-                summary=row.summary,
-                notes=row.notes,
-                tags=row.tags,
-                metadata_json=row.metadata_json,
-                previous_title=(existing_row.get("title") if existing_row else None),
-                previous_summary=(existing_row.get("summary") if existing_row else None),
-                previous_notes=(existing_row.get("notes") if existing_row else None),
-                previous_tags=existing_tags_for_fts,
-                previous_metadata_json=(existing_row.get("metadata_json") if existing_row else None),
-                has_previous_entry=bool(existing_row),
+            row = self._finish_content_item_edit(
+                conn, item_id, previous, tags, "add_tags" if merge_tags else "replace_tags"
             )
-        row.is_new = created
-        row.content_changed = content_changed
-        return row
+            row.content_changed = previous.content_hash != row.content_hash
+            return row
 
     def list_content_items(
         self,
@@ -5030,6 +5068,7 @@ class CollectionsDatabase:
         status: str | None = None,
         favorite: bool | None = None,
         tags: Iterable[str] | None = None,
+        tag_action: Literal["add_tags", "remove_tags", "replace_tags"] = "replace_tags",
         metadata: dict[str, Any] | None = None,
         title: str | None = None,
         summary: str | None = None,
@@ -5038,77 +5077,53 @@ class CollectionsDatabase:
         clear_read_at: bool = False,
     ) -> ContentItemRow:
         """Update persisted content item fields and tags."""
-        existing = self.get_content_item(item_id)
-        updates: list[str] = []
-        params: list[Any] = []
-        if status is not None:
-            updates.append("status = ?")
-            params.append(status)
-        if favorite is not None:
-            updates.append("favorite = ?")
-            params.append(1 if favorite else 0)
-        if title is not None:
-            updates.append("title = ?")
-            params.append(title)
-        if summary is not None:
-            updates.append("summary = ?")
-            params.append(summary)
-        if notes is not None:
-            updates.append("notes = ?")
-            params.append(notes)
-        if read_at is not None or clear_read_at:
-            updates.append("read_at = ?")
-            params.append(read_at)
+        with self.transaction() as conn:
+            existing = self._read_content_item(item_id, conn, for_update=True)
+            updates: list[str] = []
+            params: list[Any] = []
+            if status is not None:
+                updates.append("status = ?")
+                params.append(status)
+            if favorite is not None:
+                updates.append("favorite = ?")
+                params.append(1 if favorite else 0)
+            if title is not None:
+                updates.append("title = ?")
+                params.append(title)
+            if summary is not None:
+                updates.append("summary = ?")
+                params.append(summary)
+            if notes is not None:
+                updates.append("notes = ?")
+                params.append(notes)
+            if read_at is not None or clear_read_at:
+                updates.append("read_at = ?")
+                params.append(read_at)
 
-        metadata_json = None
-        if metadata is not None:
-            current_meta: dict[str, Any] = {}
-            if existing.metadata_json:
-                try:
-                    current_meta = json.loads(existing.metadata_json)
-                except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-                    current_meta = {}
-            current_meta.update(metadata)
-            metadata_json = json.dumps(current_meta, ensure_ascii=False)
-            updates.append("metadata_json = ?")
-            params.append(metadata_json)
+            metadata_json = None
+            if metadata is not None:
+                current_meta: dict[str, Any] = {}
+                if existing.metadata_json:
+                    try:
+                        current_meta = json.loads(existing.metadata_json)
+                    except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
+                        current_meta = {}
+                current_meta.update(metadata)
+                metadata_json = json.dumps(current_meta, ensure_ascii=False)
+                updates.append("metadata_json = ?")
+                params.append(metadata_json)
 
-        if updates:
-            updates.append("updated_at = ?")
-            params.append(_utcnow_iso())
-            params.extend([item_id, self.user_id])
-            self.backend.execute(
-                f"UPDATE content_items SET {', '.join(updates)} WHERE id = ? AND user_id = ?",  # nosec B608
-                tuple(params),
-            )
+            if updates:
+                updates.append("updated_at = ?")
+                params.append(_utcnow_iso())
+                params.extend([item_id, self.user_id])
+                self.backend.execute(
+                    f"UPDATE content_items SET {', '.join(updates)} WHERE id = ? AND user_id = ?",  # nosec B608
+                    tuple(params),
+                    connection=conn,
+                )
 
-        if tags is not None:
-            tag_ids = self.ensure_collection_tag_ids(tags)
-            self._replace_item_tags(item_id, tag_ids)
-
-        try:
-            tgt = self.get_content_item(item_id)
-            self._update_content_fts_entry(
-                item_id,
-                title=tgt.title,
-                summary=tgt.summary,
-                notes=tgt.notes,
-                tags=tgt.tags,
-                metadata_json=tgt.metadata_json,
-                previous_title=existing.title,
-                previous_summary=existing.summary,
-                previous_notes=existing.notes,
-                previous_tags=existing.tags,
-                previous_metadata_json=existing.metadata_json,
-                has_previous_entry=True,
-            )
-        except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-            pass
-
-        row = self.get_content_item(item_id)
-        row.is_new = False
-        row.content_changed = False
-        return row
+            return self._finish_content_item_edit(conn, item_id, existing, tags, tag_action)
 
     def delete_content_item(self, item_id: int) -> None:
         """Delete a content item and its tags/FTS entry."""
@@ -5683,13 +5698,13 @@ class CollectionsDatabase:
         try:
             user_id = int(self.user_id)
         except (TypeError, ValueError) as exc:
-            logger.error(f"temp outputs: invalid user id for storage path resolution: {self.user_id}")
+            logger.error("temp outputs: invalid storage owner")
             raise InvalidStorageUserIdError("invalid_user_id") from exc
         base_dir = DatabasePaths.get_user_temp_outputs_dir(user_id)
         try:
             base_resolved = base_dir.resolve(strict=False)
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.error(f"temp outputs: failed to resolve outputs base dir for user {self.user_id}: {exc}")
+            logger.bind(error_type=type(exc).__name__).error("temp outputs: failed to resolve outputs base dir")
             raise StorageUnavailableError("storage_unavailable") from exc
         return normalize_output_storage_filename(
             storage_path=path_value,
@@ -5697,7 +5712,7 @@ class CollectionsDatabase:
             reject_relative_with_separators=True,
             base_resolved=base_resolved,
             check_relative_containment=True,
-            log_message=logger.warning,
+            log_message=None,
             log_prefix="temp outputs",
         )
 
@@ -5733,6 +5748,7 @@ class CollectionsDatabase:
         chatbook_path: str | None = None,
         retention_until: str | None = None,
         idempotency_key: str | None = None,
+        disambiguate_title: bool = False,
     ) -> CollectionsDatabase.OutputArtifactRow:
         now = _utcnow_iso()
         resolved_storage_path = self.resolve_output_storage_path(storage_path)
@@ -5741,40 +5757,49 @@ class CollectionsDatabase:
             "INSERT INTO outputs (user_id, job_id, run_id, type, title, format, storage_path, metadata_json, workspace_tag, created_at, media_item_id, chatbook_path, deleted, deleted_at, retention_until, idempotency_key) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)"
         )
-        params = (
-            self.user_id,
-            job_id,
-            run_id,
-            type_,
-            title,
-            format_,
-            resolved_storage_path,
-            metadata_json,
-            workspace_tag,
-            now,
-            media_item_id,
-            chatbook_path,
-            retention_until,
-            normalized_idempotency_key,
-        )
         if normalized_idempotency_key is not None:
-            active_output_predicate = (
-                "idempotency_key IS NOT NULL AND deleted = FALSE"
-                if self.backend.backend_type == BackendType.POSTGRESQL
-                else "idempotency_key IS NOT NULL AND deleted = 0"
+            predicate = "deleted = FALSE" if self.backend.backend_type == BackendType.POSTGRESQL else "deleted = 0"
+            q += f" ON CONFLICT (user_id, idempotency_key) WHERE idempotency_key IS NOT NULL AND {predicate} DO NOTHING"
+
+        def insert(display_title: str) -> CollectionsDatabase.OutputArtifactRow:
+            params = (
+                self.user_id,
+                job_id,
+                run_id,
+                type_,
+                display_title,
+                format_,
+                resolved_storage_path,
+                metadata_json,
+                workspace_tag,
+                now,
+                media_item_id,
+                chatbook_path,
+                retention_until,
+                normalized_idempotency_key,
             )
-            self.backend.execute(
-                q
-                + " ON CONFLICT (user_id, idempotency_key) "
-                + f"WHERE {active_output_predicate} DO NOTHING",
+            result = self.backend.execute(
+                q + " RETURNING id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, "
+                "workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key",
                 params,
             )
+            if result.first is not None:
+                return CollectionsDatabase.OutputArtifactRow(**result.first)
+            if normalized_idempotency_key is None:
+                raise DatabaseError("Failed to create output artifact")
             return self.get_output_artifact_by_idempotency_key(normalized_idempotency_key)
-        res = self._execute_insert(q, params)
-        new_id = self._extract_lastrowid(res)
-        if not new_id:
-            raise DatabaseError("Failed to create output artifact")
-        return self.get_output_artifact(new_id)
+
+        try:
+            return insert(title)
+        except UniqueConstraintError as exc:
+            if not disambiguate_title:
+                raise
+            # By-name downloads keep their original exact match. Distinct publications can coexist.
+            try:
+                self.get_output_artifact_by_title(title, format_)
+            except KeyError:
+                raise exc from None
+            return insert(f"{title} ({uuid4().hex[:12]})")
 
     def get_output_artifact_by_idempotency_key(
         self,
@@ -5797,6 +5822,15 @@ class CollectionsDatabase:
             raise KeyError("output_not_found")
         return CollectionsDatabase.OutputArtifactRow(**row)
 
+    def get_removed_presentation_render_token(self, key: str, legacy_key: str | None = None) -> str | None:
+        """Return the removed publication's file token (empty for old filenames), or None for a fresh job."""
+        row = self.backend.execute(
+            "SELECT file_token FROM removed_presentation_renders WHERE user_id = ? AND render_key IN (?, ?) "
+            "ORDER BY CASE WHEN render_key = ? THEN 0 ELSE 1 END LIMIT 1",
+            (self.user_id, key, legacy_key, key),
+        ).first
+        return row["file_token"] if row else None
+
     def update_output_media_item_id(self, output_id: int, media_item_id: int | None) -> CollectionsDatabase.OutputArtifactRow:
         q = "UPDATE outputs SET media_item_id = ? WHERE id = ? AND user_id = ?"
         res = self.backend.execute(q, (media_item_id, output_id, self.user_id))
@@ -5810,6 +5844,7 @@ class CollectionsDatabase:
         *,
         metadata_json: str | None = None,
         chatbook_path: str | None = None,
+        connection: Any = None,
     ) -> CollectionsDatabase.OutputArtifactRow:
         fields: list[str] = []
         params: list[Any] = []
@@ -5820,21 +5855,25 @@ class CollectionsDatabase:
             fields.append("chatbook_path = ?")
             params.append(chatbook_path)
         if not fields:
-            return self.get_output_artifact(output_id)
+            return self.get_output_artifact(output_id, connection=connection)
         params.extend([output_id, self.user_id])
         q = f"UPDATE outputs SET {', '.join(fields)} WHERE id = ? AND user_id = ? AND deleted = 0"  # nosec B608
-        res = self.backend.execute(q, tuple(params))
+        res = self.backend.execute(q, tuple(params), connection=connection)
         if res.rowcount <= 0:
             raise KeyError("output_not_found")
-        return self.get_output_artifact(output_id)
+        return self.get_output_artifact(output_id, connection=connection)
 
-    def get_output_artifact(self, output_id: int, include_deleted: bool = False) -> CollectionsDatabase.OutputArtifactRow:
+    def get_output_artifact(
+        self, output_id: int, include_deleted: bool = False, *, connection: Any = None, for_update: bool = False
+    ) -> CollectionsDatabase.OutputArtifactRow:
         cond = "id = ? AND user_id = ?" + ("" if include_deleted else " AND deleted = 0")
         q = (
             "SELECT id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key "  # nosec B608
             f"FROM outputs WHERE {cond}"
         )
-        row = self.backend.execute(q, (output_id, self.user_id)).first
+        if for_update and self.backend.backend_type == BackendType.POSTGRESQL:
+            q += " FOR UPDATE"
+        row = self.backend.execute(q, (output_id, self.user_id), connection=connection).first
         if not row:
             raise KeyError("output_not_found")
         return CollectionsDatabase.OutputArtifactRow(**row)
@@ -5902,6 +5941,7 @@ class CollectionsDatabase:
         metadata_presentation_id: str | None = None,
         include_deleted: bool = False,
         only_deleted: bool = False,
+        connection: Any = None,
     ) -> tuple[list[CollectionsDatabase.OutputArtifactRow], int]:
         where = ["user_id = ?"]
         params: list[Any] = [self.user_id]
@@ -5951,12 +5991,12 @@ class CollectionsDatabase:
         where_sql = " AND ".join(where)
 
         cq = f"SELECT COUNT(*) AS cnt FROM outputs WHERE {where_sql}"  # nosec B608
-        total = int(self.backend.execute(cq, tuple(params)).scalar or 0)
+        total = int(self.backend.execute(cq, tuple(params), connection=connection).scalar or 0)
         sq = (
             "SELECT id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key "  # nosec B608
-            f"FROM outputs WHERE {where_sql} ORDER BY created_at DESC LIMIT ? OFFSET ?"
+            f"FROM outputs WHERE {where_sql} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
         )
-        rows = self.backend.execute(sq, tuple(params + [limit, offset])).rows
+        rows = self.backend.execute(sq, tuple(params + [limit, offset]), connection=connection).rows
         return [CollectionsDatabase.OutputArtifactRow(**row) for row in rows], total
 
     def list_output_artifacts_by_types(
@@ -7718,11 +7758,60 @@ class CollectionsDatabase:
             KeyError: Schedule not found.
             DatabaseError: Query failure.
         """
-        q = "SELECT * FROM reading_digest_schedules WHERE id = ? AND user_id = ?"
-        row = self.backend.execute(q, (schedule_id, self.user_id)).first
-        if not row:
+        schedule = self.find_reading_digest_schedule(schedule_id)
+        if schedule is None:
             raise KeyError("reading_digest_schedule_not_found")
-        return self._reading_digest_row_from_db(row)
+        return schedule
+
+    def find_reading_digest_schedule(self, schedule_id: str) -> ReadingDigestScheduleRow | None:
+        """Distinguish an absent schedule from a failed owner lookup or query."""
+        query = "SELECT * FROM reading_digest_schedules WHERE id = ? AND user_id = ?"
+        row = self.backend.execute(query, (schedule_id, self.user_id)).first
+        return self._reading_digest_row_from_db(row) if row else None
+
+    def list_reading_digest_owner_ids_page(self, *, after: str | None, limit: int) -> list[str]:
+        """Discover only enabled schedule owners in the shared store for the background scheduler."""
+        scope = get_scope()
+        if self.backend.backend_type != BackendType.POSTGRESQL or scope is None or not scope.is_admin:
+            raise PermissionError("reading_digest_owner_discovery_requires_service_scope")
+        query = "SELECT DISTINCT user_id FROM reading_digest_schedules WHERE enabled = ?"
+        params: list[Any] = [True]
+        if after is not None:
+            query += " AND user_id > ?"
+            params.append(after)
+        query += " ORDER BY user_id LIMIT ?"
+        rows = self.backend.execute(query, (*params, min(1000, max(1, limit)))).rows
+        return [str(row["user_id"]) for row in rows]
+
+    def list_enabled_reading_digest_schedules_page(
+        self, *, after: str | None, limit: int
+    ) -> list[ReadingDigestScheduleRow]:
+        """Page one owner's enabled schedules across tenants by immutable schedule ID."""
+        query = "SELECT * FROM reading_digest_schedules WHERE user_id = ? AND enabled = ?"
+        enabled = self._coerce_bool_flag(True, postgres=self.backend_type == BackendType.POSTGRESQL)
+        params: list[Any] = [self.user_id, enabled]
+        if after is not None:
+            query += " AND id > ?"
+            params.append(after)
+        query += " ORDER BY id LIMIT ?"
+        rows = self.backend.execute(query, (*params, min(1000, max(1, limit)))).rows
+        return [self._reading_digest_row_from_db(row) for row in rows]
+
+    def record_reading_digest_timer_page(self, timers: list[tuple[ReadingDigestScheduleRow, str]]) -> None:
+        """Save next fires for the scanned revisions without overwriting a racing edit or due claim."""
+        enabled = self._coerce_bool_flag(True, postgres=self.backend_type == BackendType.POSTGRESQL)
+        now = _utcnow_iso()
+        with self.transaction() as conn:
+            self.backend.execute_many(
+                "UPDATE reading_digest_schedules SET next_run_at = ?, updated_at = ? "
+                "WHERE user_id = ? AND id = ? AND enabled = ? AND updated_at = ? "
+                "AND COALESCE(next_run_at, '') = COALESCE(?, '')",
+                [
+                    (next_run, now, self.user_id, row.id, enabled, row.updated_at, row.next_run_at)
+                    for row, next_run in timers
+                ],
+                connection=conn,
+            )
 
     def list_reading_digest_schedules(
         self,
@@ -7944,11 +8033,7 @@ class CollectionsDatabase:
         query = "SELECT * FROM reminder_tasks WHERE id = ? AND user_id = ?"
         if for_update and self.backend.backend_type == BackendType.POSTGRESQL:
             query += " FOR UPDATE"
-        row = self.backend.execute(
-            query,
-            (task_id, self.user_id),
-            connection=connection,
-        ).first
+        row = self.backend.execute(query, (task_id, self.user_id), connection=connection).first
         if not row:
             raise KeyError("reminder_task_not_found")
         return self._reminder_task_row_from_db(row)
@@ -7966,6 +8051,10 @@ class CollectionsDatabase:
     def update_reminder_task(self, task_id: str, patch: dict[str, Any], *, connection: Any = None) -> ReminderTaskRow:
         if not patch:
             return self.get_reminder_task(task_id, connection=connection)
+        public_fields = patch.keys() - {"last_run_at", "next_run_at", "last_status"}
+        disable_only = public_fields == {"enabled"} and patch["enabled"] is False
+        if patch.get("enabled") is False:
+            patch = {**patch, "next_run_at": None}
         fields: list[str] = []
         params: list[Any] = []
         for key in (
@@ -7979,12 +8068,16 @@ class CollectionsDatabase:
             "cron",
             "timezone",
             "last_run_at",
-            "next_run_at",
             "last_status",
         ):
             if key in patch:
                 fields.append(f"{key} = ?")
                 params.append(patch.get(key))
+        if "next_run_at" in patch:
+            # A delayed scheduler write may arrive after another worker disabled the task.
+            assignment = "?" if "enabled" in patch else "CASE WHEN enabled THEN ? ELSE NULL END"
+            fields.append(f"next_run_at = {assignment}")
+            params.append(patch["next_run_at"])
         if "enabled" in patch:
             fields.append("enabled = ?")
             params.append(
@@ -7996,12 +8089,20 @@ class CollectionsDatabase:
         fields.append("updated_at = ?")
         params.append(_utcnow_iso())
         params.extend([task_id, self.user_id])
-        q = f"UPDATE reminder_tasks SET {', '.join(fields)} WHERE id = ? AND user_id = ?"  # nosec B608
+        query = f"UPDATE reminder_tasks SET {', '.join(fields)} WHERE id = ? AND user_id = ? RETURNING *"  # nosec B608
         with self.reminder_transaction(connection=connection) as conn:
-            res = self.backend.execute(q, tuple(params), connection=conn)
-            if res.rowcount <= 0:
+            # Owners can disable an invalid schedule saved by an older version.
+            if public_fields and not disable_only:
+                # SQLite begins IMMEDIATE; PostgreSQL locks the owner's row before validating a partial edit.
+                current = self.get_reminder_task(task_id, connection=conn, for_update=True)
+                build_reminder_trigger(
+                    patch.get("schedule_kind", current.schedule_kind), patch.get("run_at", current.run_at),
+                    patch.get("cron", current.cron), patch.get("timezone", current.timezone),
+                )
+            row = self.backend.execute(query, tuple(params), connection=conn).first
+            if not row:
                 raise KeyError("reminder_task_not_found")
-            return self.get_reminder_task(task_id, connection=conn)
+            return self._reminder_task_row_from_db(row)
 
     def delete_reminder_task(self, task_id: str, *, connection: Any = None) -> bool:
         with self.reminder_transaction(connection=connection) as conn:
@@ -8799,36 +8900,84 @@ class CollectionsDatabase:
         res = self.backend.execute(q, (_utcnow_iso(), consumer_name, lease_owner_id))
         return bool(res.rowcount and res.rowcount > 0)
 
+    def _due_output_batches(
+        self, backend: DatabaseBackend, now_iso: str, grace_days: int | None, *, connection: Any = None,
+    ) -> Generator[list[dict[str, Any]], None, None]:
+        """Read possible deadlines in bounded owner/ID order, validating each with one ISO parser."""
+        cutoff = _output_instant(now_iso)
+        if cutoff is None:
+            raise ValueError("Invalid output purge time")
+        column = "retention_until" if grace_days is None else "deleted_at"
+        scope = "user_id = ?" if grace_days is None else "user_id = ? AND deleted = TRUE"
+        try:
+            cutoff -= timedelta(days=grace_days or 0)
+        except OverflowError:
+            if grace_days and grace_days > 0:
+                return
+            cutoff = datetime.max.replace(tzinfo=timezone.utc)
+
+        # An ISO UTC offset is less than a day. For a YYYY-MM-DD prefix, a later local
+        # day cannot be due. Other ISO layouts (including week/basic dates) need the
+        # parser. The binary collation keeps the date-prefix comparison locale independent.
+        last_local_day = date.fromordinal(min(cutoff.toordinal() + 1, date.max.toordinal())).isoformat()
+        collation = '"C"' if backend.backend_type == BackendType.POSTGRESQL else "BINARY"
+        query = (
+            f"SELECT id, storage_path, {column} AS deadline FROM outputs WHERE {scope} "  # nosec B608 - internal columns
+            f"AND {column} IS NOT NULL AND (substr({column}, 5, 1) <> '-' OR substr({column}, 8, 1) <> '-' "
+            f"OR substr({column}, 1, 10) COLLATE {collation} <= ?)"
+        )
+        page_size = 250
+        after_id = None
+        while True:
+            params: tuple = (self.user_id, last_local_day)
+            page_query = query
+            if after_id is not None:
+                page_query += " AND id > ?"
+                params += (after_id,)
+            rows = backend.execute(page_query + " ORDER BY id LIMIT ?", (*params, page_size), connection=connection).rows
+            due = [row for row in rows if (instant := _output_instant(row["deadline"])) is not None and instant <= cutoff]
+            if due:
+                yield due
+            if len(rows) < page_size:
+                return
+            after_id = rows[-1]["id"]
+
+    def list_due_output_paths(self, *, now_iso: str, soft_deleted_grace_days: int | None = None) -> dict[int, str]:
+        """List retained outputs due by now, or aged soft deletions when given a grace period."""
+        return {
+            int(row["id"]): row["storage_path"]
+            for batch in self._due_output_batches(self.backend, now_iso, soft_deleted_grace_days)
+            for row in batch
+        }
+
+    def _delete_due_outputs(self, backend: DatabaseBackend, now: str, grace_days: int | None) -> int:
+        """Delete each page only while the selected owner, status and original deadline still apply."""
+        scope = "user_id = ?" if grace_days is None else "user_id = ? AND deleted = TRUE"
+        column = "retention_until" if grace_days is None else "deleted_at"
+        removed = 0
+        with backend.transaction() as conn:
+            for batch in self._due_output_batches(backend, now, grace_days, connection=conn):
+                pairs = ", ".join(["(?, ?)"] * len(batch))
+                params = [self.user_id]
+                for row in batch:
+                    params.extend((row["id"], row["deadline"]))
+                result = backend.execute(
+                    f"DELETE FROM outputs WHERE {scope} AND (id, {column}) IN (VALUES {pairs})",  # nosec B608
+                    params,
+                    connection=conn,
+                )
+                removed += int(result.rowcount or 0)
+        return removed
+
     def purge_expired_outputs(self) -> int:
         """Hard delete expired/retained outputs. Returns number of rows removed."""
         now = _utcnow_iso()
-        if self.backend.backend_type == BackendType.POSTGRESQL:
-            r1 = self.backend.execute(
-                "DELETE FROM outputs WHERE user_id = ? AND retention_until IS NOT NULL AND retention_until::timestamptz <= ?",
-                (self.user_id, now),
-            )
-            try:
-                r2 = self.backend.execute(
-                    "DELETE FROM outputs WHERE user_id = ? AND deleted = 1 AND deleted_at IS NOT NULL AND (NOW() - deleted_at::timestamptz) >= INTERVAL '30 days'",
-                    (self.user_id,),
-                )
-                return int((r1.rowcount or 0) + (r2.rowcount or 0))
-            except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-                return int(r1.rowcount or 0)
-        # Hard delete those with retention_until past
-        r1 = self.backend.execute(
-            "DELETE FROM outputs WHERE user_id = ? AND retention_until IS NOT NULL AND retention_until <= ?",
-            (self.user_id, now),
-        )
-        # Soft-deleted older than 30 days
+        backend = self.backend
+        removed = self._delete_due_outputs(backend, now, None)
         try:
-            r2 = self.backend.execute(
-                "DELETE FROM outputs WHERE user_id = ? AND deleted = 1 AND deleted_at IS NOT NULL AND julianday(?) - julianday(deleted_at) >= 30",
-                (self.user_id, now),
-            )
-            return int((r1.rowcount or 0) + (r2.rowcount or 0))
+            return removed + self._delete_due_outputs(backend, now, 30)
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-            return int(r1.rowcount or 0)
+            return removed
 
     # ------------------------
     # File artifacts API
@@ -8853,6 +9002,11 @@ class CollectionsDatabase:
         created_at: str
         updated_at: str
         retention_until: str | None = None
+        export_generation: str = ""
+
+        @property
+        def export_ref(self) -> FileExportRef:
+            return FileExportRef(self.id, self.export_storage_path, self.export_generation, self.export_expires_at)
 
     def create_file_artifact(
         self,
@@ -8879,9 +9033,9 @@ class CollectionsDatabase:
             resolved_storage_path = self.resolve_temp_output_storage_path(export_storage_path)
         q = (
             "INSERT INTO file_artifacts (user_id, file_type, title, structured_json, validation_json, export_status, export_format, "
-            "export_storage_path, export_bytes, export_content_type, export_job_id, export_expires_at, export_consumed_at, metadata_json, created_at, updated_at, "
+            "export_storage_path, export_bytes, export_content_type, export_job_id, export_expires_at, export_consumed_at, export_generation, metadata_json, created_at, updated_at, "
             "deleted, deleted_at, retention_until) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?)"
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?)"
         )
         params = (
             self.user_id,
@@ -8897,12 +9051,20 @@ class CollectionsDatabase:
             export_job_id,
             export_expires_at,
             export_consumed_at,
+            uuid4().hex,
             metadata_json,
             now,
             now,
             retention_until,
         )
-        res = self._execute_insert(q, params)
+        with self.transaction() as conn:
+            if resolved_storage_path:
+                self.backend.execute(
+                    "DELETE FROM file_artifact_export_cleanup WHERE user_id = ? AND storage_path = ?",
+                    (self.user_id, resolved_storage_path),
+                    connection=conn,
+                )
+            res = self._execute_insert(q, params, connection=conn)
         new_id = self._extract_lastrowid(res)
         if not new_id:
             raise DatabaseError("Failed to create file artifact")
@@ -8913,7 +9075,7 @@ class CollectionsDatabase:
         cond = "id = ? AND user_id = ?" + ("" if include_deleted else " AND deleted = 0")
         q = (
             "SELECT id, user_id, file_type, title, structured_json, validation_json, export_status, export_format, "  # nosec B608
-            "export_storage_path, export_bytes, export_content_type, export_job_id, export_expires_at, export_consumed_at, metadata_json, created_at, updated_at, retention_until "
+            "export_storage_path, export_bytes, export_content_type, export_job_id, export_expires_at, export_consumed_at, export_generation, metadata_json, created_at, updated_at, retention_until "
             f"FROM file_artifacts WHERE {cond}"
         )
         row = self.backend.execute(q, (file_id, self.user_id)).first
@@ -8921,11 +9083,21 @@ class CollectionsDatabase:
             raise KeyError("file_artifact_not_found")
         return CollectionsDatabase.FileArtifactRow(**row)
 
+    def mark_file_export_queued(self, ref: FileExportRef, export_format: str, job_id: str) -> bool:
+        """Attach the job without replacing an export that the worker already published."""
+        result = self.backend.execute(
+            "UPDATE file_artifacts SET export_status = 'pending', export_format = ?, export_job_id = ?, updated_at = ? "
+            "WHERE id = ? AND user_id = ? AND deleted = 0 AND export_generation = ? AND export_status = 'none'",
+            (export_format, job_id, _utcnow_iso(), ref.file_id, self.user_id, ref.generation),
+        )
+        return result.rowcount > 0
+
     def update_file_artifact_export(
         self,
         file_id: int,
         *,
         export_status: str,
+        expected_generation: str | None = None,
         export_format: str | None = None,
         export_storage_path: str | None = None,
         export_bytes: int | None = None,
@@ -8941,7 +9113,7 @@ class CollectionsDatabase:
             resolved_storage_path = self.resolve_temp_output_storage_path(export_storage_path)
         q = (
             "UPDATE file_artifacts SET export_status = ?, export_format = ?, export_storage_path = ?, export_bytes = ?, "
-            "export_content_type = ?, export_job_id = ?, export_expires_at = ?, export_consumed_at = ?, updated_at = ? "
+            "export_content_type = ?, export_job_id = ?, export_expires_at = ?, export_consumed_at = ?, export_generation = ?, updated_at = ? "
             "WHERE id = ? AND user_id = ? AND deleted = 0"
         )
         params = (
@@ -8953,32 +9125,223 @@ class CollectionsDatabase:
             export_job_id,
             export_expires_at,
             export_consumed_at,
+            uuid4().hex,
             updated_at,
             file_id,
             self.user_id,
         )
-        res = self.backend.execute(q, params)
-        if res.rowcount <= 0:
-            raise KeyError("file_artifact_not_found")
+        with self.transaction() as conn:
+            current = self._locked_file_export(conn, file_id)
+            if current is None:
+                raise KeyError("file_artifact_not_found")
+            if expected_generation is not None and current["export_generation"] != expected_generation:
+                raise FileExportChanged("file_export_changed")
+            old = FileExportRef.from_record(current)
+            if old.storage_path and old.storage_path != resolved_storage_path:
+                if current["export_consumed_at"]:
+                    # An already-claimed download can still be sending the retired bytes.
+                    now_dt = self._export_instant(updated_at) or datetime.now(timezone.utc)
+                    min_recover = now_dt + timedelta(seconds=_DEFAULT_EXPORT_RECOVERY_TTL_SECONDS)
+                    expires_dt = self._export_instant(current["export_expires_at"])
+                    fallback_due_at = (max(min_recover, expires_dt) if expires_dt else min_recover).isoformat()
+                    self._queue_export_file(conn, old, fallback_due_at, preserve_existing=True)
+                else:
+                    self._queue_export_file(conn, old, updated_at)
+            if resolved_storage_path:
+                self.backend.execute(
+                    "DELETE FROM file_artifact_export_cleanup WHERE user_id = ? AND storage_path = ?",
+                    (self.user_id, resolved_storage_path),
+                    connection=conn,
+                )
+            if self.backend.execute(q, params, connection=conn).rowcount <= 0:
+                raise KeyError("file_artifact_not_found")
+        if old.storage_path and old.storage_path != resolved_storage_path and not current["export_consumed_at"]:
+            try:
+                self.clean_export_file(old)
+            except (*_COLLECTIONS_NONCRITICAL_EXCEPTIONS, StoragePathValidationError) as exc:
+                logger.bind(error_type=type(exc).__name__).warning("files.export: retired file cleanup pending")
         return self.get_file_artifact(file_id)
 
-    def consume_file_artifact_export(self, file_id: int, *, consumed_at: str) -> bool:
-        """Mark a ready export as consumed (one-time download guard)."""
-        updated_at = _utcnow_iso()
-        q = (
-            "UPDATE file_artifacts SET export_consumed_at = ?, updated_at = ? "
-            "WHERE id = ? AND user_id = ? AND deleted = 0 "
-            "AND export_status = 'ready' AND export_storage_path IS NOT NULL "
-            "AND export_consumed_at IS NULL"
+    def _locked_file_export(self, conn: Any, file_id: int) -> dict[str, Any] | None:
+        # SQLite transactions already hold a write reservation. PostgreSQL needs a row lock.
+        query = (
+            "SELECT id, export_storage_path, export_generation, export_expires_at, export_consumed_at "
+            "FROM file_artifacts WHERE user_id = ? AND id = ?"
         )
-        params = (
-            consumed_at,
-            updated_at,
-            file_id,
-            self.user_id,
+        if self.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
+        return self.backend.execute(query, (self.user_id, file_id), connection=conn).first
+
+    def _unlink_export_file(self, storage_path: str) -> None:
+        name = self.resolve_temp_output_storage_path(storage_path)
+        (DatabasePaths.get_user_temp_outputs_dir(int(self.user_id)) / name).unlink()
+
+    def track_detached_export(self, file_id: int, storage_path: str, *, due_at: str) -> FileExportRef:
+        """Retain ownership of a private temporary file through interrupted cleanup."""
+        ref = FileExportRef(file_id, self.resolve_temp_output_storage_path(storage_path), uuid4().hex)
+        with self.transaction() as conn:
+            self._queue_export_file(conn, ref, due_at)
+        return ref
+
+    def _queue_export_file(
+        self,
+        conn: Any,
+        ref: FileExportRef,
+        due_at: str,
+        *,
+        preserve_existing: bool = False,
+    ) -> None:
+        deadline = self._export_instant(due_at) or datetime.now(timezone.utc)
+        due_at = deadline.isoformat()
+        if preserve_existing:
+            query = (
+                "INSERT INTO file_artifact_export_cleanup (user_id, storage_path, file_id, generation, expected_expires_at, due_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (user_id, storage_path) DO UPDATE SET "
+                "file_id = excluded.file_id, generation = excluded.generation, expected_expires_at = excluded.expected_expires_at, "
+                "due_at = CASE WHEN file_artifact_export_cleanup.file_id = excluded.file_id "
+                "AND file_artifact_export_cleanup.generation = excluded.generation "
+                "THEN file_artifact_export_cleanup.due_at ELSE excluded.due_at END"
+            )
+        else:
+            query = (
+                "INSERT INTO file_artifact_export_cleanup (user_id, storage_path, file_id, generation, expected_expires_at, due_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (user_id, storage_path) DO UPDATE SET "
+                "file_id = excluded.file_id, generation = excluded.generation, expected_expires_at = excluded.expected_expires_at, "
+                "due_at = CASE WHEN file_artifact_export_cleanup.file_id = excluded.file_id "
+                "AND file_artifact_export_cleanup.generation = excluded.generation "
+                "AND file_artifact_export_cleanup.due_at < excluded.due_at THEN file_artifact_export_cleanup.due_at "
+                "ELSE excluded.due_at END"
+            )
+        self.backend.execute(
+            query,
+            (self.user_id, ref.storage_path, ref.file_id, ref.generation, ref.expires_at, due_at),
+            connection=conn,
         )
-        res = self.backend.execute(q, params)
-        return res.rowcount > 0
+
+    def request_export_cleanup(self, ref: FileExportRef, *, skip_tracked_consumed: bool = False) -> bool:
+        """Keep this cleanup retryable even if the filesystem operation fails after a download."""
+        with self.transaction() as conn:
+            current = self._locked_file_export(conn, ref.file_id)
+            if current and FileExportRef.from_record(current) == ref and ref.storage_path:
+                if skip_tracked_consumed and current["export_consumed_at"]:
+                    tracked = self.backend.execute(
+                        "SELECT 1 FROM file_artifact_export_cleanup "
+                        "WHERE user_id = ? AND storage_path = ? AND file_id = ? AND generation = ?",
+                        (self.user_id, ref.storage_path, ref.file_id, ref.generation),
+                        connection=conn,
+                    ).first
+                    if tracked:
+                        return False
+                self._queue_export_file(conn, ref, _utcnow_iso())
+                return True
+        return False
+
+    def list_pending_export_cleanup(self, now_iso: str) -> list[FileExportRef]:
+        cutoff = self._export_instant(now_iso)
+        if cutoff is None:
+            raise ValueError("invalid export cleanup cutoff")
+        rows = self.backend.execute(
+            "SELECT file_id AS id, storage_path AS export_storage_path, generation AS export_generation, "
+            "expected_expires_at AS export_expires_at FROM file_artifact_export_cleanup WHERE user_id = ? AND due_at <= ?",
+            (self.user_id, cutoff.isoformat()),
+        ).rows
+        return [FileExportRef.from_record(row) for row in rows]
+
+    def clean_export_file(self, ref: FileExportRef, unlink: Callable[[str], None] | None = None) -> tuple[int, int]:
+        """Unlink only the claimed generation. An error rolls back its cleanup record."""
+        if not ref.storage_path:
+            return 0, 0
+        with self.transaction() as conn:
+            current = self._locked_file_export(conn, ref.file_id)
+            claimed = self.backend.execute(
+                "DELETE FROM file_artifact_export_cleanup "
+                "WHERE user_id = ? AND storage_path = ? AND file_id = ? AND generation = ? "
+                "AND COALESCE(expected_expires_at, '') = COALESCE(?, '')",
+                (self.user_id, ref.storage_path, ref.file_id, ref.generation, ref.expires_at),
+                connection=conn,
+            )
+            if not claimed.rowcount:
+                return 0, 0
+            same = current is not None and FileExportRef.from_record(current) == ref
+            # A reused historical name can also belong to a different artifact in this owner's store.
+            other = self.backend.execute(
+                "SELECT id FROM file_artifacts WHERE user_id = ? AND export_storage_path = ? AND id <> ? LIMIT 1",
+                (self.user_id, ref.storage_path, ref.file_id),
+                connection=conn,
+            ).first
+            deleted = 0
+            if not other and (same or current is None or current["export_storage_path"] != ref.storage_path):
+                try:
+                    (unlink or self._unlink_export_file)(ref.storage_path)
+                    deleted = 1
+                except FileNotFoundError:
+                    pass
+            elif not same:
+                return 0, 0
+            if same:
+                self.backend.execute(
+                    "UPDATE file_artifacts SET export_status = 'none', export_storage_path = NULL, "
+                    "export_expires_at = NULL, updated_at = ? WHERE user_id = ? AND id = ?",
+                    (_utcnow_iso(), self.user_id, ref.file_id),
+                    connection=conn,
+                )
+            return 1, deleted
+
+    def consume_file_artifact_export(
+        self,
+        file_id: int,
+        *,
+        consumed_at: str,
+        expected: FileExportRef | None = None,
+        cleanup_due_at: str | None = None,
+    ) -> bool:
+        """Claim the exact ready, unexpired export that the response will serve."""
+        with self.transaction() as conn:
+            current = self._locked_file_export(conn, file_id)
+            if not current or (expected is not None and FileExportRef.from_record(current) != expected):
+                return False
+            expires = self._export_instant(current["export_expires_at"])
+            if expires and expires <= datetime.now(timezone.utc):
+                return False
+            result = self.backend.execute(
+                "UPDATE file_artifacts SET export_consumed_at = ?, updated_at = ? "
+                "WHERE id = ? AND user_id = ? AND deleted = 0 AND export_status = 'ready' "
+                "AND export_storage_path IS NOT NULL AND export_consumed_at IS NULL",
+                (consumed_at, _utcnow_iso(), file_id, self.user_id),
+                connection=conn,
+            )
+            if result.rowcount and cleanup_due_at:
+                self._queue_export_file(conn, FileExportRef.from_record(current), cleanup_due_at)
+            return result.rowcount > 0
+
+    @staticmethod
+    def _export_instant(value: str | None) -> datetime | None:
+        if not value:
+            return None
+        try:
+            instant = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+        if instant.tzinfo is None:
+            instant = instant.replace(tzinfo=timezone.utc)
+        return instant.astimezone(timezone.utc)
+
+    def retire_file_artifact(self, ref: FileExportRef) -> bool:
+        """Remove the observed artifact, retaining its requested disk cleanup after hard deletion."""
+        with self.transaction() as conn:
+            current = self._locked_file_export(conn, ref.file_id)
+            if current is None or FileExportRef.from_record(current) != ref:
+                return False
+            if ref.storage_path:
+                self._queue_export_file(conn, ref, _utcnow_iso())
+            return (
+                self.backend.execute(
+                    "DELETE FROM file_artifacts WHERE id = ? AND user_id = ?",
+                    (ref.file_id, self.user_id),
+                    connection=conn,
+                ).rowcount
+                > 0
+            )
 
     def delete_file_artifact(self, file_id: int, *, hard: bool = False) -> bool:
         """Delete a file artifact (soft delete by default)."""
@@ -8998,17 +9361,31 @@ class CollectionsDatabase:
         include_retention: bool,
     ) -> dict[int, str | None]:
         """List artifact ids and paths eligible for retention or soft-delete purges."""
-        paths: dict[int, str | None] = {}
+        refs = self.list_file_artifact_purge_refs(
+            now_iso=now_iso,
+            soft_deleted_grace_days=soft_deleted_grace_days,
+            include_retention=include_retention,
+        )
+        return {ref.file_id: ref.storage_path for ref in refs}
+
+    def list_file_artifact_purge_refs(
+        self,
+        *,
+        now_iso: str,
+        soft_deleted_grace_days: int,
+        include_retention: bool,
+    ) -> list[FileExportRef]:
+        """List artifact ids and paths eligible for retention or soft-delete purges."""
+        refs: dict[int, FileExportRef] = {}
         if include_retention:
             q = (
-                "SELECT id, export_storage_path FROM file_artifacts "
+                "SELECT id, export_storage_path, export_generation, export_expires_at FROM file_artifacts "
                 "WHERE user_id = ? AND retention_until IS NOT NULL AND retention_until <= ?"
             )
             try:
                 cur = self.backend.execute(q, (self.user_id, now_iso))
                 for row in cur.rows:
-                    rid = int(row["id"]) if isinstance(row, dict) else int(row[0])
-                    paths[rid] = row["export_storage_path"] if isinstance(row, dict) else row[1]
+                    refs[row["id"]] = FileExportRef.from_record(row)
             except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
                 logger.warning(f"file_artifacts.purge: retention scan failed: {exc}")
         try:
@@ -9020,47 +9397,36 @@ class CollectionsDatabase:
             now_dt = now_dt.replace(tzinfo=timezone.utc)
         cutoff = (now_dt - timedelta(days=soft_deleted_grace_days)).isoformat()
         q2 = (
-            "SELECT id, export_storage_path FROM file_artifacts "
+            "SELECT id, export_storage_path, export_generation, export_expires_at FROM file_artifacts "
             "WHERE user_id = ? AND deleted = 1 AND deleted_at IS NOT NULL AND deleted_at <= ?"
         )
         try:
             cur2 = self.backend.execute(q2, (self.user_id, cutoff))
             for row in cur2.rows:
-                rid = int(row["id"]) if isinstance(row, dict) else int(row[0])
-                paths[rid] = row["export_storage_path"] if isinstance(row, dict) else row[1]
+                refs[row["id"]] = FileExportRef.from_record(row)
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
             logger.warning(f"file_artifacts.purge: soft-deleted scan failed: {exc}")
-        return paths
+        return list(refs.values())
 
     def list_file_artifacts_expired_exports(self, *, now_iso: str) -> list[dict[str, Any]]:
-        """List ready exports that have expired for cleanup."""
-        rows: list[dict[str, Any]] = []
-        q = (
-            "SELECT id, export_storage_path, export_format, export_bytes, export_content_type, export_job_id, export_expires_at "
-            "FROM file_artifacts WHERE user_id = ? AND export_status = 'ready' AND export_storage_path IS NOT NULL "
-            "AND export_expires_at IS NOT NULL AND export_expires_at <= ?"
-        )
-        try:
-            cur = self.backend.execute(q, (self.user_id, now_iso))
-        except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.warning(f"file_artifacts.export_gc: expired export scan failed: {exc}")
-            return rows
-        for row in cur.rows:
-            if isinstance(row, dict):
-                rows.append(row)
-                continue
-            rows.append(
-                {
-                    "id": row[0],
-                    "export_storage_path": row[1],
-                    "export_format": row[2],
-                    "export_bytes": row[3],
-                    "export_content_type": row[4],
-                    "export_job_id": row[5],
-                    "export_expires_at": row[6],
-                }
-            )
-        return rows
+        """List ready exports expired at this instant, including historical UTC offsets."""
+        now = datetime.fromisoformat(now_iso)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        # Allow the full ISO offset range in the index scan, then compare precise instants.
+        upper = (now.astimezone(timezone.utc) + timedelta(days=2)).date().isoformat()
+        rows = self.backend.execute(
+            "SELECT id, export_storage_path, export_format, export_bytes, export_content_type, export_job_id, "
+            "export_expires_at, export_generation FROM file_artifacts WHERE user_id = ? AND export_status = 'ready' "
+            "AND export_storage_path IS NOT NULL AND export_expires_at IS NOT NULL AND export_expires_at < ? "
+            "AND (export_consumed_at IS NULL OR NOT EXISTS ("
+            "SELECT 1 FROM file_artifact_export_cleanup c "
+            "WHERE c.user_id = file_artifacts.user_id "
+            "AND c.storage_path = file_artifacts.export_storage_path "
+            "AND c.generation = file_artifacts.export_generation))",
+            (self.user_id, upper),
+        ).rows
+        return [row for row in rows if (expires := self._export_instant(row["export_expires_at"])) and expires <= now]
 
     def delete_file_artifacts_by_ids(self, ids: list[int]) -> int:
         """Delete file artifacts by id list for the current user."""
