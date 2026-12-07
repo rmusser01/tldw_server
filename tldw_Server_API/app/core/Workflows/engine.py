@@ -2055,7 +2055,7 @@ class WorkflowEngine:
         if adapter is None:
             raise RuntimeError(f"Unsupported step type: {step_type}")
         result = await adapter(step_cfg, ctx)
-        if step_type == "flashcard_generate" and isinstance(result, dict) and result.get("error"):
+        if step_type in {"flashcard_generate", "character_chat"} and isinstance(result, dict) and result.get("error"):
             raise AdapterError(str(result["error"]))
         return result
 

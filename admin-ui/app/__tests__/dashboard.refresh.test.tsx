@@ -68,7 +68,9 @@ vi.mock('@/components/dashboard/StatsGrid', () => ({
 }));
 
 vi.mock('@/components/dashboard/ActivitySection', () => ({
-  ActivitySection: () => <section aria-label="Dashboard activity">Activity</section>,
+  ActivitySection: ({ warnings }: { warnings?: string[] }) => (
+    <section aria-label="Dashboard activity">{warnings?.join(',')}</section>
+  ),
 }));
 
 vi.mock('@/components/dashboard/RecentActivityCard', () => ({
@@ -201,6 +203,21 @@ afterEach(() => {
 });
 
 describe('DashboardPage refresh behavior', () => {
+  it.each([
+    [false, 'request_metrics_partial'],
+    [true, 'request_metrics_unavailable,user_metrics_unavailable'],
+  ] as const)('passes activity coverage to the chart when the request fails=%s', async (fails, expected) => {
+    if (fails) {
+      apiMock.getDashboardActivity.mockRejectedValue(new Error('Activity unavailable'));
+    } else {
+      apiMock.getDashboardActivity.mockResolvedValue({ points: [], warnings: ['request_metrics_partial'] });
+    }
+    render(<DashboardPage />);
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: 'Dashboard activity' }).textContent).toBe(expected);
+    });
+  });
+
   it('does not start overlapping auto-refresh loads while a request is still in flight', async () => {
     vi.useFakeTimers();
     const statsDeferred = createDeferred<Record<string, unknown>>();

@@ -13,6 +13,8 @@ from tldw_Server_API.app.core.Third_Party._http_helpers import (
     fetch_json_checked,
 )
 
+from ._publication_years import publication_year_bounds
+
 
 def fetch_json(**kwargs: Any) -> Any:
     return fetch_json_checked(**kwargs)
@@ -93,16 +95,11 @@ def search_ieee(
             q_parts.append(f"publication_title:{publication_title}")
         if q_parts:
             params["querytext"] = " AND ".join(q_parts)
-        # Year range
-        if from_year or to_year:
-            lo = from_year or to_year
-            hi = to_year or from_year
-            if lo and hi and hi < lo:
-                lo, hi = hi, lo
-            if lo and hi:
-                params["publication_year"] = f"{lo}_{hi}"
-            elif lo:
-                params["publication_year"] = f"{lo}_{lo}"
+        start, end = publication_year_bounds(from_year, to_year)
+        if start is not None:
+            params["start_year"] = start
+        if end is not None:
+            params["end_year"] = end
 
         data = fetch_json(method="GET", url=BASE_URL, params=params, timeout=20)
         total = int(data.get("total_records") or 0)

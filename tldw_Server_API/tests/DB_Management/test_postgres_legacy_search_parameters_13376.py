@@ -56,17 +56,17 @@ def test_postgres_legacy_fts_count_rank_and_pages_share_type_filter(accelerated_
 
 
 def test_postgres_legacy_fts_keeps_following_author_like_parameter(accelerated_db):
-    db, role, _ = accelerated_db
+    db, role, ids = accelerated_db
     with scoped_context(user_id=42, is_admin=True):
-        expected, _, _ = db.add_media_with_keywords(
-            title='alphabet author match', content='Unique author filter fixture body', author='alphabet',
+        author_match, _, _ = db.add_media_with_keywords(
+            title='Author match', content='Unique author filter fixture body', author='alphabet',
             media_type='email', keywords=[], owner_user_id=42,
         )
     with scoped_context(user_id=42, session_role=role):
         rows, total = MediaSearchRepository(db).search(
             'alphabet', media_types=['email'], search_fields=['title', 'author'], sort_by='relevance',
         )
-    assert total == 1 and rows[0]['id'] == expected
+    assert ([row['id'] for row in rows], total) == ([ids['alpha'], author_match], 2)
 
 
 def test_postgres_legacy_quoted_phrase_keeps_term_order_and_repeated_numbers(accelerated_db):

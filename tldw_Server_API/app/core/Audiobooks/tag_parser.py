@@ -9,7 +9,8 @@ from dataclasses import dataclass
 from tldw_Server_API.app.core.Audiobooks.audiobook_schemas import ChapterPreview
 
 _TAG_LINE_RE = re.compile(r"^\[\[(.+)\]\]$")
-_CHAPTER_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_CHAPTER_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
+_MAX_CHAPTER_ID_LENGTH = 64
 _MIN_SPEED = 0.25
 _MAX_SPEED = 4.0
 
@@ -102,7 +103,7 @@ def parse_tagged_text(text: str, *, max_chars: int | None = None) -> TagParseRes
                 if pending_chapter_offset is None:
                     pending_chapter_offset = offset
                 if attr == "id":
-                    if _CHAPTER_ID_RE.match(value):
+                    if len(value) <= _MAX_CHAPTER_ID_LENGTH and _CHAPTER_ID_RE.fullmatch(value):
                         pending_chapter_id = value
                     else:
                         warnings.append(f"invalid_chapter_id:{value}")
@@ -190,6 +191,8 @@ def build_chapters_from_markers(
     chapters: list[ChapterPreview] = []
     seen_ids: set[str] = set()
     explicit_ids: set[str] = {marker.chapter_id for marker in ordered if marker.chapter_id}
+    next_suffix: dict[str, int] = {}
+    next_number = 1
     for idx, marker in enumerate(ordered):
         start = max(0, min(marker.offset, length))
         next_offset = length
@@ -199,9 +202,13 @@ def build_chapters_from_markers(
             continue
         chapter_text = text[start:next_offset]
         if marker.chapter_id:
-            chapter_id = _deduplicate_explicit_chapter_id(marker.chapter_id, seen_ids, warnings)
+            chapter_id = _deduplicate_explicit_chapter_id(
+                marker.chapter_id, seen_ids, explicit_ids, next_suffix, warnings
+            )
         else:
-            chapter_id = _next_generated_chapter_id(len(chapters) + 1, seen_ids, explicit_ids, warnings)
+            chapter_id, next_number = _next_generated_chapter_id(
+                max(next_number, len(chapters) + 1), seen_ids, explicit_ids, warnings
+            )
         chapters.append(
             ChapterPreview(
                 chapter_id=chapter_id,
@@ -217,6 +224,8 @@ def build_chapters_from_markers(
 def _deduplicate_explicit_chapter_id(
     chapter_id: str,
     seen_ids: set[str],
+    explicit_ids: set[str],
+    next_suffix: dict[str, int],
     warnings: list[str] | None,
 ) -> str:
     """Return a unique explicit chapter ID and warn when suffixing duplicates."""
@@ -225,10 +234,14 @@ def _deduplicate_explicit_chapter_id(
         return chapter_id
     if warnings is not None:
         warnings.append(f"duplicate_chapter_id:{chapter_id}")
-    suffix = 2
-    while f"{chapter_id}_{suffix}" in seen_ids:
+    suffix = next_suffix.get(chapter_id, 2)
+    while True:
+        ending = f"_{suffix}"
+        resolved = chapter_id[:_MAX_CHAPTER_ID_LENGTH - len(ending)] + ending
+        if resolved not in seen_ids and resolved not in explicit_ids:
+            break
         suffix += 1
-    resolved = f"{chapter_id}_{suffix}"
+    next_suffix[chapter_id] = suffix + 1
     seen_ids.add(resolved)
     return resolved
 
@@ -238,17 +251,17 @@ def _next_generated_chapter_id(
     seen_ids: set[str],
     explicit_ids: set[str],
     warnings: list[str] | None,
-) -> str:
+) -> tuple[str, int]:
     """Return the next generated chapter ID and warn only for explicit-ID skips."""
     number = max(1, start_number)
     candidate = f"ch_{number:03d}"
-    while candidate in seen_ids:
+    while candidate in seen_ids or candidate in explicit_ids:
         if candidate in explicit_ids and warnings is not None:
             warnings.append(f"generated_chapter_id_collision:{candidate}")
         number += 1
         candidate = f"ch_{number:03d}"
     seen_ids.add(candidate)
-    return candidate
+    return candidate, number + 1
 
 
 def _parse_timestamp_ms(value: str) -> int | None:

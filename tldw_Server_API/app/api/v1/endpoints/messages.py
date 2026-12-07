@@ -8,13 +8,14 @@ import contextlib
 import json
 import os
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from functools import partial
 from typing import Any, NoReturn
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request, status
 from loguru import logger
 from starlette.responses import JSONResponse, StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, check_rate_limit, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import enforce_llm_quota
@@ -1275,40 +1276,26 @@ async def _prepare_native_stream_iterator(
     timeout: float | None,
     provider: str,
     operation: str,
-) -> AsyncIterator[bytes]:
+) -> AsyncGenerator[bytes, None]:
     """Open a native provider stream and preflight status before returning an iterator."""
-    client_cm = None
-    client_entered = False
-    stream_cm = None
-    stream_entered = False
-    response = None
-
-    async def _close_entered_contexts() -> None:
-        nonlocal client_entered, stream_entered
+    async def _iter() -> AsyncGenerator[bytes, None]:
+        upstream = contextlib.AsyncExitStack()
         try:
-            if stream_entered and stream_cm is not None:
-                stream_entered = False
-                with contextlib.suppress(Exception):
-                    await stream_cm.__aexit__(None, None, None)
+            client = await upstream.enter_async_context(_http_client.create_async_client(timeout=timeout))
+            response = await upstream.enter_async_context(client.stream("POST", url, headers=headers, json=payload))
+            response.raise_for_status()
+            yield b""  # Consumed during preflight, before reading any provider bytes.
+            async for chunk in response.aiter_bytes():
+                if chunk:
+                    yield chunk
         finally:
-            if client_entered and client_cm is not None:
-                client_entered = False
-                with contextlib.suppress(Exception):
-                    await client_cm.__aexit__(None, None, None)
+            with contextlib.suppress(Exception):
+                await await_owned_worker(upstream.aclose())
 
+    stream = _iter()
     try:
-        client_cm = _http_client.create_async_client(timeout=timeout)
-        client = await client_cm.__aenter__()
-        client_entered = True
-        stream_cm = client.stream("POST", url, headers=headers, json=payload)
-        response = await stream_cm.__aenter__()
-        stream_entered = True
-        response.raise_for_status()
-    except asyncio.CancelledError:
-        await _close_entered_contexts()
-        raise
+        await stream.__anext__()
     except Exception as exc:  # noqa: BLE001 - provider clients may raise arbitrary errors
-        await _close_entered_contexts()
         raise_detached_error(
             _map_native_upstream_exception(
                 exc,
@@ -1317,15 +1304,28 @@ async def _prepare_native_stream_iterator(
             )
         )
 
-    async def _iter() -> AsyncIterator[bytes]:
-        try:
-            async for chunk in response.aiter_raw():  # type: ignore[union-attr]
-                if chunk:
-                    yield chunk
-        finally:
-            await _close_entered_contexts()
+    return stream
 
-    return _iter()
+
+class _NativeMessagesResponse(StreamingResponse):
+    """Release preflight resources even if ASGI disconnects before the first body read."""
+
+    def __init__(self, stream: AsyncIterator[Any], resources: contextlib.AsyncExitStack) -> None:
+        super().__init__(stream, media_type="text/event-stream")
+        self._resources = resources
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            try:
+                close = getattr(self.body_iterator, "aclose", None)
+                if callable(close):
+                    with contextlib.suppress(Exception):
+                        await await_owned_worker(close())
+            finally:
+                with contextlib.suppress(Exception):
+                    await await_owned_worker(self._resources.aclose())
 
 
 class _MessagesSSEState:
@@ -1866,6 +1866,8 @@ async def _touch_on_first_stream_output(
     stream: AsyncIterator[Any],
     credential_runtime: ProviderCredentialRuntime,
     credentials: ProviderCallCredentials,
+    *,
+    close_resources: Callable[[], Awaitable[None]] | None = None,
 ) -> AsyncIterator[Any]:
     """Record credential use after the first complete, non-control SSE event."""
 
@@ -1952,7 +1954,7 @@ async def _touch_on_first_stream_output(
                 with contextlib.suppress(Exception):
                     await await_owned_worker(invoke_stream_close_bounded(close))
         finally:
-            await await_owned_worker(credential_runtime.close())
+            await await_owned_worker((close_resources or credential_runtime.close)())
 
 
 def _new_messages_credential_runtime(
@@ -2106,6 +2108,8 @@ async def _handle_messages(
     # Usage quotas (LLM usage accounting spec §4a), before any LLM work. Inline, not a dependency, to name the provider.
     await enforce_llm_quota(getattr(current_user, "id", None), provider=provider)
     credential_runtime = _new_messages_credential_runtime(current_user, request)
+    resources = contextlib.AsyncExitStack()
+    resources.push_async_callback(credential_runtime.close)
     runtime_owned_by_stream = False
     try:
         credentials = await _resolve_messages_credentials(
@@ -2144,8 +2148,9 @@ async def _handle_messages(
                     provider=provider,
                     operation="messages.stream",
                 )
+                resources.push_async_callback(stream_iter.aclose)
                 # This path never reaches a ChatProvider, so it records through the provider recorder (ADR-075).
-                response = StreamingResponse(
+                response = _NativeMessagesResponse(
                     accounted_direct_stream(
                         provider,
                         payload,
@@ -2157,11 +2162,12 @@ async def _handle_messages(
                             ),
                             credential_runtime,
                             credentials,
+                            close_resources=resources.aclose,
                         ),
                         started,
                         credential_source=getattr(credentials, "credential_source", None),
                     ),
-                    media_type="text/event-stream",
+                    resources,
                 )
                 runtime_owned_by_stream = True
                 return response
@@ -2254,7 +2260,7 @@ async def _handle_messages(
         return converted_response
     finally:
         if not runtime_owned_by_stream:
-            await await_owned_worker(credential_runtime.close())
+            await await_owned_worker(resources.aclose())
 
 
 async def _handle_count_tokens(

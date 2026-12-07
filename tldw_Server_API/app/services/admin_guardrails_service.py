@@ -48,6 +48,7 @@ async def _verify_admin_reauth_token(
     *,
     actor: Any,
     admin_reauth_token: str,
+    conn: Any,
 ) -> bool:
     jwt_service = get_jwt_service()
     payload = await jwt_service.verify_token_async(admin_reauth_token, token_type="admin_reauth")
@@ -79,15 +80,22 @@ async def _verify_admin_reauth_token(
 
     blacklist = get_token_blacklist()
     actor_id = int(actor["id"]) if isinstance(actor, dict) else None
-    await blacklist.revoke_token(
+    # Recorded on the caller's connection: a second connection would wait out SQLite's busy timeout behind the
+    # caller's transaction and leave the token usable again (TASK-15682). Only the call that records it may pass.
+    first_use = await blacklist.use_once(
         jti=jti,
         expires_at=exp_dt,
         user_id=actor_id,
         token_type="admin_reauth",
         reason="admin_reauth_used",
         revoked_by=actor_id,
-        ip_address=None,
+        conn=conn,
     )
+    if not first_use:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin reauthentication failed",
+        )
     return True
 
 
@@ -153,6 +161,7 @@ async def verify_privileged_action(
             await _verify_admin_reauth_token(
                 actor=actor,
                 admin_reauth_token=normalized_reauth_token,
+                conn=db,
             )
         except HTTPException:
             raise
