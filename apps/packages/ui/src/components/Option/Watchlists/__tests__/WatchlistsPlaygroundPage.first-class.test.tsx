@@ -159,8 +159,21 @@ vi.mock("antd", async () => {
       </div>
     )
   }
+  const Popover = ({ open, onOpenChange, content, children }: any) => (
+    <div>
+      {React.isValidElement(children)
+        ? React.cloneElement(children as React.ReactElement<any>, {
+            onClick: (...args: any[]) => {
+              ;(children as any).props?.onClick?.(...args)
+              onOpenChange?.(!open)
+            }
+          })
+        : children}
+      {open ? <div>{content}</div> : null}
+    </div>
+  )
   const Tooltip = ({ children }: any) => <>{children}</>
-  return { ...actual, Alert, Button, Drawer, Input, Modal, Select, Switch, Tabs, Tooltip }
+  return { ...actual, Alert, Button, Drawer, Input, Modal, Popover, Select, Switch, Tabs, Tooltip }
 })
 
 vi.mock("@/components/Common/WorkspaceConnectionGate", () => ({
@@ -299,7 +312,7 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
   })
 
   it.each([
-    { primary: "items", secondary: "runs", tab: "Activity", content: "Runs tab" },
+    { primary: "sources", secondary: "runs", tab: "Activity", content: "Runs tab" },
     { primary: "sources", secondary: "jobs", tab: "Monitors", content: "Jobs tab" },
     { primary: "outputs", secondary: "templates", tab: "Templates", content: "Templates tab" }
   ] as const)("shows $tab beside $primary and opens it when a child view selects it", async ({ primary, secondary, content }) => {
@@ -323,8 +336,8 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
     expect(await screen.findByText(content)).toBeInTheDocument()
   })
 
-  it("exposes distinct canonical workflow controls while Watchlists Basics is active", async () => {
-    setViewport(420)
+  it("exposes distinct canonical workflow controls on desktop and keeps mobile navigation constrained during the tour", async () => {
+    setViewport(1024)
     mocks.state.activeTab = "overview"
     mocks.state.selectedWatchlistId = container.id
     useTutorialStore.getState().startTutorial("watchlists-basics")
@@ -332,9 +345,9 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
     const view = render(<WatchlistsPlaygroundPage />)
     const tutorial = getTutorialById("watchlists-basics")
     const expectations = [
-      { step: 1, label: "Feeds" },
-      { step: 2, label: "Monitors" },
-      { step: 3, label: "Updates" }
+      { step: 1, label: "Setup & Health" },
+      { step: 2, label: "Updates" },
+      { step: 3, label: "Reports" }
     ]
 
     const targets: Element[] = []
@@ -352,6 +365,12 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
     }
 
     expect(new Set(targets).size).toBe(3)
+
+    // On mobile viewports, active tutorial must not force the desktop tab strip.
+    view.unmount()
+    setViewport(420)
+    render(<WatchlistsPlaygroundPage />)
+    expect(await screen.findByTestId("watchlists-constrained-nav-trigger")).toBeInTheDocument()
   })
 
   it("loads Watchlists, selects the first container, and shows project metadata", async () => {
@@ -368,7 +387,7 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
     expect(screen.getByTestId("watchlists-tab-alerts")).toBeInTheDocument()
   })
 
-  it("leads Overview with identity and Latest, with project controls in the header", async () => {
+  it("leads Overview with identity and Latest, with compact health pill and project controls in the header", async () => {
     mocks.state.activeTab = "overview"
     mocks.state.selectedWatchlistId = container.id
     render(<WatchlistsPlaygroundPage />)
@@ -376,11 +395,13 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
     const identity = await screen.findByTestId("watchlists-container-shell")
     const latest = await screen.findByTestId("watchlists-overview-latest")
     expect(identity.compareDocumentPosition(latest) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    // Overview already reports health; a second summary would repeat it.
+    // Persistent full-width health bar is retired in favor of the compact workspace health pill.
     expect(screen.queryByTestId("watchlists-health-bar")).not.toBeInTheDocument()
+    expect(screen.getByTestId("watchlists-health-pill")).toBeInTheDocument()
 
     expect(screen.getByTestId("watchlists-create-container")).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Edit Watchlist" })).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("watchlists-more-actions"))
+    expect(screen.getByTestId("watchlists-edit-container")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Open Watchlists settings" })).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("watchlists-help-icon"))
@@ -452,7 +473,8 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
     mocks.state.selectedWatchlistId = container.id
     render(<WatchlistsPlaygroundPage />)
 
-    fireEvent.click(await screen.findByTestId("watchlists-edit-container"))
+    fireEvent.click(await screen.findByTestId("watchlists-more-actions"))
+    fireEvent.click(screen.getByTestId("watchlists-edit-container"))
     fireEvent.click(screen.getByTestId("watchlists-delete-container"))
     expect(mocks.deleteWatchlistMock).not.toHaveBeenCalled()
 

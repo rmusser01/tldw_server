@@ -174,8 +174,12 @@ history = await manager.get_history(
 
 ### Step 1: Create Evaluation Class
 
+Keep the judge template static and put formatted dataset values in `input_data`.
+The manager expands matching fields in the template once and preserves unknown fields.
+Use `BenchmarkInput.MODEL_RESPONSE` for a generated answer so identical text in a dataset row stays literal.
+
 ```python
-# In benchmark_utils.py or separate module
+from tldw_Server_API.app.core.Evaluations.benchmark_utils import BaseEvaluation, BenchmarkInput
 
 class DialogueEvaluation(BaseEvaluation):
     """Evaluation for dialogue quality."""
@@ -188,17 +192,17 @@ class DialogueEvaluation(BaseEvaluation):
     def format_for_custom_metric(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
         conversation = input_data.get("conversation", [])
 
-        evaluation_prompt = f"""
+        evaluation_prompt = """
         Evaluate this dialogue for:
         1. Coherence across turns
         2. Appropriate responses
         3. Context maintenance
 
         Dialogue:
-        {self._format_conversation(conversation)}
+        {conversation}
 
         Model Response:
-        {{response}}
+        {response}
 
         Score 0.0-1.0 with explanation.
         """
@@ -208,8 +212,8 @@ class DialogueEvaluation(BaseEvaluation):
             "description": self.description,
             "evaluation_prompt": evaluation_prompt,
             "input_data": {
-                "conversation": conversation,
-                "response": "{model_response}"
+                "conversation": self._format_conversation(conversation),
+                "response": BenchmarkInput.MODEL_RESPONSE
             },
             "scoring_criteria": {
                 "coherence": "Maintains context",
@@ -256,7 +260,7 @@ evaluation_params:
 
 from typing import List, Dict, Any
 import json
-from benchmark_utils import BaseEvaluation
+from tldw_Server_API.app.core.Evaluations.benchmark_utils import BaseEvaluation, BenchmarkInput
 
 class MathReasoningEvaluation(BaseEvaluation):
     """Evaluation for mathematical reasoning."""
@@ -269,18 +273,18 @@ class MathReasoningEvaluation(BaseEvaluation):
         solution_steps = input_data.get("solution_steps", [])
         final_answer = input_data.get("final_answer", "")
 
-        evaluation_prompt = f"""
+        evaluation_prompt = """
         Evaluate this mathematical solution:
 
         Problem: {problem}
 
         Expected Steps:
-        {chr(10).join(f"{i+1}. {step}" for i, step in enumerate(solution_steps))}
+        {steps}
 
         Expected Answer: {final_answer}
 
         Model Solution:
-        {{response}}
+        {response}
 
         Evaluate based on:
         1. Correct reasoning steps (40%)
@@ -294,7 +298,13 @@ class MathReasoningEvaluation(BaseEvaluation):
             "name": self.name,
             "description": self.description,
             "evaluation_prompt": evaluation_prompt,
-            "input_data": input_data,
+            "input_data": {
+                **input_data,
+                "problem": problem,
+                "final_answer": final_answer,
+                "steps": "\n".join(f"{i+1}. {step}" for i, step in enumerate(solution_steps)),
+                "response": BenchmarkInput.MODEL_RESPONSE,
+            },
             "scoring_criteria": {
                 "reasoning": "Logical step progression",
                 "accuracy": "Mathematical correctness",

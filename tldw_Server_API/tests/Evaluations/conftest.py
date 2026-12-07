@@ -521,6 +521,11 @@ def mock_embeddings(monkeypatch):
         mock_create_embedding
     )
 
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embeddings_batch",
+        lambda texts, config, model_id_override=None: [mock_create_embedding(text) for text in texts],
+    )
+
     return mock_create_embedding
 
 # ============================================================================

@@ -393,20 +393,20 @@ async def test_delayed_storage_failure_does_not_overwrite_newer_media_readiness(
     monkeypatch.setattr(jobs_worker, "_update_root_job", roots)
     with ChromaDBManager("43", config) as manager:
         _publish(manager, 2, ["newer"])
-    with pytest.raises(jobs_worker.EmbeddingsJobError, match="artifacts missing"):
-        await jobs_worker._handle_job(
-            {
-                "job_type": "embeddings_storage",
-                "owner_user_id": "43",
-                "payload": {
-                    "media_id": 1,
-                    "media_generation": 1,
-                    "root_job_uuid": "older",
-                    "embedding_provider": "openai",
-                    "embedding_model": "fixture",
-                },
-            }
-        )
+    job = {
+        "job_type": "embeddings_storage",
+        "owner_user_id": "43",
+        "payload": {
+            "media_id": 1,
+            "media_generation": 1,
+            "root_job_uuid": "older",
+            "embedding_provider": "openai",
+            "embedding_model": "fixture",
+        },
+    }
+    with pytest.raises(jobs_worker.EmbeddingsJobError, match="artifacts missing") as exc_info:
+        await jobs_worker._handle_job(job)
+    jobs_worker._publish_terminal_failure(job, exc_info.value)
     assert roots.call_args.kwargs["status"] == "failed"  # nosec B101
     mark_error.assert_not_called()
 
@@ -636,22 +636,22 @@ async def test_journal_or_parse_failure_in_error_projection_still_dlqs_and_prese
     assert "artifacts missing" in dlq_entries[0][1]["error"]  # nosec B101
     assert roots.call_args.kwargs["status"] == "failed"  # nosec B101
 
-    # 2. Jobs worker must re-raise the original EmbeddingsJobError even if journal or generation parsing fails.
+    # 2. Jobs worker must re-raise the original EmbeddingsJobError and tolerate journal or generation parsing failures.
     for media_generation in (1, "not-an-integer"):
-        with pytest.raises(jobs_worker.EmbeddingsJobError, match="artifacts missing"):
-            await jobs_worker._handle_job(
-                {
-                    "job_type": "embeddings_storage",
-                    "owner_user_id": "43",
-                    "payload": {
-                        "media_id": 1,
-                        "media_generation": media_generation,
-                        "root_job_uuid": "jobs-fail",
-                        "embedding_provider": "openai",
-                        "embedding_model": "fixture",
-                    },
-                }
-            )
+        job = {
+            "job_type": "embeddings_storage",
+            "owner_user_id": "43",
+            "payload": {
+                "media_id": 1,
+                "media_generation": media_generation,
+                "root_job_uuid": "jobs-fail",
+                "embedding_provider": "openai",
+                "embedding_model": "fixture",
+            },
+        }
+        with pytest.raises(jobs_worker.EmbeddingsJobError, match="artifacts missing") as exc_info:
+            await jobs_worker._handle_job(job)
+        jobs_worker._publish_terminal_failure(job, exc_info.value)
 
 
 @pytest.mark.asyncio
@@ -710,34 +710,34 @@ async def test_older_preupgrade_failure_does_not_overwrite_newer_preupgrade_publ
     mark_error = Mock()
     monkeypatch.setattr(jobs_worker, "_mark_media_embeddings_error_safely", mark_error)
     monkeypatch.setattr(jobs_worker, "_update_root_job", Mock())
-    with pytest.raises(jobs_worker.EmbeddingsJobError, match="artifacts missing"):
-        await jobs_worker._handle_job(
-            {
-                "job_type": "embeddings_storage",
-                "owner_user_id": "43",
-                "payload": {
-                    "media_id": 1,
-                    "root_job_uuid": roots["older"],
-                    "embedding_provider": "openai",
-                    "embedding_model": "fixture",
-                },
-            }
-        )
+    older_job = {
+        "job_type": "embeddings_storage",
+        "owner_user_id": "43",
+        "payload": {
+            "media_id": 1,
+            "root_job_uuid": roots["older"],
+            "embedding_provider": "openai",
+            "embedding_model": "fixture",
+        },
+    }
+    with pytest.raises(jobs_worker.EmbeddingsJobError, match="artifacts missing") as exc_info:
+        await jobs_worker._handle_job(older_job)
+    jobs_worker._publish_terminal_failure(older_job, exc_info.value)
     mark_error.assert_not_called()
 
     # A newer registered pre-upgrade failure after the older publication still marks error.
     if registered:
-        with pytest.raises(jobs_worker.EmbeddingsJobError, match="artifacts missing"):
-            await jobs_worker._handle_job(
-                {
-                    "job_type": "embeddings_storage",
-                    "owner_user_id": "43",
-                    "payload": {
-                        "media_id": 1,
-                        "root_job_uuid": roots["newest"],
-                        "embedding_provider": "openai",
-                        "embedding_model": "fixture",
-                    },
-                }
-            )
+        newest_job = {
+            "job_type": "embeddings_storage",
+            "owner_user_id": "43",
+            "payload": {
+                "media_id": 1,
+                "root_job_uuid": roots["newest"],
+                "embedding_provider": "openai",
+                "embedding_model": "fixture",
+            },
+        }
+        with pytest.raises(jobs_worker.EmbeddingsJobError, match="artifacts missing") as exc_info:
+            await jobs_worker._handle_job(newest_job)
+        jobs_worker._publish_terminal_failure(newest_job, exc_info.value)
         mark_error.assert_called_once()

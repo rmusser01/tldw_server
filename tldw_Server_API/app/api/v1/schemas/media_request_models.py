@@ -567,6 +567,21 @@ class IngestWebContentRequest(BaseModel):
     score_threshold: Optional[float] = None
 
     @model_validator(mode="after")
+    def validate_analysis_stages(self) -> "IngestWebContentRequest":
+        """Reject unimplemented or disabled analysis stages before fetching a page."""
+        if self.perform_translation:
+            raise ValueError("perform_translation is unsupported for web ingestion")
+        if self.perform_confabulation_check_of_analysis:
+            raise ValueError("perform_confabulation_check_of_analysis is unsupported for web ingestion")
+        if self.perform_rolling_summarization:
+            if not self.perform_analysis:
+                raise ValueError("perform_rolling_summarization requires perform_analysis")
+            direct = self.scrape_method in {ScrapeMethod.INDIVIDUAL, ScrapeMethod.SITEMAP}
+            if (direct or self.api_name) and (self.api_name or "").strip().lower() in {"", "none"}:
+                raise ValueError("perform_rolling_summarization requires an analysis provider in api_name")
+        return self
+
+    @model_validator(mode="after")
     def validate_credential_free_profile(self) -> "IngestWebContentRequest":
         """Reject options incompatible with a public, nonpersisting preview."""
         if not self.credential_free:

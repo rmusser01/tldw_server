@@ -43,6 +43,29 @@ class TaskStore:
     _EVENT_JSON_FIELDS = ("old_value_json", "new_value_json")
     _CHECKLIST_DISCOVERY_MARKER_PATTERNS = ("%[ ]%", "%[x]%", "%[X]%")
     _CHECKLIST_DISCOVERY_BULLET_PATTERNS = ("%-%", "%*%", "%+%")
+    _DISCOVERY_FROM = """
+        FROM notes n
+        LEFT JOIN note_task_reconciliation_state r
+          ON r.owner_user_id = n.client_id AND r.dataset_id = ? AND r.note_id = n.id
+        WHERE n.client_id = ? AND n.deleted = ?
+          AND (r.note_id IS NULL OR r.note_version < n.version)
+          AND (
+              ((n.content LIKE ? OR n.content LIKE ? OR n.content LIKE ?)
+               AND (n.content LIKE ? OR n.content LIKE ? OR n.content LIKE ?))
+              OR 'live' IN (
+                  SELECT t.projection_status FROM note_tasks t
+                   WHERE t.owner_user_id = n.client_id AND t.dataset_id = ? AND t.note_id = n.id
+                     AND t.deleted = ?
+              )
+          )
+    """
+    _PROJECTION_FIELDS = (
+        "owner_user_id", "dataset_id", "task_id", "note_id", "note_version",
+        "line_number", "start_offset", "end_offset", "normalized_text_hash", "occurrence_index",
+        "block_fingerprint", "raw_line", "has_child_content", "projection_status", "updated_at",
+    )
+    # Distinct labels preserve both native row types even when task and locator field names overlap.
+    _JOINED_PROJECTION_COLUMNS = ", ".join(f"p.{field} AS locator_{field}" for field in _PROJECTION_FIELDS)
     _TASK_STATUSES = {"open", "done"}
     _PROJECTION_STATUSES = {"live", "unlinked", "deleted", "ambiguous"}
     _PROJECTION_DRIFT_REASONS = {
@@ -533,14 +556,16 @@ class TaskStore:
             read_conn: TaskConnection | None,
         ) -> list[dict[str, dict[str, Any]]]:
             cursor = self._read(
-                """
-                SELECT *
-                  FROM note_tasks
-                 WHERE owner_user_id = ? AND dataset_id = ? AND note_id = ?
-                   AND deleted = ? AND projection_status = ?
-                 ORDER BY created_at ASC, id ASC
-                """,
-                (owner, dataset, note_id, self._deleted_value(False), "live"),
+                f"""
+                SELECT t.*, {self._JOINED_PROJECTION_COLUMNS}
+                  FROM note_tasks t
+                  LEFT JOIN task_note_projections p
+                    ON p.owner_user_id = t.owner_user_id AND p.dataset_id = t.dataset_id AND p.task_id = t.id
+                 WHERE t.owner_user_id = ? AND t.dataset_id = ? AND t.note_id = ?
+                   AND t.deleted = ? AND t.projection_status = 'live'
+                 ORDER BY t.created_at ASC, t.id ASC
+                """,  # nosec B608 - Only fixed column names are interpolated.
+                (owner, dataset, note_id, self._deleted_value(False)),
                 conn=read_conn,
             )
             projected_tasks: list[dict[str, dict[str, Any]]] = []
@@ -548,27 +573,12 @@ class TaskStore:
                 task = self._decode_task_row(row)
                 if task is None:
                     continue
-                projection_state, projection = self._resolve_projection_state(
-                    task,
-                    task["id"],
-                    owner_user_id=owner,
-                    dataset_id=dataset,
-                    conn=read_conn,
+                locator = {field: task.pop(f"locator_{field}") for field in self._PROJECTION_FIELDS}
+                projection = self._require_live_projection_row(
+                    task["id"], locator if locator["task_id"] is not None else None
                 )
-                if projection_state != "live":
-                    raise ConflictError(
-                        f"Task projection is {projection_state} for live task '{task['id']}'.",
-                        entity="tasks",
-                        entity_id=task["id"],
-                    )  # noqa: TRY003
-                projected_tasks.append(
-                    {
-                        "task": task,
-                        "projection": self._require_live_projection_row(
-                            task["id"], projection
-                        ),
-                    }
-                )
+                self._validate_projection_pair(task, projection)
+                projected_tasks.append({"task": task, "projection": projection})
             return projected_tasks
 
         return self._with_scoped_read(
@@ -651,9 +661,15 @@ class TaskStore:
             dataset_id=dataset_id,
             conn=conn,
         )
+        if projection is not None:
+            self._validate_projection_pair(task, projection)
+        return task["projection_status"], projection
+
+    @staticmethod
+    def _validate_projection_pair(task: dict[str, Any], projection: dict[str, Any]) -> None:
+        """Reject divergent status or parent-note identity in a scoped task/locator pair."""
+        task_id = task["id"]
         task_status = task["projection_status"]
-        if projection is None:
-            return task_status, None
         projection_status = projection["projection_status"]
         if task_status != projection_status:
             raise ConflictError(
@@ -673,7 +689,6 @@ class TaskStore:
                 entity="tasks",
                 entity_id=task_id,
             )  # noqa: TRY003
-        return task_status, projection
 
     @staticmethod
     def _sync_task_materialization_checkpoint(_stage: str) -> None:
@@ -3685,6 +3700,14 @@ class TaskStore:
 
         return self._with_transaction(_execute_cas, conn)
 
+    def _discovery_params(self, owner: str, dataset: str) -> tuple[Any, ...]:
+        active = self._deleted_value(False)
+        return (
+            dataset, owner, active,
+            *self._CHECKLIST_DISCOVERY_MARKER_PATTERNS, *self._CHECKLIST_DISCOVERY_BULLET_PATTERNS,
+            dataset, active,
+        )
+
     def candidate_notes_for_task_discovery(
         self,
         *,
@@ -3692,42 +3715,14 @@ class TaskStore:
         dataset_id: str,
         limit: int = 100,
     ) -> list[dict[str, Any]]:
-        """Return checklist-bearing notes whose task reconciliation is stale or missing."""
+        """Return stale active notes with possible checkboxes or live tasks to reconcile."""
         owner, dataset = self._scope(owner_user_id, dataset_id)
 
         def _read_candidates(read_conn: TaskConnection | None) -> list[dict[str, Any]]:
             cursor = self._read(
-                """
-                SELECT n.id, n.title, n.version, n.last_modified
-                  FROM notes n
-                  LEFT JOIN note_task_reconciliation_state r
-                    ON r.owner_user_id = n.client_id AND r.dataset_id = ? AND r.note_id = n.id
-                 WHERE n.client_id = ? AND n.deleted = ?
-                   AND (
-                        n.content LIKE ?
-                     OR n.content LIKE ?
-                     OR n.content LIKE ?
-                   )
-                   AND (
-                        n.content LIKE ?
-                     OR n.content LIKE ?
-                     OR n.content LIKE ?
-                   )
-                   AND (
-                        r.note_id IS NULL
-                     OR r.note_version < n.version
-                   )
-                 ORDER BY n.last_modified DESC, n.id ASC
-                 LIMIT ?
-                """,
-                (
-                    dataset,
-                    owner,
-                    self._deleted_value(False),
-                    *self._CHECKLIST_DISCOVERY_MARKER_PATTERNS,
-                    *self._CHECKLIST_DISCOVERY_BULLET_PATTERNS,
-                    self._clamp_limit(limit),
-                ),
+                "SELECT n.id, n.title, n.version, n.last_modified " + self._DISCOVERY_FROM
+                + " ORDER BY n.last_modified DESC, n.id ASC LIMIT ?",
+                (*self._discovery_params(owner, dataset), self._clamp_limit(limit)),
                 conn=read_conn,
             )
             return [dict(row) for row in cursor.fetchall()]
@@ -3745,39 +3740,14 @@ class TaskStore:
         dataset_id: str,
         note_id: str | None = None,
     ) -> int:
-        """Count checklist-bearing notes whose task reconciliation is stale or missing."""
+        """Count the same stale active notes the bounded discovery pass can select."""
         owner, dataset = self._scope(owner_user_id, dataset_id)
-        params: list[Any] = [
-            dataset,
-            owner,
-            self._deleted_value(False),
-            *self._CHECKLIST_DISCOVERY_MARKER_PATTERNS,
-            *self._CHECKLIST_DISCOVERY_BULLET_PATTERNS,
-        ]
-        sql_query = """
-            SELECT COUNT(*) AS stale_count
-              FROM notes n
-              LEFT JOIN note_task_reconciliation_state r
-                ON r.owner_user_id = n.client_id AND r.dataset_id = ? AND r.note_id = n.id
-             WHERE n.client_id = ? AND n.deleted = ?
-               AND (
-                    n.content LIKE ?
-                 OR n.content LIKE ?
-                 OR n.content LIKE ?
-               )
-               AND (
-                    n.content LIKE ?
-                 OR n.content LIKE ?
-                 OR n.content LIKE ?
-               )
-               AND (
-                    r.note_id IS NULL
-                 OR r.note_version < n.version
-               )
-        """
+        params = self._discovery_params(owner, dataset)
+        sql_query = "SELECT COUNT(*) AS stale_count " + self._DISCOVERY_FROM
         if note_id is not None:
             sql_query += " AND n.id = ?"
-            params.append(note_id)
+            params += (note_id,)
+
         def _read_count(read_conn: TaskConnection | None) -> int:
             cursor = self._read(sql_query, tuple(params), conn=read_conn)
             row = cursor.fetchone()
