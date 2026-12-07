@@ -1,4 +1,4 @@
-# ADR-097: WebUI `/chat` 3-Zone Workbench Consolidation, `Casual / Pro` Retirement, Route Boundaries, and Offline Self-Hosted Shell
+# ADR-151: WebUI `/chat` 3-Zone Workbench Consolidation, `Casual / Pro` Retirement, Route Boundaries, and Offline Self-Hosted Shell
 
 **Status:** Accepted
 **Date:** 2026-12-04

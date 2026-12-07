@@ -369,7 +369,7 @@ export const ROUTE_METADATA = [
     availability: webAndExtension,
     nav: "hidden",
     requiresBackend: true,
-    rationale: "Consolidated into unified /chat workspace-bound workbench (ADR-097 / Horizon 3)."
+    rationale: "Consolidated into unified /chat workspace-bound workbench (ADR-151 / Horizon 3)."
   }),
   defineRoute({
     path: "/knowledge",
@@ -1558,7 +1558,7 @@ export const ROUTE_METADATA = [
     surface: "redirect",
     nav: "hidden",
     requiresH1: false,
-    h1ExceptionReason: "Redirect route consolidated into /chat?mode=agent (ADR-097 / Horizon 3).",
+    h1ExceptionReason: "Redirect route consolidated into /chat?mode=agent (ADR-151 / Horizon 3).",
     rationale: "Consolidated WebUI agent chat route redirecting to /chat?mode=agent."
   }),
   defineRoute({

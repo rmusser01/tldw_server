@@ -47,7 +47,7 @@ export type PlaygroundWorkbenchSlotProps = {
 };
 
 /**
- * Zone 4 single mutually-exclusive right workbench dock (ADR-097).
+ * Zone 4 single mutually-exclusive right workbench dock (ADR-151).
  * Replaces separate left/right rails and sibling desktop/mobile Artifacts panes
  * with one coherent panel closed by default (`activeTab === null`).
  */

@@ -5,7 +5,7 @@
 **Backfilled from:** not backfilled
 **Decision owner:** Repository owner (approved in Horizon 2 implementation plan review)
 **Related task:** [TASK-16002](../../backlog/tasks/task-16002%20-%20Horizon-2.0-Draft-ADR-139-and-consolidated-Horizon-2-WebUI-chat-design-spec.md)
-**Related spec/plan:** [Docs/Design/2026-12-05-chat-horizon-2-knowledge-canvas-multimodal-spec.md](../Design/2026-12-05-chat-horizon-2-knowledge-canvas-multimodal-spec.md), [ADR-097](097-webui-chat-workbench-consolidation-and-offline-shell.md)
+**Related spec/plan:** [Docs/Design/2026-12-05-chat-horizon-2-knowledge-canvas-multimodal-spec.md](../Design/2026-12-05-chat-horizon-2-knowledge-canvas-multimodal-spec.md), [ADR-151](151-webui-chat-workbench-consolidation-and-offline-shell.md)
 
 ## Decision
 
@@ -13,7 +13,7 @@ WebUI `/chat` Horizon 2 establishes three durable cross-boundary contracts witho
 
 ## Context
 
-Horizon 2 brings knowledge workflows (`X01–X08`, `X10`, `B07`), Canvas revision editing (`R06–R09`), multi-attachment staging (`M01–M03`), voice continuity (`M06–M09`, `D6`), and semantic trace debugging (`D04–D06`) into the 3-Zone Adaptive Workbench established by [ADR-097](097-webui-chat-workbench-consolidation-and-offline-shell.md).
+Horizon 2 brings knowledge workflows (`X01–X08`, `X10`, `B07`), Canvas revision editing (`R06–R09`), multi-attachment staging (`M01–M03`), voice continuity (`M06–M09`, `D6`), and semantic trace debugging (`D04–D06`) into the 3-Zone Adaptive Workbench established by [ADR-151](151-webui-chat-workbench-consolidation-and-offline-shell.md).
 
 Inspecting the repository revealed three structural constraints:
 1. `ChaChaNotes_DB` carries strict schema-version lock tests at `v85` (SQLite) and `v90` (PostgreSQL) plus an independent `ADR-050` H2 `v68` reconciliation track. Introducing new Canvas, annotation, or trace SQLite+PostgreSQL+RLS tables inside a UI-driven Horizon 2 milestone would couple user-facing workbench ergonomics to high-risk dual-DB migrations.
@@ -39,5 +39,5 @@ Inspecting the repository revealed three structural constraints:
 
 ## Follow-up
 
-- Implement Horizon 2 slices `TASK-16003`–`TASK-16008` governed by this ADR and [ADR-097](097-webui-chat-workbench-consolidation-and-offline-shell.md).
+- Implement Horizon 2 slices `TASK-16003`–`TASK-16008` governed by this ADR and [ADR-151](151-webui-chat-workbench-consolidation-and-offline-shell.md).
 - Track server-synced Canvas/Archive durability, `ADR-050` H2 public native Fork HTTP routes + `v68` schema reconciliation, `M04–M05` chat video, and `M10` speculative voice in dedicated backend-led follow-up tasks.

@@ -61,6 +61,16 @@ legacy wrapper. The runner executes these connection settings outside its
 transaction. Other setting spellings in the body fail instead of being silently
 ignored. These scripts are intended to run through `DatabaseMigrator`.
 
+## SQLite AuthNZ version history
+
+Each forward callback and its `schema_migrations` row commit together. Interrupted upgrades can resume after the last committed version. The SQLite writer rechecks the ledger before invoking a callback, including when two processes start against the same new file. The managed connection defers legacy callback commits, including an implicit commit made by Python's `executescript`. Direct calls to the historical callback functions retain their standalone commit behavior.
+
+The registered table rebuilds that require foreign keys disabled declare this on the migration. The runner changes the connection setting before its transaction and restores the previous setting afterward. The standalone v82, v85 and v87 callbacks also manage this setting when called outside an active transaction. Use the registered runner for the v91 and v92 profile rebuilds.
+
+The AuthNZ CLI takes the same migration lock for upgrades and rollbacks. It checks every recorded version above the requested rollback target before applying a down callback. A missing rollback or an unknown recorded version stops the operation with its schema and history intact. Supported rollbacks commit their callbacks and marker removals as one transaction. The intentionally retained billing tables have explicit no-op rollback callbacks.
+
+An older build may already have committed part of a step without recording its version. The ledger cannot distinguish that state from a pending migration. Before resuming such a database, preserve a backup and compare the affected schema and data against the migration. Restore a known-good snapshot or perform a documented, verified repair when the data is ambiguous. The runner treats unrecorded versions as pending.
+
 ## SQLite permissions and failed-upgrade recovery
 
 Migration snapshots live in `backups/` beside the source SQLite file. Each
@@ -169,10 +179,12 @@ only when a caller explicitly allows it during Redis setup.
 
 The Redis lease lasts five minutes and renews at one-third of that interval
 while schema work runs. The runners confirm the owning token before each
-version and before recording success. A failed renewal, expired key, or
-replacement token makes the current run fail. Check the database's version
-and migration history before retrying. Earlier committed versions and any
-writes explicitly committed by a legacy migration callback can remain.
+version and before committing the recorded result. A failed renewal, expired
+key, or replacement token rolls back the in-flight SQLite step and makes the
+current run fail. Check the database's version and migration history before
+retrying. Earlier committed versions remain; only databases interrupted on an
+older build before managed callback transactions can contain partial writes
+committed by a legacy migration callback without a recorded version.
 
 ## Temporary document upload handoffs
 
