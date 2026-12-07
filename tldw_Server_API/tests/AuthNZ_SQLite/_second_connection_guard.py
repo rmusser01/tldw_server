@@ -81,7 +81,10 @@ def holds_write_transaction() -> bool:
     """Whether the current task holds a pool write transaction (always False where nothing is recorded).
 
     For stubs of mail and provider calls, instead of timing them. A commit made inside the transaction is not
-    seen, so this can only be stricter than the real lock.
+    seen, so there it can only be stricter than the real lock. Blind spot: it knows only holders opened by
+    ``pool.transaction()``. It does not see the implicit transaction a deferred-mode ``pool.acquire()`` connection
+    keeps after a write, nor ``conn.transaction()`` on an acquired connection (the patched ``transaction`` records
+    it as a second-connection write, but sets no holder).
     """
     return _live_holder() is not None
 

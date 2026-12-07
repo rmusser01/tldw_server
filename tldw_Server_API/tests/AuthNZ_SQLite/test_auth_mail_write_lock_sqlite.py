@@ -58,6 +58,7 @@ async def test_forgot_password_mails_after_the_token_is_committed(
     await account_lock.set_lock(ctx.bob_id)
     locked = ctx.client.post(FORGOT, json={"email": "bob@example.com"})
     assert (locked.status_code, locked.json()) == (200, FORGOT_ANSWER)
+    assert await _reset_tokens(ctx.bob_id) == 0
     assert (reset_mails, unlock_mails) == ([(False, 2)], [False])
 
 

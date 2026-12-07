@@ -20,6 +20,7 @@ from urllib.parse import urlsplit, urlunsplit
 #
 # 3rd-party imports
 import asyncpg
+import jinja2
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.security import OAuth2PasswordRequestForm
@@ -341,15 +342,16 @@ def _get_email_service():
 
 
 async def _forgot_password_mail_after_commit(send: Callable[[], Awaitable[Any]], *, user_id: Any) -> None:
-    """Run ``send`` once the request transaction commits (now, without one); a failure is logged, never raised.
+    """Run ``send`` once the request transaction commits (now, without one).
 
+    A non-critical failure (``_AUTH_NONCRITICAL_EXCEPTIONS`` or a template error) is logged, never raised:
     forgot-password answers the same message whether the mail went out or not.
     """
 
     async def _send() -> None:
         try:
             await send()
-        except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
+        except (*_AUTH_NONCRITICAL_EXCEPTIONS, jinja2.TemplateError) as exc:
             logger.error("Forgot-password mail not sent for user {}: {}", user_id, type(exc).__name__)
 
     if not defer_until_after_commit(_send):
