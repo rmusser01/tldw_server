@@ -746,6 +746,12 @@ Note: world book names are unique; renaming to an existing name returns `409`.
 - `DELETE /api/v1/characters/world-books/entries/{entry_id}`
 - `POST /api/v1/characters/world-books/entries/bulk`
 
+A bulk entry request counts each distinct ID once. Missing entries, entries outside the owner’s live books, and IDs rejected by a row constraint appear in `failed_ids` in first-requested order. An unexpected storage error rolls back the whole request. Use `priority` with `set_priority`. Priorities are clamped to 0–100.
+
+### Import a World Book
+
+`POST /api/v1/characters/world-books/import` accepts `world_book`, `entries`, and optional `merge_on_conflict`. The header and all entries commit together. A failed import leaves the previous contents intact. When merging is enabled, `merged` is true only if the request appended to an existing active book with that name.
+
 ### Attach to Character
 
 - `POST /api/v1/characters/{character_id}/world-books` (attach)

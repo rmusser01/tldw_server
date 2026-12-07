@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import base64
+from builtins import anext
+from collections.abc import AsyncIterator
 import hashlib
 import hmac
 import json
@@ -12,14 +14,16 @@ import time
 from typing import Any
 from urllib.parse import quote
 
+import anyio
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Response, status
 from fastapi.responses import StreamingResponse
 from loguru import logger
+from starlette.types import Receive, Scope, Send
 
-from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
-from tldw_Server_API.app.core.Storage.storage_interface import StorageError
 import tldw_Server_API.app.core.Storage as _Storage
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
+from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+from tldw_Server_API.app.core.Storage.storage_interface import StorageBackend, StorageError
 
 router = APIRouter(tags=["Media Files"])
 
@@ -217,6 +221,126 @@ def _parse_range_header(range_header: str, file_size: int) -> tuple[int, int] | 
         return None
 
 
+class _OpenedFileResponse(StreamingResponse):
+    """Own the opened representation until ASGI finishes sending or disconnects."""
+
+    def __init__(self, stream: AsyncIterator[bytes], first: bytes | None, **kwargs: Any) -> None:
+        self.stream = stream
+
+        async def body() -> AsyncIterator[bytes]:
+            if first is not None:
+                yield first
+                async for chunk in stream:
+                    yield chunk
+
+        super().__init__(body(), **kwargs)
+
+    @staticmethod
+    async def _close(stream: AsyncIterator[bytes]) -> None:
+        close = getattr(stream, "aclose", None)
+        if close is not None:
+            with anyio.CancelScope(shield=True):
+                await close()
+
+    @classmethod
+    async def open(cls, stream: AsyncIterator[bytes], **kwargs: Any) -> _OpenedFileResponse:
+        # Before publishing headers acquire the exact iterator that will serve the body.
+        try:
+            first = await anext(stream, None)
+            return cls(stream, first, **kwargs)
+        except BaseException:
+            await cls._close(stream)
+            raise
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._close(self.stream)
+
+
+async def _file_response(
+    db: Any, media_id: int, file_type: str, *, head: bool = False,
+    range_header: str | None = None, if_none_match: str | None = None,
+) -> Response:
+    record = db.get_media_file(media_id, file_type)
+    if not record:
+        detail = "File not found" if head else f"No {file_type} file available for this media item"
+        raise HTTPException(404, detail)
+    storage = _Storage.get_storage_backend()
+    for attempt in range(2):
+        path = record.get("storage_path")
+        if not path:
+            if head:
+                raise HTTPException(404, "File record corrupted")
+            logger.error("File record has empty storage path")
+            raise HTTPException(500, "File record is corrupted")
+        try:
+            exists = await storage.exists(path)
+        except StorageError as exc:
+            logger.error("Storage error checking file existence")
+            raise HTTPException(500, "Storage error" if head else "Error accessing file storage") from exc
+        try:
+            if not exists:
+                raise FileNotFoundError(path)
+            mime = record.get("mime_type") or "application/octet-stream"
+            filename = record.get("original_filename") or f"file_{media_id}"
+            is_inline_mime = (
+                mime == "application/pdf"
+                or mime.startswith("audio/")
+                or mime.startswith("video/")
+            )
+            disposition = "inline" if head or is_inline_mime else "attachment"
+            headers = {
+                "Content-Disposition": _build_content_disposition(disposition, filename),
+                "Cache-Control": "private, max-age=3600",
+                "Accept-Ranges": "bytes",
+            }
+            if checksum := record.get("checksum"):
+                headers["ETag"] = f'"{checksum}"'
+                if if_none_match and if_none_match.strip().strip('"') == checksum:
+                    return Response(status_code=304, headers={"ETag": headers["ETag"]})
+            size = record.get("file_size")
+            if head or size is None:
+                size = await storage.get_size(path)
+            headers["Content-Length"] = str(size)
+            if head:
+                headers["Content-Type"] = mime
+                return Response(headers=headers)
+            headers["X-Content-Type-Options"] = "nosniff"
+            status_code = 200
+            if range_header:
+                extent = _parse_range_header(range_header, size)
+                if extent is None:
+                    return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+                start, end = extent
+                length = end - start + 1
+                headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+                headers["Content-Length"] = str(length)
+                # Third-party backends implementing only the old stream contract
+                # retain its sequential fallback.
+                read_range = getattr(type(storage), "retrieve_range", StorageBackend.retrieve_range)
+                stream = read_range(storage, path, start, length)
+                status_code = 206
+            else:
+                stream = storage.retrieve_stream(path)
+            return await _OpenedFileResponse.open(stream, status_code=status_code, media_type=mime, headers=headers)
+        except FileNotFoundError:
+            if not attempt:
+                latest = db.get_media_file(media_id, file_type)
+                if latest and latest.get("storage_path") != path:
+                    record = latest
+                    continue
+            break
+        except StorageError as exc:
+            logger.warning("Storage failed for media_id={} ({})", media_id, type(exc).__name__)
+            raise HTTPException(500, "Storage error" if head else "Error retrieving file from storage") from exc
+        except Exception as exc:
+            logger.error("Could not open file for media_id={} ({})", media_id, type(exc).__name__)
+            raise HTTPException(500, "Unexpected error streaming file") from exc
+    raise HTTPException(404, "File not found on storage")
+
+
 @router.get(
     "/{media_id:int}/file",
     status_code=status.HTTP_200_OK,
@@ -282,212 +406,7 @@ async def get_media_file(
             detail="Media not found or is inactive/trashed",
         )
 
-    # 2. Get file record from database
-    file_record = db.get_media_file(media_id, file_type)
-    if not file_record:
-        logger.debug(
-            "No {} file record found for media_id={}",
-            file_type,
-            media_id,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"No {file_type} file available for this media item",
-        )
-
-    storage_path = file_record.get("storage_path")
-    if not storage_path:
-        logger.error("File record has empty storage path")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="File record is corrupted",
-        )
-
-    # 3. Verify file exists on storage
-    storage = _Storage.get_storage_backend()
-    try:
-        file_exists = await storage.exists(storage_path)
-        if not file_exists:
-            logger.error(
-                "File missing from storage: {} (media_id={}, file_type={})",
-                storage_path,
-                media_id,
-                file_type,
-            )
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="File not found on storage (may have been deleted)",
-            )
-    except StorageError as e:
-        logger.error("Storage error checking file existence")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Error accessing file storage",
-        ) from e
-
-    # 4. Stream the file
-    try:
-        # Determine content type and file metadata
-        mime_type = file_record.get("mime_type") or "application/octet-stream"
-        original_filename = file_record.get("original_filename") or f"file_{media_id}"
-        file_size = file_record.get("file_size") or 0
-        checksum = file_record.get("checksum")
-
-        # Build ETag from checksum if available
-        etag = f'"{checksum}"' if checksum else None
-
-        # Handle ETag-based caching (If-None-Match)
-        if etag and if_none_match:
-            # Strip quotes and compare
-            client_etag = if_none_match.strip().strip('"')
-            if client_etag == checksum:
-                logger.debug(f"ETag match for media_id={media_id}, returning 304")
-                return Response(
-                    status_code=status.HTTP_304_NOT_MODIFIED,
-                    headers={"ETag": etag},
-                )
-
-        # Determine Content-Disposition: inline for PDFs and playable audio/video, attachment for others
-        is_inline_mime = (
-            mime_type == "application/pdf"
-            or mime_type.startswith("audio/")
-            or mime_type.startswith("video/")
-        )
-        disposition_type = "inline" if is_inline_mime else "attachment"
-        disposition = _build_content_disposition(disposition_type, original_filename)
-
-        # Build base headers
-        headers = {
-            "Content-Disposition": disposition,
-            "Cache-Control": "private, max-age=3600",
-            "X-Content-Type-Options": "nosniff",
-            "Accept-Ranges": "bytes",
-        }
-        if etag:
-            headers["ETag"] = etag
-
-        # Handle Range requests
-        if range_header and file_size:
-            range_result = _parse_range_header(range_header, file_size)
-
-            if range_result is None:
-                # Invalid range - return 416 Range Not Satisfiable
-                logger.debug(f"Invalid range request for media_id={media_id}: {range_header}")
-                return Response(
-                    status_code=status.HTTP_416_REQUESTED_RANGE_NOT_SATISFIABLE,
-                    headers={"Content-Range": f"bytes */{file_size}"},
-                )
-
-            start, end = range_result
-            content_length = end - start + 1
-
-            logger.info(
-                "Streaming partial file: {} (bytes {}-{}/{}) for media_id={}",
-                storage_path,
-                start,
-                end,
-                file_size,
-                media_id,
-            )
-
-            # Stream partial content (use direct seek when storage supports it)
-            async def partial_iterator():
-                range_streamer = getattr(storage, "retrieve_range_stream", None)
-                if callable(range_streamer):
-                    async for chunk in range_streamer(storage_path, start, end):
-                        yield chunk
-                    return
-
-                bytes_sent = 0
-                target_bytes = content_length
-                current_pos = 0
-
-                async for chunk in storage.retrieve_stream(storage_path):
-                    chunk_len = len(chunk)
-
-                    # Skip chunks before start position
-                    if current_pos + chunk_len <= start:
-                        current_pos += chunk_len
-                        continue
-
-                    # Calculate slice within this chunk
-                    chunk_start = max(0, start - current_pos)
-                    chunk_end = min(chunk_len, end - current_pos + 1)
-
-                    if chunk_start < chunk_end:
-                        yield chunk[chunk_start:chunk_end]
-                        bytes_sent += chunk_end - chunk_start
-
-                    current_pos += chunk_len
-
-                    # Stop if we've sent enough bytes
-                    if bytes_sent >= target_bytes:
-                        break
-
-            headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
-            headers["Content-Length"] = str(content_length)
-
-            return StreamingResponse(
-                partial_iterator(),
-                status_code=status.HTTP_206_PARTIAL_CONTENT,
-                media_type=mime_type,
-                headers=headers,
-            )
-
-        # Full file response
-        logger.info(
-            "Streaming file: {} ({} bytes, {}) for media_id={}",
-            storage_path,
-            file_record.get("file_size", "?"),
-            mime_type,
-            media_id,
-        )
-
-        async def file_iterator():
-            async for chunk in storage.retrieve_stream(storage_path):
-                yield chunk
-
-        if file_size:
-            headers["Content-Length"] = str(file_size)
-
-        return StreamingResponse(
-            file_iterator(),
-            media_type=mime_type,
-            headers=headers,
-        )
-
-    except FileNotFoundError:
-        logger.error(
-            "File not found during retrieval: {} (media_id={})",
-            storage_path,
-            media_id,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="File not found on storage",
-        ) from None
-    except StorageError as e:
-        logger.error(
-            "Storage error retrieving file {}: {}",
-            storage_path,
-            e,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Error retrieving file from storage",
-        ) from e
-    except Exception as e:
-        logger.error(
-            "Unexpected error streaming file {} for media_id={}: {}",
-            storage_path,
-            media_id,
-            e,
-            exc_info=True,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Unexpected error streaming file",
-        ) from e
+    return await _file_response(db, media_id, file_type, range_header=range_header, if_none_match=if_none_match)
 
 
 @router.head(
@@ -518,57 +437,7 @@ async def head_media_file(
             detail="Media not found",
         )
 
-    # Check file record
-    file_record = db.get_media_file(media_id, file_type)
-    if not file_record:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="File not found",
-        )
-
-    storage_path = file_record.get("storage_path")
-    if not storage_path:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="File record corrupted",
-        )
-
-    # Verify on storage
-    storage = _Storage.get_storage_backend()
-    try:
-        if not await storage.exists(storage_path):
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="File not found on storage",
-            )
-
-        file_size = await storage.get_size(storage_path)
-    except StorageError:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Storage error",
-        ) from None
-
-    mime_type = file_record.get("mime_type") or "application/octet-stream"
-    original_filename = file_record.get("original_filename") or f"file_{media_id}"
-    checksum = file_record.get("checksum")
-
-    headers = {
-        "Content-Type": mime_type,
-        "Content-Length": str(file_size),
-        "Content-Disposition": _build_content_disposition("inline", original_filename),
-        "Accept-Ranges": "bytes",
-        "Cache-Control": "private, max-age=3600",
-    }
-
-    # Add ETag if checksum is available
-    if checksum:
-        headers["ETag"] = f'"{checksum}"'
-
-    return Response(
-        content=None,
-        headers=headers,
-    )
+    return await _file_response(db, media_id, file_type, head=True)
 
 
 @router.post(
