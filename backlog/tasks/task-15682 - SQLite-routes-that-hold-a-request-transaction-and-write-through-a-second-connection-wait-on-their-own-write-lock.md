@@ -46,11 +46,12 @@ PR 2b (criteria 1 and 4, 2026-12-07): every row of the route list is fixed or na
 - A5 POST /audio/transcriptions and /translations take no connection (the STT policy is read through the pool). Test: tests/AuthNZ_SQLite/test_transcription_write_lock_sqlite.py; PostgreSQL: tests/Audio/test_transcription_postgres_runtime.py.
 - A6 POST /invites/redeem takes get_login_db_connection. Test: tests/AuthNZ_SQLite/test_invite_redeem_sqlite.py.
 - B1 forgot-password sends the reset mail and the unlock mail after the commit (defer_until_after_commit); B2 magic-link request, resend-verification and the admin reauth request take get_login_db_connection. Test: tests/AuthNZ_SQLite/test_auth_mail_write_lock_sqlite.py (the stubbed send asks the guard's holds_write_transaction()).
-- A7, A8, B3: eleven connectors routes, the two email sync routes and get_org_policy_from_principal take get_login_db_connection; import_source takes no connection; the two admin policy routes keep the request transaction. Tests: tests/AuthNZ_SQLite/test_connector_routes_write_lock_sqlite.py; tests/AuthNZ_Unit/test_route_dependency_order.py walks every route (and the unmounted connectors and audio routers) so none opens the request transaction before authenticating.
+- A7, A8, B3: eleven connectors routes, the two email source routes and get_org_policy_from_principal take get_login_db_connection; import_source takes no connection; the two admin policy routes keep the request transaction. Tests: tests/AuthNZ_SQLite/test_connector_routes_write_lock_sqlite.py; tests/AuthNZ_Unit/test_route_dependency_order.py walks every route (and the unmounted connectors and audio routers) so none opens the request transaction before authenticating.
 - Ruling 9: on SQLite a second pool.transaction() opened by the task that holds a write transaction on the same file fails at once with DatabaseLockError and one error line naming the caller. Tests: tests/AuthNZ_SQLite/test_second_connection_guard_sqlite.py; tests/AuthNZ_Unit/test_auth_refresh_sqlite_connection_scope.py keeps a real competing writer.
 - The sign-in lockout test for TASK-16024: tests/AuthNZ_SQLite/test_identity_write_limits_sqlite.py::test_sign_in_locks_after_five_wrong_passwords.
 - PostgreSQL: the new route tests also run on PostgreSQL by import, tests/AuthNZ/integration/test_second_connection_routes_postgres.py.
 - Not changed: A9 (legacy schema only); list_secrets_for_manager (its write transaction is deliberate, FOR UPDATE on PostgreSQL). Follow-ups: TASK-16073 (PostgreSQL deadlock between two administrators), TASK-16074 (the connectors table check writes on every call), TASK-16075 (a Resource Governor daily cap on the auth routes is not enforced on SQLite).
+Security scan: ruff S rules on the 7 changed application files, no new finding; Bandit is not installed locally (the CI security gate runs it).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -61,10 +62,10 @@ Two pull requests. 2a (#4414): the admin step-up token is used once on SQLite (r
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

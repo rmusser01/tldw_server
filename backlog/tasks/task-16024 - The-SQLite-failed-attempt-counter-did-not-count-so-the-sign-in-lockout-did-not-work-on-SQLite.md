@@ -30,7 +30,7 @@ PR 2b of TASK-15682: the sign-in lockout test test_sign_in_locks_after_five_wron
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-The SQLite failed-attempt counter now counts inside its window, which is what the sign-in lockout stands on. The lockout over HTTP on SQLite is not yet tested; that test follows in the next pull request of the burn-down.
+The SQLite failed-attempt counter now counts inside its window, which is what the sign-in lockout stands on. The lockout over HTTP on SQLite is tested since PR 2b of TASK-15682: tests/AuthNZ_SQLite/test_identity_write_limits_sqlite.py::test_sign_in_locks_after_five_wrong_passwords.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
