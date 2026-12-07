@@ -145,6 +145,14 @@ class _PhaseAdmissionExemptions(TypedDict, total=False):
     quota_exempt: bool
 
 
+def phase_job_idempotency_key(
+    session_id: str, phase: str, checkpoint_id: str | None, policy_version: int, dispatch_id: str | None
+) -> str:
+    """Return the immutable Jobs key for both admission and cancellation recovery."""
+    suffix = f":{dispatch_id}" if dispatch_id else ""
+    return f"research:{session_id}:{phase}:{checkpoint_id or 'none'}:{policy_version}{suffix}"
+
+
 def enqueue_research_phase_job(
     *,
     jm: JobManager,
@@ -166,7 +174,7 @@ def enqueue_research_phase_job(
         "owner_user_id": str(owner_user_id),
         "policy_version": int(policy_version),
     }
-    suffix = ""
+    dispatch_id: str | None = None
     admission: _PhaseAdmissionExemptions = {}
     lookup: Callable[..., dict[str, Any] | None] | None = None
     if phase_dispatch is not None:
@@ -186,7 +194,7 @@ def enqueue_research_phase_job(
         )
         checkpoint_id = dispatch["checkpoint_id"]
         policy_version = dispatch["policy_version"]
-        suffix = ":" + dispatch["dispatch_id"]
+        dispatch_id = dispatch["dispatch_id"]
         if phase == "drafting_plan" and dispatch["authorization"] == "initial":
             lookup = getattr(jm, "get_job_or_archived_by_idempotency_key", None)
         if continuation:
@@ -202,7 +210,9 @@ def enqueue_research_phase_job(
         "queue": RESEARCH_QUEUE,
         "job_type": RESEARCH_JOB_TYPE,
         "owner_user_id": str(owner_user_id),
-        "idempotency_key": f"research:{session_id}:{phase}:{checkpoint_id or 'none'}:{policy_version}{suffix}",
+        "idempotency_key": phase_job_idempotency_key(
+            session_id, phase, checkpoint_id, policy_version, dispatch_id
+        ),
     }
     if lookup is not None and (existing := lookup(**identity)) is not None:
         return existing

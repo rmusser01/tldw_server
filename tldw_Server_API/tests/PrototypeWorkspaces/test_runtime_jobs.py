@@ -532,6 +532,48 @@ async def test_expired_session_cannot_save_snapshot(
 
 
 @pytest.mark.asyncio
+async def test_inactive_head_update_rolls_back_new_snapshot(repo, prototype_db, monkeypatch):
+    from tldw_Server_API.app.core.exceptions import PrototypeTerminalRuntimeError
+    from tldw_Server_API.app.core.Prototype_Workspaces.service import PrototypeWorkspaceService
+
+    workspace, base = await _seed_branch_workspace(repo, prototype_db)
+    session = await repo.create_session(
+        prototype_workspace_id=workspace["id"],
+        base_snapshot_id=base["id"],
+        actor_type="owner",
+        actor_user_id=1,
+    )
+
+    async def rejected_update(writer, session_id, *, require_active, **fields):
+        assert require_active and session_id == session["id"]
+        assert await writer.get_snapshot(fields["last_saved_snapshot_id"])
+        return None
+
+    monkeypatch.setattr(type(repo), "update_session_state", rejected_update)
+    with pytest.raises(PrototypeTerminalRuntimeError, match="missing or inactive"):
+        await PrototypeWorkspaceService(repo=repo).save_session_snapshot(
+            prototype_session_id=session["id"], snapshot_id="candidate"
+        )
+    assert await repo.get_snapshot("candidate") is None
+    assert (await repo.get_session(session["id"]))["last_saved_snapshot_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_branch_session_reports_rejected_queue_transition(repo, prototype_db):
+    from tldw_Server_API.app.core.exceptions import PrototypeTerminalRuntimeError
+    from tldw_Server_API.app.core.Prototype_Workspaces.service import PrototypeWorkspaceService
+
+    workspace, _base = await _seed_branch_workspace(repo, prototype_db)
+    with pytest.raises(PrototypeTerminalRuntimeError, match="missing or inactive"):
+        await PrototypeWorkspaceService(repo=repo).create_or_reuse_branch_session(
+            prototype_workspace_id=workspace["id"],
+            actor_type="owner",
+            actor_user_id=1,
+            expires_at="2000-01-01T00:00:00+00:00",
+        )
+
+
+@pytest.mark.asyncio
 async def test_save_session_snapshot_reuses_existing_snapshot_for_same_snapshot_id(
     repo,
     prototype_db,
