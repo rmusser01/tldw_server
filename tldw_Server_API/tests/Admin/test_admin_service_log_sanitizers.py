@@ -3,10 +3,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+import pytest
 from fastapi import HTTPException
 from loguru import logger
-
-import pytest
 
 from tldw_Server_API.app.api.v1.schemas.user_profile_schemas import (
     UserProfileBulkUpdateRequest,
@@ -287,7 +286,9 @@ async def test_bulk_profile_update_user_failure_log_omits_raw_exception(monkeypa
         return object()
 
     async def _db_pool():
-        return object()
+        from contextlib import nullcontext
+
+        return SimpleNamespace(transaction=lambda **kwargs: nullcontext(object()))
 
     monkeypatch.setattr(profiles_service.admin_scope_service, "enforce_admin_user_scope", _allow_scope)
     monkeypatch.setattr(profiles_service, "_load_bulk_user_candidates", _candidates)

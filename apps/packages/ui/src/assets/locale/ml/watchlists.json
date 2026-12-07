@@ -1092,7 +1092,8 @@
     "totalItems": "{{total}} അറിയിപ്പുകൾ",
     "validation": {
       "required": "പേരും പാറ്റേണും ആവശ്യമാണ്",
-      "saveFailed": "ഉള്ളടക്ക അറിയിപ്പ് നിയമം സംരക്ഷിക്കാനായില്ല"
+      "saveFailed": "ഉള്ളടക്ക അറിയിപ്പ് നിയമം സംരക്ഷിക്കാനായില്ല",
+      "invalidRegex": "Invalid regular expression: {{reason}}"
     },
     "form": {
       "name": "നിയമത്തിന്റെ പേര്",
@@ -1101,7 +1102,13 @@
       "severity": "ഗൗരവം",
       "pattern": "പാറ്റേൺ",
       "sourceTags": "ഫീഡ് ടാഗുകൾ",
-      "sourceTagsPlaceholder": "മുന്നറിയിപ്പ്, cti"
+      "sourceTagsPlaceholder": "മുന്നറിയിപ്പ്, cti",
+      "namePlaceholder": "e.g., Critical CVE Watcher",
+      "testSampleLabel": "Test pattern against sample text",
+      "testSamplePlaceholder": "Paste a sample headline or snippet to preview matches...",
+      "invalidRegexBadge": "Invalid regex",
+      "sampleMatched": "Matches: {{match}}",
+      "sampleNoMatch": "No match"
     },
     "filters": {
       "status": "അറിയിപ്പിന്റെ നില",
@@ -1111,12 +1118,23 @@
       "allRules": "എല്ലാ നിയമങ്ങളും",
       "allSeverity": "എല്ലാ ഗൗരവ നിലകളും",
       "feed": "ഫീഡ്",
-      "allFeeds": "എല്ലാ ഫീഡുകളും"
+      "allFeeds": "എല്ലാ ഫീഡുകളും",
+      "searchRules": "Search rules",
+      "ruleSeverity": "Filter rules by severity",
+      "ruleKind": "Filter rules by kind",
+      "allKinds": "All kinds",
+      "ruleState": "Filter rules by state",
+      "allStates": "All states"
     },
     "actions": {
       "markRead": "വായിച്ചതായി അടയാളപ്പെടുത്തുക",
       "markUnread": "വായിക്കാത്തതായി അടയാളപ്പെടുത്തുക",
-      "dismiss": "ഒഴിവാക്കുക"
+      "dismiss": "ഒഴിവാക്കുക",
+      "markAllRead": "Mark all read",
+      "markSelectedRead": "Mark selected read",
+      "dismissSelected": "Dismiss selected",
+      "enableSelected": "Enable selected",
+      "disableSelected": "Disable selected"
     },
     "ids": {
       "item": "ഇനം #{{id}}",
@@ -1125,7 +1143,74 @@
     },
     "emptyInboxNoRules": "ഒരു അപ്‌ഡേറ്റ് നിങ്ങളുടെ നിയമങ്ങളിലൊന്നുമായി പൊരുത്തപ്പെടുമ്പോൾ അറിയിപ്പുകൾ ഇവിടെ കാണാം.",
     "totalItems_one": "{{total}} അറിയിപ്പ്",
-    "totalItems_other": "{{total}} അറിയിപ്പുകൾ"
+    "totalItems_other": "{{total}} അറിയിപ്പുകൾ",
+    "ruleKinds": {
+      "keyword": "Keyword",
+      "descriptor": "Descriptor",
+      "classification": "Classification",
+      "entity": "Entity",
+      "ioc": "IOC",
+      "cve": "CVE",
+      "regex": "Regex"
+    },
+    "ruleGuidance": {
+      "keywordPlaceholder": "e.g., supply chain compromise",
+      "keywordHelper": "Matches plain text words or phrases in the update title, summary, or body.",
+      "descriptorPlaceholder": "e.g., active exploitation",
+      "descriptorHelper": "Matches descriptive threat or event phrases extracted from articles.",
+      "classificationPlaceholder": "e.g., ransomware, zero-day",
+      "classificationHelper": "Matches article classification or category labels.",
+      "entityPlaceholder": "e.g., OpenSSL, APT29",
+      "entityHelper": "Matches named organizations, products, threat actors, or people.",
+      "iocPlaceholder": "e.g., 198.51.100.42 or evil.example",
+      "iocHelper": "Matches indicators of compromise such as IPs, domains, hashes, or URLs.",
+      "cvePlaceholder": "e.g., CVE-2026-12345",
+      "cveHelper": "Matches CVE vulnerability identifiers (exact or prefix match).",
+      "regexPlaceholder": "e.g., CVE-202[56]-\\\\d{4,}",
+      "regexHelper": "Matches using a regular expression (always uses regex match mode)."
+    },
+    "matchModes": {
+      "contains": "Contains",
+      "exact": "Exact",
+      "regex": "Regex"
+    },
+    "severities": {
+      "info": "Info",
+      "low": "Low",
+      "medium": "Medium",
+      "high": "High",
+      "critical": "Critical"
+    },
+    "statuses": {
+      "unread": "Unread",
+      "read": "Read",
+      "dismissed": "Dismissed",
+      "all": "All"
+    },
+    "bulkEnableSuccess": "Enabled {{count}} rules.",
+    "bulkDisableSuccess": "Disabled {{count}} rules.",
+    "bulkDismissSuccess": "Dismissed {{count}} alerts.",
+    "bulkMarkReadSuccess": "Marked {{count}} alerts as read.",
+    "subViewAria": "Alerts views",
+    "subViews": {
+      "inbox": "Alert inbox",
+      "rules": "Alert rules ({{count}})",
+      "topics": "Tracked topics"
+    },
+    "filteredByItem": "Filtered by Item #{{id}}",
+    "clearItemFilter": "Clear item filter",
+    "filteredByRule": "Filtered by Rule #{{id}}",
+    "clearRuleFilter": "Clear rule filter",
+    "bulkSelectedCount": "{{count}} selected",
+    "selectPage": "Select page",
+    "selectAlertAria": "Select alert: {{title}}",
+    "enabled": "Enabled",
+    "selectAllRules": "Select rules",
+    "emptyFilteredRules": "No rules match these filters.",
+    "selectRuleAria": "Select rule {{name}}",
+    "toggleRuleAria": "Toggle rule {{name}}",
+    "editRuleAria": "Edit rule {{name}}",
+    "deleteRuleAria": "Delete rule {{name}}"
   },
   "healthBar": {
     "toggleLabel": "നില ബാർ കാണിക്കുക/മറയ്ക്കുക",
@@ -1204,6 +1289,9 @@
         "label": "അവകാശവാദ നിരീക്ഷണം",
         "title": "ഉറവിടങ്ങളിലുടനീളം ആവർത്തിക്കുന്ന അവകാശവാദങ്ങൾ പിന്തുടരുക",
         "description": "കൈകൊണ്ട് ടാഗ് ചെയ്യാതെ, ഒരേ അവകാശവാദം ഫീഡുകളിലുടനീളം എങ്ങനെ മാറുന്നുവെന്ന് പിന്തുടരാൻ അവകാശവാദ കൂട്ടങ്ങൾ സബ്‌സ്ക്രൈബ് ചെയ്യുക."
+      },
+      "clusters": {
+        "description": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
       }
     }
   },
@@ -2226,13 +2314,17 @@
       "filtered": "ഫിൽട്ടർ ചെയ്ത് ഒഴിവാക്കിയത്",
       "error": "സംഗ്രഹം മാത്രം",
       "label": "ശേഖരിച്ച വാചകം",
-      "summary": "സംഗ്രഹം"
+      "summary": "സംഗ്രഹം",
+      "duplicate": "Duplicate",
+      "ignored": "Ignored",
+      "duplicates": "Duplicates"
     },
     "sort": {
       "label": "ക്രമീകരിക്കുക",
       "newest": "പുതിയത് ആദ്യം",
       "oldest": "പഴയത് ആദ്യം",
-      "unreadFirst": "വായിക്കാത്തത് ആദ്യം"
+      "unreadFirst": "വായിക്കാത്തത് ആദ്യം",
+      "alertSeverity": "Alert severity"
     },
     "empty": "അപ്‌ഡേറ്റുകളൊന്നും കണ്ടെത്തിയില്ല",
     "unknownSource": "അജ്ഞാത ഫീഡ്",
@@ -2317,7 +2409,15 @@
       },
       "confirmDescriptionScoped_one": "പരിധി: {{scope}}. {{count}} അപ്‌ഡേറ്റ് വായിച്ചതായി അടയാളപ്പെടുത്തും.",
       "chatSelected": "തിരഞ്ഞെടുത്തവയെക്കുറിച്ച് ചാറ്റ് ചെയ്യുക ({{count}})",
-      "watchlistRequired": "ആദ്യം ഒരു നിരീക്ഷണപ്പട്ടിക തിരഞ്ഞെടുക്കുക."
+      "watchlistRequired": "ആദ്യം ഒരു നിരീക്ഷണപ്പട്ടിക തിരഞ്ഞെടുക്കുക.",
+      "completedUnreadScoped": "Marked {{count}} {{scope}} as unread.",
+      "undone": "Action undone.",
+      "undoError": "Failed to undo batch update.",
+      "noSelectedUnread": "Select one or more read items to mark unread.",
+      "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
+      "queuedSelected": "Queued {{count}} selected updates for briefing.",
+      "markSelectedUnread": "Mark selected unread",
+      "queueSelected": "Queue for briefing"
     },
     "savedViews": {
       "label": "സംരക്ഷിച്ച കാഴ്ചകൾ",
@@ -2364,7 +2464,14 @@
       "openOriginal": "തിരഞ്ഞെടുത്ത അപ്‌ഡേറ്റ് പുതിയ ടാബിൽ തുറക്കുക.",
       "refresh": "ഫീഡുകൾ, അപ്‌ഡേറ്റുകൾ, സ്മാർട്ട് എണ്ണങ്ങൾ എന്നിവ പുതുക്കുക.",
       "newFlow": "ഫീഡ് ചേർക്കുക എന്നത് തുറന്ന് പുതിയ ഫീഡ് തുടങ്ങുക.",
-      "help": "ഈ കുറുക്കുവഴി സഹായ പാനൽ തുറക്കുക."
+      "help": "ഈ കുറുക്കുവഴി സഹായ പാനൽ തുറക്കുക.",
+      "toggleQueue": "Star or toggle briefing queue for the selected update.",
+      "chat": "Open Chat about the selected update.",
+      "focusSearch": "Focus the updates search box.",
+      "toggleSelect": "Toggle checkbox selection for the selected update.",
+      "markPageRead": "Mark all visible updates on this page as read.",
+      "readerHelpHint": "Reader keyboard shortcuts",
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
     },
     "live": {
       "selectionChanged": "{{source}} എന്നതിൽ നിന്നുള്ള {{title}} തിരഞ്ഞെടുത്തു ({{state}}).",
@@ -2390,7 +2497,9 @@
       "group": "വാർത്തയനുസരിച്ച് ഗ്രൂപ്പാക്കുക",
       "error": "വാർത്തകൾ ഗ്രൂപ്പാക്കാനായില്ല. എല്ലാ അപ്‌ഡേറ്റുകളും കാണിക്കുന്നു.",
       "none": "ഈ പേജിലെ ഒരു വാർത്തയും ഒന്നിലധികം ഫീഡുകളിലില്ല.",
-      "heading": "ഒരേ വാർത്ത {{count}} ഫീഡുകളിൽ"
+      "heading": "ഒരേ വാർത്ത {{count}} ഫീഡുകളിൽ",
+      "articleCount": "{{count}} articles",
+      "markStoryRead": "Mark story read"
     },
     "articleListAria": "അപ്‌ഡേറ്റുകളുടെ പട്ടിക",
     "articleListRegionAria": "അപ്‌ഡേറ്റുകളുടെ പട്ടികയും തരംതിരിക്കൽ നിയന്ത്രണങ്ങളും",
@@ -2405,7 +2514,24 @@
     "feedFiltersRegionAria": "ഫീഡ് ഫിൽട്ടറുകൾ",
     "feedListAria": "ഫീഡുകളുടെ പട്ടിക",
     "readerRegionAria": "അപ്‌ഡേറ്റ് റീഡർ",
-    "sourceCapHint": "ആദ്യ {{limit}} ഫീഡുകൾ കാണിക്കുന്നു. പട്ടിക ചുരുക്കാൻ ഫീഡുകൾ ടാബിലെ ഫിൽട്ടറുകൾ ഉപയോഗിക്കുക."
+    "sourceCapHint": "ആദ്യ {{limit}} ഫീഡുകൾ കാണിക്കുന്നു. പട്ടിക ചുരുക്കാൻ ഫീഡുകൾ ടാബിലെ ഫിൽട്ടറുകൾ ഉപയോഗിക്കുക.",
+    "savedToReadingList": "Saved to Reading List.",
+    "openCollections": "Open Collections",
+    "saveToReadingListError": "Failed to save to Reading List.",
+    "unstarItem": "Remove star / briefing queue (s)",
+    "starItem": "Star / queue for briefing (s)",
+    "starred": "Starred",
+    "star": "Star",
+    "saveToReadingListHint": "Save to Reading List",
+    "savedToReadingListButton": "Saved",
+    "saveToReadingList": "Save to Reading List",
+    "operatorLinks": "Monitor, run & report links",
+    "groups": "Groups",
+    "allGroups": "All groups",
+    "showPipelineFilters": "Show pipeline filters",
+    "bulkToolsToggle": "Bulk actions",
+    "previousUpdate": "Previous update",
+    "nextUpdate": "Next update"
   },
   "reports": {
     "builder": {
@@ -2440,7 +2566,13 @@
       "sourceCount_one": "{{count}} ഉറവിടം",
       "sourceCount_other": "{{count}} ഉറവിടങ്ങൾ",
       "excludedCount_one": "{{count}} അപ്‌ഡേറ്റ് ക്യൂവിലില്ല",
-      "excludedCount_other": "{{count}} അപ്‌ഡേറ്റുകൾ ക്യൂവിലില്ല"
+      "excludedCount_other": "{{count}} അപ്‌ഡേറ്റുകൾ ക്യൂവിലില്ല",
+      "queueLoadError": "Could not load queued updates for this run.",
+      "requireReviewed": "Require read updates",
+      "allowWeakEvidence": "Allow weak evidence",
+      "queueErrorTitle": "Failed to load queued updates",
+      "selectedOfTotal": "{{selected}} of {{total}} selected",
+      "queueUnavailable": "Queued updates unavailable"
     },
     "presets": {
       "cti": "CTI / OSINT (ഭീഷണി ഇന്റലിജൻസ്)",
@@ -2488,7 +2620,9 @@
         "alerts": "അറിയിപ്പ് തെളിവ്",
         "state": "വായിച്ചതും ക്യൂവിലുള്ളതും",
         "link": "ലിങ്ക്"
-      }
+      },
+      "errorFallback": "Evidence snapshot could not be loaded.",
+      "openInUpdates": "Open in Updates"
     }
   },
   "outputs": {
@@ -2532,7 +2666,8 @@
       "partial": "ഭാഗികം",
       "pending": "കാത്തിരിക്കുന്നു",
       "sent": "അയച്ചു",
-      "stored": "സംഭരിച്ചു"
+      "stored": "സംഭരിച്ചു",
+      "issues": "Issues"
     },
     "audioStatus": {
       "completed": "പൂർത്തിയായി",
@@ -2608,7 +2743,19 @@
     "totalItems_other": "{{total}} റിപ്പോർട്ടുകൾ",
     "deliveryIssuesBannerTitle_one": "{{count}} റിപ്പോർട്ടിൽ ഡെലിവറി പ്രശ്നങ്ങൾ കണ്ടെത്തി.",
     "deliveryIssuesBannerTitle_other": "{{count}} റിപ്പോർട്ടുകളിൽ ഡെലിവറി പ്രശ്നങ്ങൾ കണ്ടെത്തി.",
-    "chatAbout": "ഇതിനെക്കുറിച്ച് ചാറ്റ് ചെയ്യുക"
+    "chatAbout": "ഇതിനെക്കുറിച്ച് ചാറ്റ് ചെയ്യുക",
+    "chatLargeContentTitle": "Large report context",
+    "chatLargeContentDescription": "This report contains {{characters}} characters, which may exceed your model context window. Continue to Chat?",
+    "chatContinue": "Continue to Chat",
+    "stageRetryQueued": "Retry started for {{stage}}.",
+    "stageRetryError": "Failed to retry stage.",
+    "diagnosticsLabel": "Diagnostics",
+    "chatbookPath": "Chatbook",
+    "stageRecoveryLabel": "Stage recovery",
+    "retryDeliveryAdapter": "Retry {{adapter}} delivery",
+    "pageIndicator": "Page {{page}} of {{total}}",
+    "deliveryIssuesShowIssues": "Show issues",
+    "deliveryIssuesOpenActivity": "Open Activity"
   },
   "templates": {
     "title": "ടെംപ്ലേറ്റുകൾ",
@@ -2678,7 +2825,8 @@
       "description": "വിവരണം",
       "format": "ഫോർമാറ്റ്",
       "updated": "പുതുക്കിയത്",
-      "actions": "പ്രവർത്തനങ്ങൾ"
+      "actions": "പ്രവർത്തനങ്ങൾ",
+      "usedBy": "Used by monitors"
     },
     "fields": {
       "name": "ടെംപ്ലേറ്റിന്റെ പേര്",
@@ -2711,7 +2859,10 @@
       "renderWarningsTitle": "റെൻഡർ മുന്നറിയിപ്പുകൾ",
       "renderErrorTitle": "തത്സമയ പ്രിവ്യൂ പരാജയപ്പെട്ടു",
       "renderErrorHint": "ടെംപ്ലേറ്റിന്റെ വാക്യഘടന പരിശോധിക്കുക അല്ലെങ്കിൽ മറ്റൊരു റൺ തിരഞ്ഞെടുക്കുക, തുടർന്ന് തത്സമയ പ്രിവ്യൂ വീണ്ടും ശ്രമിക്കുക.",
-      "liveEmpty": "ഇതുവരെ പ്രിവ്യൂ ഉള്ളടക്കമില്ല. അൽപ്പസമയത്തിനകം ടെംപ്ലേറ്റ് തയ്യാറാകും."
+      "liveEmpty": "ഇതുവരെ പ്രിവ്യൂ ഉള്ളടക്കമില്ല. അൽപ്പസമയത്തിനകം ടെംപ്ലേറ്റ് തയ്യാറാകും.",
+      "sampleDataOption": "Sample briefing data (built-in)",
+      "sampleNote": "Live preview is rendering locally with built-in sample briefing data.",
+      "useSampleData": "Preview with sample data"
     },
     "docs": {
       "tab": "വേരിയബിളുകൾ",
@@ -2781,8 +2932,66 @@
     "versionLoaded": "ടെംപ്ലേറ്റ് പതിപ്പ് {{version}} ലോഡ് ചെയ്തു",
     "versionTools": "പതിപ്പ് ഉപകരണങ്ങൾ",
     "visual": {
-      "tab": "ദൃശ്യം"
-    }
+      "tab": "ദൃശ്യം",
+      "generateFailed": "Section generation failed",
+      "title": "Visual block composer",
+      "addBlock": "Add {{label}}",
+      "addRawCode": "Add Raw Code",
+      "sectionGeneration": "Manual section generation",
+      "selectRunPlaceholder": "Select run for section generation",
+      "emptyTitle": "No visual blocks yet",
+      "emptyDescription": "Add blocks above to start building this template.",
+      "generateSection": "Generate section",
+      "disabled": "Disabled",
+      "toggleBlock": "Enable {{label}} block",
+      "moveUp": "Move {{label}} up",
+      "moveDown": "Move {{label}} down",
+      "removeBlockAria": "Remove {{label}} block",
+      "promptPlaceholder": "Inline prompt for this section",
+      "stylePlaceholder": "Style hint",
+      "length": {
+        "short": "Short",
+        "medium": "Medium",
+        "long": "Long"
+      },
+      "sourcePlaceholder": "Block content/Jinja source",
+      "generateDisabledHint": "Select a completed run above to generate this section with AI."
+    },
+    "flowCheck": {
+      "title": "Final flow-check",
+      "suggestOnly": "Suggest only",
+      "autoApply": "Auto apply",
+      "issuesTitle": "Flow issues",
+      "diffAria": "Template flow-check diff",
+      "noDiffTitle": "No diff available yet",
+      "noDiffDescription": "Run flow-check to generate suggestions.",
+      "accept": "Accept",
+      "reject": "Reject",
+      "revert": "Revert",
+      "sampleEmptySections": "Add at least one section to run flow-check against sample data.",
+      "run": "Run flow-check"
+    },
+    "hideReferencePanel": "Hide variables & snippets",
+    "showReferencePanel": "Show variables & snippets",
+    "formatLockedHint": "Format is locked after creation to keep template keys consistent.",
+    "snippets": {
+      "searchPlaceholder": "Search snippets…",
+      "empty": "No matching snippets found."
+    },
+    "insert": "Insert",
+    "variables": {
+      "searchPlaceholder": "Search variables…",
+      "empty": "No matching variables found."
+    },
+    "assignedSuccess": "Assigned {{template}} to {{monitor}}.",
+    "assignError": "Failed to assign template to monitor.",
+    "unused": "Unused",
+    "usedByMore": "+{{count}} more",
+    "assignToMonitor": "Assign to monitor",
+    "assignModalTitle": "Assign template to monitor",
+    "assignAction": "Assign",
+    "assignModalDescription": "Choose a monitor to use \\",
+    "assignMonitorPlaceholder": "Select a monitor"
   },
   "settings": {
     "title": "ക്രമീകരണങ്ങൾ",
@@ -2821,9 +3030,12 @@
         "cluster": "വിഷയം",
         "members": "പ്രസ്താവനകൾ",
         "updated": "പുതുക്കിയത്",
-        "subscribed": "ഉൾപ്പെടുത്തി"
-      }
-    }
+        "subscribed": "ഉൾപ്പെടുത്തി",
+        "topic": "Tracked topic"
+      },
+      "trackedTopicsTitle": "Tracked topics"
+    },
+    "notificationsLink": "Notification preferences"
   },
   "documentTitle": "{{name}} | നിരീക്ഷണപ്പട്ടികകൾ",
   "subViews": {

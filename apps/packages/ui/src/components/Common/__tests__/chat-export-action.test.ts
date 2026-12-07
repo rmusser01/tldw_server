@@ -14,9 +14,12 @@ describe("runChatExport (CS-09 review)", () => {
   })
 
   it("shows it is exporting, then that it worked", async () => {
-    await runChatExport({ chatId: "chat-1", t, run: async () => {} })
+    const announce = vi.fn()
+    await runChatExport({ chatId: "chat-1", t, run: async () => {}, announce })
     expect(antdMessage.loading).toHaveBeenCalledWith(expect.objectContaining({ key: "chat-export:chat-1", content: "Exporting chat…" }))
     expect(antdMessage.success).toHaveBeenCalledWith(expect.objectContaining({ key: "chat-export:chat-1", content: "Chat exported." }))
+    expect(announce).toHaveBeenCalledOnce()
+    expect(announce).toHaveBeenCalledWith("Chat exported.", "polite")
   })
 
   it("ignores a second click while the same chat is still exporting", async () => {
@@ -39,7 +42,24 @@ describe("runChatExport (CS-09 review)", () => {
   })
 
   it("says an ordinary failure can be tried again, including a device export that reports false", async () => {
-    await runChatExport({ chatId: "chat-1", t, run: async () => false })
+    const announce = vi.fn()
+    await runChatExport({ chatId: "chat-1", t, run: async () => false, announce })
     expect(antdMessage.error).toHaveBeenCalledWith(expect.objectContaining({ content: "Couldn't export this chat. Try again." }))
+    expect(announce).toHaveBeenCalledWith("Couldn't export this chat. Try again.", "assertive")
+  })
+
+  it.each([true, false])("drops feedback for a retired export (success: %s)", async (success) => {
+    const announce = vi.fn()
+    await runChatExport({
+      chatId: "chat-1",
+      t,
+      run: async () => success,
+      isCurrent: () => false,
+      announce
+    })
+    expect(antdMessage.destroy).toHaveBeenCalledWith("chat-export:chat-1")
+    expect(antdMessage.success).not.toHaveBeenCalled()
+    expect(antdMessage.error).not.toHaveBeenCalled()
+    expect(announce).not.toHaveBeenCalled()
   })
 })

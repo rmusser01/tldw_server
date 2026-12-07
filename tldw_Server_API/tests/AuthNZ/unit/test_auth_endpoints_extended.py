@@ -82,7 +82,7 @@ async def test_org_bootstrap_uses_atomic_owner_creation(monkeypatch):
         def __init__(self, *, db_pool):
             observed["pool"] = db_pool
 
-        async def create_organization_with_owner_membership(self, **kwargs):
+        async def create_personal_organization_if_needed(self, **kwargs):
             observed["kwargs"] = kwargs
             return {"id": 11}
 
