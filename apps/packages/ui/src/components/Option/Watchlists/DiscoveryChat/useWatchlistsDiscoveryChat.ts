@@ -987,10 +987,16 @@ export const useWatchlistsDiscoveryChat = ({
       }
 
       try {
+        const catalogProvider = matchedCatalogModel
+          ? getModelProvider(matchedCatalogModel)
+          : ""
         const apiProvider = await resolveApiProviderForModel({
-          modelId: parsedModel.modelId,
-          explicitProvider: storeApiProvider,
-          providerHint: parsedModel.provider
+          modelId: activeModel,
+          explicitProvider: parsedModel.provider ?? storeApiProvider,
+          providerHint:
+            catalogProvider && catalogProvider !== "other"
+              ? catalogProvider
+              : parsedModel.provider
         })
         if (!isTurnActive()) return
 
@@ -1323,6 +1329,7 @@ export const useWatchlistsDiscoveryChat = ({
       activeModel,
       effectiveToolsetState.toolset,
       invalidateWatchlists,
+      matchedCatalogModel,
       maxToolCallsPerTurn,
       modelSupportsTools,
       sessionState.messages,

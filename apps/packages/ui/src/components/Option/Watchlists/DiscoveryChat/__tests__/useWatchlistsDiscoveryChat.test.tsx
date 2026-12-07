@@ -1601,4 +1601,71 @@ describe("useWatchlistsDiscoveryChat", () => {
     expect(result.current.messages[0].id).toBe("small-5")
     expect(result.current.messages[39].id).toBe("small-44")
   })
+
+  it("preserves provider-qualified model prefix over stale storeApiProvider and inline model namespaces using real resolveApiProviderForModel", async () => {
+    const actualResolveApiProvider = await vi.importActual<
+      typeof import("@/utils/resolve-api-provider")
+    >("@/utils/resolve-api-provider")
+    mocks.resolveApiProviderForModel.mockImplementation((...args: unknown[]) =>
+      actualResolveApiProvider.resolveApiProviderForModel(
+        ...(args as Parameters<
+          typeof actualResolveApiProvider.resolveApiProviderForModel
+        >)
+      )
+    )
+
+    mocks.streamMessage.mockImplementation(
+      (_messages: ChatMessage[], _opts: unknown, onChunk?: (c: unknown) => Promise<void>) =>
+        emitStreamChunks(
+          [{ chunk: { choices: [{ delta: { content: "Ok." } }] }, yieldToken: "Ok." }],
+          onChunk
+        )
+    )
+
+    // Case 1: openrouter:anthropic/claude-3.5-sonnet must route to openrouter (not anthropic)
+    mocks.selectedModel = "openrouter:anthropic/claude-3.5-sonnet"
+    mocks.storeApiProvider = undefined
+
+    const { result, rerender } = renderHook(
+      (props: UseWatchlistsDiscoveryChatOptions) => useWatchlistsDiscoveryChat(props),
+      {
+        initialProps: {
+          open: true,
+          targetWatchlist: TARGET_WATCHLIST,
+          existingSources: []
+        }
+      }
+    )
+
+    await waitFor(() => expect(result.current.toolsLoaded).toBe(true))
+
+    await act(async () => {
+      await result.current.sendMessage("Test OpenRouter routing")
+    })
+
+    expect(mocks.streamMessage).toHaveBeenCalledTimes(1)
+    expect(mocks.streamMessage.mock.calls[0][1]).toMatchObject({
+      model: "anthropic/claude-3.5-sonnet",
+      apiProvider: "openrouter"
+    })
+
+    // Case 2: openai:gpt-4o with stale storeApiProvider = "ollama" must route to openai (not ollama)
+    mocks.selectedModel = "openai:gpt-4o"
+    mocks.storeApiProvider = "ollama"
+    rerender({
+      open: true,
+      targetWatchlist: TARGET_WATCHLIST,
+      existingSources: []
+    })
+
+    await act(async () => {
+      await result.current.sendMessage("Test OpenAI precedence over storeApiProvider")
+    })
+
+    expect(mocks.streamMessage).toHaveBeenCalledTimes(2)
+    expect(mocks.streamMessage.mock.calls[1][1]).toMatchObject({
+      model: "gpt-4o",
+      apiProvider: "openai"
+    })
+  })
 })
