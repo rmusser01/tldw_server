@@ -76,7 +76,13 @@ vi.mock("react-i18next", () => ({
 vi.mock("antd", async () => {
   const actual = await vi.importActual<typeof import("antd")>("antd")
   const mockedModal = Object.assign(actual.Modal, {
-    confirm: (config: Record<string, unknown>) => uiMocks.modalConfirm(config)
+    confirm: (config: Record<string, unknown>) => uiMocks.modalConfirm(config),
+    useModal: () => [
+      {
+        confirm: (config: Record<string, unknown>) => uiMocks.modalConfirm(config)
+      },
+      null
+    ]
   })
   return {
     ...actual,
@@ -161,7 +167,7 @@ const makeItems = (): ScrapedItem[] => ([
     title: "Item Three",
     summary: "Summary three",
     tags: ["tech"],
-    status: "filtered",
+    status: "ingested",
     reviewed: true,
     queued_for_briefing: false,
     created_at: "2026-02-18T08:20:00Z",
@@ -387,7 +393,7 @@ describe("ItemsTab batch throughput controls", () => {
     })
   })
 
-  it("enables mark-selected only when selection exists and confirms before applying", async () => {
+  it("enables mark-selected only when selection exists and applies small batches immediately with Undo", async () => {
     render(<ItemsTab />)
 
     await waitFor(() => {
@@ -412,27 +418,19 @@ describe("ItemsTab batch throughput controls", () => {
     fireEvent.click(markSelectedButton)
 
     await waitFor(() => {
-      expect(uiMocks.modalConfirm).toHaveBeenCalled()
-    })
-
-    const confirmConfig = uiMocks.modalConfirm.mock.calls[0]?.[0] as Record<string, unknown>
-    expect(confirmConfig?.title).toBe("Mark selected updates as reviewed?")
-    expect(confirmConfig?.content).toBe(
-      "Scope: selected update. This will mark 1 update as read."
-    )
-
-    await waitFor(() => {
       expect(serviceMocks.batchUpdateScrapedItems).toHaveBeenCalledWith({
         watchlist_id: 42,
         item_ids: [101],
         reviewed: true
       })
     })
+    expect(uiMocks.modalConfirm).not.toHaveBeenCalled()
     expect(serviceMocks.updateScrapedItem).not.toHaveBeenCalled()
     expect(uiMocks.messageSuccess).toHaveBeenCalledWith("Marked 1 selected update as reviewed.")
+    expect(screen.getByTestId("watchlists-items-undo-bar")).toBeInTheDocument()
   })
 
-  it("respects persisted page-size, supports mark-page, and persists changed size", async () => {
+  it("respects persisted page-size, supports mark-page immediately without blocking modal, and persists changed size", async () => {
     window.localStorage.setItem(ITEMS_PAGE_SIZE_STORAGE_KEY, "50")
     render(<ItemsTab />)
 
@@ -447,15 +445,6 @@ describe("ItemsTab batch throughput controls", () => {
     )
 
     fireEvent.click(screen.getByTestId("watchlists-items-mark-page"))
-    await waitFor(() => {
-      expect(uiMocks.modalConfirm).toHaveBeenCalled()
-    })
-
-    const confirmConfig = uiMocks.modalConfirm.mock.calls[0]?.[0] as Record<string, unknown>
-    expect(confirmConfig?.title).toBe("Mark this page of updates as reviewed?")
-    expect(confirmConfig?.content).toBe(
-      "Scope: updates on this page. This will mark 2 updates as read."
-    )
 
     await waitFor(() => {
       expect(serviceMocks.batchUpdateScrapedItems).toHaveBeenCalledWith({
@@ -464,6 +453,7 @@ describe("ItemsTab batch throughput controls", () => {
         reviewed: true
       })
     })
+    expect(uiMocks.modalConfirm).not.toHaveBeenCalled()
     expect(uiMocks.messageSuccess).toHaveBeenCalledWith(
       "Marked 2 updates on this page as reviewed."
     )
@@ -485,7 +475,7 @@ describe("ItemsTab batch throughput controls", () => {
     expect(window.localStorage.getItem(ITEMS_PAGE_SIZE_STORAGE_KEY)).toBe("20")
   })
 
-  it("supports all-filtered batch confirmation scope and applies unread-only updates", async () => {
+  it("supports all-filtered batch scope and applies unread-only updates immediately for small counts", async () => {
     render(<ItemsTab />)
 
     await waitFor(() => {
@@ -495,18 +485,9 @@ describe("ItemsTab batch throughput controls", () => {
     fireEvent.click(screen.getByTestId("watchlists-items-mark-all-filtered"))
 
     await waitFor(() => {
-      expect(uiMocks.modalConfirm).toHaveBeenCalled()
-    })
-
-    const confirmConfig = uiMocks.modalConfirm.mock.calls[0]?.[0] as Record<string, unknown>
-    expect(confirmConfig?.title).toBe("Mark all filtered updates as reviewed?")
-    expect(confirmConfig?.content).toBe(
-      "Scope: all filtered updates. This will mark 2 updates as read."
-    )
-
-    await waitFor(() => {
       expect(serviceMocks.batchUpdateScrapedItems).toHaveBeenCalled()
     })
+    expect(uiMocks.modalConfirm).not.toHaveBeenCalled()
     expectAllFilteredBatchPayload({ reviewed: false })
     expect(serviceMocks.updateScrapedItem).not.toHaveBeenCalled()
     expect(uiMocks.messageSuccess).toHaveBeenCalledWith(
@@ -537,9 +518,6 @@ describe("ItemsTab batch throughput controls", () => {
     })
 
     fireEvent.click(screen.getByTestId("watchlists-items-mark-page"))
-    await waitFor(() => {
-      expect(uiMocks.modalConfirm).toHaveBeenCalled()
-    })
 
     await waitFor(() => {
       expect(screen.getByTestId("watchlists-items-batch-progress")).toBeInTheDocument()
@@ -811,6 +789,7 @@ describe("ItemsTab batch throughput controls", () => {
 
     fireEvent.click(await screen.findByTestId("watchlists-item-open-alerts"))
     expect(useWatchlistsStore.getState().activeTab).toBe("alerts")
+    expect(useWatchlistsStore.getState().alertsItemFilter).toBe(101)
   })
 
   it("supports triage sort changes and persists sort preference", async () => {
@@ -934,10 +913,6 @@ describe("ItemsTab batch throughput controls", () => {
     })
 
     fireEvent.click(screen.getByTestId("watchlists-items-mark-page"))
-
-    await waitFor(() => {
-      expect(uiMocks.modalConfirm).toHaveBeenCalled()
-    })
 
     await waitFor(() => {
       expect(uiMocks.messageWarning).toHaveBeenCalledWith(
@@ -1242,8 +1217,8 @@ describe("ItemsTab batch throughput controls", () => {
     expect(useWatchlistsStore.getState().outputsRunFilter).toBe(1)
   })
 
-  it("marks all filtered items as reviewed with scoped confirmation messaging", async () => {
-    const largeUnreadSet: ScrapedItem[] = Array.from({ length: 45 }, (_value, index) => ({
+  it("marks all filtered items as reviewed with scoped confirmation messaging when >= 50 items", async () => {
+    const largeUnreadSet: ScrapedItem[] = Array.from({ length: 55 }, (_value, index) => ({
       id: 500 + index,
       run_id: 9,
       job_id: 3,
@@ -1260,16 +1235,16 @@ describe("ItemsTab batch throughput controls", () => {
     }))
     setupFetchScrapedItemsMock(largeUnreadSet)
     serviceMocks.fetchScrapedItemSmartCounts.mockResolvedValue({
-      all: 45,
-      today: 45,
-      today_unread: 45,
-      unread: 45,
+      all: 55,
+      today: 55,
+      today_unread: 55,
+      unread: 55,
       reviewed: 0,
       queued: 0
     })
     serviceMocks.batchUpdateScrapedItems.mockResolvedValue({
-      matched: 45,
-      changed: 45,
+      matched: 55,
+      changed: 55,
       unchanged: 0,
       failed: 0,
       matched_ids: largeUnreadSet.map((item) => item.id),
@@ -1295,7 +1270,7 @@ describe("ItemsTab batch throughput controls", () => {
     const confirmConfig = uiMocks.modalConfirm.mock.calls[0]?.[0] as Record<string, unknown>
     expect(confirmConfig?.title).toBe("Mark all filtered updates as reviewed?")
     expect(confirmConfig?.content).toBe(
-      "Scope: all filtered updates. This will mark 45 updates as read."
+      "Scope: all filtered updates. This will mark 55 updates as read."
     )
 
     await waitFor(() => {
@@ -1303,7 +1278,7 @@ describe("ItemsTab batch throughput controls", () => {
     })
     expectAllFilteredBatchPayload({ reviewed: false })
     expect(uiMocks.messageSuccess).toHaveBeenCalledWith(
-      "Marked 45 all filtered updates as reviewed."
+      "Marked 55 all filtered updates as reviewed."
     )
   })
 
@@ -1379,16 +1354,9 @@ describe("ItemsTab batch throughput controls", () => {
     fireEvent.click(screen.getByTestId("watchlists-items-mark-all-filtered"))
 
     await waitFor(() => {
-      expect(uiMocks.modalConfirm).toHaveBeenCalled()
-    })
-    const confirmConfig = uiMocks.modalConfirm.mock.calls[0]?.[0] as Record<string, unknown>
-    expect(confirmConfig?.content).toBe(
-      "Scope: all filtered updates. This will mark 1 update as read."
-    )
-
-    await waitFor(() => {
       expect(serviceMocks.batchUpdateScrapedItems).toHaveBeenCalled()
     })
+    expect(uiMocks.modalConfirm).not.toHaveBeenCalled()
     expectAllFilteredBatchPayload({
       queued_for_briefing: true,
       run_id: 1,

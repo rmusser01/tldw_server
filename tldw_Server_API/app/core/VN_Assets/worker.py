@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from hashlib import sha256
@@ -17,7 +17,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import SOURCE_FEATURE_VN_ASSETS
-from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
+from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository, legacy_generation_controls
 from tldw_Server_API.app.core.exceptions import LegacyDisplayReconciliationError, VNAssetGenerationError
 from tldw_Server_API.app.core.Image_Generation.adapter_registry import get_registry
 from tldw_Server_API.app.core.Image_Generation.adapters.base import ImageGenRequest
@@ -25,8 +25,15 @@ from tldw_Server_API.app.core.Image_Generation.config import get_image_generatio
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig
 from tldw_Server_API.app.core.Storage.file_integrity import generated_file_bytes_match
 from tldw_Server_API.app.core.Storage.generated_file_helpers import save_and_register_vn_asset_image
+from tldw_Server_API.app.core.VN_Assets import jobs as vn_asset_jobs
 from tldw_Server_API.app.core.VN_Assets.concurrency import get_default_backend_generation_gate
-from tldw_Server_API.app.core.VN_Assets.constants import SLOT_STATUS_FAILED, SLOT_STATUS_REVIEWING
+from tldw_Server_API.app.core.VN_Assets.constants import (
+    DEFAULT_VN_ASSET_PACK_ITEM_LIMIT,
+    DEFAULT_VN_ASSET_SLOT_VARIANT_LIMIT,
+    ERROR_ITEM_LIMIT_EXCEEDED,
+    SLOT_STATUS_FAILED,
+    SLOT_STATUS_REVIEWING,
+)
 from tldw_Server_API.app.core.VN_Assets.jobs import (
     VN_ASSET_ENQUEUE_BATCH_JOB_TYPE,
     VN_ASSET_GENERATE_VARIANT_JOB_TYPE,
@@ -69,6 +76,7 @@ class VNAssetGenerationWorker:
         repo: VNAssetPacksRepository,
         jobs_manager: Any,
         worker_config: WorkerConfig | None = None,
+        item_limit: int = DEFAULT_VN_ASSET_PACK_ITEM_LIMIT,
         image_registry: Any | None = None,
         backend_gate: Any | None = None,
         save_vn_asset_image: Any | None = None,
@@ -81,6 +89,7 @@ class VNAssetGenerationWorker:
         self.repo = repo
         self.jobs_manager = jobs_manager
         self.worker_config = worker_config
+        self.item_limit = item_limit
         self.repo.legacy_activity_reader = build_legacy_activity_reader(jobs_manager)
         self.image_registry = image_registry or get_registry()
         self.backend_gate = backend_gate or get_default_backend_generation_gate()
@@ -118,6 +127,8 @@ class VNAssetGenerationWorker:
                 "planned_count": int(batch["planned_count"] or 0),
             }
 
+        enqueue_variant = create_generate_variant_job
+        dispatched: set[tuple[int, int]] = set()
         authored_slots: list[dict[str, Any]] | None = None
         if batch.get("recipe_json") is not None:
             try:
@@ -150,24 +161,20 @@ class VNAssetGenerationWorker:
                 self.repo.fail_batch_integrity(batch_id, error="vn_asset_recipe_count_mismatch")
                 raise VNAssetGenerationError("vn_asset_recipe_count_mismatch", batch_id=batch_id)
             variants = [(int(row["slot_id"]), int(row["variant_index"])) for row in recipes]
-        elif authored_slots is not None:
-            variants = [
-                (int(slot["slot_id"]), index)
-                for slot in authored_slots for index in range(int(slot["variant_count"]))
-            ]
-            planned_count = len(variants)
         else:
-            slots = self.repo.list_slots(pack_id)
-            options = _loads_json(batch.get("options_json"), {})
-            slot_ids = {int(slot_id) for slot_id in options.get("slot_ids", [])}
-            if slot_ids:
-                slots = [slot for slot in slots if int(slot["id"]) in slot_ids]
-            variant_count_override = options.get("variant_count")
-            variants = [
-                (int(slot["id"]), index)
-                for slot in slots
-                for index in range(int(variant_count_override or slot["variant_count"]))
-            ]
+            read_existing = partial(self._existing_legacy_children, user_id=user_id, pack_id=pack_id, batch_id=batch_id)
+            try:
+                plan, dispatched, dispatch_queue = self.repo.admit_legacy_fanout(
+                    batch_id, pack_id=pack_id, owner_id=user_id, item_limit=self.item_limit,
+                    authored_slots=authored_slots, read_existing_jobs=read_existing,
+                    dispatch_queue=vn_asset_jobs.vn_asset_generation_jobs_queue(),
+                )
+            except VNAssetGenerationError as exc:
+                self.repo.fail_batch_fanout_if_active(batch_id, error=str(exc))
+                raise
+            # Jobs idempotency is queue-scoped, including for overlapping parents.
+            enqueue_variant = partial(create_generate_variant_job, queue=dispatch_queue)
+            variants = [(slot_id, index) for slot_id, count in plan for index in range(count)]
             planned_count = len(variants)
 
         by_slot: dict[int, list[int]] = {}
@@ -179,10 +186,11 @@ class VNAssetGenerationWorker:
         try:
             for slot_id, indexes in by_slot.items():
                 for variant_index in indexes:
-                    create_generate_variant_job(
-                        self.jobs_manager, pack_id=pack_id, slot_id=slot_id,
-                        variant_index=variant_index, batch_id=batch_id, user_id=user_id,
-                    )
+                    if (slot_id, variant_index) not in dispatched:
+                        enqueue_variant(
+                            self.jobs_manager, pack_id=pack_id, slot_id=slot_id,
+                            variant_index=variant_index, batch_id=batch_id, user_id=user_id,
+                        )
                     enqueued_count += 1
                 fully_enqueued_slot_ids.add(slot_id)
             if recipe_version == 1:
@@ -203,8 +211,13 @@ class VNAssetGenerationWorker:
                     "enqueue_error": str(exc),
                 })
             else:
+                # Jobs can commit a child before the acknowledgement reaches this worker.
+                try:
+                    reserved = max(enqueued_count, len(read_existing(dict(plan))))
+                except Exception:  # noqa: BLE001 - keep all places until Jobs can confirm dispatch
+                    reserved = planned_count
                 self.repo.fail_batch_fanout_if_active(
-                    batch_id, planned_count=planned_count, enqueued_count=enqueued_count,
+                    batch_id, planned_count=planned_count, enqueued_count=enqueued_count, reserved_count=reserved,
                     error=str(exc),
                     failed_slot_ids=[
                         slot_id for slot_id in by_slot if slot_id not in fully_enqueued_slot_ids
@@ -220,6 +233,28 @@ class VNAssetGenerationWorker:
             "status": str(batch["status"]), "batch_id": batch_id, "pack_id": pack_id,
             "enqueued_count": enqueued_count, "planned_count": planned_count,
         }
+
+    def _existing_legacy_children(
+        self, counts: Mapping[int, int], *, pack_id: int, batch_id: int, user_id: int,
+    ) -> set[tuple[int, int]]:
+        """Read bounded, scoped Jobs evidence across queues before a V0 fanout."""
+        group = vn_asset_batch_group(user_id=user_id, pack_id=pack_id, batch_id=batch_id)
+        existing = self.jobs_manager.list_jobs(
+            domain=VN_ASSETS_DOMAIN, owner_user_id=str(user_id), batch_group=group,
+            job_type=VN_ASSET_GENERATE_VARIANT_JOB_TYPE, limit=sum(counts.values()) + 1,
+        )
+        seen: set[tuple[int, int]] = set()
+        for child in existing:
+            identity = child.get("payload") or {}
+            slot, index = identity.get("slot_id"), identity.get("variant_index")
+            if (
+                identity.get("batch_id") != batch_id or identity.get("pack_id") != pack_id
+                or identity.get("user_id") != user_id or type(slot) is not int or type(index) is not int
+                or not 0 <= index < counts.get(slot, 0) or (slot, index) in seen
+            ):
+                raise VNAssetGenerationError("vn_asset_legacy_plan_mismatch", batch_id=batch_id)
+            seen.add((slot, index))
+        return seen
 
     async def handle_generate_variant(
         self,
@@ -247,6 +282,18 @@ class VNAssetGenerationWorker:
                 partial(self.repo.cancel_batch, batch_id)
             ) or batch
         outcome = await self.repo.get_variant_outcome_async(batch_id, slot_id, variant_index) if recipe_version == 1 else None
+        legacy = None
+        if recipe_version == 0:
+            if batch["status"] in {"cancelled", "failed", "completed"}:
+                await self._cleanup_cancelled_variant_storage(
+                    batch_id=batch_id, slot_id=slot_id, variant_index=variant_index, user_id=user_id, pack_id=pack_id,
+                )
+            legacy = await self.repo.run_worker_replay_operation(partial(
+                self.repo.legacy_variant_result, batch_id, slot_id, variant_index, job_id=_job_id(job),
+                validate_authority=self._legacy_lease_check(job, user_id),
+            ))
+            if legacy is not None and legacy["outcome_status"] == "completed":
+                return _generated_variant_result(legacy, batch_id=batch_id)
         if outcome is not None and outcome["outcome_status"] == "completed":
             replay = await self._replay_variant(
                 batch_id=batch_id, slot_id=slot_id, variant_index=variant_index,
@@ -255,7 +302,7 @@ class VNAssetGenerationWorker:
             if replay is not None:
                 return replay
         if _is_terminal_batch_status(batch["status"]) and not (
-            recipe_version == 0 and _retryable_fanout_failure(batch)
+            recipe_version == 0 and (_retryable_fanout_failure(batch) or (batch["status"] == "failed" and legacy))
         ):
             if recipe_version == 1 and batch["status"] == "cancelled":
                 await self._cleanup_cancelled_variant_storage(
@@ -270,6 +317,22 @@ class VNAssetGenerationWorker:
             )
             raise VNAssetGenerationError("vn_asset_batch_terminal", batch_id=batch_id, slot_id=slot_id)
 
+        if recipe_version == 0 and batch.get("legacy_plan_json") is not None:
+            counts = dict(json.loads(batch["legacy_plan_json"]))
+            if not 0 <= variant_index < counts.get(slot_id, 0):
+                raise VNAssetGenerationError("vn_asset_legacy_plan_mismatch", batch_id=batch_id, slot_id=slot_id)
+        elif recipe_version == 0 and batch.get("recipe_json") is None:
+            # A child already queued before upgrade may arrive before its parent can pin a plan.
+            selected, override = legacy_generation_controls(batch["options_json"], batch_id)
+            total = int(batch["total_variants"])
+            if total > self.item_limit:
+                raise VNAssetGenerationError(ERROR_ITEM_LIMIT_EXCEEDED, batch_id=batch_id)
+            if (
+                (selected and slot_id not in selected)
+                or not 0 <= variant_index < (override or DEFAULT_VN_ASSET_SLOT_VARIANT_LIMIT)
+                or (total > 0 and variant_index >= total)
+            ):
+                raise VNAssetGenerationError("vn_asset_legacy_plan_mismatch", batch_id=batch_id, slot_id=slot_id)
         slot = self.repo.get_slot(slot_id)
         if slot is None or int(slot["pack_id"]) != pack_id:
             raise ValueError("slot_not_found")
@@ -340,8 +403,12 @@ class VNAssetGenerationWorker:
                         attempt_token=attempt_token,
                     ))
                 raise
+        else:
+            lease_check = self._legacy_lease_check(job, user_id)
+            if lease_check is not None:
+                await self.repo.run_worker_replay_operation(lease_check)
 
-        reconciling = outcome is not None and outcome.get("item_id") is not None
+        reconciling = legacy is not None or (outcome is not None and outcome.get("item_id") is not None)
         legacy_inline = recipe_version == 0 and job is None
         legacy_display_acquired = Event()
         legacy_status: str | None = None
@@ -353,6 +420,14 @@ class VNAssetGenerationWorker:
                     on_acquired=legacy_display_acquired.set,
                 ))
                 legacy_setup_complete = True
+            if legacy is not None:
+                recovered = await self._replay_variant(
+                    batch_id=batch_id, slot_id=slot_id, variant_index=variant_index,
+                    user_id=user_id, pack_id=pack_id, job=job, legacy_item_id=legacy["id"],
+                )
+                if recovered is not None:
+                    legacy_status = SLOT_STATUS_REVIEWING
+                    return recovered
             if outcome is not None and outcome.get("item_id") is not None:
                 if job is not None:
                     await self.repo.run_worker_replay_operation(
@@ -384,10 +459,16 @@ class VNAssetGenerationWorker:
                 raise
             legacy_status = SLOT_STATUS_FAILED
             definitive_replay_failure = isinstance(exc, VNAssetGenerationError) and not exc.retryable
-            if recipe_version == 1 and job is not None:
-                await self.repo.run_worker_replay_operation(
-                    partial(self._require_current_job_lease, job, user_id=user_id)
-                )
+            if job is not None and (recipe_version == 1 or lease_id):
+                try:
+                    await self.repo.run_worker_replay_operation(
+                        partial(self._require_current_job_lease, job, user_id=user_id)
+                    )
+                except VNAssetGenerationError:
+                    if recipe_version == 0:
+                        # A superseded V0 delivery cannot charge its failure to the replacement.
+                        raise exc from None
+                    raise
             config = self.worker_config or WorkerConfig
             retryable = config.retry_on_exception and bool(getattr(exc, "retryable", True))
             retry_remaining = retryable and _job_has_retry_remaining(job)
@@ -407,6 +488,10 @@ class VNAssetGenerationWorker:
                     error=str(exc), attempt_token=attempt_token,
                     job=job, user_id=user_id,
                 ))
+                if recipe_version == 0:
+                    await self._cleanup_cancelled_variant_storage(
+                        batch_id=batch_id, slot_id=slot_id, variant_index=variant_index, user_id=user_id, pack_id=pack_id,
+                    )
             raise
         finally:
             if recipe_version == 0 and (not legacy_inline or legacy_display_acquired.is_set()):
@@ -472,6 +557,14 @@ class VNAssetGenerationWorker:
         if leased_until <= datetime.now(timezone.utc):
             raise VNAssetGenerationError("vn_asset_job_lease_lost", retryable=True, job_id=job_id)
 
+    def _legacy_lease_check(self, job: Mapping[str, Any] | None, user_id: int | None) -> Callable[[], None] | None:
+        """Fence leased V0 deliveries while accepting historical inline job metadata."""
+        if not job or not job.get("lease_id"):
+            return None
+        if user_id is None:
+            raise VNAssetGenerationError("vn_asset_job_lease_lost", retryable=True)
+        return partial(self._require_current_job_lease, job, user_id=user_id)
+
     async def _replay_variant(
         self,
         *,
@@ -483,6 +576,7 @@ class VNAssetGenerationWorker:
         allow_publication: bool = True,
         attempt_token: str | None = None,
         job: Mapping[str, Any] | None = None,
+        legacy_item_id: int | None = None,
     ) -> dict[str, Any] | None:
         """Return the variant result for the supplied IDs, or None without stored bytes.
 
@@ -490,7 +584,10 @@ class VNAssetGenerationWorker:
         and job fence reconciliation/publication. Raises VNAssetGenerationError
         for invalid persisted state or lost authority; storage/DB errors propagate.
         """
-        outcome = await self.repo.get_variant_outcome_async(batch_id, slot_id, variant_index)
+        outcome = (
+            {"outcome_status": "pending", "item_id": legacy_item_id} if legacy_item_id is not None
+            else await self.repo.get_variant_outcome_async(batch_id, slot_id, variant_index)
+        )
         if outcome is None:
             await self.repo.fail_batch_integrity_async(batch_id, error="vn_asset_recipe_not_found")
             raise VNAssetGenerationError("vn_asset_recipe_not_found", batch_id=batch_id, slot_id=slot_id)
@@ -563,6 +660,18 @@ class VNAssetGenerationWorker:
 
         def reconcile() -> dict[str, Any]:
             """Finish synchronous reconciliation/fences using only thread-owned handles."""
+            if legacy_item_id is not None:
+                return self.repo.record_batch_variant_success(
+                    batch_id, slot_id, variant_index, legacy_item_id,
+                    storage={
+                        "generated_file_id": int(file_record["id"]), "storage_ref": file_record["storage_path"],
+                        "mime_type": file_record.get("mime_type") or item.get("mime_type"),
+                        "bytes": generated_file_size_bytes(file_record),
+                    },
+                    registration_tags=file_record.get("tags") or (),
+                    delivery_fingerprint=legacy_delivery_fingerprint(job),
+                    validate_authority=self._legacy_lease_check(job, user_id),
+                )
             reconciled = item
             if attached_file_id is None:
                 recipe = self.repo.get_batch_recipe(batch_id, slot_id, variant_index)
@@ -1086,6 +1195,7 @@ class VNAssetGenerationWorker:
             request_id=f"vn_asset:{pack_id}:{slot_id}:{batch_id}:{variant_index}",
         )
 
+        legacy_lease_check = self._legacy_lease_check(job, user_id) if attempt_token is None else None
         if attempt_token is not None:
             await self.repo.run_worker_replay_operation(partial(
                 self.repo.start_variant_generation,
@@ -1094,6 +1204,8 @@ class VNAssetGenerationWorker:
                 validate_authority=(lambda: self._require_current_job_lease(job, user_id=user_id)) if job else None,
             ))
         else:
+            if legacy_lease_check is not None:
+                await self.repo.run_worker_replay_operation(legacy_lease_check)
             self.repo.mark_slot_generation_started(slot_id, batch_id)
         with self.backend_gate.try_acquire(backend, model=model) as lease:
             if not lease.acquired:
@@ -1108,6 +1220,8 @@ class VNAssetGenerationWorker:
                 await self.repo.run_worker_replay_operation(
                     partial(self._require_current_job_lease, job, user_id=user_id)
                 )
+            elif legacy_lease_check is not None:
+                await self.repo.run_worker_replay_operation(legacy_lease_check)
             image = await asyncio.to_thread(generation_result.generate, request)
 
         if attempt_token is not None:
@@ -1152,6 +1266,7 @@ class VNAssetGenerationWorker:
             "bytes_len": image.bytes_len,
         }
         item_fields = {
+            **({"capacity_limit": self.item_limit} if int(batch.get("recipe_version") or 0) == 0 else {}),
             "pack_id": pack_id,
             "mime_type": image.content_type,
             "width": width,
@@ -1163,18 +1278,21 @@ class VNAssetGenerationWorker:
             "source_context_snapshot": context_snapshot,
             "backend_metadata": backend_metadata,
         }
+        render_tag = None
         if int(batch.get("recipe_version") or 0) == 1:
             item = claimed_item or self.repo.reserve_variant_item(
                 batch_id=batch_id, slot_id=slot_id,
                 variant_index=variant_index, item_fields=item_fields,
             )
         else:
-            item = self.repo.create_item(
-                slot_id=slot_id,
-                variant_index=variant_index,
-                review_status="draft",
-                **item_fields,
-            )
+            render_tag = f"vn_render:{uuid.uuid4().hex}"
+            item = await self.repo.run_worker_replay_operation(partial(
+                self.repo.reserve_legacy_variant_item, batch_id, slot_id, variant_index,
+                item_fields=item_fields, render_tag=render_tag,
+                validate_authority=self._legacy_lease_check(job, user_id),
+            ))
+            if item["generated_file_id"] is not None:
+                return _generated_variant_result(item, batch_id=batch_id)
         item_id = int(item["id"])
         file_record: dict[str, Any] | None = None
         try:
@@ -1187,6 +1305,7 @@ class VNAssetGenerationWorker:
                     item_id=item_id,
                     asset_type=str(recipe["asset_type"]),
                     labels=labels,
+                    **({"tags": [render_tag]} if render_tag else {}),
                 )
             )
             if attempt_token is not None and job is not None:
@@ -1199,37 +1318,43 @@ class VNAssetGenerationWorker:
                 "content_type": _first_text(file_record.get("mime_type"), image.content_type),
                 "bytes_len": stored_bytes,
             }
-            item = self.repo.update_item_storage(
-                item_id,
-                generated_file_id=_positive_int(file_record.get("id")),
-                storage_ref=_first_text(file_record.get("storage_path")),
-                mime_type=_first_text(file_record.get("mime_type"), image.content_type),
-                width=width,
-                height=height,
-                bytes=stored_bytes,
-                backend_metadata=backend_metadata,
-                batch_id=batch_id if attempt_token else None,
-                slot_id=slot_id if attempt_token else None,
-                variant_index=variant_index if attempt_token else None,
-                attempt_token=attempt_token,
-                validate_authority=(lambda: self._require_current_job_lease(job, user_id=user_id)) if job else None,
-            ) or item
+            storage = {
+                "generated_file_id": _positive_int(file_record.get("id")),
+                "storage_ref": _first_text(file_record.get("storage_path")),
+                "mime_type": _first_text(file_record.get("mime_type"), image.content_type),
+                "width": width,
+                "height": height,
+                "bytes": stored_bytes,
+                "backend_metadata": backend_metadata,
+            }
+            if int(batch.get("recipe_version") or 0) == 0:
+                item = await self.repo.run_worker_replay_operation(partial(
+                    self.repo.record_batch_variant_success, batch_id, slot_id, variant_index, item_id, storage=storage,
+                    registration_tags=file_record.get("tags") or (), delivery_fingerprint=legacy_delivery_fingerprint(job),
+                    validate_authority=self._legacy_lease_check(job, user_id),
+                ))
+            else:
+                item = self.repo.update_item_storage(
+                    item_id, **storage, batch_id=batch_id if attempt_token else None,
+                    slot_id=slot_id if attempt_token else None, variant_index=variant_index if attempt_token else None,
+                    attempt_token=attempt_token,
+                    validate_authority=(lambda: self._require_current_job_lease(job, user_id=user_id)) if job else None,
+                ) or item
         except VNAssetGenerationError:
-            if attempt_token is not None and file_record is not None:
+            if file_record is not None:
                 await self._cleanup_cancelled_variant_storage(
                     batch_id=batch_id, slot_id=slot_id, variant_index=variant_index,
                     user_id=user_id, pack_id=pack_id, file_record=file_record,
                 )
             raise
         except Exception as exc:
-            if int(batch.get("recipe_version") or 0) == 0:
-                self.repo.delete_item(item_id)
-                raise
             if file_record is not None:
                 await self._cleanup_cancelled_variant_storage(
                     batch_id=batch_id, slot_id=slot_id, variant_index=variant_index,
                     user_id=user_id, pack_id=pack_id, file_record=file_record,
                 )
+            if int(batch.get("recipe_version") or 0) == 0:
+                raise
             raise VNAssetGenerationError(
                 "vn_asset_storage_handoff_retryable", retryable=True,
                 batch_id=batch_id, slot_id=slot_id, item_id=item_id,
@@ -1258,9 +1383,6 @@ class VNAssetGenerationWorker:
                     "vn_asset_publication_retryable", retryable=True,
                     batch_id=batch_id, slot_id=slot_id, item_id=item_id,
                 ) from exc
-        else:
-            self.repo.mark_slot_generation_succeeded(slot_id, batch_id)
-            self._record_generation_success(batch_id=batch_id)
         logger.info(
             "VN asset variant generated: pack_id={} slot_id={} item_id={} backend={}",
             pack_id,
@@ -1274,7 +1396,7 @@ class VNAssetGenerationWorker:
         self, *, batch_id: int, slot_id: int, variant_index: int,
         user_id: int, pack_id: int, file_record: Mapping[str, Any] | None = None,
     ) -> None:
-        """Release only an owned unreferenced file orphaned by terminal cancellation.
+        """Release an owned unreferenced file after cancellation or final V0 failure.
 
         Recheck the current registry and VN admission before quota-aware removal.
         Detach only the exact owned hidden terminal attachment under variant
@@ -1361,10 +1483,6 @@ class VNAssetGenerationWorker:
         """Read the batch's pinned execution recipe or reject an invalid snapshot."""
         return load_execution_recipe(batch["execution_recipe_json"])
 
-    def _record_generation_success(self, *, batch_id: int) -> None:
-        """Advance batch completion without reopening a terminal batch."""
-        self.repo.record_batch_variant_success(batch_id)
-
     def _record_generation_failure(
         self, *, batch_id: int, slot_id: int, variant_index: int, error: str,
         attempt_token: str | None = None,
@@ -1379,7 +1497,7 @@ class VNAssetGenerationWorker:
         Args:
             batch_id: Batch whose persisted recipe version selects the transition.
             slot_id: Slot to reconcile for V1 or mark failed for legacy generation.
-            variant_index: Exact V1 recipe variant; unused by the legacy transition.
+            variant_index: Exact variant whose terminal contribution is being recorded.
             error: Safe persisted failure description.
             attempt_token: Current V1 claim fence, forwarded to failure admission.
             job: Optional Jobs delivery whose current lease must authorize V1 writes.
@@ -1403,7 +1521,10 @@ class VNAssetGenerationWorker:
                 validate_authority=(lambda: self._require_current_job_lease(job, user_id=int(user_id))) if job else None,
             )
             return
-        self.repo.record_batch_variant_failure(batch_id, slot_id=slot_id, error=error)
+        self.repo.record_batch_variant_failure(
+            batch_id, slot_id=slot_id, variant_index=variant_index, error=error,
+            validate_authority=self._legacy_lease_check(job, user_id),
+        )
 
     def _cancel_terminal_batch_jobs(
         self,

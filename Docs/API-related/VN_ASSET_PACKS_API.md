@@ -83,7 +83,7 @@ Use **Remove staged archive** after validation or restore finishes to free the s
 | `POST` | `/packs/{pack_id}/items/bulk-review` | Apply one review status to many items. |
 | `POST` | `/packs/{pack_id}/items/upload` | Upload an image for a slot. |
 | `POST` | `/packs/{pack_id}/items/{item_id}/preferred` | Mark one item preferred for its slot. |
-| `GET` | `/packs/{pack_id}/manifest` | Export approved-only runtime manifest. |
+| `GET` | `/packs/{pack_id}/manifest` | Get the validated, approved-only v1 runtime manifest. |
 | `GET` | `/packs/{pack_id}/readiness` | Check runtime readiness. |
 | `POST` | `/packs/{pack_id}/prompt-preview` | Preview assembled prompt text and truncation diagnostics. |
 | `POST` | `/packs/{pack_id}/generate` | Enqueue a parent generation batch job. |
@@ -201,14 +201,44 @@ worker flags, not liveness. Separate workers may have different settings.
 These checks neither contact a provider nor prove credentials, GPU availability
 or worker health; they are advisory and do not block generation on another host.
 
-The WebUI supplies an idempotency key for Start and each slot Retry. An ambiguous
-failure retains that operation's key while the page remains mounted, so clicking
-the same action again replays the request safely. Active generation progress
-refreshes automatically; the refresh control also retries a failed status or
-configuration check. Refreshing/reopening the entire page does not preserve
-unacknowledged client keys. Accepted generation batches now store a versioned
-recipe; recovery after a crash between output persistence and job completion
-remains tracked in issue #2021.
+### Generation requests and recovery
+
+Before sending Start or a slot Retry, the WebUI saves the request target, body and
+idempotency key in the tab's session storage, scoped to the verified server API
+base and account. If the response is lost, reload in the same tab and select
+**Recover pending request** after the WebUI verifies the account. The saved
+command waits for this action. Recovery sends the original body and key, including
+the original source batch for a slot Retry. Until the request is resolved, the
+WebUI holds Start, Retry and Cancel for that pack.
+
+Active generation progress refreshes automatically. Use **Refresh generation
+status** to recheck status and preflight. Older key-only receipts can still
+replay when pack details load or when you use Refresh. The explicit recovery
+button applies to commands saved with their full request. The monitor displays
+preflight warnings under **Generation configuration** and gives recovery
+guidance beside each failed slot. If the browser session or its storage is
+lost, check the pack's generation status before submitting a new request. See
+the [pending command recovery design](https://github.com/rmusser01/tldw_server/blob/dev/Docs/Design/VN_PENDING_COMMAND_RECOVERY.md)
+for storage errors and recovery details.
+
+Supply `slot_ids` and `variant_count` at the top level of the Start request.
+Either key inside `options` returns HTTP 422. Other options are accepted.
+
+Start, Retry, and direct uploads share the pack item limit. Each accepted
+variant occupies one place before its worker starts. A completed image keeps
+one place. Cancellation and terminal failure release unused places. A request
+that would exceed the limit returns HTTP 400. Replaying an accepted request
+with its idempotency key reuses the existing reservation.
+
+For historical batches that lack a saved recipe, the first safe fanout records
+slot IDs and counts using the persisted controls, recorded totals, owned slots,
+and any existing child jobs. It pins the queue for remaining children so
+concurrent or restarted parents share Jobs idempotency. Existing children
+remain on their original queues. Later fanout reuses those pairs. Conflicting
+evidence stops dispatch. Edits made before this first recovery can be
+indistinguishable when they preserve the recorded totals and no child job
+identifies the original slot. After a partial enqueue, a recoverable legacy
+batch retains places for dispatched work and reacquires the rest before replay.
 
 Start generation:
 
@@ -225,6 +255,18 @@ curl -X POST "http://127.0.0.1:8000/api/v1/vn/vn-assets/packs/1/generate" \
 ```
 
 Generation creates one parent fanout job (`vn_asset_enqueue_batch`) in the `vn_assets` domain. The parent job creates idempotent variant jobs (`vn_asset_generate_variant`) gradually, so API callers do not enqueue hundreds of child jobs directly.
+
+For older batches with recipe version 0, redelivery of a completed variant returns
+its original item and file IDs. Each batch, slot and variant index contributes at
+most one terminal outcome. Cancellation prevents in-flight work from publishing.
+For output published before these receipts existed, recovery requires one stored
+item matching the batch, slot, variant and original job. Ambiguous matches fail
+with `vn_asset_legacy_variant_ambiguous`. Historical aggregate counts are
+preserved, and rise only when confirmed distinct successes exceed the stored total.
+Pending V0 renders add an opaque `vn_render:` tag to their generated-file registration.
+If workers overlap or restart, the stored tag identifies the prompt, model and
+dimensions of the registered image. Recovery leaves those fields unknown when
+a registration has no matching tag. The tag contains no Jobs lease credentials.
 
 At acceptance, the per-user VN database freezes each selected slot's rendered
 prompt (including character and enabled world-book context), negative prompt,
@@ -246,6 +288,15 @@ are not copied or pinned.
 If fanout confirms that every selected slot has zero variants, the accepted
 batch completes without child jobs. Empty batches do not block later lazy-depth
 generation, and replay does not reopen them.
+
+For batches with a stored V1 recipe, the worker reuses a durable completed or
+failed outcome when Jobs redelivers a variant, without counting it twice. A
+valid deletion receipt preserves a deliberate removal. If the file was
+registered before the interruption, the worker can attach it and finish without
+calling the provider again. An interruption before any recoverable output was
+recorded can require another provider call. This path uses the current job lease
+and stored batch state to prevent late publication after cancellation. Historical
+batches without a recipe lack the V1 outcome ledger and registered-file recovery.
 
 Status response:
 
@@ -293,6 +344,8 @@ nondeterministic provider or a mutable local model file.
 
 ## Review And Manifest
 
+In the WebUI review board, open a variant's **Preview** to inspect its image. Use **Review status** to narrow the list, then select individual items or use **Select visible**. If a review request fails, the board shows the error beside the selected items so you can retry. Use the star on an approved item to make it the preferred variant for its slot.
+
 Generated and uploaded items start as `draft`. Valid review statuses are `draft`, `approved`, `rejected`, and `hidden`.
 
 Approve one item and make it preferred:
@@ -318,7 +371,7 @@ Runtime readiness:
 ```json
 {
   "ready": true,
-  "status": "ready_with_warnings",
+  "status": "ready",
   "warnings": ["depth_unavailable"],
   "errors": []
 }
@@ -334,7 +387,7 @@ Manifest export includes approved items only:
   "primary_character_id": 42,
   "content_rating": "general",
   "assets": {
-    "sprite": [
+    "sprites": [
       {
         "slot_key": "sprite_neutral",
         "item_id": 101,
@@ -345,6 +398,22 @@ Manifest export includes approved items only:
   }
 }
 ```
+
+Single and bulk approval validate each selected item's generated-file registration and check that its stored file is available. A bulk approval updates every selected item in one transaction. If a checked file reference changes before review is written, the API returns `409` with `vn_asset_approval_asset_changed` and the affected item ID. Refresh the item before retrying.
+
+The manifest endpoint validates the approved assets it would return. Readiness checks the same file references and requires every required slot to have an asset in the manifest. A depth companion appears in the manifest when its background parent is approved.
+
+If a selected asset fails validation, approval and manifest requests return `409` with `vn_asset_runtime_integrity_failed`. Each entry in `detail.details.issues` includes an `item_id` and a code. Readiness reports the same codes as `code:item_id` in `errors`.
+
+| Code | What to check |
+| --- | --- |
+| `vn_asset_registration_unavailable` | Restore or regenerate the item so it has a live generated-file registration for the same pack owner and item. |
+| `vn_asset_content_not_found` | Restore the file under the owner's outputs directory or regenerate it. |
+| `vn_asset_content_metadata_invalid` | Check the registered MIME type and image category. |
+| `vn_asset_content_size_mismatch` | Restore the complete file or regenerate it. The file must be nonempty and match a positive registered size. |
+| `policy_blocked` | Review the policy attached to the generated file. |
+
+Runtime readiness is separate from portability backup. A backup can include an incomplete or draft pack. Use strict export when all archived files need to be present.
 
 ## Uploads And Content
 
@@ -458,6 +527,34 @@ Backend concurrency is process-local and defaults to:
 - Per-backend override: `VN_ASSETS_BACKEND_CONCURRENCY_<BACKEND_NAME>`
 
 For example, `VN_ASSETS_BACKEND_CONCURRENCY_STABLE_DIFFUSION_CPP=1` keeps local `stable_diffusion_cpp` generation serialized to reduce VRAM exhaustion risk.
+
+### Deployment acceptance
+
+The [generation jobs tests](https://github.com/rmusser01/tldw_server/blob/dev/tldw_Server_API/tests/VN_Assets/test_generation_jobs.py)
+and [parent recovery tests](https://github.com/rmusser01/tldw_server/blob/dev/tldw_Server_API/tests/VN_Assets/test_parent_job_recovery.py)
+exercise frozen recipes, duplicate delivery, partial fanout, cancellation and
+interrupted output registration. The [Chromium recovery scenarios](https://github.com/rmusser01/tldw_server/blob/dev/apps/tldw-frontend/e2e/smoke/vn-assets.spec.ts)
+exercise the workbench against mocked API responses. Run the following checks to
+qualify a deployment with its real workers, databases and image provider.
+
+1. Check preflight for an owned test pack with one slot. Confirm that the parent
+   and variant workers consume their configured queues, share the intended Jobs
+   database, and can read the owner's VN database and generated-file storage.
+2. Start the small batch using the deployed provider and model. Confirm that one
+   accepted batch reaches completion and its output can be opened. Exercise a
+   lost acknowledgement in a test environment by dropping the response after
+   the API has recorded the response. Reload the same tab, recover the saved
+   request and check that the batch ID stays the same. For a failed slot with a
+   stored recipe, confirm Retry returns a new batch with the expected source
+   batch ID.
+3. For a disposable V1 batch, interrupt the worker after the generated file is
+   registered and before the variant is published. Let a replacement worker
+   receive the job after lease expiry. Verify that it reuses the same file without
+   another provider call, counts the variant once, and publishes one item. Check
+   cancellation separately and verify that cancelled variants produce no late items.
+4. For a GPU-backed model, run these checks on the worker host with the deployed
+   GPU runtime and model, including the expected number of concurrent workers.
+   Check Redis connectivity and service recovery where the deployment uses Redis.
 
 ## Known V1 Limitations
 

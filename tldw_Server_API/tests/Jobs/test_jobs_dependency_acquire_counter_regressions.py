@@ -873,6 +873,109 @@ def test_naturally_due_scheduled_job_decrements_stored_scheduled_bucket(
     assert _counter(manager, domain=domain, job_type="work") == (0, 0, 1)
 
 
+def _assert_queue_counts(manager: JobManager, domain: str, expected: tuple[int, int, int]) -> None:
+    """Check both persisted counters and the independent query over job rows."""
+    (row,) = manager.get_queue_stats(domain=domain, queue="default", job_type="work")
+    assert (row["queued"], row["scheduled"], row["processing"]) == expected
+    assert _counter(manager, domain=domain, job_type="work") == expected
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+@pytest.mark.parametrize("key", [None, "stable-key"], ids=["plain", "keyed"])
+@pytest.mark.parametrize("offset", [None, -1, 1], ids=["immediate", "past", "future"])
+def test_admission_counts_each_job_once_in_its_acquirable_bucket(
+    backend: str,
+    key: str | None,
+    offset: int | None,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JOBS_COUNTERS_ENABLED", "true")
+    manager = _manager(backend, request=request, tmp_path=tmp_path, name="admit")
+    domain = "counter-admission"
+    available_at = None if offset is None else datetime.now(timezone.utc) + timedelta(days=offset)
+    fields = {
+        "domain": domain,
+        "queue": "default",
+        "job_type": "work",
+        "payload": {},
+        "owner_user_id": "owner",
+        "available_at": available_at,
+        "idempotency_key": key,
+    }
+    job = manager.create_job(**fields)
+    expected = (0, 1, 0) if offset == 1 else (1, 0, 0)
+    _assert_queue_counts(manager, domain, expected)
+    if key:
+        assert manager.create_job(**fields)["id"] == job["id"]
+        assert len(manager.list_jobs(domain=domain, status="queued")) == 1
+        _assert_queue_counts(manager, domain, expected)
+    lease = manager.acquire_next_job(domain=domain, queue="default", worker_id="reader", lease_seconds=30)
+    if offset == 1:
+        assert lease is None
+        _assert_queue_counts(manager, domain, expected)
+    else:
+        assert lease is not None and lease["id"] == job["id"]
+        _assert_queue_counts(manager, domain, (0, 0, 1))
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+@pytest.mark.parametrize("scheduled", [False, True], ids=["ready", "scheduled"])
+def test_repeat_cancellation_leaves_other_job_in_its_bucket(
+    backend: str,
+    scheduled: bool,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JOBS_COUNTERS_ENABLED", "true")
+    manager = _manager(backend, request=request, tmp_path=tmp_path, name="cancel")
+    domain = "counter-cancel"
+    available_at = datetime.now(timezone.utc) + timedelta(days=1) if scheduled else None
+    fields = {
+        "domain": domain,
+        "queue": "default",
+        "job_type": "work",
+        "payload": {},
+        "owner_user_id": "owner",
+        "available_at": available_at,
+    }
+    first = manager.create_job(**fields)
+    manager.create_job(**fields)
+    assert manager.cancel_job(first["id"])
+    expected = (0, 1, 0) if scheduled else (1, 0, 0)
+    _assert_queue_counts(manager, domain, expected)
+    assert not manager.cancel_job(first["id"])
+    _assert_queue_counts(manager, domain, expected)
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_release_only_moves_counters_for_the_current_lease(
+    backend: str,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("JOBS_COUNTERS_ENABLED", "true")
+    manager = _manager(backend, request=request, tmp_path=tmp_path, name="release")
+    domain = "counter-release"
+    for _ in range(2):
+        manager.create_job(domain=domain, queue="default", job_type="work", payload={}, owner_user_id="owner")
+    leases = [
+        manager.acquire_next_job(domain=domain, queue="default", worker_id="reader", lease_seconds=30)
+        for _ in range(2)
+    ]
+    first, other = leases
+    assert first is not None and other is not None
+    assert not manager.release_job(first["id"], worker_id="reader", lease_id=other["lease_id"], enforce=True)
+    _assert_queue_counts(manager, domain, (0, 0, 2))
+    assert manager.release_job(first["id"], worker_id="reader", lease_id=first["lease_id"], enforce=True)
+    _assert_queue_counts(manager, domain, (1, 0, 1))
+    assert not manager.release_job(first["id"], worker_id="reader", lease_id=first["lease_id"], enforce=True)
+    _assert_queue_counts(manager, domain, (1, 0, 1))
+
+
 @pytest.mark.parametrize("backend", _BACKENDS)
 @pytest.mark.parametrize("single_update", [False, True], ids=["two-step", "single-update"])
 def test_past_admission_is_normalized_to_ready_null_timestamp(

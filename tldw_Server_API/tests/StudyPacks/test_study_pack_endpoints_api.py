@@ -528,3 +528,101 @@ def test_preview_media_sections_only_reads_the_requesting_users_media(client: Te
     assert response.status_code == 200  # nosec B101
     assert [section["title"] for section in response.json()["sections"]] == ["Other Chapter", "Another"]  # nosec B101
     assert "Private Owner Chapter" not in response.text  # nosec B101
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [False, True], ids=["two-chunks", "legacy-identity"])
+async def test_regeneration_rechecks_the_original_media_selections(
+    client: TestClient, db: CharactersRAGDB, jobs_db_path: Path, tmp_path, monkeypatch, legacy,
+):
+    """Regenerate through the API and worker, then reject the same source after deletion."""
+    import json
+
+    from tldw_Server_API.app.services import study_pack_jobs_worker as worker
+
+    media_path = tmp_path / ("legacy-media.db" if legacy else "selected-clips.db")
+    media = MediaDatabase(db_path=str(media_path), client_id="selected-clips")
+    excerpts = ["Blue takes the first turn.", "Green takes the second turn."]
+    content = "The whole recording has unrelated material. " + " ".join(excerpts)
+    media_fields = {
+        "title": "Recording", "media_type": "ebook", "content": content, "keywords": [],
+        "chunks": [{"text": f"Extra context. {text}", "chunk_type": "text"} for text in excerpts],
+    }
+    media_id, _, _ = media.add_media_with_keywords(**media_fields)
+    media.close_connection()
+    selected = [
+        {"source_type": "media", "source_id": str(media_id), "locator": {"chunk_index": index},
+         "label": f"Selection {index}", "excerpt_text": text}
+        for index, text in enumerate(excerpts)
+    ]
+    prompts = []
+
+    async def databases(owner):
+        assert int(owner) == 1
+        return db, MediaDatabase(db_path=str(media_path), client_id="selected-clips")
+
+    async def model(self, *, system_prompt, user_prompt):
+        if system_prompt.startswith("Verify each flashcard"):
+            return json.dumps({"supported": [True] * len(json.loads(user_prompt))})
+        items = json.loads(user_prompt.split("Allowed source bundle:\n", 1)[1].split("\n\n", 1)[0])["items"]
+        prompts.append(items)
+        return json.dumps({"cards": [
+            {"front": item["label"], "back": item["evidence_text"], "citations": [{
+                "source_type": "media", "source_id": item["source_id"], "citation_text": item["evidence_text"],
+                "locator": item["locator"],
+            }]} for item in items
+        ]})
+
+    monkeypatch.setattr(worker, "_get_databases_for_user", databases)
+    monkeypatch.setattr(worker.StudyPackGenerationService, "_call_generation_model", model)
+    jm = _jobs_manager(jobs_db_path)
+
+    def queued(response):
+        assert response.status_code == 202, response.text
+        return jm.get_job(int(response.json()["job"]["id"]))
+
+    if legacy:
+        deck = db.flashcard_store.add_deck("Original", workspace_id="ws-1")
+        pack_id = db.flashcard_store.create_study_pack(
+            title="Selection study", workspace_id="ws-1", deck_id=deck,
+            source_bundle_json=[{"source_type": "media", "source_id": str(media_id)}],
+            generation_options_json={"deck_mode": "new"},
+        )
+    else:
+        first = queued(client.post("/api/v1/flashcards/study-packs/jobs", json={
+            "title": "Selection study", "workspace_id": "ws-1", "source_items": selected,
+        }))
+        pack_id = (await worker.handle_study_pack_job(first))["pack_id"]
+    job = queued(client.post(f"/api/v1/flashcards/study-packs/{pack_id}/regenerate"))
+    result = await worker.handle_study_pack_job(job)
+    assert result["regenerated_from_pack_id"] == pack_id
+    if legacy:
+        assert [item["evidence_text"] for item in prompts[-1]] == [content]
+    else:
+        assert prompts[1] == prompts[0]
+        assert [item["evidence_text"] for item in prompts[1]] == excerpts
+        assert [item["label"] for item in prompts[1]] == ["Selection 0", "Selection 1"]
+        assert [item["locator"]["chunk_index"] for item in prompts[1]] == [0, 1]
+        assert all(item["locator"]["chunk_id"] for item in prompts[1])
+    media = MediaDatabase(db_path=str(media_path), client_id="selected-clips")
+    try:
+        if not legacy:
+            # Re-chunking can leave the same words under a new UUID or only in the full source.
+            replaced_id, _, _ = media.add_media_with_keywords(**media_fields, overwrite=True)
+            assert replaced_id == media_id
+            regenerate = f"/api/v1/flashcards/study-packs/{result['pack_id']}/regenerate"
+            calls = len(prompts)
+            with pytest.raises(ValueError, match="chunk"):
+                await worker.handle_study_pack_job(queued(client.post(regenerate)))
+            media.clear_unvectorized_chunks(media_id)
+            with pytest.raises(ValueError, match="chunk"):
+                await worker.handle_study_pack_job(queued(client.post(regenerate)))
+            assert len(prompts) == calls
+        assert media.soft_delete_media(media_id)
+    finally:
+        media.close_connection()
+    calls = len(prompts)
+    stale = queued(client.post(f"/api/v1/flashcards/study-packs/{result['pack_id']}/regenerate"))
+    with pytest.raises(ValueError, match=f"Media {media_id} not found"):
+        await worker.handle_study_pack_job(stale)
+    assert len(prompts) == calls
