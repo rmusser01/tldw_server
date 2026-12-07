@@ -9,11 +9,10 @@ import {
 import {
   AlertTriangle,
   BellRing,
+  CalendarClock,
   CheckCircle2,
   Newspaper,
-  Play,
-  Rss,
-  Workflow
+  Sparkles
 } from "lucide-react"
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
@@ -47,6 +46,8 @@ import {
 import { describeNextRun, isOverdue } from "../shared/next-run"
 import { formatRelativeTime } from "@/utils/dateFormatters"
 import { Alert as DesignSystemAlert } from "@/components/ui"
+import { Badge } from "@/components/ui/primitives/Badge"
+import { StatusTag } from "../shared/StatusTag"
 import {
   toPipelineJobCreatePayload,
   toPipelineTestJobCreatePayload
@@ -162,6 +163,15 @@ const OverviewStat: React.FC<OverviewStatProps> = ({ icon, label, value, detail,
   </button>
 )
 
+const formatPausedFeedReason = (status: string | null | undefined): string => {
+  const raw = String(status || "").trim()
+  if (!raw) return "Paused"
+  const match = raw.match(/paused[:_\s-]+(.+)$/i)
+  if (!match) return "Paused after repeated errors"
+  const detail = match[1].replace(/^http[_\s-]*/i, "").replace(/[_-]+/g, " ").trim()
+  return detail ? `Paused: ${detail}` : "Paused after repeated errors"
+}
+
 const externalDeliveryLabels = (job: WatchlistJob, t: TFunction): string[] => {
   const { delivery } = normalizeLegacyBriefingContract(job.output_prefs, {
     scheduled: Boolean(job.schedule_expr)
@@ -192,6 +202,7 @@ export const OverviewTab: React.FC = () => {
   const [pipelineSetupError, setPipelineSetupError] = useState<string | null>(null)
   const [pipelineInitialDraft, setPipelineInitialDraft] = useState<Partial<PipelineWizardDraft>>()
   const [pipelineSessionKey, setPipelineSessionKey] = useState(0)
+  const [resumingSourceIds, setResumingSourceIds] = useState<number[]>([])
   const previousBriefingRef = useRef<WatchlistBriefingProjection | null>(null)
   const explicitPoliteAnnouncementRef = useRef(false)
   const briefingActionGenerationRef = useRef(0)
@@ -213,7 +224,8 @@ export const OverviewTab: React.FC = () => {
   const overviewQuery = useWatchlistsQuery("overview", { watchlist_id: selectedWatchlistId },
     ({ signal }) => fetchWatchlistsOverviewData({ watchlist_id: selectedWatchlistId ?? undefined }, signal), {
       enabled: hasSelectedWatchlist,
-      refetchInterval: OVERVIEW_REFRESH_INTERVAL_MS
+      refetchInterval: OVERVIEW_REFRESH_INTERVAL_MS,
+      refetchIntervalInBackground: false
     })
   const data = overviewQuery.data ?? null
   const loading = overviewQuery.isLoading
@@ -339,10 +351,6 @@ export const OverviewTab: React.FC = () => {
     setActiveTab("sources")
   }, [setActiveTab])
 
-  const handleOpenRuns = useCallback(() => {
-    setActiveTab("runs")
-  }, [setActiveTab])
-
   const handleOpenBriefingReport = useCallback((outputId: number) => {
     setActiveTab("outputs")
     openOutputPreview(outputId)
@@ -444,11 +452,33 @@ export const OverviewTab: React.FC = () => {
   }, [setActiveTab])
 
   const handleOpenFailedRuns = useCallback(() => {
-    if (typeof setRunsStatusFilter === "function" && (data?.runs.failed ?? 0) > 0) {
-      setRunsStatusFilter("failed")
+    if (
+      typeof setRunsStatusFilter === "function" &&
+      ((data?.runs.failed ?? 0) > 0 || (data?.runs.partial ?? 0) > 0 || (data?.health?.tabBadges?.runs ?? 0) > 0)
+    ) {
+      setRunsStatusFilter("failed,partial")
     }
     setActiveTab("runs")
-  }, [data?.runs.failed, setActiveTab, setRunsStatusFilter])
+  }, [data?.health?.tabBadges?.runs, data?.runs.failed, data?.runs.partial, setActiveTab, setRunsStatusFilter])
+
+  const handleResumePausedSource = useCallback(async (source: WatchlistSource) => {
+    setResumingSourceIds((prev) => (prev.includes(source.id) ? prev : [...prev, source.id]))
+    try {
+      await updateWatchlistSource(source.id, { active: true })
+      void invalidate("overview", "sources")
+      message.success(t("watchlists:sources.updated", "Feed resumed"))
+    } catch (err) {
+      console.error("Failed to resume paused watchlist feed:", err)
+      message.error(t("watchlists:sources.toggleError", "Could not resume feed"))
+    } finally {
+      setResumingSourceIds((prev) => prev.filter((id) => id !== source.id))
+    }
+  }, [invalidate, t])
+
+  const handleEditPausedSource = useCallback((sourceId: number) => {
+    setActiveTab("sources")
+    openSourceForm(sourceId)
+  }, [openSourceForm, setActiveTab])
 
   const handleOpenAttentionOutputs = useCallback(() => {
     setActiveTab("outputs")
@@ -477,6 +507,17 @@ export const OverviewTab: React.FC = () => {
     setPipelineSetupOpen(true)
     void trackWatchlistsOnboardingTelemetry({ type: "pipeline_setup_opened" })
   }, [hasSources])
+
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    const handleOpenEvent = () => {
+      openPipelineSetup()
+    }
+    window.addEventListener("tldw-watchlists-open-briefing-setup", handleOpenEvent)
+    return () => {
+      window.removeEventListener("tldw-watchlists-open-briefing-setup", handleOpenEvent)
+    }
+  }, [openPipelineSetup])
 
   // The hook, unlike Modal.confirm, follows the theme.
   const [modal, modalHolder] = Modal.useModal()
@@ -780,9 +821,17 @@ export const OverviewTab: React.FC = () => {
   )
 
   const overviewBadges = getOverviewTabBadges(data?.health)
+  const pausedSources = Array.isArray(data?.pausedSources) ? data.pausedSources : []
+  const problemRuns = data?.runs.recentProblemRuns?.length
+    ? data.runs.recentProblemRuns
+    : data?.runs.recentFailed ?? []
   const isNewWatchlist = Boolean(data) &&
     data!.sources.total + data!.jobs.total + data!.outputs.total + data!.items.unread === 0
   const overdueRun = data?.jobs.nextRunAt && isOverdue(data.jobs.nextRunAt) ? data.jobs.nextRunAt : null
+  const needsAttention = Boolean(
+    data &&
+    (data.health.attention.total > 0 || overdueRun || pausedSources.length > 0 || problemRuns.length > 0)
+  )
   const handleAddFirstFeed = () => {
     setActiveTab("sources")
     openSourceForm()
@@ -805,7 +854,7 @@ export const OverviewTab: React.FC = () => {
           <p className="mx-auto max-w-xl text-sm text-text-muted">
             {t(
               "watchlists:overview.noWatchlist.description",
-              "Use the Watchlist setup action above to create the project container before adding sources, monitors, or reports."
+              "Use Create Watchlist above to set up a workspace before adding feeds, monitors, or reports."
             )}
           </p>
         </Empty>
@@ -862,7 +911,14 @@ export const OverviewTab: React.FC = () => {
       )}
 
       {error && (
-        <DesignSystemAlert variant="error" title={error} />
+        <DesignSystemAlert
+          variant="error"
+          title={error}
+          action={{
+            label: t("watchlists:errors.retry", "Retry"),
+            onClick: () => void overviewQuery.refetch()
+          }}
+        />
       )}
 
       {data && isNewWatchlist && (
@@ -884,7 +940,7 @@ export const OverviewTab: React.FC = () => {
 
       {data && !isNewWatchlist && (
         <>
-          {data.health.attention.total > 0 || overdueRun ? (
+          {needsAttention ? (
             <section
               className="rounded-xl border border-border bg-surface p-4"
               aria-labelledby="watchlists-overview-attention-heading"
@@ -929,27 +985,73 @@ export const OverviewTab: React.FC = () => {
                   </Button>
                 )}
               </div>
-              {data.runs.recentFailed.length > 0 && (
+
+              {pausedSources.length > 0 && (
+                <ul
+                  className="m-0 mt-3 list-none divide-y divide-border p-0"
+                  aria-label={t("watchlists:overview.attention.sources", "Feeds need review ({{count}})", { count: pausedSources.length })}
+                  data-testid="watchlists-overview-paused-sources"
+                >
+                  {pausedSources.map((source) => {
+                    const reason = formatPausedFeedReason(source.status)
+                    const resuming = resumingSourceIds.includes(source.id)
+                    return (
+                      <li key={source.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                        <span className="min-w-0 flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-text">{source.name}</span>
+                          <Badge variant="warning" size="sm">{reason}</Badge>
+                        </span>
+                        <span className="flex items-center gap-1.5">
+                          <Button
+                            size="small"
+                            type="primary"
+                            loading={resuming}
+                            aria-label={`${t("common:resume", "Resume")}: ${source.name}`}
+                            data-testid={`watchlists-overview-resume-source-${source.id}`}
+                            onClick={() => void handleResumePausedSource(source)}
+                          >
+                            {t("common:resume", "Resume")}
+                          </Button>
+                          <Button
+                            size="small"
+                            aria-label={`${t("common:edit", "Edit")}: ${source.name}`}
+                            data-testid={`watchlists-overview-edit-source-${source.id}`}
+                            onClick={() => handleEditPausedSource(source.id)}
+                          >
+                            {t("common:edit", "Edit")}
+                          </Button>
+                        </span>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+
+              {problemRuns.length > 0 && (
                 <ul className="m-0 mt-3 list-none divide-y divide-border p-0" aria-label={t("watchlists:overview.failedRuns.title", "Recent failed runs")}>
-                  {data.runs.recentFailed.map((run) => {
+                  {problemRuns.map((run) => {
                     const monitor = run.job_name ||
                       t("watchlists:overview.failedRuns.jobFallback", "Monitor #{{id}}", { id: run.job_id })
                     return (
                       <li key={run.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
                         <span className="min-w-0">
-                          <span className="font-medium text-text">{monitor}</span>
-                          {run.finished_at && (
-                            <span className="ms-2 text-xs text-text-muted">{formatRelativeTime(run.finished_at, t)}</span>
-                          )}
+                          <span className="inline-flex flex-wrap items-center gap-2">
+                            <StatusTag status={run.status} size="small" />
+                            <span className="font-medium text-text">{monitor}</span>
+                            {run.finished_at && (
+                              <span className="text-xs text-text-muted">{formatRelativeTime(run.finished_at, t)}</span>
+                            )}
+                          </span>
                           {run.error_msg && <span className="block text-text-muted">{run.error_msg}</span>}
                         </span>
                         <Button
                           size="small"
                           type="link"
+                          className="!text-primaryStrong dark:!text-primary"
                           aria-label={t("watchlists:overview.failedRuns.viewRunAria", "View run: {{monitor}}", { monitor })}
                           onClick={() => handleOpenRun(run.id)}
                         >
-                          {t("watchlists:overview.failedRuns.viewRun", "View run")}
+                          {t("watchlists:overview.latest.actions.inspect", "Inspect")}
                         </Button>
                       </li>
                     )
@@ -972,51 +1074,46 @@ export const OverviewTab: React.FC = () => {
             </p>
           )}
 
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5" data-testid="watchlists-overview-stats">
-            <OverviewStat
-              icon={<Rss className="h-4 w-4" aria-hidden />}
-              label={t("watchlists:overview.cards.sources.title", "Feeds")}
-              value={String(data.sources.total)}
-              detail={data.sources.degraded > 0
-                ? t("watchlists:overview.stats.feedProblems", "{{count}} with problems", { count: data.sources.degraded })
-                : undefined}
-              onClick={handleOpenSources}
-            />
-            <OverviewStat
-              icon={<Workflow className="h-4 w-4" aria-hidden />}
-              label={t("watchlists:overview.cards.jobs.title", "Monitors")}
-              value={t("watchlists:overview.stats.monitorsActive", "{{active}} of {{total}} active", {
-                active: data.jobs.active,
-                total: data.jobs.total
-              })}
-              detail={data.jobs.nextRunAt
-                ? describeNextRun(data.jobs.nextRunAt, t, { compact: true })
-                : t("watchlists:overview.cards.jobs.noNextRun", "No upcoming schedules")}
-              onClick={handleOpenJobs}
-            />
+          <div className="grid gap-3 sm:grid-cols-3" data-testid="watchlists-overview-stats">
             <OverviewStat
               icon={<Newspaper className="h-4 w-4" aria-hidden />}
-              label={t("watchlists:overview.cards.items.title", "Updates")}
+              label={t("watchlists:overview.cards.items.title", "Unread Updates")}
               value={t("watchlists:overview.stats.unread", "{{count}} unread", { count: data.items.unread })}
               onClick={handleOpenItems}
             />
             <OverviewStat
               icon={<BellRing className="h-4 w-4" aria-hidden />}
-              label={t("watchlists:overview.alertHealth.contentTitle", "Content alerts")}
+              label={t("watchlists:overview.alertHealth.contentTitle", "Open Alerts")}
               value={t("watchlists:overview.stats.unread", "{{count}} unread", { count: data.alerts?.unread || 0 })}
               onClick={handleOpenAlerts}
               testId="watchlists-overview-content-alerts"
             />
             <OverviewStat
-              icon={<Play className="h-4 w-4" aria-hidden />}
-              label={t("watchlists:overview.cards.runs.title", "Activity")}
-              value={t("watchlists:overview.stats.running", "{{count}} running", { count: data.runs.running })}
-              detail={data.runs.pending > 0
-                ? t("watchlists:overview.cards.runs.pending", "Pending {{count}}", { count: data.runs.pending })
-                : undefined}
-              onClick={handleOpenRuns}
+              icon={<CalendarClock className="h-4 w-4" aria-hidden />}
+              label={t("watchlists:overview.cards.jobs.title", "Next Scheduled Check")}
+              value={data.jobs.nextRunAt
+                ? describeNextRun(data.jobs.nextRunAt, t, { compact: true })
+                : t("watchlists:overview.cards.jobs.noNextRun", "No upcoming schedules")}
+              detail={t("watchlists:overview.stats.monitorsActive", "{{active}} of {{total}} active", {
+                active: data.jobs.active,
+                total: data.jobs.total
+              })}
+              onClick={handleOpenJobs}
             />
           </div>
+
+          {(data.jobs.nextActiveJob || data.latestBriefing) && (
+            <div className="flex justify-end">
+              <Button
+                className="min-h-11"
+                icon={<Sparkles className="h-4 w-4" aria-hidden />}
+                onClick={openPipelineSetup}
+                data-testid="watchlists-overview-setup-briefing"
+              >
+                {t("watchlists:overview.pipelineSetup.open", "Set up briefing")}
+              </Button>
+            </div>
+          )}
         </>
       )}
 

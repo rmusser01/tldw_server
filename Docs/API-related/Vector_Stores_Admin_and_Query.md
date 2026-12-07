@@ -26,6 +26,12 @@ This document describes vector store administration endpoints and advanced query
   - Body: `{ "index_type": "hnsw"|"ivfflat"|"drop", "metric": "cosine"|"euclidean"|"ip", "m": 16, "ef_construction": 200, "lists": 100 }`
   - Drops existing embedding index and creates requested type (or drops only).
 
+## Import existing media embeddings
+
+Send a POST request to `/api/v1/vector_stores/create_from_media` with `use_existing_embeddings` set to `true`. Select media with `media_ids` or `keywords`. The import copies the owner’s stored chunks, including their IDs, vectors, documents and metadata, to a new store or to `update_existing_store_id`. It recognizes both current string and historical numeric media identifiers. A selection with no matching vectors completes with `upserted` equal to zero.
+
+The response includes `store_id`, `batch_id` and the number of acknowledged upserts. A failed source read or destination write returns HTTP 500 with these fields in `detail`. Read progress at `GET /api/v1/vector_stores/{store_id}/vectors/batches/{batch_id}`. To retry, send the selection again with the returned `store_id` as `update_existing_store_id`. Each retry upserts the same source chunk IDs.
+
 ## Filter Grammar
 
 Filters are JSON objects applied against metadata. The adapter supports a simple grammar:

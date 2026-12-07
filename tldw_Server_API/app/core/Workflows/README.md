@@ -21,6 +21,15 @@ Define, run, and monitor multi‑step workflows. Includes definition/versioning,
   - RBAC checks on run listing and control; optional virtual keys for scheduled runs; audit events on key lifecycle operations.
   - Webhook DLQ replay and artifact GC both append workflow evidence events (`webhook_delivery` and `artifact_gc`).
 
+### Media workflow inputs
+
+`GET /api/v1/workflows/step-types` publishes the worker schemas for the following media steps.
+
+- For video and subtitles, pass a `file_uri`, an ordered `files` list for concatenation, or `video_uri` and `subtitle_uri` for burning. Legacy `input_path`, `input_paths`, `video_path` and `subtitle_path` remain supported. Canonical fields take precedence. Video time fields ending in `_ms` are integer milliseconds. Legacy `start`, `end`, `duration` and `timestamp` accept FFmpeg seconds or time strings. Trims encode the selected frames so cuts between keyframes retain the requested range. Concatenation uses stream copy and requires compatible inputs.
+- Subtitle generation writes SRT or WebVTT. Translation preserves cue timing by translating each cue's text with the selected provider and model. Set `preserve_timing` to false to pass the entire subtitle document to the translator.
+- For `media_ingest`, supply one of `url`, `file_uri`, or inline `content`. Existing workflows may supply a `sources` list instead. HTTP(S) uses the tenant's download policy. Local UTF-8 text and inline content support chunking and optional persistence to the run owner's media database with `indexing.index_in_rag`. Title, author, keywords, tags and overwrite apply to those writes. Use the separate STT and embedding steps for transcription and vector generation.
+- `pdf_extract` accepts `file_uri` or legacy `pdf_uri` and returns the parser's text for the entire document. Choose a PDF `parser` and set `ocr_enabled` for scanned pages. Use `document_table_extract` for structured tables. `ocr` accepts an image's `file_uri` or legacy `image_uri`. Its `engine` (legacy `backend`) must be installed and support the requested output format. File-based steps resolve inputs under the server's workflow file-access policy.
+
 Related Endpoints (file:line)
 - Router (prefix `/api/v1/workflows`): tldw_Server_API/app/api/v1/endpoints/workflows.py:46
   - Create definition: 104
@@ -37,6 +46,14 @@ Related Endpoints (file:line)
 
 Related Schemas
 - tldw_Server_API/app/api/v1/schemas/workflows.py:1 (definitions, runs, events)
+
+## Grading quiz answers
+
+`quiz_evaluate` takes `questions` and an ordered `user_answers` list. A positional answer applies to the question at the same index, including when questions have string IDs. Use `{"question_id": "q2", "user_answer": "blue"}` to answer an explicit ID. An explicit ID takes precedence over a positional answer for that question. Saved workflows can still use `answers`. When both fields are present, `user_answers` wins even if it is empty. Questions can come from the preceding step, and lists can come from workflow inputs such as `{{ inputs.choices }}`.
+
+The default `weighted` scoring awards each question's `points` (one by default) for a correct answer. `binary` gives each question one point. In `partial` mode a multi-select answer earns its fraction of correct selections among all distinct submitted and expected selections. A matching answer earns its fraction of correct pairs among all submitted and expected keys. Extra selections or keys reduce the fraction. Submit a JSON array for an array key and a JSON object for an object key. A text representation of either earns zero. Multi-select and matching questions previously saved with plain-text keys and answers still support case-insensitive comparison. Missing keys and unanswered questions earn zero. The default passing score is 70 percent.
+
+Set `provide_feedback` to `true` for a short explanation in each result. Omitting it preserves the existing result fields. Quiz grading runs locally.
 
 ## Architecture Notes
 

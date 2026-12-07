@@ -102,8 +102,9 @@ async def test_evaluations_rg_unavailable_fail_open(monkeypatch):
         )
 
         assert allowed is True
-        assert meta.get("policy_id") == "evals.free"
-        assert meta.get("rate_limit_source") == "resource_governor"
+        assert "policy_id" not in meta
+        assert meta["rate_limit_source"] == "legacy_local"
+        assert meta["fallback_reason"] == "rg_decision_unavailable"
 
         deprecation_warnings = [x for x in w if issubclass(x.category, DeprecationWarning)]
         assert len(deprecation_warnings) >= 1

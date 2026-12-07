@@ -1,16 +1,16 @@
 """
 Jobs module migrations (PostgreSQL).
 
-Provides SQL DDL to provision a `jobs` table compatible with the core JobManager
-semantics. This module does not connect to Postgres directly; callers should
-apply this DDL using their own connection or via a future Postgres JobManager.
+Provisions and forward-migrates the PostgreSQL Jobs schema used by JobManager.
 """
 
 import contextlib
 import os
+from collections.abc import Iterator
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import ensure_retry_admission_index
+from tldw_Server_API.app.core.DB_Management.jobs_transaction_helpers import pg_migration_lock
 from tldw_Server_API.app.core.testing import is_truthy as _is_truthy
 
 from .migrations import (
@@ -301,6 +301,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   completed_at TIMESTAMPTZ
 );
 
+-- Existing tables retain their old columns when CREATE TABLE IF NOT EXISTS is replayed.
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS batch_group TEXT;
 CREATE INDEX IF NOT EXISTS idx_jobs_lookup
   ON jobs(domain, queue, status, available_at, priority, created_at);
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
@@ -404,6 +406,7 @@ CREATE TABLE IF NOT EXISTS jobs_archive (
   completed_at TIMESTAMPTZ,
   archived_at TIMESTAMPTZ DEFAULT NOW()
 );
+ALTER TABLE jobs_archive ADD COLUMN IF NOT EXISTS batch_group TEXT;
 CREATE INDEX IF NOT EXISTS idx_jobs_archive_migration
   ON jobs_archive(
     domain,
@@ -852,13 +855,37 @@ def _pg_archive_sequence_conflict(cur: Any) -> str | None:
     return None
 
 
-def _ensure_pg_archive_locators(dsn: str) -> None:
-    """Run the legacy archive-locator upgrade once under migration locks."""
+@contextlib.contextmanager
+def _jobs_schema_session(dsn: str, existing: Any | None = None) -> Iterator[Any]:
+    """Own the database-wide bootstrap lock across independently committed phases.
+
+    Concurrent index builds need autocommit and cannot share a guard transaction.
+    Keep the work and its session advisory lock on one connection so waiting workers
+    cannot consume the last connection needed by the installer. Disconnecting also
+    releases the lock if a worker exits. Bootstrap requires session affinity, like
+    its concurrent-index phases. Externally provisioned workers can skip schema init.
+    """
+    if existing is not None:
+        yield existing
+        return
 
     import psycopg
+
+    with psycopg.connect(dsn, autocommit=True) as conn, conn.cursor() as cur:
+        _configure_pg_archive_migration_session(cur, local=False)
+        with pg_migration_lock(
+            cur, "tldw.jobs.schema_startup",
+            timeout_error=psycopg.errors.LockNotAvailable("Jobs schema initialization advisory lock timeout"),
+        ):
+            yield conn
+
+
+def _ensure_pg_archive_locators(dsn: str, *, _connection: Any | None = None) -> None:
+    """Run the legacy archive-locator upgrade once under migration locks."""
+
     from psycopg import sql
 
-    with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+    with _jobs_schema_session(dsn, _connection) as conn, conn.transaction(), conn.cursor() as cur:
         _configure_pg_archive_migration_session(cur)
         if _pg_archive_locator_schema_ready(cur):
             return
@@ -1442,11 +1469,9 @@ def _audit_slides_generation_pg(cur) -> tuple[str | None, int]:
     return diagnostic_code, diagnostic_count
 
 
-def _record_duplicate_archive_uuid_pg(dsn: str) -> None:
+def _record_duplicate_archive_uuid_pg(conn: Any) -> None:
     """Translate a concurrent unique-index race into standalone diagnostics."""
-    import psycopg
-
-    with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+    with conn.transaction(), conn.cursor() as cur:
         cur.execute(
             """
             SELECT COALESCE(SUM(candidate_count), 1) FROM (
@@ -1491,11 +1516,9 @@ def _mark_slides_audit_failure_pg(cur) -> None:
         raise RuntimeError("standalone audit readiness singleton is unavailable")
 
 
-def _record_slides_audit_failure_pg(dsn: str) -> None:
+def _record_slides_audit_failure_pg(conn: Any) -> None:
     """Persist a bounded fail-closed diagnostic when the archive audit errors."""
-    import psycopg
-
-    with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+    with conn.transaction(), conn.cursor() as cur:
         _mark_slides_audit_failure_pg(cur)
 
 
@@ -1514,6 +1537,55 @@ def _ensure_pg_job_attachments_schema(cur: Any) -> None:
     cur.execute("CREATE INDEX IF NOT EXISTS idx_job_attachments_job ON job_attachments(job_id)")
 
 
+def _ensure_pg_job_idempotency_indexes(cur: Any) -> None:
+    """Install both replay scopes and retire the previous global key in the caller's transaction."""
+    cur.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_idempotent_owner
+        ON jobs(domain, queue, job_type, idempotency_key, owner_user_id)
+        WHERE owner_user_id IS NOT NULL AND idempotency_key IS NOT NULL;
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_idempotent_system
+        ON jobs(domain, queue, job_type, idempotency_key)
+        WHERE owner_user_id IS NULL AND idempotency_key IS NOT NULL;
+
+        DO $verify$
+        DECLARE
+            expected RECORD;
+            scope_columns TEXT[] := ARRAY['domain','queue','job_type','idempotency_key'];
+        BEGIN
+            FOR expected IN
+                SELECT * FROM (VALUES
+                    ('idx_jobs_idempotent_owner', scope_columns || ARRAY['owner_user_id'],
+                     'owner_user_id IS NOT NULL AND idempotency_key IS NOT NULL'),
+                    ('idx_jobs_idempotent_system', scope_columns,
+                     'owner_user_id IS NULL AND idempotency_key IS NOT NULL'),
+                    ('idx_jobs_idempotent_unique', scope_columns, NULL)
+                ) AS specs(name, columns, predicate)
+            LOOP
+                IF expected.name = 'idx_jobs_idempotent_unique' AND to_regclass(expected.name) IS NULL THEN
+                    CONTINUE;
+                END IF;
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_index i
+                    WHERE i.indexrelid = to_regclass(expected.name)
+                      AND i.indrelid = 'jobs'::regclass
+                      AND i.indisvalid AND i.indisready AND i.indisunique AND i.indimmediate
+                      AND i.indnatts = cardinality(expected.columns)
+                      AND ARRAY(
+                          SELECT pg_get_indexdef(i.indexrelid, n, TRUE)
+                          FROM generate_series(1, i.indnkeyatts) n ORDER BY n
+                      ) = expected.columns
+                      AND pg_get_expr(i.indpred, i.indrelid, TRUE) IS NOT DISTINCT FROM expected.predicate
+                ) THEN
+                    RAISE EXCEPTION 'Unexpected Jobs idempotency index definition: %', expected.name;
+                END IF;
+            END LOOP;
+        END $verify$;
+
+        DROP INDEX IF EXISTS idx_jobs_idempotent_unique;
+    """)
+
+
 def ensure_jobs_tables_pg(db_url: str) -> str:
     """Ensure the jobs table exists in the given PostgreSQL database.
 
@@ -1527,7 +1599,33 @@ def ensure_jobs_tables_pg(db_url: str) -> str:
     from .pg_util import negotiate_pg_dsn
     _dsn = negotiate_pg_dsn(db_url)
     try:
-        with psycopg.connect(_dsn) as conn, conn.cursor() as cur:
+        _install_jobs_schema_pg(_dsn)
+    except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as e:
+        # Attempt to create database if it doesn't exist, then retry
+        msg = str(e)
+        if "does not exist" in msg and "database" in msg:
+            try:
+                base = db_url.rsplit("/", 1)[0] + "/postgres"
+                db_name = db_url.rsplit("/", 1)[1].split("?")[0]
+                with psycopg.connect(base, autocommit=True) as conn2, conn2.cursor() as cur2:
+                    cur2.execute("SELECT 1 FROM pg_database WHERE datname=%s", (db_name,))
+                    if cur2.fetchone() is None:
+                        cur2.execute(psycopg.sql.SQL("CREATE DATABASE {}").format(psycopg.sql.Identifier(db_name)))
+                _install_jobs_schema_pg(_dsn)
+            except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as e2:
+                raise RuntimeError(f"Failed to ensure Jobs schema in Postgres: {e2}") from e2
+        else:
+            # Re-raise with context for other errors
+            raise RuntimeError(f"Failed to ensure Jobs schema in Postgres: {e}") from e
+    return db_url
+
+
+def _install_jobs_schema_pg(dsn: str) -> None:
+    """Install all Jobs components on the single session holding the bootstrap lock."""
+    import psycopg
+
+    with _jobs_schema_session(dsn) as conn:
+        with conn.transaction(), conn.cursor() as cur:
             _configure_pg_archive_migration_session(cur)
             cur.execute(JOBS_POSTGRES_DDL)
             # Additional objects: queue controls, attachments, SLA policies
@@ -1558,8 +1656,7 @@ def ensure_jobs_tables_pg(db_url: str) -> str:
                     );
                     """
             )
-            conn.commit()
-        _ensure_pg_archive_locators(_dsn)
+        _ensure_pg_archive_locators(dsn, _connection=conn)
         # Forward-migrate older installs: add missing columns that newer code expects
         required_migration_exceptions = (
             psycopg.Error,
@@ -1567,8 +1664,9 @@ def ensure_jobs_tables_pg(db_url: str) -> str:
             *_JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS,
         )
         try:
-            with psycopg.connect(_dsn) as required_conn, required_conn.cursor() as required_cur:
+            with conn.transaction(), conn.cursor() as required_cur:
                 _configure_pg_archive_migration_session(required_cur)
+                _ensure_pg_job_idempotency_indexes(required_cur)
                 _ensure_pg_execution_control_columns(required_cur)
                 from .operations.postgres.resource import ensure_resource_schema
 
@@ -1577,7 +1675,7 @@ def ensure_jobs_tables_pg(db_url: str) -> str:
             raise RuntimeError(
                 "PostgreSQL Jobs required schema migration failed"
             ) from exc
-        with psycopg.connect(_dsn, autocommit=True) as cfix, cfix.cursor() as f:
+        with conn.cursor() as f:
             _configure_pg_archive_migration_session(f, local=False)
             try:
                 _ensure_pg_dependency_snapshot_columns(f)
@@ -1598,7 +1696,6 @@ def ensure_jobs_tables_pg(db_url: str) -> str:
                 f.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS error_code TEXT")
                 f.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS error_class TEXT")
                 f.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS error_stack JSONB")
-                f.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS batch_group TEXT")
                 f.execute(
                     """
                     DO $$
@@ -1623,7 +1720,6 @@ def ensure_jobs_tables_pg(db_url: str) -> str:
                 try:
                     f.execute("ALTER TABLE jobs_archive ADD COLUMN IF NOT EXISTS payload_compressed BYTEA")
                     f.execute("ALTER TABLE jobs_archive ADD COLUMN IF NOT EXISTS result_compressed BYTEA")
-                    f.execute("ALTER TABLE jobs_archive ADD COLUMN IF NOT EXISTS batch_group TEXT")
                     f.execute("ALTER TABLE jobs_archive ADD COLUMN IF NOT EXISTS owner_user_id TEXT")
                     f.execute("ALTER TABLE jobs_archive ADD COLUMN IF NOT EXISTS completion_token TEXT")
                     f.execute("ALTER TABLE jobs_archive ADD COLUMN IF NOT EXISTS failure_streak_code TEXT")
@@ -1640,7 +1736,7 @@ def ensure_jobs_tables_pg(db_url: str) -> str:
                 pass
         # Audit before creating the standalone archive indexes.
         slides_diagnostic: str | None = "ambiguous_generation_legacy_row"
-        with psycopg.connect(_dsn) as audit_conn, audit_conn.cursor() as audit_cur:
+        with conn.transaction(), conn.cursor() as audit_cur:
             _mark_slides_audit_failure_pg(audit_cur)
             audit_cur.execute("SAVEPOINT slides_generation_audit")
             try:
@@ -1657,73 +1753,68 @@ def ensure_jobs_tables_pg(db_url: str) -> str:
         archive_batch_read_indexes_verified = False
         retry_admission_index_verified = False
         try:
-            with psycopg.connect(_dsn, autocommit=True) as c2:
-                with c2.cursor() as k:
-                    _configure_pg_archive_migration_session(k, local=False)
-                    _ensure_pg_archive_batch_read_indexes(k)
-                    archive_batch_read_indexes_verified = True
-                    ensure_retry_admission_index(k, backend="postgres")
-                    retry_admission_index_verified = True
-                    for index_name, (unique, columns, predicate) in _SLIDES_ARCHIVE_INDEXES_PG.items():
-                        if _pg_archive_index_matches(
-                            k,
-                            index_name=index_name,
-                            unique=unique,
-                            columns=columns,
-                            predicate=predicate,
-                        ):
-                            continue
-                        if index_name == "idx_jobs_archive_slides_scope":
-                            k.execute("DROP INDEX CONCURRENTLY IF EXISTS idx_jobs_archive_slides_scope")
-                        else:
-                            k.execute("DROP INDEX CONCURRENTLY IF EXISTS idx_jobs_archive_uuid_unique")
-                    # Ready vs scheduled scans
+            with conn.cursor() as k:
+                _configure_pg_archive_migration_session(k, local=False)
+                _ensure_pg_archive_batch_read_indexes(k)
+                archive_batch_read_indexes_verified = True
+                ensure_retry_admission_index(k, backend="postgres")
+                retry_admission_index_verified = True
+                for index_name, (unique, columns, predicate) in _SLIDES_ARCHIVE_INDEXES_PG.items():
+                    if _pg_archive_index_matches(
+                        k,
+                        index_name=index_name,
+                        unique=unique,
+                        columns=columns,
+                        predicate=predicate,
+                    ):
+                        continue
+                    if index_name == "idx_jobs_archive_slides_scope":
+                        k.execute("DROP INDEX CONCURRENTLY IF EXISTS idx_jobs_archive_slides_scope")
+                    else:
+                        k.execute("DROP INDEX CONCURRENTLY IF EXISTS idx_jobs_archive_uuid_unique")
+                # Ready vs scheduled scans
+                k.execute(
+                    "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_status_available_at ON jobs(status, available_at)"
+                )
+                # Optional partial index to speed common hot-path queries
+                with contextlib.suppress(_JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS):
+                    k.execute("CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_hot ON jobs(domain, queue, job_type, priority, available_at, created_at) WHERE status IN ('queued','processing')")
+                with contextlib.suppress(_JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS):
+                    k.execute(POSTGRES_ARCHIVE_CURSOR_INDEX_SQL)
+                # Acquisition ordering index: priority ASC (lower number = higher priority),
+                # then available/created, then id; queued only. The ORDER BY in queries
+                # is explicit; this index simply supports that access pattern.
+                try:
                     k.execute(
-                        "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_status_available_at ON jobs(status, available_at)"
+                        "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_acquire_order ON jobs (priority, COALESCE(available_at, created_at), id) WHERE status = 'queued'"
                     )
-                    # Composite unique for idempotency (NULLs are allowed and do not conflict)
-                    k.execute(
-                        "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_idempotent_unique ON jobs(domain, queue, job_type, idempotency_key)"
+                except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS:
+                    # Older PG versions or permission issues: non-fatal
+                    pass
+                k.execute(
+                    """
+                    CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_archive_slides_scope
+                    ON jobs_archive(
+                      domain, queue, job_type, idempotency_key, owner_user_id, archived_at DESC
                     )
-                    # Optional partial index to speed common hot-path queries
-                    with contextlib.suppress(_JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS):
-                        k.execute("CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_hot ON jobs(domain, queue, job_type, priority, available_at, created_at) WHERE status IN ('queued','processing')")
-                    with contextlib.suppress(_JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS):
-                        k.execute(POSTGRES_ARCHIVE_CURSOR_INDEX_SQL)
-                    # Acquisition ordering index: priority ASC (lower number = higher priority),
-                    # then available/created, then id; queued only. The ORDER BY in queries
-                    # is explicit; this index simply supports that access pattern.
+                    WHERE idempotency_key IS NOT NULL
+                    """
+                )
+                if slides_diagnostic != "duplicate_archive_uuid":
                     try:
                         k.execute(
-                            "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_acquire_order ON jobs (priority, COALESCE(available_at, created_at), id) WHERE status = 'queued'"
+                            """
+                            CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_archive_uuid_unique
+                            ON jobs_archive(uuid)
+                            WHERE uuid IS NOT NULL
+                            """
                         )
-                    except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS:
-                        # Older PG versions or permission issues: non-fatal
-                        pass
-                    k.execute(
-                        """
-                        CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_archive_slides_scope
-                        ON jobs_archive(
-                          domain, queue, job_type, idempotency_key, owner_user_id, archived_at DESC
-                        )
-                        WHERE idempotency_key IS NOT NULL
-                        """
-                    )
-                    if slides_diagnostic != "duplicate_archive_uuid":
-                        try:
-                            k.execute(
-                                """
-                                CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_archive_uuid_unique
-                                ON jobs_archive(uuid)
-                                WHERE uuid IS NOT NULL
-                                """
-                            )
-                        except psycopg.Error as exc:
-                            if getattr(exc, "sqlstate", None) != "23505":
-                                raise
-                            with contextlib.suppress(psycopg.Error):
-                                k.execute("DROP INDEX CONCURRENTLY IF EXISTS idx_jobs_archive_uuid_unique")
-                            _record_duplicate_archive_uuid_pg(_dsn)
+                    except psycopg.Error as exc:
+                        if getattr(exc, "sqlstate", None) != "23505":
+                            raise
+                        with contextlib.suppress(psycopg.Error):
+                            k.execute("DROP INDEX CONCURRENTLY IF EXISTS idx_jobs_archive_uuid_unique")
+                        _record_duplicate_archive_uuid_pg(conn)
         except (
             psycopg.Error,
             *_JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS,
@@ -1742,23 +1833,21 @@ def ensure_jobs_tables_pg(db_url: str) -> str:
                 # Optional standalone index/readiness setup must not break
                 # generic Jobs after the required archive indexes are ready.
                 with contextlib.suppress(psycopg.Error):
-                    _record_slides_audit_failure_pg(_dsn)
+                    _record_slides_audit_failure_pg(conn)
             # Best-effort; not fatal
             pass
         # Ensure job_events exists (idempotent helper) for deployments created before inlined DDL
         with contextlib.suppress(_JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS):
-            ensure_job_events_pg(db_url)
+            ensure_job_events_pg(dsn, _connection=conn)
         # Ensure job_counters exists for counters-enabled deployments
         with contextlib.suppress(_JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS):
-            ensure_job_counters_pg(db_url)
+            ensure_job_counters_pg(dsn, _connection=conn)
         # Optional: enable RLS on core tables when requested via env.
         try:
             import os as _os
 
-            import psycopg  # noqa: F401
-
             if _is_truthy(_os.getenv("JOBS_PG_RLS_ENABLE", "")):
-                with psycopg.connect(_dsn, autocommit=True) as _c_rls, _c_rls.cursor() as _p:
+                with conn.cursor() as _p:
                     # ENABLE alone exempts the table owner, and the app usually
                     # connects as the owner, so FORCE has to accompany it or the
                     # policies below never run for the process that matters.
@@ -1796,49 +1885,23 @@ def ensure_jobs_tables_pg(db_url: str) -> str:
         except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS:
             # Ignore in environments without permissions or when tables don't exist yet
             pass
-    except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as e:
-        # Attempt to create database if it doesn't exist, then retry
-        msg = str(e)
-        if "does not exist" in msg and "database" in msg:
-            try:
-                base = db_url.rsplit("/", 1)[0] + "/postgres"
-                db_name = db_url.rsplit("/", 1)[1].split("?")[0]
-                with psycopg.connect(base, autocommit=True) as conn2, conn2.cursor() as cur2:
-                    cur2.execute("SELECT 1 FROM pg_database WHERE datname=%s", (db_name,))
-                    if cur2.fetchone() is None:
-                        cur2.execute(f"CREATE DATABASE {db_name}")
-                # Retry DDL
-                with psycopg.connect(_dsn) as conn3:
-                    with conn3.cursor() as cur3:
-                        _configure_pg_archive_migration_session(cur3)
-                        cur3.execute(JOBS_POSTGRES_DDL)
-                    conn3.commit()
-            except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as e2:
-                raise RuntimeError(f"Failed to ensure Jobs schema in Postgres: {e2}") from e2
-        else:
-            # Re-raise with context for other errors
-            raise RuntimeError(f"Failed to ensure Jobs schema in Postgres: {e}") from e
-    # Optionally enable RLS policies for domain scoping when requested
-    try:
-        import os as _os_rls
-        if _is_truthy(_os_rls.getenv("JOBS_PG_RLS_ENABLE", "")):
-            with contextlib.suppress(_JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS):
-                ensure_jobs_rls_policies_pg(db_url)
-    except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS:
-        pass
-    return db_url
+        # Optionally enable RLS policies for domain scoping when requested
+        try:
+            import os as _os_rls
+            if _is_truthy(_os_rls.getenv("JOBS_PG_RLS_ENABLE", "")):
+                with contextlib.suppress(_JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS):
+                    ensure_jobs_rls_policies_pg(dsn, _connection=conn)
+        except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS:
+            pass
 
-def ensure_job_events_pg(db_url: str) -> None:
+
+def ensure_job_events_pg(db_url: str, *, _connection: Any | None = None) -> None:
     """Ensure the job_events table and indexes exist in Postgres."""
-    try:
-        import psycopg
-    except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS:
-        return
     from .pg_util import negotiate_pg_dsn
-    _dsn = negotiate_pg_dsn(db_url)
+    _dsn = negotiate_pg_dsn(db_url) if _connection is None else db_url
     _rls_debug = _is_truthy(os.getenv("JOBS_PG_RLS_DEBUG", ""))
     try:
-        with psycopg.connect(_dsn, autocommit=True) as conn, conn.cursor() as cur:
+        with _jobs_schema_session(_dsn, _connection) as conn, conn.cursor() as cur:
             cur.execute(
                 """
                     CREATE TABLE IF NOT EXISTS job_events (
@@ -1930,7 +1993,7 @@ def _ensure_media_upload_cancellation_rls(cur: Any) -> None:
     """)
 
 
-def ensure_jobs_rls_policies_pg(db_url: str) -> None:
+def ensure_jobs_rls_policies_pg(db_url: str, *, _connection: Any | None = None) -> None:
     """Enable Postgres Row Level Security (RLS) for domain scoping.
 
     Policies restrict SELECT/UPDATE/DELETE to rows where jobs.domain is in
@@ -1945,10 +2008,10 @@ def ensure_jobs_rls_policies_pg(db_url: str) -> None:
     import re as _re
 
     from .pg_util import negotiate_pg_dsn
-    _dsn = negotiate_pg_dsn(db_url)
+    _dsn = negotiate_pg_dsn(db_url) if _connection is None else db_url
     debug = _is_truthy(os.getenv("JOBS_PG_RLS_DEBUG", ""))
     try:
-        with psycopg.connect(_dsn, autocommit=True) as conn, conn.cursor() as cur:
+        with _jobs_schema_session(_dsn, _connection) as conn, conn.cursor() as cur:
             role = str(os.getenv("JOBS_PG_RLS_ROLE", "")).strip()
             if role and _re.match(r"^[A-Za-z0-9_]+$", role):
                 try:
@@ -2347,12 +2410,8 @@ def ensure_jobs_rls_policies_pg(db_url: str) -> None:
         return
 
 
-def ensure_job_counters_pg(db_url: str) -> None:
+def ensure_job_counters_pg(db_url: str, *, _connection: Any | None = None) -> None:
     """Ensure per-queue counters table exists in PG."""
-    try:
-        import psycopg
-    except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS:
-        return
     # Normalize DSN to include timeouts and libpq options, similar to other helpers
     try:
         from .pg_util import normalize_pg_dsn
@@ -2360,7 +2419,7 @@ def ensure_job_counters_pg(db_url: str) -> None:
     except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS:
         _dsn = db_url
     try:
-        with psycopg.connect(_dsn, autocommit=True) as conn:
+        with _jobs_schema_session(_dsn, _connection) as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """

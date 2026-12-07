@@ -62,16 +62,12 @@ from tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps import (
     enforce_llm_quota,
     enforce_llm_quota_if_the_router_was_refused,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
-from tldw_Server_API.app.api.v1.utils.chat_import_transport import ChatImportRoute
-from tldw_Server_API.app.api.v1.utils.workspace_chat_startup_transport import WorkspaceStartupRoute
 
 # Schemas
 from tldw_Server_API.app.api.v1.schemas.chat_conversation_schemas import (
     ConversationScopeParams,
 )
 from tldw_Server_API.app.api.v1.schemas.chat_import_schemas import ChatImportRequest
-from tldw_Server_API.app.api.v1.schemas.document_chat_schemas import validate_document_chat_citations
 from tldw_Server_API.app.api.v1.schemas.chat_session_schemas import (
     AssistantOverlaySettings,
     AuthorNoteInfoResponse,
@@ -103,20 +99,22 @@ from tldw_Server_API.app.api.v1.schemas.chat_session_schemas import (
     PresetUpdate,
     PromptPreviewResponse,
 )
+from tldw_Server_API.app.api.v1.schemas.document_chat_schemas import validate_document_chat_citations
 from tldw_Server_API.app.api.v1.schemas.workspace_chat_startup_schemas import (
     STARTUP_IDEMPOTENCY_KEY_PATTERN,
     WorkspaceChatStartupRequest,
 )
+from tldw_Server_API.app.api.v1.utils.chat_import_transport import ChatImportRoute
 from tldw_Server_API.app.api.v1.utils.chat_message_images import (
     _complete_message_images,
     _detect_image_mime_type,
     format_message_content,
     message_image_pixel_count,
-    read_messages_with_images,
 )
 from tldw_Server_API.app.api.v1.utils.deprecation import build_deprecation_headers
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
-from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta, build_page_pagination_meta
+from tldw_Server_API.app.api.v1.utils.workspace_chat_startup_transport import WorkspaceStartupRoute
 
 # Character chat helpers
 from tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade import (
@@ -155,14 +153,32 @@ from tldw_Server_API.app.core.Character_Chat.constants import (
 )
 from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _extract_character_default_author_note as _extract_character_default_author_note,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _extract_character_memory_note as _extract_character_memory_note,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _inject_author_note_from_settings as _inject_author_note_from_settings,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _insert_author_note_at_depth as _insert_author_note_at_depth,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _insert_author_note_message as _insert_author_note_message,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _normalize_memory_scope as _normalize_memory_scope,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _normalize_note_text as _normalize_note_text,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _resolve_author_note_position as _resolve_author_note_position,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     _resolve_author_note_text as _resolve_author_note_text,
+)
+from tldw_Server_API.app.core.Character_Chat.roleplay_prompt_effects import (
     inject_character_memory_rows,
     insert_character_greeting,
 )
@@ -189,6 +205,20 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
 )
 
 MAX_STREAM_PERSIST_USAGE_BYTES = 4_096
+import tldw_Server_API.app.api.v1.utils.chat_message_images as _chat_message_images
+import tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade as _Character_Chat_Lib_facade
+import tldw_Server_API.app.core.Character_Chat.chat_settings_validation as _chat_settings_validation
+import tldw_Server_API.app.core.Character_Chat.constants as _constants
+import tldw_Server_API.app.core.Chat.chat_service as _chat_service
+import tldw_Server_API.app.core.Chat.prompt_cost_guardrails as _prompt_cost_guardrails
+import tldw_Server_API.app.core.Chat.streaming_utils as _streaming_utils
+import tldw_Server_API.app.core.config as _config
+import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as _bounded_daemon
+import tldw_Server_API.app.core.LLM_Calls.provider_metadata as _provider_metadata
+import tldw_Server_API.app.core.LLM_Calls.routing as _routing
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
+import tldw_Server_API.app.core.Utils.common as _common
+import tldw_Server_API.app.core.Workspaces.chat_startup as _chat_startup
 from tldw_Server_API.app.core.Character_Chat.emote_directives import (
     CharacterEmoteEvent,
     append_character_emote_prompt_instruction,
@@ -245,7 +275,6 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
 )
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
@@ -295,20 +324,6 @@ from tldw_Server_API.app.core.Visual_Identities.service import VisualIdentitySer
 from tldw_Server_API.app.core.Workspaces.assistant_defaults import project_assistant_startup
 
 from .llm_providers import get_configured_providers
-import tldw_Server_API.app.api.v1.utils.chat_message_images as _chat_message_images
-import tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade as _Character_Chat_Lib_facade
-import tldw_Server_API.app.core.Character_Chat.chat_settings_validation as _chat_settings_validation
-import tldw_Server_API.app.core.Character_Chat.constants as _constants
-import tldw_Server_API.app.core.Chat.chat_service as _chat_service
-import tldw_Server_API.app.core.Chat.prompt_cost_guardrails as _prompt_cost_guardrails
-import tldw_Server_API.app.core.Chat.streaming_utils as _streaming_utils
-import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as _bounded_daemon
-import tldw_Server_API.app.core.LLM_Calls.provider_metadata as _provider_metadata
-import tldw_Server_API.app.core.LLM_Calls.routing as _routing
-import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
-import tldw_Server_API.app.core.Utils.common as _common
-import tldw_Server_API.app.core.Workspaces.chat_startup as _chat_startup
-import tldw_Server_API.app.core.config as _config
 
 _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS = (
     ChatAPIError,
@@ -2517,7 +2532,7 @@ def _load_owned_research_attachment_run(
     run_id: str,
 ) -> Any | None:
     try:
-        db = ResearchSessionsDB(DatabasePaths.get_research_sessions_db_path(owner_user_id))
+        db = ResearchSessionsDB.for_user(owner_user_id)
         session = db.get_session(run_id)
     except _CHAR_CHAT_SESSIONS_NONCRITICAL_EXCEPTIONS:
         return None
@@ -3830,12 +3845,16 @@ def _maybe_trigger_character_memory_extraction(
     provider = extraction_cfg.get("provider") or "openai"
     model = extraction_cfg.get("model")
 
+    from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
+
+    @owns_chacha_checkouts(independent=True)
     def _run_extraction() -> None:
         from tldw_Server_API.app.api.v1.endpoints.character_memory import (
             get_or_create_character_persona_profile,
         )
         from tldw_Server_API.app.core.Character_Chat.modules.character_memory_extraction import (
             extract_character_memories,
+            persist_extracted_memories,
         )
 
         try:
@@ -3843,8 +3862,7 @@ def _maybe_trigger_character_memory_extraction(
             existing = db.list_persona_memory_entries(
                 user_id=user_id, persona_id=persona_id, include_archived=True, include_deleted=False, limit=1000,
             )
-            messages = db.get_messages_for_conversation(chat_id, limit=50, offset=0) or []
-            messages = [m for m in messages if not m.get("deleted")]
+            messages = db.get_recent_memory_messages(chat_id, 50, conversation_client_id=conversation["client_id"])
             if not messages:
                 return
 
@@ -3856,25 +3874,13 @@ def _maybe_trigger_character_memory_extraction(
                 api_endpoint=provider,
                 model=model,
             )
-            for mem in extraction.unique:
-                try:
-                    db.add_persona_memory_entry({
-                        "persona_id": persona_id,
-                        "user_id": user_id,
-                        "memory_type": mem["category"],
-                        "content": mem["content"],
-                        "salience": mem["salience"],
-                        "source_conversation_id": chat_id,
-                    })
-                except Exception as exc:
-                    logger.debug("Failed to persist auto-extracted memory: {}", exc)
-            if extraction.unique:
-                logger.info(
-                    "Auto-extracted {} character memories for chat {} (char={})",
-                    len(extraction.unique), chat_id, char_name,
-                )
+            saved = persist_extracted_memories(
+                db, extraction.unique, user_id=user_id, persona_id=persona_id, chat_id=chat_id,
+            )
+            if saved:
+                logger.info("Auto-extracted {} character memories for chat {} (char={})", len(saved), chat_id, char_name)
         except Exception as exc:
-            logger.warning("Background character memory extraction failed: {}", exc)
+            logger.warning("Background character memory extraction failed ({})", type(exc).__name__)
 
     background_tasks.add_task(_run_extraction)
 
@@ -5488,6 +5494,7 @@ async def list_presets(
     response_model=PresetDetail,
     status_code=status.HTTP_201_CREATED,
     summary="Create a custom prompt preset",
+    responses={409: {"description": "An active or deleted custom preset already uses this ID."}},
     tags=["Presets"],
 )
 async def create_preset(
@@ -5495,13 +5502,17 @@ async def create_preset(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ):
-    """Create a new user-defined prompt preset."""
-    created = db.upsert_prompt_preset(
-        preset_id=body.preset_id,
-        name=body.name,
-        section_order=body.section_order,
-        section_templates=body.section_templates,
-    )
+    """Create a custom preset. Deleted preset IDs remain reserved."""
+    try:
+        created = db.upsert_prompt_preset(
+            preset_id=body.preset_id,
+            name=body.name,
+            section_order=body.section_order,
+            section_templates=body.section_templates,
+            create_only=True,
+        )
+    except ConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Preset ID is already in use") from exc
     if not created:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -8397,6 +8408,17 @@ async def get_chat_settings(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ):
+    return await run_in_threadpool(_get_chat_settings_sync, chat_id, scope_type, workspace_id, db, current_user)
+
+
+def _get_chat_settings_sync(
+    chat_id: str,
+    scope_type: Literal["global", "workspace"] | None,
+    workspace_id: str | None,
+    db: CharactersRAGDB,
+    current_user: User,
+) -> ChatSettingsResponse:
+    """Keep attachment lookups and the settings operation on one worker thread."""
     try:
         scope = _resolve_chat_scope(scope_type, workspace_id)
         conversation = db.get_conversation_by_id(chat_id)
@@ -8477,6 +8499,18 @@ async def update_chat_settings(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
 ):
+    return await run_in_threadpool(_update_chat_settings_sync, payload, chat_id, scope_type, workspace_id, db, current_user)
+
+
+def _update_chat_settings_sync(
+    payload: ChatSettingsUpdate,
+    chat_id: str,
+    scope_type: Literal["global", "workspace"] | None,
+    workspace_id: str | None,
+    db: CharactersRAGDB,
+    current_user: User,
+) -> ChatSettingsResponse:
+    """Keep attachment lookups and the settings operation on one worker thread."""
     try:
         scope = _resolve_chat_scope(scope_type, workspace_id)
         conversation = db.get_conversation_by_id(chat_id)

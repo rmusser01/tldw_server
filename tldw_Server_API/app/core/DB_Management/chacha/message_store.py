@@ -5,8 +5,8 @@ import hashlib
 import json
 import sqlite3
 import threading
-from collections.abc import Mapping, Sequence
-from contextlib import nullcontext
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -1413,6 +1413,34 @@ class MessageStore:
                 f"Cannot mutate message history: Conversation ID '{conversation_id}' not found or deleted."
             )
 
+    @contextmanager
+    def attachment_metadata_edit(self, message_id: str) -> Iterator[tuple[Any, dict[str, Any]]]:
+        """Keep attachment lookup, slot allocation and metadata publication on the same history fence."""
+        with ExitStack() as edit:
+            try:
+                state = edit.enter_context(self._locked_attachment_metadata(message_id))
+            except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
+                # The failed read has rolled back. Preserve metadata's existing create-on-access contract.
+                if not self._heal_message_metadata_table_if_missing(exc):
+                    raise
+                state = edit.enter_context(self._locked_attachment_metadata(message_id))
+            yield state
+
+    @contextmanager
+    def _locked_attachment_metadata(self, message_id: str) -> Iterator[tuple[Any, dict[str, Any]]]:
+        with self._ctx.transaction(preserve_existing=True) as conn:
+            conn.execute("SAVEPOINT attachment_metadata_edit")
+            try:
+                if self._lock_message_conversation(conn, message_id) is None:
+                    raise InputError("Attachment message does not exist")
+                current = self._get_message_metadata_for_merge(message_id, conn) or {}
+                yield conn, current
+            except BaseException:
+                conn.execute("ROLLBACK TO SAVEPOINT attachment_metadata_edit")
+                raise
+            finally:
+                conn.execute("RELEASE SAVEPOINT attachment_metadata_edit")
+
     def lock_message_for_edit(self, message_id: str, *, conn: Any) -> None:
         """Lock a live PostgreSQL message after its conversation fence."""
         if self._ctx.backend_type != BackendType.POSTGRESQL:
@@ -2648,6 +2676,19 @@ class MessageStore:
             logger.error(f"Database error fetching messages for conversation ID {conversation_id}: {e}")
             raise
 
+    def get_recent_memory_messages(
+        self, conversation_id: str, limit: int, *, conversation_client_id: str,
+    ) -> list[dict[str, Any]]:
+        """Read only the text of the latest live turns and return them in transcript order."""
+        query = """
+            SELECT m.sender, m.content FROM messages m
+            JOIN conversations c ON m.conversation_id = c.id
+            WHERE m.conversation_id = ? AND c.client_id = ? AND m.deleted = FALSE AND c.deleted = FALSE
+            ORDER BY m.timestamp DESC, m.last_modified DESC, m.id DESC LIMIT ?
+        """
+        rows = self._ctx.execute_query(query, (conversation_id, conversation_client_id, limit), read_only=True).fetchall()
+        return [dict(row) for row in reversed(rows)]
+
     def count_root_messages_for_conversation(self, conversation_id: str) -> int:
         """Count root (parentless) messages for a conversation."""
         query = (
@@ -3387,15 +3428,23 @@ class MessageStore:
         self._ctx.db.ensure_message_metadata_table(force=True)
         return True
 
+    def _message_metadata_from_row(self, row: Any) -> dict[str, Any]:
+        """Decode the same three metadata columns on both backends."""
+        return {
+            "tool_calls": self._metadata_json_value(self._row_value(row, "tool_calls_json")),
+            "extra": self._metadata_json_value(self._row_value(row, "extra_json", 1)),
+            "last_modified": self._row_value(row, "last_modified", 2),
+        }
+
     def get_message_metadata(
         self,
         message_id: str,
         *,
         conn: Any | None = None,
-        strict: bool = False,
+        strict: bool = True,
     ) -> dict[str, Any] | None:
-        """Fetch metadata; strict reads distinguish unavailable data from legacy rows."""
-        select_sql = (
+        """Return stored metadata or None for a missing row. Best-effort readers can opt out of errors."""
+        query = (
             "SELECT tool_calls_json, extra_json, last_modified "
             "FROM message_metadata WHERE message_id = ?"
         )
@@ -3404,8 +3453,8 @@ class MessageStore:
 
             def _fetch() -> Any:
                 if conn is not None:
-                    return conn.execute(select_sql, (message_id,))
-                return self._ctx.execute_query(select_sql, (message_id,))
+                    return conn.execute(query, (message_id,))
+                return self._ctx.execute_query(query, (message_id,), read_only=True)
 
             try:
                 cursor = _fetch()
@@ -3414,65 +3463,50 @@ class MessageStore:
                     raise
                 cursor = _fetch()
             row = cursor.fetchone()
-            if not row:
-                return None
-            tc = self._row_value(row, "tool_calls_json")
-            ex = self._row_value(row, "extra_json", 1)
-            lm = self._row_value(row, "last_modified", 2)
-            return {
-                "tool_calls": self._metadata_json_value(tc) if tc is not None else None,
-                "extra": self._metadata_json_value(ex) if ex is not None else None,
-                "last_modified": lm,
-            }
+            return self._message_metadata_from_row(row) if row is not None else None
         except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
             if strict:
                 raise CharactersRAGDBError("Message metadata could not be read completely.") from exc
             return None
 
     def get_message_metadata_map(self, message_ids: list[str]) -> dict[str, dict[str, Any]]:
-        """Fetch metadata for multiple messages in batched queries."""
+        """Read an arbitrary-size selection through the connection-owning facade."""
         unique_ids = list(dict.fromkeys(message_ids))
         if not unique_ids:
             return {}
-
         try:
             self._ctx.db.ensure_message_metadata_table()
+            # One bound JSON array avoids a placeholder for every message in a chat export.
+            if self._ctx.backend_type == BackendType.POSTGRESQL:
+                selection = "SELECT jsonb_array_elements_text(CAST(? AS JSONB))"
+            else:
+                selection = "SELECT value FROM json_each(?)"
+            query = (
+                "SELECT tool_calls_json, extra_json, last_modified, message_id "
+                f"FROM message_metadata WHERE message_id IN ({selection})"  # nosec B608
+            )
+            params = (json.dumps(unique_ids),)
 
-            def _fetch_chunk(chunk: list[str]) -> list[Any]:
-                placeholders = ",".join("?" * len(chunk))
-                query = (
-                    "SELECT message_id, tool_calls_json, extra_json, last_modified "
-                    f"FROM message_metadata WHERE message_id IN ({placeholders})"  # nosec B608 - placeholders only; values bound
+            def _fetch() -> Any:
+                return self._ctx.execute_query(
+                    query,
+                    params,
+                    read_only=True,
+                    log_params=False,
                 )
-                cursor = self._ctx.execute_query(query, tuple(chunk))
-                return cursor.fetchall()
 
-            rows: list[Any] = []
-            healed = False
-            for chunk_start in range(0, len(unique_ids), 500):
-                chunk = unique_ids[chunk_start:chunk_start + 500]
-                try:
-                    rows.extend(_fetch_chunk(chunk))
-                except _CHACHA_NONCRITICAL_EXCEPTIONS as fetch_exc:
-                    if healed or not self._heal_message_metadata_table_if_missing(fetch_exc):
-                        raise
-                    healed = True
-                    rows.extend(_fetch_chunk(chunk))
-
-            metadata_by_message_id: dict[str, dict[str, Any]] = {}
-            for row in rows:
-                message_id = str(self._row_value(row, "message_id", 0))
-                tc = self._row_value(row, "tool_calls_json", 1)
-                ex = self._row_value(row, "extra_json", 2)
-                lm = self._row_value(row, "last_modified", 3)
-                metadata_by_message_id[message_id] = {
-                    "tool_calls": self._metadata_json_value(tc) if tc is not None else None,
-                    "extra": self._metadata_json_value(ex) if ex is not None else None,
-                    "last_modified": lm,
-                }
-            return metadata_by_message_id
-        except _CHACHA_NONCRITICAL_EXCEPTIONS:
-            return {}
+            try:
+                cursor = _fetch()
+            except _CHACHA_NONCRITICAL_EXCEPTIONS as fetch_exc:
+                if not self._heal_message_metadata_table_if_missing(fetch_exc):
+                    raise
+                cursor = _fetch()
+            return {
+                str(self._row_value(row, "message_id", 3)): self._message_metadata_from_row(row)
+                for row in cursor.fetchall()
+            }
+        except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
+            raise CharactersRAGDBError("Message metadata could not be read completely.") from exc
 
     def _get_message_metadata_for_merge(
         self,
@@ -3495,13 +3529,7 @@ class MessageStore:
         if row is None:
             # The conversation lock serializes first writes on both backends.
             return {}
-        tool_calls = self._row_value(row, "tool_calls_json")
-        extra = self._row_value(row, "extra_json", 1)
-        return {
-            "tool_calls": self._metadata_json_value(tool_calls) if tool_calls is not None else None,
-            "extra": self._metadata_json_value(extra) if extra is not None else None,
-            "last_modified": self._row_value(row, "last_modified", 2),
-        }
+        return self._message_metadata_from_row(row)
 
     def set_message_metadata_extra(
         self,
@@ -3779,6 +3807,16 @@ class MessageStore:
         except CharactersRAGDBError as e:
             logger.error("Database error counting messages for conversations: {}", e)
             raise
+
+    def get_recent_tagging_messages(self, conversation_id: str, limit: int) -> list[dict[str, str]]:
+        """Read the newest live message IDs and text in deterministic newest-first order."""
+        rows = self._ctx.execute_query(
+            "SELECT m.id, m.content FROM messages m JOIN conversations c ON c.id = m.conversation_id "
+            "WHERE m.conversation_id = ? AND m.deleted = FALSE AND c.deleted = FALSE "
+            "ORDER BY m.timestamp DESC, m.last_modified DESC, m.id DESC LIMIT ?",
+            (conversation_id, limit),
+        ).fetchall()
+        return [dict(row) for row in rows]
 
     def get_latest_message_for_conversation(self, conversation_id: str) -> dict[str, Any] | None:
         """Fetch the most recent non-deleted message for a conversation."""

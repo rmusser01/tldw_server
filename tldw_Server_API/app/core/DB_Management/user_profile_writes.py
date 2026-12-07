@@ -93,9 +93,9 @@ async def read_lock_state_for_identity_write(connection: Any, *, backend: str, u
 
     On PostgreSQL the row stays locked until that transaction ends, so an account lock or take-back (whose
     first write updates this row) waits for it. ``FOR NO KEY UPDATE``, not ``FOR UPDATE``: the latter also
-    blocks the ``KEY SHARE`` of a foreign-key insert on another connection, and the password reset revokes
-    sessions (blacklist rows) on one while it holds this lock. On SQLite the request transaction already holds
-    the write lock. None when there is no row (TASK-15679).
+    blocks the ``KEY SHARE`` of a foreign-key insert on another connection (the password reset revoked sessions,
+    blacklist rows, on one until TASK-15682 moved them onto the request's connection; other writers may still).
+    On SQLite the request transaction already holds the write lock. None when there is no row (TASK-15679).
     """
     if backend == "postgres":
         row = await connection.fetchrow(

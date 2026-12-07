@@ -1881,6 +1881,8 @@ def test_quiz_attempt_question_assistant_respond_returns_409_for_db_conflict(
             "model": "gpt-test",
         }
 
+    assistant_url = f"/api/v1/quizzes/attempts/{attempt_id}/questions/{question_id}/assistant"
+    before = client_with_quizzes_db.get(assistant_url, headers=AUTH_HEADERS).json()
     original_append = quizzes_db.append_study_assistant_message
     call_count = 0
 
@@ -1905,6 +1907,9 @@ def test_quiz_attempt_question_assistant_respond_returns_409_for_db_conflict(
 
     assert response.status_code == 409
     assert response.json()["detail"] == "Study assistant thread version mismatch"
+    after = client_with_quizzes_db.get(assistant_url, headers=AUTH_HEADERS).json()
+    assert after["messages"] == before["messages"]
+    assert after["thread"] == before["thread"]
 
 
 def test_quiz_attempt_question_assistant_respond_returns_400_for_input_error(
@@ -2706,3 +2711,94 @@ def test_quiz_json_import_sanitizes_database_error_messages(
             "error": "Failed to create quiz",
         }
     ]
+
+
+def test_generate_rejects_incompatible_types_before_provider_work(
+    client_with_quizzes_db, quizzes_db, monkeypatch
+):
+    note_id = quizzes_db.add_note(title="Nephron", content="The glomerulus filters blood.")
+    provider_calls = []
+
+    async def provider(**kwargs):
+        provider_calls.append(kwargs)
+        return {"questions": []}
+
+    monkeypatch.setattr(quiz_generator, "_call_quiz_generation_llm", provider)
+    response = client_with_quizzes_db.post(
+        "/api/v1/quizzes/generate",
+        json={
+            "sources": [{"source_type": "note", "source_id": note_id}],
+            "generation_profile": "best_of_five",
+            "question_types": ["matching", "multi_select"],
+            "num_questions": 1,
+        },
+        headers=AUTH_HEADERS,
+    )
+    assert response.status_code == 400
+    assert "question types" in response.json()["detail"]
+    assert not provider_calls
+    assert quizzes_db.list_quizzes()["count"] == 0
+
+
+@pytest.mark.parametrize("test_mode_generation", [False, True])
+def test_generate_honors_matching_and_multi_select_without_plan(
+    client_with_quizzes_db, quizzes_db, monkeypatch, test_mode_generation
+):
+    note_id = quizzes_db.add_note(title="Kidneys", content="Kidneys filter blood.")
+    options = ["One", "Two", "Three", "Four"]
+    keys = [{"One": "First", "Two": "Second", "Three": "Third", "Four": "Fourth"}, [0, 2]]
+    types = ["matching", "multi_select"]
+
+    async def provider(*, prompt, **_kwargs):
+        assert "matching" in prompt and "multi_select" in prompt
+        return {"questions": [
+            {
+                "question_type": q_type, "question_text": "Which structures filter blood?",
+                "options": options, "correct_answer": answer,
+                "source_citations": [{"source_type": "note", "source_id": note_id, "quote": "Kidneys filter blood."}],
+            }
+            for q_type, answer in zip(types, keys, strict=True)
+        ]}
+
+    if not test_mode_generation:
+        monkeypatch.setattr(quiz_generator, "_call_quiz_generation_llm", provider)
+    response = client_with_quizzes_db.post(
+        "/api/v1/quizzes/generate",
+        json={
+            "sources": [{"source_type": "note", "source_id": note_id}],
+            "question_types": types,
+            "num_questions": 2,
+        },
+        headers=AUTH_HEADERS,
+    )
+    assert response.status_code == 200, response.text
+    questions = response.json()["questions"]
+    assert [q["question_type"] for q in questions] == types
+    if test_mode_generation:
+        assert set(questions[0]["correct_answer"]) == set(questions[0]["options"])
+        assert questions[1]["correct_answer"] == [0, 1]
+    else:
+        assert [q["correct_answer"] for q in questions] == keys
+
+
+def test_generate_rejects_provider_types_outside_selection(client_with_quizzes_db, quizzes_db, monkeypatch):
+    note_id = quizzes_db.add_note(title="Kidneys", content="Kidneys filter blood.")
+
+    async def provider(**_kwargs):
+        return {"questions": [{
+            "question_type": "true_false", "question_text": "Do kidneys filter blood?", "correct_answer": "true",
+            "source_citations": [{"source_type": "note", "source_id": note_id, "quote": "Kidneys filter blood."}],
+        }]}
+
+    monkeypatch.setattr(quiz_generator, "_call_quiz_generation_llm", provider)
+    response = client_with_quizzes_db.post(
+        "/api/v1/quizzes/generate",
+        json={
+            "sources": [{"source_type": "note", "source_id": note_id}],
+            "question_types": ["fill_blank"], "num_questions": 1,
+        },
+        headers=AUTH_HEADERS,
+    )
+    assert response.status_code == 400
+    assert "unselected question type" in response.json()["detail"]
+    assert quizzes_db.list_quizzes()["count"] == 0

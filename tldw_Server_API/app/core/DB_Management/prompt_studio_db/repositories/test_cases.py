@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Iterable
-from contextlib import suppress
+from collections.abc import Iterable, Iterator
+from contextlib import closing, contextmanager, nullcontext, suppress
 from typing import Any, Optional, Union
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.fts_translator import FTSQueryTranslator
-from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories._common import DB_ERRORS
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories._common import DB_ERRORS, is_unique_violation
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import ConflictError, DatabaseError, InputError
 from tldw_Server_API.app.core.DB_Management.retry_policy import run_with_contention_retry
 
+_EXPORT_PAGE_SIZE = 500
+_ORDER = " ORDER BY is_golden DESC, created_at DESC, id DESC"
 _JSON_FIELDS = frozenset({"inputs", "expected_outputs", "actual_outputs"})
 _BOOL_FIELDS = frozenset({"is_golden", "is_generated"})
 # Other keys in `updates` are ignored, as before; column names are interpolated.
@@ -22,26 +24,29 @@ _UPDATABLE_FIELDS = _JSON_FIELDS | _BOOL_FIELDS | {"name", "description", "tags"
 _INSERT_SQL = """
     INSERT INTO prompt_studio_test_cases (
         uuid, project_id, signature_id, name, description,
-        inputs, expected_outputs, actual_outputs, tags,
+        inputs, expected_outputs, actual_outputs, tags, tag_list_json,
         is_golden, is_generated, client_id
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+    WHERE ? = '' OR NOT EXISTS (
+        SELECT 1 FROM prompt_studio_test_cases WHERE project_id = ? AND name = ? AND deleted = FALSE
+    )
     RETURNING *
 """
 
 
-def _serialise_tags(tags: Optional[Union[str, Iterable[str]]]) -> Optional[str]:
-    """Tags are stored as one comma-separated string."""
-    if tags is None:
-        return None
-    if isinstance(tags, str):
-        return tags
+def _tag_columns(tags: str | Iterable[str] | None) -> tuple[str | None, str | None]:
+    """Keep searchable legacy text and record boundaries only when a list needs them."""
+    if isinstance(tags, str) or tags is None:
+        return tags, None
     try:
-        return ",".join(str(tag).strip() for tag in tags if str(tag).strip()) or None
+        values = [str(tag).strip() for tag in tags if str(tag).strip()]
     except TypeError:
-        return None
+        return None, None
+    boundaries = json.dumps(values, ensure_ascii=False) if any("," in tag for tag in values) else None
+    return ",".join(values) or None, boundaries
 
 
-def _parse_tags(value: Any) -> list[str]:
+def _parse_tags(value: Any, boundaries: Any = None) -> list[str]:
     if value is None:
         return []
     if isinstance(value, list):
@@ -52,6 +57,11 @@ def _parse_tags(value: Any) -> list[str]:
         except UnicodeDecodeError:
             return []
     if isinstance(value, str):
+        if isinstance(boundaries, str):
+            with suppress(ValueError, RecursionError):
+                tags = json.loads(boundaries)
+                if isinstance(tags, list) and all(isinstance(tag, str) for tag in tags) and ",".join(tags) == value:
+                    return tags  # An older writer may have replaced only the searchable text.
         return [segment.strip() for segment in value.split(",") if segment.strip()]
     return []
 
@@ -61,7 +71,7 @@ def _format_record(record: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]
     if record is None:
         return None
     normalised = dict(record)
-    normalised["tags"] = _parse_tags(normalised.get("tags"))
+    normalised["tags"] = _parse_tags(normalised.get("tags"), normalised.pop("tag_list_json", None))
     for field in ("is_golden", "is_generated", "deleted"):
         if normalised.get(field) is not None:
             normalised[field] = bool(normalised[field])
@@ -98,27 +108,49 @@ class TestCasesRepository:
 
         return run_with_contention_retry(_read)
 
+    @contextmanager
+    def _create_transaction(self, project_id: int) -> Iterator[Any]:
+        """Serialize named creates per project inside the caller's write transaction."""
+        db = self.session
+        # A waiting writer may hold the process lock while the caller owns the database row.
+        lock = db._write_lock if db._active_write_connection is None else nullcontext()
+        with lock, db.transaction() as conn:
+            if db.backend_type == BackendType.POSTGRESQL:
+                db._cursor_exec(
+                    conn, "SELECT id FROM prompt_studio_projects WHERE id = ? FOR NO KEY UPDATE", (project_id,),
+                )
+            yield conn
+
     def _insert(self, conn: Any, project_id: int, case: dict[str, Any], client_id: Optional[str]) -> dict[str, Any]:
         db = self.session
-        cursor = db._cursor_exec(
-            conn,
-            _INSERT_SQL,
-            (
-                str(uuid.uuid4()),
-                project_id,
-                case.get("signature_id"),
-                str(case.get("name") or "").strip(),
-                case.get("description"),
-                json.dumps(case.get("inputs") or {}),
-                _json_unless_empty(case.get("expected_outputs")),
-                _json_unless_empty(case.get("actual_outputs")),
-                _serialise_tags(case.get("tags")),
-                bool(case.get("is_golden", False)),
-                bool(case.get("is_generated", False)),
-                client_id or case.get("client_id") or db.client_id,
-            ),
+        name = str(case.get("name") or "").strip()
+        params = (
+            str(uuid.uuid4()),
+            project_id,
+            case.get("signature_id"),
+            name,
+            case.get("description"),
+            json.dumps(case.get("inputs") or {}),
+            _json_unless_empty(case.get("expected_outputs")),
+            _json_unless_empty(case.get("actual_outputs")),
+            *_tag_columns(case.get("tags")),
+            bool(case.get("is_golden", False)),
+            bool(case.get("is_generated", False)),
+            client_id or case.get("client_id") or db.client_id,
+            name,
+            project_id,
+            name,
         )
-        return self._format(cursor, cursor.fetchone()) or {}
+        try:
+            cursor = db._cursor_exec(conn, _INSERT_SQL, params)
+        except (*DB_ERRORS, ConflictError) as exc:
+            if is_unique_violation(exc):
+                raise ConflictError("Test case conflicts with an existing record") from exc  # noqa: TRY003
+            raise
+        row = cursor.fetchone()
+        if row is None:
+            raise ConflictError(f"Test case with name '{name}' already exists")  # noqa: TRY003
+        return self._format(cursor, row) or {}
 
     # --- writes --------------------------------------------------------------
 
@@ -139,29 +171,13 @@ class TestCasesRepository:
     ) -> dict[str, Any]:
         if not name or not name.strip():
             raise InputError("Test case name cannot be empty")  # noqa: TRY003
-        db = self.session
         case = {
             "name": name, "description": description, "inputs": inputs, "expected_outputs": expected_outputs,
             "actual_outputs": actual_outputs, "tags": tags, "is_golden": is_golden, "is_generated": is_generated,
             "signature_id": signature_id,
         }
 
-        def _create() -> dict[str, Any]:
-            with db._write_lock, db.transaction() as conn:
-                # No database constraint backs this; single creates have always enforced it.
-                duplicate = db._cursor_exec(
-                    conn,
-                    "SELECT 1 FROM prompt_studio_test_cases WHERE project_id = ? AND name = ? AND deleted = FALSE",
-                    (project_id, name.strip()),
-                ).fetchone()
-                if duplicate:
-                    raise ConflictError(f"Test case with name '{name}' already exists")  # noqa: TRY003
-                return self._insert(conn, project_id, case, client_id)
-
-        try:
-            return run_with_contention_retry(_create)
-        except DB_ERRORS as exc:
-            raise DatabaseError(f"Failed to create test case: {exc}") from exc  # noqa: TRY003
+        return self.create_bulk(project_id, [case], client_id=client_id)[0]
 
     def create_bulk(
         self,
@@ -171,11 +187,12 @@ class TestCasesRepository:
         signature_id: Optional[int] = None,
         client_id: Optional[str] = None,
     ) -> list[dict[str, Any]]:
-        """All or nothing. Unlike create(), names are not checked for duplicates, as before."""
-        db = self.session
+        """Insert the ordered batch atomically, checking active names within its project."""
+        if not test_cases:
+            return []
 
         def _create_all() -> list[dict[str, Any]]:
-            with db._write_lock, db.transaction() as conn:
+            with self._create_transaction(project_id) as conn:
                 return [
                     self._insert(
                         conn,
@@ -201,13 +218,13 @@ class TestCasesRepository:
 
         db = self.session
         params: list[Any] = []
+        if "tags" in applied:
+            applied["tags"], applied["tag_list_json"] = _tag_columns(applied["tags"])
         for field, value in applied.items():
             if field in _JSON_FIELDS and value is not None:
                 value = json.dumps(value)
             elif field in _BOOL_FIELDS and value is not None:
                 value = bool(value)  # PostgreSQL rejects an integer for a boolean column
-            elif field == "tags":
-                value = _serialise_tags(value)
             params.append(value)
         params.append(test_case_id)
         update_sql = (
@@ -272,19 +289,16 @@ class TestCasesRepository:
         except DB_ERRORS as exc:
             raise DatabaseError(f"Failed to fetch test cases: {exc}") from exc  # noqa: TRY003
 
-    def list(
+    def _selection(
         self,
         project_id: int,
         *,
-        signature_id: Optional[int] = None,
-        is_golden: Optional[bool] = None,
-        tags: Optional[list[str]] = None,
-        search: Optional[str] = None,
+        signature_id: int | None = None,
+        is_golden: bool | None = None,
+        tags: list[str] | None = None,
+        search: str | None = None,
         include_deleted: bool = False,
-        page: int = 1,
-        per_page: int = 20,
-        return_pagination: bool = False,
-    ) -> Union[dict[str, Any], list[dict[str, Any]]]:
+    ) -> tuple[str, list[Any]]:
         db = self.session
         conditions = ["project_id = ?"]
         params: list[Any] = [project_id]
@@ -303,10 +317,64 @@ class TestCasesRepository:
             comparator = "ILIKE" if db.backend_type == BackendType.POSTGRESQL else "LIKE"
             conditions.append(f"(name {comparator} ? OR description {comparator} ?)")
             params.extend([f"%{search}%"] * 2)
-        where_clause = " WHERE " + " AND ".join(conditions)
+        return " WHERE " + " AND ".join(conditions), params
+
+    def for_export(self, project_id: int, *, is_golden: bool | None = None, tags: list[str] | None = None) -> list[dict[str, Any]]:
+        """Read export fields in batches from one ordered statement snapshot."""
+        db = self.session
+        where_clause, params = self._selection(project_id, is_golden=is_golden, tags=tags)
+        query = (
+            "SELECT name, description, inputs, expected_outputs, tags, tag_list_json, is_golden "
+            f"FROM prompt_studio_test_cases{where_clause}{_ORDER}"  # nosec B608
+        )
+
+        def _read() -> list[dict[str, Any]]:
+            records: list[dict[str, Any]] = []
+            if db.backend_type == BackendType.POSTGRESQL:
+                # Backend execute buffers each result. A transaction-local portal keeps each
+                # fetch bounded and applies the usual tenant session on its owned connection.
+                with db.transaction() as conn:
+                    conn.execute("DECLARE ps_case_export NO SCROLL CURSOR FOR " + query, params)
+                    while True:
+                        cursor = conn.execute(f"FETCH FORWARD {_EXPORT_PAGE_SIZE} FROM ps_case_export")
+                        rows = cursor.fetchall()
+                        records.extend(self._format(cursor, row) for row in rows)
+                        if len(rows) < _EXPORT_PAGE_SIZE:
+                            break
+                    conn.execute("CLOSE ps_case_export")
+            else:
+                # An active SQLite SELECT pins its view without requesting a writer lock.
+                with closing(db._execute(query, params)) as cursor:
+                    while rows := cursor.fetchmany(_EXPORT_PAGE_SIZE):
+                        records.extend(self._format(cursor, row) for row in rows)
+            return records
+
+        try:
+            return run_with_contention_retry(_read)
+        except DB_ERRORS as exc:
+            raise DatabaseError(f"Failed to export test cases for project {project_id}: {exc}") from exc  # noqa: TRY003
+
+    def list(
+        self,
+        project_id: int,
+        *,
+        signature_id: Optional[int] = None,
+        is_golden: Optional[bool] = None,
+        tags: Optional[list[str]] = None,
+        search: Optional[str] = None,
+        include_deleted: bool = False,
+        page: int = 1,
+        per_page: int = 20,
+        return_pagination: bool = False,
+    ) -> Union[dict[str, Any], list[dict[str, Any]]]:
+        db = self.session
+        where_clause, params = self._selection(
+            project_id, signature_id=signature_id, is_golden=is_golden, tags=tags,
+            search=search, include_deleted=include_deleted,
+        )
         list_sql = (
             f"SELECT * FROM prompt_studio_test_cases{where_clause}"  # nosec B608
-            " ORDER BY is_golden DESC, created_at DESC, id DESC LIMIT ? OFFSET ?"
+            f"{_ORDER} LIMIT ? OFFSET ?"
         )
 
         def _read() -> tuple[int, list[dict[str, Any]]]:
@@ -395,8 +463,8 @@ class TestCasesRepository:
                 (project_id,),
             ).fetchall()
             tag_counts: dict[str, int] = {}
-            for row in db._execute(f"SELECT tags {live} AND tags IS NOT NULL", (project_id,)).fetchall():  # nosec B608
-                for tag in _parse_tags(row[0]):
+            for row in db._execute(f"SELECT tags, tag_list_json {live} AND tags IS NOT NULL", (project_id,)).fetchall():  # nosec B608
+                for tag in _parse_tags(row[0], row[1]):
                     tag_counts[tag] = tag_counts.get(tag, 0) + 1
             return {
                 "total": _count(""),

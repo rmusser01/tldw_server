@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.errors import InputError
 
 
@@ -93,6 +94,7 @@ def test_soft_delete_media_cascade_unlinks_keywords_soft_deletes_children_and_us
         delete_calls.append((_conn, media_id))
 
     db = SimpleNamespace(
+        backend_type=BackendType.SQLITE,
         client_id="client-1",
         transaction=lambda: txn,
         _get_current_utc_timestamp_str=lambda: "2026-03-21T12:00:00Z",
