@@ -2424,11 +2424,6 @@
     "import_time": 0,
     "reason": "TASK-15181: perf remediation tuning knobs"
   },
-  "core/Web_Scraping/WebSearch_APIs.py": {
-    "reads": 7,
-    "import_time": 0,
-    "reason": null
-  },
   "core/Web_Scraping/cookie_scraping/cookie_cloner.py": {
     "reads": 3,
     "import_time": 0,
@@ -2473,6 +2468,16 @@
     "reads": 1,
     "import_time": 0,
     "reason": null
+  },
+  "core/Web_Scraping/search_providers/fourchan.py": {
+    "reads": 3,
+    "import_time": 0,
+    "reason": "Move only: existing call-time 4chan board and archive reads from WebSearch_APIs.py."
+  },
+  "core/Web_Scraping/search_providers/serper.py": {
+    "reads": 4,
+    "import_time": 0,
+    "reason": "Move only: existing call-time Serper key and URL reads from WebSearch_APIs.py."
   },
   "core/Web_Scraping/selectors/engine.py": {
     "reads": 5,

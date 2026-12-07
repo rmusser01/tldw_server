@@ -101,12 +101,9 @@ def _normalize_string_list(value: Any) -> list[str]:
     return [str(value)]
 
 
-def _normalize_history(
-    messages: list[dict[str, Any]], *, max_history_messages: int, max_field_chars: int
-) -> list[dict[str, Any]]:
-    recent = messages[-max(0, int(max_history_messages)) :] if max_history_messages >= 0 else list(messages)
+def _normalize_history(messages: list[dict[str, Any]], *, max_field_chars: int) -> list[dict[str, Any]]:
     normalized: list[dict[str, Any]] = []
-    for item in recent:
+    for item in messages:
         normalized.append(
             {
                 "id": item.get("id"),
@@ -148,7 +145,7 @@ def build_flashcard_assistant_context(
         context_type="flashcard",
         flashcard_uuid=flashcard_uuid,
     )
-    history = db.list_study_assistant_messages(thread["id"])
+    history = db.list_study_assistant_messages(thread["id"], limit=max_history_messages, latest=True)
     provenance_store = FlashcardProvenanceStore(db)
     provenance = provenance_store.read_flashcard_provenance(flashcard_uuid)
     study_pack_summary = provenance_store.get_study_pack_summary(flashcard_uuid)
@@ -171,11 +168,7 @@ def build_flashcard_assistant_context(
             "reverse": bool(flashcard.get("reverse")),
             "version": flashcard.get("version"),
         },
-        "history": _normalize_history(
-            history,
-            max_history_messages=max_history_messages,
-            max_field_chars=max_field_chars,
-        ),
+        "history": _normalize_history(history, max_field_chars=max_field_chars),
         "available_actions": list(STUDY_ASSISTANT_ACTIONS),
     }
     return {
@@ -212,7 +205,7 @@ def build_quiz_attempt_question_context(
         quiz_attempt_id=int(quiz_attempt_id),
         question_id=int(question_id),
     )
-    history = db.list_study_assistant_messages(thread["id"])
+    history = db.list_study_assistant_messages(thread["id"], limit=max_history_messages, latest=True)
 
     return {
         "context_type": "quiz_attempt_question",
@@ -237,11 +230,7 @@ def build_quiz_attempt_question_context(
             "points_awarded": answer.get("points_awarded") if answer else None,
             "hint_used": bool(answer.get("hint_used")) if answer else False,
         },
-        "history": _normalize_history(
-            history,
-            max_history_messages=max_history_messages,
-            max_field_chars=max_field_chars,
-        ),
+        "history": _normalize_history(history, max_field_chars=max_field_chars),
         "available_actions": list(STUDY_ASSISTANT_ACTIONS),
     }
 

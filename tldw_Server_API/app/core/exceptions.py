@@ -7,7 +7,7 @@ import re
 import weakref
 from collections.abc import Mapping
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal, NoReturn
+from typing import TYPE_CHECKING, Any, Literal, NoReturn, TypeGuard
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.responses import JSONResponse
@@ -123,6 +123,14 @@ class BuddyConfigurationError(ValueError):
 
 class PersonaConversationError(RuntimeError):
     """Safe Persona Chat admission/completion failure without provider details."""
+
+
+class MCPResultSourceNotFoundError(ValueError):
+    """A retained MCP result handle is invalid, expired, or belongs to another run."""
+
+
+class MCPResultWorkerCancelledError(RuntimeError):
+    """An optional result worker cancelled itself without cancellation of the run."""
 
 
 class PersonaVoiceRecognitionError(RuntimeError):
@@ -613,7 +621,7 @@ class PromptImprovementDispatchError(RuntimeError):
         self.code = code if code in _PROMPT_IMPROVEMENT_DISPATCH_MESSAGES else "internal_error"
         self.retryable = bool(retryable)
         try:
-            retry_after = int(retry_after_seconds)
+            retry_after = int(retry_after_seconds) if retry_after_seconds is not None else None
         except (TypeError, ValueError):
             retry_after = None
         if retry_after is not None and retry_after < 0:
@@ -718,6 +726,10 @@ class NetworkError(Exception):
         self.status_code = status_code
         self.classification = classification
         super().__init__(message)
+
+
+class ResponseTooLargeError(NetworkError):
+    """A response body exceeded the caller's byte limit during download."""
 
 
 HTTPHopErrorCode = Literal[
@@ -941,9 +953,10 @@ class JSONDecodeError(Exception):
 class ThirdPartyHTTPStatusError(RuntimeError):
     """Raised when a Third_Party provider returns an HTTP error status."""
 
-    def __init__(self, status_code: int, reason: str | None = None) -> None:
+    def __init__(self, status_code: int, reason: str | None = None, *, retry_after: str | None = None) -> None:
         self.status_code = int(status_code)
         self.reason = reason or ""
+        self.retry_after = retry_after
         message = f"HTTP Error: {self.status_code}"
         if self.reason:
             message = f"{message} - {self.reason}"
@@ -1260,7 +1273,7 @@ def _is_embedding_sensitive_string(value: str) -> bool:
     return any(part in normalized for part in _EMBEDDING_SENSITIVE_VALUE_PARTS)
 
 
-def _is_embedding_safe_numeric_token_count(key: str, value: object) -> bool:
+def _is_embedding_safe_numeric_token_count(value: object, key: str) -> TypeGuard[int | float]:
     normalized = key.lower().replace("-", "_")
     return (
         normalized in _EMBEDDING_SAFE_NUMERIC_TOKEN_KEYS
@@ -1284,7 +1297,7 @@ def sanitize_embedding_public_details(details: list[SafeDetail] | None) -> list[
             if not isinstance(raw_key, str):
                 continue
 
-            if _is_embedding_safe_numeric_token_count(raw_key, raw_value):
+            if _is_embedding_safe_numeric_token_count(raw_value, raw_key):
                 safe_item[raw_key] = raw_value
                 continue
 
@@ -1313,7 +1326,7 @@ def sanitize_embedding_scalar_mapping(values: Mapping[str, object] | None) -> di
         if not isinstance(raw_key, str):
             continue
 
-        if _is_embedding_safe_numeric_token_count(raw_key, raw_value):
+        if _is_embedding_safe_numeric_token_count(raw_value, raw_key):
             sanitized[raw_key] = raw_value
             continue
 
@@ -1392,6 +1405,10 @@ class EmbeddingWorkflowTraceError(ValueError):
     """Workflow trace data violated its safety or boundedness contract."""
 
 
+class RecipeLaunchConfigError(ValueError):
+    """A public field-level validation message from a recipe launch contract."""
+
+
 class RecipeEnqueueError(RuntimeError):
     """Raised when a recipe run cannot be enqueued into Jobs."""
 
@@ -1405,6 +1422,15 @@ class RecipeEnqueueError(RuntimeError):
         self.error_code = error_code
 
 
+class RecipeGenerationConfigError(ValueError):
+    """Public validation error for unsupported RAG candidate generation settings."""
+
+    message = "run_config.candidates[].generation_config accepts only a finite numeric temperature from 0 to 2."
+
+    def __init__(self) -> None:
+        super().__init__(self.message)
+
+
 class WritingAnnotationReviewEnqueueError(RuntimeError):
     """Raised when a manuscript scene annotation review cannot be queued."""
 
@@ -1416,6 +1442,10 @@ class WritingAnnotationReviewEnqueueError(RuntimeError):
     ) -> None:
         super().__init__(message)
         self.error_code = error_code
+
+
+class OCRThresholdError(ValueError):
+    """An OCR threshold cannot be applied to the requested metrics."""
 
 
 class ExplainerValidationError(ValueError):
@@ -1434,7 +1464,7 @@ class CodeGraphJobError(RuntimeError):
         self.retryable = retryable
 
 
-class PrototypeJobError(RuntimeError):
+class PrototypeJobError(RuntimeError, TransactionPassthroughError):
     """Worker-visible prototype job failure with explicit retry metadata."""
 
     def __init__(
@@ -2230,7 +2260,7 @@ class MacroExecutionError(RuntimeError):
 
 async def video_processing_exception_handler(
     _request: Request,
-    exc: VideoProcessingError,
+    exc: Exception,
 ) -> JSONResponse:
     logger.error("Video processing failed: {}", exc)
     return JSONResponse(

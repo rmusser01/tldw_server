@@ -693,8 +693,8 @@ async def test_admin_health_uses_real_env_resolver_and_adapter_boundary(
         {"openai_api": {"api_key": secret, "model": "gpt-health-model"}},
     )
 
-    async def configured_names() -> list[str]:
-        return ["openai"]
+    async def configured_inventory() -> tuple[list[str], str]:
+        return ["openai"], "complete"
 
     monkeypatch.setattr(
         service,
@@ -715,8 +715,8 @@ async def test_admin_health_uses_real_env_resolver_and_adapter_boundary(
     )
     monkeypatch.setattr(
         admin_llm_providers,
-        "_get_configured_provider_names",
-        configured_names,
+        "_configured_provider_inventory",
+        configured_inventory,
     )
     monkeypatch.setattr(
         admin_llm_providers,
@@ -758,7 +758,7 @@ def _install_batch_service_boundary(
     async def resolve(provider: str, **_kwargs: Any) -> ResolvedByokCredentials:
         return _resolved_for_batch(provider)
 
-    async def configured_names() -> list[str]:
+    async def configured_inventory() -> tuple[list[str], str]:
         return [
             "oai",
             "openai",
@@ -766,7 +766,7 @@ def _install_batch_service_boundary(
             "voyage",
             "elevenlabs",
             "unknown-provider",
-        ]
+        ], "complete"
 
     override = LLMProviderOverride(
         provider="groq",
@@ -793,8 +793,8 @@ def _install_batch_service_boundary(
     monkeypatch.setattr(service, "resolve_byok_credentials", resolve, raising=False)
     monkeypatch.setattr(
         admin_llm_providers,
-        "_get_configured_provider_names",
-        configured_names,
+        "_configured_provider_inventory",
+        configured_inventory,
     )
     monkeypatch.setattr(
         admin_llm_providers,
@@ -1384,13 +1384,13 @@ async def test_admin_health_provider_owned_cancellation_is_one_sanitized_error(
     monkeypatch.setattr(service, "get_override_server_fallback", lambda _provider: None)
     monkeypatch.setattr(service, "get_llm_provider_overrides_snapshot", lambda: {})
 
-    async def configured_names() -> list[str]:
-        return ["ollama"]
+    async def configured_inventory() -> tuple[list[str], str]:
+        return ["ollama"], "complete"
 
     monkeypatch.setattr(
         admin_llm_providers,
-        "_get_configured_provider_names",
-        configured_names,
+        "_configured_provider_inventory",
+        configured_inventory,
     )
     monkeypatch.setattr(
         admin_llm_providers,
@@ -1427,6 +1427,7 @@ async def test_admin_health_provider_owned_cancellation_is_one_sanitized_error(
 
     assert current_task.cancelling() == 0
     assert result == {
+        "inventory_complete": True,
         "providers": [
             {
                 "provider": "ollama",
@@ -1463,11 +1464,11 @@ async def test_admin_health_blocking_adapter_timeout_bounds_capacity_and_recover
     )
     monkeypatch.setattr(byok_testing, "SYNC_ADAPTER_CALL_POOL", pool, raising=False)
     monkeypatch.setattr(service, "get_override_server_fallback", lambda _provider: None)
-    async def configured_names() -> list[str]:
-        return ["ollama"]
+    async def configured_inventory() -> tuple[list[str], str]:
+        return ["ollama"], "complete"
 
     monkeypatch.setattr(service, "get_llm_provider_overrides_snapshot", lambda: {})
-    monkeypatch.setattr(admin_llm_providers, "_get_configured_provider_names", configured_names)
+    monkeypatch.setattr(admin_llm_providers, "_configured_provider_inventory", configured_inventory)
     monkeypatch.setattr(
         admin_llm_providers,
         "_get_ensure_sqlite_authnz_ready_if_test_mode",
@@ -1521,11 +1522,11 @@ async def test_admin_health_cancellation_detaches_blocking_adapter_and_recovers_
     )
     monkeypatch.setattr(byok_testing, "SYNC_ADAPTER_CALL_POOL", pool, raising=False)
     monkeypatch.setattr(service, "get_override_server_fallback", lambda _provider: None)
-    async def configured_names() -> list[str]:
-        return ["ollama"]
+    async def configured_inventory() -> tuple[list[str], str]:
+        return ["ollama"], "complete"
 
     monkeypatch.setattr(service, "get_llm_provider_overrides_snapshot", lambda: {})
-    monkeypatch.setattr(admin_llm_providers, "_get_configured_provider_names", configured_names)
+    monkeypatch.setattr(admin_llm_providers, "_configured_provider_inventory", configured_inventory)
     monkeypatch.setattr(
         admin_llm_providers,
         "_get_ensure_sqlite_authnz_ready_if_test_mode",

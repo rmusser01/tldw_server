@@ -148,6 +148,51 @@ class MediaFilesRepository:
         except Exception as exc:
             raise DatabaseError(f"Failed to list MediaFiles for media_id={media_id}: {exc}") from exc  # noqa: TRY003
 
+    def shared_storage_owner_ids(self, conn: Any) -> set[int]:
+        """Discover owners from the shared database, including deleted media."""
+        rows = self.session._fetchall_with_connection(
+            conn, "SELECT DISTINCT owner_user_id FROM public.media WHERE owner_user_id IS NOT NULL"
+        )
+        return {int(row["owner_user_id"]) for row in rows}
+
+    def storage_references(
+        self, conn: Any, *, shared_owner: int | None, for_removal: bool
+    ) -> set[str]:
+        """Read every registration in the owner scope, including recoverable files."""
+        if shared_owner is None:
+            query = "SELECT storage_path FROM main.MediaFiles"
+            params = ()
+        else:
+            if for_removal:
+                self.session._execute_with_connection(
+                    conn, "LOCK TABLE public.media, public.mediafiles IN SHARE MODE"
+                )
+            # A policy-filtered file table cannot certify that an unreturned path is unregistered.
+            if not self.session._fetchone_with_connection(
+                conn,
+                """SELECT 1 FROM public.media WHERE owner_user_id = ?
+                     AND NOT pg_catalog.row_security_active('public.mediafiles'::regclass) LIMIT 1""",
+                (shared_owner,),
+            ):
+                raise DatabaseError("Shared media owner inventory unavailable")
+            # A path can also be retained by a registration on another media item.
+            query = """SELECT f.storage_path FROM public.mediafiles AS f
+                       LEFT JOIN public.media AS m ON m.id = f.media_id
+                       WHERE m.owner_user_id = ?
+                          OR split_part(replace(f.storage_path, chr(92), '/'), '/', 1) = ?"""
+            params = (shared_owner, str(shared_owner))
+        rows = self.session._fetchall_with_connection(conn, query, params)
+        paths = set()
+        for row in rows:
+            path = row["storage_path"]
+            if not isinstance(path, str) or not path.strip():
+                raise DatabaseError("Incomplete media storage path")
+            parts = path.replace("\\", "/").split("/")
+            if any(part in ("", ".", "..") for part in parts):
+                raise DatabaseError("Invalid relative media storage path")
+            paths.add("/".join(parts))
+        return paths
+
     def has_retained_references(self, storage_path: str, excluded_file_ids: set[int]) -> bool:
         """Protect artifacts and originals that have no newer active replacement.
 

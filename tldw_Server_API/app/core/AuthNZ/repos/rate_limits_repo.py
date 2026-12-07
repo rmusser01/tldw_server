@@ -703,9 +703,10 @@ class AuthnzRateLimitsRepo:
         identifier: str,
         attempt_type: str = "login",
         now: datetime,
+        prune_expired: bool = True,
     ) -> datetime | None:
         """
-        Return the active lockout expiry for an identifier, pruning expired rows.
+        Return the active lockout expiry, optionally pruning expired rows.
         """
         try:
             async with self.db_pool.acquire() as conn:
@@ -720,8 +721,8 @@ class AuthnzRateLimitsRepo:
                         attempt_type,
                         now,
                     )
-                    if row:
-                        return row["locked_until"]
+                    if row or not prune_expired:
+                        return row["locked_until"] if row else None
                     await conn.execute(
                         "DELETE FROM account_lockouts WHERE identifier = $1 AND attempt_type = $2 AND locked_until <= $3",
                         identifier,
@@ -741,6 +742,8 @@ class AuthnzRateLimitsRepo:
                 row = await cursor.fetchone()
                 if row:
                     return datetime.fromisoformat(row[0])
+                if not prune_expired:
+                    return None
                 await conn.execute(
                     "DELETE FROM account_lockouts WHERE identifier = ? AND attempt_type = ? AND locked_until <= ?",
                     (identifier, attempt_type, now.isoformat()),
