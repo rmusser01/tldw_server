@@ -4,7 +4,7 @@
 **Date:** 2026-07-06
 **Backfilled from:** not backfilled
 **Decision owner:** human/session
-**Related task:** TASK-12158
+**Related task:** TASK-15075
 **Related spec/plan:** `Docs/Product/WebUI/TLDW_Frontend_Static_PyPI_Bundle_PRD.md`
 
 ## Decision

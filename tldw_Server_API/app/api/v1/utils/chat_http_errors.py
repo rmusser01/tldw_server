@@ -124,30 +124,16 @@ def _provider_credential_http_exception_for_code(code: str, message: str | None 
             detail={"error_code": code, "message": message or _PROVIDER_CREDENTIAL_MESSAGES[code]},
         )
     if code in ADMIN_POLICY_CODES:
-        return HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={
-                "error_code": code,
-                "message": _PROVIDER_CREDENTIAL_MESSAGES[code],
-            },
-        )
-    if code in {"provider_authentication_failed", "provider_unavailable"}:
-        return HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail={
-                "error_code": code,
-                "message": _PROVIDER_CREDENTIAL_MESSAGES[code],
-            },
-        )
+        status_code = status.HTTP_403_FORBIDDEN
+    elif code == "provider_rate_limited":
+        status_code = status.HTTP_429_TOO_MANY_REQUESTS
+    elif code in {"provider_authentication_failed", "provider_unavailable"}:
+        status_code = status.HTTP_502_BAD_GATEWAY
+    else:
+        status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     return HTTPException(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail={
-            "error_code": code,
-            "message": _PROVIDER_CREDENTIAL_MESSAGES.get(
-                code,
-                _PROVIDER_CREDENTIAL_MESSAGES["provider_configuration_invalid"],
-            ),
-        },
+        status_code=status_code,
+        detail={"error_code": code, "message": _PROVIDER_CREDENTIAL_MESSAGES[code]},
     )
 
 
