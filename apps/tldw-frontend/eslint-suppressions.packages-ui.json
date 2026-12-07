@@ -570,11 +570,6 @@
       "count": 1
     }
   },
-  "packages/ui/src/components/Option/Watchlists/ItemsTab/ItemsTab.tsx": {
-    "no-extra-boolean-cast": {
-      "count": 1
-    }
-  },
   "packages/ui/src/components/Option/Watchlists/OutputsTab/OutputPreviewDrawer.tsx": {
     "no-restricted-syntax": {
       "count": 2

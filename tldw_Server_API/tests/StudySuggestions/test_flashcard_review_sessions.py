@@ -22,8 +22,14 @@ AUTH_HEADERS = {"X-API-KEY": "test-key"}
 
 
 @pytest.fixture
-def db(tmp_path):
-    chacha = CharactersRAGDB(str(tmp_path / "flashcard-review-sessions.db"), client_id="flashcard-review-session-tests")
+def db(tmp_path, request, monkeypatch):
+    with monkeypatch.context() as schema:
+        if version := getattr(request, "param", None):
+            schema.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", version)
+        chacha = CharactersRAGDB(str(tmp_path / "flashcard-review-sessions.db"), client_id="flashcard-review-session-tests")
+    if version:
+        with chacha.transaction() as conn:
+            conn.execute("DROP INDEX IF EXISTS uq_flashcard_active_review_scope")
     try:
         yield chacha
     finally:
@@ -153,6 +159,7 @@ def test_stale_active_sessions_older_than_thirty_minutes_are_marked_abandoned(db
     assert stale_row["status"] == "abandoned"  # nosec B101
 
 
+@pytest.mark.parametrize("db", [86], indirect=True)
 def test_same_scope_duplicates_collapse_to_newest_active_session(db: CharactersRAGDB):
     deck_id, _ = _create_card(db)
 
@@ -199,6 +206,8 @@ def test_same_scope_duplicates_collapse_to_newest_active_session(db: CharactersR
         (f"due:deck:{deck_id}",),
     ).fetchone()
 
+    # The preceding records came from the actual pre-constraint schema.
+    db._initialize_schema_sqlite()
     authoritative = db.flashcard_store.get_or_create_flashcard_review_session(
         deck_id=deck_id,
         review_mode="due",

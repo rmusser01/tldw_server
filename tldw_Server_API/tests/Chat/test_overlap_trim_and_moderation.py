@@ -152,10 +152,10 @@ class _BoundaryChatDB:
         self.fetches = 0
 
     def get_messages_for_conversation(self, conversation_id, limit, offset, order, **_kw):
-        assert conversation_id == "conv" and offset == 0
-        ordered = sorted(self._rows, key=lambda r: r["timestamp"], reverse=(order == "DESC"))
+        rows = [r for r in self._rows if r["conversation_id"] == conversation_id]
+        ordered = sorted(rows, key=lambda r: r["timestamp"], reverse=(order == "DESC"))
         self.fetches += 1
-        return ordered[:limit]
+        return ordered[offset : offset + limit]
 
     def get_message_metadata_map(self, _ids):
         return {}
