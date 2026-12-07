@@ -1,8 +1,8 @@
 # Design Spec: In-Page Watchlists LLM Discovery Chat
 
 **Date:** 2026-12-07  
-**Status:** Proposed (pending spec review)  
-**Backlog Task:** `TASK-16075` (depends on `TASK-16073`)  
+**Status:** Approved (audited against codebase)  
+**Backlog Task:** `TASK-16075` (depends on `TASK-16073` — Done)  
 **Series:** Part 2 of 3 linked Watchlists specs:
 1. **Watchlists MCP Tool Calling** (`Docs/superpowers/specs/2026-12-07-watchlists-mcp-tool-calling-design.md`, `TASK-16073`)
 2. **In-Page Watchlists Discovery Chat** (this spec)
@@ -37,13 +37,13 @@ Lazy-loaded on first drawer open so `/watchlists` incurs zero mount or bundle ov
 | `verified-feed-extractor.ts` | Pure helper extracting deduplicated `VerifiedFeedCandidate[]` and `discovered_feeds` directly from `watchlists.sources.test` tool results (and `testWatchlistSourceDraft` responses), matching against existing feed URLs and sanitizing URLs to `http/https`. |
 
 ### 2.2 Entry Points & Terminology Compliance
-All user-facing copy and `apps/packages/ui/src/assets/locale/en/watchlists.json` entries follow [watchlists-terminology-contract.test.ts](file:///Users/macbook-dev/Documents/GitHub/tldw_server2/apps/packages/ui/src/components/Option/Watchlists/__tests__/watchlists-terminology-contract.test.ts) (**Feeds**, **Monitors**, **Updates**, **Reports** — never "Sources" or "Scraped items").
+All user-facing copy and Watchlists locale entries follow [watchlists-terminology-contract.test.ts](file:///Users/macbook-dev/Documents/GitHub/tldw_server2/apps/packages/ui/src/components/Option/Watchlists/__tests__/watchlists-terminology-contract.test.ts) (**Feeds**, **Monitors**, **Updates**, **Reports** — never "Sources" or "Scraped items"), [watchlists-vocabulary-contract.test.ts](file:///Users/macbook-dev/Documents/GitHub/tldw_server2/apps/packages/ui/src/components/Option/Watchlists/__tests__/watchlists-vocabulary-contract.test.ts) (never `reviewed`/`unreviewed` or `ingest*`, and `_one` plural siblings for plain count strings), and [watchlists-translations-contract.test.ts](file:///Users/macbook-dev/Documents/GitHub/tldw_server2/apps/packages/ui/src/components/Option/Watchlists/__tests__/watchlists-translations-contract.test.ts) (all 18 locale files under `apps/packages/ui/src/assets/locale/*/watchlists.json` must carry every added key with matching `{{placeholders}}`).
 
 - **Watchlists header** ([WatchlistsPlaygroundPage.tsx](file:///Users/macbook-dev/Documents/GitHub/tldw_server2/apps/packages/ui/src/components/Option/Watchlists/WatchlistsPlaygroundPage.tsx)): **"Find Feeds"** button (`Sparkles` icon). Keep edits to the 2,450-line page file minimal (~20 lines of lazy-loaded trigger + mount wiring; drawer state stays inside `DiscoveryChat/`).
 - **Feeds tab toolbar** (`SourcesTab.tsx`): **"Discover with AI"** button.
-- **Feeds empty state** ([WatchlistsEmptyState.tsx](file:///Users/macbook-dev/Documents/GitHub/tldw_server2/apps/packages/ui/src/components/Option/Watchlists/shared/WatchlistsEmptyState.tsx)): add an optional `extraActions?: Array<{ label: string; icon?: React.ReactNode; onClick: () => void; "data-testid"?: string }>` prop (shared contract with spec #1 `TASK-16076`) so **"Discover with AI"** and **"Browse starter lists"** sit cleanly alongside *"Add your first feed"* and *"Import from OPML"* without replacing `secondaryAction`.
+- **Feeds empty state** ([WatchlistsEmptyState.tsx](file:///Users/macbook-dev/Documents/GitHub/tldw_server2/apps/packages/ui/src/components/Option/Watchlists/shared/WatchlistsEmptyState.tsx)): add an optional `extraActions?: Array<{ label: string; icon?: React.ReactNode; onClick: () => void; "data-testid"?: string }>` prop (shared contract with spec #1 `TASK-16076`) rendered via `<EmptyState>`'s existing `children` slot (zero edits to shared `EmptyState.tsx`) so **"Discover with AI"** and **"Browse starter lists"** sit cleanly alongside *"Add your first feed"* and *"Import from OPML"* without replacing `secondaryAction`.
 - **Command Palette** (`WatchlistsCommandPalette.tsx`): *"Discover feeds with AI"* command.
-- **Accessibility & keyboard safety:** Restore focus to the trigger element via `restoreFocusToElement` on drawer close, and suppress global single-key Watchlists shortcuts (`useWatchlistsKeyboardShortcuts`) while typing inside the drawer composer.
+- **Accessibility & keyboard safety:** Restore focus to the trigger element via `restoreFocusToElement` on drawer close. `useWatchlistsKeyboardShortcuts` already suppresses single-key shortcuts whenever any visible `[role="dialog"]` (AntD `Drawer`) or editable element is focused — verify this behavior in component tests.
 
 ### 2.3 Target Watchlist & Session Persistence
 - **Target Watchlist resolution:**
@@ -54,38 +54,40 @@ All user-facing copy and `apps/packages/ui/src/assets/locale/en/watchlists.json`
   - Only compact user/assistant text, extracted `VerifiedFeedCard[]`, and concise tool-activity summaries are persisted—raw `role: "tool"` JSON blobs live **only** in-memory during the active multi-round turn so follow-up turns stay lean.
   - Each active turn is bound to `(accountGeneration, targetWatchlistId)`. Account changes (`useWatchlistsAccountGeneration`) or **Clear chat** abort any in-flight stream and prevent stale writes across watchlists or accounts.
 - **"Open in Chat" handoff:**
-  - Extend `WatchlistChatHandoffPayload` (in `watchlist-chat-handoff.ts` / `DISCUSS_WATCHLIST_PROMPT_SETTING`) with `kind?: "articles" | "discovery"`, optional `customPrompt?: string`, and optional `sessionTitle?: string` (keeping existing `{ articles }` payloads 100% backwards-compatible).
-  - Clicking **Open in Chat** formats the discovery summary + verified feed URLs into a `kind: "discovery"` payload, dispatches `tldw:discuss-watchlist`, and navigates to `/` so the user can continue in a persistent main chat session.
+  - Extend `WatchlistChatHandoffPayload` in [watchlist-chat-handoff.ts](file:///Users/macbook-dev/Documents/GitHub/tldw_server2/apps/packages/ui/src/services/tldw/watchlist-chat-handoff.ts) as a backwards-compatible discriminated union: `{ kind?: "articles"; articles: WatchlistChatArticle[] } | { kind: "discovery"; customPrompt: string; sessionTitle?: string; watchlistName?: string; verifiedUrls?: string[] }`, handled directly inside `normalizeWatchlistChatHandoffPayload` and `buildWatchlistChatHint` so `PlaygroundForm.tsx` requires zero changes.
+  - Clicking **Open in Chat** formats the discovery summary + verified feed URLs into a `kind: "discovery"` payload, saves `DISCUSS_WATCHLIST_PROMPT_SETTING`, dispatches `tldw:discuss-watchlist`, and navigates to `/` so the user can continue in a persistent main chat session.
 
 ---
 
 ## 3. Multi-Round Tool Loop, Verified Feed Cards & Live UI Sync
 
-### 3.1 Dynamic Tool Discovery & Model Resolution
+### 3.1 Dynamic Tool Discovery, Name Mapping & Model Resolution
 1. On drawer open (cached per `accountGeneration`), call `fetchMcpTools({ module: ["watchlists", "web_search"] })` from [mcp.ts](file:///Users/macbook-dev/Documents/GitHub/tldw_server2/apps/packages/ui/src/services/tldw/mcp.ts).
-2. Filter to `canExecute !== false`, **unconditionally exclude delete tools** (`watchlists.delete`, `watchlists.sources.delete`, `watchlists.groups.delete`), and build:
-   - `allowedToolNames: Set<string>` (strict client execution allowlist)
-   - OpenAI `tools[]` payload via `normalizeChatToolsForRequest`
-   - Capability flags: `canVerifyFeeds` (`watchlists.sources.test`), `canWebSearch` (any `web_search*`), `canManageWatchlists` (any non-delete `watchlists.*` write tool).
-3. Resolve both `model` and `apiProvider` from the active `ModelSelect` value using `parseProviderQualifiedModelSelection` + `resolveApiProviderForModel` (matching `apps/packages/ui/src/models/index.ts`), and read the user's `maxToolCallsPerTurn` setting (default `250`, from `TASK-16074`).
+2. Filter to `canExecute !== false`, **unconditionally exclude delete tools** (`watchlists.delete`, `watchlists.sources.delete`, `watchlists.groups.delete`), and resolve each tool through `resolveMcpToolIdentity()` from [chat-tools.ts](file:///Users/macbook-dev/Documents/GitHub/tldw_server2/apps/packages/ui/src/utils/chat-tools.ts) (dropping any colliding normalized names):
+   - **`chatNameToRawName: Map<string, string>`** — maps OpenAI/Anthropic/Gemini-safe underscore `chatName` (e.g., `watchlists_sources_test`) back to the canonical dotted MCP `rawName` (`watchlists.sources.test`) and doubles as the strict client execution allowlist.
+   - OpenAI `tools[]` payload via `normalizeChatToolsForRequest` (carrying `chatName`).
+   - Capability flags (matched on `rawName`): `canVerifyFeeds` (`watchlists.sources.test`), `canWebSearch` (any `web_search*`), `canManageWatchlists` (any non-delete `watchlists.*` write tool).
+3. Render the existing store-backed `ModelSelect` (`useSelectedModel()`) in the drawer header, read readiness from `useChatModelReadinessState()`, resolve `model` + `apiProvider` via `parseProviderQualifiedModelSelection` + `resolveApiProviderForModel`, and read `maxToolCallsPerTurn` from `useChatSettings` (default `250`, from `TASK-16074`).
+4. Export `unwrapToolResult` (as `unwrapMcpToolResult`) from [mcp.ts](file:///Users/macbook-dev/Documents/GitHub/tldw_server2/apps/packages/ui/src/services/tldw/mcp.ts) and add `feed_title?: string | null` to `JobPreviewResult` in [watchlists.ts](file:///Users/macbook-dev/Documents/GitHub/tldw_server2/apps/packages/ui/src/types/watchlists.ts).
 
 ### 3.2 Multi-Round Streaming Loop (`useWatchlistsDiscoveryChat.ts`)
-1. Build round-0 messages: `[systemPrompt, ...boundedCompactHistory, newUserMessage]`.
-2. Stream via `tldwChat.streamMessage(...)` with `saveToDb: false`, `tools`, `toolChoice: tools.length ? "auto" : undefined`, `maxToolCalls: userMaxToolCallsPerTurn`, `apiProvider`, and `signal`.
-3. In `onChunk`:
+1. **Stream timeout hardening (`TldwChat.ts`):** Update `TldwChat.streamMessage` progress detection so streamed `choices[0].delta.tool_calls`, `choices[0].message.tool_calls`, and `tool_results` chunks clear `startupTimer` and reset `idleTimer` (preventing false `ChatStreamTimeoutError("startup")` aborts on tool-call-only rounds).
+2. Build round-0 messages: `[systemPrompt, ...boundedCompactHistory, newUserMessage]`.
+3. Stream via `tldwChat.streamMessage(...)` with `saveToDb: false`, `tools`, `toolChoice: tools.length ? "auto" : undefined`, `maxToolCalls: userMaxToolCallsPerTurn`, `apiProvider`, and `signal`.
+4. In `onChunk`:
    - Append streamed text deltas into the active assistant turn.
    - Feed `tool_calls` deltas into `ToolCallDeltaAccumulator`.
-   - **Prevent double execution when `CHAT_AUTO_EXECUTE_TOOLS=true`:** Record any server-emitted `tool_results` SSE events keyed by `tool_call_id`.
-4. When a streaming round ends with accumulated `tool_calls`:
+   - **Prevent double execution when `CHAT_AUTO_EXECUTE_TOOLS=true`:** Record server-emitted `{ tool_results: [...] }` chunks keyed by `tool_call_id`.
+5. When a streaming round ends with accumulated `tool_calls`:
    - Enforce `MAX_DISCOVERY_ROUNDS = 6` and total tool-call budget `maxToolCallsPerTurn`.
-   - For each tool call:
-     - If `tool_call_id` already exists in server-emitted `tool_results`, reuse that result directly without calling `executeMcpTool`.
-     - If `tool_name` is not in `allowedToolNames` (or JSON arguments failed parsing), synthesize a safe `role: "tool"` error result so the model can self-correct.
-     - Otherwise dispatch `executeMcpTool({ tool_name, arguments })`:
-       - **Read-only tools** (`watchlists.sources.test`, `web_search*`, `*.list`, `*.get`) execute via a bounded concurrency pool (`maxConcurrent = 3`).
+   - For each tool call (`chatName = call.function.name`, `rawName = chatNameToRawName.get(chatName)`):
+     - If `tool_call_id` already exists in server-emitted `tool_results` **and** either `entry.ok === true` or `rawName === chatName`, reuse that result directly without re-executing. (When `CHAT_AUTO_EXECUTE_TOOLS=true` fails on an underscore-normalized dotted tool name where `rawName !== chatName`, fall through cleanly to `executeMcpTool({ tool_name: rawName })`.)
+     - If `!rawName` (not in `chatNameToRawName` allowlist) or JSON arguments failed parsing, synthesize a safe `role: "tool"` error result so the model can self-correct.
+     - Otherwise dispatch `executeMcpTool({ tool_name: rawName, arguments })` and unwrap via `unwrapMcpToolResult(...)`:
+       - **Read-only tools** (`watchlists.sources.test`, `web_search*`, `*.list`, `*.get` checked on `rawName`) execute via a bounded concurrency pool (`maxConcurrent = 3`).
        - **Mutating tools** (`watchlists.create`, `watchlists.update`, `watchlists.sources.create/create_bulk/update`, `watchlists.groups.create/update`, `watchlists.items.update`) execute strictly sequentially.
    - Update live **Tool Activity Pills** and run `verified-feed-extractor` on every `watchlists.sources.test` result.
-   - Append `{ role: "assistant", content, tool_calls }` + `role: "tool"` messages to the **in-memory active-turn transcript** and loop to the next streaming round until the model emits a final text reply, hits `MAX_DISCOVERY_ROUNDS`, or is aborted.
+   - Append `{ role: "assistant", content, tool_calls }` + `role: "tool"` messages (echoing `chatName` in `name` so the LLM matches its own function name) to the **in-memory active-turn transcript** and loop to the next streaming round until the model emits a final text reply, hits `MAX_DISCOVERY_ROUNDS`, or is aborted.
 
 ### 3.3 Verified Feed Cards & Inline Fallback Testing
 - **From `watchlists.sources.test`:** Any candidate with `items.length > 0` and no fatal `diagnostics.fetch_error` renders a `VerifiedFeedCard` (deduplicated by canonical `resolved_url`). Users can edit the feed name inline before clicking **Add to Watchlist** (`createWatchlistSource`) or **Add all verified (N)** (`bulkCreateSources`).
@@ -132,12 +134,13 @@ All user-facing copy and `apps/packages/ui/src/assets/locale/en/watchlists.json`
    - `discovery-prompt.test.ts`: system prompt includes watchlist scope, caps existing URLs at 100, adapts copy to `canVerifyFeeds`/`canWebSearch`, includes untrusted-content framing.
    - `tool-call-accumulator.test.ts`: OpenAI/Anthropic/Gemini incremental delta merge, `preserveGoogleToolCallSignature`, malformed JSON argument error recovery.
    - `verified-feed-extractor.test.ts`: `resolved_url` deduping, `feed_title` fallback to hostname, `alreadyTracked` detection, `discovered_feeds` extraction, non-`http(s)` rejection.
-2. **Hook tests (`useWatchlistsDiscoveryChat.test.tsx`):**
-   - Multi-round loop (`web_search` -> `watchlists.sources.test` -> final reply) and `MAX_DISCOVERY_ROUNDS = 6` termination.
-   - Server `tool_results` reuse (zero double execution when `CHAT_AUTO_EXECUTE_TOOLS=true`).
+2. **Hook & streaming tests (`useWatchlistsDiscoveryChat.test.tsx`, `TldwChat.tool-progress.test.ts`):**
+   - `TldwChat.streamMessage` clears `startupTimer` and resets `idleTimer` on tool-call-only deltas and `tool_results` chunks without throwing `ChatStreamTimeoutError("startup")`.
+   - Multi-round loop (`web_search` -> `watchlists.sources.test` -> final reply) with `chatName -> rawName` reverse mapping (`watchlists_sources_test` -> `watchlists.sources.test`) and `MAX_DISCOVERY_ROUNDS = 6` termination.
+   - Server `tool_results` reuse when `ok: true`, and fallback to `executeMcpTool({ tool_name: rawName })` when server auto-exec fails on a normalized dotted name (`ok: false` with `rawName !== chatName`).
    - Bounded concurrency (`maxConcurrent = 3`) for read-only tools vs sequential mutating tools.
-   - Unconditional exclusion of delete tools from `tools[]` and `allowedToolNames`.
+   - Unconditional exclusion of delete tools from `tools[]` and `chatNameToRawName`.
    - `AbortController` stop, `sessionStorage` size/message bounding, `accountGeneration` isolation, and `useInvalidateWatchlists()` calls on mutations.
 3. **Component & contract tests (`WatchlistsDiscoveryChatDrawer.test.tsx`, `VerifiedFeedCard.test.tsx`, `watchlist-chat-handoff.test.ts`):**
    - 1-click Add, inline name edit, batch **Add all verified**, and fallback **"Test URL"** chip via `testWatchlistSourceDraft`.
-   - Target watchlist selector in "All Watchlists" mode, `"Open in Chat"` (`kind: "discovery"`) handoff, degraded mode banners, focus restoration, keyboard-shortcut suppression, and existing `watchlists-terminology-contract.test.ts` passing.
+   - Target watchlist selector in "All Watchlists" mode, `"Open in Chat"` (`kind: "discovery"`) handoff, degraded mode banners, focus restoration, keyboard-shortcut suppression, and all 3 Watchlists locale contracts (`watchlists-terminology-contract.test.ts`, `watchlists-vocabulary-contract.test.ts`, `watchlists-translations-contract.test.ts`) passing across all 18 locales.
