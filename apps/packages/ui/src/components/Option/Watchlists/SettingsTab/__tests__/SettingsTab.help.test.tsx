@@ -1,5 +1,5 @@
 import React from "react"
-import { screen, waitFor, within } from "@testing-library/react"
+import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { SettingsTab } from "../SettingsTab"
@@ -46,7 +46,8 @@ const mocks = vi.hoisted(() => ({
   fetchJobClaimClustersMock: vi.fn(),
   subscribeJobToClusterMock: vi.fn(),
   unsubscribeJobFromClusterMock: vi.fn(),
-  messageErrorMock: vi.fn()
+  messageErrorMock: vi.fn(),
+  selectedWatchlistId: 42 as number | null
 }))
 
 vi.mock("react-i18next", () => {
@@ -67,8 +68,8 @@ vi.mock("antd", () => {
       {children}
     </button>
   )
-  const Card = ({ title, children }: any) => (
-    <section>
+  const Card = ({ title, children, ...rest }: any) => (
+    <section data-testid={rest["data-testid"]}>
       <h2>{title}</h2>
       {children}
     </section>
@@ -81,8 +82,11 @@ vi.mock("antd", () => {
     </div>
   )
   const Input = {
-    Search: ({ value, onChange, onSearch }: any) => (
+    Search: ({ value, onChange, onSearch, ...rest }: any) => (
       <input
+        data-testid={rest["data-testid"]}
+        aria-label={rest["aria-label"]}
+        placeholder={rest.placeholder}
         value={value || ""}
         onChange={(event) => onChange?.(event)}
         onKeyDown={(event) => {
@@ -150,6 +154,13 @@ vi.mock("antd", () => {
       {title}
     </div>
   )
+  const Popover = ({ title, content, children }: any) => (
+    <div>
+      {children}
+      {title}
+      {content}
+    </div>
+  )
 
   return {
     Button,
@@ -157,6 +168,7 @@ vi.mock("antd", () => {
     Descriptions: DescriptionsComponent,
     Empty: ({ description }: any) => <div>{description}</div>,
     Input,
+    Popover,
     Select,
     Skeleton,
     Switch,
@@ -173,6 +185,7 @@ vi.mock("antd", () => {
 vi.mock("@/store/watchlists", () => ({
   useWatchlistsStore: (selector: (state: Record<string, any>) => unknown) =>
     selector({
+      selectedWatchlistId: mocks.selectedWatchlistId,
       settings: {
         default_output_ttl_seconds: 86400,
         temporary_output_ttl_seconds: 3600
@@ -201,6 +214,7 @@ describe("SettingsTab contextual help", () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.selectedWatchlistId = 42
     ensureLocalStorage()
     localStorage.clear()
     setViewport(1024)
@@ -217,6 +231,7 @@ describe("SettingsTab contextual help", () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     if (originalDiagnosticsFlag == null) {
       delete process.env.NEXT_PUBLIC_WATCHLISTS_SHOW_INTERNAL_DIAGNOSTICS
       return
@@ -229,7 +244,7 @@ describe("SettingsTab contextual help", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText("Related topics")
+        screen.getByText("Tracked topics")
       ).toBeInTheDocument()
     })
 
@@ -238,6 +253,7 @@ describe("SettingsTab contextual help", () => {
     expect(
       links.some((link) => link.getAttribute("href") === WATCHLISTS_HELP_DOCS.claimClusters)
     ).toBe(true)
+    expect(screen.getByTestId("settings-notifications-link")).toHaveAttribute("href", "/notifications")
   })
 
   it("renders settings guidance with design-system Alert primitives", async () => {
@@ -263,7 +279,7 @@ describe("SettingsTab contextual help", () => {
     expect(
       alerts.some((alert) =>
         within(alert as HTMLElement).queryByText(
-          "Choose a monitor to turn topics on or off."
+          "Choose a monitor to turn tracked topics on or off."
         )
       )
     ).toBe(true)
@@ -274,7 +290,7 @@ describe("SettingsTab contextual help", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText("Related topics")
+        screen.getByText("Tracked topics")
       ).toBeInTheDocument()
     })
 
@@ -304,10 +320,10 @@ describe("SettingsTab contextual help", () => {
     expect(screen.queryByText("Advanced (direct forms)")).not.toBeInTheDocument()
   })
 
-  it("renders related-topic subscriptions as constrained cards instead of a table", async () => {
+  it("renders tracked-topic subscriptions as constrained cards instead of a table", async () => {
     setViewport(420)
     mocks.fetchWatchlistJobsMock.mockResolvedValue({
-      items: [{ id: 17, name: "CVE monitor" }],
+      items: [{ id: 17, watchlist_id: 42, name: "CVE monitor" }],
       total: 1,
       has_more: false
     })
@@ -333,5 +349,82 @@ describe("SettingsTab contextual help", () => {
     expect(
       screen.getByRole("switch", { name: /Toggle subscription for OpenSSL vulnerability cluster/i })
     ).toBeInTheDocument()
+  })
+
+  it("scopes monitor lookup to selectedWatchlistId and keeps cleared monitor selection null", async () => {
+    mocks.fetchWatchlistJobsMock.mockResolvedValue({
+      items: [
+        { id: 17, watchlist_id: 42, name: "Watchlist 42 Monitor" },
+        { id: 99, watchlist_id: 99, name: "Other Watchlist Monitor" }
+      ],
+      total: 2,
+      has_more: false
+    })
+
+    render(<SettingsTab />)
+
+    await waitFor(() => {
+      expect(mocks.fetchWatchlistJobsMock).toHaveBeenCalledWith(
+        { watchlist_id: 42, page: 1, size: 200 },
+        expect.any(AbortSignal)
+      )
+    })
+
+    const monitorSelect = screen.getByTestId("settings-monitor-select") as HTMLSelectElement
+    await waitFor(() => expect(monitorSelect.value).toBe("17"))
+    expect(within(monitorSelect).queryByRole("option", { name: "Other Watchlist Monitor" })).toBeNull()
+
+    // Explicitly clearing should keep selection empty rather than snapping back to jobs[0].
+    fireEvent.change(monitorSelect, { target: { value: "" } })
+    await waitFor(() => expect(monitorSelect.value).toBe(""))
+    expect(
+      screen.getByText("Choose a monitor to turn tracked topics on or off.")
+    ).toBeInTheDocument()
+  })
+
+  it("debounces tracked topic cluster search by 300ms", async () => {
+    render(<SettingsTab />)
+
+    await waitFor(() => {
+      expect(mocks.fetchClaimClustersMock).toHaveBeenCalledTimes(1)
+    })
+
+    mocks.fetchClaimClustersMock.mockClear()
+    const searchInput = screen.getByTestId("settings-clusters-search")
+
+    fireEvent.change(searchInput, { target: { value: "o" } })
+    fireEvent.change(searchInput, { target: { value: "op" } })
+    fireEvent.change(searchInput, { target: { value: "openssl" } })
+
+    expect(mocks.fetchClaimClustersMock).not.toHaveBeenCalled()
+
+    await waitFor(
+      () => {
+        expect(mocks.fetchClaimClustersMock).toHaveBeenCalledTimes(1)
+        expect(mocks.fetchClaimClustersMock).toHaveBeenCalledWith(
+          { limit: 200, offset: 0, keyword: "openssl" },
+          expect.any(AbortSignal)
+        )
+      },
+      { timeout: 1500 }
+    )
+  })
+
+  it("renders Tracked topics independently even when getWatchlistSettings fails", async () => {
+    mocks.getWatchlistSettingsMock.mockRejectedValue(new Error("settings offline"))
+    mocks.fetchClaimClustersMock.mockResolvedValue([
+      {
+        id: 55,
+        summary: "Kernel security cluster",
+        member_count: 3,
+        updated_at: "2026-02-24T12:00:00Z"
+      }
+    ])
+
+    render(<SettingsTab />)
+
+    expect(await screen.findByText("Settings unavailable")).toBeInTheDocument()
+    expect(await screen.findByTestId("settings-tracked-topics-card")).toBeInTheDocument()
+    expect(await screen.findByText("Kernel security cluster")).toBeInTheDocument()
   })
 })
