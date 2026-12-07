@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from secrets import token_urlsafe
 
 import aiosqlite
 import pytest
@@ -142,6 +143,76 @@ async def test_reconcile_created_change_creates_media_binding_and_initial_versio
     assert len(event_rows) == 1
     assert event_rows[0]["event_type"] == "created"
     assert json.loads(event_rows[0]["payload_json"])["remote_revision"] == "rev-1"
+
+
+@pytest.mark.asyncio
+async def test_zotero_imports_pdf_after_non_pdf_children(connectors_db, media_db, monkeypatch):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from tldw_Server_API.app.core.External_Sources import zotero
+    from tldw_Server_API.app.core.External_Sources.reference_manager_import import sync_reference_manager_source
+
+    account, source = await _create_account_and_source_for_provider(connectors_db, provider="zotero")
+    account.update(provider_user_id="123", access_token=token_urlsafe())
+    starts = []
+
+    async def fetch(*, method, url, params=None, **kwargs):
+        request = httpx.Request(method, url)
+        if url.endswith("/items/top"):
+            return httpx.Response(
+                200, request=request, json=[{"key": "paper", "data": {"itemType": "book", "title": "Book"}}]
+            )
+        if url.endswith("/paper/children"):
+            start = int((params or {}).get("start", 0))
+            starts.append(start)
+            pages = {
+                0: [
+                    {"key": "note", "data": {"itemType": "note"}},
+                    {"key": "other", "data": {"contentType": "text/html"}},
+                ],
+                2: [
+                    {
+                        "key": "pdf",
+                        "data": {
+                            "itemType": "attachment",
+                            "contentType": "application/pdf",
+                            "title": "Paper.pdf",
+                            "linkMode": "imported_file",
+                        },
+                    }
+                ],
+            }
+            return httpx.Response(200, request=request, headers={"Total-Results": "3"}, json=pages[start])
+        assert url.endswith("/items/pdf/file")
+        return httpx.Response(200, request=request, content=b"PDF body")
+
+    @asynccontextmanager
+    async def transaction():
+        yield connectors_db
+
+    monkeypatch.setattr(zotero, "afetch", fetch)
+    convert = AsyncMock(return_value="Extracted paper")
+    result = await sync_reference_manager_source(
+        connectors_pool=SimpleNamespace(transaction=transaction),
+        connector=zotero.ZoteroConnector(),
+        account=account,
+        source=source,
+        sync_state={},
+        media_db=media_db,
+        job_id="17",
+        convert_bytes_to_text=convert,
+    )
+    assert starts == [0, 2]
+    assert (result["imported"], result["metadata_only"], result["failed"]) == (1, 0, 0)
+    assert convert.await_args.args[0] == b"PDF body"
+    binding = await svc.get_reference_item_binding(
+        connectors_db, source_id=source["id"], provider="zotero", provider_item_key="paper"
+    )
+    assert media_db.get_media_by_id(binding["media_id"])["content"] == "Extracted paper"
 
 
 @pytest.mark.asyncio
@@ -858,3 +929,73 @@ async def test_reference_pdf_attachment_uses_connector_conversion_and_retries_fa
     retried = await sync_reference_manager_source(**args)
     assert (retried["failed"], retried["imported"], retried["cursor"]) == (0, 1, "next-page")
     assert convert.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_reference_sync_reuses_legacy_unicode_metadata_then_its_provider_binding(
+    connectors_db,
+    media_db,
+    monkeypatch,
+):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.core.External_Sources import reference_manager_import as importer
+    from tldw_Server_API.app.core.External_Sources.reference_manager_types import NormalizedReferenceItem
+
+    account, source = await _create_account_and_source_for_provider(connectors_db, provider="zotero")
+    media_id, _, _ = media_db.add_media_with_keywords(
+        url="https://example.org/prior",
+        title="original.pdf",
+        media_type="document",
+        content="Prior import",
+        safe_metadata=json.dumps({"title": "ＡＩ：研究", "authors": "佐藤", "year": 2020}),
+        keywords=[],
+    )
+    item = NormalizedReferenceItem(
+        provider="zotero", provider_item_key="new-catalog-key", title="AI 研究", authors="佐藤", year="2020"
+    )
+    connector = SimpleNamespace(
+        list_collection_items=AsyncMock(return_value=([item], None)),
+        list_item_attachments=AsyncMock(return_value=[]),
+    )
+
+    @asynccontextmanager
+    async def transaction():
+        yield connectors_db
+
+    args = {
+        "connectors_pool": SimpleNamespace(transaction=transaction),
+        "connector": connector,
+        "account": account,
+        "source": source,
+        "sync_state": None,
+        "media_db": media_db,
+        "job_id": "legacy",
+        "convert_bytes_to_text": AsyncMock(),
+    }
+    first = await importer.sync_reference_manager_source(**args)
+    binding = await svc.get_reference_item_binding(
+        connectors_db,
+        source_id=source["id"],
+        provider="zotero",
+        provider_item_key=item.provider_item_key,
+    )
+    assert (first["failed"], first["duplicates"], first["imported"]) == (0, 1, 0)
+    assert (binding["media_id"], binding["dedupe_match_reason"]) == (media_id, "metadata_fingerprint")
+
+    def unexpected_lookup(*_args):
+        pytest.fail("provider binding must win before DOI, download, hash or fingerprint work")
+
+    monkeypatch.setattr(importer, "_find_doi_match", unexpected_lookup)
+    monkeypatch.setattr(importer, "_load_item_attachments", unexpected_lookup)
+    second = await importer.sync_reference_manager_source(**args)
+    binding = await svc.get_reference_item_binding(
+        connectors_db,
+        source_id=source["id"],
+        provider="zotero",
+        provider_item_key=item.provider_item_key,
+    )
+    assert (second["failed"], second["duplicates"], second["imported"]) == (0, 1, 0)
+    assert (binding["media_id"], binding["dedupe_match_reason"]) == (media_id, "same_provider_item")

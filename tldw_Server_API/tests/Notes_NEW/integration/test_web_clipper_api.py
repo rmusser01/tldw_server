@@ -138,6 +138,63 @@ def test_web_clipper_save_and_status_flow(client_with_web_clipper_db: TestClient
     assert len(status_data["attachments"]) == 1
 
 
+def test_saved_clip_status_returns_exact_overflow_and_replaces_it_on_edit(client_with_web_clipper_db):
+    client = client_with_web_clipper_db
+    clip_id = "clip-budget-api"
+    payload = _save_payload(clip_id=clip_id, destination_mode="note")
+    original = "  " + "文" * 15_000 + "\r\n"
+    payload["content"] = {"visible_body": original, "full_extract": "short alternative"}
+    save = client.post("/api/v1/web-clipper/save", json=payload)
+    assert save.status_code == 200, save.text
+
+    status = client.get(f"/api/v1/web-clipper/{clip_id}")
+    assert status.status_code == 200, status.text
+    budget = status.json()["content_budget"]
+    assert budget["visible_body_spillover"] == original
+    assert budget["full_extract_spillover"] is None
+    reopened = CharactersRAGDB(client.app.state.web_clipper_db.db_path, client_id="web_clipper_reader")
+    try:
+        document = reopened.get_note_clipper_document_by_clip_id(clip_id)
+        assert document["content_budget_json"] == budget
+    finally:
+        reopened.close_connection()
+
+    payload["content"]["visible_body"] = "edited note"
+    edited = client.post("/api/v1/web-clipper/save", json=payload)
+    assert edited.status_code == 200, edited.text
+    status = client.get(f"/api/v1/web-clipper/{clip_id}")
+    assert status.status_code == 200, status.text
+    budget = status.json()["content_budget"]
+    assert budget["visible_body"] == "edited note"
+    assert budget.get("visible_body_spillover") is None
+    assert budget["full_extract_spillover"] is None
+
+
+def test_status_preserves_a_legacy_alternate_extract(client_with_web_clipper_db: TestClient):
+    client = client_with_web_clipper_db
+    db = client.app.state.web_clipper_db
+    clip_id = "legacy-alternate"
+    payload = _save_payload(clip_id=clip_id, destination_mode="note")
+    payload["content"] = {"visible_body": "A" * 20_001}
+    save = client.post("/api/v1/web-clipper/save", json=payload)
+    assert save.status_code == 200, save.text  # nosec B101
+
+    # Older writers could store a different extraction even when both lengths matched.
+    document = db.get_note_clipper_document_by_clip_id(clip_id)
+    legacy_budget = {**document["content_budget_json"], "full_extract_spillover": "B" * 20_001}
+    db.upsert_note_clipper_document(
+        clip_id=clip_id,
+        note_id=document["note_id"],
+        clip_type=document["clip_type"],
+        content_budget=legacy_budget,
+    )
+
+    status = client.get(f"/api/v1/web-clipper/{clip_id}")
+    assert status.status_code == 200, status.text  # nosec B101
+    assert status.json()["content_budget"] == legacy_budget  # nosec B101
+    assert "visible_body_spillover" not in status.json()["content_budget"]  # nosec B101
+
+
 def test_web_clipper_workspace_save_creates_media_backed_workspace_source(client_with_web_clipper_db: TestClient):
     client = client_with_web_clipper_db
     db = client.app.state.web_clipper_db

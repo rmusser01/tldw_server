@@ -16,7 +16,8 @@ Provider adapters for external scholarly/metadata services used by the Paper Sea
   - IEEE Xplore (keyed): search + DOI/ID lookup — `IEEE_Xplore.py`
   - Springer Nature (keyed): search + DOI lookup — `Springer_Nature.py`
   - Elsevier Scopus (keyed): search + DOI lookup — `Elsevier_Scopus.py`
-  - OSF/EarthArXiv, Figshare, Zenodo, IACR, RePEc, Vixra — dedicated adapters following the same pattern.
+  - OSF/EarthArXiv, Figshare, Zenodo, IACR and RePEc have dedicated provider adapters.
+  - viXra reads each abstract once during ID lookup. It checks the declared download first and verifies a five-byte PDF signature before returning the link. A known paper with missing title metadata uses its viXra identifier as the display title.
 - Inputs/Outputs:
   - Inputs: query strings, pagination/filters, optional provider API keys.
   - Outputs: lists of normalized paper dicts or single‑record lookups; on error: `(None, ..., error_message)`.

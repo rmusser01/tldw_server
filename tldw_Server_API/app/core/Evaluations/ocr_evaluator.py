@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio as _asyncio
+import os
 from dataclasses import dataclass
+from threading import Event
 from typing import Any
 
 from loguru import logger
@@ -204,6 +206,75 @@ async def _run_process_pdf_fallback(
     return hyp_text, normalized_ocr_details, page_texts
 
 
+def _evaluate_direct_pdf(
+    item: OCREvalItem,
+    backend: Any,
+    lang: str,
+    dpi: int,
+    output_format: str | None,
+    prompt_preset: str | None,
+    cancelled: Event,
+) -> tuple[str, dict[str, Any], list[str]]:
+    """Read, rasterize and recognize a document on a background thread."""
+    import pymupdf
+
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.page_ocr import process_ocr_pages
+
+    def checkpoint() -> None:
+        if cancelled.is_set():
+            raise _asyncio.CancelledError
+
+    def recognize(image: bytes) -> Any:
+        if output_format or prompt_preset:
+            try:
+                return backend.ocr_image_structured(image, lang, output_format, prompt_preset)
+            except TypeError:
+                checkpoint()
+                return backend.ocr_image_structured(image, lang)
+        return backend.ocr_image(image, lang)
+
+    def record(page_number: int, result: Any) -> None:
+        if output_format or prompt_preset:
+            text = getattr(result, "text", None)
+            if text is None and isinstance(result, dict):
+                text = result.get("text")
+            if text is None and isinstance(result, tuple) and len(result) == 2:
+                text = result[0]
+            if text is not None:
+                result = text
+        page_texts[page_number - 1] = result or ""
+
+    try:
+        concurrency = max(1, int(os.getenv("OCR_PAGE_CONCURRENCY") or "1"))
+    except ValueError:
+        concurrency = 1
+    if item.pdf_bytes is not None:
+        doc = pymupdf.open(stream=item.pdf_bytes, filetype="pdf")
+    else:
+        doc = pymupdf.open(item.pdf_path)
+    with doc as document:
+        page_texts = [""] * len(document)
+        process_ocr_pages(
+            document, dpi=dpi, concurrency=concurrency, recognize=recognize, record=record, checkpoint=checkpoint,
+        )
+    details = {
+        "backend": getattr(backend, "name", type(backend).__name__),
+        "dpi": dpi,
+        "lang": lang,
+        "total_pages": len(page_texts),
+        "ocr_pages": sum(bool(text.strip()) for text in page_texts),
+        "page_concurrency": concurrency,
+    }
+    try:
+        if callable(getattr(backend, "describe", None)):
+            extra = backend.describe()
+            if isinstance(extra, dict):
+                details.update(extra)
+    except Exception as exc:
+        logger.debug("OCR evaluator backend describe() failed; continuing", exc_info=exc)
+    return "\n".join(page_texts), details, page_texts
+
+
 class OCREvaluator:
     """
     Evaluate OCR effectiveness by comparing extracted text to ground-truth.
@@ -255,8 +326,6 @@ class OCREvaluator:
         }
 
         # Lazy import to avoid heavy imports when unused
-
-        import pymupdf
 
         from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.registry import get_backend as get_ocr_backend
         from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF.PDF_Processing_Lib import process_pdf
@@ -315,80 +384,15 @@ class OCREvaluator:
                                 if ocr_details:
                                     ocr_info.update(ocr_details)
                             else:
-                                scale = max(dpi, 72) / 72.0
-                                # Open PDF
-                                doc = None
-                                if item.pdf_bytes is not None:
-                                    doc = pymupdf.open(stream=item.pdf_bytes, filetype="pdf")
-                                else:
-                                    doc = pymupdf.open(item.pdf_path)
-                                with doc:
-                                    total_pages = len(doc)
-                                    ocr_pages = 0
-                                    # Small concurrency
-                                    import os as _os
-                                    from concurrent.futures import ThreadPoolExecutor, as_completed
-                                    try:
-                                        concurrency_env = int(_os.getenv("OCR_PAGE_CONCURRENCY") or "1")
-                                    except Exception:
-                                        concurrency_env = 1
-                                    futures = []
-                                    idx_map = {}
-                                    with ThreadPoolExecutor(max_workers=max(1, concurrency_env)) as pool:
-                                        for i, page in enumerate(doc, start=1):
-                                            mat = pymupdf.Matrix(scale, scale)
-                                            pix = page.get_pixmap(matrix=mat, alpha=False)
-                                            img_bytes = pix.tobytes("png")
-                                            if output_format or prompt_preset:
-                                                def _call_structured(b: bytes, _backend=backend, _lang=lang, _output_format=output_format, _prompt_preset=prompt_preset) -> Any:
-                                                    try:
-                                                        return _backend.ocr_image_structured(b, _lang, _output_format, _prompt_preset)
-                                                    except TypeError:
-                                                        return _backend.ocr_image_structured(b, _lang)
-
-                                                fut = pool.submit(_call_structured, img_bytes)
-                                            else:
-                                                fut = pool.submit(backend.ocr_image, img_bytes, lang)
-                                            futures.append(fut)
-                                            idx_map[fut] = i
-                                        ordered = [""] * total_pages
-                                        for fut in as_completed(futures):
-                                            res = fut.result()
-                                            if output_format or prompt_preset:
-                                                try:
-                                                    text = getattr(res, "text", None) if res is not None else None
-                                                    if text is None and isinstance(res, dict):
-                                                        text = res.get("text")
-                                                    if text is None and isinstance(res, tuple) and len(res) == 2:
-                                                        text = res[0]
-                                                    if text is None:
-                                                        text = res or ""
-                                                except Exception:
-                                                    text = res or ""
-                                            else:
-                                                text = res or ""
-                                            i = idx_map[fut]
-                                            if text.strip():
-                                                ocr_pages += 1
-                                            ordered[i - 1] = text
-                                    page_texts.extend(ordered)
-                                    hyp_text = "\n".join(page_texts)
-                                    details = {
-                                        "backend": getattr(backend, "name", type(backend).__name__),
-                                        "dpi": dpi,
-                                        "lang": lang,
-                                        "total_pages": total_pages,
-                                        "ocr_pages": ocr_pages,
-                                        "page_concurrency": max(1, concurrency_env),
-                                    }
-                                    try:
-                                        if hasattr(backend, "describe") and callable(backend.describe):
-                                            extra = backend.describe() or {}
-                                            if isinstance(extra, dict):
-                                                details.update(extra)
-                                    except Exception as backend_describe_error:
-                                        logger.debug("OCR evaluator backend describe() failed; continuing", exc_info=backend_describe_error)
-                                    ocr_info.update(details)
+                                cancelled = Event()
+                                try:
+                                    hyp_text, ocr_info, page_texts = await _asyncio.to_thread(
+                                        _evaluate_direct_pdf, item, backend, lang, dpi,
+                                        output_format, prompt_preset, cancelled,
+                                    )
+                                finally:
+                                    # Running provider calls can finish, but a cancelled evaluation must stop rendering.
+                                    cancelled.set()
                     except Exception as e:
                         logger.error(f"OCR eval PDF per-page processing failed for {item.id}: {e}")
                         hyp_text = None
