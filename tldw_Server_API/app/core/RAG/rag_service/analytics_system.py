@@ -11,6 +11,7 @@ of concerns between analytics and user data.
 import asyncio
 import hashlib
 import json
+import sqlite3
 import statistics
 from collections import deque
 from dataclasses import dataclass, field
@@ -261,6 +262,17 @@ class AnalyticsStore:
         else:
             return True
         return False
+
+    async def record_document_performance_batch(self, document_ids: list[str], metrics: dict[str, Any]) -> bool:
+        """Send all document observations from one explicit submission to a single worker."""
+        try:
+            await asyncio.get_running_loop().run_in_executor(
+                None, self.db.record_document_performance_batch, document_ids, metrics
+            )
+        except (BackendDatabaseError, sqlite3.Error, AttributeError, OSError, RuntimeError, TypeError, ValueError):
+            logger.error("Failed to record document performance")
+            return False
+        return True
 
     async def record_error(self, error_data: Optional[dict[str, Any]] = None, **kwargs: Any) -> bool:
         """
@@ -867,14 +879,13 @@ class UnifiedFeedbackSystem:
                         clicked=len(chunk_ids) > 0
                     )
 
-                # Record document performance
-                for doc_id in document_ids:
-                    await self.analytics.record_document_performance(
+                if document_ids:
+                    await self.analytics.record_document_performance_batch(
+                        document_ids,
                         {
-                            "document_id": doc_id,
                             "relevance_score": relevance_score / 5.0 if relevance_score else None,
                             "feedback": "positive" if helpful is True else "negative" if helpful is False else None,
-                        }
+                        },
                     )
 
                 categories = issues or []

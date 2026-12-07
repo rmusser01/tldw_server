@@ -171,21 +171,12 @@ class OneDriveConnector(BaseConnector):
             )
         return items, data.get("@odata.nextLink")
 
-    async def list_changes(
-        self,
-        account: dict[str, Any],
-        *,
-        cursor: str | None = None,
-        page_size: int = 100,
-    ) -> tuple[list[FileSyncChange], str | None, str | None]:
-        token = self._access_token_from_account(account)
-        if not token:
-            return [], None, None
+    async def _read_delta_page(self, token: str, cursor: str | None, page_size: int) -> dict[str, Any]:
         headers = {"Authorization": f"Bearer {token}"}
         url = cursor or "https://graph.microsoft.com/v1.0/me/drive/root/delta"
         params: dict[str, Any] | None = None if cursor else {
             "$top": max(1, min(int(page_size), 200)),
-            "$select": "id,name,size,eTag,cTag,lastModifiedDateTime,webUrl,parentReference,file,folder,deleted",
+            "$select": "id,name,size,eTag,cTag,lastModifiedDateTime,webUrl,parentReference,file,folder,deleted,root",
         }
         resp = await afetch(
             method="GET",
@@ -201,6 +192,79 @@ class OneDriveConnector(BaseConnector):
             close = getattr(resp, "aclose", None)
             if callable(close):
                 await close()
+        return data
+
+    async def list_snapshot(
+        self, account: dict[str, Any], source_id: str, *, recursive: bool, source_type: str,
+    ) -> tuple[list[dict[str, Any]], str]:
+        """Select the source subtree from a complete initial Graph delta enumeration."""
+        token = self._access_token_from_account(account)
+        if not token:
+            raise ValueError("OneDrive catalog requires an access token")
+        records: dict[str, dict[str, Any]] = {}
+        root_id = source_id
+        cursor = None
+        seen_links: set[str] = set()
+        while True:
+            page = await self._read_delta_page(token, cursor, 100)
+            for item in page.get("value") or []:
+                if not isinstance(item, dict) or not item.get("id"):
+                    continue
+                ident = str(item["id"])
+                if source_id == "root" and isinstance(item.get("root"), dict):
+                    root_id = ident
+                # Graph can repeat an item across pages. Its final occurrence wins.
+                records[ident] = item
+            link = page.get("@odata.nextLink") or page.get("@odata.deltaLink")
+            parsed = urlparse(link or "")
+            if parsed.scheme != "https" or parsed.netloc != "graph.microsoft.com" or link in seen_links:
+                raise ValueError("OneDrive catalog requires a valid continuation or terminal delta link")
+            if not page.get("@odata.nextLink"):
+                break
+            seen_links.add(link)
+            cursor = link
+
+        children: dict[str, list[str]] = {}
+        for ident, item in records.items():
+            parent = (item.get("parentReference") or {}).get("id")
+            if parent and not isinstance(item.get("deleted"), dict):
+                children.setdefault(parent, []).append(ident)
+
+        pending = [root_id] if source_type == "file" else list(children.get(root_id, []))
+        visited = set()
+        files = []
+        while pending:
+            ident = pending.pop()
+            if ident in visited:
+                continue
+            visited.add(ident)
+            item = records.get(ident, {})
+            if isinstance(item.get("deleted"), dict):
+                continue
+            if isinstance(item.get("folder"), dict):
+                if recursive:
+                    pending.extend(children.get(ident, []))
+            elif isinstance(item.get("file"), dict):
+                files.append({
+                    "id": ident, "name": item.get("name"), "mimeType": item["file"].get("mimeType"),
+                    "size": item.get("size"), "modifiedTime": item.get("lastModifiedDateTime"),
+                    "remote_revision": item.get("eTag") or item.get("cTag"),
+                    "remote_parent_id": (item.get("parentReference") or {}).get("id"),
+                    "remote_path": (item.get("parentReference") or {}).get("path"),
+                })
+        return files, link
+
+    async def list_changes(
+        self,
+        account: dict[str, Any],
+        *,
+        cursor: str | None = None,
+        page_size: int = 100,
+    ) -> tuple[list[FileSyncChange], str | None, str | None]:
+        token = self._access_token_from_account(account)
+        if not token:
+            return [], None, None
+        data = await self._read_delta_page(token, cursor, page_size)
         changes: list[FileSyncChange] = []
         for item in data.get("value") or []:
             if not isinstance(item, dict):
@@ -251,10 +315,10 @@ class OneDriveConnector(BaseConnector):
         if not token:
             return None
         headers = {"Authorization": f"Bearer {token}"}
-        quoted_remote_id = quote(remote_id, safe="")
+        resource = "root" if remote_id == "root" else "items/" + quote(remote_id, safe="")
         resp = await afetch(
             method="GET",
-            url=f"https://graph.microsoft.com/v1.0/me/drive/items/{quoted_remote_id}",
+            url=f"https://graph.microsoft.com/v1.0/me/drive/{resource}",
             headers=headers,
             params={"$select": "id,name,size,eTag,cTag,lastModifiedDateTime,webUrl,parentReference,file,folder,deleted"},
             timeout=30,
