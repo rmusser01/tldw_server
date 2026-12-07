@@ -119,14 +119,16 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import Medi
 from tldw_Server_API.app.core.DB_Management.scope_context import ScopeContext, get_scope, scoped_context
 from tldw_Server_API.app.core.Flashcards.apkg_exporter import write_apkg_from_rows
 from tldw_Server_API.app.core.Flashcards.apkg_importer import (
+    DEFAULT_MAX_ARCHIVE_BYTES,
     APKGImportError,
-    import_rows_from_apkg_bytes,
+    import_rows_from_apkg_file,
 )
 from tldw_Server_API.app.core.Flashcards.asset_refs import (
     build_flashcard_asset_markdown,
     build_flashcard_asset_reference,
     extract_flashcard_asset_uuids,
 )
+from tldw_Server_API.app.core.Flashcards.cloze import InvalidClozeFront, validate_cloze_front
 from tldw_Server_API.app.core.Flashcards.export_formats import csv_chunks, json_chunks
 from tldw_Server_API.app.core.Flashcards.generation import (
     FlashcardGenerationPlanError,
@@ -558,6 +560,17 @@ def _default_study_assistant_message(action: str, context: dict[str, Any]) -> st
     }.get(action, f"Help me study this card: {front}")
 
 
+def _invalid_cloze_error() -> HTTPException:
+    return HTTPException(
+        status_code=400,
+        detail={
+            "error": "Invalid cloze",
+            "invalid_fields": ["front"],
+            "message": "Front must contain one or more {{cN::...}} patterns",
+        },
+    )
+
+
 def _normalize_flashcard_model_fields(
     front: Optional[str],
     model_type: Optional[str],
@@ -579,15 +592,10 @@ def _normalize_flashcard_model_fields(
     eff_is_cloze = effective_model == "cloze"
     eff_reverse = effective_model == "basic_reverse"
 
-    if eff_is_cloze and not re.search(r"\{\{c\d+::", front or ""):
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "error": "Invalid cloze",
-                "invalid_fields": ["front"],
-                "message": "Front must contain one or more {{cN::...}} patterns",
-            },
-        )
+    try:
+        validate_cloze_front(effective_model, front)
+    except InvalidClozeFront as exc:
+        raise _invalid_cloze_error() from exc
     return effective_model, eff_is_cloze, eff_reverse
 
 
@@ -652,18 +660,13 @@ def _prepare_flashcard_update(
 
     _normalize_flashcard_update_model_fields(current, data)
 
-    effective_model = data.get("model_type") or current.get("model_type")
-    if effective_model == "cloze":
-        front_text = data.get("front") if "front" in data else (current.get("front") or "")
-        if not re.search(r"\{\{c\d+::", front_text):
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "error": "Invalid cloze",
-                    "invalid_fields": ["front"],
-                    "message": "Front must contain one or more {{cN::...}} patterns",
-                },
-            )
+    # The store validates edited content against the locked row after its version check.
+    # REST also validates unchanged content on edits to legacy cards.
+    if "model_type" not in data and "front" not in data:
+        try:
+            validate_cloze_front(current.get("model_type"), current.get("front"))
+        except InvalidClozeFront as exc:
+            raise _invalid_cloze_error() from exc
 
     return data, expected_version, tags
 
@@ -783,7 +786,8 @@ def _get_flashcards_apkg_max_media_bytes() -> int:
                 "Invalid FLASHCARDS_APKG_MAX_MEDIA_BYTES={!r}; falling back to derived default.",
                 raw_bytes,
             )
-    return max(get_max_flashcard_asset_bytes() * 10, get_max_flashcard_asset_bytes())
+    max_asset_bytes = get_max_flashcard_asset_bytes()
+    return max(max_asset_bytes * 10, max_asset_bytes)
 
 
 @router.post("/decks", response_model=Deck)
@@ -1211,7 +1215,10 @@ def update_flashcards_bulk(
                     }
                 )
                 _validate_flashcard_asset_refs(refs_by_field, db, card_uuid=item.uuid)
-                ok = db.flashcard_store.update_flashcard(item.uuid, data, expected_version, tags=tags)
+                try:
+                    ok = db.flashcard_store.update_flashcard(item.uuid, data, expected_version, tags=tags)
+                except InvalidClozeFront as exc:
+                    raise _invalid_cloze_error() from exc
                 if not ok:
                     results.append(
                         FlashcardBulkUpdateResult(
@@ -1428,6 +1435,8 @@ def update_flashcard(card_uuid: str, payload: FlashcardUpdate, db: CharactersRAG
         if not card:
             raise HTTPException(status_code=404, detail="Flashcard not found")
         return card
+    except InvalidClozeFront as exc:
+        raise _invalid_cloze_error() from exc
     except ConflictError as e:
         raise map_db_error_to_http(e) from e
     except CharactersRAGDBError as exc:
@@ -1812,7 +1821,7 @@ router.include_router(text_import_router)
 
 
 @router.post("/import/apkg")
-async def import_flashcards_apkg(
+def import_flashcards_apkg(
     file: UploadFile = File(...),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     max_items: Optional[int] = Query(
@@ -1828,8 +1837,6 @@ async def import_flashcards_apkg(
     principal: AuthPrincipal = Depends(get_auth_principal),
 ):
     try:
-        raw = await file.read()
-
         env_max_items = _int_env("FLASHCARDS_IMPORT_MAX_LINES", 10000)
         env_max_field_length = _int_env("FLASHCARDS_IMPORT_MAX_FIELD_LENGTH", 8192)
         apkg_max_media_bytes = _get_flashcards_apkg_max_media_bytes()
@@ -1858,11 +1865,13 @@ async def import_flashcards_apkg(
                 logger.error(f"Failed to store APKG flashcard asset: {exc}")
                 raise APKGImportError("Failed to store APKG flashcard media") from exc
 
-        rows, errors = import_rows_from_apkg_bytes(
-            raw,
+        rows, errors = import_rows_from_apkg_file(
+            file.file,
             max_notes=effective_max_items,
             max_field_length=effective_max_field_length,
             max_total_media_bytes=apkg_max_media_bytes,
+            max_media_file_bytes=get_max_flashcard_asset_bytes(),
+            max_archive_bytes=max(DEFAULT_MAX_ARCHIVE_BYTES, apkg_max_media_bytes * 2),
             asset_importer=asset_importer,
         )
 
@@ -1918,6 +1927,7 @@ async def import_flashcards_apkg(
                 "repetitions": int(row.get("repetitions") or 0),
                 "lapses": int(row.get("lapses") or 0),
                 "due_at": row.get("due_at"),
+                "queue_state": row["queue_state"],
             }
             uuid = db.flashcard_store.add_flashcard(data)
             if _collect_flashcard_asset_refs_by_field(data):
