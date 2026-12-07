@@ -496,3 +496,88 @@ def test_investigation_redacts_operator_detail_for_non_admin(client_with_investi
     data = resp.json()
     assert data["primary_failure"]["reason_code_core"] == "transient_network_error"
     assert data["primary_failure"]["internal_detail"] is None
+
+
+def test_long_investigation_reports_the_full_run_and_latest_evidence(client_with_investigation_db):
+    """A long run keeps true totals for readers and its latest evidence for operators."""
+    client, db, state = client_with_investigation_db
+    run_id = _seed_failed_run(db)
+    _seed_failed_run(db)  # Another run also has a failure and a webhook.
+    tail = ["step_started", "webhook_delivery", "webhook_delivery", "step_failed", "run_failed"]
+    with db._conn:
+        db._conn.executemany(
+            "INSERT INTO workflow_events(tenant_id, run_id, event_seq, event_type, created_at) "
+            "VALUES ('default', ?, ?, ?, CURRENT_TIMESTAMP)",
+            [(run_id, seq, tail[seq - 1246] if seq >= 1246 else "progress") for seq in range(4, 1251)],
+        )
+    path = f"/api/v1/workflows/runs/{run_id}/investigation"
+    operator = client.get(path)
+    assert operator.status_code == 200
+    data = operator.json()
+    assert data["derived_from_event_seq"] == 1250
+    assert data["evidence"]["event_count"] == 1250
+    assert data["evidence"]["webhook_delivery_count"] == 3
+    assert data["primary_failure"]["internal_detail"]["latest_event_types"] == tail
+    assert data["primary_failure"]["internal_detail"]["event_count"] == 1250
+    state["user"] = User(
+        id=1, username="reader", email="reader@example.com", is_active=True, is_admin=False,
+        tenant_id="default", roles=["user"], permissions=[WORKFLOWS_RUNS_READ],
+    )
+    public = client.get(path).json()
+    assert public["evidence"] == data["evidence"]
+    assert public["derived_from_event_seq"] == 1250
+    assert public["primary_failure"]["internal_detail"] is None
+
+
+def test_summary_bounds_database_rows_and_preserves_legacy_sequence_ties(client_with_investigation_db):
+    """The summary transfers at most five rows, with the same tie ordering as replay."""
+    _, db, _ = client_with_investigation_db
+    run_id = _seed_failed_run(db)
+    # Older databases can predate the per-run uniqueness index. Event ID breaks ties in replay order.
+    with db._conn:
+        db._conn.execute("DROP INDEX ux_events_run_seq")
+        db._conn.executemany(
+            "INSERT INTO workflow_events(tenant_id, run_id, event_seq, event_type, created_at) "
+            "VALUES ('default', ?, 8, ?, CURRENT_TIMESTAMP)",
+            [(run_id, f"event_{index}") for index in range(10)],
+        )
+    reader = db._acquire_sqlite()
+    db._release_sqlite(reader)
+    default_factory = reader.row_factory
+    returned = []
+
+    def capture(cursor, row):
+        returned.append(row)
+        return default_factory(cursor, row)
+
+    reader.row_factory = capture
+    try:
+        summary = db.get_event_summary(run_id)
+    finally:
+        reader.row_factory = default_factory
+    assert 1 <= len(returned) <= 5
+    assert summary.event_count == 13
+    assert summary.latest_event_seq == 8
+    assert summary.latest_event_types == [f"event_{i}" for i in range(5, 10)]
+    assert [event["event_type"] for event in db.get_events(run_id, since=7)] == [f"event_{i}" for i in range(10)]
+
+
+def test_empty_and_populated_event_summaries_on_postgres(pg_database_config):
+    """Native PostgreSQL reports zero, maximum sequence, real totals and recent types."""
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+
+    db = WorkflowsDatabase(":memory:", backend=DatabaseBackendFactory.create_backend(pg_database_config))
+    try:
+        run_id = _seed_failed_run(db)
+        db.create_run("run-with-no-events", tenant_id="default", user_id="1", inputs={})
+        empty = db.get_event_summary("run-with-no-events")
+        assert (empty.event_count, empty.latest_event_seq, empty.webhook_delivery_count, empty.latest_event_types) == (
+            0, 0, 0, [],
+        )
+        for kind in ["progress", "progress", "step_started", "step_failed"]:
+            db.append_event("default", run_id, kind, {})
+        summary = db.get_event_summary(run_id)
+        assert (summary.event_count, summary.latest_event_seq, summary.webhook_delivery_count) == (7, 7, 1)
+        assert summary.latest_event_types == ["run_failed", "progress", "progress", "step_started", "step_failed"]
+    finally:
+        db.close()

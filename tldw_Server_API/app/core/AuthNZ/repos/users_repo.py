@@ -232,6 +232,16 @@ class AuthnzUsersRepo:
         rows = await self.db_pool.fetchall(query, email.strip(), self._bind_time(since))
         return self._normalize_user_record(rows[0]) if len(rows) == 1 else None
 
+    async def profile_email_owner(self, normalized_email: str) -> int | None:
+        """Find the owner using the same column equality as a users.email unique write."""
+        query = (
+            "SELECT id FROM public.users WHERE email = ?"
+            if self._is_postgres_backend()
+            else "SELECT id FROM main.users WHERE email = ?"
+        )
+        row = await self.db_pool.fetchone(query, normalized_email)
+        return int(row["id"]) if row is not None else None
+
     async def email_in_use_by_another_user(self, email: str, *, user_id: int) -> bool:
         """Whether a user other than ``user_id`` has ``email`` as their address (any letter case)."""
         found = await self.db_pool.fetchval(
@@ -434,11 +444,19 @@ class AuthnzUsersRepo:
         limit: int,
     ) -> list[dict[str, Any]]:
         """List one stable keyset page for the private semantic health sweep."""
+        return await self.list_owner_ids_page(after_id=after_id, limit=limit)
 
+    async def list_owner_ids_page(
+        self,
+        *,
+        after_id: int | None,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """Return one descending page of owner IDs for background maintenance."""
         if type(limit) is not int or not 1 <= limit <= 100:
-            raise ValueError("semantic health owner limit must be bounded")
+            raise ValueError("owner page limit must be between 1 and 100")
         if after_id is not None and (type(after_id) is not int or after_id <= 0):
-            raise ValueError("semantic health owner id must be positive")
+            raise ValueError("owner id must be positive")
         db = await self._users_db()
         params: list[object] = []
         where_clause = ""

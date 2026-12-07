@@ -4,10 +4,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import unicodedata
 from collections.abc import Iterable, Mapping
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
+
+from .topic_aliases import (
+    NORMALIZATION_VERSION,
+    UNICODE_NORMALIZATION_VERSION,
+    legacy_topic_keys_for,
+    resolve_topic_alias,
+    topic_key_for,
+)
 
 DEFAULT_GENERATOR_VERSION = "v1"
 LEGACY_NORMALIZATION_VERSION = "legacy"
@@ -43,7 +52,12 @@ def normalize_selected_topics(selected_topics: Iterable[object]) -> list[str]:
 def _iter_snapshot_topics(snapshot_row: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     payload = snapshot_row.get("payload_json") or {}
     topics = payload.get("topics") if isinstance(payload, Mapping) else []
-    return [topic for topic in topics if isinstance(topic, Mapping)] if isinstance(topics, list) else []
+    if not isinstance(topics, list):
+        return []
+    return [
+        topic if topic.get("id") else {**topic, "id": f"topic-{index}"}
+        for index, topic in enumerate(topics, start=1) if isinstance(topic, Mapping)
+    ]
 
 
 def _iter_selected_snapshot_topics(
@@ -77,12 +91,45 @@ def _resolve_topic_semantic_key(topic: Mapping[str, Any]) -> str:
 
 
 def _topic_identity_tokens(topic: Mapping[str, Any]) -> frozenset[str]:
-    identities = {
-        normalized
-        for field_name in ("topic_key", "canonical_label", "display_label")
+    labels = {
+        unicodedata.normalize("NFC", normalized)
+        for field_name in ("canonical_label", "display_label")
         if (normalized := _normalize_text(topic.get(field_name)))
     }
-    return frozenset(identities)
+    key = _normalize_text(topic.get("topic_key"))
+    if (
+        key
+        and topic.get("normalization_version") == NORMALIZATION_VERSION
+        and any(not label.isascii() for label in labels)
+    ):
+        # The old ASCII slug could identify an unrelated topic on a refreshed snapshot.
+        # Recover its identity from the frozen labels only when they agree.
+        namespace = key.partition(":")[0]
+        recovered = {topic_key_for(namespace, resolve_topic_alias(label)[1]) for label in labels}
+        if len(recovered) != 1:
+            return frozenset()
+        key = recovered.pop()
+    if key:
+        labels.add(key)
+    return frozenset(labels)
+
+
+def ambiguous_legacy_topic_keys(snapshot_row: Mapping[str, Any]) -> set[str]:
+    """Find v2 keys shared by distinct topics after a Unicode-aware refresh."""
+    topics = _iter_snapshot_topics(snapshot_row)
+    if not any(topic.get("normalization_version") == UNICODE_NORMALIZATION_VERSION for topic in topics):
+        return set()
+    current_keys: dict[str, set[str]] = {}
+    for topic in topics:
+        key = str(topic.get("topic_key") or "")
+        namespace, separator, _ = key.partition(":")
+        if not separator:
+            continue
+        for field in ("canonical_label", "display_label"):
+            if label := topic.get(field):
+                for old_key in legacy_topic_keys_for(namespace, str(label)):
+                    current_keys.setdefault(old_key, set()).add(key)
+    return {old_key for old_key, keys in current_keys.items() if len(keys) > 1}
 
 
 def _resolve_normalization_version_values(values: Iterable[object]) -> str:
@@ -286,15 +333,71 @@ def resolve_selected_topic_identity_groups(
         has_explicit_selection=has_explicit_selection,
     ):
         identities = _topic_identity_tokens(topic)
-        if identities:
-            identity_groups.append(identities)
+        if not identities:
+            return []
+        identity_groups.append(identities)
     return identity_groups
+
+
+def _ancestor_topic_identities(
+    snapshot_row: Mapping[str, Any], ambiguous_v2_keys: set[str] | None,
+) -> list[tuple[Mapping[str, Any], frozenset[str]]]:
+    topics = _iter_snapshot_topics(snapshot_row)
+    # A v3 ancestor already has separate rows for the formerly colliding topics.
+    if any(topic.get("normalization_version") == UNICODE_NORMALIZATION_VERSION for topic in topics):
+        ambiguous_v2_keys = None
+    return [
+        (topic, _topic_identity_tokens(topic))
+        for topic in topics if not ambiguous_v2_keys or topic.get("topic_key") not in ambiguous_v2_keys
+    ]
+
+
+def _match_ancestor_topic(
+    identities: frozenset[str], candidates: list[tuple[Mapping[str, Any], frozenset[str]]],
+) -> Mapping[str, Any] | None:
+    matches = [(row, identities & tokens) for row, tokens in candidates if identities & tokens]
+    keyed = [row for row, overlap in matches if _normalize_text(row.get("topic_key")) in overlap]
+    if keyed:
+        return keyed[0] if len(keyed) == 1 else None
+    return matches[0][0] if len(matches) == 1 else None
+
+
+def remap_unicode_snapshot_selection(
+    parent: Mapping[str, Any], child: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    """Translate stored topic IDs on Unicode refreshes; leave manual labels intact."""
+    selection = parent.get("user_selection_json")
+    if not isinstance(selection, dict):
+        return None
+    topics = _iter_snapshot_topics(child)
+    if not any(
+        topic.get("normalization_version") == UNICODE_NORMALIZATION_VERSION
+        for topic in (*topics, *_iter_snapshot_topics(parent))
+    ):
+        return None
+    candidates = _ancestor_topic_identities(parent, ambiguous_legacy_topic_keys(child))
+    new_ids: dict[str, list[str]] = {}
+    for topic in topics:
+        matched = _match_ancestor_topic(_topic_identity_tokens(topic), candidates)
+        if matched and matched.get("id") and topic.get("id"):
+            new_ids.setdefault(str(matched["id"]), []).append(str(topic["id"]))
+    mapping = {old_id: ids[0] for old_id, ids in new_ids.items() if len(ids) == 1}
+    remapped = dict(selection)
+    if isinstance(ids := selection.get("selected_topic_ids"), list):
+        remapped["selected_topic_ids"] = [mapping[str(old_id)] for old_id in ids if str(old_id) in mapping]
+    if isinstance(edits := selection.get("selected_topic_edits"), list):
+        remapped["selected_topic_edits"] = [
+            {**edit, "id": mapping[str(edit["id"])]}
+            for edit in edits if isinstance(edit, dict) and str(edit.get("id")) in mapping
+        ]
+    return remapped
 
 
 def resolve_lineage_equivalent_topic_selection(
     snapshot_row: Mapping[str, Any],
     *,
     requested_identity_groups: Iterable[Iterable[object]],
+    ambiguous_v2_keys: set[str] | None = None,
 ) -> tuple[list[str], str] | None:
     """Map the current semantic selection onto one ancestor snapshot's native topic identity."""
 
@@ -306,24 +409,13 @@ def resolve_lineage_equivalent_topic_selection(
     if not normalized_groups:
         return None
 
-    topics = _iter_snapshot_topics(snapshot_row)
+    candidates = _ancestor_topic_identities(snapshot_row, ambiguous_v2_keys)
     matched_semantic_keys: list[str] = []
     matched_versions: list[str] = []
-    used_topic_indexes: set[int] = set()
-
     for identity_group in normalized_groups:
-        matched_index: int | None = None
-        for index, topic in enumerate(topics):
-            if index in used_topic_indexes:
-                continue
-            if _topic_identity_tokens(topic) & identity_group:
-                matched_index = index
-                break
-        if matched_index is None:
+        matched_topic = _match_ancestor_topic(identity_group, candidates)
+        if matched_topic is None:
             return None
-
-        matched_topic = topics[matched_index]
-        used_topic_indexes.add(matched_index)
         semantic_key = _resolve_topic_semantic_key(matched_topic)
         if semantic_key:
             matched_semantic_keys.append(semantic_key)
@@ -331,7 +423,7 @@ def resolve_lineage_equivalent_topic_selection(
         if normalization_version:
             matched_versions.append(normalization_version)
 
-    if len(matched_semantic_keys) != len(normalized_groups):
+    if len(set(matched_semantic_keys)) != len(normalized_groups):
         return None
 
     return (

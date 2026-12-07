@@ -1283,12 +1283,30 @@ it("keeps how a retained reply ended and drops unknown outcomes (CS-04)", async 
   await history.saveHistoryTurnRecovery(bookmark, origin, {
     ...pending,
     operation_id: "other",
-    outcome: "resumed-elsewhere"
+    outcome: "resumed-elsewhere",
+    failure_provider: "ollama",
+    failure_action: "open-model-settings"
   })
   const other = (await history.loadHistoryTurnRecoveries(bookmark, owner)).find(
     (entry) => entry.turn.operation_id === "other"
   )
   expect(other?.turn).not.toHaveProperty("outcome")
+  expect(other?.turn).toMatchObject({
+    failure_provider: "ollama",
+    failure_action: "open-model-settings"
+  })
+
+  await history.saveHistoryTurnRecovery(bookmark, origin, {
+    ...pending,
+    operation_id: "endpoint-rejected",
+    failure_provider: "http://user:secret@127.0.0.1:11434",
+    failure_action: "open-something-else"
+  })
+  const rejected = (await history.loadHistoryTurnRecoveries(bookmark, owner)).find(
+    (entry) => entry.turn.operation_id === "endpoint-rejected"
+  )
+  expect(rejected?.turn).not.toHaveProperty("failure_provider")
+  expect(rejected?.turn).not.toHaveProperty("failure_action")
 })
 
 it("terminal recovery outcomes fence late callbacks without erasing another operation", async () => {

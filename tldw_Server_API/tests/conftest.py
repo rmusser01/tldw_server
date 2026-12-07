@@ -99,6 +99,8 @@ except Exception:
     _ = None
 import pytest
 
+from tldw_Server_API.tests._plugins.env_isolation import leak_prone_env, restore_leak_prone_env
+
 
 class _LocalPatchProxy:
     def __init__(self, request):
@@ -287,7 +289,10 @@ _RISKY_ENV_KEYS = (
 def _restore_risky_env_and_logging():
     """Reset noisy env/logging settings that can leak between tests."""
     baseline = {k: os.environ.get(k) for k in _RISKY_ENV_KEYS}
+    leak_baseline = leak_prone_env()
     yield
+
+    restore_leak_prone_env(leak_baseline)
 
     for key, baseline_value in baseline.items():
         if baseline_value is None:

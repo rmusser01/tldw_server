@@ -52,6 +52,12 @@ class _RecordingJobManager:
         )
         return True
 
+    def owns_live_lease(self, job_id, lease_id):
+        return self.status == "processing"
+
+    def replace_job_payload(self, job_id, *, payload, **guards):
+        return self.status == "processing"
+
     def get_job(self, job_id: int) -> dict[str, Any]:
         return {"id": job_id, "status": self.status}
 
@@ -442,7 +448,7 @@ async def test_worker_model_storage_failure_is_terminal_and_preserves_existing_a
     models_dir.mkdir()
     final_path = models_dir / "model.gguf"
     final_path.write_bytes(b"retained model")
-    partial = worker.acquisition_service.partial_download_path(final_path, "41")
+    partial = worker.acquisition_service.partial_download_path(final_path, worker.publication.attempt_token(_job_for(final_path)))
     _allow_destination(monkeypatch, worker, models_dir)
     _allow_example_dot_com_dns(monkeypatch, worker)
     registered = []
