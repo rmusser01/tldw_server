@@ -1,7 +1,7 @@
 ---
 id: TASK-16075
 title: Add in-page Watchlists LLM Discovery Chat drawer
-status: In Progress
+status: Done
 labels:
 - watchlists
 - ui
@@ -22,11 +22,11 @@ Add a collapsible slide-over LLM Discovery Chat drawer on the Watchlists page th
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Add lazy-loaded WatchlistsDiscoveryChatDrawer accessible from Watchlists header, Feeds tab toolbar, Feeds empty state extraActions, and Command Palette using canonical Watchlists terminology
-- [ ] #2 Implement client-side multi-round streaming tool loop (useWatchlistsDiscoveryChat) with ToolCallDeltaAccumulator, server tool_results reuse (no double execution), bounded read-only concurrency (max 3), round cap (6), and unconditional delete-tool exclusion
-- [ ] #3 Render deterministic VerifiedFeedCard components from watchlists.sources.test results with inline name editing, duplicate detection, 1-click Add, batch Add all verified, and fallback Test URL chips via testWatchlistSourceDraft
-- [ ] #4 Support per-watchlist sessionStorage persistence scoped by accountGeneration, target watchlist selector in All Watchlists mode, Open in Chat handoff (kind=discovery), and live React Query invalidation on mutations
-- [ ] #5 Add unit and component tests covering prompt scoping, delta accumulation, server-autoexec deduping, degraded modes, focus restoration, and terminology contracts
+- [x] #1 Add lazy-loaded WatchlistsDiscoveryChatDrawer accessible from Watchlists header, Feeds tab toolbar, Feeds empty state extraActions, and Command Palette using canonical Watchlists terminology
+- [x] #2 Implement client-side multi-round streaming tool loop (useWatchlistsDiscoveryChat) with ToolCallDeltaAccumulator, server tool_results reuse (no double execution), bounded read-only concurrency (max 3), round cap (6), and unconditional delete-tool exclusion
+- [x] #3 Render deterministic VerifiedFeedCard components from watchlists.sources.test results with inline name editing, duplicate detection, 1-click Add, batch Add all verified, and fallback Test URL chips via testWatchlistSourceDraft
+- [x] #4 Support per-watchlist sessionStorage persistence scoped by accountGeneration, target watchlist selector in All Watchlists mode, Open in Chat handoff (kind=discovery), and live React Query invalidation on mutations
+- [x] #5 Add unit and component tests covering prompt scoping, delta accumulation, server-autoexec deduping, degraded modes, focus restoration, and terminology contracts
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -39,6 +39,7 @@ Spec audited against codebase (added chatName<->rawName normalization map, TldwC
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Implemented lazy-loaded Watchlists LLM Discovery Chat drawer (DiscoveryChat/) with TldwChat tool-call/tool-result stream progress hardening, chatName<->rawName MCP tool normalization, unconditional delete-tool exclusion, bounded multi-round streaming loop with server tool_results envelope unwrap and concurrency/order controls, VerifiedFeedCard + 1-click/batch Add + inline Test URL fallback, 0-watchlist session migration, Open in Chat handoff, entry points across WatchlistsPlaygroundPage/SourcesTab/WatchlistsEmptyState/WatchlistsCommandPalette, and all 18 watchlists.json locales synchronized. Verified with 201+ Vitest tests, all 3 Watchlists locale/terminology/vocabulary contracts, and static type guard (0 errors).
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
