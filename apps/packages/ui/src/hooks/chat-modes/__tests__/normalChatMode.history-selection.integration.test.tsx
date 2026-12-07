@@ -118,11 +118,11 @@ vi.mock("@/models", async () => {
       const actual = await vi.importActual<typeof import("@/models")>("@/models")
       return actual.pageAssistModel(options as unknown as Parameters<typeof actual.pageAssistModel>[0])
     }
-    return new ChatTldw({ ...options, streaming: true, apiProvider: "openai", supportsMultimodal: preparation.multimodal })
+    return new ChatTldw({ ...options, streaming: true, apiProvider: preparation.apiProvider, supportsMultimodal: preparation.multimodal })
   } }
 })
 
-const preparation = vi.hoisted(() => ({ beforeModel: vi.fn(), defaultPrompt: vi.fn(async () => ""), multimodal: false, realFactory: false }))
+const preparation = vi.hoisted(() => ({ beforeModel: vi.fn(), defaultPrompt: vi.fn(async () => ""), multimodal: false, realFactory: false, apiProvider: "openai" }))
 
 import { normalChatMode } from "../normalChatMode"
 import { ragMode } from "../ragMode"
@@ -375,6 +375,7 @@ beforeEach(async () => {
   preparation.beforeModel.mockReset()
   preparation.multimodal = false
   preparation.realFactory = false
+  preparation.apiProvider = "openai"
   preparation.defaultPrompt.mockReset().mockResolvedValue("")
   resetHistoryTurnRegistry()
   useStoreChatModelSettings.getState().reset()
@@ -7375,4 +7376,111 @@ it.each(["navigation", "selection"])("a no-output provider failure does not move
   } finally {
     mounted.unmount()
   }
+})
+
+describe("0-token historyTurn provider failures preserve provider and recovery action", () => {
+  it("persists failure_provider for a local 502 provider_unavailable failure and renders its live endpoint origin", async () => {
+    vi.spyOn(tldwClient, "initialize").mockResolvedValue(undefined as never)
+    vi.spyOn(tldwClient, "getProviders").mockResolvedValue({
+      providers: [
+        { name: "ollama", type: "local", endpoint: "http://127.0.0.1:11434/v1/chat/completions" }
+      ]
+    } as never)
+
+    preparation.apiProvider = "ollama"
+    const mounted = renderHook(() => useHistorySelection())
+    vi.mocked(tldwChat.streamMessage).mockImplementationOnce(async function* () {
+      const err = Object.assign(new Error("Bad Gateway"), {
+        status: 502,
+        details: { detail: { error_code: "provider_unavailable" } }
+      })
+      yield await Promise.reject(err)
+    })
+    const queryClient = new QueryClient()
+    try {
+      await act(async () => {
+        expect((await send(mounted.result.current, { model: "gemma3:1b" })).status).toBe("failed")
+      })
+      const current = mounted.result.current.getCurrent()
+      const [recovery] = await loadHistoryTurnRecoveries(current.bookmarkScope!, current.view!)
+      expect(recovery?.turn).toMatchObject({
+        state: "accepted_unsent",
+        result_text: "",
+        failure_provider: "ollama",
+        failure_action: "open-model-selector"
+      })
+      expect(JSON.stringify(recovery?.turn)).not.toContain("11434")
+
+      const review = render(
+        <QueryClientProvider client={queryClient}>
+          <HistorySelectionReview selection={mounted.result.current} />
+        </QueryClientProvider>
+      )
+      try {
+        fireEvent.click(screen.getByText("Earlier messages to review (1)"))
+        expect(await screen.findByText("http://127.0.0.1:11434")).toBeVisible()
+        expect(screen.getByRole("button", { name: "Switch model" })).toBeVisible()
+      } finally {
+        review.unmount()
+      }
+    } finally {
+      mounted.unmount()
+      queryClient.clear()
+    }
+  })
+
+  it("persists open-model-settings for a 0-token provider credential refusal and dispatches model settings", async () => {
+    vi.spyOn(tldwClient, "initialize").mockResolvedValue(undefined as never)
+    vi.spyOn(tldwClient, "getProviders").mockResolvedValue({
+      providers: [
+        { name: "openai", type: "commercial", endpoint: "https://api.openai.com/v1" }
+      ]
+    } as never)
+
+    preparation.apiProvider = "openai"
+    const mounted = renderHook(() => useHistorySelection())
+    vi.mocked(tldwChat.streamMessage).mockImplementationOnce(async function* () {
+      const err = Object.assign(new Error("Forbidden"), {
+        status: 403,
+        details: { detail: { error_code: "provider_authentication_failed" } }
+      })
+      yield await Promise.reject(err)
+    })
+    const queryClient = new QueryClient()
+    const settingsOpened = vi.fn()
+    window.addEventListener("tldw:open-model-settings", settingsOpened)
+    try {
+      await act(async () => {
+        expect((await send(mounted.result.current, { model: "gpt-4o" })).status).toBe("failed")
+      })
+      const current = mounted.result.current.getCurrent()
+      const [recovery] = await loadHistoryTurnRecoveries(current.bookmarkScope!, current.view!)
+      expect(recovery?.turn).toMatchObject({
+        state: "accepted_unsent",
+        result_text: "",
+        failure_provider: "openai",
+        failure_action: "open-model-settings"
+      })
+
+      const review = render(
+        <QueryClientProvider client={queryClient}>
+          <HistorySelectionReview selection={mounted.result.current} />
+        </QueryClientProvider>
+      )
+      try {
+        fireEvent.click(screen.getByText("Earlier messages to review (1)"))
+        const settingsButton = screen.getByRole("button", { name: "Open model settings" })
+        expect(settingsButton).toBeVisible()
+        expect(screen.queryByRole("button", { name: "Switch model" })).toBeNull()
+        fireEvent.click(settingsButton)
+        expect(settingsOpened).toHaveBeenCalledTimes(1)
+      } finally {
+        review.unmount()
+      }
+    } finally {
+      window.removeEventListener("tldw:open-model-settings", settingsOpened)
+      mounted.unmount()
+      queryClient.clear()
+    }
+  })
 })

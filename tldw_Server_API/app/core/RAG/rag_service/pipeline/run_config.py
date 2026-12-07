@@ -55,6 +55,8 @@ class RuntimeHandles:
     notes_db_path: Optional[str] = None
     character_db_path: Optional[str] = None
     kanban_db_path: Optional[str] = None
+    evaluation_fixed_base: bool = False
+    evaluation_corpus_index: Any = None  # Internal, owned by one background recipe attempt.
     sql_retriever: Any = None
     retrieval_plan: Optional[RetrievalPlan] = None
     resolved_request: Optional[ResolvedRAGRequest] = None

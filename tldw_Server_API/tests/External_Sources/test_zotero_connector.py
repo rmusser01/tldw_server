@@ -6,10 +6,10 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from tldw_Server_API.app.core.External_Sources.zotero import ZoteroConnector
 from tldw_Server_API.app.core.External_Sources.reference_manager_types import (
     ReferenceAttachmentCandidate,
 )
+from tldw_Server_API.app.core.External_Sources.zotero import ZoteroConnector
 
 
 class _Resp:
@@ -366,7 +366,7 @@ async def test_zotero_resolve_attachment_download_uses_attachment_file_endpoint(
         assert headers["Zotero-API-Version"] == "3"
         assert params is None
         assert timeout == 60
-        assert kwargs == {}
+        assert kwargs == {"max_response_bytes": None}
         return _Resp(None, content=b"%PDF-1.7 test payload")
 
     import tldw_Server_API.app.core.External_Sources.zotero as zotero_mod
@@ -411,3 +411,63 @@ def test_zotero_authorize_url_requires_request_token_and_builds_authorize_url() 
     assert parsed.path == "/oauth/authorize"
     assert params["oauth_token"] == ["request-token-123"]
     assert params["state"] == ["state-123"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("declared_length", [None, "2"])
+async def test_bounded_zotero_download_stops_and_closes_redirected_body(monkeypatch, declared_length):
+    from functools import partial
+    from secrets import token_hex
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from tldw_Server_API.app.core import http_client
+    from tldw_Server_API.app.core.exceptions import ResponseTooLargeError
+    from tldw_Server_API.app.core.External_Sources import zotero
+
+    token = token_hex(16)
+    events = []
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for chunk in (b"12", b"345", b"unread"):
+                events.append(chunk)
+                yield chunk
+
+        async def aclose(self):
+            events.append("closed")
+
+    def handler(request):
+        if request.url.path.endswith("/file"):
+            assert request.headers["Zotero-API-Key"] == token
+            return httpx.Response(302, headers={"Location": "https://files.example.test/paper"})
+        assert "Zotero-API-Key" not in request.headers
+        return httpx.Response(
+            200, headers={"Content-Length": declared_length} if declared_length else {}, stream=Body()
+        )
+
+    monkeypatch.setattr(http_client, "_avalidate_egress_or_raise", AsyncMock())
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        monkeypatch.setattr(zotero, "afetch", partial(http_client.afetch, client=client))
+        attachment = ReferenceAttachmentCandidate("zotero", "item", "file-key", mime_type="application/pdf")
+        with pytest.raises(ResponseTooLargeError, match="exceeds"):
+            await ZoteroConnector().resolve_attachment_download(
+                {"provider_user_id": "123", "tokens": {"access_token": token}}, attachment, max_bytes=4
+            )
+    assert events == [b"12", b"345", "closed"]
+
+
+@pytest.mark.asyncio
+async def test_zotero_retains_known_enclosure_length_when_item_size_is_missing_or_smaller():
+    connector = ZoteroConnector()
+    attachments = [
+        {
+            "data": {"key": key, "contentType": "application/pdf", "linkMode": "imported_file", "filesize": size},
+            "links": {"enclosure": {"length": 12}},
+        }
+        for key, size in (("missing", None), ("smaller", "2"), ("larger", 16), ("invalid", "unknown"))
+    ]
+    attachments[-1]["links"]["enclosure"] = "unavailable"
+    item = await connector.normalize_reference_item({"data": {"key": "paper"}}, attachments)
+    assert [entry.size_bytes for entry in item.attachments] == [12, 12, 16, None]

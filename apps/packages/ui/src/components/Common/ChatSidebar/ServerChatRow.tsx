@@ -26,6 +26,7 @@ import type { ServerChatHistoryItem } from "@/hooks/useServerChatHistory"
 import type { ConversationState } from "@/services/tldw/TldwApiClient"
 import { CONVERSATION_STATE_OPTIONS } from "@/utils/conversation-state"
 import { formatRelativeTime } from "@/utils/dateFormatters"
+import { toChatMatchPreview } from "@/utils/plain-text-preview"
 import { cn } from "@/libs/utils"
 import { ChatStateBadge } from "./ChatStateBadge"
 import type { TranscriptFormat } from "@/utils/chat-transcript"
@@ -105,6 +106,7 @@ export const ServerChatRow = React.memo((props: ServerChatRowAllProps) => {
     onUpdateState,
     t
   } = props
+  const matchPreview = toChatMatchPreview(chat.match_snippet)
   const selectionMode = props.selectionMode
   const isSelected = props.selectionMode ? props.isSelected : false
   const onToggleSelected = props.selectionMode
@@ -349,14 +351,14 @@ export const ServerChatRow = React.memo((props: ServerChatRowAllProps) => {
           <span className="truncate text-sm font-medium" title={chat.title}>{chat.title}</span>
           {isPinned && <Pin role="img" aria-label={t("common:pinned", { defaultValue: "Pinned" })} className="size-3 shrink-0 text-text-muted" />}
         </span>
-        {chat.match_snippet && (
+        {matchPreview && (
           // A search matched what was said in this chat: show it, since the title alone does not explain the hit.
           <span
             className="truncate text-xs text-text-subtle"
-            title={chat.match_snippet}
+            title={matchPreview}
             data-testid="server-chat-match-snippet"
           >
-            {chat.match_snippet}
+            {matchPreview}
           </span>
         )}
         <div

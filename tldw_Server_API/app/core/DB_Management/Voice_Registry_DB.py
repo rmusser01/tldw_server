@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 from loguru import logger
+
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     DatabasePaths,
     resolve_trusted_database_path,
@@ -101,26 +103,24 @@ class VoiceRegistryDB:
     def _initialize_schema(self) -> None:
         with self._lock:
             with self._connect() as conn:
-                conn.execute(
-                    "CREATE TABLE IF NOT EXISTS voice_registry_schema_version ("
-                    "id INTEGER PRIMARY KEY CHECK (id = 1), "
-                    "version INTEGER NOT NULL)"
-                )
-                row = conn.execute(
-                    "SELECT version FROM voice_registry_schema_version WHERE id = 1"
+                version_table = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'voice_registry_schema_version'"
                 ).fetchone()
-                current_version = 0
-                if row is None:
+                if version_table is None:
+                    begin_immediate_if_needed(conn)
                     conn.execute(
-                        "INSERT INTO voice_registry_schema_version (id, version) VALUES (1, 0)"
+                        "CREATE TABLE IF NOT EXISTS voice_registry_schema_version ("
+                        "id INTEGER PRIMARY KEY CHECK (id = 1), "
+                        "version INTEGER NOT NULL)"
                     )
-                else:
-                    current_version = int(row["version"] or 0)
-
+                row = conn.execute("SELECT version FROM voice_registry_schema_version WHERE id = 1").fetchone()
+                current_version = int(row["version"] or 0) if row else 0
                 if current_version < 1:
+                    begin_immediate_if_needed(conn)
                     self._apply_migration_v1(conn)
                     conn.execute(
-                        "UPDATE voice_registry_schema_version SET version = ? WHERE id = 1",
+                        "INSERT INTO voice_registry_schema_version (id, version) VALUES (1, ?) "
+                        "ON CONFLICT(id) DO UPDATE SET version = excluded.version WHERE version < excluded.version",
                         (_SCHEMA_VERSION,),
                     )
                 elif current_version > _SCHEMA_VERSION:
@@ -155,33 +155,33 @@ class VoiceRegistryDB:
             )
             """
         )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_voice_registry_user_id ON voice_registry(user_id)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_voice_registry_user_path ON voice_registry(user_id, file_path)"
-        )
 
     @staticmethod
-    def _ensure_compat_columns(conn: sqlite3.Connection) -> None:
+    def _column_names(conn: sqlite3.Connection) -> set[str]:
+        return {row["name"] for row in conn.execute("PRAGMA table_info(voice_registry)")}
+
+    @classmethod
+    def _ensure_compat_columns(cls, conn: sqlite3.Connection) -> None:
         expected_columns = {
             "description": "TEXT",
             "sample_rate": "INTEGER",
             "file_hash": "TEXT NOT NULL DEFAULT ''",
-            "updated_at": "TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP",
+            "updated_at": "TEXT NOT NULL DEFAULT ''",
         }
-        rows = conn.execute("PRAGMA table_info(voice_registry)").fetchall()
-        existing = {str(row["name"]) for row in rows}
+        existing = cls._column_names(conn)
+        if expected_columns.keys() - existing and begin_immediate_if_needed(conn):
+            # Another initializer may have completed the upgrade while we waited.
+            existing = cls._column_names(conn)
         for column, ddl in expected_columns.items():
             if column in existing:
                 continue
             conn.execute(f"ALTER TABLE voice_registry ADD COLUMN {column} {ddl}")
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_voice_registry_user_id ON voice_registry(user_id)"
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_voice_registry_user_path ON voice_registry(user_id, file_path)"
-        )
+        if "updated_at" not in existing:
+            # SQLite requires a constant ADD COLUMN default on a populated table.
+            # Both arms of the normal upsert supply CURRENT_TIMESTAMP explicitly.
+            conn.execute("UPDATE voice_registry SET updated_at = COALESCE(NULLIF(created_at, ''), CURRENT_TIMESTAMP)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_voice_registry_user_id ON voice_registry(user_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_voice_registry_user_path ON voice_registry(user_id, file_path)")
 
     @staticmethod
     def _upsert_stmt() -> str:

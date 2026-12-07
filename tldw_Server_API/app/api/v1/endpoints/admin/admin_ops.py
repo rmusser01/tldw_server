@@ -1347,7 +1347,7 @@ async def _check_dep(
         }
     except asyncio.TimeoutError:
         return {"name": name, "status": "down", "latency_ms": 5000.0, "error": "Timeout", "metadata": {}}
-    except _OPS_NONCRITICAL_EXCEPTIONS:
+    except (ImportError, *_OPS_NONCRITICAL_EXCEPTIONS):
         latency = round((time.monotonic() - start) * 1000, 1)
         return {
             "name": name,
@@ -1399,16 +1399,12 @@ async def _check_workflows_engine() -> dict[str, Any]:
 
 async def _check_embeddings_service() -> dict[str, Any]:
     """Check embedding service availability."""
+    # The same signal as GET /embeddings/health: the in-process engine imported.
     try:
-        from tldw_Server_API.app.core.Embeddings.async_embeddings import get_embedding_service
+        from tldw_Server_API.app.core.Embeddings import engine_execution
 
-        svc = await get_embedding_service()
-        provider_status = await svc.get_provider_status()
-        healthy = sum(1 for v in provider_status.values() if v.get("status") == "healthy")
-        total = len(provider_status)
-        overall = "healthy" if healthy == total else ("degraded" if healthy > 0 else "unhealthy")
-        return {"status": overall, "providers_healthy": healthy, "providers_total": total}
-    except _OPS_NONCRITICAL_EXCEPTIONS:
+        return {"status": "healthy" if engine_execution.EMBEDDINGS_AVAILABLE else "degraded"}
+    except (ImportError, *_OPS_NONCRITICAL_EXCEPTIONS):
         return {"status": "degraded", "error": "Embeddings service health check failed"}
 
 

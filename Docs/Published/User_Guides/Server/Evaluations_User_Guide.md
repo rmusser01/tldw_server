@@ -32,6 +32,18 @@ The Evaluations module in tldw_server provides a comprehensive framework for eva
 - API key for authentication (`SINGLE_USER_API_KEY` set to a strong value; generate via `python -m tldw_Server_API.app.core.AuthNZ.initialize`)
 - (Optional) LLM API key for model-graded evaluations (OpenAI, Anthropic, etc.)
 
+### Edit the evaluation CLI configuration
+
+Pass an existing evaluation YAML file with `--config` to select it for reading and writing. Without that option, the CLI uses its normal discovery order, starting with an existing file named by `TLDW_EVALS_CONFIG`.
+
+```bash
+tldw-evals --config evaluations_config.yaml config set monitoring.logging.level WARNING
+tldw-evals --config evaluations_config.yaml export import settings.json --type config
+tldw-evals --config evaluations_config.yaml config show --section monitoring
+```
+
+Import merges the JSON object's values into the selected YAML file and preserves other settings in the same section. The CLI displays effective settings, including inherited defaults and command-line overrides. Edits persist only the file's own settings and the requested changes.
+
 ### Quick Setup
 
 1. **Verify the server is running:**
@@ -368,6 +380,17 @@ while True:
 ```
 
 ## Interpreting Results
+
+### Recipe evidence and summarization timing
+
+Recipe run and report responses include candidate results and the evidence used
+to build the report. The database stores a single copy of shared sample and trace
+collections. The API restores the report arguments when it reads the run.
+
+For new summarization samples, `latency_ms` measures candidate generation and
+breaks ties between equally scored summaries. `total_latency_ms` includes
+generation and judging. Older samples retain their recorded `latency_ms`, which
+included judging, and have no separate total.
 
 ### Understanding Metrics
 ```python

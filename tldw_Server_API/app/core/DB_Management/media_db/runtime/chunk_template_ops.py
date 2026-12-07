@@ -387,7 +387,7 @@ def process_unvectorized_chunks(
                         insert_data["last_modified"],
                         insert_data["version"],
                         insert_data["client_id"],
-                        insert_data["deleted"],
+                        bool(insert_data["deleted"]),
                     )
                     chunk_params.append(params)
                     log_events_data.append((chunk_uuid, new_sync_version, insert_data))
