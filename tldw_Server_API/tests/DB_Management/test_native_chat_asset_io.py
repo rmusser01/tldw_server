@@ -645,6 +645,10 @@ def _child_physical_publisher(
         channel.send(("completed", result))
     finally:
         db.close_connection()
+        if pg_config is not None:
+            # Left to the exit-time finalizer, the pool's worker join stalls exit
+            # for its 5 s timeout, which outlasts the parent's join on Python 3.13.
+            kwargs["backend"].get_pool().close_all()
         channel.close()
 
 
