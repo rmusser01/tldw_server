@@ -34,6 +34,7 @@ import asyncio
 import contextlib
 import json
 import os
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -72,6 +73,9 @@ _EMBEDDINGS_CHUNKING_JOB_TYPE = "embeddings_chunking"
 _EMBEDDINGS_EMBEDDING_JOB_TYPE = "embeddings_embedding"
 _EMBEDDINGS_STORAGE_JOB_TYPE = "embeddings_storage"
 _CONTENT_JOB_TYPE = "content_embeddings"
+_HANDLED_JOB_TYPES = frozenset({
+    _CONTENT_JOB_TYPE, _EMBEDDINGS_CHUNKING_JOB_TYPE, _EMBEDDINGS_EMBEDDING_JOB_TYPE, _EMBEDDINGS_STORAGE_JOB_TYPE,
+})
 _STAGE_JOB_TYPES = {
     "chunking": _EMBEDDINGS_CHUNKING_JOB_TYPE,
     "embedding": _EMBEDDINGS_EMBEDDING_JOB_TYPE,
@@ -1140,30 +1144,28 @@ async def _handle_custom_content_job(
     return result
 
 
+def _job_media_id(job_type: str, payload: dict[str, Any]) -> int:
+    media_id = payload.get("media_id")
+    if media_id is None and job_type == _CONTENT_JOB_TYPE:
+        media_id = payload.get("item_id") or payload.get("content_id")
+    if media_id is None:
+        raise EmbeddingsJobError("Missing media_id in job payload", retryable=False)
+    return int(media_id)
+
+
 async def _handle_job(job: dict[str, Any]) -> dict[str, Any]:
     payload = job.get("payload") or {}
     if not isinstance(payload, dict):
         payload = {}
 
     job_type = job.get("job_type")
-    if job_type not in {
-        _CONTENT_JOB_TYPE,
-        _EMBEDDINGS_CHUNKING_JOB_TYPE,
-        _EMBEDDINGS_EMBEDDING_JOB_TYPE,
-        _EMBEDDINGS_STORAGE_JOB_TYPE,
-    }:
+    if job_type not in _HANDLED_JOB_TYPES:
         raise EmbeddingsJobError(
             f"Unsupported embeddings job type: {job_type}",
             retryable=False,
         )
 
-    media_id = payload.get("media_id")
-    if media_id is None and job_type == _CONTENT_JOB_TYPE:
-        media_id = payload.get("item_id") or payload.get("content_id")
-    if media_id is None:
-        raise EmbeddingsJobError("Missing media_id in job payload", retryable=False)
-    media_id = int(media_id)
-
+    media_id = _job_media_id(job_type, payload)
     user_id = _get_user_id(job, payload)
     root_uuid = _root_job_uuid(payload)
 
@@ -1176,132 +1178,134 @@ async def _handle_job(job: dict[str, Any]) -> dict[str, Any]:
     chunk_size = _coerce_int(payload.get("chunk_size"), 1000)
     chunk_overlap = _coerce_int(payload.get("chunk_overlap"), 200)
 
-    try:
-        if job_type == _CONTENT_JOB_TYPE:
-            result = await _handle_content_job(
-                job,
-                payload,
-                media_id=media_id,
-                user_id=user_id,
-                embedding_model=embedding_model,
-                embedding_provider=embedding_provider,
-                chunk_size=chunk_size,
-                chunk_overlap=chunk_overlap,
-                root_uuid=root_uuid,
-            )
-            _update_root_job(root_uuid, status="completed", result=result)
-            if _should_track_media_state(job_type, payload):
-                _mark_media_embeddings_complete(user_id=user_id, media_id=media_id)
-            return result
-
-        if job_type == _EMBEDDINGS_CHUNKING_JOB_TYPE:
-            result, skip = await _handle_chunking_job(
-                job,
-                payload,
-                media_id=media_id,
-                user_id=user_id,
-                chunk_size=chunk_size,
-                chunk_overlap=chunk_overlap,
-                root_uuid=root_uuid,
-            )
-            if skip:
-                payload_result = {
-                    "embedding_count": 0,
-                    "chunks_processed": 0,
-                    "embedding_model": embedding_model,
-                    "embedding_provider": embedding_provider,
-                    "total_chunks": 0,
-                }
-                _update_root_job(root_uuid, status="completed", result=payload_result)
-                if _should_track_media_state(job_type, payload):
-                    _mark_media_embeddings_complete(user_id=user_id, media_id=media_id)
-                return result
-            _enqueue_stage_job(
-                job=job,
-                payload=payload,
-                stage="embedding",
-                media_id=media_id,
-                user_id=user_id,
-                embedding_model=embedding_model,
-                embedding_provider=embedding_provider,
-                chunk_size=chunk_size,
-                chunk_overlap=chunk_overlap,
-                artifacts=result,
-            )
-            return result
-
-        if job_type == _EMBEDDINGS_EMBEDDING_JOB_TYPE:
-            result = await _handle_embedding_job(
-                job,
-                payload,
-                media_id=media_id,
-                user_id=user_id,
-                embedding_model=embedding_model,
-                embedding_provider=embedding_provider,
-                chunk_size=chunk_size,
-                chunk_overlap=chunk_overlap,
-                root_uuid=root_uuid,
-            )
-            _update_root_result(
-                root_uuid,
-                result={
-                    "total_chunks": result.get("total_chunks"),
-                    "embedding_count": result.get("embedding_count"),
-                },
-            )
-            _update_root_progress(root_uuid, progress_percent=66.0, progress_message="embedding completed")
-            _enqueue_stage_job(
-                job=job,
-                payload=payload,
-                stage="storage",
-                media_id=media_id,
-                user_id=user_id,
-                embedding_model=result.get("embedding_model") or embedding_model,
-                embedding_provider=result.get("embedding_provider") or embedding_provider,
-                chunk_size=chunk_size,
-                chunk_overlap=chunk_overlap,
-                artifacts=result,
-            )
-            return result
-
-        if job_type == _EMBEDDINGS_STORAGE_JOB_TYPE:
-            result = await _handle_storage_job(
-                job,
-                payload,
-                media_id=media_id,
-                user_id=user_id,
-                embedding_model=embedding_model,
-                embedding_provider=embedding_provider,
-                root_uuid=root_uuid,
-            )
-            _update_root_job(root_uuid, status="completed", result=result)
-            if _should_track_media_state(job_type, payload):
-                _mark_media_embeddings_complete(user_id=user_id, media_id=media_id)
-            return result
-
-        raise EmbeddingsJobError(
-            f"Unsupported embeddings stage job type: {job_type}",
-            retryable=False,
+    if job_type == _CONTENT_JOB_TYPE:
+        result = await _handle_content_job(
+            job,
+            payload,
+            media_id=media_id,
+            user_id=user_id,
+            embedding_model=embedding_model,
+            embedding_provider=embedding_provider,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+            root_uuid=root_uuid,
         )
-    except EmbeddingsJobError as exc:
-        if not getattr(exc, "retryable", False):
-            _update_root_job(root_uuid, status="failed", error=str(exc))
-            if _should_track_media_state(job_type, payload):
-                _mark_media_embeddings_error_safely(
-                    user_id=user_id,
-                    media_id=media_id,
-                    error_message=str(exc),
-                )
-        raise
-    except Exception as exc:
-        _update_root_job(root_uuid, status="failed", error=str(exc))
+        _update_root_job(root_uuid, status="completed", result=result)
         if _should_track_media_state(job_type, payload):
-            _mark_media_embeddings_error_safely(
-                user_id=user_id,
-                media_id=media_id,
-                error_message=str(exc),
+            _mark_media_embeddings_complete(user_id=user_id, media_id=media_id)
+        return result
+
+    if job_type == _EMBEDDINGS_CHUNKING_JOB_TYPE:
+        result, skip = await _handle_chunking_job(
+            job,
+            payload,
+            media_id=media_id,
+            user_id=user_id,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+            root_uuid=root_uuid,
+        )
+        if skip:
+            payload_result = {
+                "embedding_count": 0,
+                "chunks_processed": 0,
+                "embedding_model": embedding_model,
+                "embedding_provider": embedding_provider,
+                "total_chunks": 0,
+            }
+            _update_root_job(root_uuid, status="completed", result=payload_result)
+            if _should_track_media_state(job_type, payload):
+                _mark_media_embeddings_complete(user_id=user_id, media_id=media_id)
+            return result
+        _enqueue_stage_job(
+            job=job,
+            payload=payload,
+            stage="embedding",
+            media_id=media_id,
+            user_id=user_id,
+            embedding_model=embedding_model,
+            embedding_provider=embedding_provider,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+            artifacts=result,
+        )
+        return result
+
+    if job_type == _EMBEDDINGS_EMBEDDING_JOB_TYPE:
+        result = await _handle_embedding_job(
+            job,
+            payload,
+            media_id=media_id,
+            user_id=user_id,
+            embedding_model=embedding_model,
+            embedding_provider=embedding_provider,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+            root_uuid=root_uuid,
+        )
+        _update_root_result(
+            root_uuid,
+            result={
+                "total_chunks": result.get("total_chunks"),
+                "embedding_count": result.get("embedding_count"),
+            },
+        )
+        _update_root_progress(root_uuid, progress_percent=66.0, progress_message="embedding completed")
+        _enqueue_stage_job(
+            job=job,
+            payload=payload,
+            stage="storage",
+            media_id=media_id,
+            user_id=user_id,
+            embedding_model=result.get("embedding_model") or embedding_model,
+            embedding_provider=result.get("embedding_provider") or embedding_provider,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+            artifacts=result,
+        )
+        return result
+
+    if job_type == _EMBEDDINGS_STORAGE_JOB_TYPE:
+        result = await _handle_storage_job(
+            job,
+            payload,
+            media_id=media_id,
+            user_id=user_id,
+            embedding_model=embedding_model,
+            embedding_provider=embedding_provider,
+            root_uuid=root_uuid,
+        )
+        _update_root_job(root_uuid, status="completed", result=result)
+        if _should_track_media_state(job_type, payload):
+            _mark_media_embeddings_complete(user_id=user_id, media_id=media_id)
+        return result
+
+    raise EmbeddingsJobError(
+        f"Unsupported embeddings stage job type: {job_type}",
+        retryable=False,
+    )
+
+
+def _publish_terminal_failure(job: dict[str, Any], exc: Exception) -> None:
+    """Publish the failure only after Jobs verifies this stage's terminal disposition."""
+    payload = job.get("payload")
+    job_type = job.get("job_type")
+    if not isinstance(payload, dict) or job_type not in _HANDLED_JOB_TYPES:
+        return
+    error = str(exc)
+    _update_root_job(_root_job_uuid(payload), status="failed", error=error)
+    if _should_track_media_state(job_type, payload):
+        try:
+            media_id = _job_media_id(job_type, payload)
+            user_id = _get_user_id(job, payload)
+        except (EmbeddingsJobError, TypeError, ValueError) as resolve_exc:
+            logger.warning(
+                "Skipping media embeddings error update for job {} due to invalid payload identity: {}",
+                job.get("id"),
+                resolve_exc,
             )
-        raise
+            return
+        _mark_media_embeddings_error_safely(user_id=user_id, media_id=media_id, error_message=error)
 
 
 async def main() -> None:
@@ -1332,7 +1336,7 @@ async def main() -> None:
         await _enter_override_store(stack, standalone_llm_provider_overrides())
         sdk = WorkerSDK(_jobs_manager(), cfg)
         logger.info(f"Embeddings Jobs worker starting (queue={queue}, worker_id={worker_id})")
-        await sdk.run(handler=_handle_job)
+        await sdk.run(handler=_handle_job, on_failed=partial(asyncio.to_thread, _publish_terminal_failure))
 
 
 if __name__ == "__main__":

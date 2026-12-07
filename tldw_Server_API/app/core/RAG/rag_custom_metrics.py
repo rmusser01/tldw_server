@@ -7,6 +7,7 @@ tailored for production use cases and business requirements.
 
 import asyncio
 import os
+import re
 import statistics
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -19,13 +20,13 @@ from sklearn.metrics.pairwise import cosine_similarity
 # Safe import of embeddings helpers to avoid heavy deps during app import
 try:
     from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import (
-        create_embedding,
+        create_embeddings_batch,
         get_embedding_config,
     )
     _RAG_METRICS_EMBEDDINGS_AVAILABLE = True
 except Exception:
     _RAG_METRICS_EMBEDDINGS_AVAILABLE = False
-    def create_embedding(*args, **kwargs):  # type: ignore[misc]
+    def create_embeddings_batch(*args, **kwargs):  # type: ignore[misc]
         raise RuntimeError("Embeddings backend unavailable; install required dependencies")
     def get_embedding_config():  # type: ignore[misc]
         return {"embedding_config": {"default_model_id": ""}}
@@ -89,31 +90,31 @@ class RAGCustomMetrics:
 
         Measures whether all aspects of the query are addressed by retrieved content.
         """
-        # Extract key concepts from query
+        # Use spaces for token boundaries and newlines for document boundaries.
+        context_text = "\n".join(
+            " " + " ".join(re.findall(r"\w+", context.casefold())) + " " for context in retrieved_contexts
+        )
+
+        def covered(concept: str) -> bool:
+            phrase = " ".join(re.findall(r"\w+", concept.casefold()))
+            return bool(phrase) and f" {phrase} " in context_text
+
         query_concepts = await self._extract_concepts(query)
+        covered_concepts = [concept for concept in query_concepts if covered(concept)]
+        coverage_score = len(covered_concepts) / len(query_concepts) if query_concepts else 0.0
 
-        # Check coverage in retrieved contexts
-        covered_concepts = set()
-        context_text = " ".join(retrieved_contexts)
-
-        for concept in query_concepts:
-            if concept.lower() in context_text.lower():
-                covered_concepts.add(concept)
-
-        coverage_score = len(covered_concepts) / len(query_concepts) if query_concepts else 0
-
-        # Additional check with reference answer if provided
         confidence = 0.8
         if reference_answer:
             ref_concepts = await self._extract_concepts(reference_answer)
-            ref_coverage = len(covered_concepts.intersection(ref_concepts)) / len(ref_concepts) if ref_concepts else 0
+            ref_coverage = sum(covered(concept) for concept in ref_concepts) / len(ref_concepts) if ref_concepts else 0.0
             coverage_score = (coverage_score + ref_coverage) / 2
             confidence = 0.9
 
         suggestions = []
         if coverage_score < 0.7:
-            uncovered = set(query_concepts) - covered_concepts
-            suggestions.append(f"Missing coverage for: {', '.join(uncovered)}")
+            uncovered = [concept for concept in query_concepts if concept not in covered_concepts]
+            if uncovered:
+                suggestions.append(f"Missing coverage for: {', '.join(uncovered)}")
             suggestions.append("Consider expanding search parameters or databases")
 
         return CustomMetricResult(
@@ -122,7 +123,7 @@ class RAGCustomMetrics:
             confidence=confidence,
             details={
                 "query_concepts": query_concepts,
-                "covered_concepts": list(covered_concepts),
+                "covered_concepts": covered_concepts,
                 "coverage_percentage": coverage_score * 100
             },
             suggestions=suggestions
@@ -146,27 +147,14 @@ class RAGCustomMetrics:
                 details={"reason": "No contexts retrieved"}
             )
 
-        # Calculate pairwise similarities
-        embeddings = []
-        # Offload embedding calls to a thread so callers can timebox with asyncio.wait_for
-        for context in retrieved_contexts[:10]:  # Limit for performance
-            embedding = await asyncio.to_thread(create_embedding, context, self.embedding_config)
-            embeddings.append(embedding)
-
-        # Convert to numpy array
-        embeddings_array = np.array(embeddings)
-
-        # Calculate diversity as inverse of average similarity
-        similarities = []
-        for i in range(len(embeddings)):
-            for j in range(i + 1, len(embeddings)):
-                sim = cosine_similarity(
-                    embeddings_array[i:i+1],
-                    embeddings_array[j:j+1]
-                )[0][0]
-                similarities.append(sim)
-
-        avg_similarity = np.mean(similarities) if similarities else 0
+        sample = retrieved_contexts[:10]
+        embeddings = await asyncio.to_thread(create_embeddings_batch, sample, self.embedding_config)
+        if len(embeddings) != len(sample):
+            raise ValueError("Embedding batch size does not match the number of sampled contexts.")
+        # sklearn handles zero-norm vectors consistently with pairwise cosine calls.
+        matrix = cosine_similarity(embeddings)
+        pairs = matrix[np.triu_indices(len(sample), k=1)]
+        avg_similarity = float(pairs.mean()) if pairs.size else 0.0
         diversity_score = 1 - avg_similarity
 
         # Source diversity bonus
@@ -347,21 +335,18 @@ class RAGCustomMetrics:
         )
 
     async def _extract_concepts(self, text: str) -> list[str]:
-        """Extract key concepts from text."""
-        # Simple implementation - extract noun phrases and important words
-        # In production, use NLP libraries like spaCy
-        import re
+        """Return the first ten distinct content words in reading order."""
 
         # Remove common words
         stop_words = {'the', 'a', 'an', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for',
                      'of', 'with', 'by', 'from', 'as', 'is', 'was', 'are', 'were'}
 
         # Extract words
-        words = re.findall(r'\b\w+\b', text.lower())
+        words = re.findall(r'\b\w+\b', text.casefold())
         concepts = [w for w in words if w not in stop_words and len(w) > 3]
 
         # Return unique concepts
-        return list(set(concepts))[:10]  # Limit to top 10
+        return list(dict.fromkeys(concepts))[:10]  # Limit to top 10
 
     def aggregate_metrics(self, metrics: dict[str, CustomMetricResult]) -> dict[str, Any]:
         """

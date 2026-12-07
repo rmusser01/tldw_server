@@ -501,7 +501,7 @@ def test_read_log_file_failure_log_is_sanitized(monkeypatch: pytest.MonkeyPatch)
         def exists(self) -> bool:
             return True
 
-        def read_text(self, encoding: str) -> str:
+        def open(self, mode: str):
             raise OSError("system log read failed at /private/system_logs.jsonl")
 
     @contextmanager
@@ -515,7 +515,11 @@ def test_read_log_file_failure_log_is_sanitized(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(log_buffer, "_LOG_FILE_PATH", FailingLogPath())
     monkeypatch.setattr(log_buffer, "_log_file_lock", _noop_lock)
 
-    entries = log_buffer._read_log_file_entries()
+    monkeypatch.setattr(log_buffer, "ensure_system_log_buffer", lambda: None)
+    with log_buffer._BUFFER_LOCK:
+        log_buffer._BUFFER.clear()
+    entries, total = log_buffer.query_system_logs()
+    assert total == 0
 
     joined = "\n".join(capture.messages)
     assert entries == []

@@ -69,7 +69,7 @@ Notes:
 - Intra-doc semantic search:
   - `agentic_enable_semantic_within` (bool, default true)
   - `agentic_use_provider_embeddings_within` (bool, default false)
-  - `agentic_provider_embedding_model_id` (optional)
+  - `agentic_provider_embedding_model_id` (optional; defaults to the `[Embeddings]` `embedding_provider:embedding_model`. An override must name that model or one of the built-in Hugging Face models; any other id falls back to hashed vectors)
   - Effect: embeds paragraphs with hashed vectors (default) or configured provider; caches per document version.
 
 - Structural anchors (headings/TOC):

@@ -15,8 +15,10 @@ from tldw_Server_API.app.core.exceptions import (
     NetworkError,
     RetryExhaustedError,
     StreamingProtocolError,
+    ThirdPartyHTTPStatusError,
 )
 from tldw_Server_API.app.core.http_client import fetch, fetch_json
+from tldw_Server_API.app.core.Third_Party._http_helpers import fetch_json_checked
 
 RECORDS_URL = "https://zenodo.org/api/records"
 OAI_BASE = "https://zenodo.org/oai2d"
@@ -87,6 +89,23 @@ def _normalize_record(rec: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _unpack_hits(data: Any) -> tuple[list[dict[str, Any]], int]:
+    """Read an Elasticsearch hits envelope or the older list of records."""
+    hits = data.get("hits") if isinstance(data, dict) else data
+    total = None
+    if isinstance(hits, dict):
+        if "total" in hits:
+            total = hits["total"]
+            if isinstance(total, dict):
+                total = total.get("value")
+            if type(total) is not int or total < 0:
+                raise ValueError("Invalid Zenodo hit count")
+        hits = hits.get("hits")
+    if not isinstance(hits, list) or any(not isinstance(hit, dict) for hit in hits):
+        raise ValueError("Invalid Zenodo hits")
+    return hits, len(hits) if total is None else total
+
+
 def search_records(
     q: str | None,
     page: int,
@@ -108,21 +127,11 @@ def search_records(
             params["subtype"] = subtype
         if communities:
             params["communities"] = communities
-        data = fetch_json(method="GET", url=RECORDS_URL, params=params, timeout=20)
-        # Zenodo may return plain list or hits dict depending on version
-        hits_block = data.get("hits") if isinstance(data, dict) else None
-        if hits_block and isinstance(hits_block, dict):
-            hits = hits_block.get("hits") or []
-            total = int((hits_block.get("total") or {}).get("value") or hits_block.get("total") or len(hits))
-        elif isinstance(data, list):
-            hits = data
-            total = len(hits)
-        else:
-            # Fallback: assume top-level has 'hits'
-            hits = data.get("hits", []) if isinstance(data, dict) else []
-            total = len(hits)
-        items = [_normalize_record(h) for h in hits if isinstance(h, dict)]
-        return items, total, None
+        data = fetch_json_checked(method="GET", url=RECORDS_URL, params=params, timeout=20)
+        hits, total = _unpack_hits(data)
+        return [_normalize_record(hit) for hit in hits], total, None
+    except ThirdPartyHTTPStatusError as exc:
+        return None, 0, f"Zenodo HTTP Error: {exc.status_code}"
     except TimeoutError:
         return None, 0, "Zenodo request timed out."
     except _ZENODO_REQUEST_EXCEPTIONS:
@@ -131,8 +140,12 @@ def search_records(
 
 def get_record_by_id(record_id: str) -> tuple[dict[str, Any] | None, str | None]:
     try:
-        data = fetch_json(method="GET", url=f"{RECORDS_URL}/{record_id}", timeout=20)
+        data = fetch_json_checked(method="GET", url=f"{RECORDS_URL}/{record_id}", timeout=20)
         return _normalize_record(data), None
+    except ThirdPartyHTTPStatusError as exc:
+        if exc.status_code == 404:
+            return None, None
+        return None, f"Zenodo HTTP Error: {exc.status_code}"
     except TimeoutError:
         return None, "Zenodo record request timed out."
     except _ZENODO_REQUEST_EXCEPTIONS:
@@ -143,16 +156,11 @@ def get_record_by_doi(doi: str) -> tuple[dict[str, Any] | None, str | None]:
     try:
         # Search by DOI string
         params = {"q": doi, "size": 1}
-        data = fetch_json(method="GET", url=RECORDS_URL, params=params, timeout=20)
-        hits_block = data.get("hits") if isinstance(data, dict) else None
-        items = []
-        if hits_block and isinstance(hits_block, dict):
-            items = hits_block.get("hits") or []
-        elif isinstance(data, list):
-            items = data
-        if items:
-            return _normalize_record(items[0]), None
-        return None, None
+        data = fetch_json_checked(method="GET", url=RECORDS_URL, params=params, timeout=20)
+        items, _ = _unpack_hits(data)
+        return (_normalize_record(items[0]) if items else None), None
+    except ThirdPartyHTTPStatusError as exc:
+        return None, f"Zenodo HTTP Error: {exc.status_code}"
     except TimeoutError:
         return None, "Zenodo DOI request timed out."
     except _ZENODO_REQUEST_EXCEPTIONS:

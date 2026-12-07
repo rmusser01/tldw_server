@@ -1995,6 +1995,7 @@ export type ApiPath =
   | "/api/v1/watchlists/outputs/{output_id}/download"
   | "/api/v1/watchlists/outputs/{output_id}/evidence"
   | "/api/v1/watchlists/outputs/{output_id}/readiness"
+  | "/api/v1/watchlists/overview"
   | "/api/v1/watchlists/runs"
   | "/api/v1/watchlists/runs/export.csv"
   | "/api/v1/watchlists/runs/{run_id}"

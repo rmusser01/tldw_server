@@ -1526,7 +1526,8 @@ class SessionManager:
                 except_session_id=except_session_id,
             )
         except _SESSION_MANAGER_NONCRITICAL_EXCEPTIONS as bl_error:
-            logger.bind(exception_type=type(bl_error).__name__).warning(
+            # The session rows above are the authority: a refused session stays refused without its blacklist entry.
+            logger.bind(exception_type=type(bl_error).__name__).error(
                 "Failed to blacklist tokens for authenticated user"
             )
 

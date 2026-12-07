@@ -2745,6 +2745,8 @@
     "answerAll": "Please answer all questions before submitting.",
     "submitError": "Failed to submit quiz",
     "scoreSummary": "Score: {{score}} / {{total}} ({{percent}}%)",
+    "attemptPassed": "Passed",
+    "attemptFailed": "Failed",
     "correct": "Correct",
     "incorrect": "Incorrect",
     "yourAnswer": "Your answer",

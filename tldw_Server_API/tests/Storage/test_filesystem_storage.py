@@ -13,6 +13,7 @@ import asyncio
 import tempfile
 from io import BytesIO
 from pathlib import Path, PureWindowsPath
+from threading import Event
 
 import pytest
 
@@ -128,6 +129,37 @@ class TestFileSystemStorageBasic:
             assert leftovers == []
 
         asyncio.run(_test())
+
+
+@pytest.mark.asyncio
+async def test_cancelled_streamed_write_releases_its_temp_file(storage_backend):
+    """Cancellation between chunks keeps the previously published key intact."""
+    entered, release = Event(), Event()
+
+    class Source:
+        first = True
+
+        def read(self, _size):
+            if self.first:
+                self.first = False
+                return b"partial"
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError("reader did not resume")
+            return b""
+
+    key = await storage_backend.store("owner", 1, "original.bin", b"old")
+    writer = asyncio.create_task(storage_backend.store("owner", 1, "original.bin", Source()))
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)  # nosec B101
+        writer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await writer
+    finally:
+        release.set()
+    original = storage_backend.get_full_path(key)
+    assert original.read_bytes() == b"old"  # nosec B101
+    assert list(original.parent.iterdir()) == [original]  # nosec B101
 
 
 class TestFileSystemStoragePathSecurity:
