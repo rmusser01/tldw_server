@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -75,7 +76,8 @@ class _PdfStorageBackend:
         return 128
 
     async def retrieve(self, storage_path: str):
-        return object()
+        self.handle = BytesIO(b"a test PDF")
+        return self.handle
 
 
 class _LargePdfStorageBackend:
@@ -444,7 +446,8 @@ async def test_extract_pdf_outline_nodes_sanitizes_extraction_failure_log(monkey
     fake_logger = MagicMock()
     monkeypatch.setattr(navigation_mod, "logger", fake_logger)
     monkeypatch.setattr(navigation_mod, "_check_pymupdf_available", lambda: True)
-    monkeypatch.setattr("tldw_Server_API.app.core.Storage.get_storage_backend", lambda: _PdfStorageBackend())
+    storage = _PdfStorageBackend()
+    monkeypatch.setattr("tldw_Server_API.app.core.Storage.get_storage_backend", lambda: storage)
 
     def _raise_pdf_outline_error(_pdf_file):
         raise RuntimeError("navigation pdf parser exploded")
@@ -458,4 +461,5 @@ async def test_extract_pdf_outline_nodes_sanitizes_extraction_failure_log(monkey
     )
 
     assert result == []
+    assert storage.handle.closed  # nosec B101 - the fallback must release the retrieved PDF.
     fake_logger.warning.assert_called_once_with("Navigation source pdf_outline extraction failed")

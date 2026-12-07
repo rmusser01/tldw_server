@@ -291,10 +291,11 @@ jm.fail_job(job["id"], error="boom", retryable=True, worker_id=worker_id, lease_
 
 ## Idempotency Scoping
 
-- Idempotency is enforced per (domain, queue, job_type, idempotency_key).
-  - Submitting a duplicate job with the same idempotency key and the same group returns the original row.
-  - Reusing the same key in a different queue, job type, or domain creates a distinct job.
-  - Postgres uses a composite unique index; SQLite mirrors this with a partial unique index (idempotency_key IS NOT NULL).
+An idempotency key identifies one job for a given owner, domain, queue and job type. Two owners can use the same key for the same work independently. System jobs submitted without an owner have their own scope.
+
+Retrying an accepted submission in the same scope returns the original job ID, request ID and trace ID, even when the owner has since reached an admission limit. A new key creates new work and is subject to the configured limits. SQLite and PostgreSQL enforce the same uniqueness rules.
+
+When upgrading a deployment with multiple Jobs writers, stop the old writers, run schema initialization with the new version, then start the updated writers. Older versions look up the key across owners and expect the previous global index. Sites using `JOBS_PG_SKIP_SCHEMA_INIT=true` must apply the migration with their schema-owner login before restarting the runtime processes.
 
 ## Status Guardrails
 
@@ -568,6 +569,9 @@ jm.fail_job(job["id"], error="boom", retryable=True, worker_id=worker_id, lease_
   - `JOBS_WEBHOOKS_SECRET_KEYS=primary,oldkey` (rotating; first key used to sign)
   - `JOBS_WEBHOOKS_INTERVAL_SEC` (default 1.0), `JOBS_WEBHOOKS_TIMEOUT_SEC` (default 5)
   - `JOBS_WEBHOOKS_CURSOR_PATH` (optional): path to persist the last delivered outbox id across restarts
+- Each worker sends events in ID order and atomically writes its cursor after each 2xx response. An interrupted handoff or checkpoint can replay the same event, so receivers should deduplicate by `X-Jobs-Event-Id`.
+- A transport failure, HTTP 408, 425, 429, or a 5xx response gets up to four total attempts. The delay starts at the polling interval (at least 0.01 seconds), doubles on each retry, and caps at 30 seconds. Redirects and other non-2xx responses stop the worker immediately.
+- An exhausted delivery or a cursor write failure stops the worker before the next event. The log identifies the blocked event. Resolve the receiver or cursor storage problem and restart with the same cursor path. A nonzero `JOBS_WEBHOOKS_AFTER_ID` overrides the saved cursor at startup. The JSON body stays the same on replay, and each attempt signs its current UTC timestamp.
 - Headers sent:
   - `X-Jobs-Event`: `job.completed` | `job.failed`
   - `X-Jobs-Event-Id`: outbox id (monotonic cursor)

@@ -10,10 +10,15 @@ import { SOURCE_STATUS_BADGE, getSourceStatusVisual, isSourcePaused } from "./so
 interface SourceHealthSummaryProps {
   source: WatchlistSource
   onResume: (source: WatchlistSource) => void
+  onEdit?: (source: WatchlistSource) => void
 }
 
 /** What a feed's checks have been doing, and how to restart a paused one. */
-export const SourceHealthSummary: React.FC<SourceHealthSummaryProps> = ({ source, onResume }) => {
+export const SourceHealthSummary: React.FC<SourceHealthSummaryProps> = ({
+  source,
+  onResume,
+  onEdit
+}) => {
   const { t } = useTranslation(["watchlists"])
   const visual = getSourceStatusVisual(source.status, source.active, t)
   const paused = isSourcePaused(source)
@@ -49,10 +54,19 @@ export const SourceHealthSummary: React.FC<SourceHealthSummaryProps> = ({ source
           </React.Fragment>
         ))}
       </dl>
-      {paused && (
-        <Button type="primary" onClick={() => onResume(source)}>
-          {t("watchlists:sources.resume", "Resume feed")}
-        </Button>
+      {(paused || onEdit) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {paused && (
+            <Button type="primary" onClick={() => onResume(source)}>
+              {t("watchlists:sources.resume", "Resume feed")}
+            </Button>
+          )}
+          {onEdit && (
+            <Button onClick={() => onEdit(source)}>
+              {t("watchlists:runs.sources.edit", "Edit feed")}
+            </Button>
+          )}
+        </div>
       )}
     </section>
   )

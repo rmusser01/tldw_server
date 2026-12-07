@@ -484,11 +484,6 @@
     "params": 8,
     "reason": null
   },
-  "tldw_Server_API.app.core.Evaluations.embeddings_abtest_service:build_collections_vector_only": {
-    "lines": 303,
-    "params": 6,
-    "reason": null
-  },
   "tldw_Server_API.app.core.Evaluations.eval_runner:EvaluationRunner._execute_rag_pipeline_run": {
     "lines": 460,
     "params": 6,

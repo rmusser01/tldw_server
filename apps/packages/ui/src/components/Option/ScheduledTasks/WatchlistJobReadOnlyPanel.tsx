@@ -1,5 +1,6 @@
 import React from "react"
 import { Button, Card, Descriptions, Typography } from "antd"
+import { useNavigate } from "react-router-dom"
 import { Badge as DesignSystemBadge } from "@/components/ui/primitives"
 import type { ScheduledTask } from "@/services/scheduled-tasks-control-plane"
 import {
@@ -13,10 +14,19 @@ type WatchlistJobReadOnlyPanelProps = {
   onOpenManageUrl: (task: ScheduledTask) => void
 }
 
+const useSafeNavigate = () => {
+  try {
+    return useNavigate()
+  } catch {
+    return null
+  }
+}
+
 export const WatchlistJobReadOnlyPanel: React.FC<WatchlistJobReadOnlyPanelProps> = ({
   task,
   onOpenManageUrl
 }) => {
+  const navigate = useSafeNavigate()
   const manageUrl = buildWatchlistTaskLinks(task).settingsUrl ?? "/watchlists?tab=jobs"
   const productStatus = getScheduledTaskProductStatus(task)
 
@@ -37,7 +47,23 @@ export const WatchlistJobReadOnlyPanel: React.FC<WatchlistJobReadOnlyPanelProps>
             </DesignSystemBadge>
           </Descriptions.Item>
         </Descriptions>
-        <Button href={manageUrl} onClick={() => onOpenManageUrl(task)}>
+        <Button
+          href={manageUrl}
+          onClick={(event) => {
+            onOpenManageUrl(task)
+            if (
+              navigate &&
+              !event.metaKey &&
+              !event.ctrlKey &&
+              !event.shiftKey &&
+              !event.altKey &&
+              event.button === 0
+            ) {
+              event.preventDefault()
+              navigate(manageUrl)
+            }
+          }}
+        >
           Manage in Watchlists
         </Button>
       </div>
