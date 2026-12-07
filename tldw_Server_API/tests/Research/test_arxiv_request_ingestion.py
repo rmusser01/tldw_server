@@ -216,7 +216,7 @@ def test_failed_attempt_still_paces_the_next_start(tmp_path, monkeypatch):
 async def test_unusable_atom_entry_keeps_pdf_fallback(monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import paper_search
 
-    monkeypatch.setattr(Arxiv, "fetch_arxiv_xml", lambda _paper: "<feed/>")
+    monkeypatch.setattr(Arxiv, "_fetch_arxiv_xml", lambda _paper, **_: "<feed/>")
 
     def malformed(_xml):
         raise KeyError("missing entry field")

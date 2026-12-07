@@ -56,6 +56,53 @@ def _make_wav_base64():
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
+@pytest.mark.parametrize("key", ["tokens", "codes", "ids"])
+def test_encode_accepts_array_under_each_adapter_key(client, monkeypatch, key):
+    values = np.array([0, 5, 9], dtype=np.int32)
+    result = {"tokens": None, key: values, "frame_rate": 0, "tps": 12}
+    monkeypatch.setattr(_FakeTokenizer, "encode", lambda *_args, **_kwargs: result)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Audio.tokenizer_service._load_qwen3_tokenizer",
+        lambda *_: _FakeTokenizer(),
+    )
+    response = client.post(
+        "/api/v1/audio/tokenizer/encode",
+        json={"audio_base64": _make_wav_base64()},
+        headers={"X-API-KEY": os.environ["SINGLE_USER_API_KEY"]},
+    )
+    assert response.status_code == 200, response.text  # nosec B101
+    assert response.json()["tokens"] == values.tolist()  # nosec B101
+    assert response.json()["frame_rate"] == 0  # nosec B101
+
+
+@pytest.mark.parametrize(
+    ("key", "values"),
+    [(key, [-32768, 0, 1000, 32767]) for key in ("audio", "samples", "pcm")] + [("audio", [])],
+)
+@pytest.mark.parametrize("fmt", ["pcm", "wav"])
+def test_decode_returns_array_samples_under_each_adapter_key(client, monkeypatch, key, values, fmt):
+    samples = np.asarray(values, dtype=np.int16)
+    result = {"audio": None, "pcm": [0.5], key: samples, "sample_rate": 16000}
+    monkeypatch.setattr(_FakeTokenizer, "decode", lambda *_: result)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Audio.tokenizer_service._load_qwen3_tokenizer",
+        lambda *_: _FakeTokenizer(),
+    )
+    response = client.post(
+        "/api/v1/audio/tokenizer/decode",
+        json={"tokens": [1], "response_format": fmt},
+        headers={"X-API-KEY": os.environ["SINGLE_USER_API_KEY"]},
+    )
+    assert response.status_code == 200, response.text  # nosec B101
+    assert response.headers["X-Audio-Sample-Rate"] == "16000"  # nosec B101
+    if fmt == "wav":
+        actual, rate = sf.read(io.BytesIO(response.content), dtype="int16")
+        assert rate == 16000  # nosec B101
+    else:
+        actual = np.frombuffer(response.content, dtype=np.int16)
+    np.testing.assert_array_equal(actual, samples)
+
+
 def test_tokenizer_encode_decode_round_trip(client, monkeypatch):
     monkeypatch.setattr("tldw_Server_API.app.core.Audio.tokenizer_service._load_qwen3_tokenizer", lambda *_: _FakeTokenizer())
 
