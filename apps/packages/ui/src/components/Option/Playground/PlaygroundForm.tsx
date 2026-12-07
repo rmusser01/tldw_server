@@ -145,9 +145,9 @@ import {
   shouldProbeVoiceConversationAudioHealth,
 } from "@/services/tldw/voice-conversation";
 import {
-  buildWatchlistChatHint,
-  normalizeWatchlistChatHandoffPayload,
-} from "@/services/tldw/watchlist-chat-handoff";
+  WatchlistChatHandoffBanner,
+  useWatchlistChatHandoff,
+} from "./WatchlistChatHandoffBanner";
 import { saveActorSettingsForChat } from "@/services/actor-settings";
 import {
   shouldEnableOptionalResource,
@@ -3689,32 +3689,18 @@ export const PlaygroundForm = ({
     cleanMediaHandoffRoute();
   };
 
-  const applyDiscussWatchlistPayload = React.useCallback(
-    (rawPayload: unknown, options?: { clearAfterUse?: boolean }) => {
-      const payload = normalizeWatchlistChatHandoffPayload(rawPayload);
-      if (!payload) {
-        if (options?.clearAfterUse) {
-          void clearSetting(DISCUSS_WATCHLIST_PROMPT_SETTING);
-        }
-        return;
-      }
-      if (options?.clearAfterUse) {
-        void clearSetting(DISCUSS_WATCHLIST_PROMPT_SETTING);
-      }
-      setChatMode("normal");
-      setRagMediaIds(null);
-      const hint = buildWatchlistChatHint(payload);
-      if (!hint) return;
-      const existingDraft = String(form.values.message || "");
-      const mergedDraft =
-        existingDraft.trim().length > 0
-          ? `${existingDraft.replace(/\s+$/, "")}\n\n${hint}`
-          : hint;
-      setMessageValue(mergedDraft, { collapseLarge: true, forceCollapse: true });
-      textAreaFocus();
-    },
-    [form.values.message, setChatMode, setMessageValue, setRagMediaIds, textAreaFocus],
-  );
+  const {
+    watchlistHandoffContext,
+    dismissWatchlistHandoff,
+    applyDiscussWatchlistPayload,
+  } = useWatchlistChatHandoff({
+    currentMessage: String(form.values.message || ""),
+    setChatMode,
+    setRagMediaIds,
+    setFileRetrievalEnabled,
+    setMessageValue,
+    textAreaFocus,
+  });
 
   // Seed composer when a watchlist item requests discussion
   React.useEffect(() => {
@@ -3722,7 +3708,7 @@ export const PlaygroundForm = ({
     void (async () => {
       const payload = await getSetting(DISCUSS_WATCHLIST_PROMPT_SETTING);
       if (cancelled || !payload) return;
-      applyDiscussWatchlistPayload(payload, { clearAfterUse: true });
+      applyDiscussWatchlistPayload(payload);
     })();
     return () => {
       cancelled = true;
@@ -6303,6 +6289,11 @@ export const PlaygroundForm = ({
               <QuickPromptInsertionReview form={form} ready={draftReady} destinationKey={handoffDestinationKey}
                 captureGuard={captureHandoffGuard} textareaRef={textareaRef}
                 setMessageValue={(value) => restoreMessageValue(value, { wasExpanded: true })} />
+              <WatchlistChatHandoffBanner
+                context={watchlistHandoffContext}
+                onReturn={(returnPath) => navigate(returnPath)}
+                onDismiss={dismissWatchlistHandoff}
+              />
               {mediaHandoffConflict ? (
                 <div role="status" aria-label={t("mediaHandoff.conflictLabel", "Media handoff conflict")} className="mb-2 rounded-md border border-border bg-surface2 px-3 py-2 text-xs text-text">
                   <p>{t("mediaHandoff.conflict", "Your composer already has a draft. Insert the media source, replace your draft, or cancel the import.")}</p>

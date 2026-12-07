@@ -38,7 +38,7 @@ from fastapi import (
 # ---------------------------------------------------------------------------
 # Imports
 # ---------------------------------------------------------------------------
-from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
+import tldw_Server_API.app.api.v1.API_Deps.DB_Deps as _db_deps
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     TokenScopeGuard,
@@ -58,8 +58,8 @@ from tldw_Server_API.app.api.v1.schemas.history_selection_schemas import (
 from tldw_Server_API.app.api.v1.utils.media_analysis import (
     media_source_sha256,
     prepare_analysis_text,
-    read_saved_media_text,
 )
+import tldw_Server_API.app.api.v1.utils.media_analysis as _media_analysis
 from tldw_Server_API.app.core.Chat.history_selection import HistorySelectionError
 from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import (
     apply_llm_provider_overrides_to_listing,
@@ -166,7 +166,6 @@ from tldw_Server_API.app.core.Chat.chat_service import (
     estimate_tokens_from_json,  # noqa: F401 - read by tests and the completion modules
     execute_streaming_call,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
     perform_chat_api_call,
-    resolve_model_context_window,
     resolve_provider_and_model,
     resolve_provider_api_key,  # noqa: F401 - read through _CHAT_COMPLETION_DEPS
 )
@@ -211,9 +210,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.DB_Management.transaction_utils import (
-    db_transaction,
-)
+from tldw_Server_API.app.core.DB_Management.transaction_utils import sync_db_transaction
 from tldw_Server_API.app.core.exceptions import (
     LLMPolicyRefusal,
     LLMQuotaExceededError,
@@ -2809,16 +2806,16 @@ async def _prepare_saved_media_analysis(state: _call_state.ChatCompletionCall) -
         if default_model:
             state.selected_model = default_model
             state.request_data.model = default_model
-    async with asynccontextmanager(get_media_db_for_user)(state.request, state.current_user) as media_db:
+    async with asynccontextmanager(_db_deps.get_media_db_for_user)(state.request, state.current_user) as media_db:
         text = await asyncio.to_thread(
-            read_saved_media_text, media_db, state.media_analysis_id, owner_user_id=state.current_user.id,
+            _media_analysis.read_saved_media_text, media_db, state.media_analysis_id, owner_user_id=state.current_user.id,
         )
     message.content = prepare_analysis_text(message.content, text)
     state.analyzed_source_sha256 = media_source_sha256(text)
     state.request_json = json.dumps(state.request_data.model_dump(), ensure_ascii=False)
     media_estimated_tokens = estimate_tokens_from_json(state.request_json)
     state._estimated_request_tokens = media_estimated_tokens
-    context_window = resolve_model_context_window(state.selected_provider, state.selected_model)
+    context_window = _chat_service.resolve_model_context_window(state.selected_provider, state.selected_model)
     completion_cap = state.request_data.max_completion_tokens or state.request_data.max_tokens or 0
     if isinstance(context_window, int) and context_window > 0 and (
         media_estimated_tokens + completion_cap > context_window
@@ -3790,12 +3787,13 @@ class SharedConversationResolveResponse(BaseModel):
         Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="chat.knowledge.save")),
     ],
 )
-async def save_chat_knowledge(
+def save_chat_knowledge(
     payload: KnowledgeSaveRequest,
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
-):
+) -> KnowledgeSaveResponse:
     """Persist a snippet from a conversation into Notes (and optional Flashcard)."""
+    # Sync route runs the snippet and optional flashcard DB work on one request-scoped worker.
     try:
         scope = _resolve_conversation_scope(payload.scope_type, payload.workspace_id)
         conversation = _verify_conversation_ownership(
@@ -3839,9 +3837,8 @@ async def save_chat_knowledge(
                 raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
         export_status = "not_requested"
-        export_job_id: str | None = None
         if payload.export_to != "none":
-            export_status = "queued" if _chat_connectors_enabled() else "skipped_disabled"
+            export_status = "unavailable" if _chat_connectors_enabled() else "skipped_disabled"
 
         conv_title = conversation.get("title") or f"Conversation {payload.conversation_id}"
         safe_title = conv_title[:200]
@@ -3889,7 +3886,7 @@ async def save_chat_knowledge(
                 )
         else:
             # Preserve the pre-Sync transaction contract when the dataset is inactive.
-            async with db_transaction(db):
+            with sync_db_transaction(db):
                 note_id = db.add_note(
                     title=note_title,
                     content=payload.snippet,
@@ -3898,6 +3895,7 @@ async def save_chat_knowledge(
                 )
 
                 if payload.tags:
+                    failed_tags = 0
                     for tag in payload.tags:
                         try:
                             kw = db.get_keyword_by_text(tag)
@@ -3906,8 +3904,10 @@ async def save_chat_knowledge(
                                 kw = db.get_keyword_by_id(kw_id) if kw_id is not None else None
                             if kw and kw.get("id") is not None and note_id is not None:
                                 db.link_note_to_keyword(note_id, int(kw["id"]))
-                        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as kw_err:
-                            logger.warning(f"Keyword attach failed for '{tag}' on note {note_id}: {kw_err}")
+                        except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+                            failed_tags += 1
+                    if failed_tags:
+                        logger.warning("Could not attach {} chat knowledge tags", failed_tags)
 
                 if payload.make_flashcard:
                     flashcard_id = db.flashcard_store.add_flashcard(
@@ -3929,15 +3929,14 @@ async def save_chat_knowledge(
             conversation_id=payload.conversation_id,
             message_id=payload.message_id,
             export_status=export_status,
-            export_job_id=export_job_id,
         )
     except HTTPException:
         raise
     except NOTES_SYNC_EXCEPTIONS as exc:
         raise notes_sync_http_error(exc) from exc
     except _CHAT_ENDPOINT_NONCRITICAL_EXCEPTIONS as exc:
-        logger.error(f"Failed to save chat knowledge snippet: {exc}", exc_info=True)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to save snippet") from exc
+        logger.error("Failed to save chat knowledge snippet ({})", type(exc).__name__)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to save snippet") from None
 
 
 @router.get(

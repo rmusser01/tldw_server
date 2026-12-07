@@ -55,7 +55,7 @@ An independent HCI/UX and Chatbook Console parity audit of `/chat` (2026-12-04) 
 ## Follow-up
 
 - Consolidated Horizon 0 + Horizon 1 Design Spec: `Docs/Design/2026-12-04-chat-workbench-horizon-0-1-design.md` (`TASK-15990`)
-- Horizon 0A (Offline shell & `WebLayout` stability): `TASK-15991`
+- Horizon 0A (Offline shell & `WebLayout` stability): `TASK-16075`
 - Horizon 0B (AntD v6 dark portals, semantic Tailwind tokens & WCAG AA contrast): `TASK-15992`
 - Horizon 0C (`1024px`/mobile layout safety, touch targets, keyboard & ARIA): `TASK-15993`
 - Horizon 0D (`Casual / Pro` retirement on `/chat`, composer consolidation, state honesty & `ArtifactsPanel`): `TASK-15994`
