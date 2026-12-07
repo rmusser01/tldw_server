@@ -16,6 +16,7 @@ from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseLockError
 from tldw_Server_API.app.core.AuthNZ.migrations import ensure_authnz_tables
 from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
+from tldw_Server_API.tests.AuthNZ_SQLite._second_connection_guard import holds_write_transaction
 
 pytest_plugins = ["pytester"]
 
@@ -43,7 +44,9 @@ async def test_guard_records_the_three_forms(sqlite_pool, second_connection_writ
     """Each form waits out the busy timeout and fails, and each is recorded; the holder's own work is not."""
     pool = sqlite_pool
     await pool.execute(_delete("no-transaction-held"))
+    assert holds_write_transaction() is False
     async with pool.transaction() as conn:
+        assert holds_write_transaction() is True
         await conn.execute(_delete("holder-statement"))
         async with conn.transaction():
             await conn.execute(_delete("holder-join"))

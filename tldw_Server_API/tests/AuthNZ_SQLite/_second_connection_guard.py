@@ -77,6 +77,15 @@ def _live_holder() -> _Holder | None:
     return holder if holder is not None and holder.live else None
 
 
+def holds_write_transaction() -> bool:
+    """Whether the current task holds a pool write transaction (always False where nothing is recorded).
+
+    For stubs of mail and provider calls, instead of timing them. A commit made inside the transaction is not
+    seen, so this can only be stricter than the real lock.
+    """
+    return _live_holder() is not None
+
+
 @contextmanager
 def record_second_connection_writes() -> Iterator[list[SecondConnectionWrite]]:
     """Record the three forms for the duration; the pool's methods are put back afterwards."""

@@ -15,6 +15,10 @@ from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import (  # noqa
     lockable,
     take_back_stores_in_tmp,
 )
+from tldw_Server_API.tests.AuthNZ_SQLite.test_auth_mail_write_lock_sqlite import (  # noqa: F401 - collected here
+    test_forgot_password_mails_after_the_token_is_committed,
+    test_mail_routes_send_without_the_write_lock,
+)
 from tldw_Server_API.tests.AuthNZ_SQLite.test_invite_redeem_sqlite import (  # noqa: F401 - collected here
     test_invite_redeem_adds_the_member_once,
 )
