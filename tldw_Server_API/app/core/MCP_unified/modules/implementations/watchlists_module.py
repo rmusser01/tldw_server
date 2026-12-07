@@ -1492,7 +1492,7 @@ class WatchlistsModule(BaseModule):
                 data["content"] = None
                 data["truncated"] = False
             else:
-                cleaned = strip_html_to_text(raw_content, max_chars=max_content_chars + 1)
+                cleaned = strip_html_to_text(raw_content, max_chars=max_content_chars + 2)
                 truncated = len(cleaned) > max_content_chars
                 data["content"] = cleaned[:max_content_chars].rstrip() if truncated else cleaned
                 data["truncated"] = truncated
