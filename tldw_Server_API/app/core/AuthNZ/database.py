@@ -119,7 +119,7 @@ _HOLDER: ContextVar[_SQLiteWriteHolder | None] = ContextVar("authnz_sqlite_write
 
 
 def _pool_transaction_caller() -> str:
-    """``path:line function`` of the code that entered ``DatabasePool.transaction()``, for a log line."""
+    """``module:line function`` of the code that entered ``DatabasePool.transaction()``, for a log line."""
     frame = sys._getframe(1)
     while frame is not None and frame.f_code.co_qualname != "DatabasePool.transaction":
         frame = frame.f_back
@@ -127,7 +127,8 @@ def _pool_transaction_caller() -> str:
         frame = frame.f_back
     if frame is None:
         return "unknown"
-    return f"{frame.f_code.co_filename}:{frame.f_lineno} {frame.f_code.co_qualname}"
+    return f"{frame.f_globals.get('__name__')}:{frame.f_lineno} {frame.f_code.co_qualname}"
+
 
 OPENAI_CREDENTIAL_LOCK_POOL_MAX_SIZE = 4
 _POSTGRES_CONCURRENCY_SQLSTATES = frozenset({"40P01", "40001"})

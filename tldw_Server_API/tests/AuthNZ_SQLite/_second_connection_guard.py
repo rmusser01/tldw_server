@@ -1,16 +1,17 @@
 """Test guard: a write on a second connection while this task holds the AuthNZ write lock (TASK-15682).
 
 On SQLite a pool transaction is ``BEGIN IMMEDIATE`` on its own connection, the database's only write lock, and
-every other ``DatabasePool.transaction()``, ``acquire()`` and ``execute()`` opens a new connection. A write there
-waits out the busy timeout and fails, and many callers swallow that failure. The recorder notes three forms while
-the current task holds a pool transaction:
+every other ``DatabasePool.transaction()``, ``acquire()`` and ``execute()`` opens a new connection. A write through
+``execute()`` or an acquired connection waits out the busy timeout and fails; a second ``pool.transaction()`` on the
+same file in the holding task fails at once with ``DatabaseLockError`` (the pool refuses it). Many callers swallow
+that failure. The recorder notes three forms while the current task holds a pool transaction:
 
 1. a write statement on another guarded connection (``pool.execute``, an acquired connection);
-2. a second ``pool.transaction()``: its ``BEGIN IMMEDIATE`` runs on the raw connection and fails before any
-   statement reaches a guarded connection;
+2. a second ``pool.transaction()``: refused before it connects, or (another task, another file) its
+   ``BEGIN IMMEDIATE`` runs on the raw connection, so no statement reaches a guarded connection;
 3. ``connection.transaction()`` on another guarded connection.
 
-Nothing is blocked or changed: the second connection waits and fails as it does without the recorder.
+Nothing is blocked or changed: the second write fails, or waits, as it does without the recorder.
 
 Not covered: code that opens SQLite itself instead of going through the pool; routes that are only tested in
 other directories (the fixtures below are imported by ``tests/AuthNZ_SQLite/conftest.py`` only); a statement that
