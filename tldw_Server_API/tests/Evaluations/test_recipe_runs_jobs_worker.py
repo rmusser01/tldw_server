@@ -236,6 +236,81 @@ def test_enqueue_recipe_run_uses_jobs_contract(tmp_path) -> None:
     assert captured["idempotency_key"] == build_recipe_run_idempotency_key(run_id=record.run_id)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "row_owner", "payload_owner", "expected_owner"),
+    [
+        ("multi_user", 42, None, "42"),
+        ("multi_user", "42", "42", "42"),
+        ("multi_user", "42", "73", None),
+        ("multi_user", None, "42", None),
+        ("multi_user", None, None, None),
+        ("single_user", None, None, "17"),
+        ("single_user", None, "17", "17"),
+        ("single_user", None, "73", None),
+    ],
+)
+async def test_async_worker_binds_recipe_services_to_durable_owner(
+    monkeypatch,
+    tmp_path,
+    mode,
+    row_owner,
+    payload_owner,
+    expected_owner,
+):
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+    from tldw_Server_API.app.core.Evaluations import recipe_runs_jobs_worker as worker
+
+    monkeypatch.setattr(get_settings(), "AUTH_MODE", mode)
+    monkeypatch.setattr(get_settings(), "SINGLE_USER_FIXED_ID", 17)
+    db = EvaluationsDatabase(str(tmp_path / "eval.db"))
+    service = RecipeRunsService(db=db, user_id=expected_owner or "42")
+    record = service.create_run("summarization_quality", dataset=_inline_dataset(), run_config=_run_config())
+    db.update_recipe_run(record.run_id, status=RunStatus.COMPLETED)
+    opened = []
+
+    def open_db(*, user_id):
+        opened.append(("db", user_id))
+        return db
+
+    def open_service(*, user_id, db):
+        opened.append(("service", user_id))
+        return service
+
+    monkeypatch.setattr(worker, "_get_db", open_db)
+    monkeypatch.setattr(worker, "_get_service", open_service)
+    job = {
+        "id": 19,
+        "owner_user_id": row_owner,
+        "payload": build_recipe_run_job_payload(
+            recipe_id=record.recipe_id,
+            run_id=record.run_id,
+            owner_user_id=payload_owner,
+        ),
+    }
+    if expected_owner:
+        assert (await worker.handle_recipe_run_job_async(job))["reused"]
+        assert opened == [("db", expected_owner), ("service", expected_owner)]
+    else:
+        with pytest.raises(RecipeRunJobError, match="owner") as failure:
+            await worker.handle_recipe_run_job_async(job)
+        assert not failure.value.retryable
+        assert opened == []
+
+
+def test_explicit_recipe_owner_must_agree_with_durable_owner():
+    job = {
+        "owner_user_id": "42",
+        "payload": build_recipe_run_job_payload(
+            recipe_id="rag_answer_quality",
+            run_id="run",
+            owner_user_id="73",
+        ),
+    }
+    with pytest.raises(RecipeRunJobError, match="owner"):
+        handle_recipe_run_job(job, user_id="73")
+
+
 def test_handle_recipe_run_job_marks_run_completed_with_normalized_report(tmp_path) -> None:
     db, service, user_id = _service(tmp_path)
     record = service.create_run(
@@ -513,11 +588,205 @@ def test_handle_recipe_run_job_executes_rag_answer_quality_fixed_context_and_per
     assert refreshed.metadata["jobs"]["worker_state"] == "completed"
 
 
+@pytest.fixture
+def answer_quality_job(tmp_path):
+    """Create and execute an owner-scoped job against a persisted two-row dataset."""
+    path = str(tmp_path / "comparisons.db")
+    db = EvaluationsDatabase(path)
+    owner = "42"
+    service = RecipeRunsService(db=db, user_id=owner)
+    baseline_config = _rag_run_config()
+    baseline = service.create_run("rag_retrieval_tuning", dataset=_rag_dataset(), run_config=baseline_config)
+    db.update_recipe_run(
+        baseline.run_id,
+        status=RunStatus.COMPLETED,
+        metadata={**baseline.metadata, "recipe_report": {"best_overall": {"candidate_id": "baseline"}}},
+    )
+    # Repeated query text must still represent two independent sample positions.
+    samples = [
+        {**_rag_answer_quality_dataset()[0], "sample_id": f"row-{index}", "inline_contexts": [f"fixed-{index}"]}
+        for index in (1, 2)
+    ]
+    dataset_id = db.create_dataset(name="two-samples", samples=samples, created_by=owner)
+
+    def create(mode):
+        config = _rag_answer_quality_run_config()
+        config["evaluation_mode"] = mode
+        if mode == "live_end_to_end":
+            config.pop("context_snapshot_ref")
+            config["retrieval_baseline_ref"] = baseline.run_id
+            config["enable_cache"] = False
+        config["supervision_mode"] = "rubric"
+        config["candidates"].append({"provider": "openai", "model": "gpt-4.1", "candidate_id": "third"})
+        record = service.create_run("rag_answer_quality", dataset_id=dataset_id, run_config=config)
+        job = {
+            "id": record.run_id,
+            "owner_user_id": owner,
+            "payload": build_recipe_run_job_payload(run_id=record.run_id, recipe_id=record.recipe_id),
+        }
+
+        def execute():
+            return handle_recipe_run_job(job, db=EvaluationsDatabase(path), user_id=owner)
+
+        def persisted():
+            return EvaluationsDatabase(path).get_recipe_run(record.run_id)
+
+        return execute, persisted
+
+    return create
+
+
+@pytest.mark.parametrize("mode", ["live_end_to_end", "fixed_context"])
+def test_generation_candidates_use_one_independent_evidence_snapshot_per_sample(answer_quality_job, monkeypatch, mode):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.Evaluations.recipes import rag_answer_quality_execution as execution
+
+    execute, persisted = answer_quality_job(mode)
+    loops = []
+    prompts = []
+    scored_texts = []
+    generations = 0
+    monotonic = 0.0
+
+    async def retrieve(config):
+        options = config.as_kwargs()
+        assert options["user_id"] == "42"
+        assert options["media_db_path"] == execution.get_user_media_db_path("42")
+        assert options["notes_db_path"] == execution.get_user_chacha_db_path("42")
+        assert options["include_media_ids"] == [10]
+        assert options["include_note_ids"] == ["note-7"]
+        options["include_media_ids"].append(999)  # Pipeline-local mutation cannot widen the next retrieval.
+        assert not options["enable_cache"]
+        loops.append(asyncio.get_running_loop())
+        n = len(loops)
+        return {"documents": [{"source": "note", "text": f"revision-{n}", "metadata": {"note_id": f"id-{n}"}}]}
+
+    def analyze(provider, prompt, user_prompt, **kwargs):
+        nonlocal generations, monotonic
+        generations += 1
+        monotonic += generations
+        prompts.append((kwargs["model_override"], prompt))
+        return f"answer-{generations} [1]"
+
+    # Instrument both consumers to detect aliasing into another candidate or its stored evidence.
+    generate = execution._generate_answer_for_candidate
+    score = execution._score_sample
+
+    def generate_and_modify(**kwargs):
+        answer = generate(**kwargs)
+        kwargs["contexts"][0]["text"] = "changed by generator"
+        return answer
+
+    def score_and_modify(**kwargs):
+        scored_texts.append(kwargs["contexts"][0]["text"])
+        bundle = score(**kwargs)
+        kwargs["contexts"].clear()
+        return bundle
+
+    monkeypatch.setattr(execution, "run_rag_pipeline", retrieve)
+    monkeypatch.setattr(execution, "analyze", analyze)
+    monkeypatch.setattr(execution, "_generate_answer_for_candidate", generate_and_modify)
+    monkeypatch.setattr(execution, "_score_sample", score_and_modify)
+    monkeypatch.setattr(execution, "time", SimpleNamespace(perf_counter=lambda: monotonic))
+    assert execute()["status"] == "completed"
+    saved = persisted()
+    assert saved.status is RunStatus.COMPLETED
+
+    live = mode == "live_end_to_end"
+    assert len(loops) == (2 if live else 0)
+    if live:
+        assert loops[0] is loops[1] and loops[0].is_closed()
+    assert len(prompts) == 6
+    assert "changed by generator" not in scored_texts
+    candidates = saved.metadata["candidate_results"]
+    assert len({candidate["candidate_id"] for candidate in candidates}) == 3
+    preset = saved.metadata["recipe_report_inputs"]["retrieval_preset_hash"]
+    assert bool(preset) == live
+    answers = []
+    for candidate in candidates:
+        assert candidate["retrieval_preset_hash"] == preset
+        rows = candidate["sample_results"]
+        assert [row["sample_id"] for row in rows] == ["row-1", "row-2"]
+        for index, row in enumerate(rows, start=1):
+            context = {"source": "inline", "text": f"fixed-{index}"}
+            if live:
+                context = {"source": "note", "text": f"revision-{index}", "note_id": f"id-{index}"}
+            assert row["retrieved_contexts"] == [context]
+            assert row["retrieval_preset_hash"] == preset
+            answers.append(row["answer"])
+            n = int(row["answer"].split()[0].removeprefix("answer-"))
+            assert row["latency_ms"] == 1000 * n
+            model, prompt = prompts[n - 1]
+            assert model == candidate["model"] and context["text"] in prompt
+    assert len(set(answers)) == 6
+    assert execute()["reused"] is True
+    assert len(prompts) == 6 and len(loops) == (2 if live else 0)
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_frozen_retrieval_failure_keeps_worker_retry_contract(answer_quality_job, monkeypatch, empty):
+    from tldw_Server_API.app.core.Evaluations.recipes import rag_answer_quality_execution as execution
+
+    execute, persisted = answer_quality_job("live_end_to_end")
+    loops = []
+
+    async def unavailable(_config):
+        loops.append(asyncio.get_running_loop())
+        if empty:
+            return {"documents": []}
+        raise TimeoutError("temporary retrieval failure")
+
+    def no_generation(*args, **kwargs):
+        pytest.fail("Generation started without retrieved evidence")
+
+    monkeypatch.setattr(execution, "run_rag_pipeline", unavailable)
+    monkeypatch.setattr(execution, "analyze", no_generation)
+    with pytest.raises(RecipeRunJobError) as error:
+        execute()
+    saved = persisted()
+    assert error.value.retryable == (not empty)
+    assert saved.status is (RunStatus.FAILED if empty else RunStatus.PENDING)
+    assert saved.metadata["jobs"]["error_type"] == ("ValueError" if empty else "TimeoutError")
+    assert "candidate_results" not in saved.metadata
+    assert len(loops) == 1 and loops[0].is_closed()
+
+
+def test_live_retrieval_retry_takes_fresh_evidence_for_each_sample(answer_quality_job, monkeypatch):
+    from tldw_Server_API.app.core.Evaluations.recipes import rag_answer_quality_execution as execution
+
+    execute, persisted = answer_quality_job("live_end_to_end")
+    calls = []
+
+    async def retrieve(config):
+        calls.append(asyncio.get_running_loop())
+        if len(calls) == 2:
+            raise TimeoutError("temporary failure on second sample")
+        return {"documents": [{"source": "media", "content": f"attempt evidence {len(calls)}"}]}
+
+    monkeypatch.setattr(execution, "run_rag_pipeline", retrieve)
+    monkeypatch.setattr(execution, "analyze", lambda *args, **kwargs: "generated answer [1]")
+    with pytest.raises(RecipeRunJobError) as failure:
+        execute()
+    assert failure.value.retryable
+    assert "candidate_results" not in persisted().metadata
+    assert execute()["status"] == "completed"
+    assert len(calls) == 4
+    assert calls[0] is calls[1] and calls[2] is calls[3] and calls[1] is not calls[2]
+    assert all(loop.is_closed() for loop in calls)
+    for candidate in persisted().metadata["candidate_results"]:
+        assert [row["retrieved_contexts"][0]["text"] for row in candidate["sample_results"]] == [
+            "attempt evidence 3",
+            "attempt evidence 4",
+        ]
+
+
+@pytest.mark.parametrize("user_id", ["42", "73"])
 def test_handle_recipe_run_job_executes_rag_answer_quality_live_mode_with_frozen_retrieval(
-    tmp_path,
-    monkeypatch,
+    tmp_path, monkeypatch, user_id,
 ) -> None:
-    db, service, user_id = _service(tmp_path)
+    db = EvaluationsDatabase(str(tmp_path / "evaluations.db"))
+    service = RecipeRunsService(db=db, user_id=user_id)
     retrieval_record = service.create_run(
         "rag_retrieval_tuning",
         dataset=_rag_dataset(),
@@ -639,6 +908,9 @@ def test_handle_recipe_run_job_executes_rag_answer_quality_live_mode_with_frozen
     assert result["status"] == "completed"
     assert refreshed is not None
     assert refreshed.status is RunStatus.COMPLETED
+    assert captured_request["user_id"] == user_id
+    assert captured_request["media_db_path"] == worker.get_user_media_db_path(user_id)
+    assert captured_request["notes_db_path"] == execution.get_user_chacha_db_path(user_id)
     assert captured_request["search_mode"] == "hybrid"
     assert captured_request["top_k"] == 5
     assert captured_request["enable_reranking"] is False
@@ -670,6 +942,102 @@ def test_handle_recipe_run_job_executes_rag_answer_quality_live_mode_with_frozen
     assert refreshed.metadata["recipe_report"]["retrieval_baseline_ref"] == retrieval_record.run_id
     assert refreshed.metadata["recipe_report"]["retrieval_preset_hash"] == sample_hash
     assert refreshed.metadata["jobs"]["worker_state"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_live_workers_keep_sql_vectors_and_warm_cache_owner_scoped(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+    from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs_worker import handle_recipe_run_job_async
+    from tldw_Server_API.app.core.Evaluations.recipes import rag_answer_quality_execution as execution
+    from tldw_Server_API.app.core.RAG.rag_service import database_retrievers, semantic_cache
+
+    monkeypatch.delenv("EVALUATIONS_TEST_DB_PATH", raising=False)
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
+    monkeypatch.setattr(semantic_cache, "_DEFAULT_CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(semantic_cache, "_SHARED_CACHES", {})
+    monkeypatch.setattr(execution, "analyze", lambda *args, **kwargs: "Answer [1].")
+    monkeypatch.setattr(execution, "run_geval", lambda **kwargs: {"metrics": {}})
+    calls = []
+    owners = ("42", "73")
+
+    class VectorStore:
+        _initialized = True
+
+        def __init__(self, settings, user_id):
+            self.owner = user_id
+
+        async def search(self, *, collection_name, **kwargs):
+            calls.append((self.owner, collection_name))
+            return [SimpleNamespace(id="v", content=f"vector corpus {self.owner}", metadata={}, score=1.0)]
+
+    monkeypatch.setattr(database_retrievers, "create_from_settings_for_user", VectorStore)
+    retrieve_vector = database_retrievers.MediaDBRetriever._retrieve_vector
+
+    async def retrieve_with_local_embedding(self, query, *args, **kwargs):
+        return await retrieve_vector(self, query, *args, query_vector=[1.0], **kwargs)
+
+    monkeypatch.setattr(database_retrievers.MediaDBRetriever, "_retrieve_vector", retrieve_with_local_embedding)
+    for owner in owners:
+        with managed_media_database(owner, db_path=execution.get_user_media_db_path(owner)) as media:
+            media.add_media_with_keywords(
+                url=f"local://{owner}",
+                title="Scopeprobe",
+                content=f"Scopeprobe SQL corpus {owner}",
+                media_type="document",
+                keywords=[],
+            )
+
+    async def run_job(owner):
+        db = EvaluationsDatabase(str(DatabasePaths.get_evaluations_db_path(owner)))
+        service = RecipeRunsService(db=db, user_id=owner)
+        baseline_config = _rag_run_config()
+        baseline_config["corpus_scope"] = {"sources": ["media_db"]}
+        baseline = service.create_run(
+            "rag_retrieval_tuning", dataset=[{"query": "Scopeprobe"}], run_config=baseline_config
+        )
+        db.update_recipe_run(
+            baseline.run_id,
+            metadata={
+                **baseline.metadata,
+                "recipe_report": {"best_overall": {"candidate_id": "baseline"}},
+            },
+        )
+        sample = {**_rag_answer_quality_dataset()[0], "query": "Scopeprobe"}
+        record = service.create_run(
+            "rag_answer_quality",
+            dataset=[sample],
+            run_config={**_rag_answer_quality_live_run_config(), "retrieval_baseline_ref": baseline.run_id},
+            force_rerun=True,
+        )
+        result = await handle_recipe_run_job_async(
+            {
+                "id": record.run_id,
+                "owner_user_id": owner,
+                "payload": build_recipe_run_job_payload(
+                    run_id=record.run_id,
+                    recipe_id=record.recipe_id,
+                ),
+            },
+        )
+        assert result["reused"] is False
+        assert result["status"] == "completed"
+        completed = db.get_recipe_run(record.run_id)
+        rows = completed.metadata["candidate_results"][0]["sample_results"][0]["retrieved_contexts"]
+        return " ".join(row["text"] for row in rows)
+
+    for _ in range(2):
+        results = await asyncio.gather(*(run_job(owner) for owner in owners))
+        for owner, texts in zip(owners, results, strict=True):
+            assert f"SQL corpus {owner}" in texts
+            assert f"vector corpus {owner}" in texts
+            assert all(f"corpus {other}" not in texts for other in owners if other != owner)
+    assert sorted(calls) == [(owner, f"user_{owner}_media_embeddings") for owner in owners]
+    caches = list(semantic_cache._SHARED_CACHES.values())
+    assert len(caches) == len(owners)
+    assert [cache.get_stats()["exact_hits"] for cache in caches] == [1, 1]
 
 
 def test_handle_recipe_run_job_fails_rag_answer_quality_live_mode_when_baseline_cannot_be_resolved(
@@ -1065,6 +1433,24 @@ def test_handle_recipe_run_job_executes_summarization_recipe_and_persists_artifa
     assert refreshed.metadata["recipe_report"]["best_overall"]["candidate_id"] == "openai:gpt-4.1-mini"
     assert refreshed.recommendation_slots["best_overall"].candidate_run_id == "openai:gpt-4.1-mini"
     assert refreshed.metadata["jobs"]["worker_state"] == "completed"
+
+
+@pytest.mark.parametrize(
+    ("fields", "field"),
+    [
+        ({"top_k": 0}, "top_k"),
+        ({"top_k": 1001}, "top_k"),
+        ({"candidates": [{"model": "local: "}]}, "model"),
+    ],
+)
+def test_historical_embeddings_run_uses_current_worker_contract(fields, field):
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs_worker import _build_embeddings_abtest_config
+
+    record = SimpleNamespace(metadata={"run_config": {**_embeddings_run_config(), **fields}})
+    with pytest.raises(ValueError, match=field):
+        _build_embeddings_abtest_config(record, _embeddings_dataset())
 
 
 def test_handle_recipe_run_job_executes_embeddings_recipe_and_persists_child_artifacts(

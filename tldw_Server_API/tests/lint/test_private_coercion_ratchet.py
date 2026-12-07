@@ -190,7 +190,6 @@ PRIVATE_COERCER_BASELINE: dict[str, int] = {
     "tldw_Server_API/app/core/Watchlists/report_evidence.py": 2,
     "tldw_Server_API/app/core/Watchlists/template_store.py": 1,
     "tldw_Server_API/app/core/Web_Scraping/Article_Extractor_Lib.py": 1,
-    "tldw_Server_API/app/core/Web_Scraping/WebSearch_APIs.py": 1,
     "tldw_Server_API/app/core/Web_Scraping/enhanced_web_scraping.py": 2,
     "tldw_Server_API/app/core/Web_Scraping/extraction/pipeline.py": 1,
     "tldw_Server_API/app/core/Web_Scraping/extraction/strategies/cluster.py": 1,

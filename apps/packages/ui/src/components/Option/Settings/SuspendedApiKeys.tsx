@@ -83,6 +83,15 @@ export const SuspendedApiKeys = ({
   }
 
   if (keys.length === 0 && !status) return null
+  // Two keys with one name get their prefix in the button's name, so a screen reader can tell them apart.
+  const restoreName = (k: UserApiKey) =>
+    k.name && k.key_prefix && keys.some((other) => other.id !== k.id && other.name === k.name)
+      ? t("settings:activeSessions.keyRestoreAriaPrefixed", {
+          name: k.name,
+          prefix: k.key_prefix,
+          defaultValue: `Restore ${k.name}, key ${k.key_prefix}`
+        })
+      : t("settings:activeSessions.keyRestoreAria", { name: label(k), defaultValue: `Restore ${label(k)}` })
 
   const columns = [
     {
@@ -122,10 +131,7 @@ export const SuspendedApiKeys = ({
         <Button
           size="small"
           disabled={busy}
-          aria-label={t("settings:activeSessions.keyRestoreAria", {
-            name: label(k),
-            defaultValue: `Restore ${label(k)}`
-          })}
+          aria-label={restoreName(k)}
           onClick={() => void restore(k)}>
           {t("settings:activeSessions.keyRestore", "Restore")}
         </Button>
@@ -133,21 +139,28 @@ export const SuspendedApiKeys = ({
     }
   ]
 
+  // Once the last key is gone only the status line is left. It stays the same element in both states, so a
+  // screen reader still announces the restore that emptied the list.
+  const listed = keys.length > 0
   return (
-    <section className="mt-8" aria-labelledby="suspended-keys-heading">
-      <h2 id="suspended-keys-heading" className="text-lg font-semibold text-text">
-        {t("settings:activeSessions.keysTitle", "Suspended API keys")}
-      </h2>
-      <p className="mt-1 text-sm text-text-muted">
-        {t(
-          "settings:activeSessions.keysIntro",
-          "An account lock suspended these keys because they were created shortly before it. Restore only keys you created yourself. A suspended key does not work, so leave any you do not recognise as they are."
-        )}
-      </p>
+    <section className="mt-8" aria-labelledby={listed ? "suspended-keys-heading" : undefined}>
+      {listed && (
+        <>
+          <h3 id="suspended-keys-heading" className="text-lg font-semibold text-text">
+            {t("settings:activeSessions.keysTitle", "Suspended API keys")}
+          </h3>
+          <p className="mt-1 text-sm text-text-muted">
+            {t(
+              "settings:activeSessions.keysIntro",
+              "An account lock suspended these keys because they were created shortly before it. Restore only keys you created yourself. A suspended key does not work, so leave any you do not recognise as they are."
+            )}
+          </p>
+        </>
+      )}
       <p role="status" className="my-3 text-sm text-text-muted">
         {status}
       </p>
-      {keys.length > 0 && (
+      {listed && (
         <div className="overflow-x-auto">
           <Table dataSource={keys} columns={columns} rowKey="id" pagination={false} size="small" />
         </div>

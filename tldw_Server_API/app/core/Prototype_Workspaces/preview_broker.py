@@ -182,11 +182,12 @@ class PrototypePreviewBroker:
             },
             created_at=now.isoformat(),
         )
-        previous_handle_id: str | None = None
         previous_persisted_record = await self._repo.get_active_preview_handle_for_scope(scope_id)
+        previous_handle_id = (
+            str(previous_persisted_record["preview_handle"]) if previous_persisted_record else None
+        )
 
         with self._lock:
-            previous_handle_id = self._active_scope_handles.get(scope_id)
             self._revoke_scope_locked(scope_id=scope_id, revoked_at=now.isoformat())
             self._records[handle_id] = record
             self._active_scope_handles[scope_id] = handle_id
@@ -207,12 +208,15 @@ class PrototypePreviewBroker:
             if prototype_session_id:
                 updated = await self._repo.update_session_state(
                     prototype_session_id,
+                    require_active=True,
                     preview_handle=handle_id,
                     preview_status=PrototypePreviewStatus.READY.value,
                     last_activity_at=now.isoformat(),
                 )
-                if not updated:
-                    raise RuntimeError("failed to persist preview handle")
+                if updated is None:
+                    raise PrototypeTerminalRuntimeError(
+                        "failed to persist preview handle: session is missing or inactive"
+                    )
             else:
                 updated_workspace = await self._repo.update_workspace_state(
                     prototype_workspace_id,
@@ -225,7 +229,7 @@ class PrototypePreviewBroker:
             revoked_at = _utc_now().isoformat()
             try:
                 await self._repo.revoke_preview_handle_record(handle_id, revoked_at=revoked_at)
-            except Exception as cleanup_exc:
+            except Exception as cleanup_exc:  # noqa: BLE001 - preserve the publication failure
                 logger.debug(
                     "Failed to revoke preview handle {} during rollback: {}",
                     handle_id,
@@ -241,27 +245,20 @@ class PrototypePreviewBroker:
                     should_restore_previous = True
                 elif self._active_scope_handles.get(scope_id) is None:
                     should_restore_previous = True
-            if should_restore_previous and previous_persisted_record:
+            if should_restore_previous and previous_handle_id:
                 try:
                     restored = await self._repo.restore_preview_handle_record_if_scope_unclaimed(
-                        str(previous_persisted_record["preview_handle"])
+                        previous_handle_id
                     )
-                except Exception as cleanup_exc:
+                except Exception as cleanup_exc:  # noqa: BLE001 - preserve the publication failure
                     logger.debug(
                         "Failed to restore previous preview handle {} during rollback: {}",
-                        previous_persisted_record.get("preview_handle"),
+                        previous_handle_id,
                         cleanup_exc,
                     )
                 else:
                     if restored:
                         self._sync_record_cache(self._record_from_dict(restored))
-            elif should_restore_previous and previous_handle_id:
-                with self._lock:
-                    previous_record = self._records.get(previous_handle_id)
-                    if previous_record is not None and self._active_scope_handles.get(scope_id) is None:
-                        previous_record.is_active = True
-                        previous_record.revoked_at = None
-                        self._active_scope_handles[scope_id] = previous_handle_id
             raise
 
         token, expires_at = self._mint_grant_token(

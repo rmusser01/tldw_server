@@ -1,15 +1,20 @@
 import asyncio
 import inspect
+import json
+import tempfile
+import threading
 import wave
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from typing import get_type_hints
 
 import httpx
 import pytest
+from anyio import CancelScope
 
-from tldw_Server_API.app.core.TTS.adapters.base import AudioFormat, ProviderStatus, TTSRequest
 from tldw_Server_API.app.core.TTS.adapters import omnivoice_adapter as omnivoice_adapter_module
+from tldw_Server_API.app.core.TTS.adapters.base import AudioFormat, ProviderStatus, TTSRequest
 from tldw_Server_API.app.core.TTS.adapters.omnivoice_adapter import OmniVoiceAdapter
 from tldw_Server_API.app.core.TTS.adapters.omnivoice_sidecar_protocol import OmniVoiceSynthesizeRequest
 from tldw_Server_API.app.core.TTS.tts_exceptions import (
@@ -17,7 +22,6 @@ from tldw_Server_API.app.core.TTS.tts_exceptions import (
     TTSProviderNotConfiguredError,
     TTSValidationError,
 )
-
 
 pytestmark = pytest.mark.unit
 
@@ -384,6 +388,224 @@ async def test_omnivoice_reference_audio_materializes_under_configured_scratch_d
 
     reference_path = Path(recorded["json"]["reference_audio_path"])
     assert reference_path.parent == scratch_dir  # nosec B101
+
+
+def _clone_request(**extra_params):
+    return TTSRequest(
+        text="read this",
+        voice="auto",
+        voice_reference=_make_reference_wav(3.5),
+        format=AudioFormat.WAV,
+        stream=False,
+        extra_params={"reference_text": "reference transcript", **extra_params},
+    )
+
+
+@pytest.mark.asyncio
+async def test_implicit_clone_and_design_conflict_precedes_reference_creation(tmp_path):
+    scratch = tmp_path / "managed"
+    supervisor = _FakeSupervisor()
+    adapter = OmniVoiceAdapter({"scratch_dir": str(scratch), "_supervisor": supervisor})
+    with pytest.raises(TTSValidationError, match="instruct.*clone"):
+        await adapter.generate(_clone_request(voice_design="calm narrator"))
+    assert supervisor.ensure_started_calls == 0  # nosec B101
+    assert not scratch.exists()  # nosec B101
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ending", ["write_error", "cancel", "scope_cancel", "cancel_and_error", "scope_cancel_and_error", "cancel_before_open"]
+)
+async def test_failed_or_cancelled_reference_write_reclaims_only_its_file(tmp_path, monkeypatch, ending):
+    scratch = tmp_path / "managed"
+    scratch.mkdir()
+    other = scratch / "omnivoice_ref_other.wav"
+    other.write_bytes(b"independent")
+    supervisor = _FakeSupervisor()
+    adapter = OmniVoiceAdapter({"scratch_dir": str(scratch), "_supervisor": supervisor})
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def pause_writer():
+        loop.call_soon_threadsafe(entered.set)
+        if not release.wait(timeout=5):
+            raise TimeoutError("writer was not released")
+
+    def create(**kwargs):
+        assert threading.get_ident() != main_thread  # nosec B101
+        if ending == "cancel_before_open":
+            pause_writer()
+        handle = tempfile.NamedTemporaryFile(**kwargs)
+        write = handle.write
+
+        def write_part(data):
+            try:
+                write(data[:80])
+                handle.flush()
+                if ending != "cancel_before_open":
+                    pause_writer()
+                if ending in {"write_error", "cancel_and_error", "scope_cancel_and_error"}:
+                    raise OSError("reference write interrupted")
+                return 80 + write(data[80:])
+            finally:
+                finished.set()
+
+        handle.write = write_part
+        return handle
+
+    main_thread = threading.get_ident()
+    monkeypatch.setattr(omnivoice_adapter_module, "tempfile", SimpleNamespace(NamedTemporaryFile=create))
+    scope = CancelScope()
+    cancelled = asyncio.Event()
+
+    async def generate():
+        with scope:
+            try:
+                return await adapter.generate(_clone_request())
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+    task = asyncio.create_task(generate())
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        if ending.startswith("scope_cancel"):
+            scope.cancel()
+        elif ending != "write_error":
+            task.cancel()
+            await asyncio.sleep(0)
+            task.cancel()
+    finally:
+        release.set()
+    if ending == "write_error":
+        with pytest.raises(OSError, match="write interrupted"):
+            await task
+    elif ending.startswith("scope_cancel"):
+        await task
+    else:
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert await asyncio.to_thread(finished.wait, 5)  # nosec B101
+    assert cancelled.is_set() == (ending != "write_error")  # nosec B101
+    assert supervisor.ensure_started_calls == 0  # nosec B101
+    assert list(scratch.iterdir()) == [other]  # nosec B101
+    assert other.read_bytes() == b"independent"  # nosec B101
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["success", "sidecar_error", "cancel_during_synthesis"])
+async def test_managed_reference_survives_authenticated_sidecar_synthesis(tmp_path, ending):
+    import numpy as np
+
+    from tldw_Server_API.app.core.TTS.adapters.omnivoice_runtime import OmniVoiceRuntime
+    from tldw_Server_API.app.core.TTS.adapters.omnivoice_sidecar_server import create_app
+
+    scratch = tmp_path / "shared"
+    scratch.mkdir()
+    model_path = tmp_path / "local-model"
+    model_path.mkdir()
+    runtime = OmniVoiceRuntime({"scratch_dir": str(scratch), "model_path": str(model_path)})
+    loop = asyncio.get_running_loop()
+    entered, finished = asyncio.Event(), asyncio.Event()
+    release = threading.Event()
+    reads = []
+
+    def synthesize(*, ref_audio, ref_text, **_):
+        loop.call_soon_threadsafe(entered.set)
+        try:
+            if not release.wait(timeout=5):
+                raise TimeoutError("sidecar model was not released")
+            path = Path(ref_audio)
+            reads.append((path.parent, path.read_bytes(), ref_text))
+            if ending == "sidecar_error":
+                raise ValueError("synthetic failed generation")
+            return np.array([0.0, 0.25, -0.25], dtype=np.float32)
+        finally:
+            loop.call_soon_threadsafe(finished.set)
+
+    runtime.model = SimpleNamespace(generate=synthesize)
+    supervisor = _FakeSupervisor()
+    supervisor.sidecar_token = "local-test-token"  # nosec B105
+    sidecar = create_app(runtime=runtime, sidecar_token=supervisor.sidecar_token)
+    request = _clone_request()
+    adapter = OmniVoiceAdapter({"scratch_dir": str(scratch), "temp_dir": str(tmp_path / "output"), "_supervisor": supervisor})
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=sidecar)) as client:
+        async def pooled_client():
+            return client
+
+        supervisor.get_http_client = pooled_client
+        task = asyncio.create_task(adapter.generate(request))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            if ending == "cancel_during_synthesis":
+                task.cancel()
+                await asyncio.wait({task}, timeout=0.05)
+        finally:
+            release.set()
+        if ending == "sidecar_error":
+            with pytest.raises(TTSGenerationError):
+                await task
+        elif ending == "cancel_during_synthesis":
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            result = await task
+            assert result.audio_data.startswith(b"RIFF")  # nosec B101
+            assert result.metadata["sidecar_mode"] == "clone"  # nosec B101
+    await asyncio.wait_for(finished.wait(), timeout=5)
+    assert reads == [(scratch, request.voice_reference, "reference transcript")]  # nosec B101
+    assert not list(scratch.iterdir())  # nosec B101
+    assert not (tmp_path / "output").exists()  # nosec B101
+
+
+@pytest.mark.asyncio
+async def test_failed_sidecar_transport_releases_reference_and_owned_client(tmp_path, monkeypatch):
+    supervisor = _FakeSupervisor()
+    adapter = OmniVoiceAdapter({"temp_dir": str(tmp_path), "_supervisor": supervisor})
+    request = _clone_request()
+    seen = []
+
+    def fail(transport_request):
+        path = Path(json.loads(transport_request.content)["reference_audio_path"])
+        seen.append((path.parent, path.read_bytes()))
+        raise httpx.ReadError("synthetic disconnected sidecar", request=transport_request)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(fail))
+    monkeypatch.setattr(omnivoice_adapter_module, "create_sidecar_async_client", lambda **_: client)
+    with pytest.raises(httpx.ReadError, match="disconnected sidecar"):
+        await adapter.generate(request)
+    assert seen == [(tmp_path, request.voice_reference)]  # nosec B101
+    assert client.is_closed  # nosec B101
+    assert not list(tmp_path.iterdir())  # nosec B101
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra_params", [{}, {"instruct": "calm narrator"}], ids=["auto", "design"])
+async def test_request_without_reference_can_cancel_the_sidecar_call(tmp_path, monkeypatch, extra_params):
+    adapter = OmniVoiceAdapter({"scratch_dir": str(tmp_path), "_supervisor": _FakeSupervisor()})
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def wait_for_release(_):
+        started.set()
+        await release.wait()
+        return httpx.Response(200, content=_make_wav_bytes())
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(wait_for_release))
+    monkeypatch.setattr(omnivoice_adapter_module, "create_sidecar_async_client", lambda **_: client)
+    request = TTSRequest(text="read this", voice="auto", format=AudioFormat.WAV, stream=False, extra_params=extra_params)
+    task = asyncio.create_task(adapter.generate(request))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        task.cancel()
+        completed, _ = await asyncio.wait({task}, timeout=1)
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+    assert task in completed and task.cancelled()  # nosec B101
+    assert client.is_closed  # nosec B101
+    assert not list(tmp_path.iterdir())  # nosec B101
 
 
 @pytest.mark.asyncio

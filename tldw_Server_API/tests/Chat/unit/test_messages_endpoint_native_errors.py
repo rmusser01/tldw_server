@@ -1,10 +1,12 @@
 import asyncio
+import contextlib
 import json
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from fastapi import HTTPException
+from starlette.requests import ClientDisconnect
 
 from tldw_Server_API.app.api.v1.endpoints import messages as messages_endpoint
 
@@ -93,7 +95,7 @@ class _TrackingStreamResponse:
     def raise_for_status(self):
         return None
 
-    def aiter_raw(self):
+    def aiter_bytes(self):
         return self
 
     def __aiter__(self):
@@ -109,9 +111,16 @@ class _TrackingStreamResponse:
 
 
 class _TrackingStreamContext:
-    def __init__(self, response, *, enter_error: BaseException | None = None):
+    def __init__(
+        self,
+        response,
+        *,
+        enter_error: BaseException | None = None,
+        exit_error: BaseException | None = None,
+    ):
         self._response = response
         self._enter_error = enter_error
+        self._exit_error = exit_error
         self.enter_calls = 0
         self.exit_calls = 0
 
@@ -123,13 +132,22 @@ class _TrackingStreamContext:
 
     async def __aexit__(self, exc_type, exc, tb):
         self.exit_calls += 1
+        if self._exit_error is not None:
+            raise self._exit_error
         return False
 
 
 class _TrackingStreamClient:
-    def __init__(self, stream_context, *, enter_error: BaseException | None = None):
+    def __init__(
+        self,
+        stream_context,
+        *,
+        enter_error: BaseException | None = None,
+        exit_error: BaseException | None = None,
+    ):
         self._stream_context = stream_context
         self._enter_error = enter_error
+        self._exit_error = exit_error
         self.enter_calls = 0
         self.exit_calls = 0
 
@@ -141,6 +159,8 @@ class _TrackingStreamClient:
 
     async def __aexit__(self, exc_type, exc, tb):
         self.exit_calls += 1
+        if self._exit_error is not None:
+            raise self._exit_error
         return False
 
     def stream(self, *_args, **_kwargs):
@@ -394,6 +414,150 @@ async def test_prepare_native_stream_iterator_preserves_cancel_and_cleans_entere
 
     assert client_cm.exit_calls == 1
     assert stream_cm.exit_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_prepare_native_stream_iterator_preserves_status_error_when_teardown_raises(
+    monkeypatch,
+):
+    sentinel = "sk-native-teardown-429-/private/provider.json"
+    response = _FailingResponse(
+        status_code=429,
+        payload={"error": {"message": sentinel}},
+        text=sentinel,
+    )
+    stream_cm = _TrackingStreamContext(
+        response,
+        exit_error=RuntimeError("stream teardown failed"),
+    )
+    client_cm = _TrackingStreamClient(
+        stream_cm,
+        exit_error=RuntimeError("client teardown failed"),
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.http_client.create_async_client",
+        lambda timeout=None: client_cm,
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _open_native_stream()
+
+    assert exc_info.value.status_code == 429
+    assert exc_info.value.detail["provider"] == "anthropic"
+    assert exc_info.value.detail["operation"] == "messages.stream"
+    assert sentinel not in str(exc_info.value.detail)
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.__context__ is None
+    assert stream_cm.exit_calls == 1
+    assert client_cm.exit_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_prepare_native_stream_iterator_preserves_cancel_when_teardown_raises(
+    monkeypatch,
+):
+    enter_started = asyncio.Event()
+
+    class _BlockingStreamContext(_TrackingStreamContext):
+        async def __aenter__(self):
+            self.enter_calls += 1
+            enter_started.set()
+            await asyncio.Event().wait()
+
+    stream_cm = _BlockingStreamContext(_TrackingStreamResponse([]))
+    client_cm = _TrackingStreamClient(
+        stream_cm,
+        exit_error=RuntimeError("client teardown failed"),
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.http_client.create_async_client",
+        lambda timeout=None: client_cm,
+    )
+
+    task = asyncio.create_task(_open_native_stream())
+    await asyncio.wait_for(enter_started.wait(), timeout=1.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert client_cm.exit_calls == 1
+    assert stream_cm.exit_calls == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spec_version", ["2.3", "2.4"])
+async def test_native_messages_response_suppresses_teardown_errors_on_pre_body_disconnect(
+    spec_version,
+):
+    events: list[str] = []
+    sent_types: list[str] = []
+    disconnect = asyncio.Event()
+
+    class _FailingCloseStream:
+        def __init__(self) -> None:
+            self.next_calls = 0
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            self.next_calls += 1
+            raise StopAsyncIteration
+
+        async def aclose(self):
+            events.append("body-close")
+            raise RuntimeError("body close failed")
+
+    async def _close_credentials() -> None:
+        events.append("credentials-close")
+
+    async def _close_upstream() -> None:
+        events.append("upstream-close")
+        raise RuntimeError("upstream close failed")
+
+    stream = _FailingCloseStream()
+    resources = contextlib.AsyncExitStack()
+    resources.push_async_callback(_close_credentials)
+    resources.push_async_callback(_close_upstream)
+    response = messages_endpoint._NativeMessagesResponse(stream, resources)
+
+    async def send(message: dict[str, Any]) -> None:
+        sent_types.append(message["type"])
+        if message["type"] == "http.response.start":
+            disconnect.set()
+            if spec_version == "2.4":
+                raise OSError("downstream disconnected")
+            await asyncio.Event().wait()
+
+    async def receive() -> dict[str, Any]:
+        await disconnect.wait()
+        return {"type": "http.disconnect"}
+
+    scope = {"type": "http", "asgi": {"spec_version": spec_version}}
+    if spec_version == "2.4":
+        with pytest.raises(ClientDisconnect):
+            await asyncio.wait_for(response(scope, receive, send), timeout=3.0)
+    else:
+        await asyncio.wait_for(response(scope, receive, send), timeout=3.0)
+
+    assert response.media_type == "text/event-stream"
+    assert stream.next_calls == 0
+    assert sent_types == ["http.response.start"]
+    assert events == ["body-close", "upstream-close", "credentials-close"]
+
+
+@pytest.mark.asyncio
+async def test_preflight_stream_can_be_closed_before_reading(monkeypatch):
+    response = _TrackingStreamResponse([])
+    stream_cm = _TrackingStreamContext(response)
+    client_cm = _TrackingStreamClient(stream_cm)
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.create_async_client", lambda **_: client_cm)
+
+    stream = await _open_native_stream()
+    await stream.aclose()
+    await stream.aclose()
+
+    assert (response.next_calls, stream_cm.exit_calls, client_cm.exit_calls) == (0, 1, 1)
 
 
 @pytest.mark.asyncio

@@ -3530,6 +3530,9 @@
   "historySelection_switchModel": {
     "message": "Switch model"
   },
+  "historySelection_openModelSettings": {
+    "message": "Open model settings"
+  },
   "historySelection_recoveryMessage": {
     "message": "Your message is kept. Nothing is sent again unless you choose to retry."
   },
@@ -5123,5 +5126,11 @@
   },
   "drop_busy": {
     "message": "Wait for this drop to finish, then try {{names}} again."
+  },
+  "acp_verifyingOwner": {
+    "message": "Verifying your server account…"
+  },
+  "acp_ownerUnavailable": {
+    "message": "Connect to your server account to open its agent sessions."
   }
 }

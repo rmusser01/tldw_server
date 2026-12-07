@@ -39,6 +39,8 @@
   - newly discovered upstream items can create or bind local records
   - later upstream edits do not rewrite local content or titles automatically
   - upstream deletes do not remove local items automatically
+- The organization’s allowed file types and maximum file size also apply to reference attachments. The importer ranks eligible candidates by declared size, title length, then attachment key (descending). If the actual download exceeds the limit, it tries the next candidate. An item with no eligible attachment can still match existing media or retain a metadata-only binding.
+- The import job result reports rejected attachment counts by reason in `attachment_skips` (`disallowed_file_type` and `file_too_large`). These count individual candidates, including rejected alternatives for an imported item. Zotero credentials stay on their original HTTP origin when a download redirects.
 - Sync status surfaces `duplicate_count` and `metadata_only_count` so collection imports distinguish deduped records from metadata-only references.
 
 ## 2. Technical Details of Features
@@ -77,9 +79,12 @@
   - `EMAIL_GMAIL_CONNECTOR_ENABLED` to expose the Gmail provider in connector APIs
 - Concurrency & Performance:
   - Import/sync jobs are queued through Jobs with source-scoped fencing and idempotent reservation
+  - A new Google Drive source keeps its watch token (or a token obtained before listing) as a pending bootstrap position. The worker lists the selected file or folder and its configured descendants before promoting that position to the incremental cursor.
+  - OneDrive reads the complete initial Graph delta enumeration, including repeated items and tombstones, and selects the configured subtree by item and parent IDs before downloading content. The final page supplies the replay position. An interrupted scan or transfer leaves the source eligible for another bootstrap. The next sync replays changes from the saved position.
   - Pagination and cursor-based delta sync are used for large sources
 - Error Handling:
   - Consistent HTTP 4xx/5xx; policy evaluation yields 403 with reason; token refresh envelope helpers covered by tests
+  - The worker imports PDF text after the parser reports success or a warning with a text result. A completed blank PDF is valid. Extraction errors retain the previous revision and cursor so the failed file can be retried.
   - Failed upstream revisions keep the last good local version active and mark the binding `degraded`
 - Security:
   - RBAC by role; email/workspace validations; path/domain allow/deny lists; token handling in AuthNZ DB

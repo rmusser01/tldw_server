@@ -123,7 +123,10 @@ def test_the_chat_handler_modules_have_no_redactor_or_estimator_of_their_own(mod
 @pytest.mark.unit
 def test_the_estimator_users_among_the_handler_modules_are_the_ones_checked():
     users = {m.__name__.rsplit(".", 1)[-1] for m in _COMPLETION_MODULES if hasattr(m, "estimate_tokens_from_json")}
-    assert users >= {"chat", "completion_admission", "completion_execution"}
+    assert users >= {"chat", "completion_admission"}
+    # Execution sizes queue admission with the estimate admission already made
+    # for the request body, so it has no estimator of its own to check.
+    assert "completion_execution" not in users
 
 
 @pytest.mark.unit

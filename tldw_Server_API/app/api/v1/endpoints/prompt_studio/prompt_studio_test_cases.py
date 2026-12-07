@@ -391,6 +391,8 @@ async def create_bulk_test_cases(
             data=[TestCaseResponse(**tc) for tc in test_cases]
         )
 
+    except InputError as e:
+        raise map_db_error_to_http(e, input_detail_attr="safe_message") from e
     except DatabaseError as e:
         logger.error("Database error creating bulk test cases")
         raise map_db_error_to_http(e, default_detail="Failed to create test cases") from e

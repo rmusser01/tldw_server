@@ -15,6 +15,8 @@ export interface User {
   created_at: string;
   updated_at: string;
   last_login?: string;
+  /** Set while the account is security-locked (ADR 104); the users list sends it. */
+  security_locked_at?: string | null;
 }
 
 export interface UserWithKeyCount extends User {

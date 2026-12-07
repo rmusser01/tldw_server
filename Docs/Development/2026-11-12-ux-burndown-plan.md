@@ -310,6 +310,14 @@ question below ("go with your recommendations"):
 25. XP-16: the Notes graph-authority check may reuse the principal that the
     bootstrap verified, for the same token generation.
 
+**Answered 2026-11-30** (Wave 9, both as recommended):
+
+26. XP-16: the Notes title-settings admin gate may reuse the verified
+    principal as well. Its role is only a hint; the server enforces admin.
+27. XP-16: `resolveServicePromptScope()` may reuse it too. Without this, the
+    shared profile read would add an auth/me on multi-user /chat. The read it
+    guards carries `X-TLDW-Expected-User-ID`, which the server enforces.
+
 The original questions:
 
 
@@ -757,6 +765,126 @@ review fixes went on the lanes. The lanes were merged into
 - **Side panel, switching tabs during a first send:** a tab snapshot might keep
   the early question after it is withdrawn. Not verified.
 
+## Wave 9 log
+
+Lane 9A (XP-16) and lane 9B (AX-19) were built in `.worktrees/bd8-lane-b`
+and `-c`. 9B is the last four scripted smooth scrolls (KnowledgeQA and
+Research Workspace), which Wave 5 left for #3435 and #3071; the guard has no
+allow-list any more. Both lanes were rebased straight onto dev, with no merge
+commits, so the queue's rebase keeps them as they are.
+
+**XP-16 rows** (G20 in `retriage-ext-perf-a11y.md`):
+- **auth/me on /notes: fixed.** The ratchet runs single-user, where the
+  bootstrap makes no auth/me, so the measured pair was the graph check and
+  the title-settings gate, not the bootstrap and the graph check.
+  `verified-principal-reuse.ts` keeps the last auth/me result for 10 s and
+  hands it back only to a caller that opts in [25–27], for the same server,
+  auth mode, org and credential and the same stored-auth generation (#3435's
+  signals, now counted in `authStorage.ts`). A logout, even one during the
+  request, a failed auth/me and `tldw:auth-principal-changed` forget it.
+  Cookie sessions, hosted mode and the extension never reuse. The bootstrap
+  and the 401 logout decision stay uncached.
+- **users/me/profile on /chat: fixed.** The composer and the default
+  Character share one pending read per verified owner scope
+  (`profile-preferences-read.ts`). Reads are never merged across owners or
+  scopes, and a profile write drops pending reads before and after it.
+- **config/providers on /chat: already fixed on dev.** The provider-status
+  cache (TASK-13511) leaves only one way to a second request, an account
+  change during load. It didn't happen in any measured load, dev included.
+- **persona/profiles: StrictMode only.** It is gone in a production build.
+- **buddies and buddies/attachment:** an attached Buddy was read twice on
+  mount because the poll effect depended on `loadedScope`; it is a ref now.
+  The ratchet's entries are StrictMode only (no attachment in its seed).
+
+**Review fixes** (first review, "with fixes", no cross-user leak found):
+the logout-in-flight epoch, forgetting on a failed check or a principal
+change, dropping pending reads after a write, org, server and runtime-key
+tests, and `structuredClone` for the kept principal. Its other finding, an
+extra auth/me on multi-user /chat, became decision 27.
+
+**Second review:** media-reader navigation jumps (`applyMediaNavigationTarget`)
+now honour reduced motion. The AX-19 guard also catches a smooth literal in a
+conditional `behavior:` value or a `ScrollBehavior` helper, so ContentViewer's
+read-along scroll and the media review card jump now ask
+`smoothScrollBehavior()` too. The composer drops its shared profile read after
+a PATCH as well as before it, a verification from an older stored-auth
+generation no longer replaces a fresh one, and every caller of the shared
+preferences read gets its own copy.
+
+**Request budget** (`next dev`, single-user, 5 loads per page per side, all
+identical; production build on the branch, 3 loads):
+
+| Entry | dev | Wave 9 | Production |
+|---|---|---|---|
+| /notes total | 20 | 19 | 16 |
+| /notes duplicate auth/me | 1 | 0 | 0 |
+| /chat total | 21 | 20 | 17 |
+| /chat duplicate users/me/profile | 1 | 0 | 0 |
+| /chat duplicate config/providers | 0 | 0 | 0 |
+| persona/profiles, buddies, buddies/attachment (each page) | 1 each | 1 each | 0 |
+
+The baseline drops the two fixed entries and the stale config/providers
+entry, and lowers both totals. The StrictMode-only entries stay.
+
+**Gates:** shared lint (0 failures), web-app `tsc --noEmit`, Vitest on 243
+related files (6685 passed, 1 skipped), web `auth*` tests (26), and the
+request-budget spec on the branch (2 passed).
+
+**Queue eviction and rebase (2026-12-03):** the queue removed #3953 on
+12-01 because pre-commit's end-of-file check failed twice: the media
+navigation test ended with an extra blank line. Dev had also moved 606
+commits, and three files conflicted.
+- **TASK-15856 (8c54d1ff9b)** has the composer read the profile again
+  when its surface becomes active. The composer now asks the shared
+  owner-scoped read for a fresh read on activation, so it can't be handed a
+  read that started earlier (`readScopedProfilePreferences(scope,
+  { fresh: true })`); readers that start after it share it.
+- **TASK-15791 (2e3ba1f620)** added an explicit browser-principal check for
+  ACP. That check is always verified afresh and never reuses a recent
+  verification.
+- The enabled hook no longer reads while its own write is pending, so its
+  during-write test now starts that read from the variant hook.
+
+Gates after the rebase:
+- pre-commit over the branch range;
+- web `tsc --noEmit`;
+- shared lint (0 failures);
+- Vitest on the 14 touched directories: 850 files, 12102 passed, and 1
+  failure that fails the same way on dev (`ViewMediaPage.permalink`, "shows
+  failed permalink recovery before any record is selected");
+- web authStorage tests (17).
+
+Request budget after the rebase (one run on each side): /notes 21 on dev
+and 20 on Wave 9, /chat 22 and 21. Both pages, on dev and on the branch, now
+repeat `GET /api/v1/notifications/unread-count`. The baseline doesn't list
+it, so the ratchet fails on dev too. It comes from dev, not Wave 9 (see the
+follow-ups).
+
+### Follow-ups from Wave 9
+- **Single-user request coalescing:** `bgRequest`'s single-user coalescing
+  scope doesn't separate API keys, so two in-flight reads with different keys
+  can merge. The key write and the account-change abort close it in
+  practice. Pre-existing; reuse keeps the result for up to 10 s.
+- **The StrictMode-only baseline entries:** remove or annotate them, now
+  that a production build shows they don't happen there.
+- **Multi-user /chat auth/me:** measured by code reading only (about 3 → 1);
+  the ratchet runs single-user.
+- **Extension composer auth/me:** the extension binds no stored-auth
+  generation, so nothing is reused there, and the composer's read now
+  resolves its scope through `resolveServicePromptScope()`. A multi-user
+  composer mount adds one auth/me. The side-panel form also mounts the
+  default Character, so its total is unchanged; `ComposerStyleSettings` on
+  its own is +1.
+- **Repeated unread-count on /notes and /chat (dev, found 2026-12-03):**
+  `GET /api/v1/notifications/unread-count` now runs twice in the first
+  load, 0.2 s apart. The first call finishes before the second starts, so
+  `bgRequest` doesn't merge them. The request-budget ratchet fails on dev
+  because of it. Fix it rather than add it to the baseline. Suspects: the
+  notification subscription changes in 1c50e2b79e and f1651dbe37.
+- **`ViewMediaPage.permalink` fails on dev** (locally, Node 20): "shows
+  failed permalink recovery before any record is selected" never finds
+  `media-detail-fetch-error`.
+
 ## Status
 
 | Wave | Status |
@@ -765,5 +893,5 @@ review fixes went on the lanes. The lanes were merged into
 | 6 | Landed (#3526, 2026-11-22) |
 | 7 | Landed (#3559, 2026-11-22) |
 | 8 | Landed (#3611, 2026-11-30); the rest moved to Waves 9–12 |
-| 9 | Next: XP-16 |
+| 9 | PR #3953; rebased 2026-12-03 after a queue eviction |
 | 10–12 | Planned (see "Waves 9–12") |
