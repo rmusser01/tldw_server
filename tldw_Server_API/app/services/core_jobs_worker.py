@@ -16,6 +16,7 @@ from tldw_Server_API.app.core.Chatbooks.chatbook_models import (
     ExportStatus,
     ImportStatus,
     coerce_chatbook_export_version,
+    queued_import_content_selections,
 )
 from tldw_Server_API.app.core.Chatbooks.chatbook_service import ChatbookService, record_failed_import_result
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
@@ -490,7 +491,7 @@ async def run_chatbooks_core_jobs_worker(stop_event: asyncio.Event | None = None
                             lease_id=str(lease_id),
                         )
                         continue
-                    raw_content_selections = payload.get("content_selections")
+                    raw_content_selections = queued_import_content_selections(payload)
                     cs = None if raw_content_selections is None else {}
                     if cs is not None:
                         for k, v in raw_content_selections.items():

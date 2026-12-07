@@ -298,7 +298,7 @@ Query Parameters
 
 **POST** `/api/v1/chunking/templates/validate`
 
-Validate a template configuration without saving it.
+Validate a template configuration without saving it. A successful HTTP 200 response reports `valid`, field-specific `errors`, and nonfatal `warnings`. Create, update, and learn-with-save apply the same rules. An invalid configuration on those routes returns HTTP 422 before storage.
 
 #### Request Body
 
@@ -352,7 +352,7 @@ Return templates ranked by a simple metadata-based score.
 ```
 
 Notes:
-- Scores combine media type match and regex hits; results are sorted by score then `priority`.
+- Matching and ingestion auto-apply sort by descending score, then descending integer `priority` (default 0). Exact ties retain catalog order. A nonempty top-level classifier supplies the entire rule, including its priority. If it is absent or empty, both paths use the classifier under `chunking.config`.
 - Classifier block can be placed top-level or under `chunking.config`:
   ```json
   {
@@ -554,7 +554,7 @@ If you see `fallback` and missing methods, review the DI wiring at `tldw_Server_
 
 - Classifier location: `classifier` may be top-level or under `chunking.config`. Both are supported for matching and validation.
 - Hierarchical options: `hierarchical` and `hierarchical_template` must be provided under `chunking.config` (top-level keys are ignored by the validator).
-- Operation schema: Pre/Post operations accept either `{operation, config}` or `{type, params}` - the processor supports both.
+- Preprocessing and postprocessing accept `{operation, config}` and the older `{type, params}` form. Both use the operations listed for their stage above. Unknown methods, unknown operations, and malformed options are rejected before saving. Previously saved templates using either form continue to apply.
 - Apply overrides: You can override `method`, `max_size`, `overlap`, and other config via `override_options` on apply; these merge over template defaults.
 - Response shape: Use `include_metadata=true` to receive `{text, metadata}` objects instead of a plain list of strings.
 

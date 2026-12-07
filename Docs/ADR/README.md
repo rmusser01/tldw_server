@@ -133,11 +133,15 @@ Small bug fixes, local implementation details, product copy, temporary experimen
 | [ADR-109](109-watchlists-partial-runs.md) | Proposed | A Watchlists run with both failing and usable sources ends `partial`, briefs on what was collected, and is never presented as success. |
 | [ADR-110](110-embeddings-adapter-execution.md) | Proposed | Run default embeddings provider execution through the adapter registry (`aembed`), refuse unimplemented providers with 400, and keep one `create_embeddings_batch_async`. |
 | [ADR-111](111-merge-queue-batching.md) | Proposed | The dev merge queue tests up to MERGE_QUEUE_BATCH_MAX armed PRs on one candidate and lands them with one never-forced fast-forward made by a GitHub App token (amends ADR-063's no-App-key rule); a red batch sends its members one at a time. |
+| [ADR-112](112-file-artifact-export-cleanup-ownership.md) | Proposed | Retain owner-scoped cleanup references for retired temporary file exports until the filesystem result is known. |
 | [ADR-113](113-revocable-recipient-share-library.md) | Accepted | Ordinary workspace and Chatbook imports create recipient library links that follow the owner's token lifetime. |
 | [ADR-115](115-single-required-check.md) | Proposed | Report PR CI as one versioned required check from one orchestrator that runs the former gates as lanes; heavy E2E on dev runs nightly and for labeled PRs. |
 | [ADR-116](116-watchlists-feed-auto-pause.md) | Proposed | A Watchlists feed that cannot be reached 10 times in a row is paused with a `paused` status; only such checks count, and resuming starts it clean. |
+| [ADR-119](119-audio-pack-local-asset-verification.md) | Proposed | Resolve audio pack assets under operator-approved roots and bind their digest map into new v1 manifests. |
 | [ADR-120](120-backend-aware-evaluations-persistence.md) | Accepted | Keep Evaluations persistence backend-aware with SQLite TEXT, PostgreSQL JSONB, and DB-owned JSON conversion for primary CRUD. |
 | [ADR-124](124-research-run-output-retirement.md) | Proposed | Fence Research artifact writers and retain owner-scoped deletion receipts through physical output cleanup. |
+| [ADR-127](127-audit-migration-delivery-receipts.md) | Proposed | Keep a fingerprint per delivered audit event ID so migration can reconcile backdated and reused source rows after destination retention. |
+| [ADR-141](141-watchlists-cadence-ia-and-ecosystem-boundaries.md) | Accepted | Establish `/watchlists` 5-tab cadence IA (`Briefing`, `Updates`, `Alerts`, `Reports`, `Setup & Health`) with `"Flat tab bar"` operator toggle, unify Templates & recurring-synthesis ownership with `/collections`, remove the unmounted legacy `watchlist_alert_rules.py` router, and add server-backed overview, run-status, CSV-scoping, and WS `source_statuses` contracts. |
 
 The original backfill inventory is [the 2026-06-03 decision inventory](inventory/2026-06-03-decision-inventory.md). See the [2026-09-25 reconciliation](inventory/2026-09-25-decision-inventory-reconciliation.md) for current dispositions of its unresolved rows.
 

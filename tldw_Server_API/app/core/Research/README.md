@@ -17,6 +17,7 @@ Research implements deep research run orchestration and provider-backed collecti
 ## Responsibilities
 
 - Create, list, read, delete, pause, resume, and cancel deep research sessions.
+- Cancelling a queued phase returns `cancelled` when Jobs confirms it stopped before claim. A claimed phase stays `cancel_requested` until the worker settles it. After an interruption, a run read or another cancellation request can finish the recorded cancellation.
 - Enqueue phase jobs with stable idempotency keys in the `research` Jobs domain.
 - Draft initial plans and optionally pause for human checkpoint review.
 - Collect sources through local corpus, academic, and web lanes according to source policy.

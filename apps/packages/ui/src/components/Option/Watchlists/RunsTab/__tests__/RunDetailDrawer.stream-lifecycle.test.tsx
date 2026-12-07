@@ -16,9 +16,15 @@ const mocks = vi.hoisted(() => ({
   fetchWatchlistSourcesMock: vi.fn(),
   fetchWatchlistOutputsMock: vi.fn(),
   getWatchlistRunAudioMock: vi.fn(),
+  getWatchlistRunBriefingMock: vi.fn(),
   getWatchlistRunDiagnosticsMock: vi.fn(),
+  retryWatchlistBriefingStageMock: vi.fn(),
   retryWatchlistRunAudioMock: vi.fn(),
   retryWatchlistRunDeliveryMock: vi.fn(),
+  updateWatchlistSourceMock: vi.fn(),
+  fetchWatchlistArtifactBlobMock: vi.fn(),
+  createWatchlistArtifactObjectUrlMock: vi.fn(),
+  revokeWatchlistArtifactObjectUrlMock: vi.fn(),
   updateScrapedItemMock: vi.fn(),
   exportRunTalliesCsvMock: vi.fn(),
   triggerWatchlistRunMock: vi.fn(),
@@ -113,8 +119,8 @@ vi.mock("antd", () => {
   const DescriptionsComponent = ({ children }: any) => <div>{children}</div>
   ;(DescriptionsComponent as any).Item = ({ children }: any) => <div>{children}</div>
 
-  const Button = ({ children, onClick, disabled }: any) => (
-    <button type="button" disabled={Boolean(disabled)} onClick={() => onClick?.()}>
+  const Button = ({ children, onClick, disabled, loading: _loading, danger: _danger, icon: _icon, ...rest }: any) => (
+    <button type="button" disabled={Boolean(disabled)} onClick={() => onClick?.()} {...rest}>
       {children}
     </button>
   )
@@ -177,11 +183,20 @@ vi.mock("@/services/watchlists", () => ({
   fetchWatchlistSources: (...args: any[]) => mocks.fetchWatchlistSourcesMock(...args),
   getWatchlistRunDiagnostics: (...args: any[]) => mocks.getWatchlistRunDiagnosticsMock(...args),
   getWatchlistRunAudio: (...args: any[]) => mocks.getWatchlistRunAudioMock(...args),
+  getWatchlistRunBriefing: (...args: any[]) => mocks.getWatchlistRunBriefingMock(...args),
+  retryWatchlistBriefingStage: (...args: any[]) => mocks.retryWatchlistBriefingStageMock(...args),
   retryWatchlistRunAudio: (...args: any[]) => mocks.retryWatchlistRunAudioMock(...args),
   retryWatchlistRunDelivery: (...args: any[]) => mocks.retryWatchlistRunDeliveryMock(...args),
+  updateWatchlistSource: (...args: any[]) => mocks.updateWatchlistSourceMock(...args),
   getRunDetails: (...args: any[]) => mocks.getRunDetailsMock(...args),
   triggerWatchlistRun: (...args: any[]) => mocks.triggerWatchlistRunMock(...args),
   updateScrapedItem: (...args: any[]) => mocks.updateScrapedItemMock(...args)
+}))
+
+vi.mock("@/services/watchlists-artifacts", () => ({
+  fetchWatchlistArtifactBlob: (...args: any[]) => mocks.fetchWatchlistArtifactBlobMock(...args),
+  createWatchlistArtifactObjectUrl: (...args: any[]) => mocks.createWatchlistArtifactObjectUrlMock(...args),
+  revokeWatchlistArtifactObjectUrl: (...args: any[]) => mocks.revokeWatchlistArtifactObjectUrlMock(...args)
 }))
 
 vi.mock("@/services/tldw/TldwApiClient", () => ({
@@ -322,11 +337,37 @@ describe("RunDetailDrawer stream lifecycle", () => {
       status: "unknown",
       download_url: null
     })
+    mocks.getWatchlistRunBriefingMock.mockResolvedValue(null)
     mocks.getWatchlistRunDiagnosticsMock.mockResolvedValue({
       run_id: 10,
       generated_at: "2026-05-19T04:00:00Z",
       run: { id: 10, status: "completed" }
     })
+    mocks.retryWatchlistBriefingStageMock.mockImplementation(
+      async (_runId: number, stage: string) => {
+        if (stage === "generate_audio") {
+          return {
+            run_id: 10,
+            stages: {
+              generate_audio: { status: "queued", task_id: "retry-audio-10" }
+            },
+            audio: {
+              run_id: 10,
+              task_id: "retry-audio-10",
+              status: "pending",
+              download_url: null
+            }
+          }
+        }
+        return {
+          run_id: 10,
+          output: { id: 55 },
+          stages: {
+            [stage]: { status: "completed", outcome: "sent" }
+          }
+        }
+      }
+    )
     mocks.retryWatchlistRunAudioMock.mockResolvedValue({
       run_id: 10,
       stage: "audio",
@@ -340,6 +381,10 @@ describe("RunDetailDrawer stream lifecycle", () => {
       output_id: 55,
       delivery_results: [{ channel: "email", status: "sent" }]
     })
+    mocks.updateWatchlistSourceMock.mockResolvedValue({ id: 1, active: true })
+    mocks.fetchWatchlistArtifactBlobMock.mockResolvedValue(new Blob(["audio-bytes"], { type: "audio/mpeg" }))
+    mocks.createWatchlistArtifactObjectUrlMock.mockReturnValue("blob:http://127.0.0.1/audio-artifact")
+    mocks.revokeWatchlistArtifactObjectUrlMock.mockImplementation(() => undefined)
     mocks.updateScrapedItemMock.mockResolvedValue({})
     mocks.exportRunTalliesCsvMock.mockResolvedValue("")
     mocks.triggerWatchlistRunMock.mockResolvedValue({ id: 999, status: "pending", job_id: 1 })
@@ -996,12 +1041,12 @@ describe("RunDetailDrawer stream lifecycle", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry audio" }))
 
     await waitFor(() => {
-      expect(mocks.retryWatchlistRunAudioMock).toHaveBeenCalledWith(10)
+      expect(mocks.retryWatchlistBriefingStageMock).toHaveBeenCalledWith(10, "generate_audio")
       expect(screen.getByText("Task retry-audio-10")).toBeInTheDocument()
     })
   })
 
-  it("displays completed audio with a final download link", async () => {
+  it("displays completed audio with authenticated blob download buttons", async () => {
     mocks.getRunDetailsMock.mockResolvedValue({
       ...baseRunDetails,
       status: "completed",
@@ -1047,8 +1092,17 @@ describe("RunDetailDrawer stream lifecycle", () => {
     await waitFor(() => {
       expect(screen.getByText("Final audio available")).toBeInTheDocument()
     })
-    const link = screen.getByRole("link", { name: "Download final audio" })
-    expect(link).toHaveAttribute("href", "/api/v1/watchlists/runs/10/audio/download")
+    const downloadFinalBtn = screen.getByRole("button", { name: "Download final audio" })
+    fireEvent.click(downloadFinalBtn)
+    await waitFor(() => {
+      expect(mocks.fetchWatchlistArtifactBlobMock).toHaveBeenCalledWith(
+        "/api/v1/watchlists/runs/10/audio/download",
+        expect.objectContaining({ mimeType: "audio/mpeg" })
+      )
+      expect(mocks.createWatchlistArtifactObjectUrlMock).toHaveBeenCalled()
+      expect(mocks.revokeWatchlistArtifactObjectUrlMock).toHaveBeenCalled()
+    })
+
     expect(screen.getByText("Audio artifacts")).toBeInTheDocument()
     expect(screen.getByText("Briefing script")).toBeInTheDocument()
     expect(screen.getByText("Host")).toBeInTheDocument()
@@ -1056,18 +1110,9 @@ describe("RunDetailDrawer stream lifecycle", () => {
     expect(screen.getByText("Final mix")).toBeInTheDocument()
     expect(screen.getByText("script.md")).toBeInTheDocument()
     expect(screen.getByText("host.mp3")).toBeInTheDocument()
-    expect(screen.getByRole("link", { name: "Open Briefing script" })).toHaveAttribute(
-      "href",
-      "/api/v1/watchlists/runs/10/audio/script/download"
-    )
-    expect(screen.getByRole("link", { name: "Open Analyst" })).toHaveAttribute(
-      "href",
-      "/api/v1/watchlists/runs/10/audio/speakers/analyst/download"
-    )
-    expect(screen.getByRole("link", { name: "Open Final mix" })).toHaveAttribute(
-      "href",
-      "/api/v1/watchlists/runs/10/audio/final/download"
-    )
+    expect(screen.getByRole("button", { name: "Open Briefing script" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Open Analyst" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Open Final mix" })).toBeInTheDocument()
     expect(screen.queryByText(/file:\/\//)).not.toBeInTheDocument()
     expect(screen.queryByText(/srv\/tldw/)).not.toBeInTheDocument()
   })
@@ -1110,11 +1155,50 @@ describe("RunDetailDrawer stream lifecycle", () => {
     fireEvent.click(screen.getByRole("button", { name: "Download diagnostics" }))
 
     await waitFor(() => {
-      expect(mocks.retryWatchlistRunDeliveryMock).toHaveBeenCalledWith(10)
-      expect(mocks.retryWatchlistRunAudioMock).toHaveBeenCalledWith(10)
+      expect(mocks.retryWatchlistBriefingStageMock).toHaveBeenCalledWith(10, "deliver:email", {})
+      expect(mocks.retryWatchlistBriefingStageMock).toHaveBeenCalledWith(10, "generate_audio")
       expect(mocks.getWatchlistRunDiagnosticsMock).toHaveBeenCalledWith(10)
     })
     expect(mocks.triggerWatchlistRunMock).not.toHaveBeenCalled()
+  })
+
+  it("requires explicit confirmation before retrying an unknown delivery outcome", async () => {
+    mocks.getRunDetailsMock.mockResolvedValue({
+      ...baseRunDetails,
+      status: "completed",
+      finished_at: "2026-02-18T10:01:00Z"
+    })
+    mocks.fetchWatchlistOutputsMock.mockResolvedValue({
+      items: [{ id: 55 }],
+      total: 1,
+      page: 1,
+      size: 1,
+      has_more: false
+    })
+    mocks.getWatchlistRunBriefingMock.mockResolvedValue({
+      run_id: 10,
+      delivery_status: "unknown",
+      stages: {
+        "deliver:email": { status: "failed", outcome: "unknown", retryable: true }
+      }
+    })
+
+    render(<RunDetailDrawer open runId={10} onClose={vi.fn()} />)
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Retry delivery" })).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry delivery" }))
+    expect(mocks.retryWatchlistBriefingStageMock).not.toHaveBeenCalled()
+    expect(await screen.findByText("Previous delivery outcome is unknown")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry anyway" }))
+    await waitFor(() => {
+      expect(mocks.retryWatchlistBriefingStageMock).toHaveBeenCalledWith(10, "deliver:email", {
+        confirm_unknown_delivery_retry: true
+      })
+    })
   })
 
   it("does not report success when stage-specific retries are skipped", async () => {
@@ -1141,18 +1225,12 @@ describe("RunDetailDrawer stream lifecycle", () => {
       download_url: null,
       error: "tts_failed"
     })
-    mocks.retryWatchlistRunDeliveryMock.mockResolvedValue({
+    mocks.retryWatchlistBriefingStageMock.mockImplementation(async (_runId: number, stage: string) => ({
       run_id: 10,
-      stage: "delivery",
-      retried: false,
-      message: "Delivery retry was skipped."
-    })
-    mocks.retryWatchlistRunAudioMock.mockResolvedValue({
-      run_id: 10,
-      stage: "audio",
-      retried: false,
-      message: "Audio retry was skipped."
-    })
+      stages: {
+        [stage]: { status: "skipped" }
+      }
+    }))
 
     render(<RunDetailDrawer open runId={10} onClose={vi.fn()} />)
 
@@ -1165,13 +1243,71 @@ describe("RunDetailDrawer stream lifecycle", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry audio" }))
 
     await waitFor(() => {
-      expect(mocks.retryWatchlistRunDeliveryMock).toHaveBeenCalledWith(10)
-      expect(mocks.retryWatchlistRunAudioMock).toHaveBeenCalledWith(10)
+      expect(mocks.retryWatchlistBriefingStageMock).toHaveBeenCalledWith(10, "deliver:email", {})
+      expect(mocks.retryWatchlistBriefingStageMock).toHaveBeenCalledWith(10, "generate_audio")
     })
-    expect(mocks.messageWarningMock).toHaveBeenCalledWith("Delivery retry was skipped.")
-    expect(mocks.messageWarningMock).toHaveBeenCalledWith("Audio retry was skipped.")
+    expect(mocks.messageWarningMock).toHaveBeenCalledWith("Delivery retry was not started.")
+    expect(mocks.messageWarningMock).toHaveBeenCalledWith("Audio retry was not started.")
     expect(mocks.messageSuccessMock).not.toHaveBeenCalled()
     expect(mocks.triggerWatchlistRunMock).not.toHaveBeenCalled()
+  })
+
+  it("preserves existing source_statuses on partial run_update and refetches run details on complete", async () => {
+    mocks.getRunDetailsMock.mockResolvedValue({
+      ...baseRunDetails,
+      status: "running",
+      stats: {
+        items_found: 5,
+        items_ingested: 2,
+        source_statuses: [
+          {
+            source_id: 42,
+            name: "Security Blog",
+            status: "ok",
+            items_found: 5,
+            items_ingested: 2
+          }
+        ]
+      }
+    })
+
+    render(<RunDetailDrawer open runId={10} onClose={vi.fn()} />)
+
+    await waitFor(() => {
+      expect(screen.getByText("Security Blog")).toBeInTheDocument()
+    })
+    const initialFetches = mocks.getRunDetailsMock.mock.calls.length
+
+    const ws = await waitForFirstSocket()
+    ws.emitOpen()
+    ws.emitMessage({
+      type: "run_update",
+      run: {
+        id: 10,
+        job_id: 1,
+        status: "running",
+        started_at: "2026-02-18T10:00:00Z",
+        finished_at: null
+      },
+      stats: {
+        items_found: 8,
+        items_ingested: 6
+      }
+    })
+
+    await waitFor(() => {
+      // Partial run_update stats without source_statuses must NOT erase Security Blog
+      expect(screen.getByText("Security Blog")).toBeInTheDocument()
+    })
+
+    ws.emitMessage({
+      type: "complete",
+      status: "completed"
+    })
+
+    await waitFor(() => {
+      expect(mocks.getRunDetailsMock.mock.calls.length).toBeGreaterThan(initialFetches)
+    })
   })
 
   it("reconnects after unexpected close when run is non-terminal", async () => {
