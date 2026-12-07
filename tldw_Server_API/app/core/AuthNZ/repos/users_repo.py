@@ -444,11 +444,19 @@ class AuthnzUsersRepo:
         limit: int,
     ) -> list[dict[str, Any]]:
         """List one stable keyset page for the private semantic health sweep."""
+        return await self.list_owner_ids_page(after_id=after_id, limit=limit)
 
+    async def list_owner_ids_page(
+        self,
+        *,
+        after_id: int | None,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """Return one descending page of owner IDs for background maintenance."""
         if type(limit) is not int or not 1 <= limit <= 100:
-            raise ValueError("semantic health owner limit must be bounded")
+            raise ValueError("owner page limit must be between 1 and 100")
         if after_id is not None and (type(after_id) is not int or after_id <= 0):
-            raise ValueError("semantic health owner id must be positive")
+            raise ValueError("owner id must be positive")
         db = await self._users_db()
         params: list[object] = []
         where_clause = ""

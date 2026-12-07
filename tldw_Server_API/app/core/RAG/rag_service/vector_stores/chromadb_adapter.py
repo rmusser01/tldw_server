@@ -51,6 +51,7 @@ class ChromaDBAdapter(VectorStoreAdapter):
         """
         super().__init__(config)
         self.manager: Optional[ChromaDBManager] = None
+        self._require_existing = False
         self._loop: Optional[asyncio.AbstractEventLoop] = None
 
     def _require_manager(self) -> ChromaDBManager:
@@ -359,7 +360,8 @@ class ChromaDBAdapter(VectorStoreAdapter):
 
         try:
             manager = self._require_manager()
-            collection = manager.get_or_create_collection(collection_name)
+            collection = (manager.get_collection(collection_name) if self._require_existing
+                          else manager.get_or_create_collection(collection_name))
 
             # Prepare include fields
             IncludeField = Literal["documents", "embeddings", "metadatas", "distances", "uris", "data"]
@@ -468,6 +470,16 @@ class ChromaDBAdapter(VectorStoreAdapter):
         except Exception:  # noqa: BLE001 - surface as adapter error
             logger.error("Failed to perform ChromaDB multi-search")
             raise
+
+    async def verify_existing_collection(self, collection_name: str) -> None:
+        """Switch this evaluation reader to get-only lookups before accessing an existing collection."""
+        root = DatabasePaths.resolve_user_chroma_directory(self.config.user_id)
+        if not (root / "chroma.sqlite3").is_file():
+            raise ValueError("The owner has no persistent Media vector index")
+        self._require_existing = True
+        if not self._initialized:
+            await self.initialize()
+        self._require_manager().get_collection(collection_name)
 
     async def get_collection_stats(self, collection_name: str) -> dict[str, Any]:
         """
