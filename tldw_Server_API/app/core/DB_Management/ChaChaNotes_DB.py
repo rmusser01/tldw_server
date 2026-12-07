@@ -2591,7 +2591,7 @@ class CharactersRAGDB:
     @contextlib.contextmanager
     def savepoint_transaction(self) -> Iterator[Any]:
         """Keep one compound operation atomic, including within a caller-owned transaction."""
-        with self.transaction() as conn:
+        with self.transaction(preserve_existing=True) as conn:
             conn.execute("SAVEPOINT chacha_compound_write")
             try:
                 yield conn

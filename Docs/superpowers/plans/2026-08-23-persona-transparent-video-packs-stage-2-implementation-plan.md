@@ -8,7 +8,7 @@ Stage 2 patches replayed unchanged from the previously tested
 other paths, and the Persona migration slots remain available.
 
 The [approved design](../specs/2026-08-23-persona-ambient-companion-transparent-video-design.md)
-governs the feature. [ADR-121](../../ADR/121-persona-video-packs-require-reviewed-raster-fallback.md)
+governs the feature. [ADR-149](../../ADR/149-persona-video-packs-require-reviewed-raster-fallback.md)
 records the new renderer and fallback boundary. ADR-003, ADR-018, ADR-020,
 ADR-080, and ADR-094 govern Jobs, scoped requests, storage, owner checkouts,
 and publication fencing.
@@ -144,7 +144,7 @@ Imported revisions show the fallback for each state and preview selected
 clips on demand. The manual review runs in the existing owner-scoped Jobs
 worker. Activation rechecks stored bytes against the exact durable review
 fingerprint and uses the existing versioned write. ADR-003 governs the Job
-integration and proposed ADR-121 governs the media and activation boundary.
+integration and proposed ADR-149 governs the media and activation boundary.
 
 The focused backend review and conversion run passed 49 tests, including
 ownership, retry lineage, replay, revision conflicts, and cancellation

@@ -51,6 +51,7 @@ from tldw_Server_API.app.core.LLM_Calls.providers.mlx_provider import MLXEmbeddi
 from tldw_Server_API.app.core.LLM_Calls.providers.openai_embeddings_adapter import (
     OpenAIEmbeddingsAdapter,
 )
+from tldw_Server_API.tests.helpers.embeddings_fetch_fake import fetch_through
 
 pytestmark = pytest.mark.unit
 
@@ -218,13 +219,11 @@ def test_aembed_goes_through_afetch(monkeypatch, provider):
     cls, reply, over, url, headers, payload = _CASES[provider]
     response = _Response(reply)
     calls = _stub_afetch(monkeypatch, response)
+    # The adapters import no create_client since TASK-13950.220; the async path uses neither it nor fetch.
     create_client = MagicMock(side_effect=AssertionError("create_client must not be used"))
-    for target in (
-        "tldw_Server_API.app.core.http_client.create_client",
-        "tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter.create_client",
-        "tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter.create_client",
-    ):
-        monkeypatch.setattr(target, create_client)
+    sync_fetch = MagicMock(side_effect=AssertionError("the synchronous fetch must not be used"))
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.create_client", create_client)
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", sync_fetch)
     request = _request(**over)
 
     result = _run(cls().aembed(request))
@@ -242,6 +241,7 @@ def test_aembed_goes_through_afetch(monkeypatch, provider):
     assert [row["embedding"] for row in result["data"]] == [[0.1, 0.2], [0.3, 0.4]]
     assert response.closed
     create_client.assert_not_called()
+    sync_fetch.assert_not_called()
 
 
 @pytest.mark.parametrize("provider", sorted(_CASES))
@@ -275,10 +275,7 @@ def test_google_sync_and_async_send_the_same_batch_body(monkeypatch):
                 json=lambda: _GOOGLE_OK,
             )
 
-    monkeypatch.setattr(
-        "tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter.create_client",
-        lambda **_kw: _Client(),
-    )
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kw: _Client()))
     from tldw_Server_API.app.core.AuthNZ.byok_config import runtime_base_url_override_provenance
 
     adapter = GoogleEmbeddingsAdapter()
