@@ -81,6 +81,16 @@ A download uses a private sibling directory and publishes the complete tokenizer
 
 The durable format and legacy adoption policy are recorded in [ADR-122](../../../../Docs/ADR/122-local-hugging-face-model-publication.md).
 
+## Llamafile downloads
+
+A refresh keeps the installed executable or model readable until its replacement
+is ready. The handler stages each transfer on the destination filesystem, checks
+the configured SHA-256 digest, and applies executable permissions before replacing
+the file. Overlapping successful refreshes publish in completion order. Cancellation
+waits for the current transfer or file preparation to finish before removing that
+attempt's temporary files. ZIP releases need space for the archive and its extracted
+executable alongside the current installation.
+
 ## Gotchas
 
 - Local process management is OS- and port-sensitive. Tests should use fakes or

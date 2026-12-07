@@ -5,6 +5,7 @@ import binascii
 import contextlib
 import json
 import time
+from datetime import datetime
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -89,6 +90,11 @@ def _decode_cursor(token: str) -> tuple[str, int]:
     if not created_at or row_id is None:
         raise ValueError("missing cursor fields")
     return str(created_at), int(row_id)
+
+
+def _history_timestamp(value: str | datetime | None) -> str | None:
+    """Serialize native PostgreSQL timestamps and preserve stored timestamp strings."""
+    return value.isoformat() if isinstance(value, datetime) else value
 
 
 def _parse_json_field(raw: Any) -> Any:
@@ -214,7 +220,7 @@ async def list_tts_history(
         items.append(
             TTSHistoryListItem(
                 id=int(row.get("id")),
-                created_at=row.get("created_at"),
+                created_at=_history_timestamp(row.get("created_at")),
                 has_text=text_value is not None,
                 text_preview=text_preview,
                 provider=row.get("provider"),
@@ -228,20 +234,20 @@ async def list_tts_history(
                 favorite=bool(row.get("favorite")),
                 job_id=row.get("job_id"),
                 output_id=row.get("output_id"),
-                artifact_deleted_at=row.get("artifact_deleted_at"),
+                artifact_deleted_at=_history_timestamp(row.get("artifact_deleted_at")),
             )
         )
 
     next_cursor = None
-    if has_more and rows:
-        last_row = rows[-1]
+    if has_more and items:
+        last_item = items[-1]
         try:
-            next_cursor = _encode_cursor(last_row.get("created_at"), int(last_row.get("id")))
+            next_cursor = _encode_cursor(last_item.created_at, last_item.id)
         except _TTS_HISTORY_NONCRITICAL_EXCEPTIONS as exc:
             logger.error(
                 "TTS history: failed to build next cursor for id={} created_at={}",
-                last_row.get("id"),
-                last_row.get("created_at"),
+                last_item.id,
+                last_item.created_at,
                 exc_info=True,
             )
             raise HTTPException(
@@ -339,7 +345,7 @@ async def get_tts_history_entry(
     text_value = row.get("text")
     return TTSHistoryDetailResponse(
         id=int(row.get("id")),
-        created_at=row.get("created_at"),
+        created_at=_history_timestamp(row.get("created_at")),
         has_text=text_value is not None,
         text=text_value if isinstance(text_value, str) else None,
         text_length=row.get("text_length"),
@@ -358,7 +364,7 @@ async def get_tts_history_entry(
         job_id=row.get("job_id"),
         output_id=row.get("output_id"),
         artifact_ids=_parse_json_field(row.get("artifact_ids")),
-        artifact_deleted_at=row.get("artifact_deleted_at"),
+        artifact_deleted_at=_history_timestamp(row.get("artifact_deleted_at")),
         error_message=row.get("error_message"),
     )
 

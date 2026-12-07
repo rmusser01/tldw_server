@@ -469,6 +469,52 @@ async def test_create_bundle_subset(tmp_path, fresh_services):
 
 
 @pytest.mark.asyncio
+async def test_admin_download_keeps_same_second_ids_and_ignores_legacy_sidecar_claims(
+    tmp_path, fresh_services, monkeypatch
+):
+    from pathlib import Path
+
+    from tldw_Server_API.app.services import admin_bundle_service
+
+    class FixedTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2031, 5, 6, 7, 8, 9, tzinfo=tz)
+
+    _setup_env(tmp_path)
+    await _reset_state()
+    monkeypatch.setattr(admin_bundle_service, "datetime", FixedTime)
+    base = "/api/v1/admin/backups/bundles"
+    with TestClient(app, headers={"X-API-KEY": os.environ["SINGLE_USER_API_KEY"]}) as client:
+        owner = await _seed_authnz_data()
+        _seed_user_db(tmp_path, owner)
+        first = client.post(base, json={"datasets": ["media"], "user_id": owner, "notes": "first"})
+        assert first.status_code == 200, first.text  # nosec B101
+        first_id = first.json()["item"]["bundle_id"]
+        initial = client.get(f"{base}/{first_id}/download").content
+        second = client.post(base, json={"datasets": ["media", "authnz"], "user_id": owner, "notes": "second"})
+        assert second.status_code == 200, second.text  # nosec B101
+        second_id = second.json()["item"]["bundle_id"]
+        assert first_id != second_id  # nosec B101
+        assert client.get(f"{base}/{first_id}/download").content == initial  # nosec B101
+        with zipfile.ZipFile(io.BytesIO(client.get(f"{base}/{second_id}/download").content)) as archive:
+            assert set(json.loads(archive.read("manifest.json"))["datasets"]) == {"authnz", "media"}  # nosec B101
+
+        legacy = Path(admin_bundle_service.get_bundle_path(first_id)).with_name(
+            f"tldw-backup-bundle-{owner}-20250101_000000.zip"
+        )
+        legacy.write_bytes(initial)
+        Path(str(legacy) + ".manifest.json").write_text(json.dumps({"user_id": owner + 1, "datasets": ["postgresql"]}))
+        metadata = client.get(f"{base}/{legacy.name}")
+        assert metadata.status_code == 200, metadata.text  # nosec B101
+        assert metadata.json()["item"]["user_id"] == owner  # nosec B101
+        assert client.get(f"{base}/{legacy.name}/download").content == initial  # nosec B101
+        listed = client.get(base, params={"user_id": owner}).json()["items"]
+        assert {row["bundle_id"] for row in listed} == {first_id, second_id, legacy.name}  # nosec B101
+        assert not admin_bundle_service.list_bundles(user_id=owner + 1)[0]  # nosec B101
+
+
+@pytest.mark.asyncio
 async def test_create_bundle_unknown_dataset(tmp_path, fresh_services):
     """Unknown dataset should return 400."""
     _setup_env(tmp_path)
@@ -553,9 +599,6 @@ async def test_list_bundles_pagination(tmp_path, fresh_services):
         # Create two bundles
         r1 = client.post("/api/v1/admin/backups/bundles", json={"datasets": ["authnz"]})
         assert r1.status_code == 200, r1.text
-        import time
-
-        time.sleep(1.1)  # ensure different timestamps
         r2 = client.post("/api/v1/admin/backups/bundles", json={"datasets": ["authnz"]})
         assert r2.status_code == 200, r2.text
 

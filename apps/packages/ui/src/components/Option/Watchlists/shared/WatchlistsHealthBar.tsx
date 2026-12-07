@@ -51,7 +51,11 @@ export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onNavigate }) =>
     "overview",
     { watchlist_id: selectedWatchlistId },
     ({ signal }) => fetchWatchlistsOverviewData({ watchlist_id: selectedWatchlistId ?? undefined }, signal),
-    { enabled: selectedWatchlistId != null, refetchInterval: HEALTH_BAR_REFRESH_MS }
+    {
+      enabled: selectedWatchlistId != null,
+      refetchInterval: HEALTH_BAR_REFRESH_MS,
+      refetchIntervalInBackground: false
+    }
   )
   const storeSetActiveTab = useWatchlistsStore((s) => s.setActiveTab)
   const overviewHealth = data?.health
@@ -163,7 +167,7 @@ export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onNavigate }) =>
         >
           {hasAttention && (
             <Tooltip title={t("watchlists:healthBar.attentionTooltip", "{{count}} items need attention", { count: attentionTotal })}>
-              <AlertTriangle className="h-4 w-4 text-amber-500" aria-hidden />
+              <AlertTriangle className="h-4 w-4 text-warn" aria-hidden />
             </Tooltip>
           )}
           <span id="watchlists-health-bar-summary" className="flex-1 text-sm text-text-muted" data-testid="watchlists-health-bar-summary">
@@ -260,7 +264,7 @@ export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onNavigate }) =>
                         count: data.runs.failed
                       })
                     : sourceErrorRuns > 0
-                      ? t("watchlists:healthBar.runsSourceErrors", "{{count}} source errors", {
+                      ? t("watchlists:healthBar.runsSourceErrors", "{{count}} feed errors", {
                           count: sourceErrorRuns
                         })
                     : t("watchlists:healthBar.runsOk", "OK")
@@ -274,7 +278,7 @@ export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onNavigate }) =>
                   : zeroItemSourceErrorRuns > 0
                     ? t(
                         "watchlists:healthBar.runsZeroItemSourceErrors",
-                        "{{count}} zero-item source-error runs",
+                        "{{count}} runs had feed errors with no updates",
                         { count: zeroItemSourceErrorRuns }
                       )
                   : undefined
@@ -307,13 +311,17 @@ export const WatchlistsHealthBar: React.FC<HealthBarProps> = ({ onNavigate }) =>
               {(overviewHealth?.attention?.runs ?? 0) > 0 && (
                 <Button
                   size="small"
-                  danger
+                  danger={failedRuns > 0}
                   onClick={() => goToTab("runs")}
                   data-testid="watchlists-health-open-activity"
                 >
-                  {t("watchlists:healthBar.openActivityFailures", "Open Activity ({{count}} failed)", {
-                    count: overviewHealth?.attention?.runs ?? 0
-                  })}
+                  {failedRuns > 0
+                    ? t("watchlists:healthBar.openActivityFailures", "Open Activity ({{count}} failed)", {
+                        count: failedRuns
+                      })
+                    : t("watchlists:overview.attention.runs", "Activity needs review ({{count}})", {
+                        count: overviewHealth?.attention?.runs ?? 0
+                      })}
                 </Button>
               )}
               {(overviewHealth?.attention?.outputs ?? 0) > 0 && (
@@ -378,9 +386,9 @@ interface HealthCardProps {
 const statusColor = (status?: string): string => {
   switch (status) {
     case "healthy":
-      return "text-green-600"
+      return "text-success"
     case "attention":
-      return "text-amber-500"
+      return "text-warn"
     case "inactive":
       return "text-text-muted"
     default:

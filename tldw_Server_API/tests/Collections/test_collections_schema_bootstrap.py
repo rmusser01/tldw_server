@@ -15,6 +15,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
 )
 from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase, _postgres_predicate_matches
+from tldw_Server_API.app.core.DB_Management.presentation_render_removals import ensure_render_removals
 
 pytestmark = pytest.mark.unit
 
@@ -70,6 +71,7 @@ def test_schema_memo_verifier_accepts_sqlite_mapping_rows(
     CollectionsDatabase.from_backend(user_id="1", backend=backend).close()
 
     ensure_calls: list[int] = []
+    ensure_render_removals(backend)
     monkeypatch.setattr(
         CollectionsDatabase,
         "ensure_schema",
@@ -99,6 +101,7 @@ def test_cached_postgres_adapter_does_not_write_sqlite_fts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A cached PostgreSQL bootstrap must still disable SQLite-only FTS writes."""
+    monkeypatch.setattr("tldw_Server_API.app.core.DB_Management.Collections_DB.render_removals_ready", lambda _db: True)
     executed_sql: list[str] = []
     backend = types.SimpleNamespace(
         backend_type=BackendType.POSTGRESQL,
