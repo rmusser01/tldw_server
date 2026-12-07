@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
+from itertools import islice
 import queue
 import threading
 import time
@@ -109,7 +110,6 @@ class PersonaRuntimeExplorer:
         self._consecutive_runtime_failures = 0
         self._circuit_opened_at: float | None = None
         self._generator_lock = threading.Lock()
-        self._timed_out_generator_in_flight = False
 
     def explore(self, context: Mapping[str, Any]) -> RuntimeExplorationResult:
         started_at = self._clock()
@@ -145,9 +145,12 @@ class PersonaRuntimeExplorer:
             )
 
         provider_calls = 0
-        raw_candidates: list[Any] = []
+        candidates: list[Any] = []
         try:
             for call_index in range(max_provider_calls):
+                remaining_slots = self.config.max_branching - len(candidates)
+                if remaining_slots == 0:
+                    break
                 elapsed_ms = self._elapsed_ms(started_at)
                 remaining_timeout_ms = max(0, self.config.timeout_ms - elapsed_ms)
                 if remaining_timeout_ms <= 0:
@@ -162,20 +165,18 @@ class PersonaRuntimeExplorer:
                     }
                 )
                 provider_calls += 1
-                raw_candidates.extend(
-                    _coerce_candidate_list(
-                        self._generate_candidates_with_timeout(
-                            call_context,
-                            timeout_ms=remaining_timeout_ms,
-                        )
-                    )
+                generated = self._generate_candidates_with_timeout(
+                    call_context,
+                    timeout_ms=remaining_timeout_ms,
                 )
+                candidates.extend(islice(_candidate_sequence(generated), remaining_slots))
         except _GeneratorBusyError as exc:
-            return self._runtime_failure_result(
-                started_at=started_at,
-                provider_calls=0,
-                error=exc,
-                reason="candidate_generation_busy",
+            return RuntimeExplorationResult(
+                selected_candidate=None,
+                fallback=ExplorationFallback.SOFT_EXISTING_BEHAVIOR,
+                safe_denial=None,
+                budget=RuntimeBudgetUsage(provider_calls=provider_calls - 1, elapsed_ms=self._elapsed_ms(started_at)),
+                diagnostics={"reason": "candidate_generation_busy", "error_type": type(exc).__name__},
             )
         except TimeoutError as exc:
             return self._runtime_failure_result(
@@ -201,7 +202,6 @@ class PersonaRuntimeExplorer:
                 reason="runtime_timeout",
             )
 
-        candidates = raw_candidates[: self.config.max_branching]
         usage = _MutableBudget(provider_calls=provider_calls, elapsed_ms=elapsed_ms)
         hard_violation_seen = False
         scored_candidates: list[tuple[float, int, dict[str, Any], AggregateScoreResult]] = []
@@ -277,35 +277,32 @@ class PersonaRuntimeExplorer:
         return aggregate_scores(results)
 
     def _generate_candidates_with_timeout(self, context: Mapping[str, Any], *, timeout_ms: int | None = None) -> Any:
-        with self._generator_lock:
-            if self._timed_out_generator_in_flight:
-                raise _GeneratorBusyError("previous runtime explorer generator is still running")
-            self._timed_out_generator_in_flight = True
-
         result_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=1)
 
         def _run_generator() -> None:
             try:
-                result_queue.put_nowait(("ok", self.candidate_generator(dict(context))))
+                result = ("ok", self.candidate_generator(dict(context)))
             except Exception as exc:
-                with _suppress_queue_full():
-                    result_queue.put_nowait(("error", exc))
+                result = ("error", exc)
             finally:
-                with self._generator_lock:
-                    self._timed_out_generator_in_flight = False
+                self._generator_lock.release()
+            result_queue.put_nowait(result)
 
-        thread = threading.Thread(
-            target=_run_generator,
-            name="persona-runtime-explorer-generator",
-            daemon=True,
-        )
-        thread.start()
+        if not self._generator_lock.acquire(blocking=False):
+            raise _GeneratorBusyError("previous runtime explorer generator is still running")
+        try:
+            threading.Thread(
+                target=_run_generator,
+                name="persona-runtime-explorer-generator",
+                daemon=True,
+            ).start()
+        except Exception:
+            self._generator_lock.release()
+            raise
         try:
             effective_timeout_ms = self.config.timeout_ms if timeout_ms is None else timeout_ms
             status, payload = result_queue.get(timeout=max(0.0, effective_timeout_ms / 1000.0))
         except queue.Empty as exc:
-            with self._generator_lock:
-                self._timed_out_generator_in_flight = thread.is_alive()
             raise TimeoutError("runtime explorer exceeded timeout budget") from exc
         if status == "error":
             raise payload
@@ -397,13 +394,13 @@ _RISKY_PLAN_ACTIONS: frozenset[str] = frozenset(
 )
 
 
-def _coerce_candidate_list(raw_candidates: Any) -> list[Any]:
+def _candidate_sequence(raw_candidates: Any) -> Sequence[Any]:
     if raw_candidates is None:
         return []
     if isinstance(raw_candidates, Mapping):
         return [raw_candidates]
     if isinstance(raw_candidates, Sequence) and not isinstance(raw_candidates, (str, bytes, bytearray)):
-        return list(raw_candidates)
+        return raw_candidates
     return [raw_candidates]
 
 
@@ -477,14 +474,6 @@ def _run_runtime_pruners(candidate: Any, *, existing_signatures: set[str]) -> li
     if signature:
         existing_signatures.add(signature)
     return decisions
-
-
-class _suppress_queue_full:
-    def __enter__(self) -> None:
-        return None
-
-    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> bool:
-        return exc_type is queue.Full
 
 
 class _GeneratorBusyError(TimeoutError):
