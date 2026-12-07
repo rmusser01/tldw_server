@@ -279,7 +279,7 @@ describe("TemplateEditor authoring mode contract", () => {
     expect(screen.queryByText("Version tools")).not.toBeInTheDocument()
   }, 15_000)
 
-  it("defaults to advanced mode for edit and exposes docs plus version tools", async () => {
+  it("defaults to advanced mode for edit and exposes docs sidebar plus version tools", async () => {
     render(<TemplateEditor open template={buildTemplate()} onClose={vi.fn()} />)
 
     await waitFor(() => {
@@ -290,11 +290,13 @@ describe("TemplateEditor authoring mode contract", () => {
     expect(
       screen.getByText("Advanced mode adds Jinja2 snippets, variable docs, and version tools.")
     ).toBeInTheDocument()
-    expect(screen.getByRole("tab", { name: "Variables & Snippets" })).toBeInTheDocument()
     expect(screen.getByText("Version tools")).toBeInTheDocument()
+    openEditorTab()
+    expect(screen.getByTestId("template-editor-reference-sidebar")).toBeInTheDocument()
+    expect(screen.getByTestId("template-variables-panel")).toBeInTheDocument()
   }, 15_000)
 
-  it("warns and reroutes to editor when switching from advanced docs to basic", async () => {
+  it("warns and hides advanced sidebar when switching from advanced to basic", async () => {
     const infoSpy = vi.spyOn(message, "info").mockImplementation(() => createMessageType())
 
     render(<TemplateEditor open template={buildTemplate()} onClose={vi.fn()} />)
@@ -303,7 +305,7 @@ describe("TemplateEditor authoring mode contract", () => {
       expect(screen.getByText("Version tools")).toBeInTheDocument()
     })
 
-    fireEvent.click(screen.getByRole("tab", { name: "Variables & Snippets" }))
+    openEditorTab()
     expect(screen.getByTestId("template-variables-panel")).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("template-editor-mode-basic"))
@@ -314,7 +316,7 @@ describe("TemplateEditor authoring mode contract", () => {
       )
     })
 
-    expect(screen.queryByRole("tab", { name: "Variables & Snippets" })).not.toBeInTheDocument()
+    expect(screen.queryByTestId("template-editor-reference-sidebar")).not.toBeInTheDocument()
     expect(screen.getByText("Version tools are available in Advanced mode.")).toBeInTheDocument()
     expect(screen.getByRole("tab", { name: "Editor" })).toHaveAttribute("aria-selected", "true")
 

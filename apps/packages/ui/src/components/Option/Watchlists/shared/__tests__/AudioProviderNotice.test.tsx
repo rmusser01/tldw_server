@@ -31,4 +31,14 @@ describe("AudioProviderNotice", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open speech settings" }))
     expect(mocks.navigate).toHaveBeenCalledWith("/settings/speech")
   })
+
+  it("opens speech settings in a new tab when preserveContext is enabled", () => {
+    mocks.state = "unavailable"
+    render(<AudioProviderNotice preserveContext />)
+
+    const link = screen.getByRole("link", { name: "Open speech settings" })
+    expect(link).toHaveAttribute("href", "/settings/speech")
+    expect(link).toHaveAttribute("target", "_blank")
+    expect(mocks.navigate).not.toHaveBeenCalled()
+  })
 })

@@ -139,14 +139,20 @@ def test_inactive_note_only_save_is_safe_for_later_active_organization_capture(
     ]
 
 
+@pytest.mark.parametrize("truncated", [False, True])
 def test_active_exact_retry_reuses_envelopes_version_and_response(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
+    truncated: bool,
 ) -> None:
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
     db, sync_store, sync_service = build_ready_notes_sync_stack(tmp_path)
     _patch_active_service(monkeypatch, sync_service)
     clipper = WebClipperService(db=db, user_id="user-1")
     request = _request(clip_id="  clip-123  ", keywords=["alpha"])
+
+    if truncated:
+        request.content = WebClipperSaveRequest.ContentPayload(visible_body="終" * 15_000)
 
     assert request.clip_id == "clip-123"
 
@@ -159,6 +165,9 @@ def test_active_exact_retry_reuses_envelopes_version_and_response(
     assert status.clip_id == "clip-123"
     assert status.note.id == first.note.id
     assert second.note.version == first.note.version
+    if truncated:
+        assert status.content_budget["full_extract_spillover"] == request.content.visible_body
+        assert status.attachments == []
     assert [envelope.client_envelope_id for envelope in _clip_envelopes(sync_store)] == [
         envelope.client_envelope_id for envelope in first_envelopes
     ]
