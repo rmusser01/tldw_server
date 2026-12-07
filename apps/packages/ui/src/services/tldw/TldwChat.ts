@@ -317,6 +317,11 @@ export const prepareChatCompletionRequest = (
               tools: normalizedTools
             }
           : {}),
+        ...(typeof options.maxToolCalls === "number" &&
+        Number.isFinite(options.maxToolCalls) &&
+        options.maxToolCalls >= 1
+          ? { max_tool_calls: Math.trunc(options.maxToolCalls) }
+          : {}),
         save_to_db: options.saveToDb,
         ...(options.retryFailedTurn || options.clientMessageId || options.regenerateFromMessageId ||
           options.continueFromMessageId ? { metadata: {
@@ -363,6 +368,7 @@ export interface TldwChatOptions {
   reasoningEffort?: "low" | "medium" | "high"
   toolChoice?: "auto" | "none" | "required"
   tools?: Record<string, unknown>[]
+  maxToolCalls?: number
   saveToDb?: boolean
   retryFailedTurn?: boolean
   clientMessageId?: string
@@ -495,6 +501,11 @@ export class TldwChatService {
               ...(toolChoice ? { tool_choice: toolChoice } : {}),
               tools: normalizedTools
             }
+          : {}),
+        ...(typeof options.maxToolCalls === "number" &&
+        Number.isFinite(options.maxToolCalls) &&
+        options.maxToolCalls >= 1
+          ? { max_tool_calls: Math.trunc(options.maxToolCalls) }
           : {}),
         save_to_db: options.saveToDb,
         ...(options.retryFailedTurn || options.clientMessageId || options.regenerateFromMessageId ? { metadata: {
