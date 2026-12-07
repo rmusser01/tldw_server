@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from secrets import token_urlsafe
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -158,6 +159,40 @@ async def test_zotero_collection_item_listing_is_flat_for_selected_collection_in
     assert items[0].title == "Attention Is All You Need"
     assert items[0].authors == "Ashish Vaswani, Noam Shazeer"
     assert items[0].attachments == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["list_collections", "list_collection_items"])
+async def test_empty_page_with_stale_total_terminates(monkeypatch, method):
+    from tldw_Server_API.app.core.External_Sources import zotero
+
+    async def fetch(**kwargs):
+        return _Resp([], {"Total-Results": "1000"})
+
+    monkeypatch.setattr(zotero, "afetch", fetch)
+    account = {"provider_user_id": "123", "access_token": token_urlsafe()}
+    args = ("collection",) if method == "list_collection_items" else ()
+    assert await getattr(ZoteroConnector(), method)(account, *args, cursor="100") == ([], None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("last_page", ["empty", "repeat"])
+async def test_attachment_scan_stops_on_stale_total_without_duplicate_results(monkeypatch, last_page):
+    from tldw_Server_API.app.core.External_Sources import zotero
+
+    starts = []
+    child = {"key": "pdf", "data": {"contentType": "application/pdf", "linkMode": "imported_file"}}
+
+    async def fetch(*, params, **kwargs):
+        starts.append(params.get("start", 0))
+        assert len(starts) <= 2
+        rows = [child] if len(starts) == 1 or last_page == "repeat" else []
+        return _Resp(rows, {"Total-Results": "10000"})
+
+    monkeypatch.setattr(zotero, "afetch", fetch)
+    rows = await ZoteroConnector().list_item_attachments({"user_id": "123", "access_token": token_urlsafe()}, "parent")
+    assert starts == [0, 1]
+    assert [item.attachment_key for item in rows] == ["pdf"]
 
 
 @pytest.mark.asyncio
