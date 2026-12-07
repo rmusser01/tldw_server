@@ -26,7 +26,7 @@ def personal_api(tmp_path, monkeypatch):
     app.include_router(personalization.router, prefix=API)
     app.dependency_overrides[get_request_user] = lambda: User(id=1, username="owner", is_active=True)
     monkeypatch.setattr(db_path_utils.DatabasePaths, "get_personalization_db_path", lambda user_id: path)
-    monkeypatch.setattr(personalization._feature_flags, "is_personalization_enabled", lambda: True)
+    monkeypatch.setattr("tldw_Server_API.app.core.feature_flags.is_personalization_enabled", lambda: True)
     with TestClient(app, raise_server_exceptions=False) as client:
         yield client, path
 

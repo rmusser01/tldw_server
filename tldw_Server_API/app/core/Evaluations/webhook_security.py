@@ -788,26 +788,32 @@ class WebhookPermissionManager:
                         if not row:
                             return False, "Webhook not found or access denied"
 
-                # Check rate limits for registration actions
                 if action == "register":
-                    user_webhook_count = self._get_user_webhook_count(user_id)
-                    max_webhooks = get_config("webhooks.registration_limits.per_user_max", 10)
-
-                    if user_webhook_count >= max_webhooks:
-                        return False, f"Maximum webhook limit reached ({max_webhooks})"
-
-                    if url:
-                        url_registration_count = self._get_url_registration_count(url)
-                        max_per_url = get_config("webhooks.registration_limits.per_url_max", 1)
-
-                        if url_registration_count >= max_per_url:
-                            return False, f"URL already has maximum registrations ({max_per_url})"
+                    existing = url and self.db_adapter.fetch_one(
+                        "SELECT id FROM webhook_registrations WHERE user_id = ? AND url = ? AND active = ?",
+                        (user_id, url, True),
+                    )
+                    if not existing:
+                        error = self.registration_limit_error(user_id, url)
+                        if error:
+                            return False, error
 
                 return True, None
 
         except Exception as e:
             logger.error(f"Permission check failed: {e}")
             return False, f"Permission check failed: {str(e)}"
+
+    def registration_limit_error(self, user_id: str, url: Optional[str]) -> Optional[str]:
+        """Check capacity for one additional active registration in the caller's transaction."""
+        max_webhooks = get_config("webhooks.registration_limits.per_user_max", 10)
+        if self._get_user_webhook_count(user_id) >= max_webhooks:
+            return f"Maximum webhook limit reached ({max_webhooks})"
+        if url:
+            max_per_url = get_config("webhooks.registration_limits.per_url_max", 1)
+            if self._get_url_registration_count(url) >= max_per_url:
+                return f"URL already has maximum registrations ({max_per_url})"
+        return None
 
     def _get_user_webhook_count(self, user_id: str) -> int:
         """Get number of active webhooks for user."""

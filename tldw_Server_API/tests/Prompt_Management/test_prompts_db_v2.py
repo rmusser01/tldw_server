@@ -519,13 +519,13 @@ def test_schema_v1_migrates_to_v2_with_collections(tmp_path):
 
 
 @pytest.mark.integration
-def test_fresh_database_schema_v6_includes_service_prompt_overrides(memory_db):
+def test_fresh_database_schema_includes_service_prompt_overrides(memory_db):
     conn = memory_db.get_connection()
 
     version = conn.execute("SELECT version FROM schema_version").fetchone()["version"]
     table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ServicePromptOverrides'").fetchone()
 
-    assert version == 6
+    assert version == PromptsDatabase._CURRENT_SCHEMA_VERSION  # nosec B101
     assert table is not None
 
 

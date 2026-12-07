@@ -69,6 +69,8 @@ Add a Redis Streams worker service `tldw_Server_API/app/core/Embeddings/services
 6. Stage chaining is idempotent via artifact reuse and Redis idempotency keys.
 7. On error, retry locally (bounded) then fail the root Jobs record.
 
+For legacy stages consumed directly from Jobs, a scheduled retry keeps the pipeline root and Media readiness in their current state. After Jobs confirms a terminal stage failure, the worker marks the root failed and records the error on the affected Media item. Content jobs targeting a custom collection and document leave Media readiness unchanged. A successful storage retry completes the root and marks the Media item ready.
+
 ### 5.4 API Behavior
 - Embeddings APIs enqueue a Jobs root record and a Redis Streams chunking message, then return 202/accepted.
 - `EMBEDDINGS_JOBS_BACKEND` legacy values are ignored (Jobs root remains the backend).

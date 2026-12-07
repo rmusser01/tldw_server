@@ -180,18 +180,31 @@ def list_claim_notifications(
     resource_type: str | None = None,
     resource_id: str | None = None,
     delivered: bool | None = None,
+    visible_to: tuple[str | None, set[str]] | None = None,
     limit: int = 100,
     offset: int = 0,
+    digest_page: bool = False,
 ) -> list[dict[str, Any]]:
+    """Page visible workspace notifications. Digests reserve one row beyond their page."""
     try:
         limit = int(limit)
         offset = int(offset)
     except (TypeError, ValueError):
         limit, offset = 100, 0
-    limit = max(1, min(1000, limit))
+    max_size = 2000 if digest_page else 1000
+    limit = max(1, min(max_size, limit)) + int(digest_page)
     offset = max(0, offset)
     conditions = ["user_id = ?"]
     params: list[Any] = [str(user_id)]
+    if visible_to is not None:
+        recipient, groups = visible_to
+        recipient_conditions = ["target_user_id = ?"]
+        params.append(recipient)
+        if groups:
+            placeholders = ",".join("?" for _ in groups)
+            recipient_conditions.append(f"target_review_group IN ({placeholders})")
+            params.extend(groups)
+        conditions.append("(" + " OR ".join(recipient_conditions) + ")")
     if kind:
         conditions.append("kind = ?")
         params.append(str(kind))
@@ -216,7 +229,7 @@ def list_claim_notifications(
         "resource_id, payload_json, created_at, delivered_at "
         "FROM claims_notifications "
         f"WHERE {' AND '.join(conditions)} "
-        "ORDER BY created_at DESC LIMIT ? OFFSET ?"
+        "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
     )
     params.extend([limit, offset])
     rows = self.execute_query(sql, tuple(params)).fetchall()

@@ -8,7 +8,13 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 export type SourceType = "rss" | "site" | "forum"
-export type WatchlistDomain = "cti_osint" | "news" | "general"
+export type WatchlistDomain =
+  | "cti_osint"
+  | "news"
+  | "sports"
+  | "culture"
+  | "creator"
+  | "general"
 export type WatchlistStatus = "active" | "paused" | "archived"
 export type WatchlistPriority = "low" | "medium" | "high" | "critical"
 
@@ -143,6 +149,7 @@ export interface WatchlistFilter {
 
 export interface WatchlistFiltersPayload {
   filters: WatchlistFilter[]
+  require_include?: boolean | null
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -326,6 +333,7 @@ export interface WatchlistJob {
   per_host_delay_ms?: number | null
   retry_policy?: Record<string, unknown> | null
   output_prefs?: JobOutputPrefs | null
+  ingest_prefs?: Record<string, unknown> | null
   job_filters?: WatchlistFiltersPayload | null
   created_at: string
   updated_at?: string | null
@@ -345,6 +353,7 @@ export interface WatchlistJobCreate {
   per_host_delay_ms?: number
   retry_policy?: Record<string, unknown>
   output_prefs?: JobOutputPrefs
+  ingest_prefs?: Record<string, unknown> | null
   job_filters?: WatchlistFiltersPayload
   watchlist_id?: number
 }
@@ -360,6 +369,7 @@ export interface WatchlistJobUpdate {
   per_host_delay_ms?: number | null
   retry_policy?: Record<string, unknown> | null
   output_prefs?: JobOutputPrefs | null
+  ingest_prefs?: Record<string, unknown> | null
   job_filters?: WatchlistFiltersPayload | null
   watchlist_id?: number | null
 }
@@ -374,6 +384,7 @@ export type RunStatus =
   | "running"
   | "completed"
   | "succeeded"
+  | "partial"
   | "failed"
   | "cancelled"
 
@@ -597,8 +608,14 @@ export interface WatchlistRunDiagnostics {
 // Scraped Item Types
 // ─────────────────────────────────────────────────────────────────────────────
 
-export type ItemStatus = "ingested" | "filtered"
-export type ItemMutableStatus = ItemStatus | "ignored" | "reviewed"
+export type ItemStatus =
+  | "ingested"
+  | "filtered"
+  | "duplicate"
+  | "error"
+  | "ignored"
+  | "reviewed"
+export type ItemMutableStatus = "ingested" | "filtered" | "ignored" | "reviewed"
 export type ScrapedItemSortMode =
   | "created_desc"
   | "created_asc"
@@ -978,6 +995,18 @@ export interface WatchlistOutputCreate {
   allow_weak_evidence?: boolean
   template_name?: string
   template_version?: number
+  summarize?: boolean
+  summarize_prompt?: string
+  generate_mece?: boolean
+  mece_template_name?: string
+  generate_tts?: boolean
+  tts_template_name?: string
+  tts_model?: string
+  tts_voice?: string
+  tts_speed?: number
+  ingest_to_media_db?: boolean
+  grouping?: string | Record<string, unknown>
+  briefing_summary?: string | Record<string, unknown>
   generate_audio?: boolean
   target_audio_minutes?: number
   audio_model?: string
@@ -1000,9 +1029,13 @@ export interface WatchlistOutputCreate {
   temporary?: boolean
   deliveries?: {
     email?: {
+      enabled?: boolean
       recipients?: string[]
-      format?: "auto" | "text" | "html"
       subject?: string
+      attach_file?: boolean
+      body_format?: "auto" | "html" | "text" | "markdown"
+      /** @deprecated Use body_format instead */
+      format?: "auto" | "text" | "html"
       sender?: string
       reply_to?: string
     }
@@ -1281,6 +1314,8 @@ export interface SourceSeenStats {
   latest_seen_at: string | null
   defer_until: string | null
   consec_not_modified: number | null
+  consec_errors?: number
+  last_success_at?: string | null
   recent_keys: string[]
 }
 
@@ -1289,6 +1324,87 @@ export interface SourceSeenResetResponse {
   user_id: number
   cleared: number
   cleared_backoff: boolean
+}
+
+export interface WatchlistDeleteResponse {
+  success?: boolean
+  deleted?: boolean
+  watchlist_id?: number
+  restore_window_seconds?: number
+  restore_expires_at?: string | null
+}
+
+export interface WebSubStatus {
+  id: number
+  source_id: number
+  hub_url: string
+  topic_url: string
+  state: string
+  lease_seconds?: number | null
+  verified_at?: string | null
+  expires_at?: string | null
+  last_push_at?: string | null
+  created_at?: string | null
+}
+
+export interface WebSubUnsubscribeResponse {
+  message: string
+  state: string
+}
+
+export interface WatchlistsOverviewApiSummary {
+  watchlist_id?: number | null
+  fetched_at?: string | null
+  sources?: {
+    total: number
+    healthy: number
+    degraded: number
+    inactive: number
+    unknown?: number
+    paused?: number
+  }
+  paused_sources?: WatchlistSource[]
+  jobs?: {
+    total: number
+    active: number
+    next_run_at?: string | null
+    next_active_job?: {
+      id: number
+      next_run_at?: string | null
+      timezone?: string | null
+    } | null
+    attention?: number
+    without_schedule?: number
+  }
+  items?: {
+    unread: number
+  }
+  alerts?: {
+    unread: number
+  }
+  runs?: {
+    total?: number
+    running: number
+    pending: number
+    failed: number
+    partial?: number
+    succeeded?: number
+    recent_failed?: number | Array<WatchlistRun & { job_name?: string }>
+    recent_partial?: number
+    recent_source_error_runs?: number
+    source_errors?: number
+    source_error_runs?: number
+    zero_item_source_errors?: number
+    recent_problem_runs?: Array<WatchlistRun & { job_name?: string }>
+  }
+  outputs?: {
+    total: number
+    expired: number
+    delivery_issues: number
+    audio_issues?: number
+    attention?: number
+  }
+  latest_briefing?: WatchlistBriefingProjection | null
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
