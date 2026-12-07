@@ -12,6 +12,8 @@ from tldw_Server_API.app.core.Third_Party._http_helpers import (
     fetch_json_checked,
 )
 
+from ._publication_years import publication_year_bounds
+
 
 def fetch_json(**kwargs: Any) -> Any:
     return fetch_json_checked(**kwargs)
@@ -78,21 +80,22 @@ def search_springer(
         if journal:
             # Field often called 'journal' in examples; alternatively 'publicationName'
             q_parts.append(f"journal:\"{journal}\"")
-        if from_year or to_year:
-            lo = from_year or to_year
-            hi = to_year or from_year
-            if lo and hi and hi < lo:
-                lo, hi = hi, lo
-            if lo and hi:
-                q_parts.append(f"year:{lo}-{hi}")
-            elif lo:
-                q_parts.append(f"year:{lo}")
+        start, end = publication_year_bounds(from_year, to_year)
+        query = " AND ".join(q_parts)
+        if start is not None or end is not None:
+            # Springer accepts field constraints after a grouped Boolean search.
+            terms = [f"({query})"] if query else []
+            if start is not None:
+                terms.append(f"datefrom:{start:04d}-01-01")
+            if end is not None:
+                terms.append(f"dateto:{end:04d}-12-31")
+            query = " ".join(terms)
 
         params: dict[str, Any] = {
             "api_key": api_key,
             "p": limit,
             "s": offset,
-            "q": " AND ".join(q_parts) if q_parts else "*",
+            "q": query or "*",
         }
         data = fetch_json(method="GET", url=BASE_URL, params=params, timeout=20)
         message = data.get("result") or []

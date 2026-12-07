@@ -132,8 +132,9 @@ class DocumentGenerationStore:
         return dict(row) if row else None
 
     def delete(self, document_id: int | str) -> bool:
-        with self.db.transaction(preserve_existing=True) as conn:
-            return conn.execute(*self._scoped("DELETE FROM generated_documents", id=document_id)).rowcount > 0
+        with self.db.transaction(preserve_existing=True):
+            query, params = self._scoped("DELETE FROM generated_documents", id=document_id)
+            return self.db.execute_query(query, params, log_params=False).rowcount > 0
 
     def create_job(
         self, job_id: str, conversation_id: str | None, kind: str, provider: str, model: str, config: dict

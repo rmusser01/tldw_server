@@ -256,7 +256,7 @@ describe("OutputsTab advanced filters disclosure", () => {
 
     fireEvent.click(screen.getByTestId("watchlists-outputs-banner-open-runs"))
 
-    expect(setRunsStatusFilter).toHaveBeenCalledWith("failed")
+    expect(setRunsStatusFilter).toHaveBeenCalledWith("failed,partial")
     expect(setRunsJobFilter).toHaveBeenCalledWith(null)
     expect(setActiveTab).toHaveBeenCalledWith("runs")
   })

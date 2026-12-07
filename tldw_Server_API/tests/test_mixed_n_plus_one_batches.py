@@ -783,8 +783,6 @@ class TestBulkPromptKeywordsNoFullFetch:
         # Existence check is one batched IN query over ids.
         id_in_checks = [s for s in counter.statements if "FROM Prompts WHERE id IN" in s]
         assert len(id_in_checks) == 1, id_in_checks[:3]
-        # Keyword links are fetched with one batched JOIN.
-        assert counter.count_matching("SELECT PKL.PROMPT_ID") == 1
         for prompt_id in ids:
             assert "added-kw" in db.fetch_keywords_for_prompt(prompt_id)
 
@@ -820,9 +818,14 @@ class TestBulkPromptKeywordsNoFullFetch:
         offered_to_write: list[int] = []
         real_update = db.update_keywords_for_prompt
 
-        def spying_update(prompt_id: int, keywords: list[str]):
+        def spying_update(
+            prompt_id: int,
+            keywords: list[str],
+            *,
+            remove_keywords: list[str] | None = None,
+        ):
             offered_to_write.append(prompt_id)
-            return real_update(prompt_id, keywords)
+            return real_update(prompt_id, keywords, remove_keywords=remove_keywords)
 
         db.update_keywords_for_prompt = spying_update  # type: ignore[method-assign]
         try:

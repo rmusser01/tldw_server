@@ -39,6 +39,7 @@ from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call as 
 from tldw_Server_API.app.core.Chat.response_processor import extract_text_from_content
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseError
 from tldw_Server_API.app.core.DB_Management.chacha.document_generation_store import DocumentGenerationStore
+from tldw_Server_API.app.core.DB_Management.chacha.generated_document_queries import generation_statistics
 
 # Local imports
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
@@ -201,22 +202,17 @@ class DocumentGeneratorService:
         Returns:
             List of message dictionaries suitable for prompt construction.
         """
-        try:
-            # A standalone PostgreSQL history read must finish before generation. Join an explicit caller transaction.
-            scope = (
-                self.db.transaction(preserve_existing=True)
-                if self.db.backend_type == BackendType.POSTGRESQL
-                else nullcontext()
-            )
-            with scope:
-                raw_history = self.db.message_store.get_recent_conversation_text(conversation_id, limit)
-            raw_history = list(reversed(raw_history))
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
-            logger.error(f"Failed to get conversation context: {exc}")
-            return []
+        # A standalone PostgreSQL history read must finish before generation. Join an explicit caller transaction.
+        scope = (
+            self.db.transaction(preserve_existing=True)
+            if self.db.backend_type == BackendType.POSTGRESQL
+            else nullcontext()
+        )
+        with scope:
+            raw_history = self.db.message_store.get_recent_conversation_text(conversation_id, limit)
 
         messages: list[dict[str, Any]] = []
-        for db_msg in raw_history:
+        for db_msg in reversed(raw_history):
             sender = (db_msg.get("sender") or "").strip().lower()
             if sender == "system" and not include_system:
                 continue
@@ -423,24 +419,14 @@ class DocumentGeneratorService:
             self.user_id,
         )
 
-        # Get conversation context
-        try:
-            messages = self.get_conversation_context(normalized_conversation_id)
-            if not messages:
-                logger.warning("No messages found for conversation {}", normalized_conversation_id)
-                return {
-                    "success": False,
-                    "error": f"No messages found for conversation {conversation_id}",
-                    "document_type": document_type.value,
-                    "conversation_id": conversation_id
-                }
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Error retrieving conversation: {e}")
+        messages = self.get_conversation_context(normalized_conversation_id)
+        if not messages:
+            logger.warning("No messages found for conversation {}", normalized_conversation_id)
             return {
                 "success": False,
-                "error": f"Error retrieving conversation: {str(e)}",
+                "error": f"No messages found for conversation {conversation_id}",
                 "document_type": document_type.value,
-                "conversation_id": conversation_id
+                "conversation_id": conversation_id,
             }
 
         context = self.format_context_for_llm(messages, specific_message)
@@ -680,6 +666,30 @@ class DocumentGeneratorService:
             metadata=metadata,
         )
 
+    @staticmethod
+    def _document_from_row(row: Any) -> dict[str, Any]:
+        """Normalize a stored document for list and detail responses."""
+        document = dict(row)
+        conversation_id = document["conversation_id"]
+        document["conversation_id"] = str(conversation_id) if conversation_id is not None else ""
+        metadata = document["metadata"]
+        if metadata is None or metadata == "":
+            metadata = {}
+        elif not isinstance(metadata, dict):
+            try:
+                metadata = json.loads(metadata)
+            except (TypeError, ValueError, RecursionError):
+                metadata = None
+        if not isinstance(metadata, dict):
+            logger.warning("Discarding invalid stored metadata for generated document {}", document["id"])
+            metadata = {}
+        document["metadata"] = metadata
+        return document
+
+    def get_generation_statistics(self) -> dict[str, Any]:
+        """Return statistics across all documents in the current database."""
+        return generation_statistics(self.db)
+
     def get_generated_documents(
         self,
         conversation_id: Optional[Union[str, int]] = None,
@@ -699,26 +709,18 @@ class DocumentGeneratorService:
         Returns:
             List of document dictionaries
         """
-        try:
-            rows = self.store.documents(
-                self._normalize_conversation_id(conversation_id),
-                document_type.value if document_type else None,
-                max(1, int(limit)),
-                max(0, int(offset)),
-            )
-            return [self._public_document(row) for row in rows]
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
-            logger.error("Failed to get generated documents: {}", type(exc).__name__)
-            return []
+        rows = self.store.documents(
+            self._normalize_conversation_id(conversation_id),
+            document_type.value if document_type else None,
+            max(1, int(limit)),
+            max(0, int(offset)),
+        )
+        return [self._public_document(row) for row in rows]
 
-    @staticmethod
-    def _public_document(row: dict[str, Any]) -> dict[str, Any]:
+    @classmethod
+    def _public_document(cls, row: dict[str, Any]) -> dict[str, Any]:
         """Decode optional metadata and normalize legacy conversation IDs for the API."""
-        return {
-            **row,
-            "conversation_id": str(row["conversation_id"]) if row["conversation_id"] is not None else "",
-            "metadata": json.loads(row["metadata"]) if row["metadata"] else {},
-        }
+        return cls._document_from_row(row)
 
     def count_generated_documents(
         self,
@@ -735,13 +737,12 @@ class DocumentGeneratorService:
         Returns:
             Total number of matching generated documents
         """
-        try:
-            return self.store.document_count(
-                self._normalize_conversation_id(conversation_id), document_type.value if document_type else None
+        return int(
+            self.store.document_count(
+                self._normalize_conversation_id(conversation_id),
+                document_type.value if document_type else None,
             )
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
-            logger.error("Failed to count generated documents: {}", type(exc).__name__)
-            return 0
+        )
 
     def get_generated_document_by_id(self, document_id: int) -> Optional[dict[str, Any]]:
         """
@@ -753,12 +754,8 @@ class DocumentGeneratorService:
         Returns:
             Document dictionary if found, otherwise None
         """
-        try:
-            row = self.store.document(document_id)
-            return self._public_document(row) if row else None
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
-            logger.error("Failed to get generated document {}: {}", document_id, type(exc).__name__)
-            return None
+        row = self.store.document(document_id)
+        return self._public_document(row) if row is not None else None
 
     def delete_generated_document(self, document_id: int) -> bool:
         """
@@ -770,11 +767,7 @@ class DocumentGeneratorService:
         Returns:
             True if deleted successfully
         """
-        try:
-            return self.store.delete(document_id)
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
-            logger.error("Failed to delete generated document {}: {}", document_id, type(exc).__name__)
-            return False
+        return self.store.delete(document_id)
 
     # --- Job Management for Async Generation ---
 
@@ -825,14 +818,13 @@ class DocumentGeneratorService:
         Returns:
             Job status dictionary or None if not found
         """
-        try:
-            row = self.store.job(job_id)
-            if row is not None:
-                row["conversation_id"] = str(row["conversation_id"]) if row["conversation_id"] is not None else ""
-            return row
-        except _DOCGEN_NONCRITICAL_EXCEPTIONS as exc:
-            logger.error("Failed to get job status: {}", type(exc).__name__)
+        row = self.store.job(job_id)
+        if row is None:
             return None
+        job = dict(row)
+        conversation_id = job["conversation_id"]
+        job["conversation_id"] = str(conversation_id) if conversation_id is not None else ""
+        return job
 
     def update_job_status(
         self,
