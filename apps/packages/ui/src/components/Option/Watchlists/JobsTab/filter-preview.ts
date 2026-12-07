@@ -40,16 +40,36 @@ const toStringArray = (value: unknown): string[] => {
     .filter((entry) => entry.length > 0)
 }
 
-const getRegexFlags = (flags: unknown): string => {
-  if (typeof flags !== "string") return "i"
-  const normalized = flags.replace(/[^dgimsuvy]/g, "")
-  return normalized || "i"
+const INLINE_PY_FLAGS_REGEX = /^\(\?([imsx]+)\)/
+
+export const normalizeJsRegexInput = (
+  pattern: unknown,
+  flags: unknown
+): { pattern: string; flags: string } => {
+  let normalizedPattern = typeof pattern === "string" ? pattern.trim() : ""
+  let normalizedFlags = typeof flags === "string" ? flags.trim() : ""
+
+  const inlineMatch = normalizedPattern.match(INLINE_PY_FLAGS_REGEX)
+  if (inlineMatch) {
+    normalizedPattern = normalizedPattern.slice(inlineMatch[0].length)
+    for (const ch of inlineMatch[1]) {
+      if ((ch === "i" || ch === "m" || ch === "s") && !normalizedFlags.includes(ch)) {
+        normalizedFlags += ch
+      }
+    }
+  }
+
+  return {
+    pattern: normalizedPattern,
+    flags: normalizedFlags.replace(/[^dgimsuvy]/g, "")
+  }
 }
 
 const safeRegex = (pattern: unknown, flags: unknown): RegExp | null => {
-  if (typeof pattern !== "string" || !pattern.trim()) return null
+  const normalized = normalizeJsRegexInput(pattern, flags)
+  if (!normalized.pattern) return null
   try {
-    return new RegExp(pattern, getRegexFlags(flags))
+    return new RegExp(normalized.pattern, normalized.flags || "i")
   } catch {
     return null
   }
@@ -124,12 +144,23 @@ const orderFilters = (filters: WatchlistFilter[]): FilterWithIndex[] =>
       return priorityB - priorityA
     })
 
+export interface EvaluatePreviewOptions {
+  requireInclude?: boolean | null
+}
+
 export const evaluatePreviewItems = (
   items: PreviewItem[],
-  filters: WatchlistFilter[]
+  filters: WatchlistFilter[],
+  options?: EvaluatePreviewOptions
 ): FilterPreviewOutcome => {
   const ordered = orderFilters(filters)
   const includeFilters = ordered.filter((entry) => entry.filter.action === "include")
+  const includeGatingActive =
+    options?.requireInclude === true
+      ? true
+      : options?.requireInclude === false
+        ? false
+        : includeFilters.length > 0
   let ingestable = 0
   let filtered = 0
 
@@ -141,7 +172,6 @@ export const evaluatePreviewItems = (
     const firstExclude = matches.find((result) => result.entry.filter.action === "exclude")?.entry
     const firstInclude = matches.find((result) => result.entry.filter.action === "include")?.entry
     const firstFlag = matches.find((result) => result.entry.filter.action === "flag")?.entry
-    const includeGatingActive = includeFilters.length > 0
     const hasIncludeMatch = Boolean(firstInclude)
 
     let previewDecision: "ingest" | "filtered" = "ingest"

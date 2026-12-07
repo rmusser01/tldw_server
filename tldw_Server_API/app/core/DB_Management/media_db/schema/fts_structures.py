@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     BackendType,
+)
+from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
-from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.DB_Management.media_db.errors import SchemaError
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.fts_ops import (
+    sqlite_fts_content,
+    sqlite_fts_synonyms,
+)
 
 try:
     from loguru import logger
@@ -31,24 +38,55 @@ def ensure_fts_structures(db: Any, conn: Any) -> None:
         )
 
 
-def ensure_sqlite_fts(db: Any, conn: Any) -> None:
-    """Ensure SQLite FTS tables and triggers exist and are queryable."""
+def _sqlite_fts_stores_content(conn: sqlite3.Connection) -> bool:
+    """Check for the FTS5 content tables that hold the exact indexed inputs."""
+    # External-content indexes have no such tables and cannot recover old aliases.
+    count = conn.execute(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' "
+        "AND name IN ('media_fts_content', 'keyword_fts_content')"
+    ).fetchone()[0]
+    return count == 2
 
-    conn.executescript(db._FTS_TABLES_SQL)
-    conn.executescript(db._CLAIMS_FTS_TRIGGERS_SQL)
+
+def ensure_sqlite_media_keyword_fts(db: Any, conn: sqlite3.Connection) -> None:
+    """Install stored-content indexes, repairing both legacy indexes atomically."""
     try:
-        cur = conn.execute(
-            """
-            SELECT name FROM sqlite_master
-            WHERE type='table' AND name IN ('media_fts','keyword_fts')
-            """
-        )
-        existing = {row[0] for row in cur.fetchall()}
-        missing = {"media_fts", "keyword_fts"} - existing
-        if missing:
-            raise DatabaseError(f"Missing required FTS tables: {', '.join(sorted(missing))}")  # noqa: TRY003
-    finally:
-        conn.commit()
+        if _sqlite_fts_stores_content(conn):
+            return
+        with db.backend.transaction(connection=conn):
+            # Another opener can finish the rebuild while we wait for its write lock.
+            if _sqlite_fts_stores_content(conn):
+                return
+            conn.execute("DROP TABLE IF EXISTS media_fts")
+            conn.execute("DROP TABLE IF EXISTS keyword_fts")
+            conn.execute("CREATE VIRTUAL TABLE media_fts USING fts5(title, content)")
+            conn.execute("CREATE VIRTUAL TABLE keyword_fts USING fts5(keyword)")
+
+            synonyms = sqlite_fts_synonyms()
+            media_rows = (
+                "SELECT id, title, coalesce(content, '') FROM Media "
+                "WHERE deleted = 0 AND system_operation_id IS NULL"
+            )
+            if synonyms:
+                rows = conn.execute(media_rows)
+                conn.executemany(
+                    "INSERT INTO media_fts(rowid, title, content) VALUES (?, ?, ?)",
+                    ((mid, title, sqlite_fts_content(title, body, synonyms)) for mid, title, body in rows),
+                )
+            else:
+                conn.execute("INSERT INTO media_fts(rowid, title, content) " + media_rows)
+            conn.execute(
+                "INSERT INTO keyword_fts(rowid, keyword) SELECT id, keyword FROM Keywords WHERE deleted = 0"
+            )
+    except (sqlite3.Error, BackendDatabaseError) as exc:
+        raise SchemaError("Failed to install SQLite media and keyword search indexes") from exc
+
+
+def ensure_sqlite_fts(db: Any, conn: sqlite3.Connection) -> None:
+    """Install Media, Keywords and Claims search structures for a SQLite schema."""
+    ensure_sqlite_media_keyword_fts(db, conn)
+    conn.executescript(db._CLAIMS_FTS_TABLE_SQL)
+    conn.executescript(db._CLAIMS_FTS_TRIGGERS_SQL)
 
 
 def ensure_postgres_fts(db: Any, conn: Any) -> None:
@@ -88,4 +126,5 @@ __all__ = [
     "ensure_fts_structures",
     "ensure_postgres_fts",
     "ensure_sqlite_fts",
+    "ensure_sqlite_media_keyword_fts",
 ]

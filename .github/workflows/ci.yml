@@ -694,6 +694,7 @@ jobs:
           - name: gap-verified-9
             paths: >-
               tldw_Server_API/tests/Docs              tldw_Server_API/tests/performance
+              tldw_Server_API/tests/perf
           - name: writing-manuscript-api
             paths: >-
               tldw_Server_API/tests/Writing/test_manuscript_endpoint_integration.py
@@ -723,6 +724,7 @@ jobs:
               tldw_Server_API/tests/Writing/test_writing_manuscripts_import.py
               tldw_Server_API/tests/Writing/test_writing_owner_postgres.py
               tldw_Server_API/tests/Writing/test_writing_tokenizer_sanitizers.py
+              tldw_Server_API/tests/Writing/test_manuscript_reorder_contract.py
           - name: gap-verified-11
             paths: >-
               tldw_Server_API/tests/Sharing
@@ -805,6 +807,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_bundle_restore_postgres.py
               tldw_Server_API/tests/Admin/test_postgresql_bundle_permissions.py
               tldw_Server_API/tests/Admin/test_postgresql_database_bundle.py
+              tldw_Server_API/tests/Admin/test_bundle_publication.py
           - name: admin-byok-core
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_byok_service_sanitizers.py
@@ -825,6 +828,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_postgresql_database_recovery_live.py
               tldw_Server_API/tests/Admin/test_postgresql_offline_recovery.py
               tldw_Server_API/tests/Admin/test_postgresql_restore_interruption.py
+              tldw_Server_API/tests/Admin/test_backup_run_recovery.py
           - name: admin-conflicts-data-admin
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_c*.py
@@ -936,6 +940,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_system_ops.py
               tldw_Server_API/tests/Admin/test_admin_event_loop_offload.py
               tldw_Server_API/tests/Admin/test_usage_reporting*.py
+              tldw_Server_API/tests/Admin/test_dashboard_activity.py
           - name: auth-integration-admin-auth
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_account_lock_postgres.py
@@ -1051,6 +1056,7 @@ jobs:
               tldw_Server_API/tests/Workspaces/test_workspace_source_saved_views_api.py
               tldw_Server_API/tests/ChaChaNotesDB/test_writing_playground_db.py
               tldw_Server_API/tests/Workspaces/test_workspace_upsert_owner_boundary.py
+              tldw_Server_API/tests/Workspaces/test_workspace_migration_creation.py
           # Cold ChaCha bootstraps stay in chacha-core-stores; split remaining database cases.
           - name: db-management-a-c
             paths: >-
@@ -1100,6 +1106,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_chunking_overlap_properties.py
               tldw_Server_API/tests/Chunking/test_chunking_regressions.py
               tldw_Server_API/tests/Chunking/test_chunking_template_endpoint_errors.py
+              tldw_Server_API/tests/Chunking/test_ebook_front_matter.py
           - name: ai-chunking-templates
             paths: >-
               tldw_Server_API/tests/Chunking/test_chunking_templates.py::TestDatabaseOperations
@@ -1121,6 +1128,8 @@ jobs:
               tldw_Server_API/tests/Chunking/test_code_chunking_regressions.py
               tldw_Server_API/tests/Chunking/test_json_*.py
               tldw_Server_API/tests/Chunking/test_xml_*.py
+              tldw_Server_API/tests/Chunking/test_code_source_spans.py
+              tldw_Server_API/tests/Chunking/test_structured_source_chunks.py
           - name: ai-chunking-semantic-security
             paths: >-
               tldw_Server_API/tests/Chunking/test_hierarchical_*.py
@@ -1139,6 +1148,8 @@ jobs:
               tldw_Server_API/tests/Chunking/test_thread_safety.py
               tldw_Server_API/tests/Chunking/test_tokens_offsets.py
               tldw_Server_API/tests/Chunking/unit/test_tokens_fallback_offsets.py
+              tldw_Server_API/tests/Chunking/test_sentence_fallback.py
+              tldw_Server_API/tests/Chunking/test_stream_source_units.py
           - name: ai-embeddings-async
             paths: >-
               tldw_Server_API/tests/Embeddings/test_async_*.py
@@ -1156,6 +1167,7 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
               tldw_Server_API/tests/Embeddings/test_connection_pool_failure_accounting.py
               tldw_Server_API/tests/Embeddings/test_contextual_chunking.py
+              tldw_Server_API/tests/Embeddings/test_dedup_banding.py
           - name: ai-embeddings-dlq-config
             paths: >-
               tldw_Server_API/tests/Embeddings/test_delete_by_filter_endpoint.py
@@ -1248,6 +1260,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_strict_extractive_nli_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_unified_features_endpoint.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
           - name: rag-new-integration-agentic
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
@@ -1271,6 +1284,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_advanced_agentic_cache.py
               tldw_Server_API/tests/RAG_NEW/unit/test_agentic*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_research_agent.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_research_dispatch_and_results.py
           - name: rag-new-unit-cache-vector
             paths: >-
               tldw_Server_API/tests/RAG_NEW/unit/test_cache_invalidation_core.py
@@ -1387,6 +1401,9 @@ jobs:
               tldw_Server_API/tests/Media/test_video_summary_service_prompt.py
               tldw_Server_API/tests/Media/test_web_summary_service_prompt.py
               tldw_Server_API/tests/Media/unit
+              tldw_Server_API/tests/Media/test_atomic_media_reprocess.py
+              tldw_Server_API/tests/Media/test_navigation_snapshots.py
+              tldw_Server_API/tests/Media/test_reader_pdf_and_visibility.py
           - name: media-ingestion-new-ocr
             paths: >-
               tldw_Server_API/tests/MediaIngestion_NEW/test_*.py
@@ -1416,6 +1433,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_research_discovery_handoff.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_reused_transcript_llm_quota_refusal.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_url_hint_for_display.py
+              tldw_Server_API/tests/MediaIngestion_NEW/unit/test_epub_reading_order.py
           - name: media-ingestion-new-unit-mediawiki
             paths: >-
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_mediawiki_*.py
@@ -1439,6 +1457,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_xml_ingestion.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_yt_dlp_support.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_youtube_audio_downloads.py
+              tldw_Server_API/tests/MediaIngestion_NEW/unit/test_transcription_form_model.py
           - name: media-ingestion-modification
             paths: >-
               tldw_Server_API/tests/Media_Ingestion_Modification
@@ -1464,6 +1483,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_messages_tool_calls_exposure.py
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
               tldw_Server_API/tests/Character_Chat/test_persona_dialogue_tree_character_eval.py
+              tldw_Server_API/tests/Character_Chat/test_alias_and_history_window.py
           - name: chat-character-legacy-files
             paths: >-
               tldw_Server_API/tests/Character_Chat/test_file_mime_detection.py
@@ -1478,6 +1498,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_world_book_prompt_admission.py
               tldw_Server_API/tests/Character_Chat/test_world_book_prompt_context.py
               tldw_Server_API/tests/Character_Chat/unit/test_chat_session_character_scope_api.py
+              tldw_Server_API/tests/Character_Chat/test_world_book_service_reuse.py
           - name: chat-character-db-core
             paths: >-
               tldw_Server_API/tests/Characters/test_ccv3_parser.py
@@ -1486,6 +1507,8 @@ jobs:
               tldw_Server_API/tests/Characters/test_character_chat_lib.py
               tldw_Server_API/tests/Characters/test_character_functionality_db.py
               tldw_Server_API/tests/Characters/test_characters_world_book_permissions_unit.py
+              tldw_Server_API/tests/Characters/test_character_card_interchange.py
+              tldw_Server_API/tests/Characters/test_character_history_projection.py
           - name: chat-character-db-api
             paths: >-
               tldw_Server_API/tests/Characters/test_characters_endpoint.py
@@ -1542,6 +1565,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_memory_endpoint.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_trash_restore.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_session_client_id_create.py
+              tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_mutation_atomicity.py
           - name: chat-character-integration-chat
             paths: >-
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_auto_routing.py
@@ -1643,6 +1667,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_compat_types.py
               tldw_Server_API/tests/Claims/test_claims_title_abbreviations.py
               tldw_Server_API/tests/Claims/test_claims_source_authority.py
+              tldw_Server_API/tests/Claims/test_claims_provider_boundaries.py
           - name: product-claims-engine
             paths: >-
               tldw_Server_API/tests/Claims/test_claims_dashboard_analytics.py
@@ -1651,6 +1676,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_engine_*.py
               tldw_Server_API/tests/Claims/test_claims_extractor*.py
               tldw_Server_API/tests/Claims/test_claims_items_api.py
+              tldw_Server_API/tests/Claims/test_claims_pagination_ceiling.py
           - name: product-claims-monitoring
             paths: >-
               tldw_Server_API/tests/Claims/test_claims_monitoring_*.py
@@ -1714,6 +1740,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_security.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
               tldw_Server_API/tests/Evaluations/test_unified_evaluation_service_strict_audit.py
+              tldw_Server_API/tests/Evaluations/test_daily_usage_ledger_reconciliation.py
           - name: product-evaluations-integration
             paths: >-
               tldw_Server_API/tests/Evaluations/integration/test*.py
@@ -1722,6 +1749,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Evaluations/test_persona_*.py
               tldw_Server_API/tests/Evaluations/test_recipe_*.py
+              tldw_Server_API/tests/Evaluations/test_embedding_recipe_result_pages.py
           - name: product-evaluations-unit
             # Non-UTC on purpose (TASK-13336): UTC hides host-offset timestamp bugs (delta 0).
             tz: America/Los_Angeles
@@ -1776,6 +1804,7 @@ jobs:
               tldw_Server_API/tests/Watchlists/test_rss_*.py
               tldw_Server_API/tests/Watchlists/test_run_*.py
               tldw_Server_API/tests/Watchlists/test_runs_*.py
+              tldw_Server_API/tests/Watchlists/test_preference_defaults.py
           - name: product-watchlists-core
             paths: >-
               tldw_Server_API/tests/Watchlists/test_scheduler_*.py
@@ -1817,6 +1846,8 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflow_expected_user.py
               tldw_Server_API/tests/Workflows/test_workflow_stress.py
               tldw_Server_API/tests/Workflows/test_workflows_scheduler.py
+              tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
+              tldw_Server_API/tests/Workflows/test_schedule_timezone_edits.py
           - name: product-workflows-api
             paths: >-
               tldw_Server_API/tests/Workflows/test_artifact_*.py
@@ -1899,6 +1930,7 @@ jobs:
               tldw_Server_API/tests/Services/test_shutdown_*.py
               tldw_Server_API/tests/Services/test_lifespan_*.py
               tldw_Server_API/tests/Services/test_worker_lifecycle_ownership_matrix.py
+              tldw_Server_API/tests/Services/test_companion_consolidation_lifespan.py
           - name: platform-services-core
             paths: >-
               tldw_Server_API/tests/Services/test_admin_*.py
@@ -2461,6 +2493,7 @@ jobs:
           - name: gap-verified-9
             paths: >-
               tldw_Server_API/tests/Docs              tldw_Server_API/tests/performance
+              tldw_Server_API/tests/perf
           - name: writing-manuscript-api
             paths: >-
               tldw_Server_API/tests/Writing/test_manuscript_endpoint_integration.py
@@ -2490,6 +2523,7 @@ jobs:
               tldw_Server_API/tests/Writing/test_writing_manuscripts_import.py
               tldw_Server_API/tests/Writing/test_writing_owner_postgres.py
               tldw_Server_API/tests/Writing/test_writing_tokenizer_sanitizers.py
+              tldw_Server_API/tests/Writing/test_manuscript_reorder_contract.py
           - name: gap-verified-11
             paths: >-
               tldw_Server_API/tests/Sharing
@@ -2572,6 +2606,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_bundle_restore_postgres.py
               tldw_Server_API/tests/Admin/test_postgresql_bundle_permissions.py
               tldw_Server_API/tests/Admin/test_postgresql_database_bundle.py
+              tldw_Server_API/tests/Admin/test_bundle_publication.py
           - name: admin-byok-core
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_byok_service_sanitizers.py
@@ -2592,6 +2627,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_postgresql_database_recovery_live.py
               tldw_Server_API/tests/Admin/test_postgresql_offline_recovery.py
               tldw_Server_API/tests/Admin/test_postgresql_restore_interruption.py
+              tldw_Server_API/tests/Admin/test_backup_run_recovery.py
           - name: admin-conflicts-data-admin
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_c*.py
@@ -2703,6 +2739,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_system_ops.py
               tldw_Server_API/tests/Admin/test_admin_event_loop_offload.py
               tldw_Server_API/tests/Admin/test_usage_reporting*.py
+              tldw_Server_API/tests/Admin/test_dashboard_activity.py
           - name: auth-integration-admin-auth
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_account_lock_postgres.py
@@ -2818,6 +2855,7 @@ jobs:
               tldw_Server_API/tests/Workspaces/test_workspace_source_saved_views_api.py
               tldw_Server_API/tests/ChaChaNotesDB/test_writing_playground_db.py
               tldw_Server_API/tests/Workspaces/test_workspace_upsert_owner_boundary.py
+              tldw_Server_API/tests/Workspaces/test_workspace_migration_creation.py
           # Cold ChaCha bootstraps stay in chacha-core-stores; split remaining database cases.
           - name: db-management-a-c
             paths: >-
@@ -2867,6 +2905,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_chunking_overlap_properties.py
               tldw_Server_API/tests/Chunking/test_chunking_regressions.py
               tldw_Server_API/tests/Chunking/test_chunking_template_endpoint_errors.py
+              tldw_Server_API/tests/Chunking/test_ebook_front_matter.py
           - name: ai-chunking-templates
             paths: >-
               tldw_Server_API/tests/Chunking/test_chunking_templates.py::TestDatabaseOperations
@@ -2889,6 +2928,8 @@ jobs:
               tldw_Server_API/tests/Chunking/test_code_chunking_regressions.py
               tldw_Server_API/tests/Chunking/test_json_*.py
               tldw_Server_API/tests/Chunking/test_xml_*.py
+              tldw_Server_API/tests/Chunking/test_code_source_spans.py
+              tldw_Server_API/tests/Chunking/test_structured_source_chunks.py
           - name: ai-chunking-semantic-security
             paths: >-
               tldw_Server_API/tests/Chunking/test_hierarchical_*.py
@@ -2907,6 +2948,8 @@ jobs:
               tldw_Server_API/tests/Chunking/test_thread_safety.py
               tldw_Server_API/tests/Chunking/test_tokens_offsets.py
               tldw_Server_API/tests/Chunking/unit/test_tokens_fallback_offsets.py
+              tldw_Server_API/tests/Chunking/test_sentence_fallback.py
+              tldw_Server_API/tests/Chunking/test_stream_source_units.py
           - name: ai-embeddings-async
             paths: >-
               tldw_Server_API/tests/Embeddings/test_async_*.py
@@ -2924,6 +2967,7 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
               tldw_Server_API/tests/Embeddings/test_connection_pool_failure_accounting.py
               tldw_Server_API/tests/Embeddings/test_contextual_chunking.py
+              tldw_Server_API/tests/Embeddings/test_dedup_banding.py
           - name: ai-embeddings-dlq-config
             paths: >-
               tldw_Server_API/tests/Embeddings/test_delete_by_filter_endpoint.py
@@ -3016,6 +3060,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_strict_extractive_nli_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_unified_features_endpoint.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
           - name: rag-new-integration-agentic
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
@@ -3039,6 +3084,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_advanced_agentic_cache.py
               tldw_Server_API/tests/RAG_NEW/unit/test_agentic*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_research_agent.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_research_dispatch_and_results.py
           - name: rag-new-unit-cache-vector
             paths: >-
               tldw_Server_API/tests/RAG_NEW/unit/test_cache_invalidation_core.py
@@ -3155,6 +3201,9 @@ jobs:
               tldw_Server_API/tests/Media/test_video_summary_service_prompt.py
               tldw_Server_API/tests/Media/test_web_summary_service_prompt.py
               tldw_Server_API/tests/Media/unit
+              tldw_Server_API/tests/Media/test_atomic_media_reprocess.py
+              tldw_Server_API/tests/Media/test_navigation_snapshots.py
+              tldw_Server_API/tests/Media/test_reader_pdf_and_visibility.py
           - name: media-ingestion-new-ocr
             paths: >-
               tldw_Server_API/tests/MediaIngestion_NEW/test_*.py
@@ -3184,6 +3233,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_research_discovery_handoff.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_reused_transcript_llm_quota_refusal.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_url_hint_for_display.py
+              tldw_Server_API/tests/MediaIngestion_NEW/unit/test_epub_reading_order.py
           - name: media-ingestion-new-unit-mediawiki
             paths: >-
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_mediawiki_*.py
@@ -3207,6 +3257,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_xml_ingestion.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_yt_dlp_support.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_youtube_audio_downloads.py
+              tldw_Server_API/tests/MediaIngestion_NEW/unit/test_transcription_form_model.py
           - name: media-ingestion-modification
             paths: >-
               tldw_Server_API/tests/Media_Ingestion_Modification
@@ -3233,6 +3284,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
               tldw_Server_API/tests/Character_Chat/test_persona_dialogue_tree_character_eval.py
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
+              tldw_Server_API/tests/Character_Chat/test_alias_and_history_window.py
           - name: chat-character-legacy-files
             paths: >-
               tldw_Server_API/tests/Character_Chat/test_file_mime_detection.py
@@ -3247,6 +3299,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_world_book_prompt_admission.py
               tldw_Server_API/tests/Character_Chat/test_world_book_prompt_context.py
               tldw_Server_API/tests/Character_Chat/unit/test_chat_session_character_scope_api.py
+              tldw_Server_API/tests/Character_Chat/test_world_book_service_reuse.py
           - name: chat-character-db-core
             paths: >-
               tldw_Server_API/tests/Characters/test_ccv3_parser.py
@@ -3255,6 +3308,8 @@ jobs:
               tldw_Server_API/tests/Characters/test_character_chat_lib.py
               tldw_Server_API/tests/Characters/test_character_functionality_db.py
               tldw_Server_API/tests/Characters/test_characters_world_book_permissions_unit.py
+              tldw_Server_API/tests/Characters/test_character_card_interchange.py
+              tldw_Server_API/tests/Characters/test_character_history_projection.py
           - name: chat-character-db-api
             paths: >-
               tldw_Server_API/tests/Characters/test_characters_endpoint.py
@@ -3312,6 +3367,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_memory_endpoint.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_trash_restore.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_session_client_id_create.py
+              tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_mutation_atomicity.py
           - name: chat-character-integration-chat
             paths: >-
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_auto_routing.py
@@ -3413,6 +3469,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_compat_types.py
               tldw_Server_API/tests/Claims/test_claims_title_abbreviations.py
               tldw_Server_API/tests/Claims/test_claims_source_authority.py
+              tldw_Server_API/tests/Claims/test_claims_provider_boundaries.py
           - name: product-claims-engine
             paths: >-
               tldw_Server_API/tests/Claims/test_claims_dashboard_analytics.py
@@ -3421,6 +3478,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_engine_*.py
               tldw_Server_API/tests/Claims/test_claims_extractor*.py
               tldw_Server_API/tests/Claims/test_claims_items_api.py
+              tldw_Server_API/tests/Claims/test_claims_pagination_ceiling.py
           - name: product-claims-monitoring
             paths: >-
               tldw_Server_API/tests/Claims/test_claims_monitoring_*.py
@@ -3484,6 +3542,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_security.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
               tldw_Server_API/tests/Evaluations/test_unified_evaluation_service_strict_audit.py
+              tldw_Server_API/tests/Evaluations/test_daily_usage_ledger_reconciliation.py
           - name: product-evaluations-integration
             paths: >-
               tldw_Server_API/tests/Evaluations/integration/test*.py
@@ -3492,6 +3551,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Evaluations/test_persona_*.py
               tldw_Server_API/tests/Evaluations/test_recipe_*.py
+              tldw_Server_API/tests/Evaluations/test_embedding_recipe_result_pages.py
           - name: product-evaluations-unit
             paths: >-
               tldw_Server_API/tests/Evaluations/unit/test_*.py
@@ -3544,6 +3604,7 @@ jobs:
               tldw_Server_API/tests/Watchlists/test_rss_*.py
               tldw_Server_API/tests/Watchlists/test_run_*.py
               tldw_Server_API/tests/Watchlists/test_runs_*.py
+              tldw_Server_API/tests/Watchlists/test_preference_defaults.py
           - name: product-watchlists-core
             paths: >-
               tldw_Server_API/tests/Watchlists/test_scheduler_*.py
@@ -3585,6 +3646,8 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflow_expected_user.py
               tldw_Server_API/tests/Workflows/test_workflow_stress.py
               tldw_Server_API/tests/Workflows/test_workflows_scheduler.py
+              tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
+              tldw_Server_API/tests/Workflows/test_schedule_timezone_edits.py
           - name: product-workflows-api
             paths: >-
               tldw_Server_API/tests/Workflows/test_artifact_*.py
@@ -3639,6 +3702,9 @@ jobs:
             paths: >-
               tldw_Server_API/tests/MCP
               tldw_Server_API/tests/MCP_unified
+              tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context.py
+              tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context_benchmark.py
+              tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context_integration.py
           # app/core/MCP_unified/tests (149 files, ~3.3k tests) is in pyproject
           # testpaths but was in no CI shard, so a test stayed red for 3.5 months
           # across 28 commits to the file it covers (TASK-13291).
@@ -3668,6 +3734,7 @@ jobs:
               tldw_Server_API/tests/Services/test_shutdown_*.py
               tldw_Server_API/tests/Services/test_lifespan_*.py
               tldw_Server_API/tests/Services/test_worker_lifecycle_ownership_matrix.py
+              tldw_Server_API/tests/Services/test_companion_consolidation_lifespan.py
           - name: platform-services-core
             paths: >-
               tldw_Server_API/tests/Services/test_admin_*.py
@@ -4148,6 +4215,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_bundle_restore_postgres.py
               tldw_Server_API/tests/Admin/test_postgresql_bundle_permissions.py
               tldw_Server_API/tests/Admin/test_postgresql_database_bundle.py
+              tldw_Server_API/tests/Admin/test_bundle_publication.py
           - name: admin-byok-core
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_byok_service_sanitizers.py
@@ -4168,6 +4236,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_postgresql_database_recovery_live.py
               tldw_Server_API/tests/Admin/test_postgresql_offline_recovery.py
               tldw_Server_API/tests/Admin/test_postgresql_restore_interruption.py
+              tldw_Server_API/tests/Admin/test_backup_run_recovery.py
           - name: admin-conflicts-data-admin
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_c*.py
@@ -4279,6 +4348,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_system_ops.py
               tldw_Server_API/tests/Admin/test_admin_event_loop_offload.py
               tldw_Server_API/tests/Admin/test_usage_reporting*.py
+              tldw_Server_API/tests/Admin/test_dashboard_activity.py
           - name: auth-integration-admin-auth
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_account_lock_postgres.py
@@ -4394,6 +4464,7 @@ jobs:
               tldw_Server_API/tests/Workspaces/test_workspace_source_saved_views_api.py
               tldw_Server_API/tests/ChaChaNotesDB/test_writing_playground_db.py
               tldw_Server_API/tests/Workspaces/test_workspace_upsert_owner_boundary.py
+              tldw_Server_API/tests/Workspaces/test_workspace_migration_creation.py
           # Cold ChaCha bootstraps stay in chacha-core-stores; split remaining database cases.
           - name: db-management-a-c
             paths: >-
@@ -4443,6 +4514,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_chunking_overlap_properties.py
               tldw_Server_API/tests/Chunking/test_chunking_regressions.py
               tldw_Server_API/tests/Chunking/test_chunking_template_endpoint_errors.py
+              tldw_Server_API/tests/Chunking/test_ebook_front_matter.py
           - name: ai-chunking-templates
             paths: >-
               tldw_Server_API/tests/Chunking/test_chunking_templates.py::TestDatabaseOperations
@@ -4465,6 +4537,8 @@ jobs:
               tldw_Server_API/tests/Chunking/test_code_chunking_regressions.py
               tldw_Server_API/tests/Chunking/test_json_*.py
               tldw_Server_API/tests/Chunking/test_xml_*.py
+              tldw_Server_API/tests/Chunking/test_code_source_spans.py
+              tldw_Server_API/tests/Chunking/test_structured_source_chunks.py
           - name: ai-chunking-semantic-security
             paths: >-
               tldw_Server_API/tests/Chunking/test_hierarchical_*.py
@@ -4483,6 +4557,8 @@ jobs:
               tldw_Server_API/tests/Chunking/test_thread_safety.py
               tldw_Server_API/tests/Chunking/test_tokens_offsets.py
               tldw_Server_API/tests/Chunking/unit/test_tokens_fallback_offsets.py
+              tldw_Server_API/tests/Chunking/test_sentence_fallback.py
+              tldw_Server_API/tests/Chunking/test_stream_source_units.py
           - name: ai-embeddings-async
             paths: >-
               tldw_Server_API/tests/Embeddings/test_async_*.py
@@ -4500,6 +4576,7 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
               tldw_Server_API/tests/Embeddings/test_connection_pool_failure_accounting.py
               tldw_Server_API/tests/Embeddings/test_contextual_chunking.py
+              tldw_Server_API/tests/Embeddings/test_dedup_banding.py
           - name: ai-embeddings-dlq-config
             paths: >-
               tldw_Server_API/tests/Embeddings/test_delete_by_filter_endpoint.py
@@ -4592,6 +4669,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_strict_extractive_nli_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_unified_features_endpoint.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
           - name: rag-new-integration-agentic
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
@@ -4615,6 +4693,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_advanced_agentic_cache.py
               tldw_Server_API/tests/RAG_NEW/unit/test_agentic*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_research_agent.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_research_dispatch_and_results.py
           - name: rag-new-unit-cache-vector
             paths: >-
               tldw_Server_API/tests/RAG_NEW/unit/test_cache_invalidation_core.py
@@ -4731,6 +4810,9 @@ jobs:
               tldw_Server_API/tests/Media/test_video_summary_service_prompt.py
               tldw_Server_API/tests/Media/test_web_summary_service_prompt.py
               tldw_Server_API/tests/Media/unit
+              tldw_Server_API/tests/Media/test_atomic_media_reprocess.py
+              tldw_Server_API/tests/Media/test_navigation_snapshots.py
+              tldw_Server_API/tests/Media/test_reader_pdf_and_visibility.py
           - name: media-ingestion-new-ocr
             paths: >-
               tldw_Server_API/tests/MediaIngestion_NEW/test_*.py
@@ -4760,6 +4842,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_research_discovery_handoff.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_reused_transcript_llm_quota_refusal.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_url_hint_for_display.py
+              tldw_Server_API/tests/MediaIngestion_NEW/unit/test_epub_reading_order.py
           - name: media-ingestion-new-unit-mediawiki
             paths: >-
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_mediawiki_*.py
@@ -4783,6 +4866,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_xml_ingestion.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_yt_dlp_support.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_youtube_audio_downloads.py
+              tldw_Server_API/tests/MediaIngestion_NEW/unit/test_transcription_form_model.py
           - name: media-ingestion-modification
             paths: >-
               tldw_Server_API/tests/Media_Ingestion_Modification
@@ -4809,6 +4893,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
               tldw_Server_API/tests/Character_Chat/test_persona_dialogue_tree_character_eval.py
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
+              tldw_Server_API/tests/Character_Chat/test_alias_and_history_window.py
           - name: chat-character-legacy-files
             paths: >-
               tldw_Server_API/tests/Character_Chat/test_file_mime_detection.py
@@ -4823,6 +4908,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_world_book_prompt_admission.py
               tldw_Server_API/tests/Character_Chat/test_world_book_prompt_context.py
               tldw_Server_API/tests/Character_Chat/unit/test_chat_session_character_scope_api.py
+              tldw_Server_API/tests/Character_Chat/test_world_book_service_reuse.py
           - name: chat-character-db-core
             paths: >-
               tldw_Server_API/tests/Characters/test_ccv3_parser.py
@@ -4831,6 +4917,8 @@ jobs:
               tldw_Server_API/tests/Characters/test_character_chat_lib.py
               tldw_Server_API/tests/Characters/test_character_functionality_db.py
               tldw_Server_API/tests/Characters/test_characters_world_book_permissions_unit.py
+              tldw_Server_API/tests/Characters/test_character_card_interchange.py
+              tldw_Server_API/tests/Characters/test_character_history_projection.py
           - name: chat-character-db-api
             paths: >-
               tldw_Server_API/tests/Characters/test_characters_endpoint.py
@@ -4888,6 +4976,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_memory_endpoint.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_trash_restore.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_session_client_id_create.py
+              tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_mutation_atomicity.py
           - name: chat-character-integration-chat
             paths: >-
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_auto_routing.py
@@ -4989,6 +5078,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_compat_types.py
               tldw_Server_API/tests/Claims/test_claims_title_abbreviations.py
               tldw_Server_API/tests/Claims/test_claims_source_authority.py
+              tldw_Server_API/tests/Claims/test_claims_provider_boundaries.py
           - name: product-claims-engine
             paths: >-
               tldw_Server_API/tests/Claims/test_claims_dashboard_analytics.py
@@ -4997,6 +5087,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_engine_*.py
               tldw_Server_API/tests/Claims/test_claims_extractor*.py
               tldw_Server_API/tests/Claims/test_claims_items_api.py
+              tldw_Server_API/tests/Claims/test_claims_pagination_ceiling.py
           - name: product-claims-monitoring
             paths: >-
               tldw_Server_API/tests/Claims/test_claims_monitoring_*.py
@@ -5060,6 +5151,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_security.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
               tldw_Server_API/tests/Evaluations/test_unified_evaluation_service_strict_audit.py
+              tldw_Server_API/tests/Evaluations/test_daily_usage_ledger_reconciliation.py
           - name: product-evaluations-integration
             paths: >-
               tldw_Server_API/tests/Evaluations/integration/test*.py
@@ -5068,6 +5160,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Evaluations/test_persona_*.py
               tldw_Server_API/tests/Evaluations/test_recipe_*.py
+              tldw_Server_API/tests/Evaluations/test_embedding_recipe_result_pages.py
           - name: product-evaluations-unit
             paths: >-
               tldw_Server_API/tests/Evaluations/unit/test_*.py
@@ -5114,6 +5207,7 @@ jobs:
               tldw_Server_API/tests/Watchlists/test_rss_*.py
               tldw_Server_API/tests/Watchlists/test_run_*.py
               tldw_Server_API/tests/Watchlists/test_runs_*.py
+              tldw_Server_API/tests/Watchlists/test_preference_defaults.py
           - name: product-watchlists-core
             paths: >-
               tldw_Server_API/tests/Watchlists/test_scheduler_*.py
@@ -5155,6 +5249,8 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflow_expected_user.py
               tldw_Server_API/tests/Workflows/test_workflow_stress.py
               tldw_Server_API/tests/Workflows/test_workflows_scheduler.py
+              tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
+              tldw_Server_API/tests/Workflows/test_schedule_timezone_edits.py
           - name: product-workflows-api
             paths: >-
               tldw_Server_API/tests/Workflows/test_artifact_*.py
@@ -5209,6 +5305,9 @@ jobs:
             paths: >-
               tldw_Server_API/tests/MCP
               tldw_Server_API/tests/MCP_unified
+              tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context.py
+              tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context_benchmark.py
+              tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context_integration.py
           # app/core/MCP_unified/tests (149 files, ~3.3k tests) is in pyproject
           # testpaths but was in no CI shard, so a test stayed red for 3.5 months
           # across 28 commits to the file it covers (TASK-13291).
@@ -5238,6 +5337,7 @@ jobs:
               tldw_Server_API/tests/Services/test_shutdown_*.py
               tldw_Server_API/tests/Services/test_lifespan_*.py
               tldw_Server_API/tests/Services/test_worker_lifecycle_ownership_matrix.py
+              tldw_Server_API/tests/Services/test_companion_consolidation_lifespan.py
           - name: platform-services-core
             paths: >-
               tldw_Server_API/tests/Services/test_admin_*.py
@@ -5628,6 +5728,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_bundle_restore_postgres.py
               tldw_Server_API/tests/Admin/test_postgresql_bundle_permissions.py
               tldw_Server_API/tests/Admin/test_postgresql_database_bundle.py
+              tldw_Server_API/tests/Admin/test_bundle_publication.py
           - name: admin-byok-core
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_byok_service_sanitizers.py
@@ -5648,6 +5749,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_postgresql_database_recovery_live.py
               tldw_Server_API/tests/Admin/test_postgresql_offline_recovery.py
               tldw_Server_API/tests/Admin/test_postgresql_restore_interruption.py
+              tldw_Server_API/tests/Admin/test_backup_run_recovery.py
           - name: admin-conflicts-data-admin
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_c*.py
@@ -5759,6 +5861,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_system_ops.py
               tldw_Server_API/tests/Admin/test_admin_event_loop_offload.py
               tldw_Server_API/tests/Admin/test_usage_reporting*.py
+              tldw_Server_API/tests/Admin/test_dashboard_activity.py
           - name: auth-integration-admin-auth
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_account_lock_postgres.py
@@ -5874,6 +5977,7 @@ jobs:
               tldw_Server_API/tests/Workspaces/test_workspace_source_saved_views_api.py
               tldw_Server_API/tests/ChaChaNotesDB/test_writing_playground_db.py
               tldw_Server_API/tests/Workspaces/test_workspace_upsert_owner_boundary.py
+              tldw_Server_API/tests/Workspaces/test_workspace_migration_creation.py
           # Cold ChaCha bootstraps stay in chacha-core-stores; split remaining database cases.
           - name: db-management-a-c
             paths: >-
@@ -5923,6 +6027,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_chunking_overlap_properties.py
               tldw_Server_API/tests/Chunking/test_chunking_regressions.py
               tldw_Server_API/tests/Chunking/test_chunking_template_endpoint_errors.py
+              tldw_Server_API/tests/Chunking/test_ebook_front_matter.py
           - name: ai-chunking-templates
             paths: >-
               tldw_Server_API/tests/Chunking/test_chunking_templates.py::TestDatabaseOperations
@@ -5945,6 +6050,8 @@ jobs:
               tldw_Server_API/tests/Chunking/test_code_chunking_regressions.py
               tldw_Server_API/tests/Chunking/test_json_*.py
               tldw_Server_API/tests/Chunking/test_xml_*.py
+              tldw_Server_API/tests/Chunking/test_code_source_spans.py
+              tldw_Server_API/tests/Chunking/test_structured_source_chunks.py
           - name: ai-chunking-semantic-security
             paths: >-
               tldw_Server_API/tests/Chunking/test_hierarchical_*.py
@@ -5963,6 +6070,8 @@ jobs:
               tldw_Server_API/tests/Chunking/test_thread_safety.py
               tldw_Server_API/tests/Chunking/test_tokens_offsets.py
               tldw_Server_API/tests/Chunking/unit/test_tokens_fallback_offsets.py
+              tldw_Server_API/tests/Chunking/test_sentence_fallback.py
+              tldw_Server_API/tests/Chunking/test_stream_source_units.py
           - name: ai-embeddings-async
             paths: >-
               tldw_Server_API/tests/Embeddings/test_async_*.py
@@ -5980,6 +6089,7 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
               tldw_Server_API/tests/Embeddings/test_connection_pool_failure_accounting.py
               tldw_Server_API/tests/Embeddings/test_contextual_chunking.py
+              tldw_Server_API/tests/Embeddings/test_dedup_banding.py
           - name: ai-embeddings-dlq-config
             paths: >-
               tldw_Server_API/tests/Embeddings/test_delete_by_filter_endpoint.py
@@ -6072,6 +6182,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_strict_extractive_nli_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_unified_features_endpoint.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
           - name: rag-new-integration-agentic
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
@@ -6095,6 +6206,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_advanced_agentic_cache.py
               tldw_Server_API/tests/RAG_NEW/unit/test_agentic*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_research_agent.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_research_dispatch_and_results.py
           - name: rag-new-unit-cache-vector
             paths: >-
               tldw_Server_API/tests/RAG_NEW/unit/test_cache_invalidation_core.py
@@ -6211,6 +6323,9 @@ jobs:
               tldw_Server_API/tests/Media/test_video_summary_service_prompt.py
               tldw_Server_API/tests/Media/test_web_summary_service_prompt.py
               tldw_Server_API/tests/Media/unit
+              tldw_Server_API/tests/Media/test_atomic_media_reprocess.py
+              tldw_Server_API/tests/Media/test_navigation_snapshots.py
+              tldw_Server_API/tests/Media/test_reader_pdf_and_visibility.py
           - name: media-ingestion-new-ocr
             paths: >-
               tldw_Server_API/tests/MediaIngestion_NEW/test_*.py
@@ -6240,6 +6355,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_research_discovery_handoff.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_reused_transcript_llm_quota_refusal.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_url_hint_for_display.py
+              tldw_Server_API/tests/MediaIngestion_NEW/unit/test_epub_reading_order.py
           - name: media-ingestion-new-unit-mediawiki
             paths: >-
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_mediawiki_*.py
@@ -6263,6 +6379,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_xml_ingestion.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_yt_dlp_support.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_youtube_audio_downloads.py
+              tldw_Server_API/tests/MediaIngestion_NEW/unit/test_transcription_form_model.py
           - name: media-ingestion-modification
             paths: >-
               tldw_Server_API/tests/Media_Ingestion_Modification
@@ -6289,6 +6406,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
               tldw_Server_API/tests/Character_Chat/test_persona_dialogue_tree_character_eval.py
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
+              tldw_Server_API/tests/Character_Chat/test_alias_and_history_window.py
           - name: chat-character-legacy-files
             paths: >-
               tldw_Server_API/tests/Character_Chat/test_file_mime_detection.py
@@ -6303,6 +6421,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_world_book_prompt_admission.py
               tldw_Server_API/tests/Character_Chat/test_world_book_prompt_context.py
               tldw_Server_API/tests/Character_Chat/unit/test_chat_session_character_scope_api.py
+              tldw_Server_API/tests/Character_Chat/test_world_book_service_reuse.py
           - name: chat-character-db-core
             paths: >-
               tldw_Server_API/tests/Characters/test_ccv3_parser.py
@@ -6311,6 +6430,8 @@ jobs:
               tldw_Server_API/tests/Characters/test_character_chat_lib.py
               tldw_Server_API/tests/Characters/test_character_functionality_db.py
               tldw_Server_API/tests/Characters/test_characters_world_book_permissions_unit.py
+              tldw_Server_API/tests/Characters/test_character_card_interchange.py
+              tldw_Server_API/tests/Characters/test_character_history_projection.py
           - name: chat-character-db-api
             paths: >-
               tldw_Server_API/tests/Characters/test_characters_endpoint.py
@@ -6368,6 +6489,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_memory_endpoint.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_trash_restore.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_session_client_id_create.py
+              tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_mutation_atomicity.py
           - name: chat-character-integration-chat
             paths: >-
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_auto_routing.py
@@ -6469,6 +6591,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_compat_types.py
               tldw_Server_API/tests/Claims/test_claims_title_abbreviations.py
               tldw_Server_API/tests/Claims/test_claims_source_authority.py
+              tldw_Server_API/tests/Claims/test_claims_provider_boundaries.py
           - name: product-claims-engine
             paths: >-
               tldw_Server_API/tests/Claims/test_claims_dashboard_analytics.py
@@ -6477,6 +6600,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_engine_*.py
               tldw_Server_API/tests/Claims/test_claims_extractor*.py
               tldw_Server_API/tests/Claims/test_claims_items_api.py
+              tldw_Server_API/tests/Claims/test_claims_pagination_ceiling.py
           - name: product-claims-monitoring
             paths: >-
               tldw_Server_API/tests/Claims/test_claims_monitoring_*.py
@@ -6540,6 +6664,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_security.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
               tldw_Server_API/tests/Evaluations/test_unified_evaluation_service_strict_audit.py
+              tldw_Server_API/tests/Evaluations/test_daily_usage_ledger_reconciliation.py
           - name: product-evaluations-integration
             paths: >-
               tldw_Server_API/tests/Evaluations/integration/test*.py
@@ -6548,6 +6673,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Evaluations/test_persona_*.py
               tldw_Server_API/tests/Evaluations/test_recipe_*.py
+              tldw_Server_API/tests/Evaluations/test_embedding_recipe_result_pages.py
           - name: product-evaluations-unit
             paths: >-
               tldw_Server_API/tests/Evaluations/unit/test_*.py
@@ -6594,6 +6720,7 @@ jobs:
               tldw_Server_API/tests/Watchlists/test_rss_*.py
               tldw_Server_API/tests/Watchlists/test_run_*.py
               tldw_Server_API/tests/Watchlists/test_runs_*.py
+              tldw_Server_API/tests/Watchlists/test_preference_defaults.py
           - name: product-watchlists-core
             paths: >-
               tldw_Server_API/tests/Watchlists/test_scheduler_*.py
@@ -6635,6 +6762,8 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflow_expected_user.py
               tldw_Server_API/tests/Workflows/test_workflow_stress.py
               tldw_Server_API/tests/Workflows/test_workflows_scheduler.py
+              tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
+              tldw_Server_API/tests/Workflows/test_schedule_timezone_edits.py
           - name: product-workflows-api
             paths: >-
               tldw_Server_API/tests/Workflows/test_artifact_*.py
@@ -6689,6 +6818,9 @@ jobs:
             paths: >-
               tldw_Server_API/tests/MCP
               tldw_Server_API/tests/MCP_unified
+              tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context.py
+              tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context_benchmark.py
+              tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context_integration.py
           # app/core/MCP_unified/tests (149 files, ~3.3k tests) is in pyproject
           # testpaths but was in no CI shard, so a test stayed red for 3.5 months
           # across 28 commits to the file it covers (TASK-13291).
@@ -6718,6 +6850,7 @@ jobs:
               tldw_Server_API/tests/Services/test_shutdown_*.py
               tldw_Server_API/tests/Services/test_lifespan_*.py
               tldw_Server_API/tests/Services/test_worker_lifecycle_ownership_matrix.py
+              tldw_Server_API/tests/Services/test_companion_consolidation_lifespan.py
           - name: platform-services-core
             paths: >-
               tldw_Server_API/tests/Services/test_admin_*.py
@@ -7099,6 +7232,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_bundle_restore_postgres.py
               tldw_Server_API/tests/Admin/test_postgresql_bundle_permissions.py
               tldw_Server_API/tests/Admin/test_postgresql_database_bundle.py
+              tldw_Server_API/tests/Admin/test_bundle_publication.py
           - name: admin-byok-core
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_byok_service_sanitizers.py
@@ -7119,6 +7253,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_postgresql_database_recovery_live.py
               tldw_Server_API/tests/Admin/test_postgresql_offline_recovery.py
               tldw_Server_API/tests/Admin/test_postgresql_restore_interruption.py
+              tldw_Server_API/tests/Admin/test_backup_run_recovery.py
           - name: admin-conflicts-data-admin
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_c*.py
@@ -7230,6 +7365,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_system_ops.py
               tldw_Server_API/tests/Admin/test_admin_event_loop_offload.py
               tldw_Server_API/tests/Admin/test_usage_reporting*.py
+              tldw_Server_API/tests/Admin/test_dashboard_activity.py
           - name: auth-integration-admin-auth
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_account_lock_postgres.py
@@ -7345,6 +7481,7 @@ jobs:
               tldw_Server_API/tests/Workspaces/test_workspace_source_saved_views_api.py
               tldw_Server_API/tests/ChaChaNotesDB/test_writing_playground_db.py
               tldw_Server_API/tests/Workspaces/test_workspace_upsert_owner_boundary.py
+              tldw_Server_API/tests/Workspaces/test_workspace_migration_creation.py
           # Cold ChaCha bootstraps stay in chacha-core-stores; split remaining database cases.
           - name: db-management-a-c
             paths: >-
@@ -7394,6 +7531,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_chunking_overlap_properties.py
               tldw_Server_API/tests/Chunking/test_chunking_regressions.py
               tldw_Server_API/tests/Chunking/test_chunking_template_endpoint_errors.py
+              tldw_Server_API/tests/Chunking/test_ebook_front_matter.py
           - name: ai-chunking-templates
             paths: >-
               tldw_Server_API/tests/Chunking/test_chunking_templates.py::TestDatabaseOperations
@@ -7416,6 +7554,8 @@ jobs:
               tldw_Server_API/tests/Chunking/test_code_chunking_regressions.py
               tldw_Server_API/tests/Chunking/test_json_*.py
               tldw_Server_API/tests/Chunking/test_xml_*.py
+              tldw_Server_API/tests/Chunking/test_code_source_spans.py
+              tldw_Server_API/tests/Chunking/test_structured_source_chunks.py
           - name: ai-chunking-semantic-security
             paths: >-
               tldw_Server_API/tests/Chunking/test_hierarchical_*.py
@@ -7434,6 +7574,8 @@ jobs:
               tldw_Server_API/tests/Chunking/test_thread_safety.py
               tldw_Server_API/tests/Chunking/test_tokens_offsets.py
               tldw_Server_API/tests/Chunking/unit/test_tokens_fallback_offsets.py
+              tldw_Server_API/tests/Chunking/test_sentence_fallback.py
+              tldw_Server_API/tests/Chunking/test_stream_source_units.py
           - name: ai-embeddings-async
             paths: >-
               tldw_Server_API/tests/Embeddings/test_async_*.py
@@ -7451,6 +7593,7 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_compactor_admin_endpoint.py
               tldw_Server_API/tests/Embeddings/test_connection_pool_failure_accounting.py
               tldw_Server_API/tests/Embeddings/test_contextual_chunking.py
+              tldw_Server_API/tests/Embeddings/test_dedup_banding.py
           - name: ai-embeddings-dlq-config
             paths: >-
               tldw_Server_API/tests/Embeddings/test_delete_by_filter_endpoint.py
@@ -7543,6 +7686,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_strict_extractive_nli_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_unified_features_endpoint.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py
           - name: rag-new-integration-agentic
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
@@ -7566,6 +7710,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_advanced_agentic_cache.py
               tldw_Server_API/tests/RAG_NEW/unit/test_agentic*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_research_agent.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_research_dispatch_and_results.py
           - name: rag-new-unit-cache-vector
             paths: >-
               tldw_Server_API/tests/RAG_NEW/unit/test_cache_invalidation_core.py
@@ -7682,6 +7827,9 @@ jobs:
               tldw_Server_API/tests/Media/test_video_summary_service_prompt.py
               tldw_Server_API/tests/Media/test_web_summary_service_prompt.py
               tldw_Server_API/tests/Media/unit
+              tldw_Server_API/tests/Media/test_atomic_media_reprocess.py
+              tldw_Server_API/tests/Media/test_navigation_snapshots.py
+              tldw_Server_API/tests/Media/test_reader_pdf_and_visibility.py
           - name: media-ingestion-new-ocr
             paths: >-
               tldw_Server_API/tests/MediaIngestion_NEW/test_*.py
@@ -7711,6 +7859,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_research_discovery_handoff.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_reused_transcript_llm_quota_refusal.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_url_hint_for_display.py
+              tldw_Server_API/tests/MediaIngestion_NEW/unit/test_epub_reading_order.py
           - name: media-ingestion-new-unit-mediawiki
             paths: >-
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_mediawiki_*.py
@@ -7734,6 +7883,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_xml_ingestion.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_yt_dlp_support.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_youtube_audio_downloads.py
+              tldw_Server_API/tests/MediaIngestion_NEW/unit/test_transcription_form_model.py
           - name: media-ingestion-modification
             paths: >-
               tldw_Server_API/tests/Media_Ingestion_Modification
@@ -7760,6 +7910,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
               tldw_Server_API/tests/Character_Chat/test_persona_dialogue_tree_character_eval.py
               tldw_Server_API/tests/Character_Chat/test_message_listing_raw_content.py
+              tldw_Server_API/tests/Character_Chat/test_alias_and_history_window.py
           - name: chat-character-legacy-files
             paths: >-
               tldw_Server_API/tests/Character_Chat/test_file_mime_detection.py
@@ -7774,6 +7925,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat/test_world_book_prompt_admission.py
               tldw_Server_API/tests/Character_Chat/test_world_book_prompt_context.py
               tldw_Server_API/tests/Character_Chat/unit/test_chat_session_character_scope_api.py
+              tldw_Server_API/tests/Character_Chat/test_world_book_service_reuse.py
           - name: chat-character-db-core
             paths: >-
               tldw_Server_API/tests/Characters/test_ccv3_parser.py
@@ -7782,6 +7934,8 @@ jobs:
               tldw_Server_API/tests/Characters/test_character_chat_lib.py
               tldw_Server_API/tests/Characters/test_character_functionality_db.py
               tldw_Server_API/tests/Characters/test_characters_world_book_permissions_unit.py
+              tldw_Server_API/tests/Characters/test_character_card_interchange.py
+              tldw_Server_API/tests/Characters/test_character_history_projection.py
           - name: chat-character-db-api
             paths: >-
               tldw_Server_API/tests/Characters/test_characters_endpoint.py
@@ -7839,6 +7993,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_memory_endpoint.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_trash_restore.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_session_client_id_create.py
+              tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_mutation_atomicity.py
           - name: chat-character-integration-chat
             paths: >-
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_auto_routing.py
@@ -7940,6 +8095,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_compat_types.py
               tldw_Server_API/tests/Claims/test_claims_title_abbreviations.py
               tldw_Server_API/tests/Claims/test_claims_source_authority.py
+              tldw_Server_API/tests/Claims/test_claims_provider_boundaries.py
           - name: product-claims-engine
             paths: >-
               tldw_Server_API/tests/Claims/test_claims_dashboard_analytics.py
@@ -7948,6 +8104,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_engine_*.py
               tldw_Server_API/tests/Claims/test_claims_extractor*.py
               tldw_Server_API/tests/Claims/test_claims_items_api.py
+              tldw_Server_API/tests/Claims/test_claims_pagination_ceiling.py
           - name: product-claims-monitoring
             paths: >-
               tldw_Server_API/tests/Claims/test_claims_monitoring_*.py
@@ -8011,6 +8168,7 @@ jobs:
               tldw_Server_API/tests/Evaluations/test_security.py
               tldw_Server_API/tests/Evaluations/test_synthetic_eval_service.py
               tldw_Server_API/tests/Evaluations/test_unified_evaluation_service_strict_audit.py
+              tldw_Server_API/tests/Evaluations/test_daily_usage_ledger_reconciliation.py
           - name: product-evaluations-integration
             paths: >-
               tldw_Server_API/tests/Evaluations/integration/test*.py
@@ -8019,6 +8177,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Evaluations/test_persona_*.py
               tldw_Server_API/tests/Evaluations/test_recipe_*.py
+              tldw_Server_API/tests/Evaluations/test_embedding_recipe_result_pages.py
           - name: product-evaluations-unit
             paths: >-
               tldw_Server_API/tests/Evaluations/unit/test_*.py
@@ -8065,6 +8224,7 @@ jobs:
               tldw_Server_API/tests/Watchlists/test_rss_*.py
               tldw_Server_API/tests/Watchlists/test_run_*.py
               tldw_Server_API/tests/Watchlists/test_runs_*.py
+              tldw_Server_API/tests/Watchlists/test_preference_defaults.py
           - name: product-watchlists-core
             paths: >-
               tldw_Server_API/tests/Watchlists/test_scheduler_*.py
@@ -8106,6 +8266,8 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflow_expected_user.py
               tldw_Server_API/tests/Workflows/test_workflow_stress.py
               tldw_Server_API/tests/Workflows/test_workflows_scheduler.py
+              tldw_Server_API/tests/Workflows/test_pause_wait_backoff.py
+              tldw_Server_API/tests/Workflows/test_schedule_timezone_edits.py
           - name: product-workflows-api
             paths: >-
               tldw_Server_API/tests/Workflows/test_artifact_*.py
@@ -8160,6 +8322,9 @@ jobs:
             paths: >-
               tldw_Server_API/tests/MCP
               tldw_Server_API/tests/MCP_unified
+              tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context.py
+              tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context_benchmark.py
+              tldw_Server_API/tests/Agent_Client_Protocol/test_mcp_result_context_integration.py
           # app/core/MCP_unified/tests (149 files, ~3.3k tests) is in pyproject
           # testpaths but was in no CI shard, so a test stayed red for 3.5 months
           # across 28 commits to the file it covers (TASK-13291).
@@ -8189,6 +8354,7 @@ jobs:
               tldw_Server_API/tests/Services/test_shutdown_*.py
               tldw_Server_API/tests/Services/test_lifespan_*.py
               tldw_Server_API/tests/Services/test_worker_lifecycle_ownership_matrix.py
+              tldw_Server_API/tests/Services/test_companion_consolidation_lifespan.py
           - name: platform-services-core
             paths: >-
               tldw_Server_API/tests/Services/test_admin_*.py
