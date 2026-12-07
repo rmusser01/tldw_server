@@ -154,14 +154,16 @@ def _profile_error_response(
     error_code: str,
     detail: str,
     errors: list[UserProfileErrorDetail] | None = None,
+    retry_after: int | None = None,
 ) -> JSONResponse:
-    """Return a structured profile error response payload."""
+    """Return a structured profile error response payload; ``retry_after`` sets the Retry-After header."""
     payload = UserProfileErrorResponse(
         error_code=error_code,
         detail=detail,
         errors=errors or [],
     )
-    return JSONResponse(status_code=status_code, content=payload.model_dump())
+    headers = {"Retry-After": str(retry_after)} if retry_after is not None else None
+    return JSONResponse(status_code=status_code, content=payload.model_dump(), headers=headers)
 
 
 def _legacy_profile_command_response(
@@ -173,6 +175,7 @@ def _legacy_profile_command_response(
             error_code=result.error_code or "profile_update_invalid",
             detail=result.detail or "One or more updates failed validation",
             errors=[UserProfileErrorDetail(**item) for item in result.skipped],
+            retry_after=result.retry_after,
         )
     return UserProfileUpdateResponse(
         profile_version=result.profile_version,
