@@ -122,4 +122,3 @@ Common issues:
 - CUDA issues:
   - Try `vibevoice_device = cpu` to confirm the pipeline works end-to-end,
     then return to GPU.
-
