@@ -152,6 +152,7 @@ from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
 from tldw_Server_API.app.core.AuthNZ.websocket_session_auth import cookie_websocket_rejection_code
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.Notes_Graph.semantic_publication import run_quiescent_operation
+from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -2246,51 +2247,29 @@ def _persona_state_history_response_from_rows(
     return PersonaStateHistoryResponse(persona_id=str(persona_id or ""), entries=entries)
 
 
-def _replace_persona_state_docs(
-    db: CharactersRAGDB,
-    *,
-    user_id: str,
-    persona_id: str,
-    updates: dict[str, str | None],
-) -> None:
-    now = _utc_now_iso()
-    for field_name, value in updates.items():
-        memory_type = _PERSONA_STATE_FIELD_TO_MEMORY_TYPE.get(field_name)
-        if not memory_type:
-            continue
-        existing_rows = db.list_persona_memory_entries(
-            user_id=user_id,
+async def _set_state_revision_archived(
+    db: CharactersRAGDB, *, persona_id: str, user_id: str, entry_id: str, archived: bool
+) -> PersonaStateResponse:
+    action = "archive" if archived else "restore"
+    try:
+        rows = await _run_persona_db_call(
+            db.persona_state_store.set_persona_state_revision_archived,
             persona_id=persona_id,
-            memory_type=memory_type,
-            include_archived=False,
-            include_deleted=False,
-            limit=200,
-            offset=0,
+            user_id=user_id,
+            entry_id=entry_id,
+            archived=archived,
         )
-        for row in existing_rows:
-            entry_id = str(row.get("id") or "").strip()
-            if not entry_id:
-                continue
-            with contextlib.suppress(Exception):
-                db.set_persona_memory_archived(
-                    entry_id=entry_id,
-                    user_id=user_id,
-                    persona_id=persona_id,
-                    archived=True,
-                )
-        if value is None:
-            continue
-        _ = db.add_persona_memory_entry(
-            {
-                "persona_id": persona_id,
-                "user_id": user_id,
-                "memory_type": memory_type,
-                "content": str(value),
-                "salience": 0.0,
-                "created_at": now,
-                "last_modified": now,
-            }
-        )
+    except NotFoundError as exc:
+        _increment_persona_state_metric(action=action, result="entry_not_found")
+        raise HTTPException(status_code=404, detail="State history entry not found") from exc
+    except (InputError, ConflictError, CharactersRAGDBError) as exc:
+        _increment_persona_state_metric(action=action, result="error")
+        raise _to_http_exception(exc, action=f"{action} persona profile state entry") from exc
+    if rows is None:
+        _increment_persona_state_metric(action=action, result="not_found")
+        raise HTTPException(status_code=404, detail="Persona profile not found")
+    _increment_persona_state_metric(action=action, result="success")
+    return _persona_state_response_from_rows(persona_id=persona_id, rows=rows)
 
 
 def _increment_persona_state_metric(*, action: str, result: str) -> None:
@@ -5505,11 +5484,11 @@ async def get_persona_profile_state(
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
-        profile = db.get_persona_profile(persona_id, user_id=user_id, include_deleted=False)
+        profile = await _run_persona_db_call(db.get_persona_profile, persona_id, user_id=user_id, include_deleted=False)
         if profile is None:
             _increment_persona_state_metric(action="read", result="not_found")
             raise HTTPException(status_code=404, detail="Persona profile not found")
-        rows = _get_persona_state_rows(db, user_id=user_id, persona_id=persona_id)
+        rows = await _run_persona_db_call(_get_persona_state_rows, db, user_id=user_id, persona_id=persona_id)
         _increment_persona_state_metric(action="read", result="success")
         return _persona_state_response_from_rows(persona_id=persona_id, rows=rows)
     except HTTPException:
@@ -5554,17 +5533,15 @@ async def replace_persona_profile_state(
                 detail=f"{field_name} exceeds max chars ({len(value)} > {max_chars})",
             )
     try:
-        profile = db.get_persona_profile(persona_id, user_id=user_id, include_deleted=False)
-        if profile is None:
-            _increment_persona_state_metric(action="write", result="not_found")
-            raise HTTPException(status_code=404, detail="Persona profile not found")
-        _replace_persona_state_docs(
-            db,
+        rows = await _run_persona_db_call(
+            db.persona_state_store.replace_persona_state_documents,
             user_id=user_id,
             persona_id=persona_id,
             updates=updates,
         )
-        rows = _get_persona_state_rows(db, user_id=user_id, persona_id=persona_id)
+        if rows is None:
+            _increment_persona_state_metric(action="write", result="not_found")
+            raise HTTPException(status_code=404, detail="Persona profile not found")
         _increment_persona_state_metric(action="write", result="success")
         return _persona_state_response_from_rows(persona_id=persona_id, rows=rows)
     except HTTPException:
@@ -5601,11 +5578,13 @@ async def list_persona_profile_state_history(
 
     bounded_limit = min(int(limit), _get_persona_state_history_max_entries())
     try:
-        profile = db.get_persona_profile(persona_id, user_id=user_id, include_deleted=False)
+        profile = await _run_persona_db_call(db.get_persona_profile, persona_id, user_id=user_id, include_deleted=False)
         if profile is None:
             _increment_persona_state_metric(action="history", result="not_found")
             raise HTTPException(status_code=404, detail="Persona profile not found")
-        rows = db.list_persona_memory_entries(
+        rows = await _run_persona_db_call(
+            db.list_persona_memory_entries,
+            state_only=True,
             user_id=user_id,
             persona_id=persona_id,
             memory_type=memory_type,
@@ -5644,73 +5623,9 @@ async def restore_persona_profile_state_entry(
     if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
-    target_entry_id = str(payload.entry_id or "").strip()
-
-    try:
-        profile = db.get_persona_profile(persona_id, user_id=user_id, include_deleted=False)
-        if profile is None:
-            _increment_persona_state_metric(action="restore", result="not_found")
-            raise HTTPException(status_code=404, detail="Persona profile not found")
-
-        rows = db.list_persona_memory_entries(
-            user_id=user_id,
-            persona_id=persona_id,
-            include_archived=True,
-            include_deleted=False,
-            limit=_get_persona_state_history_max_entries(),
-            offset=0,
-        )
-        target_row: dict[str, Any] | None = None
-        for row in rows:
-            row_id = str(row.get("id") or "").strip()
-            if row_id != target_entry_id:
-                continue
-            if str(row.get("memory_type") or "").strip() not in _PERSONA_STATE_MEMORY_TYPES:
-                continue
-            target_row = row
-            break
-        if target_row is None:
-            _increment_persona_state_metric(action="restore", result="entry_not_found")
-            raise HTTPException(status_code=404, detail="State history entry not found")
-
-        target_memory_type = str(target_row.get("memory_type") or "").strip()
-        for row in rows:
-            if str(row.get("memory_type") or "").strip() != target_memory_type:
-                continue
-            row_id = str(row.get("id") or "").strip()
-            if not row_id:
-                continue
-            if row_id == target_entry_id:
-                continue
-            if _coerce_bool(row.get("archived"), default=False):
-                continue
-            with contextlib.suppress(Exception):
-                db.set_persona_memory_archived(
-                    entry_id=row_id,
-                    user_id=user_id,
-                    persona_id=persona_id,
-                    archived=True,
-                )
-
-        if _coerce_bool(target_row.get("archived"), default=False):
-            restored = db.set_persona_memory_archived(
-                entry_id=target_entry_id,
-                user_id=user_id,
-                persona_id=persona_id,
-                archived=False,
-            )
-            if not restored:
-                _increment_persona_state_metric(action="restore", result="entry_not_found")
-                raise HTTPException(status_code=404, detail="State history entry not found")
-
-        current_rows = _get_persona_state_rows(db, user_id=user_id, persona_id=persona_id)
-        _increment_persona_state_metric(action="restore", result="success")
-        return _persona_state_response_from_rows(persona_id=persona_id, rows=current_rows)
-    except HTTPException:
-        raise
-    except (InputError, ConflictError, CharactersRAGDBError) as exc:
-        _increment_persona_state_metric(action="restore", result="error")
-        raise _to_http_exception(exc, action="restore persona profile state entry") from exc
+    return await _set_state_revision_archived(
+        db, persona_id=persona_id, user_id=user_id, entry_id=payload.entry_id.strip(), archived=False
+    )
 
 
 @router.post(
@@ -5735,54 +5650,9 @@ async def archive_persona_profile_state_entry(
     if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
-    target_entry_id = str(payload.entry_id or "").strip()
-
-    try:
-        profile = db.get_persona_profile(persona_id, user_id=user_id, include_deleted=False)
-        if profile is None:
-            _increment_persona_state_metric(action="archive", result="not_found")
-            raise HTTPException(status_code=404, detail="Persona profile not found")
-
-        rows = db.list_persona_memory_entries(
-            user_id=user_id,
-            persona_id=persona_id,
-            include_archived=True,
-            include_deleted=False,
-            limit=_get_persona_state_history_max_entries(),
-            offset=0,
-        )
-        target_row: dict[str, Any] | None = None
-        for row in rows:
-            row_id = str(row.get("id") or "").strip()
-            if row_id != target_entry_id:
-                continue
-            if str(row.get("memory_type") or "").strip() not in _PERSONA_STATE_MEMORY_TYPES:
-                continue
-            target_row = row
-            break
-        if target_row is None:
-            _increment_persona_state_metric(action="archive", result="entry_not_found")
-            raise HTTPException(status_code=404, detail="State history entry not found")
-
-        if not _coerce_bool(target_row.get("archived"), default=False):
-            archived = db.set_persona_memory_archived(
-                entry_id=target_entry_id,
-                user_id=user_id,
-                persona_id=persona_id,
-                archived=True,
-            )
-            if not archived:
-                _increment_persona_state_metric(action="archive", result="entry_not_found")
-                raise HTTPException(status_code=404, detail="State history entry not found")
-
-        current_rows = _get_persona_state_rows(db, user_id=user_id, persona_id=persona_id)
-        _increment_persona_state_metric(action="archive", result="success")
-        return _persona_state_response_from_rows(persona_id=persona_id, rows=current_rows)
-    except HTTPException:
-        raise
-    except (InputError, ConflictError, CharactersRAGDBError) as exc:
-        _increment_persona_state_metric(action="archive", result="error")
-        raise _to_http_exception(exc, action="archive persona profile state entry") from exc
+    return await _set_state_revision_archived(
+        db, persona_id=persona_id, user_id=user_id, entry_id=payload.entry_id.strip(), archived=True
+    )
 
 
 @router.get(
