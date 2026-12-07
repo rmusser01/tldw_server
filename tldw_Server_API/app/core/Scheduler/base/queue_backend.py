@@ -63,6 +63,10 @@ class QueueBackend(ABC):
         """
         pass
 
+    async def existing_task_ids(self, task_ids: list[str]) -> set[str]:
+        """Find durable IDs when recovering a batch with an unknown commit outcome."""
+        return {task_id for task_id in task_ids if await self.get_task(task_id) is not None}
+
     @abstractmethod
     async def dequeue_atomic(self, queue_name: str, worker_id: str) -> Optional[Task]:
         """
@@ -95,7 +99,7 @@ class QueueBackend(ABC):
         Args:
             task_id: ID of completed task
             result: Task execution result
-            lease_id: Optional lease identifier that must still own the task
+            lease_id: Lease ID returned by dequeue_atomic. An omitted or stale ID returns False.
             worker_id: Optional worker identifier that must still own the task
 
         Returns:
@@ -120,7 +124,7 @@ class QueueBackend(ABC):
             task_id: ID of failed task
             error: Error message
             retry: Whether to retry the task
-            lease_id: Optional lease identifier that must still own the task
+            lease_id: Lease ID returned by dequeue_atomic. An omitted or stale ID returns False.
             worker_id: Optional worker identifier that must still own the task
 
         Returns:

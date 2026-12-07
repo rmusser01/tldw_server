@@ -2,23 +2,35 @@
 Export and import commands for tldw Evaluations CLI.
 """
 
-import asyncio
 import csv
 import json
+import shutil
+import sqlite3
 import sys
-from datetime import datetime
+from collections.abc import Iterable
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any, TextIO
 
 import click
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.db_path_utils import resolve_trusted_database_path
+from tldw_Server_API.app.core.DB_Management.evaluation_history import JSON_FIELDS, import_history, read_history
+from tldw_Server_API.app.core.exceptions import StoragePathValidationError
+from tldw_Server_API.cli.utils.config import ConfigError, edit_cli_config, get_database_path, merge_config
 from tldw_Server_API.cli.utils.output import print_error, print_info, print_success
 
 _EXPORT_NONCRITICAL_EXCEPTIONS = (
     AttributeError,
+    ConfigError,
     csv.Error,
     json.JSONDecodeError,
     OSError,
+    OverflowError,
+    sqlite3.Error,
+    StoragePathValidationError,
     RuntimeError,
     TypeError,
     ValueError,
@@ -31,69 +43,65 @@ def export_group():
     pass
 
 
+def _history_path(config: dict[str, Any]) -> Path:
+    """Resolve the configured store without falling back after an invalid selection."""
+    return resolve_trusted_database_path(get_database_path(config), label="evaluations_db_path")
+
+
+def _write_history(handle: TextIO, output_format: str, fields: tuple[str, ...], records: Iterable[dict]) -> int:
+    """Write a valid empty or populated export without collecting its records."""
+    count = 0
+    if output_format == "csv":
+        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer.writeheader()
+        for record in records:
+            writer.writerow({**record, **{k: json.dumps(record[k], ensure_ascii=False, allow_nan=False) for k in JSON_FIELDS}})
+            count += 1
+    else:
+        handle.write("[")
+        for record in records:
+            handle.write(",\n" if count else "\n")
+            json.dump(record, handle, ensure_ascii=False, allow_nan=False)
+            count += 1
+        handle.write("\n]\n" if count else "]\n")
+    return count
+
+
 @export_group.command('evaluations')
 @click.argument('output_file', type=click.Path(path_type=Path))
 @click.option('--format', 'output_format', type=click.Choice(['json', 'csv']), default='json', help='Export format')
-@click.option('--limit', type=int, help='Limit number of records')
-@click.option('--days', type=int, help='Export records from last N days')
+@click.option('--limit', type=click.IntRange(min=0), help='Maximum number of records (default: all)')
+@click.option('--days', type=click.IntRange(min=0), help='Export records within the last N days, in UTC')
 @click.pass_context
 def export_evaluations(ctx, output_file, output_format, limit, days):
-    """Export evaluation history."""
+    """Export evaluation history from the selected database."""
     cli_context = ctx.obj['cli_context']
-
     try:
         cli_context.load_config()
-
-        from tldw_Server_API.app.core.Evaluations.evaluation_manager import EvaluationManager
-
-        eval_manager = EvaluationManager()
-
-        # Get evaluation history (async API)
-        history = asyncio.run(eval_manager.get_history(limit=limit or 1000))
-        evaluations = history.get('items', []) if isinstance(history, dict) else []
-
-        # Filter by days if specified
-        if days:
-            cutoff_dt = datetime.now().timestamp() - (days * 24 * 60 * 60)
-            def _to_ts(val):
-                try:
-                    # Support datetime object or numeric timestamp
-                    return val.timestamp() if hasattr(val, 'timestamp') else float(val)
-                except (AttributeError, TypeError, ValueError):
-                    return 0.0
-            evaluations = [e for e in evaluations if _to_ts(e.get('created_at', 0)) > cutoff_dt]
-
-        # Normalize datetime fields for export
-        for e in evaluations:
-            for key in ('created_at', 'completed_at'):
-                if key in e and hasattr(e[key], 'isoformat'):
-                    try:
-                        e[key] = e[key].isoformat()
-                    except (AttributeError, TypeError, ValueError):
-                        e[key] = str(e[key])
-
-        # Ensure output directory exists
-        output_file.parent.mkdir(parents=True, exist_ok=True)
-
-        # Export data
-        if output_format == 'json':
-            with open(output_file, 'w', encoding='utf-8') as f:
-                json.dump(evaluations, f, indent=2, default=str)
-        else:  # CSV
-            if evaluations:
-                fieldnames = set()
-                for eval_data in evaluations:
-                    fieldnames.update(eval_data.keys())
-
-                with open(output_file, 'w', newline='', encoding='utf-8') as f:
-                    writer = csv.DictWriter(f, fieldnames=list(fieldnames))
-                    writer.writeheader()
-                    writer.writerows(evaluations)
-
-        print_success(f"Exported {len(evaluations)} evaluations to {output_file}")
-
+        db_path = _history_path(cli_context.config)
+        destination = output_file.resolve()
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            protected = Path(str(db_path) + suffix)
+            if destination == protected or (destination.exists() and protected.exists() and destination.samefile(protected)):
+                raise ValueError("output path overlaps the selected database")
+        window = None
+        if days is not None:
+            now = datetime.now(timezone.utc)
+            start = now - timedelta(days=days) if days < now.toordinal() else datetime.min.replace(tzinfo=timezone.utc)
+            window = start, now
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=destination.parent) as directory:
+            staged = Path(directory) / "history"
+            staged.touch(mode=0o600)
+            with read_history(db_path, limit=limit, window=window) as (fields, records):
+                with staged.open("w", encoding="utf-8", newline="") as handle:
+                    count = _write_history(handle, output_format, fields, records)
+            if destination.exists():
+                shutil.copymode(destination, staged)
+            staged.replace(destination)
+        print_success(f"Exported {count} evaluations to {output_file}")
     except _EXPORT_NONCRITICAL_EXCEPTIONS as e:
-        logger.exception("Evaluation export failed")
+        logger.error("Evaluation export failed: {}", e)
         print_error(f"Evaluation export failed: {e}")
         sys.exit(1)
 
@@ -164,46 +172,38 @@ def export_metrics(ctx, output_file):
 @click.option('--dry-run', is_flag=True, help='Show what would be imported without importing')
 @click.pass_context
 def import_data(ctx, input_file, import_type, dry_run):
-    """Import evaluation data or configuration."""
+    """Import evaluation data or merge settings into the selected evaluation YAML file."""
     cli_context = ctx.obj['cli_context']
 
     try:
-        cli_context.load_config()
+        if import_type == "evaluations":
+            cli_context.load_config()
 
-        # Load data from file
-        with open(input_file, encoding='utf-8') as f:
-            data = json.load(f)
-
-        if dry_run:
-            print_info(f"DRY RUN: Would import {len(data) if isinstance(data, list) else 1} {import_type} record(s)")
-            return
+        with input_file.open(encoding='utf-8') as f:
+            try:
+                data = json.load(f)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"invalid JSON batch: {exc}") from exc
 
         if import_type == 'evaluations':
-            from tldw_Server_API.app.core.Evaluations.evaluation_manager import EvaluationManager
-            EvaluationManager()
-
-            # Import evaluations
-            imported_count = 0
-            for _eval_data in data if isinstance(data, list) else [data]:
-                try:
-                    # This would need proper implementation
-                    # eval_manager.import_evaluation(eval_data)
-                    imported_count += 1
-                except _EXPORT_NONCRITICAL_EXCEPTIONS as e:
-                    logger.warning(f"Failed to import evaluation: {e}")
-
-            print_success(f"Imported {imported_count} evaluations")
-
+            records = data if isinstance(data, list) else [data]
+            count, skipped = import_history(_history_path(cli_context.config), records, dry_run=dry_run)
+            if dry_run:
+                print_info(f"DRY RUN: Would import {count} evaluations ({skipped} already present)")
+            else:
+                print_success(f"Imported {count} evaluations ({skipped} already present)")
         elif import_type == 'config':
-            from tldw_Server_API.cli.utils.config import save_config
-
-            # Merge with existing config
-            cli_context.config.update(data)
-            save_config(cli_context.config)
+            if not isinstance(data, dict):
+                raise ConfigError("A configuration import must contain a JSON object")
+            if dry_run:
+                print_info(f"DRY RUN: Would import 1 {import_type} record(s)")
+                return
+            with edit_cli_config(cli_context.config_path) as document:
+                document.update(merge_config(document, data))
 
             print_success("Configuration imported and saved")
 
     except _EXPORT_NONCRITICAL_EXCEPTIONS as e:
-        logger.exception("Data import failed")
+        logger.error("Data import failed: {}", e)
         print_error(f"Data import failed: {e}")
         sys.exit(1)

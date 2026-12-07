@@ -8,6 +8,7 @@ import pytest
 
 from tldw_Server_API.app.core import exceptions
 from tldw_Server_API.app.core.DB_Management import jobs_failed_requeue as retry_db
+from tldw_Server_API.app.core.DB_Management import jobs_transaction_helpers
 
 pytestmark = pytest.mark.unit
 
@@ -45,7 +46,7 @@ def test_retry_index_named_failure_is_central_runtime_error(
 ) -> None:
     """All three safe admission failures share a centrally catchable subtype."""
     ticks = iter([0.0, 1.0])
-    monkeypatch.setattr(retry_db, "monotonic", ticks.__next__)
+    monkeypatch.setattr(jobs_transaction_helpers, "monotonic", ticks.__next__)
     with pytest.raises(RuntimeError) as caught:
         retry_db.ensure_retry_admission_index(IndexExecutor(failure), backend="postgres")
     assert str(caught.value) == message

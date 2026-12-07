@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from sqlite3 import Error as SQLiteError
 
@@ -23,7 +23,7 @@ _GC_NONCRITICAL_EXCEPTIONS = (
 
 
 def _now_utc() -> datetime:
-    return datetime.utcnow().replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc)
 
 
 def _record_artifact_gc_event(
@@ -64,7 +64,7 @@ async def run_workflows_artifact_gc_worker(stop_event: asyncio.Event) -> None:
       WORKFLOWS_ARTIFACT_RETENTION_DAYS=30
       WORKFLOWS_ARTIFACT_GC_INTERVAL_SEC=3600
     Policy:
-      - Only file:// artifacts are removed from disk; DB row is removed regardless.
+      - For local artifacts, keep the ledger until unlink succeeds or confirms absence.
       - Runs are not checked; age is by artifact.created_at timestamp.
     """
     backend = get_content_backend_instance()
@@ -76,8 +76,7 @@ async def run_workflows_artifact_gc_worker(stop_event: asyncio.Event) -> None:
 
     while not stop_event.is_set():
         try:
-            cutoff = _now_utc() - timedelta(days=retention_days)
-            cutoff_iso = cutoff.isoformat()
+            cutoff_iso = WorkflowsDatabase.artifact_retention_cutoff(retention_days, _now_utc())
             rows = db.list_artifacts_older_than(cutoff_iso)
             deleted = 0
             for r in rows:
@@ -86,18 +85,16 @@ async def run_workflows_artifact_gc_worker(stop_event: asyncio.Event) -> None:
                     run_id = str(r.get("run_id") or "")
                     artifact_type = r.get("type")
                     uri = str(r.get("uri") or "")
-                    file_deleted = False
-                    if uri.startswith("file://"):
-                        fp = Path(uri[7:])
-                        try:
-                            if fp.exists() and fp.is_file():
-                                fp.unlink()
-                                file_deleted = True
-                        except OSError as fe:
-                            logger.bind(error_type=type(fe).__name__).warning(
-                                "Artifact GC: failed to delete artifact file"
-                            )
-                    db.delete_artifact(artifact_id)
+                    unlink = Path(uri[7:]).unlink if uri.startswith("file://") else None
+                    try:
+                        removed, file_deleted = db.clean_expired_artifact(artifact_id, cutoff_iso, uri, unlink)
+                    except OSError as exc:
+                        logger.bind(error_type=type(exc).__name__).warning(
+                            "Artifact GC: failed to delete artifact file"
+                        )
+                        continue
+                    if not removed:
+                        continue
                     _record_artifact_gc_event(
                         db,
                         tenant_id=str(r.get("tenant_id") or "default"),

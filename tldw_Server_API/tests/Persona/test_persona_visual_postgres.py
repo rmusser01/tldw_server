@@ -20,6 +20,32 @@ from tldw_Server_API.app.core.Persona.visual_service import (
 )
 
 
+@pytest.mark.integration
+def test_postgres_candidate_acceptance_rolls_back_a_losing_decision(pg_database_config: DatabaseConfig) -> None:
+    """A handled review conflict must preserve the enclosing transaction's other changes."""
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    db = CharactersRAGDB(":memory:", "visual-review-postgres", backend=backend)
+    try:
+        user_id = "reviewer"
+        persona_id = db.create_persona_profile({"user_id": user_id, "name": "Review"})
+        pack = db.create_persona_visual_pack(persona_id=persona_id, user_id=user_id, title="Draft")
+        scope = {"persona_id": persona_id, "user_id": user_id, "pack_id": pack["id"]}
+        candidate = db.create_persona_visual_candidate(
+            **scope, job_id="job", prompt="frame", generated_asset_ids=[], proposed_manifest_patch={},
+        )
+        decision = {**scope, "candidate_id": candidate["id"]}
+        with db.transaction():
+            db.update_persona_visual_candidate_status(**decision, status="rejected", expected_statuses={"review"})
+            assert db.accept_persona_visual_candidate(
+                **decision, expected_pack_version=pack["version"], expected_statuses={"review"}, manifest={},
+            ) is None
+        assert db.get_persona_visual_pack(**scope) == pack
+        assert db.get_persona_visual_candidate(**decision)["status"] == "rejected"
+    finally:
+        db.close_connection()
+        backend.get_pool().close_all()
+
+
 @pytest.mark.unit
 def test_pack_by_user_lookup_binds_postgres_false_values() -> None:
     calls: list[tuple[str, tuple[object, ...], bool]] = []
@@ -83,4 +109,34 @@ def test_postgres_pack_by_user_lookup_allows_review_to_reach_validation(
         assert exc_info.value.code == "invalid_renderer_contract"
     finally:
         db.close_connection()
+        backend.get_pool().close_all()
+
+
+
+@pytest.mark.integration
+def test_postgres_capability_page_counts_live_assets(pg_database_config: DatabaseConfig) -> None:
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    db = CharactersRAGDB(db_path=":memory:", client_id="visual-capabilities", backend=backend)
+    try:
+        persona = db.create_persona_profile({"user_id": "1", "name": "Visual capabilities"})
+        for title in ("First", "Second"):
+            pack = db.create_persona_visual_pack(persona_id=persona, user_id="1", title=title)
+            db.create_persona_visual_asset(
+                pack_id=pack["id"], persona_id=persona, user_id="1", asset_role="frame",
+                storage_key=f"{pack['id']}/frame.png", original_filename="frame.png", mime_type="image/png",
+                byte_size=1, checksum_sha256="b" * 64,
+            )
+        pages = [
+            db.persona_state_store.list_persona_visual_capability_packs(
+                persona_id=persona, user_id="1", draft_limit=1, draft_offset=offset
+            )
+            for offset in (0, 1, 2)
+        ]
+        assert sorted((row["title"], row["assets_count"]) for page, _ in pages for row in page) == [
+            ("First", 1), ("Second", 1),
+        ]
+        assert [has_more for _, has_more in pages] == [True, False, False]
+        assert pages[-1][0] == []
+    finally:
+        db.close_all_connections()
         backend.get_pool().close_all()
