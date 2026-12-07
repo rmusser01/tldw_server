@@ -66,6 +66,7 @@ TOOL_CATEGORY_BY_PREFIX = {
     "infra": "infra",
     "kanban": "issues",
     "logs": "logs",
+    "lsp": "code_intelligence",
     "memory": "memory",
     "notebook": "files",
     "profile": "tool_discovery",
@@ -77,6 +78,31 @@ TOOL_CATEGORY_BY_PREFIX = {
     "tool_search": "tool_discovery",
     "ui": "frontend",
     "web": "web",
+}
+
+LSP_TOOLS = {
+    "lsp.status",
+    "lsp.diagnostics",
+    "lsp.document_symbols",
+    "lsp.workspace_symbols",
+    "lsp.definition",
+    "lsp.references",
+    "lsp.hover",
+    "lsp.signature_help",
+    "lsp.format_preview",
+    "lsp.code_actions",
+}
+
+LSP_TOOLING_PRESET_IDS = {
+    "architect",
+    "merge-conflict-resolver",
+    "project-researcher",
+    "code-reviewer",
+    "devops-engineer",
+    "backend-engineer",
+    "frontend-engineer",
+    "qa-engineer",
+    "sdet",
 }
 
 
@@ -346,6 +372,30 @@ def test_git_capable_presets_include_native_read_tools() -> None:
         assert "git.read" in preset.profile.policy_document.capabilities  # nosec B101
         assert "git" not in tooling["progressive_disclosure"]["direct_categories"]  # nosec B101
         assert "git" in tooling["progressive_disclosure"]["deferred_categories"]  # nosec B101
+
+
+def test_code_intelligence_presets_include_deferred_lsp_tools() -> None:
+    for preset_id in LSP_TOOLING_PRESET_IDS:
+        preset = presets.get_builtin_preset(preset_id)
+        assert preset is not None  # nosec B101
+
+        tooling = preset.profile.metadata["tooling"]
+        progressive_disclosure = tooling["progressive_disclosure"]
+        policy = preset.profile.policy_document
+
+        assert set(tooling["enabled_tools"]) >= LSP_TOOLS  # nosec B101
+        assert "code_intelligence.lsp" in tooling["enabled_capabilities"]  # nosec B101
+        assert "code_intelligence.lsp" in policy.capabilities  # nosec B101
+        assert LSP_TOOLS.isdisjoint(policy.allowed_tools)  # nosec B101
+        assert "code_intelligence" in progressive_disclosure["deferred_categories"]  # nosec B101
+
+    for preset_id in ("product-owner", "documentation-writer", "deep-researcher"):
+        preset = presets.get_builtin_preset(preset_id)
+        assert preset is not None  # nosec B101
+
+        tooling = preset.profile.metadata["tooling"]
+        assert LSP_TOOLS.isdisjoint(tooling["enabled_tools"])  # nosec B101
+        assert "code_intelligence.lsp" not in tooling["enabled_capabilities"]  # nosec B101
 
 
 def test_product_owner_and_documentation_writer_do_not_enable_git_by_default() -> None:

@@ -5,6 +5,10 @@ including Anki APKG packaging, structured Q&A import, asset references, SM-2 and
 FSRS schedulers, and study assistant utilities. API CRUD lives in the
 flashcards endpoint and DB adapters; this package holds portable card logic.
 
+## Creating cards through MCP
+
+`flashcards.create` and `flashcards.create_bulk` accept a front and back without a deck in an unscoped session. In a workspace, supply a deck that belongs to that workspace. Each card accepts up to 50 tags of up to 64 characters each. The card and its keyword links commit together, including the entire batch for bulk creation. Both `flashcards.tags.get` and the REST tags endpoint return the stored keyword spelling.
+
 ## Start Here
 
 - APKG import/export: `apkg_importer.py` and `apkg_exporter.py`.
@@ -50,6 +54,10 @@ New, learning, and relearning cards continue to use the deck's shared steps.
 ## How It Connects
 
 - The flashcards endpoint owns HTTP shape, AuthNZ dependencies, and DB access.
+- REST and MCP edits that change the model or front validate the resulting card.
+  A cloze front must contain a numbered deletion marker such as `{{c1::answer}}`.
+- MCP `flashcards.decks.list` reports the total for the active owner, workspace
+  and deletion filters. On the final page, `has_more` is false and `next_offset` is null.
 - StudyPacks can generate flashcards and enqueue background study-pack jobs.
 - File/asset storage is handled by adjacent storage and DB modules, not by the
   APKG helpers directly.

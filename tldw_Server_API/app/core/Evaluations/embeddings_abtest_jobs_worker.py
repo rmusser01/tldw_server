@@ -183,12 +183,13 @@ async def handle_abtest_job(job: dict[str, Any]) -> dict[str, Any]:
 
     svc = get_unified_evaluation_service_for_user(user_id_str)
     if job_type == ABTEST_JOBS_CLEANUP_TYPE:
-        cleanup_abtest_resources(
+        await asyncio.to_thread(
+            cleanup_abtest_resources,
             svc.db,
             user_id_str,
             str(test_id),
-            delete_db=True,
-            delete_idempotency=True,
+            delete_db=False,
+            delete_idempotency=False,
             created_by=user_id_str,
         )
         job_logger.info("Embeddings A/B cleanup job completed")

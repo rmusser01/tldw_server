@@ -594,6 +594,10 @@ Example response:
 
 `POST /api/v1/evaluations/ocr-pdf` - Evaluate OCR text quality on uploaded PDF
 
+Both routes accept `max_cer`, `max_wer`, `min_coverage`, and `min_page_coverage` as inclusive thresholds. Each threshold requires its metric to be selected. An unknown threshold, an incompatible metric selection, or a limit outside its valid range returns HTTP 422.
+
+Each item with thresholds includes `passed`. Its value is `null` when a required measurement is unavailable, and `unavailable_metrics` lists the missing measurements. The summary reports the total `count`, the `assessed_count` for which every requested limit was measured, and the `pass_rate` among those assessed items. With no assessed items, including a request without thresholds, the pass rate is `null`. Per-page grades apply the text thresholds. Page coverage measures the whole document.
+
 ## Webhook Management
 
 ### Register Webhook
