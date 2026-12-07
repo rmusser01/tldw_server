@@ -1551,6 +1551,42 @@ def test_create_flashcard_returns_500_for_db_error(
     assert response.json()["detail"] == "Failed to create flashcard"
 
 
+def test_patch_checks_effective_cloze_front(client_with_flashcards_db: TestClient):
+    client = client_with_flashcards_db
+    created = client.post("/api/v1/flashcards", json={"front": "Question", "back": "Answer"})
+    assert created.status_code == 200
+    card = created.json()
+    path = f"/api/v1/flashcards/{card['uuid']}"
+
+    for updates in ({"model_type": "cloze"}, {"is_cloze": True}):
+        rejected = client.patch(path, json=updates)
+        assert rejected.status_code == 400
+        assert rejected.json()["detail"]["invalid_fields"] == ["front"]
+    assert client.get(path).json()["version"] == card["version"]
+
+    converted = client.patch(path, json={"model_type": "cloze", "front": "{{c1::Answer}}"})
+    assert converted.status_code == 200
+    assert converted.json()["is_cloze"] is True
+    rejected = client.patch(path, json={"front": "Question"})
+    assert rejected.status_code == 400
+    edited = client.patch(path, json={"back": "Updated"})
+    assert edited.status_code == 200
+    assert edited.json()["front"] == "{{c1::Answer}}"
+    assert edited.json()["version"] == card["version"] + 2
+    stale = client.patch(path, json={"front": "Plain text", "expected_version": card["version"]})
+    assert stale.status_code == 409
+
+
+def test_rest_unrelated_edit_on_legacy_cloze_reports_invalid_front(client_with_flashcards_db, flashcards_db):
+    key = flashcards_db.flashcard_store.add_flashcard(
+        {"model_type": "cloze", "is_cloze": True, "front": "Legacy front", "back": "Previous"}
+    )
+    response = client_with_flashcards_db.patch(f"/api/v1/flashcards/{key}", json={"back": "Edited"})
+    assert response.status_code == 400
+    assert response.json()["detail"]["invalid_fields"] == ["front"]
+    assert flashcards_db.flashcard_store.get_flashcard(key)["back"] == "Previous"
+
+
 def test_patch_and_bulk_patch_reject_invalid_asset_refs_without_rolling_back_siblings(
     client_with_flashcards_db: TestClient,
 ):
