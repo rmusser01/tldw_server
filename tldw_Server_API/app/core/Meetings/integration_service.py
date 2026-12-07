@@ -178,4 +178,3 @@ class MeetingIntegrationService:
             if clean_items:
                 return clean_items
         return []
-
