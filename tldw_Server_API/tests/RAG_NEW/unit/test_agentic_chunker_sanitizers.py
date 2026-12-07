@@ -11,6 +11,7 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatAuthenticationError,
     ChatConfigurationError,
 )
+from tldw_Server_API.app.core.RAG.exceptions import RAGDatabaseError
 from tldw_Server_API.app.core.RAG.rag_service import agentic_chunker as ac
 from tldw_Server_API.app.core.RAG.rag_service import claims as claims_mod
 from tldw_Server_API.app.core.RAG.rag_service import database_retrievers
@@ -97,17 +98,17 @@ async def test_coarse_retrieval_fallback_warning_omits_raw_exception(
     monkeypatch.setattr(ac, "logger", logger_stub)
     monkeypatch.setattr(ac, "MultiDatabaseRetriever", _ExplodingRetriever)
 
-    result = await ac.agentic_rag_pipeline(
-        query="coarse retrieval sanitizer",
-        sources=["media_db"],
-        search_mode="fts",
-        agentic=ac.AgenticConfig(enable_metrics=False),
-        enable_generation=False,
-        enable_citations=False,
-    )
+    with pytest.raises(RAGDatabaseError, match="Document retrieval failed") as caught:
+        await ac.agentic_rag_pipeline(
+            query="coarse retrieval sanitizer",
+            sources=["media_db"],
+            search_mode="fts",
+            agentic=ac.AgenticConfig(enable_metrics=False),
+            enable_generation=False,
+            enable_citations=False,
+        )
 
-    assert result.documents
-    assert result.metadata["coarse_docs"] == []
+    assert caught.value.__context__ is None
     assert any("Agentic coarse retrieval failed" in msg for msg in logger_stub.warnings)
     _assert_no_sensitive_log_fragments(logger_stub.warnings)
 
@@ -120,14 +121,15 @@ async def test_coarse_retrieval_fallback_does_not_attach_active_exception(
     log_records: list[object] = []
     sink_id = logger.add(log_records.append)
     try:
-        await ac.agentic_rag_pipeline(
-            query="coarse retrieval traceback sanitizer",
-            sources=["media_db"],
-            search_mode="fts",
-            agentic=ac.AgenticConfig(enable_metrics=False),
-            enable_generation=False,
-            enable_citations=False,
-        )
+        with pytest.raises(RAGDatabaseError, match="Document retrieval failed"):
+            await ac.agentic_rag_pipeline(
+                query="coarse retrieval traceback sanitizer",
+                sources=["media_db"],
+                search_mode="fts",
+                agentic=ac.AgenticConfig(enable_metrics=False),
+                enable_generation=False,
+                enable_citations=False,
+            )
     finally:
         logger.remove(sink_id)
 
@@ -191,8 +193,14 @@ async def test_coarse_retrieval_keeps_legacy_typed_failure_fallback(
     monkeypatch.setattr(ac, "logger", logger_stub)
     monkeypatch.setattr(ac, "MultiDatabaseRetriever", _ProviderFailingRetriever)
 
+    class SuccessfulFallback(_EmptyRetriever):
+        async def retrieve(self, *args, **kwargs):
+            return [_doc()]
+
+    monkeypatch.setattr(database_retrievers, "MediaDBRetriever", SuccessfulFallback)
     result = await ac.agentic_rag_pipeline(
         query="legacy provider fallback",
+        media_db_path="owner-media.db",
         sources=["media_db"],
         search_mode="fts",
         agentic=ac.AgenticConfig(enable_metrics=False),
@@ -201,7 +209,7 @@ async def test_coarse_retrieval_keeps_legacy_typed_failure_fallback(
     )
 
     assert result.documents
-    assert result.metadata["coarse_docs"] == []
+    assert result.metadata["derived_from_document_ids"] == [_doc().id]
     assert any("Agentic coarse retrieval failed" in msg for msg in logger_stub.warnings)
 
 
@@ -215,18 +223,18 @@ async def test_media_db_fallback_retrieval_warning_omits_raw_exception(
     monkeypatch.setattr(ac, "MultiDatabaseRetriever", _EmptyRetriever)
     monkeypatch.setattr(database_retrievers, "MediaDBRetriever", _ExplodingRetriever)
 
-    result = await ac.agentic_rag_pipeline(
-        query="media fallback sanitizer",
-        sources=["media_db"],
-        media_db_path=str(tmp_path / "media.db"),
-        search_mode="fts",
-        agentic=ac.AgenticConfig(enable_metrics=False),
-        enable_generation=False,
-        enable_citations=False,
-    )
+    with pytest.raises(RAGDatabaseError, match="Document retrieval failed") as caught:
+        await ac.agentic_rag_pipeline(
+            query="media fallback sanitizer",
+            sources=["media_db"],
+            media_db_path=str(tmp_path / "media.db"),
+            search_mode="fts",
+            agentic=ac.AgenticConfig(enable_metrics=False),
+            enable_generation=False,
+            enable_citations=False,
+        )
 
-    assert result.documents
-    assert result.metadata["coarse_docs"] == []
+    assert caught.value.__context__ is None
     assert any("Agentic Media DB fallback retrieval failed" in msg for msg in logger_stub.warnings)
     _assert_no_sensitive_log_fragments(logger_stub.warnings)
 

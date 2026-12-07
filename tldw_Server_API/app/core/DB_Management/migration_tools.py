@@ -40,6 +40,7 @@ class TableMeta:
     pk_columns: list[str]
     sequence_columns: list[str]
     dependencies: set[str] = field(default_factory=set)
+    legacy_id_from: str | None = None
 
     def __post_init__(self) -> None:
         self.name = self.name.lower()
@@ -56,6 +57,17 @@ _DEFAULT_SKIP_SUFFIXES = (
     '_fts_docsize',
     '_fts_config',
 )
+
+
+# The PostgreSQL content database can also hold data owned by other modules.
+_EVALUATION_TABLES = {
+    'datasets', 'evaluations', 'evaluation_runs', 'evaluations_unified', 'internal_evaluations',
+    'evaluation_recipe_runs', 'evaluation_recipe_run_children', 'synthetic_eval_draft_samples',
+    'synthetic_eval_review_actions', 'synthetic_eval_promotions', 'pipeline_presets',
+    'ephemeral_collections', 'webhook_registrations', 'webhook_deliveries', 'user_rate_limits',
+    'idempotency_keys', 'embedding_abtests', 'embedding_abtest_arms', 'embedding_abtest_queries',
+    'embedding_abtest_results',
+}
 
 
 def _sqlite_quote_identifier(identifier: str) -> str:
@@ -89,6 +101,14 @@ def migrate_sqlite_to_postgres(
     sqlite_path = Path(sqlite_path)
     if not sqlite_path.exists():
         raise FileNotFoundError(f'SQLite database not found: {sqlite_path}')
+
+    if label == 'evaluations':
+        if user_id is not None:
+            raise ValueError('--user-id cannot scope the full evaluations schema')
+        if batch_size < 1:
+            raise ValueError('--batch-size must be positive')
+        _migrate_evaluations(sqlite_path, postgres_config, batch_size, skip_tables)
+        return
 
     logger.info("Starting SQLite to PostgreSQL migration")
     sqlite_conn = sqlite3.connect(str(sqlite_path))
@@ -137,14 +157,32 @@ _WORKFLOW_REQUIRED_COLUMNS = {
 }
 
 
+# Older workflow databases predate these tables. Missing tables represent
+# empty history in a full replacement; schema version belongs to the target.
+_WORKFLOW_OPTIONAL_TABLES = {
+    "workflow_step_attempts": (
+        "attempt_id", "tenant_id", "run_id", "step_run_id", "step_id", "attempt_number", "status", "started_at",
+    ),
+    "workflow_research_waits": (
+        "wait_id", "tenant_id", "workflow_run_id", "step_id", "research_run_id", "checkpoint_id", "checkpoint_type",
+        "wait_status", "wait_payload_json", "created_at", "updated_at",
+    ),
+    "workflow_webhook_dlq": ("id", "tenant_id", "run_id", "url", "created_at"),
+    "workflow_event_counters": ("run_id", "next_seq"),
+}
+_WORKFLOW_TABLES = _WORKFLOW_REQUIRED_COLUMNS | _WORKFLOW_OPTIONAL_TABLES
+
+
 def _workflow_source_tables(source: sqlite3.Connection) -> list[TableMeta]:
-    """Validate the five imported tables while the source snapshot is held."""
+    """Validate the imported tables while the source snapshot is held."""
     existing = {
         row[0].lower() for row in source.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
     }
     tables = []
-    for name, required in _WORKFLOW_REQUIRED_COLUMNS.items():
+    for name, required in _WORKFLOW_TABLES.items():
         if name not in existing:
+            if name in _WORKFLOW_OPTIONAL_TABLES:
+                continue
             raise ValueError(f"Workflows SQLite source is missing table {name}")
         columns = [row["name"] for row in source.execute("SELECT name FROM pragma_table_info(?)", (name,))]
         source_name = name
@@ -170,6 +208,30 @@ def _workflow_source_tables(source: sqlite3.Connection) -> list[TableMeta]:
             pk_columns=[required[0]], sequence_columns=[],
         ))
     return tables
+
+
+def _advance_workflow_sequences(backend: DatabaseBackend, pg_conn: Any) -> None:
+    """Keep workflow serials ahead of imported IDs and preserve allocations on rollback."""
+    for table, column in (("workflows", "id"), ("workflow_events", "event_id"), ("workflow_webhook_dlq", "id")):
+        sequence = backend.execute(
+            f"SELECT seqrelid::regclass::text AS name, seqstart, seqincrement, seqcache, "  # nosec B608
+            f"(SELECT MAX({column}) FROM {table}) AS imported_max FROM pg_sequence "
+            "WHERE seqrelid = pg_get_serial_sequence(%s, %s)::regclass",
+            (table, column), connection=pg_conn,
+        ).first
+        if not sequence or sequence["imported_max"] is None:
+            continue
+        # regclass renders a quoted SQL identifier. Reapply the recorded start
+        # to lock out direct nextval calls before reading the allocation state.
+        name = sequence["name"]
+        backend.execute(f"ALTER SEQUENCE {name} START WITH {int(sequence['seqstart'])}", connection=pg_conn)
+        state = backend.execute(f"SELECT last_value, is_called FROM {name}", connection=pg_conn).one  # nosec B608
+        next_id = state["last_value"] + (sequence["seqincrement"] if state["is_called"] else 0)
+        if sequence["seqcache"] == 1 and next_id > sequence["imported_max"]:
+            continue
+        restart = max(next_id, sequence["imported_max"] + 1)
+        # RESTART is transactional and invalidates other sessions' cached IDs.
+        backend.execute(f"ALTER SEQUENCE {name} RESTART WITH {int(restart)}", connection=pg_conn)
 
 
 def migrate_workflows_sqlite_to_postgres(
@@ -198,16 +260,23 @@ def migrate_workflows_sqlite_to_postgres(
             with backend.transaction() as pg_conn:
                 WorkflowsDatabase(backend=backend, schema_connection=pg_conn)
                 # Exclude concurrent replacements and ordinary writers while copying.
-                backend.execute(
-                    "LOCK TABLE workflows, workflow_runs, workflow_step_runs, workflow_events, workflow_artifacts "
-                    "IN SHARE ROW EXCLUSIVE MODE",
-                    connection=pg_conn,
-                )
-                for table in reversed(tables):
-                    identifier = _escape_backend_identifier(backend, table.name)
+                names = ", ".join(_WORKFLOW_TABLES)
+                backend.execute(f"LOCK TABLE {names} IN SHARE ROW EXCLUSIVE MODE", connection=pg_conn)
+                for name in reversed(_WORKFLOW_TABLES):
+                    identifier = _escape_backend_identifier(backend, name)
                     backend.execute(f"DELETE FROM {identifier}", connection=pg_conn)  # nosec B608
                 for table in tables:
                     _copy_table(source, backend, pg_conn, table, batch_size, ignore_conflicts=False)
+                # The counter stores the last issued per-run number. Some older
+                # sources lack it; retained events set a floor for stale rows.
+                backend.execute(
+                    "INSERT INTO workflow_event_counters (run_id, next_seq) "
+                    "SELECT run_id, MAX(event_seq) FROM workflow_events GROUP BY run_id "
+                    "ON CONFLICT (run_id) DO UPDATE SET next_seq = "
+                    "GREATEST(workflow_event_counters.next_seq, EXCLUDED.next_seq)",
+                    connection=pg_conn,
+                )
+                _advance_workflow_sequences(backend, pg_conn)
                 definitions = backend.execute('SELECT COUNT(*) FROM workflows', connection=pg_conn).scalar
                 runs = backend.execute('SELECT COUNT(*) FROM workflow_runs', connection=pg_conn).scalar
         finally:
@@ -218,6 +287,90 @@ def migrate_workflows_sqlite_to_postgres(
         "Completed migration of workflows database ({} definitions, {} runs)",
         definitions, runs,
     )
+
+
+def _evaluation_source_tables(
+    source: sqlite3.Connection, skip_tables: Iterable[str] | None,
+) -> dict[str, TableMeta]:
+    """Recognize evaluation-owned state before opening a shared PostgreSQL target."""
+    skipped = {name.lower() for name in (skip_tables or ())}
+    names = {row[0].lower() for row in source.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
+    unexpected = {name for name in names if not name.startswith('sqlite_')}
+    unexpected -= _EVALUATION_TABLES | skipped | {'schema_version'}
+    if unexpected:
+        raise ValueError(f"Unsupported evaluations source tables: {sorted(unexpected)}")
+
+    if 'schema_version' in names:
+        columns = {row['name'] for row in source.execute("PRAGMA table_xinfo(schema_version)")}
+        extra = columns - {'version', 'applied_at', 'description'}
+        if extra or 'version' not in columns:
+            raise ValueError(f"Unsupported evaluations schema_version columns: {sorted(columns)}")
+        future = source.execute('SELECT version FROM schema_version WHERE version > 5 LIMIT 1').fetchone()
+        if future:
+            raise ValueError(f"Unsupported evaluations SQLite schema version: {future[0]}")
+
+    tables = _introspect_sqlite_schema(source, skipped | {'schema_version'})
+    for meta in tables.values():
+        hidden = source.execute(
+            'SELECT name FROM pragma_table_xinfo(?) WHERE hidden <> 0', (meta.source_name,),
+        ).fetchall()
+        if hidden:
+            raise ValueError(f"Unsupported generated evaluations columns in {meta.name}: {[row[0] for row in hidden]}")
+        broken = source.execute(
+            'SELECT 1 FROM pragma_foreign_key_check(?) LIMIT 1', (meta.source_name,),
+        ).fetchone()
+        if broken:
+            raise ValueError(f"Invalid SQLite foreign key in evaluations table {meta.name}")
+    unified = tables.get('evaluations_unified')
+    if unified:
+        # PostgreSQL checks this particular constraint after all rows have arrived.
+        unified.dependencies.discard(unified.name)
+        # SQLite v5 backfilled internal evaluations with only their public ID.
+        if 'evaluation_id' in unified.columns:
+            unified.legacy_id_from = 'evaluation_id'
+    return tables
+
+
+def _migrate_evaluations(
+    path: Path, config: DatabaseConfig, batch_size: int, skip_tables: Iterable[str] | None,
+) -> None:
+    """Replace selected evaluation tables in one target transaction from one source snapshot."""
+    from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase
+
+    with contextlib.closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as source:
+        source.row_factory = sqlite3.Row
+        source.execute('BEGIN')
+        tables = _evaluation_source_tables(source, skip_tables)
+        order = _topological_sort(tables)
+        if not order:
+            return
+        backend = DatabaseBackendFactory.create_backend(config)
+        try:
+            with backend.transaction() as pg_conn:
+                backend.execute("SET LOCAL search_path = public, pg_catalog", connection=pg_conn)
+                backend.execute("SET LOCAL TIME ZONE 'UTC'", connection=pg_conn)
+                EvaluationsDatabase.create_postgres_schema(backend, pg_conn)
+                for meta in tables.values():
+                    target = backend.get_table_info(meta.name, connection=pg_conn)
+                    target_columns = {column['name'] for column in target}
+                    missing = set(meta.pg_columns) - target_columns
+                    required = {c['name'] for c in target if not c['nullable'] and c['default'] is None}
+                    absent = required - set(meta.pg_columns)
+                    if missing or absent:
+                        raise ValueError(
+                            f"Unsupported evaluations columns in {meta.name}: "
+                            f"source-only {sorted(missing)}, required by destination {sorted(absent)}"
+                        )
+                if 'evaluations_unified' in tables:
+                    backend.execute('SET CONSTRAINTS unified_parent_fk DEFERRED', connection=pg_conn)
+                _truncate_tables(backend, pg_conn, order, tables)
+                for name in order:
+                    _copy_table(source, backend, pg_conn, tables[name], batch_size, ignore_conflicts=False)
+                # Validate delayed parent references before advancing any PostgreSQL sequences.
+                backend.execute('SET CONSTRAINTS ALL IMMEDIATE', connection=pg_conn)
+                _restart_evaluation_sequences(backend, pg_conn, tables)
+        finally:
+            backend.get_pool().close_all()
 
 
 def _introspect_sqlite_schema(
@@ -379,6 +532,8 @@ def _copy_table(
             values: list = []
             for col in meta.columns:
                 val = row[col]
+                if val is None and col == 'id' and meta.legacy_id_from:
+                    val = row[meta.legacy_id_from]
                 if col.lower() in boolean_columns and val is not None:
                     try:
                         if isinstance(val, bool):
@@ -400,6 +555,27 @@ def _copy_table(
         backend.execute_many(insert_sql, params, connection=pg_conn)
         total += len(params)
     logger.info('Copied {} rows into {}', total, meta.name)
+
+
+def _restart_evaluation_sequences(
+    backend: DatabaseBackend, pg_conn, tables: dict[str, TableMeta],
+) -> None:
+    """Restart owned sequences transactionally; PostgreSQL setval survives a rollback."""
+    for meta in tables.values():
+        for column in meta.sequence_columns:
+            sequence = backend.execute(
+                "SELECT pg_get_serial_sequence(%s, %s) AS name", (meta.name, column), connection=pg_conn,
+            ).scalar
+            if sequence is None:
+                continue
+            table_ident = _escape_backend_identifier(backend, meta.name)
+            column_ident = _escape_backend_identifier(backend, column)
+            maximum = backend.execute(
+                f'SELECT MAX({column_ident}) FROM {table_ident}', connection=pg_conn,  # nosec B608
+            ).scalar
+            next_value = max(0, int(maximum or 0)) + 1
+            # pg_get_serial_sequence returns a quoted, schema-qualified PostgreSQL identifier.
+            backend.execute(f'ALTER SEQUENCE {sequence} RESTART WITH {next_value}', connection=pg_conn)
 
 
 def _sync_sequences(
@@ -494,19 +670,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error('At least one SQLite database path must be provided')
 
     config = _build_postgres_config_from_args(args)
-    # Pre-initialize target PostgreSQL schemas where needed so row copy succeeds
-    try:
-        # Only initialize Evaluations schema if that target is requested
-        if any(label == 'evaluations' for (label, _path) in targets):
-            from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory as _Fac
-            from tldw_Server_API.app.core.DB_Management.Evaluations_DB import EvaluationsDatabase as _Evals
-            _backend = _Fac.create_backend(config)
-            # Instantiate to create tables/indexes; uses provided backend
-            _ = _Evals(db_path=':memory:', backend=_backend)
-            with contextlib.suppress(_MIGRATION_NONCRITICAL_EXCEPTIONS):
-                _backend.get_pool().close_all()
-    except _MIGRATION_NONCRITICAL_EXCEPTIONS as _init_exc:  # pragma: no cover - defensive
-        logger.warning('Could not pre-initialize PostgreSQL schema: {}', _init_exc)
+    if args.evaluations_sqlite and args.user_id is not None:
+        raise ValueError('--user-id cannot scope the full evaluations schema')
     for label, path in targets:
         migrate_sqlite_to_postgres(
             path,

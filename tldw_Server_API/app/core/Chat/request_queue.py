@@ -481,6 +481,7 @@ class RequestQueue:
         # Lifecycle contract: queue instances are one-shot.
         # After stop(), create a fresh instance via initialize_request_queue().
         self._stopped = False
+        self._stop_task: asyncio.Task[None] | None = None
         # Rolling recent activity (last N jobs)
         self._recent_activity = deque(maxlen=200)
         # Event to wake workers when new items arrive (avoids polling delay)
@@ -494,7 +495,7 @@ class RequestQueue:
         """
         if self._running:
             return
-        if self._stopped:
+        if self._stop_task is not None:
             raise RuntimeError(
                 "RequestQueue cannot be restarted after stop(); "
                 "initialize a new queue instance instead."
@@ -513,16 +514,15 @@ class RequestQueue:
         """Stop the queue workers."""
         if self._stopped:
             return
-        self._running = False
+        if self._stop_task is None:
+            # Close admission before yielding to any enqueuer or concurrent lifecycle call.
+            self._running = False
+            self._stop_task = asyncio.create_task(self._stop_workers())
+        await asyncio.shield(self._stop_task)
 
-        async with self._lock:
-            pending_requests = list(self.queue)
-            self.queue.clear()
-            self._has_items.clear()
-            for request in pending_requests:
-                self._active_request_ids.discard(request.request_id)
-        for request in pending_requests:
-            await _terminalize_cancelled_request(request)
+    async def _stop_workers(self) -> None:
+        """Settle accepted work once, even if a caller stops waiting for shutdown."""
+        await self.clear_queue()
 
         # Cancel all workers
         for worker in self._workers:
@@ -534,6 +534,10 @@ class RequestQueue:
         self._stopped = True
 
         logger.info("Stopped queue workers")
+
+    def _check_admission_open(self) -> None:
+        if self._stop_task is not None:
+            raise RuntimeError("RequestQueue is shutting down or stopped.")
 
     def is_running(self) -> bool:
         """Return True if the queue has active worker tasks processing items."""
@@ -1065,9 +1069,11 @@ class RequestQueue:
             Future that will contain the result
 
         Raises:
+            RuntimeError: If shutdown has started.
             ValueError: If queue is full or request ID is duplicate
         """
         async with self._lock:
+            self._check_admission_open()
             # Check for duplicate request ID
             if request_id in self._active_request_ids:
                 raise ValueError(f"Duplicate request ID: {request_id}")
@@ -1208,6 +1214,7 @@ class RateLimitedQueue(RequestQueue):
         minute_ago = current_time - 60
 
         async with self._rate_limit_lock:
+            self._check_admission_open()
             # Clean old entries
             self.global_request_times = [
                 t for t in self.global_request_times if t > minute_ago
@@ -1282,6 +1289,7 @@ class RateLimitedQueue(RequestQueue):
             Future that will contain the result
 
         Raises:
+            RuntimeError: If shutdown has started.
             ValueError: If queue is full or rate limit exceeded
         """
         # Reserve rate limit capacity (async with locking)

@@ -6,6 +6,8 @@ import pytest
 from tldw_Server_API.app.core import http_client
 from tldw_Server_API.app.core.Security import egress
 from tldw_Server_API.app.core.Web_Scraping import WebSearch_APIs as ws
+from tldw_Server_API.app.core.Web_Scraping import search_support
+from tldw_Server_API.app.core.Web_Scraping.search_providers import searx
 
 pytestmark = pytest.mark.unit
 LOCAL = "http://127.0.0.1:18990/search"
@@ -22,9 +24,8 @@ def search_transport(monkeypatch):
     monkeypatch.setenv("WORKFLOWS_EGRESS_BLOCK_PRIVATE", "true")
     monkeypatch.setenv("WORKFLOWS_EGRESS_PROFILE", "strict")
     monkeypatch.setenv("WORKFLOWS_EGRESS_ALLOWED_PORTS", "80,443,8080")
-    monkeypatch.setattr(ws, "load_and_log_configs", lambda: settings)
-    monkeypatch.setattr(ws, "get_loaded_config", lambda: settings)
-    monkeypatch.setattr(ws.time, "sleep", lambda _: None)
+    monkeypatch.setattr(searx, "load_and_log_configs", lambda: settings)
+    monkeypatch.setattr(searx.time, "sleep", lambda _: None)
 
     def reply(request):
         calls.append(request.url)
@@ -34,10 +35,10 @@ def search_transport(monkeypatch):
             200, json={"results": [{"title": "Example", "url": "https://example.com/", "content": "Example domain"}]}
         )
 
-    fetch = ws.fetch
+    fetch = searx.fetch
     with httpx.Client(transport=httpx.MockTransport(reply), trust_env=False) as client:
         monkeypatch.setattr(
-            ws, "fetch", lambda **kwargs: fetch(client=client, retry=http_client.RetryPolicy(attempts=1), **kwargs)
+            searx, "fetch", lambda **kwargs: fetch(client=client, retry=http_client.RetryPolicy(attempts=1), **kwargs)
         )
         yield settings, calls, redirect
 
@@ -70,11 +71,16 @@ def test_request_cannot_grant_another_local_origin(search_transport, override):
 def test_stale_cached_config_does_not_grant_previous_origin(search_transport, monkeypatch):
     settings, calls, _ = search_transport
     old = {"search_engines": {"searx_search_api_url": LOCAL}}
-    monkeypatch.setattr(ws, "get_loaded_config", lambda: old)
-    settings["search_engines"]["searx_search_api_url"] = "http://127.0.0.2:18990/search"
-    with pytest.raises(ValueError, match="Blocked by outbound policy"):
-        ws.search_web_searx("example", searx_url=LOCAL)
-    assert calls == []  # nosec B101 # Fresh server configuration owns authority.
+    monkeypatch.setattr(search_support, "load_and_log_configs", lambda: old)
+    search_support.get_loaded_config.cache_clear()
+    try:
+        search_support.get_loaded_config()
+        settings["search_engines"]["searx_search_api_url"] = "http://127.0.0.2:18990/search"
+        with pytest.raises(ValueError, match="Blocked by outbound policy"):
+            ws.search_web_searx("example", searx_url=LOCAL)
+        assert calls == []  # nosec B101 # Fresh server configuration owns authority.
+    finally:
+        search_support.get_loaded_config.cache_clear()
 
 
 @pytest.mark.parametrize("target", ["http://169.254.169.254:18990/search", "http://[::ffff:127.0.0.1]:18990/search"])

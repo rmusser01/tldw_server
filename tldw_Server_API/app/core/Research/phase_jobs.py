@@ -6,13 +6,21 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+from loguru import logger
+
 from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import (
     ResearchPhaseChangedError,
     ResearchSessionRow,
     ResearchSessionsDB,
 )
 
-from .jobs import RESEARCH_DOMAIN, RESEARCH_JOB_TYPE, RESEARCH_QUEUE, enqueue_research_phase_job
+from .jobs import (
+    RESEARCH_DOMAIN,
+    RESEARCH_JOB_TYPE,
+    RESEARCH_QUEUE,
+    enqueue_research_phase_job,
+    phase_job_idempotency_key,
+)
 from .phase_dispatch import new_phase_dispatch, read_phase_dispatch
 
 
@@ -239,6 +247,8 @@ def dispatch_pending_phase(jm: Any, db: ResearchSessionsDB, session: ResearchSes
     # A stale dispatcher cannot revoke a candidate that may already have advanced the run.
     if current is None:
         raise KeyError(session.id)
+    if current.status == "cancelled":
+        retire_unbound_cancelled_job(jm, current, job)
     return current
 
 
@@ -288,9 +298,101 @@ def reconcile_terminal_job(
     ) or db.get_session(session.id)
 
 
+def needs_phase_recovery(session: ResearchSessionRow) -> bool:
+    """A legacy binding has no descriptor but can still have a pending cancellation."""
+    return bool(session.phase_dispatch_json or (session.control_state == "cancel_requested" and session.active_job_id))
+
+
+def retire_unbound_cancelled_job(jm: Any, session: ResearchSessionRow, job: dict[str, Any] | None = None) -> None:
+    """Retire the exact queued admission if cancellation won before binding its UUID."""
+    dispatch = session.phase_dispatch_json
+    if (
+        session.status != "cancelled" or session.active_job_id or not dispatch
+        or dispatch["phase"] != session.phase or dispatch.get("job_uuid")
+    ):
+        return
+    if job is None:
+        lookup = getattr(jm, "get_job_or_archived_by_idempotency_key", None)
+        if lookup is None:
+            return
+        job = lookup(
+            idempotency_key=phase_job_idempotency_key(
+                session.id, session.phase, dispatch["checkpoint_id"], dispatch["policy_version"], dispatch["dispatch_id"]
+            ),
+            domain=RESEARCH_DOMAIN, queue=RESEARCH_QUEUE, job_type=RESEARCH_JOB_TYPE, owner_user_id=session.owner_user_id,
+        )
+    if (
+        job and job["status"] == "queued" and str(job.get("owner_user_id")) == session.owner_user_id
+        and dispatch_matches_job(dispatch, job) and job["payload"].get("session_id") == session.id
+    ):
+        jm.cancel_job(
+            int(job["id"]), reason="research_cancel_requested", expected_uuid=job["uuid"],
+            expected_domain=RESEARCH_DOMAIN, expected_job_type=RESEARCH_JOB_TYPE, queued_only=True,
+        )
+
+
+def settle_cancel_request(jm: Any, db: ResearchSessionsDB, session: ResearchSessionRow) -> ResearchSessionRow:
+    """Replay durable intent against the bound job and settle an acknowledged queue cancellation."""
+    lookup = getattr(jm, "get_job_or_archived", None)
+    if lookup is None or not str(session.active_job_id).isdigit():
+        return session
+    job_id = int(session.active_job_id)
+    session_id = session.id
+    job_uuid = session.phase_dispatch_json.get("job_uuid")
+    if job_uuid:
+        job = jm.get_job_or_archived_by_uuid(job_uuid, domain=RESEARCH_DOMAIN, owner_user_id=session.owner_user_id)
+    else:
+        # Pre-dispatch rows only retained the numeric ID. Adoption checks the job's owner and payload.
+        job = lookup(job_id, domain=RESEARCH_DOMAIN)
+    if not job or str(job.get("owner_user_id")) != session.owner_user_id:
+        return session
+    session = adopt_bound_legacy_dispatch(db, session, job)
+    if session is None:
+        raise KeyError(session_id)
+    dispatch = session.phase_dispatch_json
+    if (
+        session.control_state != "cancel_requested"
+        or not dispatch
+        or str(job.get("id")) != session.active_job_id
+        or session.active_job_id != str(job_id)
+        or dispatch["job_uuid"] != job.get("uuid")
+        or dispatch["phase"] != session.phase
+        or job.get("queue") != RESEARCH_QUEUE
+        or job.get("job_type") != RESEARCH_JOB_TYPE
+        or not dispatch_matches_job(dispatch, job)
+        or job["payload"].get("session_id") != session.id
+    ):
+        return session
+    if job["status"] == "queued":
+        try:
+            jm.cancel_job(
+                job_id, reason="research_cancel_requested", expected_uuid=job["uuid"],
+                expected_domain=RESEARCH_DOMAIN, expected_job_type=RESEARCH_JOB_TYPE, queued_only=True,
+            )
+        except Exception:  # noqa: BLE001 - a lost queue acknowledgement must be checked against the stored job
+            # The queue may have committed before losing the acknowledgement. Leave intent for retry.
+            logger.warning("Research job cancellation acknowledgement unavailable for run {}", session.id)
+        job = jm.get_job_or_archived_by_uuid(job["uuid"], domain=RESEARCH_DOMAIN, owner_user_id=session.owner_user_id)
+    current = db.get_session(session.id)
+    if current is None:
+        raise KeyError(session.id)
+    if (
+        not job or current.control_state != "cancel_requested" or current.active_job_id != session.active_job_id
+        or current.phase != session.phase or current.phase_dispatch_json != dispatch
+    ):
+        return current
+    return _settle_bound_candidate(jm, db, current, job)
+
+
 def recover_owned_phase(jm: Any, db: ResearchSessionsDB, session: ResearchSessionRow) -> ResearchSessionRow:
     """Repair owned durable dispatch/failure state on normal reload, without rerunning a phase."""
-    if session.status in {"completed", "failed", "cancelled"} or not session.phase_dispatch_json:
+    if session.status in {"completed", "failed", "cancelled"}:
+        if session.status == "cancelled":
+            retire_unbound_cancelled_job(jm, session)
+        return session
+    if session.control_state == "cancel_requested" and session.active_job_id:
+        return settle_cancel_request(jm, db, session)
+    if not session.phase_dispatch_json:
         return session
     dispatch = read_phase_dispatch(session.phase_dispatch_json)
     authority_uuid = dispatch["job_uuid"] or (

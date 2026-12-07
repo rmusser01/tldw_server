@@ -1,5 +1,7 @@
+import json
+
 import pytest
-from httpx import AsyncClient, ASGITransport
+from httpx import ASGITransport, AsyncClient
 
 
 class _FakeResp:
@@ -41,7 +43,7 @@ async def test_arxiv_ingest_success(monkeypatch, paper_search_app):
     # Fake arXiv meta
     from tldw_Server_API.app.core.Third_Party import Arxiv as _Arxiv
 
-    def _fake_fetch_arxiv_xml(paper_id: str):
+    def _fake_fetch_arxiv_xml(paper_id: str, **_kwargs):
         return "<feed></feed>"
 
     def _fake_parse_arxiv_feed(xml_content: bytes):
@@ -53,7 +55,7 @@ async def test_arxiv_ingest_success(monkeypatch, paper_search_app):
             "pdf_url": None,
         }]
 
-    monkeypatch.setattr(_Arxiv, "fetch_arxiv_xml", _fake_fetch_arxiv_xml)
+    monkeypatch.setattr(_Arxiv, "_fetch_arxiv_xml", _fake_fetch_arxiv_xml)
     monkeypatch.setattr(_Arxiv, "parse_arxiv_feed", _fake_parse_arxiv_feed)
     monkeypatch.setattr(_Arxiv, "fetch_arxiv_pdf_url", lambda paper_id: None)
 
@@ -184,7 +186,7 @@ async def test_ingest_by_doi_uses_media_repository_for_media_db_sessions(
         assert saved["author"] == "OA Author"
         assert saved["content"] == "doi text"
         assert saved["analysis_content"] == "doi summary"
-        assert saved["safe_metadata"] == {
+        assert json.loads(saved["safe_metadata"]) == {
             "provider": "unpaywall",
             "doi": "10.1000/xyz",
             "pdf_url": "https://example.com/oa.pdf",

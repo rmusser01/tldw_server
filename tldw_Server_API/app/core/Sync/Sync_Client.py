@@ -851,67 +851,8 @@ class ClientSyncEngine:
         else:  # Invalid Operation
             raise ValueError(f"Unsupported operation '{operation}' received for entity '{entity}'")
 
-        # --- Determine Manual FTS Operations Needed ---
-        fts_update_sql = None
-        fts_update_params = ()
-        fts_delete_sql = None
-        fts_delete_params = ()
-        fts_insert_sql = None
-        fts_insert_params = ()
-
-        if entity == 'Media':
-            if operation == 'create' and ('title' in payload or 'content' in payload):
-                fts_title = payload.get('title', '')
-                fts_content = payload.get('content', '')
-                fts_insert_sql = "INSERT INTO media_fts (rowid, title, content) SELECT id, ?, ? FROM Media WHERE uuid = ?"
-                fts_insert_params = (fts_title, fts_content, uuid)
-            elif operation == 'update' and ('title' in payload or 'content' in payload):
-                # Prepare FTS update; actual values fetched later if needed
-                fts_update_sql = "UPDATE media_fts SET title = ?, content = ? WHERE rowid = (SELECT id FROM Media WHERE uuid = ?)"
-                # Params will be set after fetching current state if needed
-            elif operation == 'delete':
-                # Optional: Delete from FTS on soft delete
-                # fts_delete_sql = "DELETE FROM media_fts WHERE rowid = (SELECT id FROM Media WHERE uuid = ?)"
-                # fts_delete_params = (uuid,)
-                pass  # Currently not deleting FTS on soft delete
-
-        elif entity == 'Keywords':
-            if operation == 'create' and 'keyword' in payload:
-                fts_keyword = payload.get('keyword', '')
-                fts_insert_sql = "INSERT INTO keyword_fts (rowid, keyword) SELECT id, ? FROM Keywords WHERE uuid = ?"
-                fts_insert_params = (fts_keyword, uuid)
-            elif operation == 'update' and 'keyword' in payload:
-                fts_keyword = payload.get('keyword', '')
-                fts_update_sql = "UPDATE keyword_fts SET keyword = ? WHERE rowid = (SELECT id FROM Keywords WHERE uuid = ?)"
-                fts_update_params = (fts_keyword, uuid)  # Params are known here
-            elif operation == 'delete':
-                fts_delete_sql = "DELETE FROM keyword_fts WHERE rowid = (SELECT id FROM Keywords WHERE uuid = ?)"
-                fts_delete_params = (uuid,)
-
-        # --- Execute SQL Statements ---
         if execute_main_sql and main_sql:
             try:
-                # --- Execute FTS Update/Delete BEFORE Main Operation ---
-                fts_cursor = cursor.connection.cursor()  # Use same transaction
-                if fts_update_sql and entity == 'Keywords':  # Keyword FTS params are known
-                    logger.debug(f"Executing FTS Update SQL FIRST: {fts_update_sql} | Params: {fts_update_params}")
-                    fts_cursor.execute(fts_update_sql, fts_update_params)
-                    logger.debug(f"{entity} FTS UPDATE rowcount: {fts_cursor.rowcount}")
-                elif fts_update_sql and entity == 'Media':  # Media FTS needs values potentially from DB
-                    current_media_values = self._get_current_media_for_fts(cursor, uuid)
-                    final_title = payload.get('title', current_media_values.get('title', ''))
-                    final_content = payload.get('content', current_media_values.get('content', ''))
-                    fts_media_update_params = (final_title, final_content, uuid)
-                    logger.debug(
-                        f"Executing FTS Update SQL FIRST: {fts_update_sql} | Params: {fts_media_update_params}")
-                    fts_cursor.execute(fts_update_sql, fts_media_update_params)
-                    logger.debug(f"{entity} FTS UPDATE rowcount: {fts_cursor.rowcount}")
-
-                if fts_delete_sql:
-                    logger.debug(f"Executing FTS Delete SQL FIRST: {fts_delete_sql} | Params: {fts_delete_params}")
-                    fts_cursor.execute(fts_delete_sql, fts_delete_params)
-                    logger.debug(f"{entity} FTS DELETE rowcount: {fts_cursor.rowcount}")
-
                 # --- Execute Main SQL Operation ---
                 logger.debug(f"Executing Main SQL: {main_sql} | Params: {main_params_tuple}")
                 cursor.execute(main_sql, main_params_tuple)
@@ -926,13 +867,11 @@ class ClientSyncEngine:
                     logger.warning(
                         f"'Create' operation for {entity} UUID {uuid} affected 0 rows (INSERT OR IGNORE). Likely benign duplicate.")
 
-                # --- Execute FTS INSERT (AFTER main operation succeeds) ---
-                if operation == 'create' and rows_affected > 0 and fts_insert_sql:
-                    logger.debug(
-                        f"Executing FTS Insert SQL AFTER main insert: {fts_insert_sql} | Params: {fts_insert_params}")
-                    fts_cursor.execute(fts_insert_sql, fts_insert_params)
-                    logger.debug(f"{entity} FTS INSERT rowcount: {fts_cursor.rowcount}")
-
+                if rows_affected and entity in {"Media", "Keywords"}:
+                    self.db.sync_refresh_fts_for_entity(
+                        cursor.connection, entity=entity, entity_uuid=uuid,
+                        operation=operation, payload=payload,
+                    )
 
             except sqlite3.IntegrityError as ie:
                 logger.error(f"Integrity error applying change for {entity} {uuid}: {ie}", exc_info=True)
@@ -1021,14 +960,6 @@ class ClientSyncEngine:
         except ValueError as e:
             logger.error(f"Error getting columns for table {table_name}: {e}")
             return None
-
-    def _get_current_media_for_fts(self, cursor: sqlite3.Cursor, uuid: str) -> dict[str, str]:
-        """Return current Media title/content values used to refresh FTS rows."""
-
-        try:
-            return self.db.sync_get_media_fts_values(cursor.connection, entity_uuid=uuid)
-        except DatabaseError as exc:
-            raise DatabaseError(f"Could not fetch Media FTS values for {uuid}") from exc
 
 
 # --- Example Usage ---

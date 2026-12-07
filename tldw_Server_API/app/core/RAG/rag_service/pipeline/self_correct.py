@@ -18,7 +18,7 @@ async def grade_documents(rcfg: RagRunConfig, state: "PipelineState") -> None:
         grading_start = time.time()
         try:
             grading_config = up.GradingConfig(
-                provider=rcfg.self_correct.grading_provider or "openai",
+                provider=rcfg.self_correct.grading_provider,
                 model=rcfg.self_correct.grading_model,
                 batch_size=rcfg.self_correct.grading_batch_size,
                 timeout_seconds=rcfg.self_correct.grading_timeout_sec,
@@ -191,7 +191,7 @@ async def run_rewrite_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                             # Re-grade the new documents
                             if rcfg.self_correct.enable_document_grading and up.DocumentGrader:
                                 grading_config = up.GradingConfig(
-                                    provider=rcfg.self_correct.grading_provider or "openai",
+                                    provider=rcfg.self_correct.grading_provider,
                                     model=rcfg.self_correct.grading_model,
                                     batch_size=rcfg.self_correct.grading_batch_size,
                                     timeout_seconds=rcfg.self_correct.grading_timeout_sec,
