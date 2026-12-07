@@ -137,8 +137,9 @@ def validate_source_settings(
     settings: dict[str, Any] | None,
     *,
     max_bytes: int = DEFAULT_MAX_SETTINGS_BYTES,
+    check_selectors: bool = True,
 ) -> dict[str, Any]:
-    """Validate source settings structure, UTF-8 byte size, list_url scheme, and selector rules."""
+    """Validate source settings structure, UTF-8 byte size, list_url scheme, and optional selector rules."""
     if settings is None:
         return {}
     if not isinstance(settings, dict):
@@ -156,10 +157,14 @@ def validate_source_settings(
         list_url = scrape_rules.get("list_url")
         if list_url is not None and str(list_url).strip():
             validate_http_url(str(list_url), field_name="scrape_rules.list_url")
-        validation = validate_selector_rules(scrape_rules)
-        errors = validation.get("errors") or []
-        if errors:
-            raise SourceValidationError(f"invalid_scrape_rules: {errors[0]}")
+        if check_selectors:
+            try:
+                validation = validate_selector_rules(scrape_rules)
+            except TypeError as exc:
+                raise SourceValidationError(f"invalid_scrape_rules: {exc}") from exc
+            errors = validation.get("errors") or []
+            if errors:
+                raise SourceValidationError(f"invalid_scrape_rules: {errors[0]}")
     return settings
 
 

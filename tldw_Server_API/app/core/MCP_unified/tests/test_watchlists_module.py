@@ -1382,3 +1382,139 @@ async def test_items_get_truncation_on_whitespace_boundary(tmp_path: Path) -> No
     assert fetched_exact["truncated"] is False
     assert len(fetched_exact["content"]) == 500
     assert fetched_exact["content"] == "A" * 500
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_sources_test_uses_network_forwards_max_settings_bytes_and_preserves_draft_selectors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tldw_Server_API.app.core.Watchlists import source_preview
+
+    mod = WatchlistsModule(
+        ModuleConfig(
+            name="watchlists",
+            settings={"allow_network_preview": True, "max_settings_bytes": 32768},
+        )
+    )
+    tools_by_name = {t["name"]: t for t in await mod.get_tools()}
+    assert tools_by_name["watchlists.sources.test"]["metadata"].get("uses_network") is True
+
+    ctx = _ctx(tmp_path, "1", db_name="sources_test_draft.db")
+    draft_args = {
+        "url": "https://news.example.com",
+        "source_type": "site",
+        "settings": {
+            "blob": "x" * 20000,
+            "scrape_rules": {
+                "list_url": "https://news.example.com/list",
+                "entry_selector": "xpath://div[[[",
+            },
+        },
+        "limit": 5,
+    }
+    mod.validate_tool_arguments("watchlists.sources.test", draft_args)
+
+    with pytest.raises(ValueError, match="settings_too_large"):
+        mod.validate_tool_arguments(
+            "watchlists.sources.test",
+            {
+                "url": "https://news.example.com",
+                "source_type": "site",
+                "settings": {"blob": "x" * 40000},
+            },
+        )
+
+    async def _fake_scrape_rules(*, base_url: str, rules: dict, tenant_id: str = "default", fetch_diagnostics=None):
+        return []
+
+    with monkeypatch.context() as m:
+        m.setattr(source_preview, "fetch_site_items_with_rules", _fake_scrape_rules)
+        real_preview_res = await mod.execute_tool("watchlists.sources.test", draft_args, ctx)
+    assert real_preview_res["diagnostics"]["fetch_mode"] == "scrape_rules"
+    assert any("entry_selector" in err for err in real_preview_res["diagnostics"]["selector_errors"])
+
+    captured_kwargs: list[dict[str, object]] = []
+
+    async def _capture_preview(**kwargs):
+        from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta
+        from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import PreviewResponse
+
+        captured_kwargs.append(dict(kwargs))
+        return PreviewResponse(
+            feed_title=None,
+            items=[],
+            total=0,
+            pagination=OffsetPaginationMeta(
+                limit=int(kwargs["limit"]), offset=0, total=0, count=0, has_more=False, next_offset=None
+            ),
+            ingestable=0,
+            filtered=0,
+            diagnostics=None,
+        )
+
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.MCP_unified.modules.implementations.watchlists_module.build_source_preview",
+        _capture_preview,
+    )
+    await mod.execute_tool("watchlists.sources.test", draft_args, ctx)
+    assert captured_kwargs[-1]["max_settings_bytes"] == 32768
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_sources_create_bulk_isolates_malformed_scrape_rules_typeerror(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = WatchlistsModule(ModuleConfig(name="watchlists"))
+    ctx = _ctx(tmp_path, "1", db_name="bulk_typeerror.db")
+
+    bulk = await mod.execute_tool(
+        "watchlists.sources.create_bulk",
+        {
+            "sources": [
+                {"name": "Valid A", "url": "https://valid-a.example.com/rss.xml"},
+                {
+                    "name": "Malformed Rules",
+                    "url": "https://bad-rules.example.com",
+                    "source_type": "site",
+                    "settings": {"scrape_rules": {"entry_selector": 123}},
+                },
+                {"name": "Valid B", "url": "https://valid-b.example.com/rss.xml"},
+            ]
+        },
+        ctx,
+    )
+    assert bulk["created_count"] == 2
+    assert bulk["existing_count"] == 0
+    assert bulk["failed_count"] == 1
+    assert len(bulk["results"]) == 3
+    assert bulk["results"][0]["created"] is True
+    assert bulk["results"][1]["created"] is False
+    assert bulk["results"][1]["source_id"] is None
+    assert "invalid_scrape_rules" in (bulk["results"][1]["error"] or "")
+    assert bulk["results"][2]["created"] is True
+
+    orig_create_single = mod._create_single_source_in_db
+
+    def _raise_typeerror_on_bad(db, **kwargs):
+        if kwargs.get("raw_url") == "https://typeerror.example.com/rss.xml":
+            raise TypeError("raw unexpected type error")
+        return orig_create_single(db, **kwargs)
+
+    monkeypatch.setattr(mod, "_create_single_source_in_db", _raise_typeerror_on_bad)
+    bulk2 = await mod.execute_tool(
+        "watchlists.sources.create_bulk",
+        {
+            "sources": [
+                {"name": "TypeError Entry", "url": "https://typeerror.example.com/rss.xml"},
+                {"name": "Valid C", "url": "https://valid-c.example.com/rss.xml"},
+            ]
+        },
+        ctx,
+    )
+    assert bulk2["created_count"] == 1
+    assert bulk2["failed_count"] == 1
+    assert bulk2["results"][0]["error"] == "invalid_source_configuration"
+    assert bulk2["results"][1]["created"] is True
+
