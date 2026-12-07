@@ -823,6 +823,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_backup_*.py
               tldw_Server_API/tests/Admin/test_admin_backups_cache.py
               tldw_Server_API/tests/Admin/test_backup_schedules_repo.py
+              tldw_Server_API/tests/Admin/test_backup_snapshot_publication.py
               tldw_Server_API/tests/Admin/test_backup_storage_scope.py
               tldw_Server_API/tests/Admin/test_postgresql_database_archive.py
               tldw_Server_API/tests/Admin/test_postgresql_database_recovery_live.py
@@ -2622,6 +2623,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_backup_*.py
               tldw_Server_API/tests/Admin/test_admin_backups_cache.py
               tldw_Server_API/tests/Admin/test_backup_schedules_repo.py
+              tldw_Server_API/tests/Admin/test_backup_snapshot_publication.py
               tldw_Server_API/tests/Admin/test_backup_storage_scope.py
               tldw_Server_API/tests/Admin/test_postgresql_database_archive.py
               tldw_Server_API/tests/Admin/test_postgresql_database_recovery_live.py
@@ -4231,6 +4233,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_backup_*.py
               tldw_Server_API/tests/Admin/test_admin_backups_cache.py
               tldw_Server_API/tests/Admin/test_backup_schedules_repo.py
+              tldw_Server_API/tests/Admin/test_backup_snapshot_publication.py
               tldw_Server_API/tests/Admin/test_backup_storage_scope.py
               tldw_Server_API/tests/Admin/test_postgresql_database_archive.py
               tldw_Server_API/tests/Admin/test_postgresql_database_recovery_live.py
@@ -5744,6 +5747,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_backup_*.py
               tldw_Server_API/tests/Admin/test_admin_backups_cache.py
               tldw_Server_API/tests/Admin/test_backup_schedules_repo.py
+              tldw_Server_API/tests/Admin/test_backup_snapshot_publication.py
               tldw_Server_API/tests/Admin/test_backup_storage_scope.py
               tldw_Server_API/tests/Admin/test_postgresql_database_archive.py
               tldw_Server_API/tests/Admin/test_postgresql_database_recovery_live.py
@@ -7248,6 +7252,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_admin_backup_*.py
               tldw_Server_API/tests/Admin/test_admin_backups_cache.py
               tldw_Server_API/tests/Admin/test_backup_schedules_repo.py
+              tldw_Server_API/tests/Admin/test_backup_snapshot_publication.py
               tldw_Server_API/tests/Admin/test_backup_storage_scope.py
               tldw_Server_API/tests/Admin/test_postgresql_database_archive.py
               tldw_Server_API/tests/Admin/test_postgresql_database_recovery_live.py
