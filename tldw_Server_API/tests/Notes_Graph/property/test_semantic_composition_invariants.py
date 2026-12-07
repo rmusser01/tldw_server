@@ -237,3 +237,26 @@ def test_composition_never_exceeds_public_caps_and_is_deterministic(
     assert all(value <= max_degree for value in degrees.values())
     if max_nodes >= 1:
         assert first.nodes[0].id == "focus"
+
+
+
+def test_semantic_precedence_recomputes_retained_memberships_without_mutating_candidates() -> None:
+    public = _response(5, 1, 4)
+    focus = _node("focus").model_copy(update={"tag_count": 1, "primary_source_id": "source:original"})
+    nodes = (focus, _node("topic", node_type="tag"), _node("source:original", node_type="source"))
+    memberships = (
+        GraphEdge(id="tag", source="focus", target="topic", type=EdgeType.tag_membership, directed=False),
+        GraphEdge(id="source", source="focus", target="source:original", type=EdgeType.source_membership, directed=False),
+    )
+    result = compose_semantic_graph(
+        public_graph=public,
+        candidate_nodes=nodes,
+        candidate_edges=memberships,
+        semantic_nodes=(_node("related"),),
+        semantic_edges=(_semantic_edge("related"),),
+        focus_note_id="focus",
+    )
+    assert [edge.type for edge in result.edges] == [EdgeType.semantic]
+    retained = next(node for node in result.nodes if node.id == "focus")
+    assert retained.degree == 1 and retained.tag_count is None and retained.primary_source_id is None
+    assert (focus.tag_count, focus.primary_source_id) == (1, "source:original")

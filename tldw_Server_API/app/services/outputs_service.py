@@ -4,8 +4,9 @@ import asyncio
 import json
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import datetime
+from functools import partial
 from pathlib import Path as PathlibPath
 from typing import Any
 
@@ -636,7 +637,8 @@ def _fill_prompt(template: str, text: str) -> str:
 
 
 def _llm_reply(
-    prompt: str, *, api_name: str, model_override: str | None, provider_credentials: Any = None
+    prompt: str, *, api_name: str, model_override: str | None, provider_credentials: Any = None,
+    on_provider_error: Callable[[str], None] | None = None,
 ) -> str:
     """The model's reply to ``prompt``, or "" when the call fails. A quota refusal propagates.
 
@@ -645,7 +647,7 @@ def _llm_reply(
     Provider failures raise (raise_on_error), so any text that comes back is the model's,
     even a reply that starts with "Error:".
     """
-    from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
+    from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import SummaryProviderError, analyze
 
     if not api_name.strip() or api_name.strip().lower() == "none":
         return ""  # analyze answers a missing provider with an "Error:" string, not a raise
@@ -662,6 +664,11 @@ def _llm_reply(
         )
     except (LLMQuotaExceededError, LLMPolicyRefusal):
         raise
+    except SummaryProviderError as exc:
+        if on_provider_error is not None:
+            on_provider_error(exc.code)
+        logger.warning("outputs_service: LLM summary failed: {}", exc)
+        return ""
     except Exception as exc:
         logger.warning(f"outputs_service: LLM summary failed: {exc}")
         return ""
@@ -697,8 +704,9 @@ async def summarize_items_for_output(
     """
     loop = asyncio.get_running_loop()
     for item in items:
-        content = item.get("content") or item.get("summary") or item.get("title") or ""
-        if not content.strip():
+        sources = (item.get("content"), item.get("summary"), item.get("title"))
+        content = next((text for text in sources if isinstance(text, str) and text.strip()), "")
+        if not content:
             item["llm_summary"] = ""
             continue
         item["llm_summary"] = await loop.run_in_executor(
@@ -850,10 +858,11 @@ def _summarize_text_block(
     model_override: str | None = None,
     custom_prompt: str | None = None,
     max_chars: int = 20_000,
+    on_provider_error: Callable[[str], None] | None = None,
 ) -> str:
     """Shared helper to summarize a block of text via LLM. Synchronous. A quota refusal propagates."""
     prompt = _fill_prompt(custom_prompt or _BRIEFING_SUMMARY_DEFAULT_PROMPT, text[:max_chars])
-    return _llm_reply(prompt, api_name=api_name, model_override=model_override)
+    return _llm_reply(prompt, api_name=api_name, model_override=model_override, on_provider_error=on_provider_error)
 
 
 async def generate_group_summaries(
@@ -862,6 +871,7 @@ async def generate_group_summaries(
     api_name: str,
     model_override: str | None = None,
     custom_prompt: str | None = None,
+    on_provider_error: Callable[[str], None] | None = None,
 ) -> list[dict[str, Any]]:
     """Generate LLM summaries for each group. Sequential processing, tolerates per-group failure."""
     loop = asyncio.get_running_loop()
@@ -885,6 +895,7 @@ async def generate_group_summaries(
                     api_name=api_name,
                     model_override=model_override,
                     custom_prompt=custom_prompt or _GROUP_SUMMARY_DEFAULT_PROMPT,
+                    on_provider_error=on_provider_error,
                 ),
             )
             group["summary"] = result
@@ -904,9 +915,15 @@ async def generate_briefing_summary(
     model_override: str | None = None,
     custom_prompt: str | None = None,
     max_items_for_direct: int = 30,
+    on_provider_error: Callable[[str], None] | None = None,
 ) -> str:
     """Generate a briefing-level summary. Uses hierarchical/map-reduce for large item sets."""
     loop = asyncio.get_running_loop()
+
+    summarize = partial(
+        _summarize_text_block, api_name=api_name, model_override=model_override, custom_prompt=custom_prompt,
+        on_provider_error=on_provider_error,
+    )
 
     # Check group summaries first — they may exist even when items is empty
     if groups:
@@ -915,12 +932,7 @@ async def generate_briefing_summary(
             combined = "\n\n".join(
                 f"**{g.get('name', 'Group')}**: {g['summary']}" for g in groups if g.get("summary")
             )
-            return await loop.run_in_executor(
-                None,
-                lambda: _summarize_text_block(
-                    combined, api_name=api_name, model_override=model_override, custom_prompt=custom_prompt,
-                ),
-            )
+            return await loop.run_in_executor(None, summarize, combined)
 
     if 0 < len(items) <= max_items_for_direct:
         # Direct: concatenate all summaries, one LLM call
@@ -931,12 +943,7 @@ async def generate_briefing_summary(
             if title:
                 texts.append(f"- {title}: {summary}" if summary else f"- {title}")
         combined = "\n".join(texts)
-        return await loop.run_in_executor(
-            None,
-            lambda: _summarize_text_block(
-                combined, api_name=api_name, model_override=model_override, custom_prompt=custom_prompt,
-            ),
-        )
+        return await loop.run_in_executor(None, summarize, combined)
 
     # Map-reduce: chunk items into batches, summarize each, then summarize batch summaries
     batch_size = max_items_for_direct
@@ -950,12 +957,7 @@ async def generate_briefing_summary(
             if title:
                 texts.append(f"- {title}: {summary}" if summary else f"- {title}")
         combined = "\n".join(texts)
-        result = await loop.run_in_executor(
-            None,
-            lambda t=combined: _summarize_text_block(
-                t, api_name=api_name, model_override=model_override, custom_prompt=custom_prompt,
-            ),
-        )
+        result = await loop.run_in_executor(None, summarize, combined)
         if result:
             batch_summaries.append(result)
 
@@ -965,12 +967,7 @@ async def generate_briefing_summary(
         return batch_summaries[0]
     # Final reduction
     combined = "\n\n".join(f"Batch {i+1}: {s}" for i, s in enumerate(batch_summaries))
-    return await loop.run_in_executor(
-        None,
-        lambda: _summarize_text_block(
-            combined, api_name=api_name, model_override=model_override, custom_prompt=custom_prompt,
-        ),
-    )
+    return await loop.run_in_executor(None, summarize, combined)
 
 
 async def classify_items_by_topic(
