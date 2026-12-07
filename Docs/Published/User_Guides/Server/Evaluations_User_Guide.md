@@ -340,6 +340,21 @@ response = requests.post(
 run_id = response.json()["id"]
 ```
 
+### Compare RAG answer candidates
+
+For a `rag_answer_quality` recipe run, each entry in `run_config.candidates`
+can set `generation_config.temperature` to a number from 0 through 2. For example,
+`{"generation_model": "openai:gpt-4.1-mini", "generation_config": {"temperature": 0}}`
+requests a temperature of zero. A candidate
+without a temperature inherits `run_config.execution_policy.temperature`. When
+both are omitted, the provider's configured default applies. Other candidate
+generation options produce a validation error before a run is created.
+
+Use `candidate_id` to supply a stable external name. When omitted, the recipe
+builds the ID from the provider, model, prompt variant, citation format and
+one-based candidate position. The stored configuration and new result report
+show the resolved identity and candidate overrides.
+
 ### Monitor Progress
 ```python
 import time

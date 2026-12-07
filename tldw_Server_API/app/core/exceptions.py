@@ -59,6 +59,14 @@ class BuddyConflictError(ValueError):
     """An optimistic Buddy resource version no longer matches stored state."""
 
 
+class VNAssetApprovalConflict(ValueError):
+    """The file checked for approval no longer matches the stored item."""
+
+    def __init__(self, item_id: int) -> None:
+        self.item_id = item_id
+        super().__init__("vn_asset_approval_asset_changed")
+
+
 class VNAssetGenerationError(ValueError):
     """A stable VN generation code with internal operation context."""
 
@@ -953,9 +961,10 @@ class JSONDecodeError(Exception):
 class ThirdPartyHTTPStatusError(RuntimeError):
     """Raised when a Third_Party provider returns an HTTP error status."""
 
-    def __init__(self, status_code: int, reason: str | None = None) -> None:
+    def __init__(self, status_code: int, reason: str | None = None, *, retry_after: str | None = None) -> None:
         self.status_code = int(status_code)
         self.reason = reason or ""
+        self.retry_after = retry_after
         message = f"HTTP Error: {self.status_code}"
         if self.reason:
             message = f"{message} - {self.reason}"
@@ -1419,6 +1428,15 @@ class RecipeEnqueueError(RuntimeError):
     ) -> None:
         super().__init__(message)
         self.error_code = error_code
+
+
+class RecipeGenerationConfigError(ValueError):
+    """Public validation error for unsupported RAG candidate generation settings."""
+
+    message = "run_config.candidates[].generation_config accepts only a finite numeric temperature from 0 to 2."
+
+    def __init__(self) -> None:
+        super().__init__(self.message)
 
 
 class WritingAnnotationReviewEnqueueError(RuntimeError):
