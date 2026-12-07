@@ -32,6 +32,18 @@ The Evaluations module in tldw_server provides a comprehensive framework for eva
 - API key for authentication (`SINGLE_USER_API_KEY` set to a strong value; generate via `python -m tldw_Server_API.app.core.AuthNZ.initialize`)
 - (Optional) LLM API key for model-graded evaluations (OpenAI, Anthropic, etc.)
 
+### Edit the evaluation CLI configuration
+
+Pass an existing evaluation YAML file with `--config` to select it for reading and writing. Without that option, the CLI uses its normal discovery order, starting with an existing file named by `TLDW_EVALS_CONFIG`.
+
+```bash
+tldw-evals --config evaluations_config.yaml config set monitoring.logging.level WARNING
+tldw-evals --config evaluations_config.yaml export import settings.json --type config
+tldw-evals --config evaluations_config.yaml config show --section monitoring
+```
+
+Import merges the JSON object's values into the selected YAML file and preserves other settings in the same section. The CLI displays effective settings, including inherited defaults and command-line overrides. Edits persist only the file's own settings and the requested changes.
+
 ### Quick Setup
 
 1. **Verify the server is running:**
@@ -327,6 +339,21 @@ response = requests.post(
 )
 run_id = response.json()["id"]
 ```
+
+### Compare RAG answer candidates
+
+For a `rag_answer_quality` recipe run, each entry in `run_config.candidates`
+can set `generation_config.temperature` to a number from 0 through 2. For example,
+`{"generation_model": "openai:gpt-4.1-mini", "generation_config": {"temperature": 0}}`
+requests a temperature of zero. A candidate
+without a temperature inherits `run_config.execution_policy.temperature`. When
+both are omitted, the provider's configured default applies. Other candidate
+generation options produce a validation error before a run is created.
+
+Use `candidate_id` to supply a stable external name. When omitted, the recipe
+builds the ID from the provider, model, prompt variant, citation format and
+one-based candidate position. The stored configuration and new result report
+show the resolved identity and candidate overrides.
 
 ### Monitor Progress
 ```python

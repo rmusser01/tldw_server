@@ -40,6 +40,9 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError,
     QueryResult,
 )
+from tldw_Server_API.app.core.DB_Management.backends.pg_rls_policies import (
+    build_owned_ephemeral_collections_rls_sql,
+)
 from tldw_Server_API.app.core.DB_Management.backends.query_utils import (
     prepare_backend_many_statement,
     prepare_backend_statement,
@@ -768,10 +771,7 @@ class EvaluationsDatabase:
         with self.backend.transaction() as conn:
             self.create_postgres_schema(self.backend, conn)
 
-    @staticmethod
-    def create_postgres_schema(backend: DatabaseBackend, connection: Any) -> None:
-        """Create or upgrade evaluation-owned tables in the caller's transaction."""
-        ddl = """
+    _POSTGRES_SCHEMA_DDL = """
         CREATE TABLE IF NOT EXISTS evaluations (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
@@ -958,6 +958,28 @@ class EvaluationsDatabase:
             created_at TIMESTAMPTZ DEFAULT NOW(),
             deleted_at TIMESTAMPTZ
         );
+        -- Legacy rows remain readable through the creating run and evaluation.
+        CREATE TABLE IF NOT EXISTS owned_ephemeral_collections (
+            user_id TEXT NOT NULL,
+            collection_name TEXT NOT NULL,
+            namespace TEXT,
+            run_id TEXT,
+            ttl_seconds INTEGER DEFAULT 86400,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            deleted_at TIMESTAMPTZ,
+            PRIMARY KEY (user_id, collection_name)
+        );
+        -- Earlier runners indexed under the fixed user regardless of the definition creator.
+        -- Only owner-aware runners produced the RAG result and evaluation provenance below.
+        CREATE OR REPLACE VIEW verified_legacy_ephemeral_collections AS
+            SELECT c.collection_name, c.created_at, c.ttl_seconds, c.deleted_at, e.created_by AS user_id
+            FROM ephemeral_collections c
+            JOIN evaluation_runs r ON r.id=c.run_id
+            JOIN evaluations e ON e.id=r.eval_id
+            WHERE r.status='completed' AND jsonb_typeof(r.results->'by_config')='array'
+                AND r.results->'provenance'->>'evaluation_id'=e.id
+                AND r.results->'provenance'->>'evaluation_type'='model_graded'
+                AND e.created_by IS NOT NULL;
         CREATE TABLE IF NOT EXISTS webhook_registrations (
             id BIGSERIAL PRIMARY KEY,
             user_id TEXT NOT NULL,
@@ -1089,7 +1111,17 @@ class EvaluationsDatabase:
             PRIMARY KEY(user_id, entity_type, idempotency_key)
         );
         """
-        backend.create_tables(ddl + SCORE_RUNS_DDL + ";", connection=connection)
+
+    @staticmethod
+    def create_postgres_schema(backend: DatabaseBackend, connection: Any) -> None:
+        """Create or upgrade evaluation-owned tables in the caller's transaction."""
+        schema = (
+            EvaluationsDatabase._POSTGRES_SCHEMA_DDL
+            + SCORE_RUNS_DDL
+            + ";\n"
+            + "\n".join(build_owned_ephemeral_collections_rls_sql())
+        )
+        backend.create_tables(schema, connection=connection)
 
     def _apply_migrations(self):
         """Apply database migrations including the unified schema."""
@@ -1409,33 +1441,64 @@ class EvaluationsDatabase:
                 stats_json=stats_json,
                 metadata_json=metadata_json,
             )
-        arm_id = f"arm_{test_id}_{arm_index}"
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                INSERT INTO embedding_abtest_arms (arm_id, test_id, arm_index, provider, model_id, dimensions,
-                    collection_hash, pipeline_hash, collection_name, status, stats_json, metadata_json)
-                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(arm_id) DO UPDATE SET
-                    provider=excluded.provider,
-                    model_id=excluded.model_id,
-                    dimensions=excluded.dimensions,
-                    collection_hash=excluded.collection_hash,
-                    pipeline_hash=excluded.pipeline_hash,
-                    collection_name=excluded.collection_name,
-                    status=excluded.status,
-                    stats_json=excluded.stats_json,
-                    metadata_json=excluded.metadata_json
-                """,
-                (
-                    arm_id, test_id, arm_index, provider, model_id, dimensions,
-                    collection_hash, pipeline_hash, collection_name, status,
-                    json.dumps(stats_json) if stats_json else None,
-                    json.dumps(metadata_json) if metadata_json else None,
-                )
+            arm_id = self._write_abtest_arm(
+                conn, test_id, arm_index, provider, model_id, dimensions, collection_hash,
+                pipeline_hash, collection_name, status, stats_json, metadata_json,
             )
             conn.commit()
+        return arm_id
+
+    @staticmethod
+    def _write_abtest_arm(
+        conn,
+        test_id: str,
+        arm_index: int,
+        provider: str,
+        model_id: str,
+        dimensions: int | None,
+        collection_hash: str | None,
+        pipeline_hash: str | None,
+        collection_name: str | None,
+        status: str,
+        stats_json: dict[str, Any] | None = None,
+        metadata_json: dict[str, Any] | None = None,
+    ) -> str:
+        """Write one arm on the transaction already selected by its caller."""
+        arm_id = f"arm_{test_id}_{arm_index}"
+        written = conn.execute(
+            """
+            INSERT INTO embedding_abtest_arms (arm_id, test_id, arm_index, provider, model_id, dimensions,
+                collection_hash, pipeline_hash, collection_name, status, stats_json, metadata_json)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(arm_id) DO UPDATE SET
+                provider=excluded.provider,
+                model_id=excluded.model_id,
+                dimensions=excluded.dimensions,
+                collection_hash=excluded.collection_hash,
+                pipeline_hash=excluded.pipeline_hash,
+                collection_name=excluded.collection_name,
+                status=excluded.status,
+                stats_json=excluded.stats_json,
+                metadata_json=excluded.metadata_json
+            """,
+            (
+                arm_id,
+                test_id,
+                arm_index,
+                provider,
+                model_id,
+                dimensions,
+                collection_hash,
+                pipeline_hash,
+                collection_name,
+                status,
+                json.dumps(stats_json) if stats_json is not None else None,
+                json.dumps(metadata_json) if metadata_json is not None else None,
+            ),
+        )
+        if written.rowcount != 1:
+            raise DatabaseError("A/B arm reference was not written")
         return arm_id
 
     @contextmanager
@@ -1456,6 +1519,76 @@ class EvaluationsDatabase:
                     )
                     yield conn
 
+    def claim_reusable_abtest_arm(
+        self,
+        *,
+        test_id: str,
+        arm_index: int,
+        candidate: dict[str, Any],
+        owner: str | None,
+        collection_hash: str,
+        pipeline_hash: str,
+        dimensions: int | None,
+        collection_exists: collections.abc.Callable[[str], bool],
+        remove_collection: collections.abc.Callable[[str], bool],
+    ) -> str | None:
+        """Confirm a donor and its bytes under the same lock that governs their release."""
+        arm_id = f"arm_{test_id}_{arm_index}"
+        with self._abtest_collection_transaction(owner) as conn:
+            donor = conn.execute(
+                """
+                SELECT a.* FROM embedding_abtest_arms a
+                JOIN embedding_abtests src ON src.test_id = a.test_id
+                JOIN embedding_abtests dst ON dst.test_id = ?
+                WHERE a.arm_id = ? AND a.collection_name = ? AND a.collection_hash = ?
+                  AND a.status = 'ready' AND COALESCE(src.created_by, '') = COALESCE(dst.created_by, '')
+                  AND COALESCE(dst.created_by, '') = ?
+                """,
+                (test_id, candidate["arm_id"], candidate["collection_name"], collection_hash, owner or ""),
+            ).fetchone()
+            if not donor or not collection_exists(donor["collection_name"]):
+                return None
+            if donor["arm_id"] == arm_id:
+                conn.execute(
+                    "UPDATE embedding_abtest_arms SET pipeline_hash = ? WHERE arm_id = ?", (pipeline_hash, arm_id)
+                )
+                return arm_id
+
+            previous = self._abtest_arm_attachment(conn, arm_id)
+            original = self._json_maybe(donor["metadata_json"])
+            original = original if isinstance(original, dict) else {}
+            borrower = dict(original, shared_collection=True, shared_origin_test_id=donor["test_id"])
+            prior = original.get("shared_with")
+            shared_with = {value for value in prior if isinstance(value, str)} if isinstance(prior, list) else set()
+            shared_with.add(test_id)
+            original = dict(original, shared_collection=True, shared_with=sorted(shared_with))
+            conn.execute(
+                "UPDATE embedding_abtest_arms SET metadata_json = ? WHERE arm_id = ?",
+                (json.dumps(original), donor["arm_id"]),
+            )
+            self._write_abtest_arm(
+                conn,
+                test_id,
+                arm_index,
+                donor["provider"],
+                donor["model_id"],
+                donor["dimensions"] or dimensions,
+                collection_hash,
+                pipeline_hash,
+                donor["collection_name"],
+                "ready",
+                self._json_maybe(donor["stats_json"]),
+                borrower,
+            )
+            self._release_replaced_abtest_collection(conn, previous, arm_id, donor["collection_name"], owner, remove_collection)
+            return arm_id
+
+    @staticmethod
+    def _abtest_arm_attachment(conn, arm_id: str):
+        return conn.execute(
+            "SELECT status, collection_name FROM embedding_abtest_arms WHERE arm_id = ?", (arm_id,)
+        ).fetchone()
+
     def _other_abtest_collection_ref(self, conn, name: str, arm_id: str, owner: str | None) -> bool:
         query = """SELECT 1 FROM embedding_abtest_arms a JOIN embedding_abtests t ON t.test_id = a.test_id
                    WHERE a.collection_name = ? AND a.arm_id <> ?"""
@@ -1465,6 +1598,79 @@ class EvaluationsDatabase:
         else:
             query += " AND COALESCE(t.created_by, '') = ''"
         return conn.execute(query, params).fetchone() is not None
+
+    def _release_replaced_abtest_collection(self, conn, previous, arm_id, replacement, owner, remove_collection):
+        """Remove old bytes only after the replacement write has succeeded."""
+        name = previous["collection_name"] if previous else None
+        if name and name != replacement and not self._other_abtest_collection_ref(conn, name, arm_id, owner):
+            remove_collection(name)
+
+    def start_abtest_arm_build(
+        self,
+        *,
+        test_id: str,
+        arm_index: int,
+        owner: str | None,
+        collection_name: str,
+        provider: str,
+        model_id: str,
+        dimensions: int | None,
+        collection_hash: str,
+        pipeline_hash: str,
+        remove_collection: collections.abc.Callable[[str], bool],
+    ) -> tuple[str, str]:
+        """Reserve a build generation before writing vectors, preserving any borrowers."""
+        arm_id = f"arm_{test_id}_{arm_index}"
+        with self._abtest_collection_transaction(owner) as conn:
+            previous = self._abtest_arm_attachment(conn, arm_id)
+            if (previous and previous["status"] != "pending") or self._other_abtest_collection_ref(
+                conn, collection_name, arm_id, owner
+            ):
+                collection_name = f"{collection_name}_{uuid.uuid4().hex}"
+            self._write_abtest_arm(
+                conn,
+                test_id,
+                arm_index,
+                provider,
+                model_id,
+                dimensions,
+                collection_hash,
+                pipeline_hash,
+                collection_name,
+                "building",
+            )
+            self._release_replaced_abtest_collection(conn, previous, arm_id, collection_name, owner, remove_collection)
+        return arm_id, collection_name
+
+    def finish_abtest_arm_build(
+        self,
+        *,
+        arm_id: str,
+        owner: str | None,
+        collection_name: str,
+        status: str,
+        dimensions: int | None,
+        stats: dict[str, Any],
+        metadata: dict[str, Any] | None = None,
+        publish: collections.abc.Callable[[], None] | None = None,
+    ) -> bool:
+        """Publish bytes and readiness only while this build still owns its reservation."""
+        with self._abtest_collection_transaction(owner) as conn:
+            updated = conn.execute(
+                """UPDATE embedding_abtest_arms SET status = ?, dimensions = ?, stats_json = ?, metadata_json = ?
+                   WHERE arm_id = ? AND collection_name = ? AND status = 'building'""",
+                (
+                    status,
+                    dimensions,
+                    json.dumps(stats),
+                    json.dumps(metadata) if metadata else None,
+                    arm_id,
+                    collection_name,
+                ),
+            ).rowcount
+            if updated and publish is not None:
+                publish()
+            return bool(updated)
 
     def _abtest_collection_owner(self, test_id: str, created_by: str | None):
         with self.get_connection() as conn:
@@ -3316,49 +3522,87 @@ class EvaluationsDatabase:
     # ============= Ephemeral Collections Operations =============
 
     def register_ephemeral_collection(
-        self, collection_name: str, ttl_seconds: int = 86400, run_id: Optional[str] = None, namespace: Optional[str] = None
+        self, collection_name: str, ttl_seconds: int = 86400,
+        run_id: Optional[str] = None, namespace: Optional[str] = None, *, user_id: Optional[str] = None,
     ) -> bool:
+        """Register the first live TTL and reactivate a previously completed entry."""
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                INSERT OR IGNORE INTO ephemeral_collections (collection_name, ttl_seconds, run_id, namespace)
-                VALUES (?, ?, ?, ?)
-                """,
-                (collection_name, ttl_seconds, run_id, namespace),
-            )
+            params = (collection_name, ttl_seconds, run_id, namespace)
+            if self.backend_type == BackendType.POSTGRESQL:
+                if not user_id:
+                    raise ValueError("Shared collection registration requires an owner")
+                conn.execute("SELECT set_config('app.current_user_id', ?, true)", (str(user_id),))
+                conn.execute("""
+                    INSERT INTO owned_ephemeral_collections (collection_name, ttl_seconds, run_id, namespace, user_id)
+                    SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (
+                        SELECT 1 FROM verified_legacy_ephemeral_collections
+                        WHERE user_id=? AND collection_name=? AND deleted_at IS NULL
+                    )
+                    ON CONFLICT (user_id, collection_name) DO UPDATE SET
+                        ttl_seconds=excluded.ttl_seconds, run_id=excluded.run_id, namespace=excluded.namespace,
+                        created_at=CURRENT_TIMESTAMP, deleted_at=NULL
+                    WHERE owned_ephemeral_collections.deleted_at IS NOT NULL
+                """, (*params, user_id, user_id, collection_name))
+            else:
+                conn.execute("""
+                    INSERT INTO ephemeral_collections (collection_name, ttl_seconds, run_id, namespace)
+                    VALUES (?, ?, ?, ?) ON CONFLICT (collection_name) DO UPDATE SET
+                        ttl_seconds=excluded.ttl_seconds, run_id=excluded.run_id, namespace=excluded.namespace,
+                        created_at=CURRENT_TIMESTAMP, deleted_at=NULL
+                    WHERE ephemeral_collections.deleted_at IS NOT NULL
+                """, params)
             conn.commit()
             return True
 
-    def list_expired_ephemeral_collections(self) -> list[str]:
-        if self.backend_type == BackendType.POSTGRESQL and self.backend is not None:
-            result = self.backend.execute(
-
-                    "SELECT collection_name FROM ephemeral_collections "
-                    "WHERE deleted_at IS NULL AND (created_at + (ttl_seconds || ' seconds')::interval) <= NOW()"
-
-            )
-            return [r["collection_name"] for r in result.rows]
+    def list_expired_ephemeral_collections(self, *, user_id: Optional[str] = None) -> list[str]:
+        """Read due entries in a per-user file or an authenticated shared-store scope."""
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                SELECT collection_name FROM ephemeral_collections
-                WHERE deleted_at IS NULL AND datetime(created_at, '+' || ttl_seconds || ' seconds') <= CURRENT_TIMESTAMP
-                """
-            )
-            rows = cursor.fetchall()
-            return [r["collection_name"] for r in rows]
+            if self.backend_type == BackendType.POSTGRESQL:
+                if not user_id:
+                    raise ValueError("Shared collection listing requires an owner")
+                conn.execute("SELECT set_config('app.current_user_id', ?, true)", (str(user_id),))
+                rows = conn.execute("""
+                    SELECT collection_name FROM owned_ephemeral_collections
+                    WHERE user_id=? AND deleted_at IS NULL
+                        AND created_at + ttl_seconds * INTERVAL '1 second' <= NOW()
+                    UNION
+                    SELECT collection_name FROM verified_legacy_ephemeral_collections
+                    WHERE user_id=? AND deleted_at IS NULL
+                        AND created_at + ttl_seconds * INTERVAL '1 second' <= NOW()
+                """, (user_id, user_id)).fetchall()
+            else:
+                rows = conn.execute("""
+                    SELECT collection_name FROM ephemeral_collections
+                    WHERE deleted_at IS NULL AND datetime(created_at, '+' || ttl_seconds || ' seconds') <= CURRENT_TIMESTAMP
+                """).fetchall()
+            return [row["collection_name"] for row in rows]
 
-    def mark_ephemeral_deleted(self, collection_name: str) -> bool:
-        with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                UPDATE ephemeral_collections SET deleted_at = CURRENT_TIMESTAMP
-                WHERE collection_name = ? AND deleted_at IS NULL
-                """,
-                (collection_name,),
+    @staticmethod
+    def _mark_legacy_ephemeral_deleted(conn: Any, name: str, user_id: str) -> bool:
+        """Only retire a legacy shared row when its run proves the owning identity."""
+        return conn.execute("""
+            UPDATE ephemeral_collections SET deleted_at=CURRENT_TIMESTAMP
+            WHERE collection_name=? AND deleted_at IS NULL AND collection_name IN (
+                SELECT collection_name FROM verified_legacy_ephemeral_collections WHERE user_id=?
             )
+        """, (name, user_id)).rowcount > 0
+
+    def mark_ephemeral_deleted(self, collection_name: str, *, user_id: Optional[str] = None) -> bool:
+        """Record a successful deletion without affecting another owner's entry."""
+        with self.get_connection() as conn:
+            if self.backend_type == BackendType.POSTGRESQL:
+                if not user_id:
+                    raise ValueError("Shared collection deletion requires an owner")
+                conn.execute("SELECT set_config('app.current_user_id', ?, true)", (str(user_id),))
+                legacy = self._mark_legacy_ephemeral_deleted(conn, collection_name, user_id)
+                changed = conn.execute("""
+                    UPDATE owned_ephemeral_collections SET deleted_at=CURRENT_TIMESTAMP
+                    WHERE user_id=? AND collection_name=? AND deleted_at IS NULL
+                """, (user_id, collection_name)).rowcount > 0 or legacy
+            else:
+                changed = conn.execute("""
+                    UPDATE ephemeral_collections SET deleted_at=CURRENT_TIMESTAMP
+                    WHERE collection_name=? AND deleted_at IS NULL
+                """, (collection_name,)).rowcount > 0
             conn.commit()
-            return cursor.rowcount > 0
+            return changed

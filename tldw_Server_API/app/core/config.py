@@ -42,6 +42,7 @@ from tldw_Server_API.app.core.config_sections.rag import (
     contextual_defaults,
     resolve_default_llm_model,
     resolve_default_llm_provider,
+    resolve_rag_llm_settings,
 )
 from tldw_Server_API.app.core.config_sections.redis import resolve_redis_url
 from tldw_Server_API.app.core.config_sections.types import ConfigParserLike
@@ -60,7 +61,6 @@ from tldw_Server_API.app.core.testing import (
     is_test_mode,
     is_truthy,
 )
-from tldw_Server_API.app.core.Utils.provider_identity import canonical_provider_name
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.config_sections import ConfigSections
@@ -150,6 +150,13 @@ def _env_or_config_value(
         blank_config=True,
     )
     return str(resolved.value).strip() if resolved.source == "env" else resolved.value
+
+
+def _unquote_ini_token(value: str) -> str:
+    """Accept a matching pair of literal quotes around a legacy provider token."""
+    if len(value) >= 2 and value[0] in {"'", '"'} and value[-1] == value[0]:
+        return value[1:-1]
+    return value
 
 
 def _first_config_option_value(
@@ -763,7 +770,7 @@ DIARIZATION_CONFIG = {
     "onnx_model_path": "models/silero_vad/silero_vad_v6.onnx",
 
     # Segmentation settings
-    "segment_duration": 30.0,  # Maximum segment duration in seconds
+    "segment_duration": 2.0,  # Target embedding window in seconds
     "segment_overlap": 0.5,
     "min_segment_duration": 1.0,
     "max_segment_duration": 3.0,
@@ -1768,7 +1775,7 @@ def load_settings():
                         ),
                         "CLAIMS_EMBED_MODEL_ID": (
                             _env.get("CLAIMS_EMBED_MODEL_ID") if _env.get("CLAIMS_EMBED_MODEL_ID") is not None else (
-                                _cp.get('Claims', 'CLAIMS_EMBED_MODEL_ID', fallback='') if _cp else ''
+                                _unquote_ini_token(_cp.get('Claims', 'CLAIMS_EMBED_MODEL_ID', fallback='')) if _cp else ''
                             )
                         ),
                         "CLAIMS_CLUSTER_METHOD": (
@@ -3759,6 +3766,24 @@ def _load_media_upload_limits(config: configparser.ConfigParser) -> dict[str, in
     }
 
 
+def _load_qwen3_asr_settings(
+    get_str: Any,
+) -> dict[str, str]:
+    """Read raw Qwen3-ASR STT settings; backends coerce their own setting types."""
+    return {
+        key: value
+        for key in (
+            "qwen3_asr_enabled", "qwen3_asr_model_path", "qwen3_asr_model_revision",
+            "qwen3_asr_device", "qwen3_asr_dtype", "qwen3_asr_max_batch_size",
+            "qwen3_asr_max_new_tokens", "qwen3_asr_allow_download", "qwen3_asr_sample_rate",
+            "qwen3_asr_aligner_enabled", "qwen3_asr_aligner_path", "qwen3_asr_aligner_revision",
+            "qwen3_asr_backend", "qwen3_asr_vllm_gpu_memory_utilization",
+            "qwen3_asr_vllm_base_url", "qwen3_asr_vllm_model_id",
+        )
+        if (value := get_str("STT-Settings", key, None)) is not None
+    }
+
+
 def _build_and_log_configs(
     *,
     environment: Mapping[str, str] | None = None,
@@ -4338,23 +4363,6 @@ def _build_and_log_configs(
         chat_dict_replacement_strategy = config_parser_object.get('Chat-Dictionaries', 'chat_dictionary_replacement_strategy', fallback='character_lore_first')
         chat_dict_max_tokens = config_parser_object.get('Chat-Dictionaries', 'chat_dictionary_max_tokens', fallback='1000')
         default_rag_prompt = config_parser_object.get('Chat-Dictionaries', 'default_rag_prompt', fallback='')
-        configured_rag_provider = (
-            config_parser_object.get('RAG', 'default_llm_provider', fallback=None)
-            if config_parser_object.has_section('RAG') else None
-        )
-        resolved_rag_provider = resolve_default_llm_provider(config_parser_object, env=env)
-        rag_default_llm_provider = resolved_rag_provider.value
-        resolved_rag_model = resolve_default_llm_model(config_parser_object, env=env)
-        rag_default_llm_model = resolved_rag_model.value
-        if (
-            resolved_rag_provider.source == "env"
-            and resolved_rag_model.source != "env"
-            and canonical_provider_name(str(configured_rag_provider or "").strip() or default_api)
-            != canonical_provider_name(rag_default_llm_provider)
-        ):
-            # Preserve model/provider provenance before environment merging loses it.
-            # Generation resolves the selected provider's own configured model.
-            rag_default_llm_model = None
 
         # Auto-Save Values
         save_character_chats = config_parser_object.get('Auto-Save', 'save_character_chats', fallback='False')
@@ -4537,6 +4545,8 @@ def _build_and_log_configs(
             except _CONFIG_NONCRITICAL_EXCEPTIONS:
                 return None
 
+        qwen3_asr_settings = _load_qwen3_asr_settings(_get_str)
+
         # Parakeet MLX settings
         mlx_model_id = _get_str('STT-Settings', 'mlx_model_id', 'mlx-community/parakeet-tdt-0.6b-v3')
         mlx_cache_dir = _get_str('STT-Settings', 'mlx_cache_dir', '') or ''
@@ -4631,7 +4641,7 @@ def _build_and_log_configs(
             diarization_config['nemo_multitalk_disable_cuda_graphs'] = _get_bool('Diarization', 'nemo_multitalk_disable_cuda_graphs', diarization_config.get('nemo_multitalk_disable_cuda_graphs', True))
 
             # Segmentation
-            diarization_config['segment_duration'] = _get_float('Diarization', 'segment_duration', diarization_config.get('segment_duration', 30.0))
+            diarization_config['segment_duration'] = _get_float('Diarization', 'segment_duration', diarization_config['segment_duration'])
             diarization_config['segment_overlap'] = _get_float('Diarization', 'segment_overlap', diarization_config.get('segment_overlap', 0.5))
             diarization_config['min_segment_duration'] = _get_float('Diarization', 'min_segment_duration', diarization_config.get('min_segment_duration', 1.0))
             diarization_config['max_segment_duration'] = _get_float('Diarization', 'max_segment_duration', diarization_config.get('max_segment_duration', 3.0))
@@ -4774,7 +4784,9 @@ def _build_and_log_configs(
         google_ui_language = config_parser_object.get('Search-Engines', 'google_ui_language', fallback='en')
         google_limit_search_results_to_language = config_parser_object.get('Search-Engines', 'google_limit_search_results_to_language', fallback='')
         google_default_search_results = config_parser_object.get('Search-Engines', 'google_default_search_results', fallback='10')
-        google_safe_search = config_parser_object.get('Search-Engines', 'google_safe_search', fallback='active')
+        google_safe_search = _unquote_ini_token(
+            config_parser_object.get('Search-Engines', 'google_safe_search', fallback='active')
+        )
         google_enable_site_search = config_parser_object.get('Search-Engines', 'google_enable_site_search', fallback='0')
         google_site_search_include = config_parser_object.get('Search-Engines', 'google_site_search_include', fallback='')
         google_site_search_exclude = config_parser_object.get('Search-Engines', 'google_site_search_exclude', fallback='')
@@ -4991,6 +5003,66 @@ def _build_and_log_configs(
                     fallback=custom_openai_api_retry_delay,
                 ),
             }
+
+        stt_settings_dict = {
+            **qwen3_asr_settings,
+            'default_stt_provider': default_stt_provider,
+            'default_transcriber': default_transcriber,
+            'default_batch_transcription_model': default_batch_transcription_model,
+            'default_streaming_transcription_model': default_streaming_transcription_model,
+            'nemo_model_variant': nemo_model_variant,
+            'nemo_device': nemo_device,
+            'nemo_cache_dir': nemo_cache_dir,
+            'nemo_chunk_duration': nemo_chunk_duration,
+            'nemo_overlap_duration': nemo_overlap_duration,
+            'streaming_fallback_to_whisper': streaming_fallback_to_whisper,
+            'parakeet_onnx_model_id': parakeet_onnx_model_id,
+            'parakeet_onnx_revision': parakeet_onnx_revision,
+            'mlx_model_id': mlx_model_id,
+            'mlx_cache_dir': mlx_cache_dir,
+            'mlx_chunk_duration': mlx_chunk_duration,
+            'mlx_overlap_duration': mlx_overlap_duration,
+            'buffered_chunk_duration': buffered_chunk_duration,
+            'buffered_total_buffer': buffered_total_buffer,
+            'buffered_merge_algo': buffered_merge_algo,
+            'mlx_decoding_mode': mlx_decoding_mode,
+            'mlx_beam_size': mlx_beam_size,
+            'mlx_length_penalty': mlx_length_penalty,
+            'mlx_patience': mlx_patience,
+            'mlx_duration_reward': mlx_duration_reward,
+            'mlx_sentence_max_words': mlx_sentence_max_words,
+            'mlx_sentence_silence_gap': mlx_sentence_silence_gap,
+            'mlx_sentence_max_duration': mlx_sentence_max_duration,
+            'mlx_stream_context_left': mlx_stream_context_left,
+            'mlx_stream_context_right': mlx_stream_context_right,
+            'mlx_stream_depth': mlx_stream_depth,
+            'mlx_stream_keep_original_attention': mlx_stream_keep_original_attention,
+            # VibeVoice-ASR settings
+            'vibevoice_enabled': vibevoice_enabled,
+            'vibevoice_model_id': vibevoice_model_id,
+            'vibevoice_device': vibevoice_device,
+            'vibevoice_dtype': vibevoice_dtype,
+            'vibevoice_cache_dir': vibevoice_cache_dir,
+            'vibevoice_allow_download': vibevoice_allow_download,
+            # Optional vLLM HTTP path for VibeVoice-ASR
+            'vibevoice_vllm_enabled': vibevoice_vllm_enabled,
+            'vibevoice_vllm_base_url': vibevoice_vllm_base_url,
+            'vibevoice_vllm_model_id': vibevoice_vllm_model_id,
+            'vibevoice_vllm_api_key': vibevoice_vllm_api_key,
+            'vibevoice_vllm_timeout_seconds': vibevoice_vllm_timeout_seconds,
+            # Custom vocabulary settings
+            'custom_vocab_terms_file': stt_custom_vocab_terms_file,
+            'custom_vocab_replacements_file': stt_custom_vocab_replacements_file,
+            'custom_vocab_initial_prompt_enable': stt_custom_vocab_initial_prompt_enable,
+            'custom_vocab_postprocess_enable': stt_custom_vocab_postprocess_enable,
+            'custom_vocab_prompt_template': stt_custom_vocab_prompt_template,
+            'custom_vocab_case_sensitive': stt_custom_vocab_case_sensitive,
+            'audio_cpp_enabled': audio_cpp_enabled,
+            'audio_cpp_base_url': audio_cpp_base_url,
+            'audio_cpp_default_model': audio_cpp_default_model,
+            'audio_cpp_timeout_seconds': audio_cpp_timeout_seconds,
+            **stt_vnext_items,
+        }
 
         return_dict = {
             'anthropic_api': {
@@ -5417,126 +5489,11 @@ def _build_and_log_configs(
                 'save_rag_chats': save_rag_chats,
             },
             'default_api': default_api,
-            'RAG_DEFAULT_LLM_PROVIDER': rag_default_llm_provider,
-            'RAG_DEFAULT_LLM_MODEL': rag_default_llm_model,
+            **resolve_rag_llm_settings(config_parser_object, env, default_api),
             'local_api_timeout': local_api_timeout,
-            'STT_Settings': {
-                'default_stt_provider': default_stt_provider,
-                'default_transcriber': default_transcriber,
-                'default_batch_transcription_model': default_batch_transcription_model,
-                'default_streaming_transcription_model': default_streaming_transcription_model,
-                'nemo_model_variant': nemo_model_variant,
-                'nemo_device': nemo_device,
-                'nemo_cache_dir': nemo_cache_dir,
-                'nemo_chunk_duration': nemo_chunk_duration,
-                'nemo_overlap_duration': nemo_overlap_duration,
-                'streaming_fallback_to_whisper': streaming_fallback_to_whisper,
-                'parakeet_onnx_model_id': parakeet_onnx_model_id,
-                'parakeet_onnx_revision': parakeet_onnx_revision,
-                'mlx_model_id': mlx_model_id,
-                'mlx_cache_dir': mlx_cache_dir,
-                'mlx_chunk_duration': mlx_chunk_duration,
-                'mlx_overlap_duration': mlx_overlap_duration,
-                'buffered_chunk_duration': buffered_chunk_duration,
-                'buffered_total_buffer': buffered_total_buffer,
-                'buffered_merge_algo': buffered_merge_algo,
-                'mlx_decoding_mode': mlx_decoding_mode,
-                'mlx_beam_size': mlx_beam_size,
-                'mlx_length_penalty': mlx_length_penalty,
-                'mlx_patience': mlx_patience,
-                'mlx_duration_reward': mlx_duration_reward,
-                'mlx_sentence_max_words': mlx_sentence_max_words,
-                'mlx_sentence_silence_gap': mlx_sentence_silence_gap,
-                'mlx_sentence_max_duration': mlx_sentence_max_duration,
-                'mlx_stream_context_left': mlx_stream_context_left,
-                'mlx_stream_context_right': mlx_stream_context_right,
-                'mlx_stream_depth': mlx_stream_depth,
-                'mlx_stream_keep_original_attention': mlx_stream_keep_original_attention,
-                # VibeVoice-ASR settings
-                'vibevoice_enabled': vibevoice_enabled,
-                'vibevoice_model_id': vibevoice_model_id,
-                'vibevoice_device': vibevoice_device,
-                'vibevoice_dtype': vibevoice_dtype,
-                'vibevoice_cache_dir': vibevoice_cache_dir,
-                'vibevoice_allow_download': vibevoice_allow_download,
-                # Optional vLLM HTTP path for VibeVoice-ASR
-                'vibevoice_vllm_enabled': vibevoice_vllm_enabled,
-                'vibevoice_vllm_base_url': vibevoice_vllm_base_url,
-                'vibevoice_vllm_model_id': vibevoice_vllm_model_id,
-                'vibevoice_vllm_api_key': vibevoice_vllm_api_key,
-                'vibevoice_vllm_timeout_seconds': vibevoice_vllm_timeout_seconds,
-                # Custom vocabulary settings
-                'custom_vocab_terms_file': stt_custom_vocab_terms_file,
-                'custom_vocab_replacements_file': stt_custom_vocab_replacements_file,
-                'custom_vocab_initial_prompt_enable': stt_custom_vocab_initial_prompt_enable,
-                'custom_vocab_postprocess_enable': stt_custom_vocab_postprocess_enable,
-                'custom_vocab_prompt_template': stt_custom_vocab_prompt_template,
-                'custom_vocab_case_sensitive': stt_custom_vocab_case_sensitive,
-                'audio_cpp_enabled': audio_cpp_enabled,
-                'audio_cpp_base_url': audio_cpp_base_url,
-                'audio_cpp_default_model': audio_cpp_default_model,
-                'audio_cpp_timeout_seconds': audio_cpp_timeout_seconds,
-                **stt_vnext_items,
-            },
+            'STT_Settings': stt_settings_dict,
             # Also provide with hyphen for backward compatibility
-            'STT-Settings': {
-                'default_stt_provider': default_stt_provider,
-                'default_transcriber': default_transcriber,
-                'default_batch_transcription_model': default_batch_transcription_model,
-                'default_streaming_transcription_model': default_streaming_transcription_model,
-                'nemo_model_variant': nemo_model_variant,
-                'nemo_device': nemo_device,
-                'nemo_cache_dir': nemo_cache_dir,
-                'nemo_chunk_duration': nemo_chunk_duration,
-                'nemo_overlap_duration': nemo_overlap_duration,
-                'streaming_fallback_to_whisper': streaming_fallback_to_whisper,
-                'parakeet_onnx_model_id': parakeet_onnx_model_id,
-                'parakeet_onnx_revision': parakeet_onnx_revision,
-                'mlx_model_id': mlx_model_id,
-                'mlx_cache_dir': mlx_cache_dir,
-                'mlx_chunk_duration': mlx_chunk_duration,
-                'mlx_overlap_duration': mlx_overlap_duration,
-                'buffered_chunk_duration': buffered_chunk_duration,
-                'buffered_total_buffer': buffered_total_buffer,
-                'buffered_merge_algo': buffered_merge_algo,
-                'mlx_decoding_mode': mlx_decoding_mode,
-                'mlx_beam_size': mlx_beam_size,
-                'mlx_length_penalty': mlx_length_penalty,
-                'mlx_patience': mlx_patience,
-                'mlx_duration_reward': mlx_duration_reward,
-                'mlx_sentence_max_words': mlx_sentence_max_words,
-                'mlx_sentence_silence_gap': mlx_sentence_silence_gap,
-                'mlx_sentence_max_duration': mlx_sentence_max_duration,
-                'mlx_stream_context_left': mlx_stream_context_left,
-                'mlx_stream_context_right': mlx_stream_context_right,
-                'mlx_stream_depth': mlx_stream_depth,
-                'mlx_stream_keep_original_attention': mlx_stream_keep_original_attention,
-                # VibeVoice-ASR settings
-                'vibevoice_enabled': vibevoice_enabled,
-                'vibevoice_model_id': vibevoice_model_id,
-                'vibevoice_device': vibevoice_device,
-                'vibevoice_dtype': vibevoice_dtype,
-                'vibevoice_cache_dir': vibevoice_cache_dir,
-                'vibevoice_allow_download': vibevoice_allow_download,
-                # Optional vLLM HTTP path for VibeVoice-ASR
-                'vibevoice_vllm_enabled': vibevoice_vllm_enabled,
-                'vibevoice_vllm_base_url': vibevoice_vllm_base_url,
-                'vibevoice_vllm_model_id': vibevoice_vllm_model_id,
-                'vibevoice_vllm_api_key': vibevoice_vllm_api_key,
-                'vibevoice_vllm_timeout_seconds': vibevoice_vllm_timeout_seconds,
-                # Custom vocabulary settings
-                'custom_vocab_terms_file': stt_custom_vocab_terms_file,
-                'custom_vocab_replacements_file': stt_custom_vocab_replacements_file,
-                'custom_vocab_initial_prompt_enable': stt_custom_vocab_initial_prompt_enable,
-                'custom_vocab_postprocess_enable': stt_custom_vocab_postprocess_enable,
-                'custom_vocab_prompt_template': stt_custom_vocab_prompt_template,
-                'custom_vocab_case_sensitive': stt_custom_vocab_case_sensitive,
-                'audio_cpp_enabled': audio_cpp_enabled,
-                'audio_cpp_base_url': audio_cpp_base_url,
-                'audio_cpp_default_model': audio_cpp_default_model,
-                'audio_cpp_timeout_seconds': audio_cpp_timeout_seconds,
-                **stt_vnext_items,
-            },
+            'STT-Settings': dict(stt_settings_dict),
             'diarization': diarization_config,
             'tts_settings': {
                 'default_tts_provider': default_tts_provider,

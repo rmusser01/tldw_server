@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterator
 from math import ceil
 from typing import Any, NoReturn
 
@@ -135,6 +136,52 @@ class MediaLookupRepository:
                 return None
             page_filter = " AND dv.id > ?"
             page_params = (*params, page[-1]["version_id"])
+
+    def _reference_media_filter(self) -> tuple[str, tuple[str, ...]]:
+        """Scope a connector lookup to active media in its owner's catalog."""
+        where = "m.deleted = 0 AND m.is_trash = 0 AND m.system_operation_id IS NULL"
+        if self.session.backend_type == BackendType.POSTGRESQL:
+            where += " AND COALESCE(CAST(m.owner_user_id AS TEXT), m.client_id) = ?"
+            return where, (media_owner_identity(self.session.client_id),)
+        return where, ()
+
+    def reference_id_by_doi(self, doi: str) -> int | None:
+        """Read one matching active media ID through the existing identifier index."""
+        where, params = self._reference_media_filter()
+        row = self.session.execute_query(
+            f"""SELECT m.id FROM DocumentVersionIdentifiers ids
+                JOIN DocumentVersions dv ON dv.id = ids.dv_id JOIN Media m ON m.id = dv.media_id
+                WHERE ids.doi = ? AND dv.deleted = 0 AND {where}
+                ORDER BY m.last_modified DESC, m.id DESC LIMIT 1""",  # nosec B608 - fixed visibility predicate
+            (doi, *params),
+        ).fetchone()
+        return row["id"] if row else None
+
+    def reference_metadata_candidates(self) -> Iterator[dict[str, Any]]:
+        """Yield the latest active version per media item, newest ID first in bounded pages."""
+        db = self.session
+        is_postgres = db.backend_type == BackendType.POSTGRESQL
+        metadata = "dv.safe_metadata" if is_postgres else "CAST(dv.safe_metadata AS BLOB)"
+        where, params = self._reference_media_filter()
+        query = f"""SELECT m.id AS media_id, m.title, {metadata} AS safe_metadata FROM Media m
+            JOIN DocumentVersions dv ON dv.id = (
+                SELECT v.id FROM DocumentVersions v WHERE v.media_id = m.id AND v.deleted = 0
+                ORDER BY v.version_number DESC, v.id DESC LIMIT 1)
+            WHERE dv.safe_metadata IS NOT NULL AND {where}"""  # nosec B608 - fixed projection and visibility
+
+        page_size = 64
+        page_filter = ""
+        page_params = params
+        while True:
+            rows = db.execute_query(
+                query + page_filter + " ORDER BY m.id DESC LIMIT ?", (*page_params, page_size)
+            ).fetchall()
+            for row in rows:
+                yield dict(row)
+            if len(rows) < page_size:
+                return
+            page_filter = " AND m.id < ?"
+            page_params = (*params, rows[-1]["media_id"])
 
     def by_id(
         self,
