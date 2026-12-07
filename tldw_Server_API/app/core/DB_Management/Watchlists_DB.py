@@ -3043,10 +3043,13 @@ class WatchlistsDatabase:
     def update_group(self, group_id: int, patch: dict[str, Any]) -> GroupRow:
         fields = []
         params: list[Any] = []
-        for key in ("name", "description", "parent_group_id"):
+        for key in ("name", "description"):
             if key in patch and patch[key] is not None:
                 fields.append(f"{key} = ?")
                 params.append(patch[key])
+        if "parent_group_id" in patch:
+            fields.append("parent_group_id = ?")
+            params.append(patch["parent_group_id"])
         if fields:
             params.extend([group_id, self.user_id])
             self.backend.execute(

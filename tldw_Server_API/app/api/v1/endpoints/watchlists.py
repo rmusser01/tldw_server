@@ -105,6 +105,16 @@ from tldw_Server_API.app.core.Watchlists.report_evidence import (
     build_legacy_live_only_readiness,
     build_report_evidence_snapshot,
 )
+from tldw_Server_API.app.core.Watchlists.source_validation import (
+    SourceValidationError as _SourceValidationError,
+    ensure_forum_enabled as _core_ensure_forum_enabled,
+    ensure_youtube_feed_url as _core_ensure_youtube_feed_url,
+    forum_default_top_n as _core_forum_default_top_n,
+    forums_enabled as _core_forums_enabled,
+    is_youtube_feed_url as _core_is_youtube_feed_url,
+    is_youtube_url as _core_is_youtube_url,
+    normalize_youtube_feed_url as _core_normalize_youtube_feed_url,
+)
 from tldw_Server_API.app.core.Watchlists.stories import group_stories
 from tldw_Server_API.app.core.Web_Scraping.selectors import validate_selector_rules
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as _DatabaseError
@@ -1816,20 +1826,8 @@ def _next_output_version_for_run(collections_db, run_id: int) -> int:
 # --------------------
 # Sources
 # --------------------
-_YT_HOST_RE = re.compile(r"(^|\.)youtube\.com$|(^|\.)youtu\.be$", re.IGNORECASE)
-
-
 def _is_youtube_url(url: str) -> bool:
-    try:
-        from urllib.parse import urlparse
-
-        host = (urlparse(url).hostname or "").lower()
-        # Strip leading 'www.'
-        if host.startswith("www."):
-            host = host[4:]
-        return bool(_YT_HOST_RE.search(host))
-    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-        return False
+    return _core_is_youtube_url(url)
 
 
 def _is_youtube_feed_url(url: str) -> bool:
@@ -1840,19 +1838,7 @@ def _is_youtube_feed_url(url: str) -> bool:
       - https://www.youtube.com/feeds/videos.xml?playlist_id=...
       - https://www.youtube.com/feeds/videos.xml?user=...
     """
-    try:
-        from urllib.parse import parse_qs, urlparse
-
-        u = urlparse(url)
-        path_ok = u.path.lower().startswith("/feeds/videos.xml")
-        if not path_ok:
-            return False
-        raw_qs = parse_qs(u.query or "")
-        # Treat query keys case-insensitively (CHANNEL_ID, LIST, USER, etc.)
-        qs = {str(k).lower(): v for k, v in raw_qs.items()}
-        return any(k in qs for k in ("channel_id", "playlist_id", "user"))
-    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-        return False
+    return _core_is_youtube_feed_url(url)
 
 
 def _normalize_youtube_feed_url(url: str) -> str | None:
@@ -1860,59 +1846,30 @@ def _normalize_youtube_feed_url(url: str) -> str | None:
 
     Supports channel, playlist, and user URL forms. Other forms are not normalized.
     """
-    try:
-        from urllib.parse import parse_qs, urlparse
-
-        u = urlparse(url)
-        raw_qs = parse_qs(u.query or "")
-        # Normalize query keys to lowercase for case-insensitive lookup
-        qs = {str(k).lower(): v for k, v in raw_qs.items()}
-        parts = [p for p in (u.path or "").split("/") if p]
-        # playlist
-        if "list" in qs and qs["list"]:
-            return f"https://www.youtube.com/feeds/videos.xml?playlist_id={qs['list'][0]}"
-        # channel
-        if len(parts) >= 2 and parts[0].lower() == "channel":
-            return f"https://www.youtube.com/feeds/videos.xml?channel_id={parts[1]}"
-        # user
-        if len(parts) >= 2 and parts[0].lower() == "user":
-            return f"https://www.youtube.com/feeds/videos.xml?user={parts[1]}"
-    except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-        return None
-    return None
+    return _core_normalize_youtube_feed_url(url)
 
 
 def _validate_youtube_feed_or_raise(url: str, source_type: str) -> None:
-    if str(source_type).lower() != "rss":
-        return
-    if _is_youtube_url(url) and not _is_youtube_feed_url(url):
-        # Actionable error with canonical patterns
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "invalid_youtube_rss_url: use canonical feed URLs; "
-                "channel → https://www.youtube.com/feeds/videos.xml?channel_id=..., "
-                "playlist → https://www.youtube.com/feeds/videos.xml?playlist_id=..."
-            ),
-        )
+    try:
+        _core_ensure_youtube_feed_url(url, source_type)
+    except _SourceValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _forums_enabled() -> bool:
-    return _is_truthy(os.getenv("WATCHLIST_FORUMS_ENABLED", ""))
+    return _core_forums_enabled()
 
 
 def _forum_default_top_n() -> int:
     """Default number of forum links to probe when no explicit top_n is set."""
-    parsed = _safe_int(os.getenv("WATCHLIST_FORUM_DEFAULT_TOP_N"), 20)
-    if parsed <= 0:
-        return 20
-    # Keep this aligned with preview/source test limits.
-    return min(parsed, 200)
+    return _core_forum_default_top_n()
 
 
 def _raise_if_forum_disabled(source_type: str) -> None:
-    if str(source_type).lower() == "forum" and not _forums_enabled():
-        raise HTTPException(status_code=400, detail="forum_sources_disabled")
+    try:
+        _core_ensure_forum_enabled(source_type)
+    except _SourceValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _validate_group_ids(db: WatchlistsDatabase, group_ids: list[int] | None) -> list[int]:
