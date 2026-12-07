@@ -1,0 +1,57 @@
+"""No route opens the request transaction before it authenticates (TASK-15682, A8)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import FastAPI
+
+from tldw_Server_API.app.api.v1.API_Deps import auth_deps
+from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
+
+_AUTH_CALLS = {"get_auth_principal", "get_request_user"}
+
+
+def _call_order(dependant: Any) -> list[Any]:
+    """The dependencies in the order FastAPI calls them: sub-dependencies first, first occurrence only."""
+    calls: list[Any] = []
+
+    def walk(dep: Any) -> None:
+        for sub in dep.dependencies:
+            walk(sub)
+            if sub.call not in calls:
+                calls.append(sub.call)
+
+    walk(dependant)
+    return calls
+
+
+def test_no_route_opens_the_request_transaction_before_it_authenticates() -> None:
+    """Where a route takes both ``get_db_transaction`` and an auth call, the auth call comes first.
+
+    Authentication writes the API key's use; under a request transaction opened before it, on SQLite that write
+    waits out the busy timeout on its own lock. Under pytest the main app omits the audio router
+    (``router_groups/content.py:150``), workflows, chat-workflows and scheduler (``:274-287``), persona (``:772``)
+    and connectors, so a future offender there is not seen; the connectors and audio routers, the two 2b changes,
+    are walked on an app of their own. A full-app walk outside pytest (2227 paths) gave the same 13 offenders as
+    this test on 2026-12-07, before the fix.
+    """
+    from tldw_Server_API.app.api.v1.endpoints import connectors, email
+    from tldw_Server_API.app.api.v1.endpoints.audio.audio import router as audio_router
+    from tldw_Server_API.app.main import app
+
+    changed = FastAPI()
+    changed.include_router(connectors.router, prefix="/api/v1")
+    changed.include_router(audio_router, prefix="/api/v1/audio")
+
+    offenders: set[str] = set()
+    for routes in (app.routes, email.router.routes, changed.routes):
+        for route in iter_served_routes(routes):
+            if route.dependant is None or route.endpoint is None:
+                continue
+            calls = _call_order(route.dependant)
+            db_at = next((i for i, f in enumerate(calls) if f is auth_deps.get_db_transaction), None)
+            auth_at = next((i for i, f in enumerate(calls) if getattr(f, "__name__", "") in _AUTH_CALLS), None)
+            if db_at is not None and auth_at is not None and db_at < auth_at:
+                offenders.add(f"{route.endpoint.__module__}.{route.endpoint.__qualname__}")
+    assert offenders == set()
