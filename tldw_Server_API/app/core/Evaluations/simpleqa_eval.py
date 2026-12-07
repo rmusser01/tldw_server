@@ -20,7 +20,7 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Evaluations.benchmark_utils import BaseEvaluation
+from tldw_Server_API.app.core.Evaluations.benchmark_utils import BaseEvaluation, BenchmarkInput
 
 logger = logger
 
@@ -60,7 +60,7 @@ class SimpleQAEvaluation(BaseEvaluation):
 
         # SimpleQA uses a specific prompt format for evaluation
         evaluation_prompt = self.grading_prompt(
-            question, expected_answer, "{model_response}"
+            "{question}", "{expected_answer}", "{model_response}"
         )
 
         return {
@@ -70,7 +70,7 @@ class SimpleQAEvaluation(BaseEvaluation):
             "input_data": {
                 "question": question,
                 "expected_answer": expected_answer,
-                "model_response": "{model_response}",
+                "model_response": BenchmarkInput.MODEL_RESPONSE,
                 "topic": topic
             },
             "scoring_criteria": {

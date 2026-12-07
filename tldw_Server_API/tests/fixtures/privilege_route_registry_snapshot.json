@@ -4099,6 +4099,89 @@
     {
       "dependencies": [
         {
+          "id": "Audit_DB_Deps.get_audit_service_for_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps",
+          "type": "dependency"
+        },
+        {
+          "id": "ChaCha_Notes_DB_Deps.get_chacha_db_for_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps",
+          "type": "dependency"
+        },
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.get_auth_principal",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.require_expected_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "billing_deps._check_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.billing_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "billing_deps.get_billing_org_id",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.billing_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "jobs_deps.try_get_job_manager",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.jobs_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "llm_budget_guard.enforce_llm_budget",
+          "module": "tldw_Server_API.app.core.Usage.llm_budget_guard",
+          "type": "dependency"
+        },
+        {
+          "id": "llm_routing_deps.get_request_routing_decision_store",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.llm_routing_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "personalization_deps.get_usage_event_logger",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.personalization_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "Handle an incoming chat completion request: validate input, enforce budget and rate limits, run moderation, build conversation context, call the selected LLM provider (with optional provider fallback or mock in test mode), persist conversation turns as needed, and return either a streaming or non-streaming completion response.\n\nParameters:\n    request_data (ChatCompletionRequest): The incoming chat completion payload (messages, model, streaming flag, tools, etc.).\n    request (Request | None): Optional FastAPI request object used for audit logging, IP extraction, and rate-limiting context.\n\nReturns:\n    Response: A StreamingResponse (for streaming requests) or JSONResponse containing the LLM completion payload or an error body; raises HTTPException for client/server errors.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.chat.create_chat_completion",
+      "methods": [
+        "POST"
+      ],
+      "name": "create_chat_completion",
+      "path": "/api/v1/chat/completions/media/{media_analysis_id:int}",
+      "rate_limit_resources": [
+        "chat.create"
+      ],
+      "summary": "Analyze a saved media item",
+      "tags": [
+        "chat"
+      ]
+    },
+    {
+      "dependencies": [
+        {
           "id": "ChaCha_Notes_DB_Deps.get_chacha_db_for_user",
           "module": "tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps",
           "type": "dependency"
@@ -7651,6 +7734,91 @@
       "tags": [
         "evaluations",
         "evaluations"
+      ]
+    }
+  ],
+  "media.analysis": [
+    {
+      "dependencies": [
+        {
+          "id": "Audit_DB_Deps.get_audit_service_for_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps",
+          "type": "dependency"
+        },
+        {
+          "id": "ChaCha_Notes_DB_Deps.get_chacha_db_for_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps",
+          "type": "dependency"
+        },
+        {
+          "id": "User_DB_Handling.get_request_user",
+          "module": "tldw_Server_API.app.core.AuthNZ.User_DB_Handling",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._checker",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps._dep",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.get_auth_principal",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "auth_deps.require_expected_user",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.auth_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "billing_deps._check_limit",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.billing_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "billing_deps.get_billing_org_id",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.billing_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "jobs_deps.try_get_job_manager",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.jobs_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "llm_budget_guard.enforce_llm_budget",
+          "module": "tldw_Server_API.app.core.Usage.llm_budget_guard",
+          "type": "dependency"
+        },
+        {
+          "id": "llm_routing_deps.get_request_routing_decision_store",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.llm_routing_deps",
+          "type": "dependency"
+        },
+        {
+          "id": "personalization_deps.get_usage_event_logger",
+          "module": "tldw_Server_API.app.api.v1.API_Deps.personalization_deps",
+          "type": "dependency"
+        }
+      ],
+      "description": "Handle an incoming chat completion request: validate input, enforce budget and rate limits, run moderation, build conversation context, call the selected LLM provider (with optional provider fallback or mock in test mode), persist conversation turns as needed, and return either a streaming or non-streaming completion response.\n\nParameters:\n    request_data (ChatCompletionRequest): The incoming chat completion payload (messages, model, streaming flag, tools, etc.).\n    request (Request | None): Optional FastAPI request object used for audit logging, IP extraction, and rate-limiting context.\n\nReturns:\n    Response: A StreamingResponse (for streaming requests) or JSONResponse containing the LLM completion payload or an error body; raises HTTPException for client/server errors.",
+      "endpoint": "tldw_Server_API.app.api.v1.endpoints.chat.create_chat_completion",
+      "methods": [
+        "POST"
+      ],
+      "name": "create_chat_completion",
+      "path": "/api/v1/chat/completions/media/{media_analysis_id:int}",
+      "rate_limit_resources": [
+        "chat.create"
+      ],
+      "summary": "Analyze a saved media item",
+      "tags": [
+        "chat"
       ]
     }
   ],
