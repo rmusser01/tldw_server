@@ -25,6 +25,7 @@ from uuid import uuid4
 from loguru import logger
 
 from tldw_Server_API.app.core.Audit.storage_mode import resolve_audit_storage_mode
+from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.retention_policies import (
     RETENTION_POLICIES,
@@ -43,6 +44,7 @@ from tldw_Server_API.app.core.DB_Management.DB_Backups import (
     create_backup,
     create_incremental_backup,
     create_postgres_backup,
+    postgres_backup_conninfo,
     restore_postgres_backup,
     restore_single_db_backup,
     restore_sqlite_database_file,
@@ -57,6 +59,7 @@ from tldw_Server_API.app.core.exceptions import (
     UnknownBackupDatasetError,
     UnsupportedBackupBackendError,
 )
+from tldw_Server_API.app.core.PrivilegeMaps.snapshot_retention import count_newly_prunable_snapshots
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.core.Utils.Utils import get_project_relative_path
 
@@ -430,29 +433,18 @@ def _resolve_dataset_db_path(dataset: str, user_id: int | None) -> tuple[str, in
 def _config_from_postgres_url(url: str) -> DatabaseConfig:
     """Resolve exactly the libpq fields forwarded by the backup/restore tools."""
     try:
-        from psycopg.conninfo import conninfo_to_dict
-
-        info = conninfo_to_dict(url)
-        unsupported = set(info) - {"host", "port", "dbname", "user", "password", "sslmode", "connect_timeout"}
-        database = _explicit_pg_database(url)
+        info = postgres_backup_conninfo(url)
+        database = info.get("dbname")
         host = info.get("host")
         user = info.get("user")
         port = int(info.get("port", "5432"))
         connect_timeout = int(info.get("connect_timeout", "10"))
-        if (
-            unsupported
-            or not database
-            or not host
-            or not user
-            or "," in host
-            or not 0 < port < 65536
-            or connect_timeout <= 0
-        ):
+        if not (database and host and user):
             raise ValueError("unsupported_connection_identity")
     except Exception as exc:
         raise UnsupportedBackupBackendError(
             "unsupported_backup_backend:authnz: backup requires an explicit PostgreSQL host, database and user; "
-            "use only host, port, dbname, user, password, sslmode and a positive connect_timeout"
+            "use only host, port, dbname, user, password, sslmode, sslrootcert and a positive connect_timeout"
         ) from exc
     return DatabaseConfig(
         backend_type=BackendType.POSTGRESQL,
@@ -820,9 +812,22 @@ async def preview_retention_policy(
     }
     notes: list[str] = []
 
-    if effective_days < actual_current_days:
-        older_than = datetime.now(timezone.utc) - timedelta(days=effective_days)
-        not_older_than = datetime.now(timezone.utc) - timedelta(days=actual_current_days)
+    if policy_key in {"privilege_snapshots", "privilege_snapshots_weekly"} and effective_days != actual_current_days:
+        settings = get_settings()
+        primary_days = settings.PRIVILEGE_SNAPSHOT_RETENTION_DAYS
+        weekly_days = settings.PRIVILEGE_SNAPSHOT_WEEKLY_RETENTION_DAYS
+        counts["job_records"] = await count_newly_prunable_snapshots(
+            await get_db_pool(),
+            now=datetime.now(timezone.utc),
+            primary_days=primary_days,
+            weekly_days=weekly_days,
+            proposed_primary_days=effective_days if policy_key == "privilege_snapshots" else primary_days,
+            proposed_weekly_days=effective_days if policy_key == "privilege_snapshots_weekly" else weekly_days,
+        )
+    elif effective_days < actual_current_days:
+        now = datetime.now(timezone.utc)
+        older_than = now - timedelta(days=effective_days)
+        not_older_than = now - timedelta(days=actual_current_days)
         if policy_key == "audit_logs":
             counts["audit_log_entries"] = await count_retention_window(
                 table="audit_logs",
@@ -844,28 +849,13 @@ async def preview_retention_policy(
                 older_than=older_than,
                 not_older_than=not_older_than,
             )
-        elif policy_key == "usage_daily":
+        elif policy_key in {"usage_daily", "llm_usage_daily"}:
             counts["job_records"] = await count_retention_window(
-                table="usage_daily",
+                table=policy_key,
                 column="day",
-                older_than=(datetime.now(timezone.utc) - timedelta(days=effective_days)).date().isoformat(),
-                not_older_than=(datetime.now(timezone.utc) - timedelta(days=actual_current_days)).date().isoformat(),
+                older_than=older_than.date(),
+                not_older_than=not_older_than.date(),
                 is_date_column=True,
-            )
-        elif policy_key == "llm_usage_daily":
-            counts["job_records"] = await count_retention_window(
-                table="llm_usage_daily",
-                column="day",
-                older_than=(datetime.now(timezone.utc) - timedelta(days=effective_days)).date().isoformat(),
-                not_older_than=(datetime.now(timezone.utc) - timedelta(days=actual_current_days)).date().isoformat(),
-                is_date_column=True,
-            )
-        elif policy_key in {"privilege_snapshots", "privilege_snapshots_weekly"}:
-            counts["job_records"] = await count_retention_window(
-                table="privilege_snapshots",
-                column="generated_at",
-                older_than=older_than,
-                not_older_than=not_older_than,
             )
         else:
             notes.append("No additional backend preview counts are modeled for this policy.")
