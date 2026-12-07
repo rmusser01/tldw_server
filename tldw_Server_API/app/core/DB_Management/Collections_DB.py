@@ -723,6 +723,7 @@ def _decorate_collections_public_operations(cls: type[CollectionsDatabase]) -> t
 # Spans the whole of ensure_schema(): the first table it creates through the
 # last, so a partially built database fails verification.
 _COLLECTIONS_REQUIRED_TABLES = (
+    "reading_import_receipts",
     "output_templates",
     "outputs",
     "reminder_tasks",
@@ -747,6 +748,7 @@ _COLLECTIONS_MIGRATED_INDEXES = {
 
 # Required readable columns and uniqueness after canonical owner backfills.
 _POSTGRES_COLLECTIONS_SCHEMA = {
+    "reading_import_receipts": ("user_id job_uuid result_json", "user_id job_uuid"),
     "output_templates": (
         "id user_id name type format body description is_default created_at updated_at metadata_json",
         "id",
@@ -961,6 +963,16 @@ def _validate_postgres_plan_policies(backend: DatabaseBackend, connection: Any =
     }
     if len(rows) != len(QUICK_INGEST_PLAN_TABLES) or protected != set(QUICK_INGEST_PLAN_TABLES):
         raise DatabaseError("Collections PostgreSQL plan owner policies require owner migration")
+
+
+READING_IMPORT_RECEIPT_DDL = """
+CREATE TABLE IF NOT EXISTS reading_import_receipts (
+    user_id TEXT NOT NULL,
+    job_uuid TEXT NOT NULL,
+    result_json TEXT,
+    PRIMARY KEY (user_id, job_uuid)
+);
+"""
 
 
 QUICK_INGEST_PLAN_DDL = """
@@ -1299,12 +1311,12 @@ SQLITE_CONTENT_DDL = """
 def _create_collection_content_tables(backend: DatabaseBackend) -> None:
     """Give new or existing PostgreSQL ledgers enforced owner policies before committing schema setup."""
     if backend.backend_type == BackendType.POSTGRESQL:
-        schema = POSTGRES_CONTENT_DDL + QUICK_INGEST_PLAN_DDL + "\n".join(build_quick_ingest_plan_rls_sql())
+        schema = POSTGRES_CONTENT_DDL + READING_IMPORT_RECEIPT_DDL + QUICK_INGEST_PLAN_DDL + "\n".join(build_quick_ingest_plan_rls_sql())
         with backend.transaction() as conn:
             backend.create_tables(schema, connection=conn)
             _validate_postgres_plan_policies(backend, connection=conn)
     else:
-        backend.create_tables(SQLITE_CONTENT_DDL + QUICK_INGEST_PLAN_DDL)
+        backend.create_tables(SQLITE_CONTENT_DDL + READING_IMPORT_RECEIPT_DDL + QUICK_INGEST_PLAN_DDL)
 
 
 @_decorate_collections_public_operations
@@ -3404,9 +3416,9 @@ class CollectionsDatabase:
             or "malformed match expression" in msg
         )
 
-    def ensure_collection_tag_ids(self, names: Iterable[str]) -> list[int]:
+    def ensure_collection_tag_ids(self, names: Iterable[str], *, connection: Any | None = None) -> list[int]:
         """Return this owner's tag ids for ``names``, matched by identity; new tags keep their casing."""
-        return ensure_tag_ids(self.backend, COLLECTION_TAGS, self.user_id, names)
+        return ensure_tag_ids(self.backend, COLLECTION_TAGS, self.user_id, names, connection=connection)
 
     def _insert_item_tags(
         self,
@@ -3631,7 +3643,9 @@ class CollectionsDatabase:
             content_changed=content_changed,
         )
 
-    def get_content_item(self, item_id: int) -> ContentItemRow:
+    def get_content_item(self, item_id: int, *, connection: Any | None = None) -> ContentItemRow:
+        if connection is not None:
+            return self._read_content_item(item_id, connection)
         with self._read_snapshot() as conn:
             return self._read_content_item(item_id, conn)
 
@@ -4738,6 +4752,30 @@ class CollectionsDatabase:
             warnings=[],
         )
 
+    def apply_reading_import_once(
+        self, job_uuid: str, apply: Callable[[Any], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Commit item changes and their reply together, or replay the original reply."""
+        key = (self.user_id, job_uuid)
+        with self.transaction() as conn:
+            reservation = self.backend.execute(
+                "INSERT INTO reading_import_receipts (user_id, job_uuid) VALUES (?, ?) "
+                "ON CONFLICT (user_id, job_uuid) DO NOTHING",
+                key, connection=conn,
+            )
+            if reservation.rowcount == 0:
+                row = self.backend.execute(
+                    "SELECT result_json FROM reading_import_receipts WHERE user_id=? AND job_uuid=?",
+                    key, connection=conn,
+                ).first
+                return json.loads(row["result_json"])
+            result = apply(conn)
+            self.backend.execute(
+                "UPDATE reading_import_receipts SET result_json=? WHERE user_id=? AND job_uuid=?",
+                (json.dumps(result), *key), connection=conn,
+            )
+            return result
+
     def upsert_content_item(
         self,
         *,
@@ -4764,6 +4802,7 @@ class CollectionsDatabase:
         tags: Iterable[str] | None = None,
         merge_tags: bool = False,
         preserve_existing_on_null: bool = False,
+        connection: Any | None = None,
     ) -> ContentItemRow:
         """Upsert the item and its scoped tag/search state in one writer transaction."""
         now = _utcnow_iso()
@@ -4826,7 +4865,7 @@ class CollectionsDatabase:
             data["updated_at"] = now
             return data
 
-        with self.transaction() as conn:
+        with (contextlib.nullcontext(connection) if connection is not None else self.transaction()) as conn:
             existing = lookup(conn)
             if existing is None:
                 data = values(None)
