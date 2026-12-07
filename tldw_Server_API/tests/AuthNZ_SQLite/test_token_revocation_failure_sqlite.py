@@ -46,7 +46,15 @@ async def test_password_reset_is_undone_when_sessions_cannot_be_signed_out(two_u
         refused = _reset(ctx.client, token)
     assert (refused.status_code, refused.json()) == (500, {"detail": "Failed to reset password"})
     assert login(ctx.client, "alice", ctx.password)["access_token"]
+    # The failed attempt left the session's tokens in this worker's in-process cache; another worker has none.
+    _forget_in_process_revocations()
+    assert ctx.client.get("/api/v1/auth/sessions", headers=bearer(signed_in)).status_code == 200
     reset = _reset(ctx.client, token)
     assert reset.status_code == 200, reset.text
+    _forget_in_process_revocations()
     old = ctx.client.get("/api/v1/auth/sessions", headers=bearer(signed_in))
     assert (old.status_code, old.json()) == (401, DEAD_TOKEN)
+
+
+def _forget_in_process_revocations() -> None:
+    get_token_blacklist()._local_cache.clear()

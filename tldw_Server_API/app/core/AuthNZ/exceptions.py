@@ -241,7 +241,7 @@ class TokenRevocationError(DatabaseError):
     def __init__(self, *, revoked: int, failed: int):
         self.revoked = revoked
         self.failed = failed
-        super().__init__(f"Token revocation incomplete: {revoked} revoked, {failed} failed")
+        super().__init__(f"Signing the user out did not complete ({revoked} tokens listed, {failed} not listed)")
 
 
 #######################################################################################################################

@@ -35,12 +35,13 @@ class _JWTService:
 
 
 class _Blacklist:
-    def __init__(self) -> None:
+    def __init__(self, *, first_use: bool = True) -> None:
         self.calls: list[dict] = []
+        self.first_use = first_use
 
     async def use_once(self, **kwargs) -> bool:  # noqa: ANN003
         self.calls.append(dict(kwargs))
-        return True
+        return self.first_use
 
 
 def _single_user_principal() -> AuthPrincipal:
@@ -184,6 +185,42 @@ async def test_verify_privileged_action_allows_magic_link_step_up_for_federated_
     assert blacklist.calls and blacklist.calls[0]["jti"] == "magic-link-jti-1"
     assert blacklist.calls[0]["token_type"] == "admin_reauth"
     assert blacklist.calls[0]["conn"] is db
+
+
+@pytest.mark.asyncio
+async def test_verify_privileged_action_refuses_a_step_up_token_another_use_recorded_first(monkeypatch) -> None:
+    """Two uses at once both pass the blacklist lookup; only the one that records the token goes on (TASK-15682)."""
+
+    async def _fake_fetch(*_args, **_kwargs):
+        return {"id": 7, "email": "alice@example.com", "password_hash": ""}
+
+    jwt_service = _JWTService(
+        {
+            "user_id": 7,
+            "email": "alice@example.com",
+            "purpose": "admin_reauth",
+            "jti": "magic-link-jti-2",
+            "exp": datetime(2030, 1, 1, tzinfo=timezone.utc).timestamp(),
+            "type": "admin_reauth",
+        }
+    )
+    blacklist = _Blacklist(first_use=False)
+    monkeypatch.setattr(admin_guardrails_service, "fetch_active_user_by_id", _fake_fetch)
+    monkeypatch.setattr(admin_guardrails_service, "get_jwt_service", lambda: jwt_service)
+    monkeypatch.setattr(admin_guardrails_service, "get_token_blacklist", lambda: blacklist)
+
+    with pytest.raises(HTTPException) as refused:
+        await admin_guardrails_service.verify_privileged_action(
+            _multi_user_admin_principal(),
+            db=object(),
+            password_service=_PasswordService(),
+            reason="Customer requested restore",
+            admin_password=None,
+            admin_reauth_token="magic-token-456",
+        )
+
+    assert (refused.value.status_code, refused.value.detail) == (403, "Admin reauthentication failed")
+    assert [call["jti"] for call in blacklist.calls] == ["magic-link-jti-2"]
 
 
 @pytest.mark.asyncio

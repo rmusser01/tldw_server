@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from tldw_Server_API.app.core.AuthNZ.account_lock import set_lock
@@ -91,6 +93,24 @@ async def test_step_up_token_is_used_up_without_a_transaction(admin_client) -> N
     assert first.status_code == 200, first.text
     assert used == [("admin_reauth_used", ctx.bob_id)]
     assert replay == REFUSED
+
+
+async def test_a_second_use_of_one_token_is_told_apart_by_the_insert(two_user_client) -> None:
+    """Two uses at once both pass the blacklist lookup; the insert itself (INSERT OR IGNORE) refuses the second."""
+    ctx = two_user_client
+    pool = await get_db_pool()
+    use = {
+        "jti": "step-up-twice",
+        "expires_at": datetime.now(timezone.utc) + timedelta(minutes=5),
+        "user_id": ctx.bob_id,
+        "token_type": "admin_reauth",
+        "reason": "admin_reauth_used",
+    }
+    results = []
+    for _ in range(2):
+        async with pool.transaction() as conn:
+            results.append(await get_token_blacklist().use_once(**use, conn=conn))
+    assert results == [True, False]
 
 
 async def test_step_up_token_works_as_the_first_blacklist_use_of_the_process(admin_client) -> None:

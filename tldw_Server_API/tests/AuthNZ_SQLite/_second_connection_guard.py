@@ -65,7 +65,7 @@ def _app_frames(limit: int = 12) -> tuple[str, ...]:
     frames: list[str] = []
     frame = sys._getframe(1)
     while frame is not None and len(frames) < limit:
-        name = frame.f_code.co_filename
+        name = frame.f_code.co_filename.replace("\\", "/")  # Windows paths, as the release's Windows shard sees them
         if _APP in name and _POOL_MODULE not in name:
             frames.append(f"{name.split(_APP)[1]}:{frame.f_lineno} {frame.f_code.co_name}")
         frame = frame.f_back

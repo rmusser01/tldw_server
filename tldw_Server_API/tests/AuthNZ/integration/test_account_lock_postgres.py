@@ -739,6 +739,7 @@ async def test_reset_password_revokes_inside_the_request_so_a_failed_revoke_roll
     password stays and the reset token is unspent, so it works once the blacklist does (TASK-15682)."""
     from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
     from tldw_Server_API.app.core.AuthNZ.repos.token_blacklist_repo import AuthnzTokenBlacklistRepo
+    from tldw_Server_API.app.core.AuthNZ.token_blacklist import get_token_blacklist
 
     client, _db_name = isolated_test_environment
     user_id = client.portal.call(_app_owner, "reset-owner", "reset-owner@example.com")
@@ -754,8 +755,12 @@ async def test_reset_password_revokes_inside_the_request_so_a_failed_revoke_roll
     assert response.status_code == 500 and response.json() == {"detail": "Failed to reset password"}
     assert client.portal.call(_reset_token_used_at, user_id) is None
     assert _verifies(OWNER_PASSWORD, client.portal.call(_stored_identity, user_id)[1])
+    # The failed attempt left the session's tokens in this worker's in-process cache; another worker has none.
+    get_token_blacklist()._local_cache.clear()
+    assert client.get("/api/v1/auth/sessions", headers=bearer(signed_in)).status_code == 200
     reset = client.post(RESET, json={"token": token, "new_password": NEW_PASSWORD})
     assert reset.status_code == 200, reset.text
+    get_token_blacklist()._local_cache.clear()
     assert client.get("/api/v1/auth/sessions", headers=bearer(signed_in)).status_code == 401
 
 

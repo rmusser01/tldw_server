@@ -55,6 +55,14 @@ async def test_step_up_token_cannot_be_used_twice_at_once_postgres(isolated_test
         async with pool.transaction() as first:
             assert await blacklist.use_once(**use, conn=first) is True
             second = asyncio.create_task(blacklist.use_once(**use, conn=other))
-            await asyncio.sleep(0.5)
-            assert not second.done()
+            await _until_blocked(pool, other.get_server_pid())
         assert await asyncio.wait_for(second, timeout=10) is False
+
+
+async def _until_blocked(pool, pid: int) -> None:
+    """Return once backend ``pid`` waits on a lock another backend holds (polled on a connection of its own)."""
+    for _ in range(200):  # 10 s
+        if await pool.fetchval("SELECT cardinality(pg_blocking_pids($1)) > 0", pid):
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("the second use never waited for the first one's row")
