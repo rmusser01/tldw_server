@@ -34,7 +34,11 @@ async def _own_email_change_refusal(
     db_conn: Any,
     is_postgres: bool,
 ) -> LegacyProfileCommandResult | None:
-    """A 403 result when a self-service email change lacks the current password, else None."""
+    """A refusal result when a self-service email change lacks the current password or is over a limit, else None.
+
+    403, or 429 with ``retry_after`` for a limit. A route must answer ``current_password_invalid`` with a returned
+    response: the wrong password was counted on ``db_conn``, and a raise would roll the count back.
+    """
     new_emails = tuple(str(value) for key, value in command.updates if key == "identity.email")
     if command.actor_user_id != command.target_user_id or not new_emails:
         return None
@@ -48,10 +52,11 @@ async def _own_email_change_refusal(
         )
     except _email_change.EmailChangeRefused as exc:
         return LegacyProfileCommandResult(
-            status_code=403,
+            status_code=exc.status_code,
             error_code=exc.code,
             detail=exc.detail,
             skipped=({"key": "identity.email", "message": exc.code},),
+            retry_after=exc.retry_after,
         )
     return None
 
