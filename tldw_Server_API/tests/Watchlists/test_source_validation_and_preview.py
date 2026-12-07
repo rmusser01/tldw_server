@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 from tldw_Server_API.app.core.Watchlists.source_validation import (
     ForumSourcesDisabledError,
     SourceValidationError,
@@ -167,3 +167,242 @@ def test_create_or_attach_source_non_clobbering_merges_metadata(tmp_path) -> Non
     assert set(row2.tags) == {"tech", "ai"}
     assert set(db.get_source_group_ids(row2.id)) == {g1.id, g2.id}
     assert set(db.list_source_watchlist_ids(row2.id)) == {wl1.id, wl2.id}
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_fetch_rss_feed_extracts_rss_and_atom_feed_title(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tldw_Server_API.app.core.Watchlists import fetchers
+
+    rss_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel>
+      <title>Example Tech News</title>
+      <item><title>Story 1</title><link>https://example.com/1</link><description>&lt;b&gt;Hi&lt;/b&gt;</description></item>
+    </channel></rss>"""
+
+    atom_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <feed xmlns="http://www.w3.org/2005/Atom">
+      <title>Example Atom Feed</title>
+      <entry><title>Entry 1</title><link rel="alternate" href="https://example.com/e1"/><id>urn:1</id><updated>2026-12-07T00:00:00Z</updated></entry>
+    </feed>"""
+
+    class _FakeResp:
+        def __init__(self, body: str) -> None:
+            self.status_code = 200
+            self.headers = {}
+            self.text = body
+
+        async def aclose(self) -> None:
+            return None
+
+    bodies = iter([rss_xml, atom_xml])
+
+    async def _fake_afetch(**kwargs):
+        return _FakeResp(next(bodies))
+
+    monkeypatch.setattr(fetchers, "_is_test_mode", lambda: False)
+    monkeypatch.setattr("tldw_Server_API.app.core.Security.egress.is_url_allowed_for_tenant", lambda url, tenant_id: True)
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.afetch", _fake_afetch)
+
+    rss_res = await fetchers.fetch_rss_feed("https://example.com/rss.xml", tenant_id="tenant-a")
+    assert rss_res["status"] == 200
+    assert rss_res["feed_title"] == "Example Tech News"
+    assert len(rss_res["items"]) == 1
+
+    atom_res = await fetchers.fetch_rss_feed("https://example.com/atom.xml", tenant_id="tenant-a")
+    assert atom_res["status"] == 200
+    assert atom_res["feed_title"] == "Example Atom Feed"
+    assert len(atom_res["items"]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_fetch_site_top_links_enforces_tenant_egress_on_base_and_sitemap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core.Watchlists import fetchers
+    from tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping import EnhancedWebScraper
+
+    checked: list[tuple[str, str]] = []
+
+    def _deny_all(url: str, tenant_id: str) -> bool:
+        checked.append((url, tenant_id))
+        return False
+
+    monkeypatch.setattr(fetchers, "_is_test_mode", lambda: False)
+    monkeypatch.setattr("tldw_Server_API.app.core.Security.egress.is_url_allowed_for_tenant", _deny_all)
+
+    urls = await fetchers.fetch_site_top_links(
+        "https://blocked.example.com",
+        top_n=5,
+        method="frontpage",
+        tenant_id="tenant-x",
+    )
+    assert urls == []
+    assert ("https://blocked.example.com", "tenant-x") in checked
+
+    # Now allow base_url + /robots.txt, return cross-origin Sitemap: in robots.txt, and verify scrape_sitemap is NOT called
+    checked.clear()
+    scrape_sitemap_calls: list[str] = []
+
+    def _allow_site_only(url: str, tenant_id: str) -> bool:
+        checked.append((url, tenant_id))
+        return url.startswith("https://site.example")
+
+    class _FakeResp:
+        def __init__(self, status_code: int, text: str) -> None:
+            self.status_code = status_code
+            self.text = text
+
+        async def aclose(self) -> None:
+            return None
+
+    async def _fake_afetch(*, method: str, url: str, **kwargs):
+        if url == "https://site.example/robots.txt":
+            return _FakeResp(200, "User-agent: *\nSitemap: https://evil.other/sitemap.xml\n")
+        if url == "https://site.example/sitemap.xml":
+            return _FakeResp(404, "")
+        if url == "https://site.example":
+            return _FakeResp(200, "<html><body><a href='/2026/12/07/story-one'>Story</a></body></html>")
+        return _FakeResp(404, "")
+
+    async def _fake_scrape_sitemap(self, sitemap_url: str, **kwargs):
+        scrape_sitemap_calls.append(sitemap_url)
+        return []
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Security.egress.is_url_allowed_for_tenant", _allow_site_only)
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.afetch", _fake_afetch)
+    monkeypatch.setattr(EnhancedWebScraper, "scrape_sitemap", _fake_scrape_sitemap)
+
+    discovered = await fetchers.fetch_site_top_links(
+        "https://site.example",
+        top_n=5,
+        method="auto",
+        tenant_id="tenant-y",
+    )
+    assert scrape_sitemap_calls == []
+    assert ("https://evil.other/sitemap.xml", "tenant-y") in checked
+    assert ("https://site.example/robots.txt", "tenant-y") in checked
+    assert ("https://site.example/sitemap.xml", "tenant-y") in checked
+    assert isinstance(discovered, list)
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_build_source_preview_rss_discovery_clamp_timeout_and_sanitize(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    from tldw_Server_API.app.core.Watchlists import source_preview
+
+    # 1. strip_html_to_text sanitization
+    assert source_preview.strip_html_to_text("<p>Hello <b>world</b> &amp; friends</p>", max_chars=400) == (
+        "Hello world & friends"
+    )
+    assert source_preview.strip_html_to_text("<div>   Alpha   Beta   Gamma  </div>", max_chars=10) == "Alpha Beta"
+    assert source_preview.strip_html_to_text(None) == ""
+
+    # 2. RSS feed_title + suggested_feed_urls propagation
+    async def _fake_fetch_rss(url: str, **kwargs):
+        return {
+            "status": 200,
+            "feed_title": "Security Brief",
+            "items": [{"title": "Alert", "url": "https://sec.example.com/a", "summary": "<p>Hello <b>world</b></p>"}],
+            "feed_links": ["https://sec.example.com/atom.xml"],
+        }
+
+    monkeypatch.setattr(source_preview, "fetch_rss_feed", _fake_fetch_rss)
+    rss_preview = await source_preview.build_source_preview(
+        source_id=0,
+        source_url="https://sec.example.com/rss.xml",
+        source_type="rss",
+        settings={},
+        limit=5,
+        tenant_id="tenant-1",
+    )
+    assert rss_preview.feed_title == "Security Brief"
+    assert rss_preview.diagnostics is not None
+    assert rss_preview.diagnostics.suggested_feed_urls == ["https://sec.example.com/atom.xml"]
+
+    # 3. Site discovery passes tenant_id to fetch_site_top_links
+    discovery_calls: list[dict[str, object]] = []
+
+    async def _fake_top_links(base_url: str, *, top_n: int = 10, method: str = "frontpage", tenant_id: str = "default"):
+        discovery_calls.append({"base_url": base_url, "top_n": top_n, "method": method, "tenant_id": tenant_id})
+        return ["https://news.example.com/post-1"]
+
+    monkeypatch.setattr(source_preview, "_is_test_mode", lambda: False)
+    monkeypatch.setattr(source_preview, "fetch_site_top_links", _fake_top_links)
+    site_preview = await source_preview.build_source_preview(
+        source_id=0,
+        source_url="https://news.example.com",
+        source_type="site",
+        settings={"top_n": 3, "discover_method": "auto"},
+        limit=5,
+        tenant_id="tenant-disc",
+    )
+    assert discovery_calls == [
+        {"base_url": "https://news.example.com", "top_n": 3, "method": "auto", "tenant_id": "tenant-disc"}
+    ]
+    assert site_preview.total == 1
+    assert site_preview.items[0].url == "https://news.example.com/post-1"
+
+    # 4. clamp_scrape_pages=True strips pagination on shallow copy without mutating caller's dict
+    seen_rules: list[dict[str, object]] = []
+
+    async def _fake_scrape_rules(*, base_url: str, rules: dict, tenant_id: str = "default", fetch_diagnostics=None):
+        seen_rules.append(dict(rules))
+        return [{"title": "Post", "url": "https://news.example.com/p1", "summary": "S"}]
+
+    caller_rules = {
+        "list_url": "https://news.example.com/list",
+        "entry_selector": "css:article",
+        "link_selector": "css:a::attr(href)",
+        "pagination": {"next_selector": "css:a.next::attr(href)", "max_pages": 5},
+    }
+    caller_settings = {"scrape_rules": caller_rules}
+    monkeypatch.setattr(source_preview, "fetch_site_items_with_rules", _fake_scrape_rules)
+    await source_preview.build_source_preview(
+        source_id=0,
+        source_url="https://news.example.com",
+        source_type="site",
+        settings=caller_settings,
+        limit=5,
+        tenant_id="tenant-clamp",
+        clamp_scrape_pages=True,
+    )
+    assert "pagination" in caller_rules
+    assert caller_rules["pagination"]["max_pages"] == 5
+    assert "pagination" not in seen_rules[0]
+
+    # 5. timeout_seconds is enforced cleanly via asyncio.wait_for and recorded in diagnostics.fetch_error
+    async def _slow_fetch_rss(url: str, **kwargs):
+        await asyncio.sleep(0.2)
+        return {"status": 200, "items": []}
+
+    monkeypatch.setattr(source_preview, "fetch_rss_feed", _slow_fetch_rss)
+    timed_out = await source_preview.build_source_preview(
+        source_id=0,
+        source_url="https://slow.example.com/rss.xml",
+        source_type="rss",
+        settings={},
+        limit=5,
+        tenant_id="tenant-t",
+        timeout_seconds=0.02,
+    )
+    assert timed_out.total == 0
+    assert timed_out.diagnostics is not None
+    assert timed_out.diagnostics.fetch_error is not None
+    assert "timed out" in timed_out.diagnostics.fetch_error.lower()
+
+    # 6. Unsafe scrape_rules.list_url scheme rejected with SourceValidationError
+    with pytest.raises(SourceValidationError):
+        await source_preview.build_source_preview(
+            source_id=0,
+            source_url="https://news.example.com",
+            source_type="site",
+            settings={"scrape_rules": {"list_url": "javascript:alert(1)", "entry_selector": "css:article"}},
+            limit=5,
+        )
+

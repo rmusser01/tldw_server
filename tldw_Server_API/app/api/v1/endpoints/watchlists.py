@@ -105,6 +105,15 @@ from tldw_Server_API.app.core.Watchlists.report_evidence import (
     build_legacy_live_only_readiness,
     build_report_evidence_snapshot,
 )
+from tldw_Server_API.app.core.Watchlists.source_preview import (
+    SourcePreviewError as _SourcePreviewError,
+    apply_fetch_diagnostic_events as _core_apply_fetch_diagnostic_events,
+    build_source_preview as _core_build_source_preview,
+    build_source_preview_diagnostics as _core_build_source_preview_diagnostics,
+    format_fetch_diagnostic_error as _core_format_fetch_diagnostic_error,
+    format_selector_diagnostic as _core_format_selector_diagnostic,
+    infer_source_dedupe_preview_key as _core_infer_source_dedupe_preview_key,
+)
 from tldw_Server_API.app.core.Watchlists.source_validation import (
     SourceValidationError as _SourceValidationError,
     ensure_forum_enabled as _core_ensure_forum_enabled,
@@ -116,7 +125,6 @@ from tldw_Server_API.app.core.Watchlists.source_validation import (
     normalize_youtube_feed_url as _core_normalize_youtube_feed_url,
 )
 from tldw_Server_API.app.core.Watchlists.stories import group_stories
-from tldw_Server_API.app.core.Web_Scraping.selectors import validate_selector_rules
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as _DatabaseError
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError as _MediaDatabaseError
 from tldw_Server_API.app.services.outputs_service import (
@@ -2705,32 +2713,12 @@ def _normalize_source_test_url(source_url: str, source_type: str) -> str:
 
 def _format_selector_diagnostic(issue: Any) -> str:
     """Format selector validation output into one concise preview diagnostic."""
-    if not isinstance(issue, dict):
-        return str(issue)
-    key = str(issue.get("key") or "selector").strip() or "selector"
-    label = str(issue.get("error") or issue.get("warning") or issue.get("detail") or "issue")
-    detail = str(issue.get("detail") or "").strip()
-    if detail and detail != label:
-        label = f"{label}: {detail}"
-    selector = str(issue.get("selector") or "").strip()
-    count = issue.get("count")
-    summary = f"{key}: {label}"
-    if selector:
-        summary = f"{summary} ({selector})"
-    if isinstance(count, int):
-        summary = f"{summary}; count={count}"
-    return summary
+    return _core_format_selector_diagnostic(issue)
 
 
 def _format_fetch_diagnostic_error(error: Any) -> str | None:
     """Format a fetch failure for user-visible source-test diagnostics."""
-    if error is None:
-        return None
-    raw = str(error).strip() or error.__class__.__name__
-    normalized = re.sub(r"\s+", " ", raw).strip()
-    if not normalized:
-        return None
-    return normalized[:240]
+    return _core_format_fetch_diagnostic_error(error)
 
 
 def _apply_fetch_diagnostic_events(
@@ -2738,70 +2726,12 @@ def _apply_fetch_diagnostic_events(
     events: list[dict[str, Any]],
 ) -> None:
     """Copy the first meaningful fetch status/error observation onto diagnostics."""
-    selected_status: int | None = None
-    selected_error: str | None = None
-    for event in events:
-        status = event.get("status")
-        if isinstance(status, int):
-            if selected_status is None:
-                selected_status = status
-            status_is_failure = status // 100 != 2 and status != 304
-        else:
-            status_is_failure = False
-        formatted_error = _format_fetch_diagnostic_error(event.get("error"))
-        if selected_error is None and (formatted_error or status_is_failure):
-            if isinstance(status, int):
-                selected_status = status
-            selected_error = formatted_error or f"HTTP {status}"
-            break
-    diagnostics.fetch_status = selected_status
-    diagnostics.fetch_error = selected_error
-
-
-def _first_present_rule_key(rules: dict[str, Any], keys: tuple[str, ...]) -> str | None:
-    """Return the first configured scrape-rule key from a preferred key list."""
-    for key in keys:
-        value = rules.get(key)
-        if value is None:
-            continue
-        if isinstance(value, str) and not value.strip():
-            continue
-        return key
-    return None
-
-
-_SOURCE_DEDUPE_IDENTITY_KEYS = (
-    "guid_xpath",
-    "guid_selector",
-    "id_xpath",
-    "id_selector",
-    "link_xpath",
-    "link_selector",
-    "url_xpath",
-    "url_selector",
-)
+    _core_apply_fetch_diagnostic_events(diagnostics, events)
 
 
 def _infer_source_dedupe_preview_key(rules: dict[str, Any]) -> str:
     """Infer which scrape-rule field will likely provide item identity."""
-    identity_key = _first_present_rule_key(
-        rules,
-        _SOURCE_DEDUPE_IDENTITY_KEYS,
-    )
-    if identity_key:
-        return identity_key
-    alternates = rules.get("alternates")
-    if isinstance(alternates, list):
-        for alt in alternates:
-            if not isinstance(alt, dict):
-                continue
-            identity_key = _first_present_rule_key(
-                alt,
-                _SOURCE_DEDUPE_IDENTITY_KEYS,
-            )
-            if identity_key:
-                return f"alternates.{identity_key}"
-    return "url"
+    return _core_infer_source_dedupe_preview_key(rules)
 
 
 def _build_source_preview_diagnostics(
@@ -2812,27 +2742,12 @@ def _build_source_preview_diagnostics(
     fetch_error: Any = None,
 ) -> SourcePreviewDiagnostics:
     """Build optional source-test diagnostics without changing preview item behavior."""
-    diagnostics = SourcePreviewDiagnostics(fetch_mode=fetch_mode)
-    diagnostics.fetch_status = fetch_status
-    diagnostics.fetch_error = _format_fetch_diagnostic_error(fetch_error)
-    if not scrape_rules:
-        return diagnostics
-
-    validation = validate_selector_rules(scrape_rules)
-    diagnostics.selector_errors = [_format_selector_diagnostic(issue) for issue in (validation.get("errors") or [])]
-    for issue in validation.get("warnings") or []:
-        warning = issue.get("warning") if isinstance(issue, dict) else None
-        formatted = _format_selector_diagnostic(issue)
-        if warning == "no_matches":
-            diagnostics.no_match_warnings.append(formatted)
-        elif warning == "non_unique_selector":
-            diagnostics.non_unique_warnings.append(formatted)
-        elif warning == "fragile_selector":
-            diagnostics.fragile_selector_warnings.append(formatted)
-        else:
-            diagnostics.selector_warnings.append(formatted)
-    diagnostics.dedupe_preview_key = _infer_source_dedupe_preview_key(scrape_rules)
-    return diagnostics
+    return _core_build_source_preview_diagnostics(
+        fetch_mode=fetch_mode,
+        scrape_rules=scrape_rules,
+        fetch_status=fetch_status,
+        fetch_error=fetch_error,
+    )
 
 
 async def _build_source_preview_response(
@@ -2846,120 +2761,19 @@ async def _build_source_preview_response(
     etag: str | None = None,
     last_modified: str | None = None,
 ) -> PreviewResponse:
-    _raise_if_forum_disabled(source_type)
-    normalized_url = _normalize_source_test_url(source_url, source_type)
-    safe_settings = settings if isinstance(settings, dict) else {}
-
-    items: list[dict[str, Any]] = []
-    test_mode = _is_test_mode()
-    diagnostics: SourcePreviewDiagnostics | None = None
-
-    if source_type.lower() == "rss":
-        diagnostics = _build_source_preview_diagnostics(fetch_mode="rss")
-        try:
-            res = await fetch_rss_feed(
-                normalized_url,
-                etag=etag,
-                last_modified=last_modified,
-                tenant_id=tenant_id,
-            )
-            if isinstance(res, dict):
-                status = res.get("status")
-                if isinstance(status, int):
-                    diagnostics.fetch_status = status
-                    if status // 100 != 2 and status != 304:
-                        diagnostics.fetch_error = (
-                            _format_fetch_diagnostic_error(res.get("error")) or f"HTTP {status}"
-                        )
-                diagnostics.suggested_feed_urls = list(res.get("feed_links") or [])
-            items = res.get("items", []) if isinstance(res, dict) else []
-        except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(f"watchlists.test_source: rss fetch failed: {exc}")
-            diagnostics.fetch_error = _format_fetch_diagnostic_error(exc)
-            items = []
-    elif source_type.lower() in {"site", "forum"}:
-        scrape_rules = (
-            safe_settings.get("scrape_rules") if isinstance(safe_settings.get("scrape_rules"), dict) else None
-        )
-        if scrape_rules:
-            diagnostics = _build_source_preview_diagnostics(
-                fetch_mode="scrape_rules",
-                scrape_rules=scrape_rules,
-            )
-            fetch_events: list[dict[str, Any]] = []
-            try:
-                items = await _fetchers.fetch_site_items_with_rules(
-                    base_url=str(scrape_rules.get("list_url") or normalized_url),
-                    rules=scrape_rules,
-                    tenant_id=tenant_id,
-                    fetch_diagnostics=fetch_events.append,
-                )
-            except _WATCHLISTS_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(f"watchlists.test_source: scrape rules fetch failed: {exc}")
-                _apply_fetch_diagnostic_events(diagnostics, fetch_events)
-                diagnostics.fetch_error = diagnostics.fetch_error or _format_fetch_diagnostic_error(exc)
-                items = []
-            else:
-                _apply_fetch_diagnostic_events(diagnostics, fetch_events)
-        elif test_mode:
-            diagnostics = _build_source_preview_diagnostics(fetch_mode="test_mode")
-            items = [
-                {
-                    "title": "Test scraped item 1",
-                    "url": f"{normalized_url.rstrip('/')}/test-item-1",
-                    "summary": "Test summary from source preview.",
-                }
-            ]
-        else:
-            diagnostics = _build_source_preview_diagnostics(fetch_mode="discovery")
-            try:
-                from tldw_Server_API.app.core.Watchlists.fetchers import fetch_site_top_links
-
-                default_top_n = _forum_default_top_n() if source_type.lower() == "forum" else 1
-                top_n = int(safe_settings.get("top_n", default_top_n) or default_top_n)
-                discover_method = str(safe_settings.get("discover_method", "auto")).lower()
-                urls = await fetch_site_top_links(normalized_url, top_n=top_n, method=discover_method)
-            except _WATCHLISTS_NONCRITICAL_EXCEPTIONS:
-                urls = [normalized_url]
-            items = [{"url": url} for url in (urls or [])]
-
-    if limit and limit > 0:
-        items = items[:limit]
-
-    preview_items: list[PreviewItem] = []
-    for entry in items:
-        preview_items.append(
-            PreviewItem(
-                source_id=int(source_id),
-                source_type=source_type,  # type: ignore[arg-type]
-                url=entry.get("url"),
-                title=entry.get("title"),
-                summary=entry.get("summary"),
-                published_at=entry.get("published") or entry.get("published_at"),
-                decision="ingest",
-                matched_action=None,
-                matched_filter_key=None,
-                matched_filter_id=None,
-                matched_filter_type=None,
-                flagged=False,
-            )
-        )
-
-    total = len(preview_items)
-    return PreviewResponse(
-        items=preview_items,
-        total=total,
-        pagination=build_offset_pagination_meta(
+    try:
+        return await _core_build_source_preview(
+            source_id=source_id,
+            source_url=source_url,
+            source_type=source_type,
+            settings=settings,
             limit=limit,
-            offset=0,
-            total=total,
-            count=total,
-            has_more=False,
-        ),
-        ingestable=total,
-        filtered=0,
-        diagnostics=diagnostics,
-    )
+            tenant_id=tenant_id,
+            etag=etag,
+            last_modified=last_modified,
+        )
+    except (_SourceValidationError, _SourcePreviewError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/sources/test", response_model=PreviewResponse, summary="Test draft source and preview items")

@@ -784,6 +784,7 @@ class SourcePreviewDiagnostics(BaseModel):
 
 
 class PreviewResponse(BaseModel):
+    feed_title: str | None = None
     items: list[PreviewItem]
     total: int
     pagination: OffsetPaginationMeta
