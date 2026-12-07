@@ -44,12 +44,14 @@ Extract two HTTP-free modules from `tldw_Server_API/app/api/v1/endpoints/watchli
    - `validate_group_parent(db: WatchlistsDatabase, *, group_id: int | None, parent_group_id: int | None) -> int | None`:
      - Verifies `parent_group_id` exists and belongs to `db.user_id`.
      - Rejects self-parenting (`group_id == parent_group_id`) and walks ancestor chain to reject cycles.
+   - `create_or_attach_source_non_clobbering(db: WatchlistsDatabase, *, name: str, url: str, source_type: str, active: bool, settings_json: str | None, tags: list[str] | None, group_ids: list[int] | None, watchlist_id: int | None) -> tuple[SourceRow, bool]`:
+     - Shared idempotent create/attach helper (reused by both MCP `sources.create`/`create_bulk` and spec #1's `POST /starter-lists/{pack_id}/apply`). When `row.was_created` is `False`, merges newly supplied `tags` and `group_ids` with existing ones and attaches `watchlist_id` without overwriting existing metadata.
 
 2. **`source_preview.py`**
    - Defines domain exception `SourcePreviewError(RuntimeError)`.
    - Moves `_build_source_preview_response` + selector/fetch diagnostic builders out of `endpoints/watchlists.py` as `build_source_preview(...)`.
    - Enforces ADR-026 tenant egress across **all** preview paths:
-     - `rss`: calls `fetch_rss_feed(..., tenant_id=tenant_id)` and surfaces `res.get("feed_links")` (from `discover_feed_links()` when given an HTML webpage) in both `diagnostics.suggested_feed_urls` and top-level `discovered_feeds`.
+     - `rss`: calls `fetch_rss_feed(..., tenant_id=tenant_id)` (updated to parse and return RSS `<channel>/<title>` or Atom `<feed>/<title>` as `feed_title: str | None`) and surfaces `res.get("feed_links")` (from `discover_feed_links()` when given an HTML webpage) in both `diagnostics.suggested_feed_urls` and top-level `discovered_feeds`. Also adds optional `feed_title: str | None = None` to REST `PreviewResponse` in `watchlists_schemas.py` so both REST `/sources/test` and MCP `watchlists.sources.test` expose feed titles identically.
      - `site` / `forum` with `scrape_rules`: calls `fetch_site_items_with_rules(..., tenant_id=tenant_id)` with `max_pages=1` in preview mode so paginated scrapes cannot stall a tool call.
      - `site` / `forum` without `scrape_rules`: calls `fetch_site_top_links(..., tenant_id=tenant_id)`.
    - **Required hardening in `fetchers.py`:** Add `tenant_id: str = "default"` to `fetch_site_top_links()` and validate `base_url`, `/robots.txt`, and any discovered `Sitemap:` URL with `is_url_allowed_for_tenant(..., tenant_id)` before fetching.

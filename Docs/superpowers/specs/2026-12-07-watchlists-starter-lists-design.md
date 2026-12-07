@@ -105,14 +105,14 @@ Both routes are registered in [endpoints/watchlists.py](file:///Users/macbook-de
 - **Pre-mutation validation:** All validations (`pack_id`, `selected_urls`, `target_watchlist_id`, `timezone`, target exclusivity) run **before** any DB mutation so rejected calls leave zero partial rows.
 - **Execution semantics:**
   1. Resolve or create the target watchlist (`domain=pack.domain`, `tags=pack.tags`, `objective=objective or pack.default_objective`).
-  2. Create or attach each selected feed via `WatchlistsDatabase.create_source(...)` using **non-clobbering duplicate semantics** (if URL already exists for this user, merge newly supplied tags and attach to target watchlist without overwriting existing tags/groups; record `created: false`).
+  2. Create or attach each selected feed via the shared `create_or_attach_source_non_clobbering(...)` helper in `app/core/Watchlists/source_validation.py` (introduced in `TASK-16073`, merging newly supplied tags and attaching to target watchlist without overwriting existing tags/groups; recording `created: false` for pre-existing sources).
   3. If `create_monitor: true`, create a starter monitor matching [watchlist-setup-model.ts](file:///Users/macbook-dev/Documents/GitHub/tldw_server2/apps/packages/ui/src/components/Option/Watchlists/SetupWizard/watchlist-setup-model.ts#L200-L220) (`name="{watchlist.name} monitor"`, `scope={"sources": applied_source_ids}`, `active=True`, cron mapping: `daily -> "0 8 * * *"`, `weekdays -> "0 8 * * MON-FRI"`, `hourly -> "0 * * * *"`, `none -> None`) and register its `WorkflowSchedule` via the same shared helper used by `POST /jobs`.
   4. Emit companion activity hooks (`record_watchlist_source_created`) best-effort for newly created sources.
 - **Response (`StarterListApplyResponse`):**
   `{watchlist, created_watchlist, sources_created, sources_existing, sources, monitor_job?}`.
 
 ### 3.3 Synergy with #3 (MCP) & #2 (Discovery Chat)
-- Once `TASK-16073` lands, optionally add one read-only MCP tool `watchlists.starter_lists.list` (`readOnlyHint: True`) backed by `starter_lists.py` so external MCP clients and #2's Discovery Chat can recommend starter packs directly in conversation.
+- Owned by `TASK-16076` (not `TASK-16073`): once `TASK-16073` is present, expose one read-only MCP tool `watchlists.starter_lists.list` (`readOnlyHint: True`) backed by `starter_lists.py` so external MCP clients and #2's Discovery Chat can recommend starter packs directly in conversation.
 
 ---
 
@@ -127,12 +127,12 @@ Both routes are registered in [endpoints/watchlists.py](file:///Users/macbook-de
     - Target mode toggle: **"Create new Watchlist"** (editable name pre-filled from `pack.name`, plus *"Schedule starter monitor"* toggle defaulting to browser timezone `Intl.DateTimeFormat().resolvedOptions().timeZone` and `pack.recommended_schedule`) vs **"Add to current Watchlist"** (available when a watchlist is active).
     - When target mode is **"Add to current Watchlist"** and all feeds are already in this watchlist (`selectedCount === 0`), disable the Apply button with *"All feeds in this pack are already in this watchlist"*. Switching target mode to **"Create new Watchlist"** automatically selects all feeds for the new watchlist.
     - Guard submit with `useAssertCurrentWatchlistsAccount()` (preventing stale updates after account switch) and disable button while pending.
-    - On success: call `useInvalidateWatchlists()`, record onboarding telemetry via `trackWatchlistsOnboardingTelemetry(...)`, switch to the newly created watchlist when created, and show a success notification with a quick action to open **#2 ("Discover more with AI")**.
-- **`StarterListsModal.tsx`** (lazy-loaded thin AntD `Modal` wrapper around `StarterListsBrowser`, restoring focus via `restoreFocusToElement` on close).
+    - On success: call `useInvalidateWatchlists()`, record onboarding telemetry via `trackWatchlistsOnboardingTelemetry(...)`, switch to the newly created watchlist when created, and show a success notification (with an optional **"Discover more with AI"** shortcut rendered only when an `onOpenDiscoveryChat?: () => void` callback is provided, keeping #1 decoupled from #2).
+- **`StarterListsModal.tsx`** (lazy-loaded thin AntD `Modal` wrapper around `StarterListsBrowser`, restoring focus via `restoreFocusToElement` on close; keeps `WatchlistsPlaygroundPage.tsx` edits minimal at ~20 lines of lazy trigger + mount wiring).
 
 ### 4.2 Entry Points (Canonical Watchlists Terminology)
 - **`WatchlistSetupWizard.tsx`:** Add `"starter_pack"` as an inline start mode rendering `StarterListsBrowser` directly inside the wizard (no stacked modals).
-- **Zero-watchlist / Feeds empty state (`WatchlistsEmptyState.tsx` `extraActions`):** **"Browse starter lists"** button alongside *"Add your first feed"*, *"Import from OPML"*, and #2's *"Discover with AI"*.
+- **Zero-watchlist / Feeds empty state (`WatchlistsEmptyState.tsx` `extraActions`):** Uses the shared `extraActions?: Array<{ label: string; icon?: React.ReactNode; onClick: () => void; "data-testid"?: string }>` prop contract (shared with spec #2 `TASK-16075`) to render **"Browse starter lists"** alongside *"Add your first feed"*, *"Import from OPML"*, and *"Discover with AI"*.
 - **Feeds tab toolbar (`SourcesTab.tsx`):** **"Starter Lists"** button.
 - **Command Palette (`WatchlistsCommandPalette.tsx`):** *"Browse starter feed lists"* action.
 
