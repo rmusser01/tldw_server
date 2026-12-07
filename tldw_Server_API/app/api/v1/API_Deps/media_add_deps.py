@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, NoReturn
 
 from fastapi import Form, HTTPException, status
 from loguru import logger
@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from tldw_Server_API.app.api.v1.API_Deps.form_coercion import (
     chunking_contract_kwargs,
+    resolve_form_transcription_model,
 )
 from tldw_Server_API.app.api.v1.schemas.media_request_models import (
     TRANSCRIPTION_MODEL_ENUM,
@@ -23,33 +24,25 @@ except AttributeError:  # Starlette < 0.27
     HTTP_422_UNPROCESSABLE = status.HTTP_422_UNPROCESSABLE_ENTITY
 
 
-def _resolve_transcription_model_or_default(
-    transcription_model: str | None,
-    *,
-    fallback_whisper_model: str,
-    context: str,
-) -> str:
-    """
-    Return a validated transcription model or the configured default.
-
-    Keep `/media/add` aligned with the dedicated media processing endpoints:
-    older faster-whisper aliases like `small` should not fail form parsing.
-    """
-    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_provider_adapter import (
-        resolve_default_transcription_model,
-    )
-
-    model = (transcription_model or "").strip()
-    default_model = resolve_default_transcription_model(fallback_whisper_model)
-    if model and model not in TRANSCRIPTION_MODEL_ENUM:
-        logger.warning(
-            "Invalid transcription_model '{}' for {}; defaulting to {}",
-            model,
-            context,
-            default_model,
-        )
-        return default_model
-    return model or default_model
+def _raise_add_media_validation_error(exc: ValidationError) -> NoReturn:
+    errors = exc.errors()
+    field_errors = set()
+    for error in errors:
+        ctx = error.get("ctx")
+        if isinstance(ctx, dict):
+            error["ctx"] = {
+                key: str(value) if isinstance(value, Exception) else value for key, value in ctx.items()
+            }
+        # Only the top-level form field and code are safe to log. Group
+        # repeated list-item errors and bound the number of diagnostics.
+        if len(field_errors) < 8:
+            location = error["loc"]
+            field_errors.add((location[0] if location else "form", error["type"]))
+    logger.warning("Media form validation failed (field, code): {}", sorted(field_errors))
+    raise HTTPException(
+        status_code=HTTP_422_UNPROCESSABLE,
+        detail=errors,
+    ) from exc
 
 
 async def get_add_media_form(
@@ -328,7 +321,7 @@ async def get_add_media_form(
     Dependency function to parse form data for the /media/add endpoint and
     validate it against the AddMediaForm model.
     """
-    transcription_model_value = _resolve_transcription_model_or_default(
+    transcription_model_value = resolve_form_transcription_model(
         transcription_model,
         fallback_whisper_model="whisper-large-v3",
         context="media/add",
@@ -459,23 +452,7 @@ async def get_add_media_form(
         )
         return form_instance
     except ValidationError as exc:
-        serializable_errors = []
-        for error in exc.errors():
-            serializable_error = error.copy()
-            if isinstance(serializable_error.get("ctx"), dict):
-                new_ctx = {}
-                for k, v in serializable_error["ctx"].items():
-                    new_ctx[k] = str(v) if isinstance(v, Exception) else v
-                serializable_error["ctx"] = new_ctx
-            serializable_errors.append(serializable_error)
-        logger.warning(
-            "Pydantic validation failed for /media/add: {}",
-            json.dumps(serializable_errors),
-        )
-        raise HTTPException(
-            status_code=HTTP_422_UNPROCESSABLE,
-            detail=serializable_errors,
-        ) from exc
+        _raise_add_media_validation_error(exc)
     except HTTPException:
         raise
     except Exception as exc:

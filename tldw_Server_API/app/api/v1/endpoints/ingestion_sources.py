@@ -6,14 +6,19 @@ import asyncio
 import contextlib
 import hashlib
 import os
-from pathlib import Path
 import tempfile
+from pathlib import Path
 from typing import Any
 
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from loguru import logger
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
-
+import tldw_Server_API.app.core.AuthNZ.database as _database
+import tldw_Server_API.app.core.config as _config
+import tldw_Server_API.app.core.Ingestion_Sources.git_repository as _git_repository
+import tldw_Server_API.app.core.Ingestion_Sources.jobs as _jobs
+import tldw_Server_API.app.core.Ingestion_Sources.service as _service
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, check_rate_limit, get_request_user
 from tldw_Server_API.app.api.v1.schemas.ingestion_sources import (
     IngestionSourceCapabilitiesResponse,
     IngestionSourceCreateRequest,
@@ -24,33 +29,30 @@ from tldw_Server_API.app.api.v1.schemas.ingestion_sources import (
     IngestionSourceResponse,
     IngestionSourceSyncTriggerResponse,
 )
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit, get_request_user, User
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.Ingestion_Sources.archive_snapshot import (
-    inspect_archive_candidate_file,
-    persist_archive_artifact_from_file,
-    validate_archive_upload_filename,
-)
-from tldw_Server_API.app.core.Ingestion_Sources.local_directory import validate_local_directory_source
+from tldw_Server_API.app.core.exceptions import IngestionSourceValidationError
+from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import resolve_safe_local_path
 from tldw_Server_API.app.core.Ingestion_Sources.access_policy import (
     can_create_local_directory_ingestion_source,
 )
-from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import resolve_safe_local_path
+from tldw_Server_API.app.core.Ingestion_Sources.archive_snapshot import (
+    archive_artifact_path,
+    inspect_archive_candidate_file,
+    move_archive_file,
+    record_archive_artifact,
+    run_archive_file_io,
+    validate_archive_upload_filename,
+)
+from tldw_Server_API.app.core.Ingestion_Sources.local_directory import validate_local_directory_source
 from tldw_Server_API.app.core.Ingestion_Sources.service import (
     create_source_snapshot,
     get_source_item_by_id,
-    list_sources_by_user,
     list_source_items,
+    list_sources_by_user,
     update_source_item_state,
     validate_source_sink_pair,
 )
-from tldw_Server_API.app.core.exceptions import IngestionSourceValidationError
-import tldw_Server_API.app.core.AuthNZ.database as _database
-import tldw_Server_API.app.core.Ingestion_Sources.git_repository as _git_repository
-import tldw_Server_API.app.core.Ingestion_Sources.jobs as _jobs
-import tldw_Server_API.app.core.Ingestion_Sources.service as _service
-import tldw_Server_API.app.core.config as _config
 
 router = APIRouter(prefix="/ingestion-sources", tags=["ingestion-sources"])
 _ARCHIVE_UPLOAD_CHUNK_SIZE = 1024 * 1024
@@ -72,50 +74,43 @@ async def _stream_archive_upload_to_temp_file(
     archive: UploadFile,
     *,
     filename: str,
+    directory: Path | None = None,
 ) -> dict[str, Any]:
-    """Stream an uploaded archive into a temporary file with size accounting."""
+    """Stream and hash bounded chunks in the artifact filesystem."""
     max_bytes = _archive_upload_max_bytes()
     suffix = "".join(Path(filename).suffixes) or ".archive"
     hasher = hashlib.sha256()
     byte_size = 0
-    temp_handle = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
-    temp_path = Path(temp_handle.name)
-    try:
+    async with contextlib.AsyncExitStack() as cleanup:
+
+        def open_stage():
+            open_kwargs: dict[str, Any] = {"delete": False, "suffix": suffix}
+            if directory is not None:
+                open_kwargs["dir"] = directory
+            handle = tempfile.NamedTemporaryFile(**open_kwargs)
+            cleanup.push_async_callback(run_archive_file_io, Path(handle.name).unlink, missing_ok=True)
+            cleanup.push_async_callback(run_archive_file_io, handle.close)
+            return handle
+
         try:
-            while True:
-                chunk = await archive.read(_ARCHIVE_UPLOAD_CHUNK_SIZE)
-                if not chunk:
-                    break
+            handle = await run_archive_file_io(open_stage)
+            while chunk := await archive.read(_ARCHIVE_UPLOAD_CHUNK_SIZE):
                 byte_size += len(chunk)
                 if byte_size > max_bytes:
                     raise HTTPException(
                         status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                        detail=(
-                            "Archive upload exceeds the configured maximum size "
-                            f"of {max_bytes} bytes"
-                        ),
+                        detail=f"Archive upload exceeds the configured maximum size of {max_bytes} bytes",
                     )
                 hasher.update(chunk)
-                temp_handle.write(chunk)
-            if byte_size <= 0:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Archive upload is empty",
-                )
-            temp_handle.flush()
-            return {
-                "temp_path": temp_path,
-                "byte_size": byte_size,
-                "checksum": hasher.hexdigest(),
-            }
+                await run_archive_file_io(handle.write, chunk)
+            if not byte_size:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Archive upload is empty")
+            await run_archive_file_io(handle.close)
         finally:
-            temp_handle.close()
             with contextlib.suppress(Exception):
                 await archive.close()
-    except (Exception, asyncio.CancelledError):
-        with contextlib.suppress(OSError):
-            temp_path.unlink()
-        raise
+        cleanup.pop_all()
+        return {"temp_path": Path(handle.name), "byte_size": byte_size, "checksum": hasher.hexdigest()}
 
 
 def _prepare_create_payload(payload: IngestionSourceCreateRequest) -> dict[str, Any]:
@@ -568,46 +563,20 @@ async def trigger_ingestion_source_sync(source_id: int, current_user: User = Dep
     }
 
 
-async def _commit_archive_upload(db_pool, *, user_id, source_id, staged_upload, inspection, previous_snapshot_id):
-    """Persist the artifact and its queue intent together before contacting Jobs."""
-    artifact_storage_path = None
+async def _discard_uncommitted_archive(db_pool, artifact_id: int, storage_path: Path) -> None:
+    """Resolve an ambiguous commit before removing a potentially catalog-owned file."""
     try:
         async with db_pool.transaction() as db:
-            await _service.ensure_ingestion_sources_schema(db)
-            snapshot = await create_source_snapshot(
-                db,
-                source_id=source_id,
-                snapshot_kind="archive_snapshot",
-                status="pending_enqueue",
-                summary={
-                    "upload_job": True,
-                    "filename": inspection["filename"],
-                    "previous_snapshot_id": previous_snapshot_id,
-                    "item_count": int(inspection["item_count"]),
-                },
-            )
-            artifact = await persist_archive_artifact_from_file(
-                db,
-                user_id=user_id,
-                source_id=source_id,
-                snapshot_id=int(snapshot["id"]),
-                filename=inspection["filename"],
-                staged_file_path=staged_upload["temp_path"],
-                byte_size=int(staged_upload["byte_size"]),
-                checksum=str(staged_upload["checksum"]),
-            )
-            artifact_storage_path = str(artifact.get("storage_path") or "")
-            await _service.update_source_snapshot(
-                db,
-                snapshot_id=int(snapshot["id"]),
-                summary={"artifact_id": int(artifact["id"])},
-            )
-    except (Exception, asyncio.CancelledError):
-        if artifact_storage_path:
-            with contextlib.suppress(OSError):
-                Path(artifact_storage_path).unlink()
-        raise
-    return snapshot["id"]
+            artifact = await _service.get_source_artifact_by_id(db, artifact_id=artifact_id)
+    except Exception as exc:  # noqa: BLE001 - retain the file on any uncertain catalog result
+        logger.warning(
+            "Could not confirm ingestion archive commit for artifact {} ({}); retaining file",
+            artifact_id,
+            type(exc).__name__,
+        )
+        return
+    if not artifact or artifact["storage_path"] != str(storage_path):
+        await run_archive_file_io(storage_path.unlink, missing_ok=True)
 
 
 @router.post(
@@ -627,54 +596,84 @@ async def upload_ingestion_source_archive(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    staged_upload_path: Path | None = None
+    user_id = int(current_user.id)
     db_pool = await _database.get_db_pool()
-    try:
-        async with db_pool.transaction() as db:
-            await _service.ensure_ingestion_sources_schema(db)
-            row = await _service.get_source_by_id(db, source_id=source_id, user_id=int(current_user.id))
-            if not row:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ingestion source not found")
-            if str(row.get("source_type") or "").strip().lower() != "archive_snapshot":
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Archive upload is only supported for archive_snapshot sources",
-                )
-            previous_snapshot_id = (
-                None
-                if row.get("last_successful_snapshot_id") is None
-                else int(row["last_successful_snapshot_id"])
+    async with db_pool.transaction() as db:
+        await _service.ensure_ingestion_sources_schema(db)
+        row = await _service.get_source_by_id(db, source_id=source_id, user_id=user_id)
+        if not row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ingestion source not found")
+        if str(row.get("source_type") or "").strip().lower() != "archive_snapshot":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Archive upload is only supported for archive_snapshot sources",
             )
-            sink_type = str(row.get("sink_type") or "notes")
-
-        staged_upload = await _stream_archive_upload_to_temp_file(
-            archive,
-            filename=filename,
+        previous_snapshot_id = (
+            None if row.get("last_successful_snapshot_id") is None else int(row["last_successful_snapshot_id"])
         )
-        staged_upload_path = Path(staged_upload["temp_path"])
+        sink_type = str(row.get("sink_type") or "notes")
+
+    storage_path = await run_archive_file_io(
+        archive_artifact_path, user_id=user_id, source_id=source_id, filename=filename
+    )
+    staged_upload = await _stream_archive_upload_to_temp_file(archive, filename=filename, directory=storage_path.parent)
+    staged_path = staged_upload["temp_path"]
+    try:
         try:
-            inspection = await _database.await_cancellation_safe_cleanup(asyncio.to_thread(
-                inspect_archive_candidate_file,
-                archive_path=staged_upload_path,
-                filename=filename,
-                sink_type=sink_type,
-            ))
+            inspection = await run_archive_file_io(
+                inspect_archive_candidate_file, archive_path=staged_path, filename=filename, sink_type=sink_type
+            )
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-        # An interrupted caller must leave a committed intent with its artifact.
-        snapshot_id = await _database.await_cancellation_safe_cleanup(_commit_archive_upload(
-            db_pool, user_id=int(current_user.id), source_id=source_id, staged_upload=staged_upload,
-            inspection=inspection, previous_snapshot_id=previous_snapshot_id,
-        ))
+        commit_artifact_id = None
+        try:
+            await run_archive_file_io(move_archive_file, staged_path, storage_path)
+            async with db_pool.transaction() as db:
+                await _service.ensure_ingestion_sources_schema(db)
+                snapshot = await create_source_snapshot(
+                    db,
+                    source_id=source_id,
+                    snapshot_kind="archive_snapshot",
+                    status="pending_enqueue",
+                    summary={
+                        "upload_job": True,
+                        "filename": inspection["filename"],
+                        "previous_snapshot_id": previous_snapshot_id,
+                        "item_count": int(inspection["item_count"]),
+                    },
+                )
+                artifact = await record_archive_artifact(
+                    db,
+                    source_id=source_id,
+                    snapshot_id=int(snapshot["id"]),
+                    filename=inspection["filename"],
+                    storage_path=storage_path,
+                    byte_size=int(staged_upload["byte_size"]),
+                    checksum=str(staged_upload["checksum"]),
+                )
+                await _service.update_source_snapshot(
+                    db,
+                    snapshot_id=int(snapshot["id"]),
+                    summary={"artifact_id": int(artifact["id"])},
+                )
+                # If exiting the transaction fails, its commit may already have taken effect.
+                commit_artifact_id = int(artifact["id"])
+                snapshot_id = int(snapshot["id"])
+        except BaseException:
+            if commit_artifact_id is None:
+                await run_archive_file_io(storage_path.unlink, missing_ok=True)
+            else:
+                await _database.await_cancellation_safe_cleanup(
+                    _discard_uncommitted_archive(db_pool, commit_artifact_id, storage_path)
+                )
+            raise
     finally:
-        if staged_upload_path is not None:
-            with contextlib.suppress(OSError):
-                staged_upload_path.unlink()
+        await run_archive_file_io(staged_path.unlink, missing_ok=True)
 
     try:
         job = await _jobs.dispatch_archive_upload(
-            db_pool, user_id=int(current_user.id), source_id=source_id, snapshot_id=snapshot_id,
+            db_pool, user_id=user_id, source_id=source_id, snapshot_id=snapshot_id,
         )
     except Exception as exc:  # noqa: BLE001 - Jobs and catalog drivers can independently lose acknowledgement
         # The committed intent is recoverable even if Jobs accepted the request

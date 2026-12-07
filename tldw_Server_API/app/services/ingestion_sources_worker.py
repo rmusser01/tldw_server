@@ -621,7 +621,12 @@ async def _process_archive_job(jm, *, pool, source, snapshot_id, jid, lease_id, 
                             await update_source_snapshot(db, snapshot_id=stage["id"], status="failed",
                                                          summary={"error": _SYNC_FAILURE_ERROR_LABEL})
                             if artifact:
-                                await update_source_artifact(db, artifact_id=artifact["id"], status="failed")
+                                await update_source_artifact(
+                                    db,
+                                    artifact_id=artifact["id"],
+                                    status="failed",
+                                    metadata={"error": _SYNC_FAILURE_ERROR_LABEL},
+                                )
                             if (current.get("active_job_id") in (None, "", str(jid))
                                     and stage["id"] > (current.get("last_successful_snapshot_id") or 0)):
                                 await start_source_sync_job(db, source_id=source_id, job_id=str(jid))

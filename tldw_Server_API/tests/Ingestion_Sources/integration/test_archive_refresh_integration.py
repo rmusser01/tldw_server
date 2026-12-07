@@ -995,33 +995,36 @@ async def test_cancelling_archive_worker_releases_lease_and_cleans_its_spool(arc
 
 
 @pytest.mark.asyncio
-async def test_cancelled_upload_finishes_committing_artifact_for_recovery(archive_source, monkeypatch):
+async def test_cancelled_upload_after_commit_preserves_pending_enqueue_for_recovery(archive_source, monkeypatch):
     import asyncio
 
-    from tldw_Server_API.app.core.Ingestion_Sources import service
+    from tldw_Server_API.app.core.Ingestion_Sources import jobs, service
     from tldw_Server_API.app.services import ingestion_sources_worker as worker
 
-    pool, _, sid = archive_source
-    ready, finish = asyncio.Event(), asyncio.Event()
-    update = service.update_source_snapshot
+    pool, queue, sid = archive_source
+    ready = asyncio.Event()
 
-    async def wait_before_commit(*args, **kwargs):
-        await update(*args, **kwargs)
+    async def pause_dispatch(*args, **kwargs):
         ready.set()
-        await finish.wait()
+        await asyncio.Future()
 
-    monkeypatch.setattr(service, "update_source_snapshot", wait_before_commit)
-    upload = asyncio.create_task(_upload_note(sid, "Saved before disconnect"))
-    await asyncio.wait_for(ready.wait(), timeout=10)
-    upload.cancel()
-    finish.set()
-    with pytest.raises(asyncio.CancelledError):
-        await upload
+    with monkeypatch.context() as scoped:
+        scoped.setattr(jobs, "dispatch_archive_upload", pause_dispatch)
+        upload = asyncio.create_task(_upload_note(sid, "Saved before disconnect"))
+        await asyncio.wait_for(ready.wait(), timeout=10)
+        upload.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await upload
+
     async with pool.transaction() as db:
         [intent] = await service.pending_archive_uploads(db)
         [artifact] = await service.list_source_artifacts(db, source_id=sid)
         assert Path(artifact["storage_path"]).is_file()
     assert await worker._recover_archive_uploads(pool, 0) == intent["snapshot_id"]
+    job = queue.acquire_next_job(
+        domain=jobs.DOMAIN, queue=jobs.ingestion_sources_queue(), lease_seconds=30, worker_id="test"
+    )
+    assert job is not None and job["payload"]["snapshot_id"] == intent["snapshot_id"]
 
 
 @pytest.mark.asyncio

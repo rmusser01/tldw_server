@@ -11,6 +11,7 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
 from tldw_Server_API.app.core.DB_Management.Connectors_DB import ensure_connectors_tables
+from tldw_Server_API.app.core.DB_Management.Connectors_DB import fetch_owner_source_health
 from tldw_Server_API.app.core.External_Sources.gmail import GmailConnector
 from tldw_Server_API.app.core.External_Sources.google_drive import GoogleDriveConnector
 from tldw_Server_API.app.core.External_Sources.notion import NotionConnector
@@ -18,7 +19,7 @@ from tldw_Server_API.app.core.External_Sources.onedrive import OneDriveConnector
 from tldw_Server_API.app.core.External_Sources.sync_adapter import FileSyncAdapter
 from tldw_Server_API.app.core.External_Sources.zotero import ZoteroConnector
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config
-from tldw_Server_API.app.core.exceptions import ConnectorServiceError
+from tldw_Server_API.app.core.exceptions import ConnectorServiceError, TransactionPassthroughError
 from tldw_Server_API.app.core.testing import is_production_like_env
 
 _CONNECTORS_NONCRITICAL_EXCEPTIONS = (
@@ -46,6 +47,7 @@ _SYNC_STATE_FIELDS = (
     "sync_mode",
     "cursor",
     "cursor_kind",
+    "bootstrap_cursor",
     "last_bootstrap_at",
     "last_sync_started_at",
     "last_sync_succeeded_at",
@@ -313,19 +315,27 @@ def _coerce_int(value: Any, default: int = 0) -> int:
         return int(default)
 
 
+def connector_job_result(job: dict[str, Any]) -> dict[str, Any] | None:
+    """Read counts saved atomically with a successful or failed Jobs transition."""
+    result = job.get("result")
+    if job.get("status") == "failed" and job.get("error_code") == "gmail_sync_failed":
+        result = _json_loads(job.get("error_stack"), None)
+    return result if isinstance(result, dict) else None
+
+
+def connector_job_counts(job: dict[str, Any]) -> dict[str, int]:
+    result = connector_job_result(job) or {}
+    return {key: _coerce_int(result.get(key), 0) for key in ("processed", "skipped", "failed")}
+
+
 def _format_connectors_job(job: dict[str, Any], *, source_id: int, default_type: str) -> dict[str, Any]:
-    result = job.get("result") if isinstance(job.get("result"), dict) else {}
     return {
         "id": str(job.get("id") or job.get("job_id") or job.get("uuid")),
         "source_id": source_id,
         "type": str(job.get("job_type") or default_type),
         "status": str(job.get("status") or "queued"),
         "progress_pct": _coerce_int(job.get("progress_percent") or job.get("progress_pct") or 0),
-        "counts": {
-            "processed": _coerce_int((result or {}).get("processed"), 0),
-            "skipped": _coerce_int((result or {}).get("skipped"), 0),
-            "failed": _coerce_int((result or {}).get("failed"), 0),
-        },
+        "counts": connector_job_counts(job),
     }
 
 
@@ -942,6 +952,7 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
         bool(data.get("needs_full_rescan")),
         data.get("active_job_id"),
         data.get("active_job_started_at"),
+        data.get("bootstrap_cursor"),
     ]
     if is_pg:
         row = await db.fetchrow(
@@ -963,10 +974,11 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
                 webhook_metadata,
                 needs_full_rescan,
                 active_job_id,
-                active_job_started_at
+                active_job_started_at,
+                bootstrap_cursor
             ) VALUES (
                 $1, $2, $3, $4, $5, $6, $7, $8,
-                $9, $10, $11, $12, $13, $14, $15, $16, $17
+                $9, $10, $11, $12, $13, $14, $15, $16, $17, $18
             )
             ON CONFLICT (source_id) DO UPDATE SET
                 sync_mode = EXCLUDED.sync_mode,
@@ -981,15 +993,18 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
                 webhook_status = EXCLUDED.webhook_status,
                 webhook_subscription_id = EXCLUDED.webhook_subscription_id,
                 webhook_expires_at = EXCLUDED.webhook_expires_at,
-                webhook_metadata = CASE WHEN $18 THEN EXCLUDED.webhook_metadata
+                webhook_metadata = CASE WHEN $19 THEN EXCLUDED.webhook_metadata
                                         ELSE external_source_sync_state.webhook_metadata END,
                 needs_full_rescan = EXCLUDED.needs_full_rescan,
                 active_job_id = EXCLUDED.active_job_id,
-                active_job_started_at = EXCLUDED.active_job_started_at
+                active_job_started_at = EXCLUDED.active_job_started_at,
+                bootstrap_cursor = CASE WHEN $20 THEN EXCLUDED.bootstrap_cursor
+                                        ELSE external_source_sync_state.bootstrap_cursor END
             RETURNING *
             """,
             *values,
             "webhook_metadata" in updates,
+            "bootstrap_cursor" in updates,
         )
         return _normalize_sync_state_row(row) or {}
 
@@ -1012,8 +1027,9 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
             webhook_metadata,
             needs_full_rescan,
             active_job_id,
-            active_job_started_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            active_job_started_at,
+            bootstrap_cursor
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(source_id) DO UPDATE SET
             sync_mode = excluded.sync_mode,
             cursor = excluded.cursor,
@@ -1031,9 +1047,11 @@ async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dic
                                     ELSE external_source_sync_state.webhook_metadata END,
             needs_full_rescan = excluded.needs_full_rescan,
             active_job_id = excluded.active_job_id,
-            active_job_started_at = excluded.active_job_started_at
+            active_job_started_at = excluded.active_job_started_at,
+            bootstrap_cursor = CASE WHEN ? THEN excluded.bootstrap_cursor
+                                    ELSE external_source_sync_state.bootstrap_cursor END
         """,
-        (*values, "webhook_metadata" in updates),
+        (*values, "webhook_metadata" in updates, "bootstrap_cursor" in updates),
     )
     await getattr(db, "commit", lambda: None)()
     return await get_source_sync_state(db, source_id=source_id) or {}
@@ -1279,6 +1297,10 @@ async def start_source_sync_job(
     return await get_source_sync_state(db, source_id=source_id) or {}
 
 
+class SourceSyncReservationLost(RuntimeError, TransactionPassthroughError):
+    """The source no longer belongs to the job performing its final acknowledgement."""
+
+
 async def finish_source_sync_job(
     db,
     *,
@@ -1286,121 +1308,72 @@ async def finish_source_sync_job(
     job_id: str,
     outcome: str,
     error: str | None = None,
+    reserved_transaction: bool = False,
+    keep_reservation: bool = False,
 ) -> dict[str, Any]:
+    """Settle source state. A reserved transaction requires the active owner and commits with its caller."""
     await _ensure_tables(db)
     completed_at = datetime.now(timezone.utc).replace(tzinfo=None) if _is_postgres_connection(db) else _utc_now_text()
     outcome_key = str(outcome or "").strip().lower()
-    is_pg = _is_postgres_connection(db)
-
-    if outcome_key == "success":
-        if is_pg:
-            row = await db.fetchrow(
-                """
-                UPDATE external_source_sync_state
-                SET active_job_id = NULL,
-                    active_job_started_at = NULL,
-                    last_sync_succeeded_at = $1,
-                    last_sync_failed_at = NULL,
-                    last_error = NULL,
-                    retry_backoff_count = 0,
-                    needs_full_rescan = FALSE
-                WHERE source_id = $2
-                  AND (active_job_id IS NULL OR active_job_id = $3)
-                RETURNING *
-                """,
-                completed_at,
-                source_id,
-                str(job_id),
-            )
-            return _normalize_sync_state_row(row) or await get_source_sync_state(db, source_id=source_id) or {}
-        cur = await db.execute(
-            """
-            UPDATE external_source_sync_state
-            SET active_job_id = NULL,
-                active_job_started_at = NULL,
-                last_sync_succeeded_at = ?,
-                last_sync_failed_at = NULL,
-                last_error = NULL,
-                retry_backoff_count = 0,
-                needs_full_rescan = 0
-            WHERE source_id = ?
-              AND (active_job_id IS NULL OR active_job_id = ?)
-            """,
-            (completed_at, source_id, str(job_id)),
-        )
-        await getattr(db, "commit", lambda: None)()
-        if getattr(cur, "rowcount", 0) == 0:
-            return await get_source_sync_state(db, source_id=source_id) or {}
-        return await get_source_sync_state(db, source_id=source_id) or {}
-
-    if outcome_key == "failure":
-        if is_pg:
-            row = await db.fetchrow(
-                """
-                UPDATE external_source_sync_state
-                SET active_job_id = NULL,
-                    active_job_started_at = NULL,
-                    last_sync_failed_at = $1,
-                    last_error = $2,
-                    retry_backoff_count = COALESCE(retry_backoff_count, 0) + 1
-                WHERE source_id = $3
-                  AND (active_job_id IS NULL OR active_job_id = $4)
-                RETURNING *
-                """,
-                completed_at,
-                error,
-                source_id,
-                str(job_id),
-            )
-            return _normalize_sync_state_row(row) or await get_source_sync_state(db, source_id=source_id) or {}
-        cur = await db.execute(
-            """
-            UPDATE external_source_sync_state
-            SET active_job_id = NULL,
-                active_job_started_at = NULL,
-                last_sync_failed_at = ?,
-                last_error = ?,
-                retry_backoff_count = COALESCE(retry_backoff_count, 0) + 1
-            WHERE source_id = ?
-              AND (active_job_id IS NULL OR active_job_id = ?)
-            """,
-            (completed_at, error, source_id, str(job_id)),
-        )
-        await getattr(db, "commit", lambda: None)()
-        if getattr(cur, "rowcount", 0) == 0:
-            return await get_source_sync_state(db, source_id=source_id) or {}
-        return await get_source_sync_state(db, source_id=source_id) or {}
-
-    if is_pg:
-        row = await db.fetchrow(
-            """
-            UPDATE external_source_sync_state
-            SET active_job_id = NULL,
-                active_job_started_at = NULL,
-                last_error = NULL
-            WHERE source_id = $1
-              AND (active_job_id IS NULL OR active_job_id = $2)
-            RETURNING *
-            """,
-            source_id,
-            str(job_id),
-        )
-        return _normalize_sync_state_row(row) or await get_source_sync_state(db, source_id=source_id) or {}
-    cur = await db.execute(
-        """
+    sql = """
         UPDATE external_source_sync_state
-        SET active_job_id = NULL,
-            active_job_started_at = NULL,
-            last_error = NULL
-        WHERE source_id = ?
-          AND (active_job_id IS NULL OR active_job_id = ?)
-        """,
-        (source_id, str(job_id)),
+        SET active_job_id = CASE WHEN $6 THEN active_job_id ELSE NULL END,
+            active_job_started_at = CASE WHEN $6 THEN active_job_started_at ELSE NULL END,
+            last_sync_succeeded_at = CASE WHEN $1 = 'success' THEN $7 ELSE last_sync_succeeded_at END,
+            last_sync_failed_at = CASE WHEN $1 = 'success' THEN NULL WHEN $1 = 'failure' THEN $7
+                                       ELSE last_sync_failed_at END,
+            last_error = $2,
+            retry_backoff_count = CASE WHEN $1 = 'success' THEN 0 WHEN $1 = 'failure'
+                                       THEN COALESCE(retry_backoff_count, 0) + 1 ELSE retry_backoff_count END,
+            needs_full_rescan = CASE WHEN $1 = 'success' THEN FALSE ELSE needs_full_rescan END
+        WHERE source_id = $3 AND (active_job_id = $4 OR ($5 AND active_job_id IS NULL))
+        RETURNING *
+    """
+    params = (
+        outcome_key,
+        error if outcome_key in {"failure", "skipped"} else None,
+        source_id,
+        str(job_id),
+        not reserved_transaction,
+        keep_reservation,
+        completed_at,
     )
-    await getattr(db, "commit", lambda: None)()
-    if getattr(cur, "rowcount", 0) == 0:
-        return await get_source_sync_state(db, source_id=source_id) or {}
+    if _is_postgres_connection(db):
+        row = await db.fetchrow(sql, *params)
+    else:
+        cur = await db.execute(sql.replace("$", "?"), params)
+        row = await cur.fetchone()
+        if not reserved_transaction:
+            await db.commit()
+    if row:
+        return _normalize_sync_state_row(row) or {}
+    if reserved_transaction:
+        raise SourceSyncReservationLost()
     return await get_source_sync_state(db, source_id=source_id) or {}
+
+
+async def release_source_sync_reservation(
+    db, *, source_id: int, job_id: str, previous: dict[str, Any] | None = None,
+) -> None:
+    """Release only this source owner, optionally undoing its provisional acknowledgement."""
+    if previous is None:
+        sql = """UPDATE external_source_sync_state SET active_job_id=NULL, active_job_started_at=NULL
+                 WHERE source_id=$1 AND active_job_id=$2 RETURNING source_id"""
+        params = (source_id, job_id)
+    else:
+        sql = """UPDATE external_source_sync_state SET active_job_id=NULL, active_job_started_at=NULL,
+                    last_sync_succeeded_at=$3, last_sync_failed_at=$4, last_error=$5,
+                    retry_backoff_count=$6, needs_full_rescan=$7
+                 WHERE source_id=$1 AND active_job_id=$2 RETURNING source_id"""
+        params = (source_id, job_id, previous.get("last_sync_succeeded_at"), previous.get("last_sync_failed_at"),
+                  previous.get("last_error"), int(previous.get("retry_backoff_count") or 0),
+                  bool(previous.get("needs_full_rescan")))
+    if _is_postgres_connection(db):
+        row = await db.fetchrow(sql, *params)
+    else:
+        row = await (await db.execute(sql.replace("$", "?"), params)).fetchone()
+    if row is None:
+        raise SourceSyncReservationLost()
 
 
 async def get_external_item_binding(
@@ -2151,11 +2124,11 @@ async def should_ingest_item(
             r = {"version": r[0], "modified_at": r[1], "hash": r[2]}
         except _CONNECTORS_NONCRITICAL_EXCEPTIONS:
             r = dict(r)
-    # Decide using hash > version > modified_at
-    if content_hash and r.get("hash") and content_hash == r.get("hash"):
-        return False
-    if version and r.get("version") and version == r.get("version"):
-        return False
+    # The strongest marker present on both sides decides whether to ingest.
+    if content_hash and r.get("hash"):
+        return content_hash != r["hash"]
+    if version and r.get("version"):
+        return version != r["version"]
     if is_pg and modified_at and isinstance(r.get("modified_at"), datetime):
         try:
             return _naive_utc_timestamp(modified_at) != r["modified_at"]
@@ -2309,6 +2282,15 @@ async def list_sources(db, user_id: int) -> list[dict[str, Any]]:
     )
     rows = await cur.fetchall()
     return [_source_row(r) for r in rows]
+
+
+async def list_sources_with_health(db: Any, user_id: int) -> list[dict[str, Any]]:
+    """Return owner-scoped listing rows with the same normalized values as detail reads."""
+    await _ensure_tables(db)
+    rows = await fetch_owner_source_health(db, user_id, is_postgres=_is_postgres_connection(db))
+    for row in rows:
+        row["needs_full_rescan"] = _normalize_bool(row.get("needs_full_rescan"))
+    return [_source_row(row) for row in rows]
 
 
 async def list_sources_for_scheduler(db) -> list[dict[str, Any]]:

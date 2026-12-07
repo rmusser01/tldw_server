@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import hashlib
 import io
 import os
@@ -10,17 +11,20 @@ import stat
 import tarfile
 import tempfile
 import zipfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import uuid4
 
+from tldw_Server_API.app.core.AuthNZ.database import await_cancellation_safe_cleanup
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     DatabasePaths,
     normalize_output_storage_filename,
+)
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Plaintext.Plaintext_Files import (
+    convert_document_to_text,
 )
 from tldw_Server_API.app.core.Ingestion_Sources.diffing import normalized_archive_member_paths
 from tldw_Server_API.app.core.Ingestion_Sources.local_directory import (
@@ -33,9 +37,6 @@ from tldw_Server_API.app.core.Ingestion_Sources.service import (
     delete_source_snapshot,
     list_source_artifacts,
     list_source_snapshots,
-)
-from tldw_Server_API.app.core.Ingestion_Media_Processing.Plaintext.Plaintext_Files import (
-    convert_document_to_text,
 )
 
 SUPPORTED_ARCHIVE_SUFFIXES: frozenset[str] = frozenset(
@@ -424,7 +425,8 @@ def _archive_artifact_dir(*, user_id: int, source_id: int) -> Path:
     return artifact_dir
 
 
-def _archive_artifact_path(*, user_id: int, source_id: int, filename: str) -> Path:
+def archive_artifact_path(*, user_id: int, source_id: int, filename: str) -> Path:
+    """Choose a unique artifact name under the source owner's storage directory."""
     safe_name = normalize_output_storage_filename(
         filename or "archive.zip",
         allow_absolute=False,
@@ -443,7 +445,7 @@ async def persist_archive_artifact(
     filename: str,
     archive_bytes: bytes,
 ) -> dict[str, Any]:
-    storage_path = _archive_artifact_path(
+    storage_path = archive_artifact_path(
         user_id=user_id,
         source_id=source_id,
         filename=filename,
@@ -452,24 +454,58 @@ async def persist_archive_artifact(
     temp_path.write_bytes(archive_bytes)
     temp_path.replace(storage_path)
     try:
-        artifact = await create_source_artifact(
+        artifact = await record_archive_artifact(
             db,
             source_id=source_id,
             snapshot_id=snapshot_id,
-            artifact_kind="archive_upload",
-            status="staged",
-            storage_path=str(storage_path),
-            metadata={
-                "filename": filename or "archive.zip",
-                "byte_size": len(archive_bytes),
-                "checksum": hashlib.sha256(archive_bytes).hexdigest(),
-            },
+            filename=filename,
+            storage_path=storage_path,
+            byte_size=len(archive_bytes),
+            checksum=hashlib.sha256(archive_bytes).hexdigest(),
         )
-    except Exception:
-        with contextlib.suppress(FileNotFoundError, OSError):
-            storage_path.unlink()
+    except BaseException:
+        storage_path.unlink(missing_ok=True)
         raise
     return artifact
+
+
+async def run_archive_file_io(operation: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+    """Join the file worker before cancellation can close or unlink its inputs."""
+    return await await_cancellation_safe_cleanup(asyncio.to_thread(operation, *args, **kwargs))
+
+
+def move_archive_file(source_path: Path, storage_path: Path) -> None:
+    """Publish by rename, or copy across devices before the final atomic rename."""
+    try:
+        source_path.replace(storage_path)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+
+    with contextlib.ExitStack() as cleanup:
+        with tempfile.NamedTemporaryFile(dir=storage_path.parent, suffix=".tmp", delete=False) as target:
+            copy_path = Path(target.name)
+            cleanup.callback(copy_path.unlink, missing_ok=True)
+            with source_path.open("rb") as source:
+                shutil.copyfileobj(source, target, length=1024 * 1024)
+        copy_path.replace(storage_path)
+        source_path.unlink()
+
+
+async def record_archive_artifact(
+    db, *, source_id: int, snapshot_id: int, filename: str, storage_path: Path, byte_size: int, checksum: str
+) -> dict[str, Any]:
+    """Attach an already-prepared file to the snapshot metadata transaction."""
+    return await create_source_artifact(
+        db,
+        source_id=source_id,
+        snapshot_id=snapshot_id,
+        artifact_kind="archive_upload",
+        status="staged",
+        storage_path=str(storage_path),
+        metadata={"filename": filename or "archive.zip", "byte_size": int(byte_size), "checksum": checksum},
+    )
 
 
 async def persist_archive_artifact_from_file(
@@ -483,40 +519,26 @@ async def persist_archive_artifact_from_file(
     byte_size: int,
     checksum: str,
 ) -> dict[str, Any]:
-    storage_path = _archive_artifact_path(
-        user_id=user_id,
-        source_id=source_id,
-        filename=filename,
-    )
-    temp_storage_path = storage_path.with_suffix(f"{storage_path.suffix}.tmp")
+    """Consume an existing staged file for callers supplying their own connection."""
     source_path = Path(staged_file_path)
-    try:
-        with source_path.open("rb") as source_handle, temp_storage_path.open("wb") as target_handle:
-            shutil.copyfileobj(source_handle, target_handle, length=1024 * 1024)
-        temp_storage_path.replace(storage_path)
-        artifact = await create_source_artifact(
+    async with contextlib.AsyncExitStack() as cleanup:
+        cleanup.push_async_callback(run_archive_file_io, source_path.unlink, missing_ok=True)
+        storage_path = await run_archive_file_io(
+            archive_artifact_path, user_id=user_id, source_id=source_id, filename=filename
+        )
+        cleanup.push_async_callback(run_archive_file_io, storage_path.unlink, missing_ok=True)
+        await run_archive_file_io(move_archive_file, source_path, storage_path)
+        artifact = await record_archive_artifact(
             db,
             source_id=source_id,
             snapshot_id=snapshot_id,
-            artifact_kind="archive_upload",
-            status="staged",
-            storage_path=str(storage_path),
-            metadata={
-                "filename": filename or "archive.zip",
-                "byte_size": int(byte_size),
-                "checksum": checksum,
-            },
+            filename=filename,
+            storage_path=storage_path,
+            byte_size=byte_size,
+            checksum=checksum,
         )
-    except (Exception, asyncio.CancelledError):
-        with contextlib.suppress(FileNotFoundError, OSError):
-            temp_storage_path.unlink()
-        with contextlib.suppress(FileNotFoundError, OSError):
-            storage_path.unlink()
-        raise
-    finally:
-        with contextlib.suppress(FileNotFoundError, OSError):
-            source_path.unlink()
-    return artifact
+        cleanup.pop_all()
+        return artifact
 
 
 def load_archive_artifact_bytes(artifact: dict[str, Any]) -> bytes:
