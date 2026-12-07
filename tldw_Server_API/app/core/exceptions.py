@@ -1439,6 +1439,10 @@ class RecipeGenerationConfigError(ValueError):
         super().__init__(self.message)
 
 
+class ManuscriptAnalysisUnavailable(RuntimeError):
+    """A provider could not supply a manuscript analysis response."""
+
+
 class WritingAnnotationReviewEnqueueError(RuntimeError):
     """Raised when a manuscript scene annotation review cannot be queued."""
 
