@@ -164,7 +164,7 @@ async def test_failed_attempt_window_survives_utc_midnight_sqlite(
 async def test_failed_attempt_subsecond_after_lockout_expiry_resets_window_sqlite(
     sqlite_rate_limits_repo: AuthnzRateLimitsRepo,
 ) -> None:
-    """A failed attempt <1s after lockout expiry resets the window to 1 instead of re-locking at 6."""
+    """A failed attempt 500 ms after the window's end starts a new window (count 1) instead of counting a sixth."""
     start = datetime(2026, 6, 15, 12, 0, 0, 100000, tzinfo=timezone.utc)
     for _ in range(5):
         last = await _fail_at(sqlite_rate_limits_repo, start)
