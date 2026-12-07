@@ -39,6 +39,7 @@ from tldw_Server_API.app.core.LLM_Calls.providers.openai_embeddings_adapter impo
     OpenAIEmbeddingsAdapter,
 )
 from tldw_Server_API.app.main import app
+from tldw_Server_API.tests.helpers.embeddings_fetch_fake import fetch_through
 
 pytestmark = pytest.mark.unit
 
@@ -2802,7 +2803,6 @@ def test_public_google_unsafe_model_is_bounded_before_dispatch_or_fallback(
     monkeypatch,
     orchestrator_enabled,
 ):
-    import tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter as google_module
     import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
     import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
     from tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter import (
@@ -2834,9 +2834,8 @@ def test_public_google_unsafe_model_is_bounded_before_dispatch_or_fallback(
     monkeypatch.setattr(emb_execution, "_resolve_embeddings_byok", fake_resolve)
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: FakeRegistry())
     monkeypatch.setattr(
-        google_module,
-        "create_client",
-        lambda **_kwargs: pytest.fail("unsafe model must not dispatch HTTP"),
+        "tldw_Server_API.app.core.http_client.fetch",
+        fetch_through(lambda **_kwargs: pytest.fail("unsafe model must not dispatch HTTP")),
     )
     legacy_fallback = AsyncMock(side_effect=AssertionError("unsafe model must not fall back"))
     monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", legacy_fallback)
@@ -3061,7 +3060,6 @@ def test_concurrent_public_keyless_local_and_keyed_remote_hf_stay_isolated(
     orchestrator_enabled,
 ):
     """The public adapter boundary keeps local and remote HF execution modes paired."""
-    import tldw_Server_API.app.core.LLM_Calls.providers.huggingface_embeddings_adapter as hf_mod
     import tldw_Server_API.app.core.Embeddings.request_execution as emb_execution
     import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
     import tldw_Server_API.app.core.Embeddings.engine_execution as emb_engine
@@ -3136,7 +3134,7 @@ def test_concurrent_public_keyless_local_and_keyed_remote_hf_stay_isolated(
     monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.embeddings_adapter_registry.get_embeddings_registry", lambda: FakeRegistry())
     monkeypatch.setattr(emb_runtime, "get_or_create_circuit_breaker", lambda _provider: FakeBreaker())
     monkeypatch.setattr(emb_engine, "submit_texts", fake_local_batcher)
-    monkeypatch.setattr(hf_mod, "create_client", lambda **_kwargs: FakeClient())
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.fetch", fetch_through(lambda **_kwargs: FakeClient()))
     monkeypatch.setattr(emb_runtime.embedding_cache, "get", AsyncMock(return_value=None))
     monkeypatch.setattr(emb_runtime.embedding_cache, "set", AsyncMock())
 
