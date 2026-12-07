@@ -29,6 +29,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, reso
 from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, reserved_output_file
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.exceptions import InvalidStoragePathError
+from tldw_Server_API.app.core.Utils.iso_datetime import utc_now_iso
 from tldw_Server_API.app.services.outputs_service import (
     _build_output_filename,
     _ingest_output_to_media_db,
@@ -60,6 +61,30 @@ _OUTPUTS_NONCRITICAL_EXCEPTIONS = (
     UnicodeDecodeError,
     ValueError,
 )
+
+
+def _audiobook_download_name(row) -> str | None:
+    """Get the presentation filename for a worker-owned audiobook output."""
+    if not str(getattr(row, "type", "")).startswith("audiobook_"):
+        return None
+    try:
+        metadata = json.loads(row.metadata_json or "{}")
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(metadata, dict):
+        return None
+    filename = metadata.get("download_filename")
+    original_title = metadata.get("original_title")
+    if not isinstance(original_title, str) or not isinstance(filename, str) or not filename:
+        return None
+    if not all(ch.isalnum() or ch in "_.-" for ch in filename) or filename in {".", ".."}:
+        return None
+    row_format = str(getattr(row, "format", "")).lstrip(".").lower()
+    if not row_format or PathlibPath(filename).suffix.lstrip(".").lower() != row_format:
+        return None
+    if row.title != original_title:
+        return f"{_sanitize_title_for_filename(row.title)}{PathlibPath(filename).suffix}"
+    return filename
 
 
 def _normalize_output_storage_path_for_user(
@@ -571,7 +596,7 @@ async def download_output(
     return FileResponse(
         str(path),
         media_type=mt,
-        filename=path.name,
+        filename=_audiobook_download_name(row) or path.name,
     )
 
 
@@ -626,7 +651,7 @@ async def download_output_by_name(
     return FileResponse(
         str(path),
         media_type=mt,
-        filename=path.name,
+        filename=_audiobook_download_name(row) or path.name,
     )
 
 
@@ -756,7 +781,10 @@ async def update_output(
     new_path: str | None = None
     new_title: str | None = None
     new_format: str | None = None
-    if payload.title and payload.title != row.title:
+    if payload.title and payload.title != row.title and _audiobook_download_name(row) is not None:
+        # Worker-owned storage stays attached to this artifact when its label changes.
+        new_title = payload.title
+    elif payload.title and payload.title != row.title:
         # Attempt to rename the file keeping timestamp suffix if present
         p = source_path
         ext = p.suffix
@@ -862,7 +890,7 @@ async def purge_outputs(
         error_status=500,
         invalid_detail="invalid user_id",
     )
-    now = datetime.utcnow().replace(microsecond=0).isoformat()
+    now = utc_now_iso()
     ids: set[int] = set()
     paths: dict[int, str] = {}
 

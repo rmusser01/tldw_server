@@ -121,8 +121,14 @@ def rag_result_from_unified_search_result(result: Any) -> RAGResult:
     if chunk_citations is None and isinstance(metadata, dict):
         chunk_citations = metadata.get("chunk_citations")
     if isinstance(chunk_citations, dict):
-        # Agentic sentence-level citations retain their envelope in metadata.
-        chunk_citations = chunk_citations.get("sentences", [])
+        # Agentic generation groups exact-match spans by answer sentence.
+        chunk_citations = [
+            citation
+            for sentence in chunk_citations.get("sentences", [])
+            if isinstance(sentence, dict)
+            for citation in sentence.get("citations", [])
+            if isinstance(citation, dict)
+        ]
 
     generated_answer = _result_field(result, "generated_answer", None)
     if generated_answer is None:

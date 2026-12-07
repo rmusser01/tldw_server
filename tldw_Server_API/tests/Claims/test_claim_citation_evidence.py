@@ -83,7 +83,7 @@ async def test_llm_refuting_excerpt_cannot_overwrite_or_cite_verified_claim():
     original_content = "Daily log. No repairs were started today. Instrument remained offline."
     refuting_excerpt = "No repairs were started today."
     doc = Document("observatory", original_content, {}, score=0.9)
-    claim = engine.Claim("c", "Staff restored the instrument.")
+    claim = engine.Claim("c", 'The daily log states "Instrument remained offline."')
     judgment = {
         "label": "refuted",
         "confidence": 0.6,

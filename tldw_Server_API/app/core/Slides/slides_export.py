@@ -54,6 +54,12 @@ from tldw_Server_API.app.core.Slides.slides_assets import (
     resolve_slide_asset,
 )
 from tldw_Server_API.app.core.Slides.slides_images import SlidesImageError, validate_images_payload
+from tldw_Server_API.app.core.Slides.visual_style_generation import (
+    compile_block_fallback,
+    slide_body_with_visuals,
+    stat_value_text,
+    visual_blocks,
+)
 from tldw_Server_API.app.core.Slides.visual_style_packs import render_pack_custom_css
 from tldw_Server_API.app.core.testing import is_truthy
 
@@ -534,100 +540,6 @@ def _normalize_text_block(text: str | None) -> str:
     return normalized.strip()
 
 
-def _extract_visual_blocks(slide: Any) -> list[dict[str, Any]]:
-    """Extract normalized visual block metadata from a slide payload."""
-
-    metadata = _get_slide_value(slide, "metadata", {}) or {}
-    if not isinstance(metadata, dict):
-        return []
-    blocks = metadata.get("visual_blocks")
-    if not isinstance(blocks, list):
-        return []
-    normalized: list[dict[str, Any]] = []
-    for block in blocks:
-        if isinstance(block, dict):
-            normalized.append(dict(block))
-    return normalized
-
-
-def _compile_visual_block_fallback(block: dict[str, Any]) -> list[str]:
-    """Compile a visual block into plain-text fallback lines for markdown exports."""
-
-    block_type = str(block.get("type") or "").strip()
-    if block_type == "timeline":
-        items = block.get("items")
-        if not isinstance(items, list):
-            return []
-        lines: list[str] = []
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            label = str(item.get("label") or item.get("date") or item.get("year") or "").strip()
-            title = str(item.get("title") or item.get("name") or "").strip()
-            description = str(item.get("description") or item.get("summary") or "").strip()
-            headline = ": ".join(part for part in (label, title) if part)
-            if not headline:
-                headline = "Timeline event"
-            line = f"- {headline}"
-            if description:
-                line += f" - {description}"
-            lines.append(line)
-        return lines
-    if block_type == "comparison_matrix":
-        rows = block.get("rows")
-        if not isinstance(rows, list):
-            return []
-        lines = []
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            label = str(row.get("label") or row.get("name") or row.get("topic") or "").strip()
-            values = row.get("values")
-            summary = str(row.get("summary") or row.get("description") or "").strip()
-            value_text = ", ".join(str(item) for item in values) if isinstance(values, list) else ""
-            details = summary or value_text
-            headline = label or "Comparison"
-            line = f"- {headline}"
-            if details:
-                line += f": {details}"
-            lines.append(line)
-        return lines
-    if block_type == "process_flow":
-        steps = block.get("steps")
-        if not isinstance(steps, list):
-            return []
-        lines = []
-        for index, step in enumerate(steps, start=1):
-            if not isinstance(step, dict):
-                continue
-            title = str(step.get("title") or step.get("name") or f"Step {index}").strip()
-            description = str(step.get("description") or step.get("summary") or "").strip()
-            line = f"{index}. {title}"
-            if description:
-                line += f" - {description}"
-            lines.append(line)
-        return lines
-    if block_type == "stat_group":
-        items = block.get("items")
-        if not isinstance(items, list):
-            return []
-        lines = []
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            label = str(item.get("label") or item.get("name") or "Metric").strip()
-            value = str(item.get("value") or item.get("stat") or "").strip()
-            context = str(item.get("context") or item.get("description") or "").strip()
-            line = f"- {label}"
-            if value:
-                line += f": {value}"
-            if context:
-                line += f" - {context}"
-            lines.append(line)
-        return lines
-    return []
-
-
 def _render_timeline_block(block: dict[str, Any]) -> str:
     """Render timeline metadata into HTML for Reveal exports."""
 
@@ -726,7 +638,7 @@ def _render_stat_group_block(block: dict[str, Any]) -> str:
         if not isinstance(item, dict):
             continue
         label = escape(str(item.get("label") or item.get("name") or "Metric").strip())
-        value = escape(str(item.get("value") or item.get("stat") or "").strip())
+        value = escape(stat_value_text(item))
         context = escape(str(item.get("context") or item.get("description") or "").strip())
         if not (label or value or context):
             continue
@@ -756,7 +668,6 @@ def _render_visual_blocks_html(blocks: list[dict[str, Any]]) -> tuple[str, bool,
     fallback_lines: list[str] = []
     rendered_count = 0
     for block in blocks:
-        fallback_lines.extend(_compile_visual_block_fallback(block))
         block_type = str(block.get("type") or "").strip()
         if block_type == "timeline":
             html = _render_timeline_block(block)
@@ -770,6 +681,7 @@ def _render_visual_blocks_html(blocks: list[dict[str, Any]]) -> tuple[str, bool,
             html = ""
         if html:
             rendered_html.append(html)
+            fallback_lines.extend(compile_block_fallback(block))
             rendered_count += 1
     return "\n".join(rendered_html), rendered_count == len(blocks) and bool(rendered_html), "\n".join(fallback_lines)
 
@@ -918,9 +830,9 @@ def _render_sections(
         content = _get_slide_value(slide, "content", "")
         notes = _get_slide_value(slide, "speaker_notes")
         images = _extract_images(slide, asset_resolver=asset_resolver)
-        visual_blocks = _extract_visual_blocks(slide)
+        blocks = visual_blocks(_get_slide_value(slide, "metadata", {}))
         images_html = _render_images_html(images)
-        visual_blocks_html, rendered_all_blocks, fallback_text = _render_visual_blocks_html(visual_blocks)
+        visual_blocks_html, rendered_all_blocks, fallback_text = _render_visual_blocks_html(blocks)
 
         title_html = f"<h2>{escape(str(title))}</h2>" if title else ""
         suppress_content = rendered_all_blocks and _content_is_structured_fallback(content, fallback_text)
@@ -1049,7 +961,9 @@ def export_presentation_markdown(
     for slide in _sorted_slides(slides):
         layout = str(_get_slide_value(slide, "layout", "content"))
         slide_title = _get_slide_value(slide, "title")
-        content = _get_slide_value(slide, "content", "")
+        content = slide_body_with_visuals(
+            str(_get_slide_value(slide, "content", "") or ""), visual_blocks(_get_slide_value(slide, "metadata", {}))
+        )
         notes = _get_slide_value(slide, "speaker_notes")
         images = _extract_images(slide, asset_resolver=asset_resolver)
         if layout in {"title", "section"} and slide_title:

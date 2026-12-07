@@ -1,15 +1,17 @@
 """FSRS review-stage scheduling helpers for flashcards."""
 
-import math
 import copy
 import json
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
-from typing import Any, Mapping
+from typing import Any
 
+from fsrs import Card, Rating, Scheduler, State
 from loguru import logger
 
 from tldw_Server_API.app.core.Flashcards.scheduler_sm2 import (
     format_interval_label,
+    fuzz_review_interval_days,
     parse_iso_datetime,
     to_iso_z,
 )
@@ -65,7 +67,7 @@ def normalize_fsrs_settings(raw: Mapping[str, Any] | str | None) -> dict[str, An
 
     settings["enable_fuzz"] = bool(settings.get("enable_fuzz"))
 
-    if settings["target_retention"] <= 0 or settings["target_retention"] >= 1:
+    if not 0 < settings["target_retention"] < 1:
         raise FsrsSettingsError("target_retention must be between 0 and 1")
     if settings["maximum_interval_days"] < 1:
         raise FsrsSettingsError("maximum_interval_days must be >= 1")
@@ -125,14 +127,17 @@ def _load_fsrs_state(card: Mapping[str, Any], now: datetime) -> dict[str, Any]:
         return bootstrap_fsrs_state(card, now=now)
 
     merged = bootstrap_fsrs_state(card, now=now)
-    for key in ("stability", "difficulty", "retrievability", "last_reviewed_at"):
-        if key in parsed and parsed[key] is not None:
-            merged[key] = parsed[key]
+    # Old state can be partial. Keep each usable field and bootstrap the rest.
+    for key, minimum, maximum in (("stability", 0.001, timedelta.max.days), ("difficulty", 1, 10)):
+        try:
+            value = float(parsed[key])
+        except (KeyError, ValueError, TypeError, OverflowError):
+            continue
+        if minimum <= value <= maximum:
+            merged[key] = value
+    if parse_iso_datetime(parsed.get("last_reviewed_at")):
+        merged["last_reviewed_at"] = parsed["last_reviewed_at"]
     return merged
-
-
-def _determine_interval_days(interval_days: int, repetitions: int) -> int:
-    return max(1, interval_days + min(4, max(2, 7 - repetitions)))
 
 
 def simulate_fsrs_review_transition(
@@ -142,85 +147,63 @@ def simulate_fsrs_review_transition(
     *,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    current_time = now or datetime.now(timezone.utc)
-    normalized_settings = normalize_fsrs_settings(settings)
+    """Apply the FSRS-6 review model to an existing review-queue card."""
+    current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    settings = normalize_fsrs_settings(settings)
     state = _load_fsrs_state(card, current_time)
+    last_review = parse_iso_datetime(state["last_reviewed_at"])
+    if last_review is None:
+        due = parse_iso_datetime(card.get("due_at")) or current_time
+        previous_interval = max(1, int(card.get("interval_days") or 1))
+        last_review = due - timedelta(days=min(previous_interval, due.toordinal() - 1))
 
-    interval_days = max(1, int(card.get("interval_days") or 1))
+    # At 1% retention even the model's minimum stability gives an interval
+    # beyond the datetime range. Lower targets have the same capped due date.
+    max_days = min(settings["maximum_interval_days"], datetime.max.toordinal() - current_time.toordinal())
+    scheduler = Scheduler(
+        desired_retention=max(0.01, settings["target_retention"]),
+        maximum_interval=max_days,
+        relearning_steps=(),
+        enable_fuzzing=False,
+    )
+    memory = Card(
+        card_id=0,  # The reference library's review log is discarded; the store owns identity and history.
+        state=State.Review,
+        stability=state["stability"],
+        difficulty=state["difficulty"],
+        last_review=last_review,
+        due=current_time,
+    )
+    grade = {0: Rating.Again, 2: Rating.Hard, 5: Rating.Easy}.get(rating, Rating.Good)
+    reviewed, _ = scheduler.review_card(memory, grade, review_datetime=current_time)
+    interval = (reviewed.due - current_time).days
+    if settings["enable_fuzz"] and interval >= 3:
+        interval = min(max_days, max(1, round(fuzz_review_interval_days(interval, card.get("uuid")))))
+    due_at = current_time + timedelta(days=interval)
+    reviewed_at = to_iso_z(current_time)
+    next_state = {
+        "fsrs_version": 6,
+        "stability": reviewed.stability,
+        "difficulty": reviewed.difficulty,
+        "retrievability": scheduler.get_card_retrievability(reviewed, current_datetime=due_at),
+        "last_reviewed_at": reviewed_at,
+    }
     repetitions = max(0, int(card.get("repetitions") or 0))
-    lapses = max(0, int(card.get("lapses") or 0))
-    ef = float(card.get("ef") or 2.5)
-
-    result = {
+    was_lapse = grade == Rating.Again
+    return {
         "queue_state": "review",
         "step_index": None,
         "suspended_reason": None,
-        "ef": ef,
-        "interval_days": interval_days,
-        "repetitions": repetitions,
-        "lapses": lapses,
-        "due_at": None,
-        "last_reviewed_at": to_iso_z(current_time),
-        "was_lapse": False,
-        "next_due_dt": None,
-        "scheduler_state_json": "{}",
+        "ef": float(card.get("ef") or 2.5),
+        "interval_days": interval,
+        "repetitions": max(0, repetitions - 1) if was_lapse else repetitions + 1,
+        "lapses": max(0, int(card.get("lapses") or 0)) + int(was_lapse),
+        "due_at": to_iso_z(due_at),
+        "last_reviewed_at": reviewed_at,
+        "was_lapse": was_lapse,
+        "next_due_dt": due_at,
+        "scheduler_state_json": json.dumps(next_state, sort_keys=True),
     }
-
-    if rating == 0:
-        next_interval = 1
-        next_state = {
-            "stability": round(max(1.0, float(state["stability"]) * 0.5), 4),
-            "difficulty": round(min(10.0, float(state["difficulty"]) + 0.35), 4),
-            "retrievability": 0.3,
-            "last_reviewed_at": result["last_reviewed_at"],
-        }
-        result["lapses"] = lapses + 1
-        result["repetitions"] = max(0, repetitions - 1)
-        result["was_lapse"] = True
-    elif rating == 2:
-        next_interval = min(
-            int(normalized_settings["maximum_interval_days"]),
-            interval_days + 1,
-        )
-        next_state = {
-            "stability": round(max(float(state["stability"]), next_interval * 0.95), 4),
-            "difficulty": round(max(1.0, float(state["difficulty"]) - 0.05), 4),
-            "retrievability": round(max(0.75, float(normalized_settings["target_retention"]) - 0.05), 4),
-            "last_reviewed_at": result["last_reviewed_at"],
-        }
-        result["repetitions"] = repetitions + 1
-    elif rating == 5:
-        good_interval = _determine_interval_days(interval_days, repetitions)
-        next_interval = min(
-            int(normalized_settings["maximum_interval_days"]),
-            int(math.ceil(good_interval * 1.5)),
-        )
-        next_state = {
-            "stability": round(max(float(state["stability"]), next_interval * 1.05), 4),
-            "difficulty": round(max(1.0, float(state["difficulty"]) - 0.2), 4),
-            "retrievability": round(min(0.99, float(normalized_settings["target_retention"]) + 0.05), 4),
-            "last_reviewed_at": result["last_reviewed_at"],
-        }
-        result["repetitions"] = repetitions + 1
-    else:
-        next_interval = min(
-            int(normalized_settings["maximum_interval_days"]),
-            _determine_interval_days(interval_days, repetitions),
-        )
-        next_state = {
-            "stability": round(max(float(state["stability"]), next_interval * float(normalized_settings["target_retention"])), 4),
-            "difficulty": round(max(1.0, float(state["difficulty"]) - 0.1), 4),
-            "retrievability": round(float(normalized_settings["target_retention"]), 4),
-            "last_reviewed_at": result["last_reviewed_at"],
-        }
-        result["repetitions"] = repetitions + 1
-
-    next_due_at = current_time + timedelta(days=next_interval)
-    result["interval_days"] = next_interval
-    result["due_at"] = to_iso_z(next_due_at)
-    result["next_due_dt"] = next_due_at
-    result["scheduler_state_json"] = json.dumps(next_state, sort_keys=True)
-    return result
 
 
 def build_fsrs_next_interval_previews(

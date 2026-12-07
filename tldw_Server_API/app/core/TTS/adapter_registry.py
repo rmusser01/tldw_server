@@ -635,6 +635,28 @@ class TTSAdapterRegistry:
             raise RuntimeError(f"{resolved_provider_key} adapter is not available")
         return adapter
 
+    async def _get_or_reload_adapter(self, provider_key: str) -> Optional[TTSAdapter]:
+        """Fetch an adapter from the base registry and reinitialize it when evicted."""
+        adapter = await self._base.get_adapter_async(provider_key)
+        if adapter is None or adapter.status != ProviderStatus.EVICTED:
+            return adapter
+        resource_manager = get_existing_resource_manager()
+        if resource_manager is not None and resource_manager.memory_monitor.is_memory_critical():
+            logger.warning(f"Skipping {provider_key} reload due to memory constraints")
+            return None
+        try:
+            reloaded = await adapter.ensure_initialized()
+        except _TTS_REGISTRY_ADAPTER_EXCEPTIONS as exc:
+            logger.error(
+                "Error reinitializing evicted {} adapter ({})",
+                provider_key,
+                _safe_exception_label(exc),
+            )
+            return adapter
+        if not reloaded:
+            logger.error(f"Failed to reinitialize evicted {provider_key} adapter")
+        return adapter
+
     async def get_adapter(self, provider: Union[TTSProvider, str]) -> Optional[TTSAdapter]:
         """
         Get an adapter instance for the specified provider.
@@ -669,7 +691,7 @@ class TTSAdapterRegistry:
         key = (provider_key, self._adapter_generations.get(provider_key, 0))
         in_flight = self._initializations.get(key)
         if in_flight is None:
-            task = asyncio.ensure_future(self._base.get_adapter_async(provider_key))
+            task = asyncio.ensure_future(self._get_or_reload_adapter(provider_key))
             in_flight = self._initializations[key] = (task, asyncio.get_running_loop().time())
             task.add_done_callback(lambda done: self._initialization_done(key, done))
         adapter = await asyncio.shield(in_flight[0])

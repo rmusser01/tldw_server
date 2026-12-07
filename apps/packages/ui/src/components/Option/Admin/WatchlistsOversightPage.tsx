@@ -33,12 +33,18 @@ import { formatAdminDateTime } from "./admin-format"
 
 type PrivacyState = "allowed" | "private_only" | null
 
+export interface WatchlistsOversightPageProps {
+  initialView?: "feeds" | "items" | "runs"
+}
+
 const extractDetail = (err: unknown): string => {
   const message = err instanceof Error ? err.message : String(err ?? "")
   return message
 }
 
-const WatchlistsOversightPage: React.FC = () => {
+const WatchlistsOversightPage: React.FC<WatchlistsOversightPageProps> = ({
+  initialView
+}) => {
   const { t } = useTranslation(["settings", "common"])
   const [adminGuard, setAdminGuard] = useState<"forbidden" | "notFound" | null>(null)
   const [users, setUsers] = useState<any[]>([])
@@ -312,16 +318,108 @@ const WatchlistsOversightPage: React.FC = () => {
     }
   ]
 
+  const feedsCard = (
+    <Card
+      key="feeds"
+      title={t("settings:adminWatchlistsOversight.feedsCardTitle", "Feeds")}
+      extra={showingOf(sources.length, sourceTotal)}
+      size="small"
+      style={{ marginBottom: 16 }}
+      data-testid="oversight-feeds-card"
+    >
+      <Table
+        dataSource={sources}
+        columns={sourceColumns}
+        rowKey="id"
+        loading={loading}
+        pagination={sources.length > 10 ? { pageSize: 10 } : false}
+        size="small"
+        locale={{
+          emptyText: t(
+            "settings:adminWatchlistsOversight.feedsEmpty",
+            "This user has no watchlist feeds."
+          )
+        }}
+      />
+    </Card>
+  )
+
+  const itemsCard = (
+    <Card
+      key="items"
+      title={t("settings:adminWatchlistsOversight.itemsCardTitle", "Latest collected items")}
+      extra={showingOf(items.length, counts?.all ?? null)}
+      size="small"
+      style={{ marginBottom: 16 }}
+      data-testid="oversight-items-card"
+    >
+      <Table
+        dataSource={items}
+        columns={itemColumns}
+        rowKey="id"
+        loading={loading}
+        pagination={items.length > 10 ? { pageSize: 10 } : false}
+        size="small"
+        locale={{
+          emptyText: t(
+            "settings:adminWatchlistsOversight.itemsEmpty",
+            "No collected items for this user yet."
+          )
+        }}
+      />
+    </Card>
+  )
+
+  const runsCard = (
+    <Card
+      key="runs"
+      title={t("settings:adminWatchlistsOversight.runsCardTitle", "Recent runs")}
+      extra={showingOf(runs.length, runTotal)}
+      size="small"
+      style={{ marginBottom: 16 }}
+      data-testid="oversight-runs-card"
+    >
+      <Table
+        dataSource={runs}
+        columns={runColumns}
+        rowKey="id"
+        loading={loading}
+        pagination={false}
+        size="small"
+        locale={{
+          emptyText: t(
+            "settings:adminWatchlistsOversight.runsEmpty",
+            "No scrape runs recorded for this user."
+          )
+        }}
+      />
+    </Card>
+  )
+
+  const orderedCards =
+    initialView === "runs"
+      ? [runsCard, feedsCard, itemsCard]
+      : initialView === "items"
+        ? [itemsCard, feedsCard, runsCard]
+        : [feedsCard, itemsCard, runsCard]
+
   return (
-    <div style={{ padding: "24px", maxWidth: 1200 }}>
+    <div style={{ padding: "24px", maxWidth: 1200 }} data-initial-view={initialView || "feeds"}>
       <h1 style={{ marginBottom: 4, fontSize: "1.5rem", fontWeight: 600 }}>
-        {t("settings:adminWatchlistsOversight.title", "Watchlists Oversight")}
+        {initialView === "runs"
+          ? t("settings:adminWatchlistsOversight.runsTitle", "Watchlists Runs Oversight")
+          : t("settings:adminWatchlistsOversight.title", "Watchlists Oversight")}
       </h1>
       <p style={{ marginBottom: 16, color: "var(--color-text-secondary, #888)" }}>
-        {t(
-          "settings:adminWatchlistsOversight.description",
-          "Read-only fleet view of any user's watchlist feeds, collected items, and run health. Users manage their own watchlists on the Watchlists page."
-        )}
+        {initialView === "runs"
+          ? t(
+              "settings:adminWatchlistsOversight.runsDescription",
+              "Read-only fleet view of any user's watchlist run history, feeds, and collected items. Users manage their own watchlists on the Watchlists page."
+            )
+          : t(
+              "settings:adminWatchlistsOversight.description",
+              "Read-only fleet view of any user's watchlist feeds, collected items, and run health. Users manage their own watchlists on the Watchlists page."
+            )}
       </p>
 
       {usersError && (
@@ -414,70 +512,7 @@ const WatchlistsOversightPage: React.FC = () => {
             </Space>
           </Card>
 
-          <Card
-            title={t("settings:adminWatchlistsOversight.feedsCardTitle", "Feeds")}
-            extra={showingOf(sources.length, sourceTotal)}
-            size="small"
-            style={{ marginBottom: 16 }}
-          >
-            <Table
-              dataSource={sources}
-              columns={sourceColumns}
-              rowKey="id"
-              loading={loading}
-              pagination={sources.length > 10 ? { pageSize: 10 } : false}
-              size="small"
-              locale={{
-                emptyText: t(
-                  "settings:adminWatchlistsOversight.feedsEmpty",
-                  "This user has no watchlist feeds."
-                )
-              }}
-            />
-          </Card>
-
-          <Card
-            title={t("settings:adminWatchlistsOversight.itemsCardTitle", "Latest collected items")}
-            extra={showingOf(items.length, counts?.all ?? null)}
-            size="small"
-            style={{ marginBottom: 16 }}
-          >
-            <Table
-              dataSource={items}
-              columns={itemColumns}
-              rowKey="id"
-              loading={loading}
-              pagination={items.length > 10 ? { pageSize: 10 } : false}
-              size="small"
-              locale={{
-                emptyText: t(
-                  "settings:adminWatchlistsOversight.itemsEmpty",
-                  "No collected items for this user yet."
-                )
-              }}
-            />
-          </Card>
-
-          <Card
-            title={t("settings:adminWatchlistsOversight.runsCardTitle", "Recent runs")}
-            extra={showingOf(runs.length, runTotal)}
-            size="small"
-          >
-            <Table
-              dataSource={runs}
-              columns={runColumns}
-              rowKey="id"
-              loading={loading}
-              pagination={false}
-              size="small"
-              locale={{
-                emptyText: t(
-                  "settings:adminWatchlistsOversight.runsEmpty",
-                  "No scrape runs recorded for this user."
-                )
-              }}
-            />
-          </Card>
+          {orderedCards}
         </>
       )}
     </div>

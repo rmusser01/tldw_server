@@ -331,7 +331,7 @@ async def reprocess_media_item(
         user_id = str(raw_user_id)
         if payload.force_regenerate_embeddings:
             try:
-                _delete_embeddings_for_media(media_id, user_id)
+                await asyncio.to_thread(_delete_embeddings_for_media, media_id, user_id)
             except Exception:
                 logger.warning("Failed to delete embeddings before regeneration")
 
