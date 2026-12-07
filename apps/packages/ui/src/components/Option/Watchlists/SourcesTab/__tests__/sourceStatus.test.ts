@@ -61,10 +61,14 @@ describe("getSourceStatusVisual", () => {
   it.each([
     ["paused:404", "Paused: Not found (404)"],
     ["paused", "Paused after errors"]
-  ])("says why a feed was paused: %s", (status, label) => {
+  ])("says why a feed was paused only when inactive: %s", (status, label) => {
     const visual = { color: "gold", label, iconToken: "attention" }
     expect(getSourceStatusVisual(status, false)).toEqual(visual)
-    expect(getSourceStatusVisual(status, true)).toEqual(visual)
+    expect(getSourceStatusVisual(status, true)).toEqual({
+      color: "blue",
+      label: "Pending",
+      iconToken: "activity"
+    })
   })
 
   it("translates labels and keeps the code as a variable", () => {
