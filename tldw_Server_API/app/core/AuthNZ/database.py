@@ -8,9 +8,12 @@ import asyncio
 import os
 import re
 import sqlite3
+import sys
 import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urlencode, urlparse
@@ -99,6 +102,32 @@ _AUTHNZ_TRANSACTION_PASSTHROUGH_EXCEPTIONS = (
 )
 
 _AUTHNZ_TRANSACTION_BOUNDARY_EXCEPTIONS = (DatabaseConcurrencyConflict, TransactionCleanupAfterCommitError)
+
+
+@dataclass(slots=True)
+class _SQLiteWriteHolder:
+    """The SQLite write transaction the current task holds (TASK-15682). ``live`` ends with it."""
+
+    task: asyncio.Task | None
+    connection: aiosqlite.Connection
+    db_path: str | None
+    live: bool = True
+
+
+# A ContextVar: a task spawned inside the transaction copies it, but is told apart by its task.
+_HOLDER: ContextVar[_SQLiteWriteHolder | None] = ContextVar("authnz_sqlite_write_holder", default=None)
+
+
+def _pool_transaction_caller() -> str:
+    """``path:line function`` of the code that entered ``DatabasePool.transaction()``, for a log line."""
+    frame = sys._getframe(1)
+    while frame is not None and frame.f_code.co_qualname != "DatabasePool.transaction":
+        frame = frame.f_back
+    while frame is not None and frame.f_globals.get("__name__") in (__name__, "contextlib"):
+        frame = frame.f_back
+    if frame is None:
+        return "unknown"
+    return f"{frame.f_code.co_filename}:{frame.f_lineno} {frame.f_code.co_qualname}"
 
 OPENAI_CREDENTIAL_LOCK_POOL_MAX_SIZE = 4
 _POSTGRES_CONCURRENCY_SQLSTATES = frozenset({"40P01", "40001"})
@@ -1429,10 +1458,28 @@ class DatabasePool:
                 raise TransactionError("PostgreSQL transaction", reason) from None
             raise primary_failure from None
 
+        outer = _HOLDER.get()
+        if (
+            not read_only
+            and outer is not None
+            and outer.live
+            and outer.task is asyncio.current_task()
+            and outer.db_path == self.db_path
+            and outer.connection.in_transaction
+        ):
+            # This task holds the file's write lock and would wait on itself until the busy timeout: fail at once
+            # (TASK-15682). Before the try: no connection is open yet.
+            logger.error(
+                "SQLite second write transaction refused: this task already holds one on the same database; "
+                "caller={}",
+                _pool_transaction_caller(),
+            )
+            raise DatabaseLockError()
         conn = None
         failure: BaseException | None = None
         failure_operation = "transaction"
         transaction_started = False
+        token = holder = None
         try:
             conn = await aiosqlite.connect(self.db_path, uri=self._sqlite_uri)
             await configure_sqlite_connection_async(conn)
@@ -1442,6 +1489,8 @@ class DatabasePool:
                 await conn.execute("BEGIN")
             else:
                 await conn.execute("BEGIN IMMEDIATE")
+                holder = _SQLiteWriteHolder(asyncio.current_task(), conn, self.db_path)
+                token = _HOLDER.set(holder)
             transaction_started = True
 
             yield _GuardedSQLiteConnection(conn)
@@ -1484,6 +1533,9 @@ class DatabasePool:
                             operation="close",
                             error_type=type(cleanup_exc).__name__,
                         ).error("SQLite transaction cleanup failed")
+            if token is not None:
+                holder.live = False
+                _HOLDER.reset(token)
 
         if failure is None:
             return
