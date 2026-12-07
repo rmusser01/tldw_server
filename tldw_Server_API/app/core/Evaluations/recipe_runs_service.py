@@ -273,6 +273,11 @@ class RecipeRunsService:
             "dataset_content_hash": validation["dataset_content_hash"],
             "run_config": normalized_run_config,
         }
+        if recipe_id == "rag_answer_quality" and any(
+            candidate["generation_config"] for candidate in normalized_run_config["candidates"]
+        ):
+            # Earlier workers ignored candidate settings, even when they were hashed.
+            payload["candidate_generation_version"] = 1
         review_sample = validation.get("review_sample") or {}
         if "judgments" in review_sample:
             payload["review_sample"] = review_sample
@@ -337,6 +342,19 @@ class RecipeRunsService:
 
         if not force_rerun:
             reusable = self._get_reusable_completed_run(reuse_hash)
+            if reusable is None and recipe_id == "rag_answer_quality" and not any(
+                candidate["generation_config"] for candidate in normalized_run_config["candidates"]
+            ):
+                # Before candidate identities were canonical, reuse keys hashed the submitted shape.
+                historical = {
+                    **normalized_run_config,
+                    "candidates": self._legacy_rag_candidates(run_config["candidates"]),
+                }
+                legacy_hash = self.build_reuse_hash(
+                    recipe_id, run_config=run_config, normalized_run_config=historical, validation=validation,
+                )
+                if legacy_hash != reuse_hash:
+                    reusable = self._get_reusable_completed_run(legacy_hash)
             if reusable is not None:
                 self._record_reuse_mapping(reusable.run_id, reuse_hash)
                 return self.get_run(reusable.run_id)
@@ -556,12 +574,7 @@ class RecipeRunsService:
         recipe = self.recipe_registry.get_recipe(recipe_id)
         normalizer = getattr(recipe, "normalize_run_config", None)
         if callable(normalizer):
-            normalized = dict(normalizer(run_config))
-            if recipe_id == "rag_answer_quality":
-                normalized["candidates"] = self._normalize_rag_answer_quality_candidates(
-                    run_config.get("candidates")
-                )
-            return normalized
+            return dict(normalizer(run_config))
 
         candidate_model_ids = run_config.get("candidate_model_ids") or []
         if not isinstance(candidate_model_ids, list) or not candidate_model_ids:
@@ -609,27 +622,16 @@ class RecipeRunsService:
             "execution_policy": self._normalize_mapping(run_config.get("execution_policy")),
         }
 
-    def _normalize_rag_answer_quality_candidates(self, value: Any) -> list[dict[str, Any]]:
-        if not isinstance(value, list):
-            return []
-        normalized_candidates: list[dict[str, Any]] = []
-        for candidate in value:
-            if not isinstance(candidate, dict):
-                continue
-            normalized_candidates.append(
-                {
-                    "candidate_id": candidate.get("candidate_id"),
-                    "provider": candidate.get("provider"),
-                    "model": candidate.get("model"),
-                    "generation_model": candidate.get("generation_model"),
-                    "prompt_variant": candidate.get("prompt_variant"),
-                    "formatting_citation_mode": candidate.get("formatting_citation_mode"),
-                    "is_local": candidate.get("is_local"),
-                    "cost_usd": candidate.get("cost_usd"),
-                    "generation_config": self._normalize_mapping(candidate.get("generation_config")),
-                }
-            )
-        return normalized_candidates
+    def _legacy_rag_candidates(self, value: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Reconstruct the pre-canonicalization reuse key for a validated request."""
+        fields = (
+            "candidate_id", "provider", "model", "generation_model", "prompt_variant",
+            "formatting_citation_mode", "is_local", "cost_usd",
+        )
+        return [
+            {**{field: candidate.get(field) for field in fields}, "generation_config": {}}
+            for candidate in value
+        ]
 
     def _normalize_mapping(self, value: Any) -> dict[str, Any]:
         if value is None:
