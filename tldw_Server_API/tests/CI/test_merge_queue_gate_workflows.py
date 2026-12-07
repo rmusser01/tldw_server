@@ -14,6 +14,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from fnmatch import fnmatchcase
 from itertools import product
 from pathlib import Path
@@ -514,6 +515,8 @@ def test_required_auth_teardown_rejects_missing_execution(tmp_path, report, pyte
         ["bash", "-c", fake_pytest + step["run"]],
         env={
             **os.environ,
+            # The step calls `python`, which a runner provides; a local run may only have python3.
+            "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ.get('PATH', '')}",
             "RUNNER_TEMP": str(tmp_path),
             "CASE_REPORT": report,
             "PYTEST_EXIT": pytest_exit,

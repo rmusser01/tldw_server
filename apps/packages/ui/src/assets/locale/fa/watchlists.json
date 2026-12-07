@@ -1092,7 +1092,8 @@
     "totalItems": "{{total}} هشدار",
     "validation": {
       "required": "نام و الگوی تطبیق الزامی است",
-      "saveFailed": "ذخیرهٔ قاعدهٔ هشدار محتوا ناموفق بود"
+      "saveFailed": "ذخیرهٔ قاعدهٔ هشدار محتوا ناموفق بود",
+      "invalidRegex": "Invalid regular expression: {{reason}}"
     },
     "form": {
       "name": "نام قاعده",
@@ -1101,7 +1102,13 @@
       "severity": "شدت",
       "pattern": "الگوی تطبیق",
       "sourceTags": "برچسب‌های خوراک",
-      "sourceTagsPlaceholder": "مثلاً advisory, cti"
+      "sourceTagsPlaceholder": "مثلاً advisory, cti",
+      "namePlaceholder": "e.g., Critical CVE Watcher",
+      "testSampleLabel": "Test pattern against sample text",
+      "testSamplePlaceholder": "Paste a sample headline or snippet to preview matches...",
+      "invalidRegexBadge": "Invalid regex",
+      "sampleMatched": "Matches: {{match}}",
+      "sampleNoMatch": "No match"
     },
     "filters": {
       "status": "وضعیت هشدار",
@@ -1111,12 +1118,23 @@
       "allRules": "همهٔ قواعد",
       "allSeverity": "همهٔ سطوح شدت",
       "feed": "خوراک",
-      "allFeeds": "همهٔ خوراک‌ها"
+      "allFeeds": "همهٔ خوراک‌ها",
+      "searchRules": "Search rules",
+      "ruleSeverity": "Filter rules by severity",
+      "ruleKind": "Filter rules by kind",
+      "allKinds": "All kinds",
+      "ruleState": "Filter rules by state",
+      "allStates": "All states"
     },
     "actions": {
       "markRead": "علامت خوانده‌شده",
       "markUnread": "علامت خوانده‌نشده",
-      "dismiss": "کنار گذاشتن"
+      "dismiss": "کنار گذاشتن",
+      "markAllRead": "Mark all read",
+      "markSelectedRead": "Mark selected read",
+      "dismissSelected": "Dismiss selected",
+      "enableSelected": "Enable selected",
+      "disableSelected": "Disable selected"
     },
     "ids": {
       "item": "مورد #{{id}}",
@@ -1125,7 +1143,74 @@
     },
     "emptyInboxNoRules": "وقتی به‌روزرسانی‌ای با یکی از قواعد شما مطابقت داشته باشد، هشدارها اینجا نمایش داده می‌شوند.",
     "totalItems_one": "{{total}} هشدار",
-    "totalItems_other": "{{total}} هشدار"
+    "totalItems_other": "{{total}} هشدار",
+    "ruleKinds": {
+      "keyword": "Keyword",
+      "descriptor": "Descriptor",
+      "classification": "Classification",
+      "entity": "Entity",
+      "ioc": "IOC",
+      "cve": "CVE",
+      "regex": "Regex"
+    },
+    "ruleGuidance": {
+      "keywordPlaceholder": "e.g., supply chain compromise",
+      "keywordHelper": "Matches plain text words or phrases in the update title, summary, or body.",
+      "descriptorPlaceholder": "e.g., active exploitation",
+      "descriptorHelper": "Matches descriptive threat or event phrases extracted from articles.",
+      "classificationPlaceholder": "e.g., ransomware, zero-day",
+      "classificationHelper": "Matches article classification or category labels.",
+      "entityPlaceholder": "e.g., OpenSSL, APT29",
+      "entityHelper": "Matches named organizations, products, threat actors, or people.",
+      "iocPlaceholder": "e.g., 198.51.100.42 or evil.example",
+      "iocHelper": "Matches indicators of compromise such as IPs, domains, hashes, or URLs.",
+      "cvePlaceholder": "e.g., CVE-2026-12345",
+      "cveHelper": "Matches CVE vulnerability identifiers (exact or prefix match).",
+      "regexPlaceholder": "e.g., CVE-202[56]-\\\\d{4,}",
+      "regexHelper": "Matches using a regular expression (always uses regex match mode)."
+    },
+    "matchModes": {
+      "contains": "Contains",
+      "exact": "Exact",
+      "regex": "Regex"
+    },
+    "severities": {
+      "info": "Info",
+      "low": "Low",
+      "medium": "Medium",
+      "high": "High",
+      "critical": "Critical"
+    },
+    "statuses": {
+      "unread": "Unread",
+      "read": "Read",
+      "dismissed": "Dismissed",
+      "all": "All"
+    },
+    "bulkEnableSuccess": "Enabled {{count}} rules.",
+    "bulkDisableSuccess": "Disabled {{count}} rules.",
+    "bulkDismissSuccess": "Dismissed {{count}} alerts.",
+    "bulkMarkReadSuccess": "Marked {{count}} alerts as read.",
+    "subViewAria": "Alerts views",
+    "subViews": {
+      "inbox": "Alert inbox",
+      "rules": "Alert rules ({{count}})",
+      "topics": "Tracked topics"
+    },
+    "filteredByItem": "Filtered by Item #{{id}}",
+    "clearItemFilter": "Clear item filter",
+    "filteredByRule": "Filtered by Rule #{{id}}",
+    "clearRuleFilter": "Clear rule filter",
+    "bulkSelectedCount": "{{count}} selected",
+    "selectPage": "Select page",
+    "selectAlertAria": "Select alert: {{title}}",
+    "enabled": "Enabled",
+    "selectAllRules": "Select rules",
+    "emptyFilteredRules": "No rules match these filters.",
+    "selectRuleAria": "Select rule {{name}}",
+    "toggleRuleAria": "Toggle rule {{name}}",
+    "editRuleAria": "Edit rule {{name}}",
+    "deleteRuleAria": "Delete rule {{name}}"
   },
   "healthBar": {
     "toggleLabel": "نمایش/پنهان کردن نوار وضعیت",
@@ -1204,6 +1289,9 @@
         "label": "پیگیری ادعاها",
         "title": "پیگیری ادعاهای تکراری در منابع مختلف",
         "description": "در خوشه‌های ادعا مشترک شوید تا بدون برچسب‌گذاری دستی ببینید یک ادعا چگونه در خوراک‌های مختلف تحول می‌یابد."
+      },
+      "clusters": {
+        "description": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
       }
     }
   },
@@ -2226,13 +2314,17 @@
       "filtered": "پالایش‌شده",
       "error": "فقط خلاصه",
       "label": "متن گردآوری‌شده",
-      "summary": "خلاصه"
+      "summary": "خلاصه",
+      "duplicate": "Duplicate",
+      "ignored": "Ignored",
+      "duplicates": "Duplicates"
     },
     "sort": {
       "label": "مرتب‌سازی",
       "newest": "جدیدترین در ابتدا",
       "oldest": "قدیمی‌ترین در ابتدا",
-      "unreadFirst": "خوانده‌نشده‌ها در ابتدا"
+      "unreadFirst": "خوانده‌نشده‌ها در ابتدا",
+      "alertSeverity": "Alert severity"
     },
     "empty": "به‌روزرسانی‌ای یافت نشد",
     "unknownSource": "خوراک نامشخص",
@@ -2317,7 +2409,15 @@
       },
       "confirmDescriptionScoped_one": "دامنه: {{scope}}. {{count}} به‌روزرسانی خوانده‌شده علامت می‌خورد.",
       "chatSelected": "گفت‌وگو دربارهٔ موارد انتخاب‌شده ({{count}})",
-      "watchlistRequired": "ابتدا یک فهرست پایش انتخاب کنید."
+      "watchlistRequired": "ابتدا یک فهرست پایش انتخاب کنید.",
+      "completedUnreadScoped": "Marked {{count}} {{scope}} as unread.",
+      "undone": "Action undone.",
+      "undoError": "Failed to undo batch update.",
+      "noSelectedUnread": "Select one or more read items to mark unread.",
+      "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
+      "queuedSelected": "Queued {{count}} selected updates for briefing.",
+      "markSelectedUnread": "Mark selected unread",
+      "queueSelected": "Queue for briefing"
     },
     "savedViews": {
       "label": "نماهای ذخیره‌شده",
@@ -2364,7 +2464,14 @@
       "openOriginal": "باز کردن به‌روزرسانی انتخاب‌شده در زبانهٔ جدید.",
       "refresh": "تازه‌سازی خوراک‌ها، به‌روزرسانی‌ها و شمارش‌های هوشمند.",
       "newFlow": "شروع خوراک جدید با باز کردن «افزودن خوراک».",
-      "help": "باز کردن همین پنل راهنمای میان‌برها."
+      "help": "باز کردن همین پنل راهنمای میان‌برها.",
+      "toggleQueue": "Star or toggle briefing queue for the selected update.",
+      "chat": "Open Chat about the selected update.",
+      "focusSearch": "Focus the updates search box.",
+      "toggleSelect": "Toggle checkbox selection for the selected update.",
+      "markPageRead": "Mark all visible updates on this page as read.",
+      "readerHelpHint": "Reader keyboard shortcuts",
+      "readerHintStrip": "Shortcuts: j/k navigate, m toggles read, s stars/queues, c chats, / searches, o opens original."
     },
     "live": {
       "selectionChanged": "{{title}} از {{source}} انتخاب شد ({{state}}).",
@@ -2390,7 +2497,9 @@
       "group": "گروه‌بندی بر اساس خبر",
       "error": "گروه‌بندی خبرها ممکن نشد. همهٔ به‌روزرسانی‌ها نمایش داده می‌شوند.",
       "none": "هیچ خبری در این صفحه در بیش از یک خوراک نیست.",
-      "heading": "همین خبر در {{count}} خوراک"
+      "heading": "همین خبر در {{count}} خوراک",
+      "articleCount": "{{count}} articles",
+      "markStoryRead": "Mark story read"
     },
     "articleListAria": "فهرست به‌روزرسانی‌ها",
     "articleListRegionAria": "فهرست به‌روزرسانی‌ها و کنترل‌های اولویت‌بندی",
@@ -2405,7 +2514,24 @@
     "feedFiltersRegionAria": "پالایه‌های خوراک",
     "feedListAria": "فهرست خوراک‌ها",
     "readerRegionAria": "خوانندهٔ به‌روزرسانی",
-    "sourceCapHint": "فقط {{limit}} خوراک نخست نمایش داده می‌شود. برای محدود کردن فهرست، از پالایه‌های زبانهٔ خوراک‌ها استفاده کنید."
+    "sourceCapHint": "فقط {{limit}} خوراک نخست نمایش داده می‌شود. برای محدود کردن فهرست، از پالایه‌های زبانهٔ خوراک‌ها استفاده کنید.",
+    "savedToReadingList": "Saved to Reading List.",
+    "openCollections": "Open Collections",
+    "saveToReadingListError": "Failed to save to Reading List.",
+    "unstarItem": "Remove star / briefing queue (s)",
+    "starItem": "Star / queue for briefing (s)",
+    "starred": "Starred",
+    "star": "Star",
+    "saveToReadingListHint": "Save to Reading List",
+    "savedToReadingListButton": "Saved",
+    "saveToReadingList": "Save to Reading List",
+    "operatorLinks": "Monitor, run & report links",
+    "groups": "Groups",
+    "allGroups": "All groups",
+    "showPipelineFilters": "Show pipeline filters",
+    "bulkToolsToggle": "Bulk actions",
+    "previousUpdate": "Previous update",
+    "nextUpdate": "Next update"
   },
   "reports": {
     "builder": {
@@ -2440,7 +2566,13 @@
       "sourceCount_one": "{{count}} منبع",
       "sourceCount_other": "{{count}} منبع",
       "excludedCount_one": "{{count}} به‌روزرسانی خارج از صف",
-      "excludedCount_other": "{{count}} به‌روزرسانی خارج از صف"
+      "excludedCount_other": "{{count}} به‌روزرسانی خارج از صف",
+      "queueLoadError": "Could not load queued updates for this run.",
+      "requireReviewed": "Require read updates",
+      "allowWeakEvidence": "Allow weak evidence",
+      "queueErrorTitle": "Failed to load queued updates",
+      "selectedOfTotal": "{{selected}} of {{total}} selected",
+      "queueUnavailable": "Queued updates unavailable"
     },
     "presets": {
       "cti": "گزارش CTI / OSINT",
@@ -2488,7 +2620,9 @@
         "alerts": "شواهد هشدار",
         "state": "وضعیت خواندن و صف",
         "link": "پیوند"
-      }
+      },
+      "errorFallback": "Evidence snapshot could not be loaded.",
+      "openInUpdates": "Open in Updates"
     }
   },
   "outputs": {
@@ -2532,7 +2666,8 @@
       "partial": "جزئی",
       "pending": "در انتظار",
       "sent": "ارسال‌شده",
-      "stored": "ذخیره‌شده"
+      "stored": "ذخیره‌شده",
+      "issues": "Issues"
     },
     "audioStatus": {
       "completed": "کامل‌شده",
@@ -2608,7 +2743,19 @@
     "totalItems_other": "{{total}} گزارش",
     "deliveryIssuesBannerTitle_one": "در {{count}} گزارش مشکل تحویل یافت شد.",
     "deliveryIssuesBannerTitle_other": "در {{count}} گزارش مشکل تحویل یافت شد.",
-    "chatAbout": "گفت‌وگو دربارهٔ این"
+    "chatAbout": "گفت‌وگو دربارهٔ این",
+    "chatLargeContentTitle": "Large report context",
+    "chatLargeContentDescription": "This report contains {{characters}} characters, which may exceed your model context window. Continue to Chat?",
+    "chatContinue": "Continue to Chat",
+    "stageRetryQueued": "Retry started for {{stage}}.",
+    "stageRetryError": "Failed to retry stage.",
+    "diagnosticsLabel": "Diagnostics",
+    "chatbookPath": "Chatbook",
+    "stageRecoveryLabel": "Stage recovery",
+    "retryDeliveryAdapter": "Retry {{adapter}} delivery",
+    "pageIndicator": "Page {{page}} of {{total}}",
+    "deliveryIssuesShowIssues": "Show issues",
+    "deliveryIssuesOpenActivity": "Open Activity"
   },
   "templates": {
     "title": "الگوها",
@@ -2678,7 +2825,8 @@
       "description": "توضیح",
       "format": "قالب",
       "updated": "به‌روزرسانی",
-      "actions": "کنش‌ها"
+      "actions": "کنش‌ها",
+      "usedBy": "Used by monitors"
     },
     "fields": {
       "name": "نام الگو",
@@ -2711,7 +2859,10 @@
       "renderWarningsTitle": "اخطارهای نمایش",
       "renderErrorTitle": "پیش‌نمایش زنده ناموفق بود",
       "renderErrorHint": "نحو الگو را بررسی کنید یا اجرای دیگری انتخاب کنید، سپس پیش‌نمایش زنده را دوباره امتحان کنید.",
-      "liveEmpty": "هنوز محتوای پیش‌نمایشی نیست. الگو پس از اندکی تأخیر نمایش داده می‌شود."
+      "liveEmpty": "هنوز محتوای پیش‌نمایشی نیست. الگو پس از اندکی تأخیر نمایش داده می‌شود.",
+      "sampleDataOption": "Sample briefing data (built-in)",
+      "sampleNote": "Live preview is rendering locally with built-in sample briefing data.",
+      "useSampleData": "Preview with sample data"
     },
     "docs": {
       "tab": "متغیرها",
@@ -2781,8 +2932,66 @@
     "versionLoaded": "نسخهٔ {{version}} الگو بارگیری شد",
     "versionTools": "ابزارهای نسخه",
     "visual": {
-      "tab": "دیداری"
-    }
+      "tab": "دیداری",
+      "generateFailed": "Section generation failed",
+      "title": "Visual block composer",
+      "addBlock": "Add {{label}}",
+      "addRawCode": "Add Raw Code",
+      "sectionGeneration": "Manual section generation",
+      "selectRunPlaceholder": "Select run for section generation",
+      "emptyTitle": "No visual blocks yet",
+      "emptyDescription": "Add blocks above to start building this template.",
+      "generateSection": "Generate section",
+      "disabled": "Disabled",
+      "toggleBlock": "Enable {{label}} block",
+      "moveUp": "Move {{label}} up",
+      "moveDown": "Move {{label}} down",
+      "removeBlockAria": "Remove {{label}} block",
+      "promptPlaceholder": "Inline prompt for this section",
+      "stylePlaceholder": "Style hint",
+      "length": {
+        "short": "Short",
+        "medium": "Medium",
+        "long": "Long"
+      },
+      "sourcePlaceholder": "Block content/Jinja source",
+      "generateDisabledHint": "Select a completed run above to generate this section with AI."
+    },
+    "flowCheck": {
+      "title": "Final flow-check",
+      "suggestOnly": "Suggest only",
+      "autoApply": "Auto apply",
+      "issuesTitle": "Flow issues",
+      "diffAria": "Template flow-check diff",
+      "noDiffTitle": "No diff available yet",
+      "noDiffDescription": "Run flow-check to generate suggestions.",
+      "accept": "Accept",
+      "reject": "Reject",
+      "revert": "Revert",
+      "sampleEmptySections": "Add at least one section to run flow-check against sample data.",
+      "run": "Run flow-check"
+    },
+    "hideReferencePanel": "Hide variables & snippets",
+    "showReferencePanel": "Show variables & snippets",
+    "formatLockedHint": "Format is locked after creation to keep template keys consistent.",
+    "snippets": {
+      "searchPlaceholder": "Search snippets…",
+      "empty": "No matching snippets found."
+    },
+    "insert": "Insert",
+    "variables": {
+      "searchPlaceholder": "Search variables…",
+      "empty": "No matching variables found."
+    },
+    "assignedSuccess": "Assigned {{template}} to {{monitor}}.",
+    "assignError": "Failed to assign template to monitor.",
+    "unused": "Unused",
+    "usedByMore": "+{{count}} more",
+    "assignToMonitor": "Assign to monitor",
+    "assignModalTitle": "Assign template to monitor",
+    "assignAction": "Assign",
+    "assignModalDescription": "Choose a monitor to use \\",
+    "assignMonitorPlaceholder": "Select a monitor"
   },
   "settings": {
     "title": "تنظیمات",
@@ -2821,9 +3030,12 @@
         "cluster": "موضوع",
         "members": "گزاره‌ها",
         "updated": "به‌روزرسانی",
-        "subscribed": "گنجانده‌شده"
-      }
-    }
+        "subscribed": "گنجانده‌شده",
+        "topic": "Tracked topic"
+      },
+      "trackedTopicsTitle": "Tracked topics"
+    },
+    "notificationsLink": "Notification preferences"
   },
   "documentTitle": "{{name}} | فهرست‌های پایش",
   "subViews": {

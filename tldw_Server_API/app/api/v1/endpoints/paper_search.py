@@ -76,15 +76,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
 from tldw_Server_API.app.core.http_client import (
     RetryPolicy as _RetryPolicy,
 )
-from tldw_Server_API.app.core.http_client import (
-    adownload as _http_adownload,
-)
-from tldw_Server_API.app.core.http_client import (
-    afetch as _http_afetch,
-)
-from tldw_Server_API.app.core.http_client import (
-    create_client as _create_http_client,
-)
+import tldw_Server_API.app.core.http_client as _http_client
 from tldw_Server_API.app.core.Third_Party import PMC_OA as PMC_OA
 from tldw_Server_API.app.core.Third_Party import PMC_OAI as PMC_OAI
 from tldw_Server_API.app.core.Third_Party import Arxiv as Arxiv
@@ -225,38 +217,11 @@ async def _download_pdf_bytes(
     - Streams to a temp file via adownload with retries and atomic rename.
     - Returns the downloaded file as bytes and removes the temp file.
     """
-    # Test-friendly fallback: if a module-level `_http_session()` factory is present
-    # (older tests monkeypatch this), use it to GET the URL and return its content.
-    try:
-        _sess_factory = globals().get("_http_session")
-        if callable(_sess_factory):
-            _sess = _sess_factory()
-            if hasattr(_sess, "get"):
-                _resp = _sess.get(url, timeout=timeout)
-                # Best-effort PDF validation for enforce_pdf: accept Content-Disposition *.pdf
-                if enforce_pdf:
-                    try:
-                        disp = str((_resp.headers or {}).get("Content-Disposition") or "").lower()
-                        if (".pdf" not in disp) and not (isinstance(getattr(_resp, "content", b""), (bytes, bytearray)) and (getattr(_resp, "content", b"") or b"").startswith(b"%PDF")):
-                            raise HTTPException(status_code=415, detail="Expected PDF content")
-                    except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-                        # If header inspection fails, fall through to content check below
-                        pass
-                data_b = getattr(_resp, "content", b"") or b""
-                if not isinstance(data_b, (bytes, bytearray)) or not data_b:
-                    raise HTTPException(status_code=502, detail="PDF download returned empty content")  # noqa: TRY301
-                return bytes(data_b)
-    except HTTPException:
-        raise
-    except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS:
-        # Fallback to standard async client path below
-        pass
-
     # 1) Preflight using GET with Range: bytes=0-0 (prefer over HEAD)
     try:
         _hdrs = dict(headers or {})
         _hdrs.setdefault("Range", "bytes=0-0")
-        r = await _http_afetch(method="GET", url=url, headers=_hdrs, timeout=timeout)
+        r = await _http_client.afetch(method="GET", url=url, headers=_hdrs, timeout=timeout)
         try:
             ctype = (r.headers.get("content-type") or "").lower()
         finally:
@@ -276,7 +241,7 @@ async def _download_pdf_bytes(
     with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
         dest_path = Path(tmp.name)
     try:
-        await _http_adownload(url=url, dest=dest_path, headers=headers or {}, timeout=timeout, retry=_RetryPolicy())
+        await _http_client.adownload(url=url, dest=dest_path, headers=headers or {}, timeout=timeout, retry=_RetryPolicy())
         data = dest_path.read_bytes()
         if not data:
             raise HTTPException(status_code=502, detail="PDF download returned empty content")
@@ -1043,17 +1008,6 @@ async def pmc_oa_ingest_pdf(
     except _PAPER_SEARCH_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"Unexpected PMC OA ingest error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=_PROVIDER_UNEXPECTED_DETAIL) from e
-
-
-def _http_session():
-    """Create a centralized HTTP client for outbound fetches in research endpoints.
-
-    Uses the shared http_client factory (trust_env=False) and sets basic headers.
-    """
-    client = _create_http_client(timeout=30)
-    with contextlib.suppress(_PAPER_SEARCH_NONCRITICAL_EXCEPTIONS):
-        client.headers.update({"Accept-Encoding": "gzip, deflate"})
-    return client
 
 
 @router.post(

@@ -76,11 +76,23 @@ class AdminBackupSchedulesService:
             raise ValueError("anchor_day_of_month must be >= 1")
         return min(int(anchor_day_of_month), monthrange(year, month)[1])
 
+    @staticmethod
+    def _local_schedule_time(instant: datetime, timezone_name: str) -> datetime:
+        """Interpret naive inputs as UTC and use the schedule's local calendar."""
+        try:
+            zone = ZoneInfo(timezone_name)
+        except (KeyError, ValueError):
+            zone = dt_timezone.utc
+        if instant.tzinfo is None:
+            instant = instant.replace(tzinfo=dt_timezone.utc)
+        return instant.astimezone(zone)
+
     def derive_schedule_anchors(
         self,
         *,
         frequency: str,
         reference_time: datetime,
+        timezone_name: str = "UTC",
         current: Mapping[str, Any] | None = None,
     ) -> tuple[int | None, int | None]:
         """Derive persisted anchor fields for weekly/monthly schedules."""
@@ -88,11 +100,11 @@ class AdminBackupSchedulesService:
         if normalized == "weekly":
             if current and current.get("anchor_day_of_week") is not None:
                 return int(current["anchor_day_of_week"]), None
-            return reference_time.weekday(), None
+            return self._local_schedule_time(reference_time, timezone_name).weekday(), None
         if normalized == "monthly":
             if current and current.get("anchor_day_of_month") is not None:
                 return None, int(current["anchor_day_of_month"])
-            return None, reference_time.day
+            return None, self._local_schedule_time(reference_time, timezone_name).day
         return None, None
 
     def describe_schedule(self, item: Mapping[str, Any]) -> str:
@@ -122,14 +134,8 @@ class AdminBackupSchedulesService:
         from datetime import timedelta
 
         timezone_name = self.default_timezone(str(item.get("timezone") or "UTC"))
-        try:
-            zone = ZoneInfo(timezone_name)
-        except Exception:
-            zone = dt_timezone.utc
-
-        if from_time.tzinfo is None:
-            from_time = from_time.replace(tzinfo=dt_timezone.utc)
-        local_now = from_time.astimezone(zone)
+        local_now = self._local_schedule_time(from_time, timezone_name)
+        zone = local_now.tzinfo
         hour_str, minute_str = str(item.get("time_of_day") or "00:00").split(":", 1)
         hour = int(hour_str)
         minute = int(minute_str)
@@ -220,11 +226,12 @@ class AdminBackupSchedulesService:
         normalized_dataset = self.normalize_dataset(dataset)
         self.validate_target_rules(normalized_dataset, target_user_id)
         reference_time = now or datetime.now(dt_timezone.utc)
+        effective_timezone = self.default_timezone(timezone_name)
         anchor_day_of_week, anchor_day_of_month = self.derive_schedule_anchors(
             frequency=frequency,
             reference_time=reference_time,
+            timezone_name=effective_timezone,
         )
-        effective_timezone = self.default_timezone(timezone_name)
         next_run_at = self.compute_next_run_at(
             {
                 "frequency": frequency,
@@ -273,12 +280,13 @@ class AdminBackupSchedulesService:
             raise RuntimeError("Backup schedules repo is required")
         reference_time = now or datetime.now(dt_timezone.utc)
         next_frequency = frequency or str(current["frequency"])
+        effective_timezone = self.default_timezone(timezone_name if timezone_name is not None else current.get("timezone"))
         anchor_day_of_week, anchor_day_of_month = self.derive_schedule_anchors(
             frequency=next_frequency,
             reference_time=reference_time,
+            timezone_name=effective_timezone,
             current=current if next_frequency == str(current["frequency"]) else None,
         )
-        effective_timezone = self.default_timezone(timezone_name) if timezone_name is not None else str(current.get("timezone") or "UTC")
         effective_time_of_day = time_of_day or str(current["time_of_day"])
         next_run_at = self.compute_next_run_at(
             {

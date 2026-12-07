@@ -235,6 +235,15 @@ class TransactionCleanupAfterCommitError(TransactionError):
     """The database confirmed the commit, then connection cleanup failed."""
 
 
+class TokenRevocationError(DatabaseError):
+    """Signing a user out everywhere did not complete: sessions were not marked or tokens not listed (TASK-15682)."""
+
+    def __init__(self, *, revoked: int, failed: int):
+        self.revoked = revoked
+        self.failed = failed
+        super().__init__(f"Signing the user out did not complete ({revoked} tokens listed, {failed} not listed)")
+
+
 #######################################################################################################################
 #
 # Organization/Team Exceptions

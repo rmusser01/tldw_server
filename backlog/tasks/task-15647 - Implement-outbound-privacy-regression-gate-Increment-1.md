@@ -7,7 +7,7 @@ labels:
 - privacy
 - ci
 dependencies:
-- TASK-15670
+- TASK-16120
 references:
 - Docs/Design/2026-11-24-outbound-destination-inventory-design.md
 - Docs/superpowers/plans/2026-11-24-outbound-privacy-increment-1.md
@@ -58,6 +58,7 @@ GitHub change detection on 334c35806d stopped before backend tests because dev r
 Dev synchronization for PR #3612 reconciled the Notes Save changes and immutable checkout assertions from both branches. The buttons use the verified-owner explanation from dev, and keyboard Save and autosave wait for the same owner check. The required frontend context still depends on the outbound browser check. Local verification passed 34 Notes tests, 42 Chat sidebar tests, and 718 CI contract tests with one skip. Actionlint, Backlog ID, whitespace, and Bandit and Ruff comparisons passed. ADR-148 still governs the outbound privacy checks.
 PR #3612 Admin Usage follow-up. A deferred metadata response reproduced the token selection race at the exact CI base. The test now waits for Ops within the Token filter and checks token ID 12. The required frontend gate needs every case in the changed file to pass, so the Usage page restores the expanded screen-reader names for token columns and the test checks the current decorative divider. All 18 Usage and organization tests passed, along with ESLint, the TypeScript check and whitespace validation. Existing accessibility and CI rules apply.
 The Admin UI comparison against dev reported 37 inherited failures and zero regressions. Both changed Admin UI test files passed. The merged backend selection passed 830 cases, and an isolated dev checkout reproduced the same three auto-router moderation failures. The merged tree now keeps the Quick Ingest task at TASK-15652 and the PR chat saturation task at TASK-15686. Actionlint and Bandit and Ruff comparisons passed.
+Renumbered colliding design task to TASK-16120 and chat saturation task to TASK-16121 during origin/dev merge.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

@@ -41,6 +41,21 @@ def test_frontend_required_gates_webui_typecheck() -> None:
     assert not step.get("continue-on-error", False)
 
 
+def test_frontend_required_lints_chat_and_notes_copy_for_changed_dev_prs() -> None:
+    data = yaml.safe_load(Path(".github/workflows/frontend-required.yml").read_text())
+    step = next(
+        step
+        for step in data["jobs"]["frontend-required"]["steps"]
+        if step.get("name") == "Lint new English Chat and Notes copy"
+    )
+    assert step["if"] == (
+        "github.event_name == 'pull_request' && github.base_ref == 'dev' && "
+        "inputs.tldw_frontend_changed == 'true'"
+    )
+    assert "node apps/packages/ui/scripts/check-chat-notes-copy.mjs HEAD^1" in step["run"]
+    assert not step.get("continue-on-error", False)
+
+
 @pytest.mark.unit
 def test_frontend_required_budget_covers_broad_changed_suite() -> None:
     workflow_path = Path(".github/workflows/frontend-required.yml")
