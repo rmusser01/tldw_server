@@ -1358,8 +1358,8 @@ async def _load_org_policy(db: Any, org_id: int) -> dict[str, Any]:
 
 async def get_org_policy_from_principal(
     # pattern 1: the policy read (its table check commits per statement). No transaction is open while
-    # get_auth_principal writes the API key's use, the only auth write (written there whether or not the RG
-    # ingress deferred it).
+    # get_auth_principal writes: the API key's use (written there whether or not the RG ingress deferred it),
+    # and in single-user mode a cookie session's last activity (validate_session).
     db: Any = Depends(get_login_db_connection),  # noqa: B008
     principal: AuthPrincipal = Depends(get_auth_principal),  # noqa: B008
 ) -> dict[str, Any]:

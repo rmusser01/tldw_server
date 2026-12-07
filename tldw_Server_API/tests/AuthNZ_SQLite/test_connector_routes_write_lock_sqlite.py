@@ -15,6 +15,7 @@ from tldw_Server_API.app.core.AuthNZ.membership_writer import (
     TrustedMembershipWriteContext,
 )
 from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
+from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 from tldw_Server_API.tests.AuthNZ_SQLite._second_connection_guard import holds_write_transaction
 from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import api_key_for, bearer, login
@@ -97,9 +98,11 @@ async def test_connector_jobs_are_queued_and_the_key_use_recorded(connectors_ctx
     job_id = imported.json()["id"]
     steps.append((imported.status_code, await _active_job_id(c.drive_src)))
 
-    # Sync right after the import of the same source: the same job comes back, still the one reservation.
+    # Sync right after the import of the same source: the same job comes back, still the one reservation. The job
+    # count takes every status, so a second job created and then cancelled as superseded would show here.
     synced = client.post(f"/api/v1/connectors/sources/{c.drive_src}/sync", headers=headers)
-    steps.append((synced.status_code, synced.json()["job"]["id"], await _active_job_id(c.drive_src)))
+    jobs = JobManager().count_jobs(domain="connectors", owner_user_id=str(c.ctx.alice_id))
+    steps.append((synced.status_code, synced.json()["job"]["id"], await _active_job_id(c.drive_src), jobs))
 
     email_sync = client.post(f"/api/v1/email/sources/{c.gmail_src}/sync", headers=headers)
     email = email_sync.json()
@@ -108,7 +111,7 @@ async def test_connector_jobs_are_queued_and_the_key_use_recorded(connectors_ctx
     assert steps == [
         (200, 2, 1),
         (200, str(job_id)),
-        (200, job_id, str(job_id)),
+        (200, job_id, str(job_id), 1),
         (200, "queued", str(email["job"]["id"])),
     ]
 
