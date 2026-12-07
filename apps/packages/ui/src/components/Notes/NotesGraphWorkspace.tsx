@@ -6,6 +6,7 @@ import { Tooltip } from "antd"
 import { PanelLeftOpen } from "lucide-react"
 import React from "react"
 import { useTranslation } from "react-i18next"
+import { LiveRegion, useLiveAnnouncement } from "@/components/a11y/LiveAnnouncer"
 
 import { NotesEditorEmptyState } from "./NotesEditorPane"
 import NotesGraphCanvas, {
@@ -169,10 +170,7 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
   const [selectedEdgeId, setSelectedEdgeId] = React.useState<string | null>(
     null
   )
-  const [announcement, setAnnouncement] = React.useState({
-    id: 0,
-    message: ""
-  })
+  const [announcements, announce] = useLiveAnnouncement()
   const [actionError, setActionError] = React.useState<string | null>(null)
   const [requestedInspectorTab, setRequestedInspectorTab] = React.useState<{
     tab: "details" | "semantic" | "suggestions"
@@ -381,9 +379,6 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
     suggestions.mutations?.acceptance?.isPending ||
       suggestions.mutations?.rejection?.isPending
   )
-  const announce = React.useCallback((message: string) => {
-    setAnnouncement((current) => ({ id: current.id + 1, message }))
-  }, [])
 
   const handleSelectNode = React.useCallback(
     (nodeId: string) => {
@@ -903,11 +898,7 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
           </div>
         </div>
       ) : null}
-      <p className="sr-only" aria-live="polite" aria-atomic="true">
-        {announcement.message ? (
-          <span key={announcement.id}>{announcement.message}</span>
-        ) : null}
-      </p>
+      <LiveRegion announcements={announcements} />
     </section>
   )
 }
