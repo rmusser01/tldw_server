@@ -13,11 +13,14 @@ from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     RecipeManifest,
     RecommendationSlot,
 )
+from tldw_Server_API.app.core.Evaluations.recipes import rag_answer_quality_dataset as dataset_fields
 from tldw_Server_API.app.core.Evaluations.recipes.base import RecipeDefinition
 from tldw_Server_API.app.core.Evaluations.recipes.reporting import (
     candidates_with_judgments,
     record_unavailable_judgments,
 )
+
+from .rag_answer_candidates import normalize_rag_answer_candidates
 
 _SUPPORTED_EVALUATION_MODES = {"fixed_context", "live_end_to_end"}
 _SUPPORTED_SUPERVISION_MODES = {"rubric", "reference_answer", "pairwise", "mixed"}
@@ -102,8 +105,8 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
 
         evaluation_mode = self._resolve_evaluation_mode(normalized_run_config)
         supervision_mode = self._resolve_supervision_mode(normalized_run_config)
-        run_level_context_available = bool(self._normalize_contexts_for_storage(
-            normalized_run_config.get("inline_contexts")
+        run_level_context_available = bool(dataset_fields.normalize_contexts(
+            normalized_run_config.get("inline_contexts"), run_config=True
         ))
         labeled_flags: list[bool] = []
         sample_ids: list[str] = []
@@ -114,7 +117,7 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
             sample = dict(raw_sample)
             sample_ids.append(self._extract_sample_id(sample, index))
 
-            prompt = self._extract_prompt(sample)
+            prompt = dataset_fields.sample_prompt(sample)
             if not prompt:
                 errors.append(
                     f"Dataset sample {index} must include a non-empty input, question, or prompt."
@@ -132,7 +135,7 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
                     )
 
             if evaluation_mode == "fixed_context" and not (
-                self._sample_has_inline_context(sample) or run_level_context_available
+                dataset_fields.sample_contexts(sample) or run_level_context_available
             ):
                 errors.append(
                     f"Dataset sample {index} needs actual context resolved inline or via run_config.inline_contexts for fixed_context runs."
@@ -221,7 +224,7 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
                 run_config.get("context_snapshot_ref"),
                 field_name="run_config.context_snapshot_ref",
             )
-            inline_contexts = self._normalize_contexts_for_storage(run_config.get("inline_contexts"))
+            inline_contexts = dataset_fields.normalize_contexts(run_config.get("inline_contexts"), run_config=True)
             run_anchor_ref = self._normalize_ref_value(
                 run_config.get("run_anchor_ref") or run_config.get("context_anchor_ref"),
                 field_name="run_config.run_anchor_ref",
@@ -475,79 +478,8 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
             raise ValueError(f"{field_name} must not be empty.")
         return normalized
 
-    def _normalize_contexts_for_storage(self, value: Any) -> list[dict[str, Any]] | None:
-        if value is None:
-            return None
-        if isinstance(value, str):
-            stripped = value.strip()
-            if not stripped:
-                return None
-            return [{"source": "inline", "text": stripped}]
-        if isinstance(value, Mapping):
-            value = [value]
-        if not isinstance(value, list):
-            raise ValueError("run_config.inline_contexts must be a list when provided.")
-        normalized: list[dict[str, Any]] = []
-        for item in value:
-            if isinstance(item, Mapping):
-                text = str(item.get("text") or item.get("content") or item.get("body") or "").strip()
-                if not text:
-                    continue
-                normalized.append(
-                    {
-                        "source": str(item.get("source") or item.get("origin") or "inline").strip() or "inline",
-                        "text": text,
-                    }
-                )
-                continue
-            if isinstance(item, str) and item.strip():
-                normalized.append({"source": "inline", "text": item.strip()})
-                continue
-            raise ValueError("run_config.inline_contexts entries must be objects or non-empty strings.")
-        return normalized
-
     def _normalize_candidates(self, value: Any) -> list[dict[str, Any]]:
-        if not isinstance(value, list) or not value:
-            raise ValueError("run_config.candidates must contain at least one candidate.")
-        normalized: list[dict[str, Any]] = []
-        seen_candidate_ids: set[str] = set()
-        for index, raw_candidate in enumerate(value, start=1):
-            if not isinstance(raw_candidate, Mapping):
-                raise ValueError("run_config.candidates entries must be objects.")
-            candidate = dict(raw_candidate)
-            provider, model = self._resolve_provider_model(candidate)
-            candidate_id = self._resolve_candidate_id(
-                candidate,
-                provider=provider,
-                model=model,
-                index=index,
-            )
-            if candidate_id in seen_candidate_ids:
-                raise ValueError(
-                    f"run_config.candidates candidate_id values must be unique; duplicate {candidate_id!r}."
-                )
-            seen_candidate_ids.add(candidate_id)
-            normalized.append(
-                {
-                    "candidate_id": candidate_id,
-                    "provider": provider,
-                    "model": model,
-                    "generation_model": candidate.get("generation_model") or candidate.get("model"),
-                    "prompt_variant": str(candidate.get("prompt_variant") or "default").strip() or "default",
-                    "formatting_citation_mode": str(
-                        candidate.get("formatting_citation_mode") or "plain"
-                    ).strip() or "plain",
-                    "is_local": bool(candidate.get("is_local")),
-                    "cost_usd": candidate.get("cost_usd"),
-                    "generation_config": self._normalize_mapping(
-                        candidate.get("generation_config"),
-                        field_name="run_config.candidates[].generation_config",
-                    ),
-                }
-            )
-        if not normalized:
-            raise ValueError("run_config.candidates must contain at least one candidate.")
-        return normalized
+        return normalize_rag_answer_candidates(value)
 
     def _normalize_mapping(self, value: Any, *, field_name: str) -> dict[str, Any]:
         if value is None:
@@ -622,32 +554,12 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
         except ValueError:
             return False
 
-    def _sample_has_inline_context(self, sample: Mapping[str, Any]) -> bool:
-        for field_name in ("inline_contexts", "contexts", "context", "source_contexts"):
-            value = sample.get(field_name)
-            if value is None:
-                continue
-            try:
-                normalized = self._normalize_contexts_for_storage(value)
-            except ValueError:
-                continue
-            if normalized:
-                return True
-        return False
-
     def _sample_has_reference_answer(self, sample: Mapping[str, Any]) -> bool:
         for field_name in ("reference_answer", "expected", "expected_answer"):
             value = sample.get(field_name)
             if isinstance(value, str) and value.strip():
                 return True
         return False
-
-    def _extract_prompt(self, sample: Mapping[str, Any]) -> str:
-        for field_name in ("input", "question", "query", "prompt"):
-            value = sample.get(field_name)
-            if isinstance(value, str) and value.strip():
-                return value.strip()
-        return ""
 
     def _extract_expected_behavior(self, sample: Mapping[str, Any]) -> str | None:
         value = sample.get("expected_behavior")
@@ -752,6 +664,9 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
             "candidate_run_id": (
                 str(candidate_result.get("candidate_run_id") or "").strip() or None
             ),
+            **{key: candidate_result[key] for key in (
+                "generation_model", "prompt_variant", "formatting_citation_mode", "generation_config",
+            ) if key in candidate_result},
             "provider": candidate_result.get("provider"),
             "model": candidate_result.get("model"),
             "is_local": bool(candidate_result.get("is_local")),
@@ -1008,35 +923,3 @@ class RAGAnswerQualityRecipe(RecipeDefinition):
             confidence=confidence,
             metadata=metadata,
         )
-
-    def _resolve_provider_model(self, candidate: Mapping[str, Any]) -> tuple[str, str]:
-        provider = str(candidate.get("provider") or "").strip()
-        model = str(candidate.get("model") or "").strip()
-        generation_model = str(candidate.get("generation_model") or "").strip()
-        if not provider or not model:
-            if generation_model and ":" in generation_model:
-                provider, model = generation_model.split(":", 1)
-                provider = provider.strip()
-                model = model.strip()
-            elif model and ":" in model:
-                provider, model = model.split(":", 1)
-                provider = provider.strip()
-                model = model.strip()
-        if not provider or not model:
-            raise ValueError("Each candidate must include provider/model or generation_model.")
-        return provider, model
-
-    def _resolve_candidate_id(
-        self,
-        candidate: Mapping[str, Any],
-        *,
-        provider: str,
-        model: str,
-        index: int,
-    ) -> str:
-        candidate_id = str(candidate.get("candidate_id") or "").strip()
-        if candidate_id:
-            return candidate_id
-        prompt_variant = str(candidate.get("prompt_variant") or "default").strip() or "default"
-        formatting_mode = str(candidate.get("formatting_citation_mode") or "plain").strip() or "plain"
-        return f"{provider}:{model}::{prompt_variant}::{formatting_mode}::{index}"

@@ -107,6 +107,8 @@ curl -H "Authorization: Bearer sk-..." https://api.example.com/api/v1/evaluation
 Unified evaluation endpoints include standard response headers that surface current limits and remaining allowances:
 
 - X-RateLimit-Tier
+- `X-RateLimit-Source` identifies the evaluation admission path on successful runs. `resource_governor` means the governor admitted the request. `legacy_local` means the local daily evaluation and token quota checks ran without a governor decision.
+- `X-RateLimit-Fallback-Reason: rg_decision_unavailable` is present when an enabled governor could not provide a decision. Disabled-governor and custom-tier requests omit this header.
 - X-RateLimit-PerMinute-Limit
 - X-RateLimit-PerMinute-Remaining
 - X-RateLimit-Daily-Limit
@@ -595,6 +597,10 @@ Example response:
 `POST /api/v1/evaluations/ocr` - Evaluate OCR text quality on provided content
 
 `POST /api/v1/evaluations/ocr-pdf` - Evaluate OCR text quality on uploaded PDF
+
+Both routes accept `max_cer`, `max_wer`, `min_coverage`, and `min_page_coverage` as inclusive thresholds. Each threshold requires its metric to be selected. An unknown threshold, an incompatible metric selection, or a limit outside its valid range returns HTTP 422.
+
+Each item with thresholds includes `passed`. Its value is `null` when a required measurement is unavailable, and `unavailable_metrics` lists the missing measurements. The summary reports the total `count`, the `assessed_count` for which every requested limit was measured, and the `pass_rate` among those assessed items. With no assessed items, including a request without thresholds, the pass rate is `null`. Per-page grades apply the text thresholds. Page coverage measures the whole document.
 
 ## Webhook Management
 

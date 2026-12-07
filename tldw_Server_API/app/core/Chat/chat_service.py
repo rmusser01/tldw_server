@@ -3386,61 +3386,27 @@ def _normalize_history_overlap_content(value: Any, *, assistant: bool) -> Any:
     return value
 
 
-def _extract_system_messages(messages: list[dict[str, Any]]) -> list[str]:
-    """Extract system message text content from OpenAI-style message payloads."""
-    system_messages: list[str] = []
-    for msg in messages or []:
-        if not isinstance(msg, dict):
-            continue
-        if msg.get("role") != "system":
-            continue
-        content = msg.get("content")
-        if isinstance(content, str):
-            text_val = content.strip()
-            if text_val:
-                system_messages.append(text_val)
-            continue
-        if isinstance(content, list):
-            text_parts: list[str] = []
-            for part in content:
-                if not isinstance(part, dict):
-                    continue
-                if part.get("type") == "text":
-                    text_val = part.get("text")
-                    if isinstance(text_val, str) and text_val.strip():
-                        text_parts.append(text_val)
-            combined = "\n".join(text_parts).strip()
-            if combined:
-                system_messages.append(combined)
-    return system_messages
+def _extract_system_messages(messages: list[Any], *, preserve_whitespace: bool = False) -> list[str]:
+    """Read system text from request models or provider dictionaries."""
+    def field(obj: Any, name: str) -> Any:
+        return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
 
-
-def _extract_system_messages_from_request(messages: list[Any]) -> list[str]:
-    """Extract system messages from request model objects."""
     system_messages: list[str] = []
     for msg in messages or []:
         try:
-            if getattr(msg, "role", None) != "system":
+            if field(msg, "role") != "system":
                 continue
-            content = getattr(msg, "content", None)
-            if isinstance(content, str):
-                text_val = content.strip()
-                if text_val:
-                    system_messages.append(text_val)
-                continue
+            content = field(msg, "content")
             if isinstance(content, list):
-                text_parts: list[str] = []
+                parts = []
                 for part in content:
-                    try_type = getattr(part, "type", None)
-                    if try_type is None and isinstance(part, dict):
-                        try_type = part.get("type")
-                    if try_type == "text":
-                        text_val = getattr(part, "text", None) if not isinstance(part, dict) else part.get("text")
-                        if isinstance(text_val, str) and text_val.strip():
-                            text_parts.append(text_val)
-                combined = "\n".join(text_parts).strip()
-                if combined:
-                    system_messages.append(combined)
+                    if field(part, "type") == "text":
+                        text = field(part, "text")
+                        if isinstance(text, str) and text and (preserve_whitespace or text.strip()):
+                            parts.append(text)
+                content = "\n".join(parts)
+            if isinstance(content, str) and content.strip():
+                system_messages.append(content if preserve_whitespace else content.strip())
         except _CHAT_NONCRITICAL_EXCEPTIONS:
             continue
     return system_messages
@@ -3464,11 +3430,16 @@ def apply_prompt_templating(
         template_data["char_name"] = character_card.get("name", "Character")
         template_data["character_system_prompt"] = character_card.get("system_prompt", "")
 
-    system_msgs_from_request = _extract_system_messages_from_request(getattr(request_data, "messages", []))
+    preserve_system_text = active_template is DEFAULT_RAW_PASSTHROUGH_TEMPLATE or not (
+        active_template and active_template.system_message_template
+    )
+    system_msgs_from_request = _extract_system_messages(
+        getattr(request_data, "messages", []), preserve_whitespace=preserve_system_text,
+    )
     sys_msg_from_req = system_msgs_from_request[0] if system_msgs_from_request else None
     template_data["original_system_message_from_request"] = sys_msg_from_req or ""
     template_data["system_messages_from_request"] = "\n\n".join(system_msgs_from_request) if system_msgs_from_request else ""
-    system_msgs_from_payload = _extract_system_messages(llm_payload_messages)
+    system_msgs_from_payload = _extract_system_messages(llm_payload_messages, preserve_whitespace=preserve_system_text)
     payload_system_message = system_msgs_from_payload[-1] if system_msgs_from_payload else None
     template_data["system_messages_from_payload"] = "\n\n".join(system_msgs_from_payload) if system_msgs_from_payload else ""
     template_data["system_messages_combined"] = (
@@ -3495,8 +3466,8 @@ def apply_prompt_templating(
         if not final_system_message and character_card and character_card.get("system_prompt"):
             final_system_message = character_card.get("system_prompt")
             logger.debug("Template empty, using character system prompt summary {}", text_summary(final_system_message))
-    elif sys_msg_from_req:
-        final_system_message = sys_msg_from_req
+    elif system_msgs_from_request:
+        final_system_message = template_data["system_messages_from_request"]
     elif payload_system_message:
         final_system_message = payload_system_message
     elif character_card and character_card.get("system_prompt"):

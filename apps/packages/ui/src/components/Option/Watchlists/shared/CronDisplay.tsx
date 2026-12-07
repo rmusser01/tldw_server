@@ -11,7 +11,7 @@ interface CronDisplayProps {
  * Simple cron expression to human-readable converter
  * Handles common patterns; falls back to raw expression for complex ones
  */
-const cronToHuman = (expr: string): string => {
+export const cronToHuman = (expr: string): string => {
   if (!expr) return "No schedule"
 
   const parts = expr.trim().split(/\s+/)
@@ -31,14 +31,18 @@ const cronToHuman = (expr: string): string => {
   }
 
   // Every hour at specific minute
-  if (!minute.includes("*") && hour === "*" && dayOfMonth === "*" && month === "*" && dayOfWeek === "*") {
+  if (/^\d+$/.test(minute) && hour === "*" && dayOfMonth === "*" && month === "*" && dayOfWeek === "*") {
     return `Every hour at :${minute.padStart(2, "0")}`
   }
 
-  // Every X hours
-  if (minute === "0" && hour.startsWith("*/") && dayOfMonth === "*" && month === "*" && dayOfWeek === "*") {
+  // Every X hours (at :00 or specific minute)
+  if (/^\d+$/.test(minute) && hour.startsWith("*/") && dayOfMonth === "*" && month === "*" && dayOfWeek === "*") {
     const interval = hour.slice(2)
-    return `Every ${interval} hours`
+    const minNum = parseInt(minute, 10)
+    if (minNum === 0) {
+      return `Every ${interval} hours`
+    }
+    return `Every ${interval} hours at :${minute.padStart(2, "0")}`
   }
 
   // Daily at specific time
@@ -46,8 +50,22 @@ const cronToHuman = (expr: string): string => {
     return `Daily at ${hour.padStart(2, "0")}:${minute.padStart(2, "0")}`
   }
 
-  // Weekly on specific day
+  // Weekly / Weekdays / Weekends on specific day(s)
   if (!minute.includes("*") && !hour.includes("*") && dayOfMonth === "*" && month === "*" && dayOfWeek !== "*") {
+    const upperDay = dayOfWeek.toUpperCase()
+    const timeStr = `${hour.padStart(2, "0")}:${minute.padStart(2, "0")}`
+    if (upperDay === "MON-FRI" || upperDay === "1-5") {
+      return `Weekdays at ${timeStr}`
+    }
+    if (
+      upperDay === "SAT,SUN" ||
+      upperDay === "SUN,SAT" ||
+      upperDay === "SAT-SUN" ||
+      upperDay === "0,6" ||
+      upperDay === "6,0"
+    ) {
+      return `Weekends at ${timeStr}`
+    }
     const days: Record<string, string> = {
       "0": "Sunday",
       "1": "Monday",
@@ -65,8 +83,11 @@ const cronToHuman = (expr: string): string => {
       FRI: "Friday",
       SAT: "Saturday"
     }
-    const dayName = days[dayOfWeek.toUpperCase()] || dayOfWeek
-    return `${dayName}s at ${hour.padStart(2, "0")}:${minute.padStart(2, "0")}`
+    const dayName = days[upperDay]
+    if (dayName) {
+      return `${dayName}s at ${timeStr}`
+    }
+    return expr
   }
 
   // Monthly on specific day

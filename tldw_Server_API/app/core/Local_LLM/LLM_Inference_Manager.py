@@ -234,17 +234,19 @@ class LLMInferenceManager:
         raise InferenceError(f"Server status not supported for backend {backend}.")
 
     def cleanup_on_exit(self):
-        """Call this on application shutdown to clean up managed resources, like llamafile and llamacpp servers."""
+        """Release managed servers. On the Ollama owner loop, await the returned cleanup task."""
         self.logger.info("LLMInferenceManager performing cleanup_on_exit...")
-        if self.llamafile:
-            # Use the synchronous cleanup helper defined on the handler
-            self.llamafile._cleanup_all_managed_servers_sync()
-        if self.llamacpp_supervisor:
-            self.llamacpp_supervisor.cleanup_sync()
-        if self.llamacpp:
-            # Clean up llama.cpp server processes
-            self.llamacpp._cleanup_managed_server_sync()
+        try:
+            if self.llamafile:
+                self.llamafile._cleanup_all_managed_servers_sync()
+            if self.llamacpp_supervisor:
+                self.llamacpp_supervisor.cleanup_sync()
+            if self.llamacpp:
+                self.llamacpp._cleanup_managed_server_sync()
+        finally:
+            ollama_cleanup = self.ollama.cleanup_on_exit() if self.ollama else None
         self.logger.info("LLMInferenceManager cleanup_on_exit complete.")
+        return ollama_cleanup
 
 #
 # End of LLMInferenceManager.py
