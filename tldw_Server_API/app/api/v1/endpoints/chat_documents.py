@@ -734,12 +734,8 @@ async def generate_document(
                 "message": "The chat service provider is temporarily busy.",
             },
         ) from None
-    except InputError as e:
-        logger.warning(
-            "Input error generating document error_type={}",
-            type(e).__name__,
-        )
-        raise map_db_error_to_http(e) from e
+    except (InputError, CharactersRAGDBError) as e:
+        raise map_db_error_to_http(e, default_detail="Failed to generate document") from e
     except ChatAPIError as e:
         logger.error(
             "API error generating document error_type={}",
@@ -984,55 +980,9 @@ async def get_generation_statistics(
 ) -> GenerationStatistics:
     """Get statistics about document generation."""
     try:
-        service = service_cls(db)
-
-        all_docs = service.get_generated_documents(limit=1000)
-
-        if not all_docs:
-            return GenerationStatistics(
-                total_documents=0,
-                by_type={},
-                by_provider={},
-                average_generation_time_ms=0,
-                total_tokens_used=None,
-                last_generated=None,
-                most_used_model=None,
-            )
-
-        by_type: dict[str, int] = {}
-        by_provider: dict[str, int] = {}
-        total_time = 0
-        total_tokens = 0
-        models: dict[str, int] = {}
-
-        for doc in all_docs:
-            doc_type = doc["document_type"]
-            by_type[doc_type] = by_type.get(doc_type, 0) + 1
-
-            provider = doc["provider"]
-            by_provider[provider] = by_provider.get(provider, 0) + 1
-
-            total_time += doc.get("generation_time_ms", 0)
-
-            if doc.get("token_count"):
-                total_tokens += doc["token_count"]
-
-            model = doc["model"]
-            models[model] = models.get(model, 0) + 1
-
-        most_used_model = max(models, key=models.get) if models else None
-
-        last_doc = max(all_docs, key=lambda d: d["created_at"])
-
-        return GenerationStatistics(
-            total_documents=len(all_docs),
-            by_type=by_type,
-            by_provider=by_provider,
-            average_generation_time_ms=total_time / len(all_docs) if all_docs else 0,
-            total_tokens_used=total_tokens if total_tokens > 0 else None,
-            last_generated=last_doc["created_at"],
-            most_used_model=most_used_model,
-        )
+        return GenerationStatistics(**service_cls(db).get_generation_statistics())
+    except CharactersRAGDBError as e:
+        raise map_db_error_to_http(e, default_detail="Failed to get generation statistics") from e
     except _CHAT_DOCS_NONCRITICAL_EXCEPTIONS as e:
         logger.error(
             "Error getting generation statistics error_type={}",

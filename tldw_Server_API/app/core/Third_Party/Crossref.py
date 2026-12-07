@@ -8,7 +8,8 @@ from __future__ import annotations
 from typing import Any
 
 from tldw_Server_API.app.core.exceptions import ThirdPartyHTTPStatusError
-from tldw_Server_API.app.core.Third_Party._http_helpers import fetch_json_checked
+from tldw_Server_API.app.core.http_client import RetryPolicy
+from tldw_Server_API.app.core.Third_Party._http_helpers import ProviderHTTPError, fetch_json_checked
 
 BASE_URL = "https://api.crossref.org"
 
@@ -114,17 +115,17 @@ def search_crossref(
         return None, 0, "Crossref request failed."
 
 
-def get_crossref_by_doi(doi: str) -> tuple[dict | None, str | None]:
+def get_crossref_by_doi(doi: str, *, retry: RetryPolicy | None = None) -> tuple[dict | None, str | None]:
     try:
         doi_clean = doi.strip()
         url = f"{BASE_URL}/works/{doi_clean}"
-        data = fetch_json_checked(method="GET", url=url, timeout=20, require_json_ct=False) or {}
+        data = fetch_json_checked(method="GET", url=url, timeout=20, require_json_ct=False, retry=retry) or {}
         msg = (data.get("message") or {})
         return _normalize_item(msg), None
     except ThirdPartyHTTPStatusError as exc:
         if exc.status_code == 404:
             return None, None
-        return None, f"Crossref HTTP Error: {exc.status_code}"
+        return None, ProviderHTTPError("Crossref", exc)
     except TimeoutError:
         return None, "Crossref request timed out."
     except Exception:
