@@ -217,6 +217,8 @@ def test_nonowner_removes_render_atomically_after_owner_migration(migrated_colle
         ("ALTER TABLE public.outputs DISABLE TRIGGER record_removed_presentation_render",),
         ("ALTER TABLE public.user_notifications DROP COLUMN delivery_status",),
         ("ALTER TABLE public.audiobook_projects DROP COLUMN project_id",),
+        ("ALTER TABLE public.audiobook_projects DROP COLUMN project_id_checked_at",),
+        ("DROP INDEX public.ux_collection_tags_user_name_identity",),
         ("DROP INDEX public.ux_outputs_user_idempotency_active",),
         (
             "DROP INDEX public.ux_outputs_user_idempotency_active",
@@ -244,6 +246,8 @@ def test_nonowner_removes_render_atomically_after_owner_migration(migrated_colle
         "disabled-render-removal-trigger",
         "backfill-column",
         "project-column",
+        "project-repair-revision",
+        "tag-identity-index",
         "unique-index",
         "predicate",
         "predicate-grouping",

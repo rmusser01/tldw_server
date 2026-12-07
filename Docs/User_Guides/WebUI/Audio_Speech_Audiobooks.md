@@ -23,6 +23,12 @@ Open the completed job and use the download link on the chapter or merged record
 
 For tagged manuscripts, use the chapter IDs returned by the preview when selecting chapters to narrate. The first occurrence of an explicit ID keeps it. A repeated ID receives a numbered suffix, and the preview warns about the collision. It reserves explicit IDs throughout the manuscript before assigning generated names.
 
+## Audiobook subtitles
+
+Audiobook Studio exports timed SRT, WebVTT and ASS cues from word alignment. Line wrapping uses the visible narration length. Punctuation such as `A --> B`, `<i>` and `C:\Notes` is spoken text. WebVTT and HTML-aware SRT players display encoded punctuation literally. Some plain-text SRT readers show the character references themselves.
+
+For ASS exports containing literal braces, use a libass-based player. Older VSFilter-based players may show a backslash in place of an opening brace. On import, cue identifiers, timings, WebVTT control blocks and ASS comments are omitted from narration. Line breaks inside dialogue are retained.
+
 ## Recovery Tips
 
 - If transcription models do not load, confirm the backend advertises the expected STT provider and check server logs.
