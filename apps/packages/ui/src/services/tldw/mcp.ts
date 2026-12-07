@@ -101,7 +101,9 @@ export const executeMcpTool = async (
   })
 }
 
-const unwrapToolResult = (payload: Record<string, unknown> | null | undefined): unknown => {
+export const unwrapMcpToolResult = (
+  payload: Record<string, unknown> | null | undefined
+): unknown => {
   if (!payload || typeof payload !== "object") return null
   const value = "result" in payload ? payload.result : payload
   if (!value || typeof value !== "object") return value
@@ -116,9 +118,29 @@ const unwrapToolResult = (payload: Record<string, unknown> | null | undefined): 
         (entry as Record<string, unknown>).json != null
     ) as Record<string, unknown> | undefined
     if (jsonContent) return jsonContent.json
+
+    for (const entry of content) {
+      if (
+        entry &&
+        typeof entry === "object" &&
+        (entry as Record<string, unknown>).type === "text" &&
+        typeof (entry as Record<string, unknown>).text === "string"
+      ) {
+        try {
+          const parsed = JSON.parse((entry as Record<string, unknown>).text as string)
+          if (parsed && typeof parsed === "object") {
+            return parsed
+          }
+        } catch {
+          // Fall back to returning the outer result object when text is not JSON.
+        }
+      }
+    }
   }
   return result
 }
+
+const unwrapToolResult = unwrapMcpToolResult
 
 const normalizeCatalogList = (payload: unknown): McpToolCatalog[] => {
   if (!payload) return []

@@ -1286,6 +1286,7 @@ export interface JobPreviewResult {
   total: number
   ingestable: number
   filtered: number
+  feed_title?: string | null
   diagnostics?: SourcePreviewDiagnostics | null
 }
 
