@@ -607,6 +607,7 @@ class WatchlistsModule(BaseModule):
                         "category": "retrieval",
                         "readOnlyHint": True,
                         "openWorldHint": True,
+                        "uses_network": True,
                         "auth_required": True,
                     },
                 )
@@ -959,7 +960,11 @@ class WatchlistsModule(BaseModule):
             )
             normalize_and_validate_source_url(raw_url, source_type)
             if arguments.get("settings") is not None:
-                validate_source_settings(arguments["settings"], max_bytes=self._max_settings_bytes())
+                validate_source_settings(
+                    arguments["settings"],
+                    max_bytes=self._max_settings_bytes(),
+                    check_selectors=False,
+                )
         if arguments.get("limit") is not None:
             _validate_int_range(
                 arguments["limit"],
@@ -1526,6 +1531,8 @@ class WatchlistsModule(BaseModule):
             return "resource_conflict"
         if isinstance(exc, _DatabaseError):
             return "watchlists_database_error"
+        if isinstance(exc, TypeError):
+            return "invalid_source_configuration"
         return str(exc) or type(exc).__name__
 
     # ------------------------------------------------------------------
@@ -1981,6 +1988,7 @@ class WatchlistsModule(BaseModule):
                     ForumSourcesDisabledError,
                     ValueError,
                     KeyError,
+                    TypeError,
                     UniqueConstraintError,
                     _DatabaseError,
                 ) as exc:
@@ -2185,7 +2193,9 @@ class WatchlistsModule(BaseModule):
                     str(args["url"]).strip(), resolved_type
                 )
                 resolved_settings = validate_source_settings(
-                    args.get("settings"), max_bytes=max_settings_bytes
+                    args.get("settings"),
+                    max_bytes=max_settings_bytes,
+                    check_selectors=False,
                 )
             except (SourceValidationError, ForumSourcesDisabledError) as exc:
                 raise ValueError(str(exc)) from None
@@ -2205,6 +2215,7 @@ class WatchlistsModule(BaseModule):
                 last_modified=last_modified,
                 timeout_seconds=timeout_seconds,
                 clamp_scrape_pages=True,
+                max_settings_bytes=max_settings_bytes,
             )
         except (SourceValidationError, ForumSourcesDisabledError, SourcePreviewError) as exc:
             raise ValueError(str(exc)) from None

@@ -50,6 +50,7 @@ _SELECTOR_COMPATIBILITY_EXPORTS = (
     clear_selector_caches,
     extract_schema_fields,
     get_selector_cache_stats,
+    is_url_allowed,
     reload_selector_guardrails_from_env,
     validate_selector_rules,
 )
@@ -76,7 +77,6 @@ _WATCHLISTS_FETCHERS_NONCRITICAL_EXCEPTIONS = (
 )
 
 
-_ORIG_IS_URL_ALLOWED = is_url_allowed
 _ORIG_IS_URL_ALLOWED_FOR_TENANT = is_url_allowed_for_tenant
 
 
@@ -87,11 +87,9 @@ def _check_url_allowed_for_tenant(url: str, tenant_id: str) -> bool:
         fn = _egress.is_url_allowed_for_tenant
     try:
         return bool(fn(url, tenant_id))
-    except _WATCHLISTS_FETCHERS_NONCRITICAL_EXCEPTIONS:
-        fallback = is_url_allowed
-        if fallback is _ORIG_IS_URL_ALLOWED:
-            fallback = _egress.is_url_allowed
-        return bool(fallback(url))
+    except _WATCHLISTS_FETCHERS_NONCRITICAL_EXCEPTIONS as exc:
+        logger.warning(f"Tenant egress check failed for tenant={tenant_id}: {type(exc).__name__}")
+        return False
 
 
 async def _close_response(resp: Any) -> None:
@@ -417,6 +415,7 @@ async def fetch_site_top_links(
         from tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping import EnhancedWebScraper
 
         parsed = parsed_base
+        base_netloc = parsed.netloc.lower()
         origin = f"{parsed.scheme}://{parsed.netloc}"
 
         headers = {
@@ -453,7 +452,7 @@ async def fetch_site_top_links(
                             if not _check_url_allowed_for_tenant(sitemap_url, tenant_id):
                                 logger.debug(f"fetch_site_top_links sitemap blocked by URL policy: {sitemap_url}")
                                 continue
-                            if sitemap_parsed.netloc != parsed.netloc:
+                            if sitemap_parsed.netloc.lower() != base_netloc:
                                 logger.debug(
                                     f"fetch_site_top_links rejected cross-origin sitemap URL: {sitemap_url}"
                                 )
@@ -480,7 +479,7 @@ async def fetch_site_top_links(
             sitemap_parsed = urlparse(sitemap_to_use)
             if (
                 sitemap_parsed.scheme.lower() not in {"http", "https"}
-                or sitemap_parsed.netloc != parsed.netloc
+                or sitemap_parsed.netloc.lower() != base_netloc
                 or not _check_url_allowed_for_tenant(sitemap_to_use, tenant_id)
             ):
                 logger.debug(f"fetch_site_top_links scrape_sitemap blocked: {sitemap_to_use}")
@@ -493,7 +492,7 @@ async def fetch_site_top_links(
                 u = r.get("url") or r.get("source_url")
                 if not u:
                     continue
-                if urlparse(u).netloc == parsed.netloc:
+                if urlparse(u).netloc.lower() == base_netloc:
                     urls.append(u)
             # Dedup while preserving order
             seen = set()
@@ -517,7 +516,7 @@ async def fetch_site_top_links(
             href = urljoin(origin, href)
             # Same origin and looks like content
             try:
-                if urlparse(href).netloc != parsed.netloc:
+                if urlparse(href).netloc.lower() != base_netloc:
                     continue
                 if not is_content_page(href):
                     continue

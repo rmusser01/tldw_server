@@ -2699,18 +2699,6 @@ async def clear_source_seen_state(
     )
 
 
-def _normalize_source_test_url(source_url: str, source_type: str) -> str:
-    target_url = str(source_url)
-    if source_type.lower() == "rss" and _is_youtube_url(target_url) and not _is_youtube_feed_url(target_url):
-        normalized = _normalize_youtube_feed_url(target_url)
-        if normalized:
-            with contextlib.suppress(_WATCHLISTS_NONCRITICAL_EXCEPTIONS):
-                logger.debug(f"watchlists.test_source: normalized YouTube URL {target_url} -> {normalized}")
-            return normalized
-        _validate_youtube_feed_or_raise(target_url, source_type)
-    return target_url
-
-
 def _format_selector_diagnostic(issue: Any) -> str:
     """Format selector validation output into one concise preview diagnostic."""
     return _core_format_selector_diagnostic(issue)

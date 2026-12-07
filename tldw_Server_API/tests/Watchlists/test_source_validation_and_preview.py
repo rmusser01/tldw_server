@@ -446,3 +446,161 @@ async def test_build_source_preview_normalizes_uppercase_source_type_and_sanitiz
     assert preview.items[0].source_type == "rss"
 
 
+@pytest.mark.unit
+def test_check_url_allowed_for_tenant_fails_closed_on_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tldw_Server_API.app.core.Watchlists import fetchers
+
+    fallback_calls: list[str] = []
+
+    def _boom(url: str, tenant_id: str) -> bool:
+        raise RuntimeError("egress policy backend unavailable")
+
+    def _allow_global(url: str) -> bool:
+        fallback_calls.append(url)
+        return True
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Security.egress.is_url_allowed_for_tenant", _boom)
+    monkeypatch.setattr("tldw_Server_API.app.core.Security.egress.is_url_allowed", _allow_global)
+    monkeypatch.setattr(fetchers, "is_url_allowed", _allow_global)
+
+    assert fetchers._check_url_allowed_for_tenant("https://example.com/feed.xml", "tenant-a") is False
+    assert fallback_calls == []
+
+    monkeypatch.setattr(fetchers, "is_url_allowed_for_tenant", _boom)
+    assert fetchers._check_url_allowed_for_tenant("https://example.com/feed.xml", "tenant-b") is False
+    assert fallback_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_fetch_site_top_links_same_origin_netloc_case_insensitive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core.Watchlists import fetchers
+    from tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping import EnhancedWebScraper
+
+    class _FakeResp:
+        def __init__(self, status_code: int, text: str) -> None:
+            self.status_code = status_code
+            self.text = text
+
+        async def aclose(self) -> None:
+            return None
+
+    async def _fake_afetch(*, method: str, url: str, **kwargs):
+        if url.lower() == "https://example.com/robots.txt":
+            return _FakeResp(200, "User-agent: *\nSitemap: https://example.com/sitemap.xml\n")
+        return _FakeResp(404, "")
+
+    scraped_sitemaps: list[str] = []
+
+    async def _fake_scrape_sitemap(self, sitemap_url: str, **kwargs):
+        scraped_sitemaps.append(sitemap_url)
+        return [{"url": "https://ExAmPlE.com/2026/12/07/story-one"}]
+
+    monkeypatch.setattr(fetchers, "_is_test_mode", lambda: False)
+    monkeypatch.setattr(fetchers, "is_url_allowed_for_tenant", lambda url, tenant_id: True)
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.afetch", _fake_afetch)
+    monkeypatch.setattr(EnhancedWebScraper, "scrape_sitemap", _fake_scrape_sitemap)
+
+    urls = await fetchers.fetch_site_top_links(
+        "https://Example.COM",
+        top_n=5,
+        method="auto",
+        tenant_id="tenant-case",
+    )
+    assert scraped_sitemaps == ["https://example.com/sitemap.xml"]
+    assert urls == ["https://ExAmPlE.com/2026/12/07/story-one"]
+
+
+@pytest.mark.unit
+def test_validate_source_settings_typeerror_and_check_selectors_false() -> None:
+    with pytest.raises(SourceValidationError, match="invalid_scrape_rules"):
+        validate_source_settings({"scrape_rules": {"entry_selector": 123}})
+
+    draft_invalid = {
+        "scrape_rules": {
+            "list_url": "https://example.com/list",
+            "entry_selector": "xpath://div[[[",
+        }
+    }
+    with pytest.raises(SourceValidationError, match="invalid_scrape_rules"):
+        validate_source_settings(draft_invalid)
+
+    assert validate_source_settings(draft_invalid, check_selectors=False) == draft_invalid
+
+    with pytest.raises(SourceValidationError, match="settings_too_large"):
+        validate_source_settings(draft_invalid, max_bytes=32, check_selectors=False)
+
+    with pytest.raises(SourceValidationError):
+        validate_source_settings(
+            {"scrape_rules": {"list_url": "file:///etc/hosts", "entry_selector": "xpath://div[[["}},
+            check_selectors=False,
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_build_source_preview_custom_max_bytes_timeout_guards_and_whitespace_list_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core.Watchlists import source_preview
+
+    async def _fake_fetch_rss(url: str, **kwargs):
+        return {"status": 200, "feed_title": "Custom Limit Feed", "items": [], "feed_links": []}
+
+    monkeypatch.setattr(source_preview, "fetch_rss_feed", _fake_fetch_rss)
+
+    large_settings = {"blob": "x" * 20000}
+    with pytest.raises(SourceValidationError, match="settings_too_large"):
+        await source_preview.build_source_preview(
+            source_id=0,
+            source_url="https://example.com/rss.xml",
+            source_type="rss",
+            settings=large_settings,
+            limit=5,
+        )
+
+    ok_preview = await source_preview.build_source_preview(
+        source_id=0,
+        source_url="https://example.com/rss.xml",
+        source_type="rss",
+        settings=large_settings,
+        limit=5,
+        max_settings_bytes=32768,
+    )
+    assert ok_preview.feed_title == "Custom Limit Feed"
+
+    for bad_timeout in (True, False, float("nan"), float("inf"), float("-inf"), 0, -1.5):
+        with pytest.raises(SourceValidationError, match="invalid_timeout_seconds"):
+            await source_preview.build_source_preview(
+                source_id=0,
+                source_url="https://example.com/rss.xml",
+                source_type="rss",
+                settings={},
+                limit=5,
+                timeout_seconds=bad_timeout,  # type: ignore[arg-type]
+            )
+
+    seen_calls: list[tuple[str, dict[str, object]]] = []
+
+    async def _fake_scrape_rules(*, base_url: str, rules: dict, tenant_id: str = "default", fetch_diagnostics=None):
+        seen_calls.append((base_url, dict(rules)))
+        return []
+
+    monkeypatch.setattr(source_preview, "fetch_site_items_with_rules", _fake_scrape_rules)
+    whitespace_rules = {"list_url": "   ", "entry_selector": "xpath://div[[["}
+    draft_preview = await source_preview.build_source_preview(
+        source_id=0,
+        source_url="https://news.example.com/feed-page",
+        source_type="site",
+        settings={"scrape_rules": whitespace_rules},
+        limit=5,
+    )
+    assert seen_calls == [("https://news.example.com/feed-page", {"entry_selector": "xpath://div[[["})]
+    assert whitespace_rules["list_url"] == "   "
+    assert draft_preview.diagnostics is not None
+    assert any("entry_selector" in err for err in draft_preview.diagnostics.selector_errors)
+
+
+

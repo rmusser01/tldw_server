@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import html
 import inspect
-import json
+import math
 import re
 from typing import Any, cast
 
@@ -31,7 +31,7 @@ from tldw_Server_API.app.core.Watchlists.source_validation import (
     SourceValidationError,
     forum_default_top_n,
     normalize_and_validate_source_url,
-    validate_http_url,
+    validate_source_settings,
 )
 
 _ORIG_FETCH_RSS_FEED = fetch_rss_feed
@@ -200,7 +200,12 @@ def build_source_preview_diagnostics(
     if not scrape_rules:
         return diagnostics
 
-    validation = validate_selector_rules(scrape_rules)
+    try:
+        validation = validate_selector_rules(scrape_rules)
+    except TypeError as exc:
+        diagnostics.selector_errors = [f"invalid_scrape_rules: {exc}"]
+        diagnostics.dedupe_preview_key = infer_source_dedupe_preview_key(scrape_rules)
+        return diagnostics
     diagnostics.selector_errors = [format_selector_diagnostic(issue) for issue in (validation.get("errors") or [])]
     for issue in validation.get("warnings") or []:
         warning = issue.get("warning") if isinstance(issue, dict) else None
@@ -215,28 +220,6 @@ def build_source_preview_diagnostics(
             diagnostics.selector_warnings.append(formatted)
     diagnostics.dedupe_preview_key = infer_source_dedupe_preview_key(scrape_rules)
     return diagnostics
-
-
-def _validate_preview_settings(settings: dict[str, Any] | None) -> dict[str, Any]:
-    """Validate preview settings container, size, and scrape_rules.list_url scheme."""
-    if settings is None:
-        return {}
-    if not isinstance(settings, dict):
-        raise SourceValidationError("settings_must_be_object")
-    try:
-        encoded = json.dumps(settings, ensure_ascii=False).encode("utf-8")
-    except (TypeError, ValueError) as exc:
-        raise SourceValidationError("settings_not_json_serializable") from exc
-    if len(encoded) > DEFAULT_MAX_SETTINGS_BYTES:
-        raise SourceValidationError(f"settings_too_large: max {DEFAULT_MAX_SETTINGS_BYTES} bytes")
-    scrape_rules = settings.get("scrape_rules")
-    if scrape_rules is not None:
-        if not isinstance(scrape_rules, dict):
-            raise SourceValidationError("scrape_rules_must_be_object")
-        list_url = scrape_rules.get("list_url")
-        if list_url is not None and str(list_url).strip():
-            validate_http_url(str(list_url), field_name="scrape_rules.list_url")
-    return settings
 
 
 def _resolve_fetch_rss_feed():
@@ -277,13 +260,23 @@ async def build_source_preview(
     last_modified: str | None = None,
     timeout_seconds: float | None = None,
     clamp_scrape_pages: bool = False,
+    max_settings_bytes: int = DEFAULT_MAX_SETTINGS_BYTES,
 ) -> PreviewResponse:
     """Validate, fetch, and format a source preview response without FastAPI/HTTP dependencies."""
-    if timeout_seconds is not None and timeout_seconds <= 0:
-        raise SourcePreviewError("invalid_timeout_seconds")
+    if timeout_seconds is not None and (
+        isinstance(timeout_seconds, bool)
+        or not isinstance(timeout_seconds, (int, float))
+        or not math.isfinite(timeout_seconds)
+        or timeout_seconds <= 0
+    ):
+        raise SourceValidationError("invalid_timeout_seconds")
 
     normalized_url, _ = normalize_and_validate_source_url(source_url, source_type)
-    safe_settings = _validate_preview_settings(settings)
+    safe_settings = validate_source_settings(
+        settings,
+        max_bytes=max_settings_bytes,
+        check_selectors=False,
+    )
     st = str(source_type or "").strip().lower()
 
     async def _run_bounded(coro: Any) -> Any:
@@ -350,12 +343,19 @@ async def build_source_preview(
             effective_rules = dict(scrape_rules)
             if clamp_scrape_pages:
                 effective_rules.pop("pagination", None)
+            raw_list_url = effective_rules.get("list_url")
+            list_url = str(raw_list_url).strip() if raw_list_url is not None else ""
+            if list_url:
+                effective_rules["list_url"] = list_url
+            else:
+                effective_rules.pop("list_url", None)
+                list_url = normalized_url
             fetch_events: list[dict[str, Any]] = []
             rules_fn = _resolve_fetch_site_items_with_rules()
             try:
                 items = await _run_bounded(
                     rules_fn(
-                        base_url=str(effective_rules.get("list_url") or normalized_url),
+                        base_url=list_url,
                         rules=effective_rules,
                         tenant_id=tenant_id,
                         fetch_diagnostics=fetch_events.append,
