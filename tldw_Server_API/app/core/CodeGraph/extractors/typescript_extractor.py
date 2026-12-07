@@ -19,6 +19,7 @@ class TypeScriptTreeSitterExtractor:
     """Extract conservative TypeScript and TSX symbols with Tree-sitter."""
 
     language_id = "typescript"
+    extraction_version = 2  # Project configuration now accepts trailing commas and reports malformed input.
 
     def __init__(self, *, workspace_root: Path | None = None) -> None:
         self.workspace_root = workspace_root

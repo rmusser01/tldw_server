@@ -631,11 +631,14 @@ async def reset_singletons(request):
         except Exception:
             _ = None
 
-        # Restore original CSRF setting
-        if original_csrf_setting is not None:
-            settings['CSRF_ENABLED'] = original_csrf_setting
-        else:
-            settings.pop('CSRF_ENABLED', None)
+        # Restore original CSRF setting. If the settings cache was cleared since setup (the root conftest's
+        # per-test clear_config_cache), the override is already gone, and touching `settings` would reload
+        # config through a config-loader stub the test's monkeypatch still holds (TASK-13400).
+        if object.__getattribute__(settings, "_data") is not None:
+            if original_csrf_setting is not None:
+                settings['CSRF_ENABLED'] = original_csrf_setting
+            else:
+                settings.pop('CSRF_ENABLED', None)
 
 
 @pytest_asyncio.fixture
@@ -1458,8 +1461,9 @@ async def isolated_test_environment(monkeypatch, tmp_path):
     finally:
         await cleanup_conn.close()
 
-    # Re-enable CSRF protection after test
-    settings.pop('CSRF_ENABLED', None)
+    # Re-enable CSRF protection after test; a cleared settings cache has no override to drop (see reset_singletons).
+    if object.__getattribute__(settings, "_data") is not None:
+        settings.pop('CSRF_ENABLED', None)
 
 
 @pytest_asyncio.fixture

@@ -2853,17 +2853,38 @@ export class TldwApiClientBase {
     })
   }
 
+  /**
+   * The saved preferences of the verified owner. Concurrent reads for one
+   * scope, such as the chat composer's and the default Character's, share a
+   * request (XP-16).
+   */
+  async getProfilePreferences(options: {
+    requestScope: ServicePromptRequestScope
+    /** Start a new read instead of sharing one already pending. */
+    fresh?: boolean
+  }): Promise<ProfilePreferences> {
+    return await readScopedProfilePreferences(options.requestScope, {
+      fresh: options.fresh
+    })
+  }
+
   async updateCurrentUserProfile(payload: {
     updates: UserProfileUpdateEntry[]
     profile_version?: string
     dry_run?: boolean
   }): Promise<UserProfileUpdateResponse> {
-    return await this.request<UserProfileUpdateResponse>({
-      path: "/api/v1/users/me/profile",
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: payload
-    })
+    // A read started before or during the write may miss it, so neither is shared.
+    forgetPendingProfilePreferenceReads()
+    try {
+      return await this.request<UserProfileUpdateResponse>({
+        path: "/api/v1/users/me/profile",
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: payload
+      })
+    } finally {
+      forgetPendingProfilePreferenceReads()
+    }
   }
 
   async getCurrentUserStorageQuota(): Promise<CurrentUserStorageQuotaResponse> {
@@ -2998,14 +3019,18 @@ export class TldwApiClientBase {
   }
 
   async getDefaultCharacterPreference(options?: ScopedRequestOptions): Promise<string | null> {
-    const profile = options?.requestScope ? await bgRequest<{ preferences?: Record<string, unknown> }>({
-      path: "/api/v1/users/me/profile?sections=preferences",
-      method: "GET",
-      ...requestScopeFields(options.requestScope),
-      abortSignal: options.signal
-    }) : await this.getCurrentUserProfile({
-      sections: "preferences"
-    })
+    const readProfile = (): Promise<ProfilePreferences> => {
+      if (!options?.requestScope) return this.getCurrentUserProfile({ sections: "preferences" })
+      // A cancellable read cannot share a request another caller still needs.
+      if (!options.signal) return readScopedProfilePreferences(options.requestScope)
+      return bgRequest<ProfilePreferences>({
+        path: "/api/v1/users/me/profile?sections=preferences",
+        method: "GET",
+        ...requestScopeFields(options.requestScope),
+        abortSignal: options.signal
+      })
+    }
+    const profile = await readProfile()
     const raw = profile?.preferences?.[DEFAULT_CHARACTER_PROFILE_PREFERENCE_KEY]
     if (
       raw &&
@@ -3026,12 +3051,18 @@ export class TldwApiClientBase {
   ): Promise<UserProfileUpdateResponse> {
     const normalizedCharacterId = normalizeDefaultCharacterPreferenceId(characterId)
     if (options?.requestScope) {
-      return bgRequest<UserProfileUpdateResponse>({
-        path: "/api/v1/users/me/profile", method: "PATCH",
-        ...requestScopeFields(options.requestScope),
-        abortSignal: options.signal,
-        body: { updates: [{ key: DEFAULT_CHARACTER_PROFILE_PREFERENCE_KEY, value: normalizedCharacterId }] }
-      })
+      // A read started before or during the write may miss it, so neither is shared.
+      forgetPendingProfilePreferenceReads()
+      try {
+        return await bgRequest<UserProfileUpdateResponse>({
+          path: "/api/v1/users/me/profile", method: "PATCH",
+          ...requestScopeFields(options.requestScope),
+          abortSignal: options.signal,
+          body: { updates: [{ key: DEFAULT_CHARACTER_PROFILE_PREFERENCE_KEY, value: normalizedCharacterId }] }
+        })
+      } finally {
+        forgetPendingProfilePreferenceReads()
+      }
     }
     return await this.updateCurrentUserProfile({
       updates: [
@@ -5613,6 +5644,11 @@ import {
   servicePromptMethods,
   type ServicePromptRequestScope
 } from "./domains/service-prompts"
+import {
+  forgetPendingProfilePreferenceReads,
+  readScopedProfilePreferences,
+  type ProfilePreferences
+} from "./profile-preferences-read"
 
 export type {
   TldwSpeechDetailedResult,

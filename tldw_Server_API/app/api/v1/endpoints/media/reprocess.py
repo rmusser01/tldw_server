@@ -237,6 +237,9 @@ async def reprocess_media_item(
         unimplemented = unimplemented_provider_message(provider_name, model_name)
         if unimplemented:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=unimplemented)
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import _refuse_admin_denied_provider
+
+        _refuse_admin_denied_provider(provider_name, model_name)
 
     chunks_created: int | None = None
     normalized_chunks = None
@@ -328,7 +331,7 @@ async def reprocess_media_item(
         user_id = str(raw_user_id)
         if payload.force_regenerate_embeddings:
             try:
-                _delete_embeddings_for_media(media_id, user_id)
+                await asyncio.to_thread(_delete_embeddings_for_media, media_id, user_id)
             except Exception:
                 logger.warning("Failed to delete embeddings before regeneration")
 

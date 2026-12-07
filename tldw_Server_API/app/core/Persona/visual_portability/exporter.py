@@ -26,6 +26,7 @@ from tldw_Server_API.app.core.Persona.visual_service import (
 )
 from tldw_Server_API.app.core.Persona.visual_video import MAX_VISUAL_VIDEO_BYTES, VISUAL_VIDEO_MIME
 from tldw_Server_API.app.core.Persona.visuals import validate_sprite_static_coverage
+from tldw_Server_API.app.core.Utils.path_utils import staged_output_path
 
 from .archive import (
     DEFAULT_MAX_ARCHIVE_SIZE_BYTES,
@@ -114,7 +115,7 @@ class PersonaVisualPackExporter:
         archive_path = self._archive_path(pack)
         payload_fingerprint = ""
         compression = zipfile.ZIP_STORED if projection else zipfile.ZIP_DEFLATED
-        try:
+        with staged_output_path(archive_path):
             with zipfile.ZipFile(archive_path, "w", compression=compression) as archive:
                 exported_assets, asset_checksums, asset_fingerprints = self._export_assets(
                     assets,
@@ -165,27 +166,23 @@ class PersonaVisualPackExporter:
                 self._validate_chatbook_archive(archive_path, projection.manifest, exported_assets)
             else:
                 validate_archive_members(archive_path, allow_video_members=pack["renderer_type"] == "video_clips")
-        except Exception:
-            archive_path.unlink(missing_ok=True)
-            raise
-
-        archive_hash = sha256_file(archive_path)
-        file_size_bytes = archive_path.stat().st_size
-        self._progress(
-            progress,
-            "completed",
-            {"archive_sha256": archive_hash, "file_size_bytes": file_size_bytes},
-        )
-        return PersonaVisualPackExportResult(
-            archive_path=archive_path,
-            archive_sha256=archive_hash,
-            canonical_payload_fingerprint=payload_fingerprint,
-            file_size_bytes=file_size_bytes,
-            warnings=warnings,
-            source_pack_fingerprint=source_pack_fingerprint,
-            omitted_states=projection.omitted_states if projection else (),
-            omitted_actions=projection.omitted_actions if projection else (),
-        )
+            archive_hash = sha256_file(archive_path)
+            file_size_bytes = archive_path.stat().st_size
+            self._progress(
+                progress,
+                "completed",
+                {"archive_sha256": archive_hash, "file_size_bytes": file_size_bytes},
+            )
+            return PersonaVisualPackExportResult(
+                archive_path=archive_path,
+                archive_sha256=archive_hash,
+                canonical_payload_fingerprint=payload_fingerprint,
+                file_size_bytes=file_size_bytes,
+                warnings=warnings,
+                source_pack_fingerprint=source_pack_fingerprint,
+                omitted_states=projection.omitted_states if projection else (),
+                omitted_actions=projection.omitted_actions if projection else (),
+            )
 
     def _export_assets(
         self,

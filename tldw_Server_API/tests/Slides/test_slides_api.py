@@ -1083,6 +1083,29 @@ def test_slides_styles_list_supports_pagination(slides_client):
     assert payload["next_offset"] is None
 
 
+def test_visual_only_event_is_searchable_without_changing_authored_body(slides_client):
+    response = slides_client.post(
+        "/api/v1/slides/presentations",
+        json={
+            "title": "Release",
+            "slides": [
+                {
+                    "order": 0,
+                    "layout": "content",
+                    "content": "Editor's note",
+                    "metadata": {"visual_blocks": [{"type": "timeline", "items": [{"title": "Equinox"}]}]},
+                }
+            ],
+        },
+    )
+    assert response.status_code == 201, response.text
+    created = response.json()
+    assert created["slides"][0]["content"] == "Editor's note"
+    search = slides_client.get("/api/v1/slides/presentations/search", params={"q": "Equinox"})
+    assert search.status_code == 200, search.text
+    assert [p["id"] for p in search.json()["presentations"]] == [created["id"]]
+
+
 def test_slides_presentations_list_and_search_include_pagination_metadata(slides_client):
     first_resp = slides_client.post(
         "/api/v1/slides/presentations",

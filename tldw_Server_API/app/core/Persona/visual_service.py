@@ -736,19 +736,13 @@ class PersonaVisualService:
                 details={"candidate_id": candidate_id, "pack_id": pack_id},
             ) from exc
 
-        self._db.update_persona_visual_pack_manifest(
-            pack_id=pack_id,
-            persona_id=persona_id,
-            user_id=user_id,
-            manifest=validation.manifest,
-            expected_version=int(pack["version"]),
-        )
-        updated = self._db.update_persona_visual_candidate_status(
+        updated = self._db.accept_persona_visual_candidate(
             candidate_id=candidate_id,
             pack_id=pack_id,
             persona_id=persona_id,
             user_id=user_id,
-            status="accepted",
+            manifest=validation.manifest,
+            expected_pack_version=int(pack["version"]),
             expected_statuses=set(_REVIEWABLE_CANDIDATE_STATUSES),
         )
         if not updated:

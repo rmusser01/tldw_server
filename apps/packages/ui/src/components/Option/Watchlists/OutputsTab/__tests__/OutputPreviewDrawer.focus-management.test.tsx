@@ -80,8 +80,18 @@ vi.mock("antd", () => {
       </div>
     ),
     Button,
+    Checkbox: ({ children, checked, onChange }: any) => (
+      <label>
+        <input type="checkbox" checked={Boolean(checked)} onChange={(e) => onChange?.(e)} />
+        {children}
+      </label>
+    ),
     Drawer,
     Empty: ({ description }: any) => <div>{description}</div>,
+    Modal: Object.assign(
+      ({ open, children, title, footer }: any) => (open ? <div>{title}{children}{footer}</div> : null),
+      { confirm: vi.fn(), useModal: () => [{ confirm: vi.fn() }, null] }
+    ),
     Segmented: () => null,
     Spin: () => <div>Loading</div>,
     Table: ({ dataSource = [], columns = [] }: any) => (
@@ -112,7 +122,10 @@ vi.mock("@/services/watchlists", () => ({
   downloadWatchlistOutputBinary: (...args: unknown[]) =>
     serviceMocks.downloadWatchlistOutputBinary(...args),
   getWatchlistOutputEvidence: (...args: unknown[]) =>
-    serviceMocks.getWatchlistOutputEvidence(...args)
+    serviceMocks.getWatchlistOutputEvidence(...args),
+  getWatchlistRunAudio: vi.fn().mockResolvedValue(null),
+  getWatchlistRunBriefing: vi.fn().mockResolvedValue(null),
+  retryWatchlistBriefingStage: vi.fn().mockResolvedValue({})
 }))
 
 vi.mock("../../shared/useWatchlistsViewport", () => ({
@@ -323,7 +336,7 @@ describe("OutputPreviewDrawer focus management", () => {
       />
     )
 
-    await screen.findByText("# Morning brief")
+    await screen.findByRole("heading", { name: "Morning brief" })
     expect(await screen.findByText("Evidence snapshot")).toBeInTheDocument()
     expect(await screen.findByText("Vendor advisory")).toBeInTheDocument()
     expect(serviceMocks.getWatchlistOutputEvidence).toHaveBeenCalledWith(77, expect.any(AbortSignal))

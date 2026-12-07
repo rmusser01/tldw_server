@@ -458,6 +458,12 @@ Current personal-library MCP tools:
    as the REST API. It returns `review_required: true` and never activates the
    target persona pack.
 
+The `persona_visuals.capabilities` tool returns the scoped persona’s active pack and
+runtime states on every page. Its `draft_packs` list defaults to 100 drafts and
+accepts an integer `limit` from 1 to 500. To fetch the next page, pass the
+returned `next_offset` as `offset`. A null `next_offset` marks the last page.
+Each pack summary counts all live assets belonging to that pack.
+
 The MCP library tools stay separate from `persona_visuals.trigger_state`.
 Runtime state triggers are transient session behavior; library reuse is a
 durable draft-creation action that must preserve review and explicit activation
