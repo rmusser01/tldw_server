@@ -941,7 +941,12 @@ def test_review_generated_candidate_terminal_status_cannot_be_changed(
             prompt="make thinking",
         )
 
+        manifest_before = persona_db.get_persona_visual_pack(pack_id=pack["id"], persona_id=persona_id, user_id="1")
         accepted_response = client.post(
+            f"/api/v1/persona/profiles/{persona_id}/visual-packs/{pack['id']}/candidates/{candidate['id']}/review",
+            json={"status": "accepted"},
+        )
+        replay = client.post(
             f"/api/v1/persona/profiles/{persona_id}/visual-packs/{pack['id']}/candidates/{candidate['id']}/review",
             json={"status": "accepted"},
         )
@@ -951,6 +956,8 @@ def test_review_generated_candidate_terminal_status_cannot_be_changed(
         )
 
         assert accepted_response.status_code == 200, accepted_response.text
+        assert replay.status_code == 409, replay.text
+        assert replay.json()["detail"]["code"] == "candidate_status_conflict"
         assert reject_response.status_code == 409, reject_response.text
         assert reject_response.json()["detail"]["code"] == "candidate_status_conflict"
         stored_candidate = persona_db.get_persona_visual_candidate(
@@ -961,11 +968,13 @@ def test_review_generated_candidate_terminal_status_cannot_be_changed(
         )
         assert stored_candidate is not None
         assert stored_candidate["status"] == "accepted"
+        assert stored_candidate["version"] == candidate["version"] + 1
         assert stored_candidate["failure_reason"] is None
         detail = client.get(
             f"/api/v1/persona/profiles/{persona_id}/visual-packs/{pack['id']}"
         )
         assert detail.status_code == 200, detail.text
+        assert detail.json()["version"] == manifest_before["version"] + 1
         assert detail.json()["manifest"]["states"]["thinking"]["animation_id"] == "generated-thinking"
 
 

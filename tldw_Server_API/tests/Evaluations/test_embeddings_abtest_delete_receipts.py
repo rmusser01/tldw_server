@@ -42,10 +42,11 @@ def api(request, tmp_path, monkeypatch):
         kind="user", user_id=17, roles=["admin"], is_admin=True
     )
     monkeypatch.setattr(
-        route._unified_evaluation_service, "get_unified_evaluation_service_for_user", lambda owner: state
+        "tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user",
+        lambda owner: state,
     )
     monkeypatch.setattr(service, "get_collection_manager", lambda **kwargs: state.vectors)
-    monkeypatch.setattr(route._audit_adapter, "log_evaluation_deleted", state.audit)
+    monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.audit_adapter.log_evaluation_deleted", state.audit)
     with TestClient(app, raise_server_exceptions=False) as client:
         state.client = client
         yield state

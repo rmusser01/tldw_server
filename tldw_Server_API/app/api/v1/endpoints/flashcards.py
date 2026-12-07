@@ -90,6 +90,10 @@ from tldw_Server_API.app.api.v1.schemas.study_packs import (
     StudyPackMediaSectionPreview,
     StudyPackSummaryResponse,
 )
+from tldw_Server_API.app.api.v1.utils.flashcards_import_transport import (
+    FlashcardsTextImportRoute,
+    flashcards_import_max_body_bytes,
+)
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.permissions import FLASHCARDS_ADMIN
@@ -115,14 +119,16 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.session import Medi
 from tldw_Server_API.app.core.DB_Management.scope_context import ScopeContext, get_scope, scoped_context
 from tldw_Server_API.app.core.Flashcards.apkg_exporter import write_apkg_from_rows
 from tldw_Server_API.app.core.Flashcards.apkg_importer import (
+    DEFAULT_MAX_ARCHIVE_BYTES,
     APKGImportError,
-    import_rows_from_apkg_bytes,
+    import_rows_from_apkg_file,
 )
 from tldw_Server_API.app.core.Flashcards.asset_refs import (
     build_flashcard_asset_markdown,
     build_flashcard_asset_reference,
     extract_flashcard_asset_uuids,
 )
+from tldw_Server_API.app.core.Flashcards.cloze import InvalidClozeFront, validate_cloze_front
 from tldw_Server_API.app.core.Flashcards.export_formats import csv_chunks, json_chunks
 from tldw_Server_API.app.core.Flashcards.generation import (
     FlashcardGenerationPlanError,
@@ -141,6 +147,13 @@ from tldw_Server_API.app.core.Flashcards.scheduler_sm2 import (
 )
 from tldw_Server_API.app.core.Flashcards.source_review import normalize_source_review_bundle
 from tldw_Server_API.app.core.Flashcards.structured_qa_import import parse_structured_qa_preview
+from tldw_Server_API.app.core.Flashcards.text_import import (
+    check_import_text,
+    import_model_type,
+    iter_import_lines,
+    normalize_json_card,
+    parse_json_import,
+)
 from tldw_Server_API.app.core.Flashcards.verification import build_flashcard_verification_units
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.RAG.rag_service.types import Document
@@ -547,6 +560,17 @@ def _default_study_assistant_message(action: str, context: dict[str, Any]) -> st
     }.get(action, f"Help me study this card: {front}")
 
 
+def _invalid_cloze_error() -> HTTPException:
+    return HTTPException(
+        status_code=400,
+        detail={
+            "error": "Invalid cloze",
+            "invalid_fields": ["front"],
+            "message": "Front must contain one or more {{cN::...}} patterns",
+        },
+    )
+
+
 def _normalize_flashcard_model_fields(
     front: Optional[str],
     model_type: Optional[str],
@@ -568,15 +592,10 @@ def _normalize_flashcard_model_fields(
     eff_is_cloze = effective_model == "cloze"
     eff_reverse = effective_model == "basic_reverse"
 
-    if eff_is_cloze and not re.search(r"\{\{c\d+::", front or ""):
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "error": "Invalid cloze",
-                "invalid_fields": ["front"],
-                "message": "Front must contain one or more {{cN::...}} patterns",
-            },
-        )
+    try:
+        validate_cloze_front(effective_model, front)
+    except InvalidClozeFront as exc:
+        raise _invalid_cloze_error() from exc
     return effective_model, eff_is_cloze, eff_reverse
 
 
@@ -641,18 +660,13 @@ def _prepare_flashcard_update(
 
     _normalize_flashcard_update_model_fields(current, data)
 
-    effective_model = data.get("model_type") or current.get("model_type")
-    if effective_model == "cloze":
-        front_text = data.get("front") if "front" in data else (current.get("front") or "")
-        if not re.search(r"\{\{c\d+::", front_text):
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "error": "Invalid cloze",
-                    "invalid_fields": ["front"],
-                    "message": "Front must contain one or more {{cN::...}} patterns",
-                },
-            )
+    # The store validates edited content against the locked row after its version check.
+    # REST also validates unchanged content on edits to legacy cards.
+    if "model_type" not in data and "front" not in data:
+        try:
+            validate_cloze_front(current.get("model_type"), current.get("front"))
+        except InvalidClozeFront as exc:
+            raise _invalid_cloze_error() from exc
 
     asset_fields = ("front", "back", "extra", "notes")
     if any(field in data and data[field] != current.get(field) for field in asset_fields):
@@ -754,7 +768,8 @@ def _get_flashcards_apkg_max_media_bytes() -> int:
                 "Invalid FLASHCARDS_APKG_MAX_MEDIA_BYTES={!r}; falling back to derived default.",
                 raw_bytes,
             )
-    return max(get_max_flashcard_asset_bytes() * 10, get_max_flashcard_asset_bytes())
+    max_asset_bytes = get_max_flashcard_asset_bytes()
+    return max(max_asset_bytes * 10, max_asset_bytes)
 
 
 @router.post("/decks", response_model=Deck)
@@ -1166,7 +1181,10 @@ def update_flashcards_bulk(
                     **item.model_dump(exclude={"uuid"}, exclude_unset=True)
                 )
                 data, expected_version, tags = _prepare_flashcard_update(item.uuid, update_payload, db)
-                ok = db.flashcard_store.update_flashcard(item.uuid, data, expected_version, tags=tags)
+                try:
+                    ok = db.flashcard_store.update_flashcard(item.uuid, data, expected_version, tags=tags)
+                except InvalidClozeFront as exc:
+                    raise _invalid_cloze_error() from exc
                 if not ok:
                     results.append(
                         FlashcardBulkUpdateResult(
@@ -1363,6 +1381,8 @@ def update_flashcard(card_uuid: str, payload: FlashcardUpdate, db: CharactersRAG
         if not card:
             raise HTTPException(status_code=404, detail="Flashcard not found")
         return card
+    except InvalidClozeFront as exc:
+        raise _invalid_cloze_error() from exc
     except ConflictError as e:
         raise map_db_error_to_http(e) from e
     except (InputError, CharactersRAGDBError) as exc:
@@ -1484,7 +1504,10 @@ def preview_structured_qa_import(
     }
 
 
-@router.post("/import")
+text_import_router = APIRouter(route_class=FlashcardsTextImportRoute)
+
+
+@text_import_router.post("/import")
 def import_flashcards(
     payload: FlashcardsImportRequest,
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
@@ -1495,9 +1518,8 @@ def import_flashcards(
 ):
     try:
         delimiter = payload.delimiter or '\t'
-        raw_lines = list((payload.content or '').splitlines())
+        lines = iter_import_lines(payload.content)
         header_map: dict[str, int] = {}
-        lines = raw_lines
         errors: list[dict] = []
         # Abuse caps
         # Configurable caps via environment
@@ -1510,9 +1532,14 @@ def import_flashcards(
         MAX_LINES = min(ENV_MAX_LINES, max_lines) if max_lines else ENV_MAX_LINES
         MAX_LINE_LENGTH = min(ENV_MAX_LINE_LENGTH, max_line_length) if max_line_length else ENV_MAX_LINE_LENGTH
         MAX_FIELD_LENGTH = min(ENV_MAX_FIELD_LENGTH, max_field_length) if max_field_length else ENV_MAX_FIELD_LENGTH
-        if payload.has_header and raw_lines:
-            header = raw_lines[0]
-            lines = raw_lines[1:]
+        if payload.has_header:
+            header = next(lines, "")
+            try:
+                header_bytes = len(header.encode("utf-8"))
+            except UnicodeEncodeError as exc:
+                raise HTTPException(status_code=400, detail="Import header contains invalid UTF-8 text") from exc
+            if header_bytes > MAX_LINE_LENGTH:
+                raise HTTPException(status_code=400, detail="Import header exceeds maximum line length")
             cols = [c.strip() for c in header.split(delimiter)]
             # Build header map (lower-cased keys)
             for idx, name in enumerate(cols):
@@ -1534,15 +1561,21 @@ def import_flashcards(
             existing_decks[default_deck_name] = did
         decks_cache.update(existing_decks)
         created: list[dict] = []
-        processed = 0
+        attempted = 0
         for i, raw in enumerate(lines, start=1):
-            if processed >= MAX_LINES:
-                errors.append({'line': None, 'error': f'Maximum import line limit reached ({MAX_LINES})'})
-                break
             if not raw.strip():
                 continue
+            if attempted >= MAX_LINES:
+                errors.append({'line': None, 'error': f'Maximum import line limit reached ({MAX_LINES})'})
+                break
+            attempted += 1
             # Enforce line length in bytes
-            if len(raw.encode('utf-8')) > MAX_LINE_LENGTH:
+            try:
+                raw_bytes = len(raw.encode("utf-8"))
+            except UnicodeEncodeError:
+                errors.append({"line": (i + 1 if payload.has_header else i), "error": "Invalid UTF-8 text: line"})
+                continue
+            if raw_bytes > MAX_LINE_LENGTH:
                 errors.append({'line': (i + 1 if payload.has_header else i), 'error': f'Line too long (>{MAX_LINE_LENGTH} bytes)'})
                 continue
             parts = raw.split(delimiter)
@@ -1605,12 +1638,12 @@ def import_flashcards(
                 'DeckDescription': deck_desc or '',
             }
             # Enforce field caps using UTF-8 byte length
-            too_long = next(((k, v) for k, v in field_lengths.items() if len(v.encode('utf-8')) > MAX_FIELD_LENGTH), None)
-            if too_long:
-                errors.append({
-                    'line': (i + 1 if payload.has_header else i),
-                    'error': f'Field too long: {too_long[0]} (> {MAX_FIELD_LENGTH} bytes)'
-                })
+            try:
+                for label, value in field_lengths.items():
+                    check_import_text(label, value, MAX_FIELD_LENGTH)
+                eff_model_type = import_model_type(front, model_type or "", reverse_flag, is_cloze_flag)
+            except ValueError as exc:
+                errors.append({"line": i + 1 if payload.has_header else i, "error": str(exc)})
                 continue
 
             # If header explicitly contains a deck column, enforce non-empty deck
@@ -1622,14 +1655,6 @@ def import_flashcards(
                 })
                 continue
 
-            # Stricter cloze rule: if cloze model or flag, require cN pattern in front
-            effective_is_cloze = ((model_type or '') == 'cloze') or (is_cloze_flag is True)
-            if effective_is_cloze and not re.search(r"\{\{c\d+::", front):
-                errors.append({
-                    'line': (i + 1 if payload.has_header else i),
-                    'error': 'Invalid cloze: Front must contain one or more {{cN::...}} patterns'
-                })
-                continue
             # Resolve deck; default to 'Default' when none provided
             deck_id = None
             eff_deck_name = deck_name or default_deck_name
@@ -1644,16 +1669,6 @@ def import_flashcards(
                 decks_cache[eff_deck_name] = deck_id
             # Parse tags from space-delimited
             tags_list = [t for t in (tags_s or '').replace(',', ' ').split() if t]
-            # Determine effective model type
-            if ((model_type or '').lower() == 'cloze') or (is_cloze_flag is True):
-                eff_model_type = 'cloze'
-            elif (model_type or '') in ('basic', 'basic_reverse'):
-                eff_model_type = model_type  # type: ignore[assignment]
-            elif reverse_flag is True:
-                eff_model_type = 'basic_reverse'
-            else:
-                eff_model_type = 'basic'
-
             # Create card
             data: dict = {
                 'deck_id': deck_id,
@@ -1673,7 +1688,6 @@ def import_flashcards(
             # Also ensure keyword links reflect tags
             if tags_list:
                 db.flashcard_store.set_flashcard_tags(uuid, tags_list)
-            processed += 1
         return {'imported': len(created), 'items': created, 'errors': errors}
     except HTTPException:
         raise
@@ -1684,7 +1698,7 @@ def import_flashcards(
         raise HTTPException(status_code=500, detail="Failed to import TSV flashcards") from e
 
 
-@router.post("/import/json")
+@text_import_router.post("/import/json")
 async def import_flashcards_json(
     file: UploadFile = File(...),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
@@ -1693,7 +1707,6 @@ async def import_flashcards_json(
     principal: AuthPrincipal = Depends(get_auth_principal),
 ):
     try:
-        raw = await file.read()
         # Caps via env
         ENV_MAX_ITEMS = _int_env('FLASHCARDS_IMPORT_MAX_LINES', 10000)
         ENV_MAX_FIELD_LENGTH = _int_env('FLASHCARDS_IMPORT_MAX_FIELD_LENGTH', 8192)
@@ -1702,128 +1715,43 @@ async def import_flashcards_json(
         MAX_ITEMS = min(ENV_MAX_ITEMS, max_items) if max_items else ENV_MAX_ITEMS
         MAX_FIELD_LENGTH = min(ENV_MAX_FIELD_LENGTH, max_field_length) if max_field_length else ENV_MAX_FIELD_LENGTH
 
-        # Parse JSON: accept array or object with 'items' key
-        import json as _json
-        text = raw.decode('utf-8')
+        byte_limit = flashcards_import_max_body_bytes()
+        raw = await file.read(byte_limit + 1)
+        if len(raw) > byte_limit:
+            raise HTTPException(status_code=413, detail="Flashcard import exceeds request byte limit")
         try:
-            data = _json.loads(text)
-        except _json.JSONDecodeError:
-            # Try JSON Lines: one JSON object per line
-            items = []
-            for ln in text.splitlines():
-                if not ln.strip():
-                    continue
-                try:
-                    items.append(_json.loads(ln))
-                except _json.JSONDecodeError:
-                    raise HTTPException(status_code=400, detail="Invalid JSON/JSONL upload: failed to parse a line") from None
-            data = {'items': items}
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise HTTPException(status_code=400, detail="Flashcard import must be UTF-8") from exc
+        try:
+            items, truncated = parse_json_import(
+                text, MAX_ITEMS, jsonl=(file.filename or "").lower().endswith(".jsonl"),
+            )
+        except (ValueError, RecursionError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON/JSONL flashcard upload") from exc
 
-        items = data.get('items') if isinstance(data, dict) and 'items' in data else data
-        if not isinstance(items, list):
-            raise HTTPException(status_code=400, detail="JSON content must be a list of objects or {'items': [...]} ")
-
-        # Deck cache
-        existing_decks = {
-            d.get('name'): d.get('id')
-            for d in db.flashcard_store.list_decks(limit=10000, offset=0, include_deleted=False, include_workspace_items=True)
+        decks_cache = {
+            deck["name"]: deck["id"] for deck in db.flashcard_store.list_decks(
+                limit=10000, offset=0, include_deleted=False, include_workspace_items=True,
+            )
         }
-        decks_cache: dict[str, int] = dict(existing_decks)
-        default_deck_name = 'Default'
-        if default_deck_name not in decks_cache:
-            did = db.flashcard_store.add_deck(default_deck_name, description=None)
-            decks_cache[default_deck_name] = did
-            existing_decks[default_deck_name] = did
-
         errors: list[dict] = []
         created: list[dict] = []
-        processed = 0
         for idx, obj in enumerate(items, start=1):
-            if processed >= MAX_ITEMS:
-                errors.append({'index': idx, 'error': f'Maximum import item limit reached ({MAX_ITEMS})'})
-                break
-            if not isinstance(obj, dict):
-                errors.append({'index': idx, 'error': 'Item must be a JSON object'})
+            try:
+                deck, description, tags, data = normalize_json_card(obj, MAX_FIELD_LENGTH)
+            except ValueError as exc:
+                errors.append({"index": idx, "error": str(exc)})
                 continue
-            deck_name = (obj.get('deck') or obj.get('deck_name') or '').strip()
-            deck_desc = (obj.get('deck_description') or obj.get('deckdesc') or obj.get('deckDescription') or None)
-            front = (obj.get('front') or obj.get('question') or '').strip()
-            back = (obj.get('back') or obj.get('answer') or '').strip()
-            notes = (obj.get('notes') or obj.get('note') or '')
-            extra = obj.get('extra')
-            model_type = (obj.get('model_type') or obj.get('model') or obj.get('type') or '').lower() or None
-            reverse_flag = obj.get('reverse')
-            is_cloze_flag = obj.get('is_cloze')
-            tags_val = obj.get('tags')
-            if isinstance(tags_val, list):
-                tags_list = [str(t) for t in tags_val]
-            elif isinstance(tags_val, str):
-                tags_list = [t for t in tags_val.replace(',', ' ').split() if t]
-            else:
-                tags_list = []
-
-            # Validation
-            if not front:
-                errors.append({'index': idx, 'error': 'Missing required field: Front'})
-                continue
-            eff_deck = default_deck_name if deck_name == '' else deck_name
-            # Field caps
-            fields = {
-                'Deck': eff_deck,
-                'Front': front,
-                'Back': back,
-                'Notes': notes or '',
-                'Extra': extra or '',
-                'DeckDescription': deck_desc or ''
-            }
-            too_long = next(((k, v) for k, v in fields.items() if len((v or '').encode('utf-8')) > MAX_FIELD_LENGTH), None)
-            if too_long:
-                errors.append({'index': idx, 'error': f'Field too long: {too_long[0]} (> {MAX_FIELD_LENGTH} bytes)'} )
-                continue
-            # Cloze validation
-            effective_is_cloze = ((model_type or '') == 'cloze') or (is_cloze_flag is True)
-            if effective_is_cloze and not re.search(r"\{\{c\d+::", front):
-                errors.append({'index': idx, 'error': 'Invalid cloze: Front must contain one or more {{cN::...}} patterns'})
-                continue
-
-            # Resolve/create deck
-            if eff_deck in decks_cache:
-                deck_id = decks_cache[eff_deck]
-            else:
-                deck_id = db.flashcard_store.add_deck(eff_deck, description=deck_desc)
-                decks_cache[eff_deck] = deck_id
-                existing_decks[eff_deck] = deck_id
-
-            # Determine effective model type
-            if effective_is_cloze:
-                eff_model_type = 'cloze'
-            elif (model_type or '') in ('basic', 'basic_reverse', 'cloze'):
-                eff_model_type = model_type  # type: ignore[assignment]
-            elif reverse_flag is True:
-                eff_model_type = 'basic_reverse'
-            else:
-                eff_model_type = 'basic'
-
-            # Build card
-            data: dict = {
-                'deck_id': deck_id,
-                'front': front,
-                'back': back,
-                'notes': notes,
-                'tags_json': _json.dumps(tags_list) if tags_list else None,
-                'model_type': eff_model_type,
-                'reverse': eff_model_type == 'basic_reverse',
-            }
-            if extra:
-                data['extra'] = extra
-            if effective_is_cloze:
-                data['is_cloze'] = True
-
+            if deck not in decks_cache:
+                decks_cache[deck] = db.flashcard_store.add_deck(deck, description=description)
+            data["deck_id"] = decks_cache[deck]
             uuid = db.flashcard_store.add_flashcard(data)
-            created.append({'uuid': uuid, 'deck_id': deck_id})
-            if tags_list:
-                db.flashcard_store.set_flashcard_tags(uuid, tags_list)
-            processed += 1
+            created.append({"uuid": uuid, "deck_id": data["deck_id"]})
+            if tags:
+                db.flashcard_store.set_flashcard_tags(uuid, tags)
+        if truncated:
+            errors.append({"index": MAX_ITEMS + 1, "error": f"Maximum import item limit reached ({MAX_ITEMS})"})
 
         return {'imported': len(created), 'items': created, 'errors': errors}
     except HTTPException:
@@ -1835,8 +1763,11 @@ async def import_flashcards_json(
         raise HTTPException(status_code=500, detail="Failed to import JSON flashcards") from e
 
 
+router.include_router(text_import_router)
+
+
 @router.post("/import/apkg")
-async def import_flashcards_apkg(
+def import_flashcards_apkg(
     file: UploadFile = File(...),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     max_items: Optional[int] = Query(
@@ -1852,8 +1783,6 @@ async def import_flashcards_apkg(
     principal: AuthPrincipal = Depends(get_auth_principal),
 ):
     try:
-        raw = await file.read()
-
         env_max_items = _int_env("FLASHCARDS_IMPORT_MAX_LINES", 10000)
         env_max_field_length = _int_env("FLASHCARDS_IMPORT_MAX_FIELD_LENGTH", 8192)
         apkg_max_media_bytes = _get_flashcards_apkg_max_media_bytes()
@@ -1882,11 +1811,13 @@ async def import_flashcards_apkg(
                 logger.error(f"Failed to store APKG flashcard asset: {exc}")
                 raise APKGImportError("Failed to store APKG flashcard media") from exc
 
-        rows, errors = import_rows_from_apkg_bytes(
-            raw,
+        rows, errors = import_rows_from_apkg_file(
+            file.file,
             max_notes=effective_max_items,
             max_field_length=effective_max_field_length,
             max_total_media_bytes=apkg_max_media_bytes,
+            max_media_file_bytes=get_max_flashcard_asset_bytes(),
+            max_archive_bytes=max(DEFAULT_MAX_ARCHIVE_BYTES, apkg_max_media_bytes * 2),
             asset_importer=asset_importer,
         )
 
@@ -1942,6 +1873,7 @@ async def import_flashcards_apkg(
                 "repetitions": int(row.get("repetitions") or 0),
                 "lapses": int(row.get("lapses") or 0),
                 "due_at": row.get("due_at"),
+                "queue_state": row["queue_state"],
             }
             uuid = db.flashcard_store.add_flashcard(data)
             if tags_list:
