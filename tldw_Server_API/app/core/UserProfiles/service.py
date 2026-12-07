@@ -19,7 +19,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeam
 from tldw_Server_API.app.core.Provider_Credentials.repos.user_provider_secrets_repo import (
     AuthnzUserProviderSecretsRepo,
 )
-from tldw_Server_API.app.core.UserProfiles.limits_precedence import LIMITS_PREFIX, most_generous_values
+from tldw_Server_API.app.core.UserProfiles.limits_precedence import most_generous_values
 from tldw_Server_API.app.core.UserProfiles.overrides_repo import (
     OrgProfileOverridesRepo,
     TeamProfileOverridesRepo,
@@ -596,8 +596,6 @@ class UserProfileService:
             if row.get("value") is not None
         }
 
-        org_overrides: dict[str, dict[str, Any]] = {}
-        team_overrides: dict[str, dict[str, Any]] = {}
         org_rows: list[dict[str, Any]] = []
         team_rows: list[dict[str, Any]] = []
         try:
@@ -606,17 +604,14 @@ class UserProfileService:
                 org_repo = OrgProfileOverridesRepo(self._db_pool)
                 await org_repo.ensure_tables()
                 org_rows = await org_repo.list_overrides_for_orgs(org_ids)
-                org_overrides = self._select_lowest_id_overrides(org_rows, id_field="org_id")
             if team_ids:
                 team_repo = TeamProfileOverridesRepo(self._db_pool)
                 await team_repo.ensure_tables()
                 team_rows = await team_repo.list_overrides_for_teams(team_ids)
-                team_overrides = self._select_lowest_id_overrides(team_rows, id_field="team_id")
         except _PROFILE_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("Org/team overrides unavailable for user {}: {}", user_id, exc)
 
-        team_limits = most_generous_values(team_rows)
-        org_limits = most_generous_values(org_rows)
+        inherited = self.resolve_group_config(org_rows, team_rows)
 
         effective: dict[str, Any] = {}
         for entry in entries:
@@ -624,18 +619,8 @@ class UserProfileService:
             if key in overrides:
                 value = overrides.get(key)
                 source = "user"
-            elif key.startswith(LIMITS_PREFIX) and key in team_limits:
-                value = team_limits[key]
-                source = "team"
-            elif key.startswith(LIMITS_PREFIX) and key in org_limits:
-                value = org_limits[key]
-                source = "org"
-            elif key in team_overrides:
-                value = team_overrides[key]["value"]
-                source = "team"
-            elif key in org_overrides:
-                value = org_overrides[key]["value"]
-                source = "org"
+            elif key in inherited:
+                value, source = inherited[key]
             else:
                 if entry.default is None:
                     continue
@@ -650,6 +635,23 @@ class UserProfileService:
                 mask_secrets=mask_secrets,
             )
         return effective
+
+    @classmethod
+    def resolve_group_config(
+        cls, org_rows: list[dict[str, Any]], team_rows: list[dict[str, Any]]
+    ) -> dict[str, tuple[Any, str]]:
+        """Resolve group config and its source using the same precedence as a profile read."""
+        inherited = {
+            key: (row["value"], "org")
+            for key, row in cls._select_lowest_id_overrides(org_rows, id_field="org_id").items()
+        }
+        for key, row in cls._select_lowest_id_overrides(team_rows, id_field="team_id").items():
+            inherited[key] = (row["value"], "team")
+        for key, value in most_generous_values(org_rows).items():
+            inherited[key] = (value, "org")
+        for key, value in most_generous_values(team_rows).items():
+            inherited[key] = (value, "team")
+        return inherited
 
     async def _build_raw_overrides(
         self,

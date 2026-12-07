@@ -14,6 +14,7 @@ from typing import Any, cast
 from urllib.parse import quote
 
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
+from tldw_Server_API.app.core.DB_Management.backends.base import UniqueConstraintError
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     BackendType,
     CharactersRAGDB,
@@ -32,6 +33,12 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     InputError as MediaInputError,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_repository import MediaRepository
+from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
+    LEGACY_ATTACHMENT_META_SUFFIX,
+    legacy_attachment_has_ambiguous_sidecar,
+    legacy_attachment_is_payload_name,
+    legacy_attachment_metadata_path,
+)
 from tldw_Server_API.app.core.Notes.organization_capture import (
     active_coordinator,
     capture_note_upsert,
@@ -67,7 +74,6 @@ from tldw_Server_API.app.core.WebClipper.schemas import (
 )
 
 _NOTES_ATTACHMENTS_DIRNAME = "notes_attachments"
-_NOTES_ATTACHMENT_META_SUFFIX = ".meta.json"
 _MAX_VISIBLE_BODY_INLINE = 12_000
 _MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 _ALLOWED_ATTACHMENT_MEDIA_TYPES: frozenset[str] = frozenset(
@@ -130,6 +136,7 @@ class WebClipperService:
         note_title = self._resolve_note_title(request)
         note_id = self._note_id_for_clip(request.clip_id, existing_document)
         coordinator = active_coordinator(self.db, user_id=self.user_id)
+        replay = None
         try:
             if coordinator is not None:
                 request_fingerprint = self._active_sync_request_fingerprint(
@@ -270,7 +277,7 @@ class WebClipperService:
             )
 
         note_id = str(persisted_note["id"])
-        note_summary = self._build_note_summary(self._require_note(note_id))
+        note_summary = self._build_note_summary(persisted_note)
 
         if coordinator is None:
             self._sync_keywords(note_id, request.note.keywords, warnings)
@@ -288,8 +295,7 @@ class WebClipperService:
             try:
                 workspace_placement = self._ensure_workspace_placement(
                     request=request,
-                    note_summary=note_summary,
-                    note_content=note_content,
+                    request_note_version=note_summary.version if replay is None else None,
                 )
             except (CharactersRAGDBError, ConflictError, InputError, BackendDatabaseError) as exc:
                 warnings.append(f"Workspace placement failed: {exc}")
@@ -757,9 +763,8 @@ class WebClipperService:
             request.content.selected_text,
             request.content.full_extract,
         ):
-            text = str(candidate or "").strip()
-            if text:
-                return text
+            if candidate and candidate.strip():
+                return candidate
         return ""
 
     def _select_media_body(self, request: WebClipperSaveRequest) -> str:
@@ -779,12 +784,14 @@ class WebClipperService:
         body: str,
         fallback_full_extract: str | None,
     ) -> tuple[str, dict[str, Any], list[WebClipperSaveRequest.AttachmentPayload]]:
-        normalized_body = str(body or "")
-        full_extract = str(fallback_full_extract or normalized_body or "")
+        normalized_body = body.strip()
         truncated = len(normalized_body) > _MAX_VISIBLE_BODY_INLINE
+        full_extract = fallback_full_extract or (body if truncated else normalized_body)
+        separate_body = truncated and body != full_extract
         visible_body = normalized_body
         if truncated:
-            visible_body = f"{self._truncate_on_paragraph_boundary(normalized_body)}\n{_TRUNCATION_MARKER}"
+            marker = "Truncated. Full visible body preserved in clip metadata." if separate_body else _TRUNCATION_MARKER
+            visible_body = f"{self._truncate_on_paragraph_boundary(normalized_body)}\n{marker}"
         content_budget = {
             "visible_body": visible_body,
             "visible_body_length": len(normalized_body),
@@ -797,6 +804,9 @@ class WebClipperService:
             "machine_inline_limit": MACHINE_LIMIT,
             "generated_attachment_slots": [],
         }
+        if truncated:
+            body_slot = "visible_body_spillover" if separate_body else "full_extract_spillover"
+            content_budget[body_slot] = body
         return visible_body, content_budget, []
 
     def _truncate_on_paragraph_boundary(self, text: str) -> str:
@@ -859,22 +869,17 @@ class WebClipperService:
         desired_keyword_ids: set[int] = set()
 
         for identity, text in normalized_keywords.items():
+            if identity in existing_ids_by_text:
+                desired_keyword_ids.add(existing_ids_by_text[identity])
+                continue
             try:
-                if identity in existing_ids_by_text:
-                    keyword_id = existing_ids_by_text[identity]
-                else:
-                    existing_keyword = self.db.get_keyword_by_text(text)
-                    if existing_keyword is not None:
-                        keyword_id = int(existing_keyword["id"])
-                    else:
-                        keyword_id = self.db.add_keyword(text)
-                        if keyword_id is None:
-                            warnings.append(f"Keyword '{text}' could not be created.")
-                            continue
+                keyword_id = self._get_or_create_keyword_id(text)
+                if keyword_id is None:
+                    warnings.append(f"Keyword '{text}' could not be created.")
+                    continue
                 desired_keyword_ids.add(keyword_id)
-                if keyword_id not in existing_ids_by_text.values():
-                    self.db.link_note_to_keyword(note_id, keyword_id)
-            except CharactersRAGDBError as exc:
+                self.db.link_note_to_keyword(note_id, keyword_id)
+            except (CharactersRAGDBError, UniqueConstraintError) as exc:
                 warnings.append(f"Keyword '{text}' could not be linked: {exc}")
 
         for existing_keyword in existing_keywords:
@@ -886,6 +891,18 @@ class WebClipperService:
                 self.db.unlink_note_from_keyword(note_id, keyword_id)
             except CharactersRAGDBError as exc:
                 warnings.append(f"Keyword '{keyword_text}' could not be removed: {exc}")
+
+    def _get_or_create_keyword_id(self, text: str) -> int | None:
+        """Resolve the active owner-visible keyword even if another save creates it first."""
+        row = self.db.get_keyword_by_text(text)
+        if row is None:
+            try:
+                return self.db.add_keyword(text)
+            except (ConflictError, UniqueConstraintError):
+                row = self.db.get_keyword_by_text(text)
+                if row is None:
+                    raise
+        return int(row["id"])
 
     def _sync_note_folder(self, note_id: str, folder_id: int | None, warnings: list[str]) -> None:
         if folder_id is None:
@@ -946,6 +963,16 @@ class WebClipperService:
         except ValueError as exc:
             raise InputError("Invalid attachment path.") from exc  # noqa: TRY003
 
+        if legacy_attachment_has_ambiguous_sidecar(target_path):
+            raise InputError("Existing historical attachment metadata prevents updating this slot.")  # noqa: TRY003
+        if safe_file_name.casefold().endswith(LEGACY_ATTACHMENT_META_SUFFIX):
+            if not (
+                target_path.is_file()
+                and legacy_attachment_is_payload_name(target_path)
+                and self._read_attachment_metadata(target_path).get("slot") == attachment.slot
+            ):
+                raise InputError("Attachment names ending in .meta.json are reserved for metadata.")  # noqa: TRY003
+
         resolved_media_type = attachment.media_type or mimetypes.guess_type(safe_file_name)[0]
         if any(suffix.lower() in _BLOCKED_ATTACHMENT_SUFFIXES for suffix in Path(safe_file_name).suffixes):
             raise InputError("Attachment file type is not allowed.")  # noqa: TRY003
@@ -980,7 +1007,7 @@ class WebClipperService:
                 "uploaded_at": uploaded_at.isoformat(),
                 "source_url": attachment.source_url,
             }
-            self._attachment_metadata_path(target_path).write_text(
+            legacy_attachment_metadata_path(target_path).write_text(
                 json.dumps(metadata, ensure_ascii=False),
                 encoding="utf-8",
             )
@@ -992,57 +1019,17 @@ class WebClipperService:
         self,
         *,
         request: WebClipperSaveRequest,
-        note_summary: WebClipperSavedNote,
-        note_content: str,
+        request_note_version: int | None,
     ) -> WebClipperWorkspacePlacement:
         if request.workspace is None:
             raise InputError("workspace payload is required for workspace saves.")  # noqa: TRY003
-        existing_rows = self.db.workspace_store.list_note_clipper_workspace_placements(request.clip_id)
-        for row in existing_rows:
-            if str(row.get("workspace_id")) == request.workspace.workspace_id:
-                workspace_note_id = row.get("workspace_note_id")
-                if workspace_note_id is None:
-                    raise CharactersRAGDBError("Workspace placement is missing a workspace note id.")  # noqa: TRY003
-                self._sync_workspace_note(
-                    workspace_id=request.workspace.workspace_id,
-                    workspace_note_id=int(workspace_note_id),
-                    title=note_summary.title,
-                    content=note_content,
-                    keywords=request.note.keywords,
-                )
-                self.db.workspace_store.upsert_note_clipper_workspace_placement(
-                    clip_id=request.clip_id,
-                    workspace_id=request.workspace.workspace_id,
-                    workspace_note_id=workspace_note_id,
-                    source_note_id=note_summary.id,
-                    source_note_version=note_summary.version,
-                )
-                return self._placement_response_from_row(
-                    self.db.workspace_store.list_note_clipper_workspace_placements(request.clip_id)[0]
-                    if len(existing_rows) == 1
-                    else next(
-                        placement
-                        for placement in self.db.workspace_store.list_note_clipper_workspace_placements(request.clip_id)
-                        if str(placement.get("workspace_id")) == request.workspace.workspace_id
-                    )
-                )
-
-        workspace_note = self.db.workspace_store.add_workspace_note(
-            request.workspace.workspace_id,
-            {
-                "title": note_summary.title,
-                "content": note_content,
-                "keywords": request.note.keywords,
-            },
-        )
-        placement_row = self.db.workspace_store.upsert_note_clipper_workspace_placement(
+        row = self.db.workspace_store.save_note_clipper_workspace_placement(
             clip_id=request.clip_id,
             workspace_id=request.workspace.workspace_id,
-            workspace_note_id=int(workspace_note["id"]),
-            source_note_id=note_summary.id,
-            source_note_version=note_summary.version,
+            request_note_version=request_note_version,
+            keywords=request.note.keywords,
         )
-        return self._placement_response_from_row(placement_row)
+        return self._placement_response_from_row(row)
 
     def _ensure_workspace_source(
         self,
@@ -1152,44 +1139,6 @@ class WebClipperService:
         except Exception as exc:
             raise CharactersRAGDBError("Workspace source job enqueue failed.") from exc  # noqa: TRY003
 
-    def _sync_workspace_note(
-        self,
-        *,
-        workspace_id: str,
-        workspace_note_id: int,
-        title: str,
-        content: str,
-        keywords: list[str],
-    ) -> None:
-        workspace_note = self.db.execute_query(
-            "SELECT * FROM workspace_notes WHERE workspace_id = ? AND id = ? AND deleted = ?",
-            (workspace_id, workspace_note_id, self._active_deleted_value()),
-        ).fetchone()
-        if workspace_note is None:
-            raise ConflictError(
-                f"Workspace note '{workspace_note_id}' not found.",
-                entity="workspace_notes",
-                entity_id=str(workspace_note_id),
-            )
-
-        desired_keywords_json = json.dumps(keywords)
-        updates: dict[str, Any] = {}
-        if str(workspace_note["title"] or "") != title:
-            updates["title"] = title
-        if str(workspace_note["content"] or "") != content:
-            updates["content"] = content
-        if str(workspace_note["keywords_json"] or "[]") != desired_keywords_json:
-            updates["keywords_json"] = desired_keywords_json
-        if not updates:
-            return
-
-        self.db.workspace_store.update_workspace_note(
-            workspace_id,
-            workspace_note_id,
-            updates,
-            expected_version=int(workspace_note["version"]),
-        )
-
     def _derive_save_status(
         self,
         *,
@@ -1289,28 +1238,29 @@ class WebClipperService:
             safe_slot = "attachment"
         return f"{safe_slot}{suffix.lower()}"
 
-    def _attachment_metadata_path(self, file_path: Path) -> Path:
-        return file_path.with_name(f"{file_path.name}{_NOTES_ATTACHMENT_META_SUFFIX}")
-
     def _list_attachments(self, *, note_id: str) -> list[WebClipperAttachmentRecord]:
         attachment_dir = self._get_note_attachments_dir(note_id, create=False)
         if not attachment_dir.exists():
             return []
         attachments: list[WebClipperAttachmentRecord] = []
         for item in sorted(attachment_dir.iterdir(), key=lambda path: path.name.lower()):
-            if not item.is_file() or item.name.endswith(_NOTES_ATTACHMENT_META_SUFFIX):
+            if not item.is_file() or not legacy_attachment_is_payload_name(item):
                 continue
             attachments.append(self._attachment_response(note_id=note_id, file_path=item))
         return attachments
 
+    @staticmethod
+    def _read_attachment_metadata(file_path: Path) -> dict[str, Any]:
+        if legacy_attachment_has_ambiguous_sidecar(file_path):
+            return {}
+        try:
+            metadata = json.loads(legacy_attachment_metadata_path(file_path).read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            return {}
+        return metadata if isinstance(metadata, dict) else {}
+
     def _attachment_response(self, *, note_id: str, file_path: Path) -> WebClipperAttachmentRecord:
-        metadata = {}
-        metadata_path = self._attachment_metadata_path(file_path)
-        if metadata_path.exists():
-            try:
-                metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-            except (TypeError, ValueError, OSError):
-                metadata = {}
+        metadata = self._read_attachment_metadata(file_path)
         file_stat = file_path.stat()
         uploaded_at_raw = metadata.get("uploaded_at")
         uploaded_at = self._parse_uploaded_at(uploaded_at_raw, file_stat.st_mtime)
