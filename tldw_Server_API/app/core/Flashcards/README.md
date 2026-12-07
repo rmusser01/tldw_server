@@ -5,6 +5,10 @@ including Anki APKG packaging, structured Q&A import, asset references, SM-2 and
 FSRS schedulers, and study assistant utilities. API CRUD lives in the
 flashcards endpoint and DB adapters; this package holds portable card logic.
 
+## Creating cards through MCP
+
+`flashcards.create` and `flashcards.create_bulk` accept a front and back without a deck in an unscoped session. In a workspace, supply a deck that belongs to that workspace. Each card accepts up to 50 tags of up to 64 characters each. The card and its keyword links commit together, including the entire batch for bulk creation. Both `flashcards.tags.get` and the REST tags endpoint return the stored keyword spelling.
+
 ## Start Here
 
 - APKG import/export: `apkg_importer.py` and `apkg_exporter.py`.
@@ -50,6 +54,10 @@ New, learning, and relearning cards continue to use the deck's shared steps.
 ## How It Connects
 
 - The flashcards endpoint owns HTTP shape, AuthNZ dependencies, and DB access.
+- REST and MCP edits that change the model or front validate the resulting card.
+  A cloze front must contain a numbered deletion marker such as `{{c1::answer}}`.
+- MCP `flashcards.decks.list` reports the total for the active owner, workspace
+  and deletion filters. On the final page, `has_more` is false and `next_offset` is null.
 - StudyPacks can generate flashcards and enqueue background study-pack jobs.
 - File/asset storage is handled by adjacent storage and DB modules, not by the
   APKG helpers directly.
@@ -66,6 +74,24 @@ Both response routes generate the reply before opening the turn's write transact
 - Add scheduler variants behind explicit scheduler names and deterministic tests.
 - Add APKG media support by extending `asset_refs.py` and the APKG pack/unpack
   paths together.
+
+## Text import limits
+
+`POST /api/v1/flashcards/import` accepts delimited text. Its optional header
+and blank lines do not count toward `FLASHCARDS_IMPORT_MAX_LINES`. The JSON
+upload endpoint at `/api/v1/flashcards/import/json` accepts an array, an object
+with an `items` array, or one JSON record per nonblank line. Both endpoints
+count each attempted record, including invalid records, and return one
+truncation error when more records are present. TSV errors use physical line
+numbers. JSON errors use one-based record indices.
+
+`FLASHCARDS_IMPORT_MAX_BODY_BYTES` limits each complete HTTP body to 64 MiB
+by default, including multipart framing. Exceeding it returns HTTP 413. The
+effective value is available as `max_body_bytes` from
+`GET /api/v1/config/flashcards-import-limits`. JSON uploads must use UTF-8.
+Invalid card fields yield a row error while other valid cards can import.
+`FLASHCARDS_IMPORT_MAX_FIELD_LENGTH` measures UTF-8 bytes. For a list of
+tags, the budget includes one space between adjacent tags.
 
 ## Testing
 

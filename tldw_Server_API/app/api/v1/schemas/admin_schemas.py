@@ -545,7 +545,14 @@ class ActivitySummaryResponse(BaseModel):
     days: int = Field(..., ge=0)
     granularity: Literal["hour", "day"] = "day"
     points: list[ActivityPoint]
-    warnings: list[str] | None = None
+    warnings: list[str] | None = Field(
+        default=None,
+        description=(
+            "request_metrics_partial means counts cover only samples retained by the responding worker "
+            "since its last restart. request_metrics_unavailable and user_metrics_unavailable "
+            "identify a failure to read the corresponding series."
+        ),
+    )
 
     model_config = ConfigDict(from_attributes=True)
 
