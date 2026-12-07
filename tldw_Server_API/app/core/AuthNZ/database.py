@@ -986,7 +986,9 @@ class DatabasePool:
                     if in_memory:
                         # Keep the database alive across short-lived checkouts.
                         # The idle anchor never executes application queries.
-                        anchor = sqlite3.connect(self.db_path, uri=True, check_same_thread=False)
+                        anchor = await asyncio.to_thread(
+                            sqlite3.connect, self.db_path, uri=True, check_same_thread=False
+                        )
                         try:
                             await self._create_sqlite_schema()
                         except BaseException:
