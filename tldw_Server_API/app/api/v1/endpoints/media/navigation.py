@@ -737,7 +737,8 @@ async def _extract_pdf_outline_nodes(
         return []
 
     try:
-        entries, _total_pages = _extract_pdf_outline(pdf_file)
+        with pdf_file:
+            entries, _total_pages = _extract_pdf_outline(pdf_file)
     except Exception:
         logger.warning("Navigation source pdf_outline extraction failed")
         return []
